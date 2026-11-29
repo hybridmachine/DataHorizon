@@ -875,6 +875,8 @@ class Service(ThreadingHTTPServer):
                 if fresh:
                     book = Workbook(path, create=create, readonly=readonly, handler=self.handler,repair=repair,approved_code=self.approved_code)
                 info = book.info()
+                if fresh:
+                    book.start_calculation_worker()
                 handle = str(uuid.uuid4())
                 try:
                     result = {**info,"id":handle,"workbook_id":book.id}

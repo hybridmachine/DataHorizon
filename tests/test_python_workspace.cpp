@@ -747,14 +747,16 @@ private slots:
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);
         QVERIFY(boot(window,temp.filePath("history.dhwb")));
         QSignalSpy finished(&window,&MainWindow::operationFinished);
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","7"}}}}});QTRY_COMPARE_WITH_TIMEOUT(finished.count(),1,10000);
+        QVERIFY(apply(window,{{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","7"}}}}}));
         auto *workspace=openWorkspace(window);QTRY_VERIFY_WITH_TIMEOUT(workspace->findChild<QPushButton *>("newModuleButton")->isEnabled(),5000);
         QVERIFY(createModule(workspace,"supplies"));editor(workspace)->setPlainText("pens = 1\n");
         QString prompt;
         ModalDriver driver([&](QWidget *modal){
             auto *box=qobject_cast<QMessageBox *>(modal);if(!box || box->objectName()!="codeSaveHistoryPrompt")return false;
             prompt=box->text();box->checkBox()->setChecked(true);box->button(QMessageBox::Yes)->click();return true;});
+        QSignalSpy refreshed(&window,&MainWindow::workbookReady);
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
+        QTRY_VERIFY_WITH_TIMEOUT(refreshed.count()>=1,10000);
         QCOMPARE(driver.handled,1);QCOMPARE(prompt,QString("Saving code clears Undo history for this workbook. Continue?"));
         window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",2},{"col",1},{"source","8"}}}}});QTRY_COMPARE_WITH_TIMEOUT(finished.count(),3,10000);
         QTRY_VERIFY_WITH_TIMEOUT(workspace->findChild<QPushButton *>("newModuleButton")->isEnabled(),5000);
@@ -783,7 +785,9 @@ private slots:
         QTemporaryDir temp;const auto path=temp.filePath("readonly.dhwb");StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);
         QVERIFY(boot(window,path));
         auto *workspace=openWorkspace(window);QVERIFY(createModule(workspace,"supplies"));editor(workspace)->setPlainText("pens = 1\n");
+        QSignalSpy refreshed(&window,&MainWindow::workbookReady);
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
+        QTRY_VERIFY_WITH_TIMEOUT(refreshed.count()>=1,10000);
         QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(path,false,true);QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=1,10000);
         QTRY_COMPARE_WITH_TIMEOUT(status(workspace),QString("Read-only workbook"),5000);
         QTRY_COMPARE_WITH_TIMEOUT(workspace->findChild<QListWidget *>("moduleList")->count(),1,5000);

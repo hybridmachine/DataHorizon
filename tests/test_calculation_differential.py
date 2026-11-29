@@ -64,7 +64,8 @@ def _normalize_cell(cell: dict) -> tuple:
 
 def assert_book_matches_oracle(test_case: unittest.TestCase, book: Workbook, path: Path, clock_dt: datetime, *, label: str = ""):
     """Assert every cell read through book (cached non-pending and fresh) matches the from-scratch oracle."""
-    expected = _oracle_cells(path, clock_dt)
+    with book.lock:
+        expected = _oracle_cells(path, clock_dt)
     with patch("datahorizon.formula.utc_clock", return_value=clock_dt):
         info = book.info()
         sheet_names = [s["name"] for s in info["sheets"]]
@@ -159,7 +160,7 @@ class DifferentialCalculationTests(unittest.TestCase):
                 s1_cells.append(dict(row=row, col=5, source=f"=Sheet2!C{ref_row}+D{row}"))
         apply(sheet="Sheet1", cells=s1_cells)
 
-    def _run_seed(self, seed: int, steps: int = 60):
+    def _run_seed(self, seed: int, steps: int = 60, *, worker=False):
         rng = random.Random(seed)
         base_clock = datetime(2025, 1, 1, 12, 0, 0)
         with tempfile.TemporaryDirectory(prefix=f"dh-diff-{seed}-") as temp:
@@ -167,6 +168,8 @@ class DifferentialCalculationTests(unittest.TestCase):
             book = Workbook(path, create=True)
             rename_counter = 0
             try:
+                if worker:
+                    book.start_calculation_worker()
                 self._seed_workbook(book, rng)
                 assert_book_matches_oracle(self, book, path, base_clock, label=f"seed={seed} initial")
 
@@ -243,6 +246,8 @@ class DifferentialCalculationTests(unittest.TestCase):
                         elif action == "reopen":
                             book.close()
                             book = Workbook(path)
+                            if worker:
+                                book.start_calculation_worker()
                         elif action == "fresh_read":
                             r1 = rng.randint(1, 15)
                             c1 = rng.randint(1, 4)
@@ -260,6 +265,11 @@ class DifferentialCalculationTests(unittest.TestCase):
         for seed in range(20):
             with self.subTest(seed=seed):
                 self._run_seed(seed, steps=60)
+
+    def test_differential_with_background_publication(self):
+        for seed in range(3):
+            with self.subTest(seed=seed):
+                self._run_seed(seed, worker=True)
 
     def test_differential_with_delete_slice_1(self):
         with patch.object(engine, "DELETE_SLICE", 1):
