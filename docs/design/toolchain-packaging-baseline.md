@@ -46,11 +46,11 @@ PR updates run one platform matrix plus the minimum-runtime matrix. Main pushes
 verify merged heads, manual dispatch remains available, and a newer run cancels
 the superseded run for the same ref. Branch-push duplicates are removed.
 
-Desktop, Python workspace and Python service whole-suite budgets are 600
-seconds each on all systems in CTest. The service budget on macOS/Linux was 180
-until the Excel fidelity increment 1 suites took it to about 290 seconds locally
-and 375 seconds on the hosted macOS runner. The standalone
-minimum-runtime CI job has a ten-minute job ceiling. The
+CTest allows 600 seconds each for the desktop, Python workspace and chart
+authoring suites. The Python service suite has a 900-second budget on all
+platforms. During calculation stage 4, the hosted macOS suite reached its
+previous 600-second timeout, and a passing local run took 670 seconds.
+The standalone minimum-runtime CI job has a 25-minute ceiling. The
 `chart_svg_probe_smoke` test has a 30-second budget. Qt SVG is a required,
 linked desktop module (it renders service-produced chart SVG) and must be
 installed on every build platform. Operation, hook and HTTP
