@@ -29,7 +29,7 @@ from .csv_types import temporal_schema
 from .calculation_store import BLOCK_ROWS, CalculationStore, TABLES as CALC_TABLES
 from .calculation_freshness import CALCULATION_VERSION, apply as apply_verdict, compare, missing_block_digests, sheets_digest, update_block_digest
 from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
-from .calculation_results import StoreCalculator
+from .calculation_results import StoreCalculator, UnstorableCells
 
 STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~26 ms; 100k-cell digest fill (~152 ms) defers
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
@@ -920,7 +920,7 @@ class Workbook(CellReader):
         except sqlite3.Error:
             return False
 
-    def refresh(self, *, deadline=None):
+    def refresh(self, *, deadline=None, settle=True):
         self.verify_file()
         current = self.data_version()
         if current != self.version and self._results_only(current):
@@ -989,8 +989,8 @@ class Workbook(CellReader):
             if self.store_write(self.store.empty):
                 self.distrusted = False
                 self.reset_calculation()
-        else:
-            self.settle()
+        elif settle:
+            return self.settle()
 
     def state(self):
         revision = self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]
@@ -1053,9 +1053,7 @@ class Workbook(CellReader):
             return
         self.ready(settle=False)
         if not self.unserved:
-            if self.store.roots():
-                self.store_write(self.store.clear_roots)
-            return
+            return self.store_write(self.store.clear_roots) if self.store.roots() else False
         if DELETE_SLICE <= 0:
             return
         batch = []
@@ -1072,10 +1070,32 @@ class Workbook(CellReader):
 
         if self.store_write(_work):
             self.unserved.difference_update(batch)
+            return True
 
     def reset_calculation(self):
         self.index = None
         self.unserved.clear()
+
+    def _admit_results(self, items):
+        # Results arrive in dependency order. A reader of an omitted formula
+        # must also stay uncached because that formula's inputs are untracked.
+        available = STORED_FORMULA_LIMIT - len(self.index)
+        added = set()
+        omitted = UnstorableCells()
+        admitted = []
+        for item in items:
+            key, _, rects = item
+            new = key not in self.index and key not in added
+            if new and len(added) >= available:
+                omitted.add(key)
+                continue
+            if any(omitted.intersects(*rect) for rect in rects):
+                omitted.add(key)
+                continue
+            admitted.append(item)
+            if new:
+                added.add(key)
+        return admitted
 
     def flush_results(self, batch=None, *, prepared_digests=None) -> bool:
         """Publish results under the index cap. A worker supplies a bounded batch
@@ -1093,8 +1113,12 @@ class Workbook(CellReader):
         if not items or self.store is None or self.distrusted:
             return False
         self.ready()
-        if (prepared_digests is None and STORE_WRITE_SECONDS <= 0) or len(self.index) >= STORED_FORMULA_LIMIT:
+        if prepared_digests is None and STORE_WRITE_SECONDS <= 0:
             return False
+        if len(self.index) + len(items) > STORED_FORMULA_LIMIT:
+            items = self._admit_results(items)
+            if not items:
+                return False
         deadline = time.monotonic() + STORE_WRITE_SECONDS
         written = []
 
@@ -1104,9 +1128,6 @@ class Workbook(CellReader):
             if self.store.sheets_digest() is None:
                 self.store.set_sheets_digest(sheets_digest(self.db))
             known_digests = {}
-            added = 0
-            seen_new = set()
-            base_count = len(self.index)
             to_write = []
             pending_digests = [] if prepared_digests is None else prepared_digests
 
@@ -1142,9 +1163,6 @@ class Workbook(CellReader):
             for key, value, rects in items:
                 if prepared_digests is None and time.monotonic() >= deadline:
                     break
-                is_new = key not in self.index and key not in seen_new
-                if is_new and base_count + added >= STORED_FORMULA_LIMIT:
-                    break
                 if prepared_digests is None:
                     item_digests = []
                     item_known = set()
@@ -1162,9 +1180,6 @@ class Workbook(CellReader):
                         known_digests.setdefault(sid, set()).add(blk)
                 to_write.append((key, value, rects))
                 written.append((key, rects))
-                if is_new:
-                    seen_new.add(key)
-                    added += 1
 
             if pending_digests:
                 self.store.set_digests(pending_digests)
@@ -1853,7 +1868,7 @@ class Workbook(CellReader):
                     self.worker.wake()
                 self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged else 5)
                 self.bulk_loaded = 0
-                self.refresh(deadline=self.deadline)
+                self.refresh(deadline=self.deadline, settle=self.worker is None)
                 self.changes, self.pending = {}, {}
                 self.pending_tables={};self.table_record_keys=set();self.table_field_changes=set()
                 self.table_schema_keys=set();self.relational_before={}
@@ -1897,7 +1912,7 @@ class Workbook(CellReader):
                     emptied_distrust = True
                 self.check_operation()
                 # The writer lock closes the check/write race with independent tools.
-                self.refresh(deadline=self.deadline)
+                self.refresh(deadline=self.deadline, settle=self.worker is None)
                 require(request.get("expected_state") == self.state(), "STALE_STATE", "Workbook changed. Refresh and review the edit before retrying", 409)
                 require(self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]<MAX_REVISION,
                         "REVISION_LIMIT","Workbook revision limit reached; edits are unavailable without a format migration",409)
@@ -2198,7 +2213,7 @@ class Workbook(CellReader):
                                 ))
                         if digest_updates:
                             self.store.set_digests(digest_updates)
-                        if cell_changes:
+                        if cell_changes and not upgraded:
                             cell_roots = self.calculation_roots(cell_changes)
                             if cell_roots:
                                 self.store.add_roots(cell_roots)
@@ -2225,8 +2240,6 @@ class Workbook(CellReader):
                 if repaired_issues is not None:self.relational_issues=repaired_issues
                 if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys:
                     self.reset_calculation()
-                    if upgraded and cell_roots and self.store is not None:
-                        self.mark(cell_roots)
                 elif cell_roots and self.store is not None:
                     self.mark(cell_roots)
                 if structural:

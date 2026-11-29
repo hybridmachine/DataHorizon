@@ -161,6 +161,29 @@ class StoredResultsTests(unittest.TestCase):
             self.assertEqual([c["value"] for c in cells2], [2, 4, 6])
             self.assertEqual(self.book.store.formula_count(), 2)
 
+    def test_foreground_read_at_cap_republishes_existing_keys_after_new_key(self):
+        self.apply(cells=[dict(row=1, col=1, source="1"), dict(row=2, col=2, source="=A1+2")])
+        with patch.object(engine, "STORED_FORMULA_LIMIT", 1):
+            self.assertEqual(self.value(2, 2), 3)
+            self.apply(cells=[dict(row=1, col=1, source="4"), dict(row=1, col=2, source="=A1+1")])
+            sheet = self.book.sheet("Sheet1")
+            self.book.read(sheet, dict(r1=1, r2=2, c1=2, c2=2))
+            self.assertEqual(self.book.store.result((sheet, 1, 2)), (False, None))
+            self.assertEqual(self.book.store.result((sheet, 2, 2)), (True, 6))
+            self.assertEqual(len(self.book.index), 1)
+
+    def test_at_cap_reader_of_unindexed_formula_stays_fresh(self):
+        sheet = self.book.sheet("Sheet1")
+        with patch.object(engine, "STORED_FORMULA_LIMIT", 1):
+            self.apply(cells=[dict(row=1, col=1, source="1"), dict(row=1, col=2, source="3"),
+                              dict(row=1, col=3, source="=SUM(B1:B2)")])
+            self.assertEqual(self.value(1, 3), 3)
+            self.apply(cells=[dict(row=1, col=2, source="=A1+1")])
+            self.assertEqual(self.value(1, 3), 2)
+            self.assertEqual(self.book.store.result((sheet, 1, 3)), (False, None))
+            self.apply(cells=[dict(row=1, col=1, source="6")])
+            self.assertEqual(self.value(1, 3), 7)
+
     def test_transactional_calculators_do_not_use_the_store(self):
         self.apply(cells=[dict(row=1, col=1, source="5"), dict(row=1, col=2, source="=A1*2")])
         handler = Path(self.temp.name) / "read_hook.py"

@@ -4,37 +4,32 @@
 from .formula import CELL_ERRORS, Calculator, FormulaError, Parser
 
 
-class CollectingCalculator(Calculator):
-    """Calculator that extracts precedents and collects storable formula results in completion order.
+class UnstorableCells:
+    """Index omitted cells for both single-cell and rectangular dependency checks."""
 
-    A formula may be stored when its result is a value or a CELL_ERRORS error, it is neither
-    volatile (NOW/TODAY) nor unparseable, and no precedent rectangle of it contains a cell
-    that this calculator evaluated and found not storable.
-    """
+    def __init__(self):
+        self._keys: set[tuple] = set()
+        self._rows: dict[str, dict[int, set[int]]] = {}
+        self._cols: dict[str, dict[int, set[int]]] = {}
 
-    def __init__(self, read, resolve_sheet, seconds=0.25, *, clock=None, scan=None, decode=None):
-        self._base_read = read
-        self._formulas: set[tuple] = set()
-        self._precedents: dict[tuple, tuple] = {}
-        self._unstorable: set[tuple] = set()
-        self._unstorable_rows: dict[str, dict[int, set[int]]] = {}
-        self._unstorable_cols: dict[str, dict[int, set[int]]] = {}
-        self.batch: list[tuple] = []
-        super().__init__(self._input, resolve_sheet, seconds, clock=clock, scan=scan, decode=decode)
+    def __contains__(self, key):
+        return key in self._keys
 
-    def _mark_unstorable(self, key: tuple) -> None:
-        if key in self._unstorable:
+    def add(self, key: tuple) -> None:
+        if key in self._keys:
             return
         sheet, row, col = key
-        self._unstorable.add(key)
-        self._unstorable_rows.setdefault(sheet, {}).setdefault(row, set()).add(col)
-        self._unstorable_cols.setdefault(sheet, {}).setdefault(col, set()).add(row)
+        self._keys.add(key)
+        self._rows.setdefault(sheet, {}).setdefault(row, set()).add(col)
+        self._cols.setdefault(sheet, {}).setdefault(col, set()).add(row)
 
-    def _has_unstorable_in(self, sheet: str, r1: int, c1: int, r2: int, c2: int) -> bool:
-        rows = self._unstorable_rows.get(sheet)
+    def intersects(self, sheet: str, r1: int, c1: int, r2: int, c2: int) -> bool:
+        if r1 == r2 and c1 == c2:
+            return (sheet, r1, c1) in self._keys
+        rows = self._rows.get(sheet)
         if not rows:
             return False
-        cols = self._unstorable_cols[sheet]
+        cols = self._cols[sheet]
         if min(r2 - r1 + 1, len(rows)) <= min(c2 - c1 + 1, len(cols)):
             lines, a, b, x, y = rows, r1, r2, c1, c2
         else:
@@ -52,6 +47,23 @@ class CollectingCalculator(Calculator):
                     if x <= other <= y:
                         return True
         return False
+
+
+class CollectingCalculator(Calculator):
+    """Calculator that extracts precedents and collects storable formula results in completion order.
+
+    A formula may be stored when its result is a value or a CELL_ERRORS error, it is neither
+    volatile (NOW/TODAY) nor unparseable, and no precedent rectangle of it contains a cell
+    that this calculator evaluated and found not storable.
+    """
+
+    def __init__(self, read, resolve_sheet, seconds=0.25, *, clock=None, scan=None, decode=None):
+        self._base_read = read
+        self._formulas: set[tuple] = set()
+        self._precedents: dict[tuple, tuple] = {}
+        self.batch: list[tuple] = []
+        self._unstorable = UnstorableCells()
+        super().__init__(self._input, resolve_sheet, seconds, clock=clock, scan=scan, decode=decode)
 
     def _input(self, sheet, row, col):
         item = self._base_read(sheet, row, col)
@@ -85,7 +97,7 @@ class CollectingCalculator(Calculator):
                     pending.append(node[2])
             self._precedents[key] = tuple(targets)
             if volatile or unsafe:
-                self._mark_unstorable(key)
+                self._unstorable.add(key)
         return item
 
     def remember(self, key, result):
@@ -93,19 +105,14 @@ class CollectingCalculator(Calculator):
         if key not in self._formulas:
             return
         if isinstance(result, FormulaError) and result.code not in CELL_ERRORS:
-            self._mark_unstorable(key)
+            self._unstorable.add(key)
             return
         if key in self._unstorable:
             return
         rects = self._precedents.get(key, ())
-        for sheet, r1, c1, r2, c2 in rects:
-            if r1 == r2 and c1 == c2:
-                if (sheet, r1, c1) in self._unstorable:
-                    self._mark_unstorable(key)
-                    return
-            elif self._has_unstorable_in(sheet, r1, c1, r2, c2):
-                self._mark_unstorable(key)
-                return
+        if any(self._unstorable.intersects(*rect) for rect in rects):
+            self._unstorable.add(key)
+            return
         self.batch.append((key, result, rects))
 
 

@@ -54,18 +54,45 @@ class _Reader(engine.CellReader):
 
 
 class _Calculator(StoreCalculator):
-    def __init__(self, reader, checkpoint):
+    def __init__(self, reader, checkpoint, batch, staged, indexed_only):
         super().__init__(reader, seconds=float("inf"))
         self.checkpoint = checkpoint
+        self.batch = batch
+        self.staged = staged
+        self.indexed_only = indexed_only
+
+    def result(self, key):
+        if key in self.staged:
+            return self.staged[key]
+        return super().result(key)
+
+    def _input(self, sheet, row, col):
+        item = super()._input(sheet, row, col)
+        if self.indexed_only and item and item["kind"] == "formula":
+            # An invalidated indexed formula retains its precedent rows. An
+            # unindexed missing formula cannot be stored or safely cached by a reader.
+            schema = self._store.schema
+            indexed = self._book.db.execute(
+                f"SELECT 1 FROM {schema}.dh_calc_precedents WHERE sheet="
+                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+                "AND row=? AND col=? LIMIT 1", (sheet, row, col)
+            ).fetchone()
+            if not indexed:
+                self._unstorable.add((sheet, row, col))
+                raise FormulaError("#LIMIT!", "Stored formula limit reached")
+        return item
 
     def check(self):
         self.checkpoint()
         super().check()
 
     def remember(self, key, result):
+        previous = len(self.batch)
         super().remember(key, result)
-        if len(self.batch) >= BATCH_RESULTS:
-            raise _BatchFull
+        if len(self.batch) > previous:
+            self.staged[key] = result
+            if len(self.batch) >= BATCH_RESULTS:
+                raise _BatchFull
 
 
 def _prepare_digests(reader, batch, checkpoint):
@@ -77,15 +104,15 @@ def _prepare_digests(reader, batch, checkpoint):
     digests = []
     for sheet, required in needed.items():
         known = reader.store.digest_blocks(sheet, min(required), max(required))
-        missing = sorted(required - known)
-        for start in range(0, len(missing), 8):
+        missing = required - known
+        if missing:
             checkpoint()
-            _, computed = missing_block_digests(reader.db, sheet, missing[start:start + 8], float("inf"))
+            _, computed = missing_block_digests(reader.db, sheet, missing, float("inf"))
             digests.extend(computed)
     return digests
 
 
-def evaluate_page(path, private_store, sheet, cursor, checkpoint):
+def evaluate_page(path, private_store, sheet, cursor, checkpoint, indexed_only=False):
     """Optimistic reads on a separate connection. No transaction spans a publication."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
         def interrupt():
@@ -97,18 +124,27 @@ def evaluate_page(path, private_store, sheet, cursor, checkpoint):
         db.set_progress_handler(interrupt, 2048)
         reader = _Reader(db, private_store)
         # Bound the number of *stored inputs* visited even on sheets without formulas.
+        schema = reader.store.schema
         cells = db.execute(
-            "SELECT row,col,kind='formula' OR (kind='auto' AND substr(source,1,1)='=') "
-            "FROM cells WHERE sheet_id=? AND (row,col)>(?,?) ORDER BY row,col LIMIT ?",
-            (sheet, *cursor, PAGE_CELLS),
+            "SELECT row,col,CASE WHEN kind='formula' OR (kind='auto' AND substr(source,1,1)='=') "
+            f"THEN NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
+            f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+            "AND r.row=c.row AND r.col=c.col) ELSE 0 END "
+            "FROM cells AS c WHERE sheet_id=? AND (row,col)>(?,?) ORDER BY row,col LIMIT ?",
+            (sheet, sheet, *cursor, PAGE_CELLS),
         ).fetchall()
-        calc = _Calculator(reader, checkpoint)
-        for row, col, formula in cells:
+        batch, staged = [], {}
+        for row, col, missing in cells:
             checkpoint()
-            if formula:
+            if missing and (sheet, row, col) not in staged:
+                # Keep only publishable results across cells. Each independent
+                # calculation gets its own input budget, cache and error state.
+                calc = _Calculator(reader, checkpoint, batch, staged, indexed_only)
                 try:
                     calc.cell(sheet, row, col)
                 except _BatchFull:
+                    if (sheet, row, col) in staged:
+                        cursor = row, col
                     break
                 except FormulaError:
                     # Storable errors are in the batch. Other errors retain the
@@ -124,7 +160,7 @@ def evaluate_page(path, private_store, sheet, cursor, checkpoint):
         else:
             if len(cells) < PAGE_CELLS:
                 cursor = None
-        return cursor, calc.batch, _prepare_digests(reader, calc.batch, checkpoint)
+        return cursor, batch, _prepare_digests(reader, batch, checkpoint)
 
 
 class CalculationWorker:
@@ -181,11 +217,11 @@ class CalculationWorker:
         while True:
             with self.workbook_lock():
                 self.check_state(state)
-                self.book.ready()
-                if len(self.book.index) >= engine.STORED_FORMULA_LIMIT:
-                    return False
+                skips = self.book.store_skips
                 if self.book.flush_results(batch, prepared_digests=digests):
                     return True
+                if self.book.store_skips == skips:
+                    return False  # No admissible result at the index cap.
             # A pinned snapshot can prevent COMMIT in rollback-journal mode.
             # Retry this batch after releasing the workbook to foreground operations.
             self.requested.wait(retry_seconds)
@@ -198,24 +234,28 @@ class CalculationWorker:
             with self.workbook_lock():
                 # refresh settles one deletion slice. A workbook whose roots
                 # are already clear can be scanned without loading its index.
-                book.refresh()
+                progress = book.refresh()
                 if not book.distrusted and not book.unserved and not book.store.roots():
                     state = book.state(), book.version
+                    indexed_only = book.index is not None and len(book.index) >= engine.STORED_FORMULA_LIMIT
                     sheets = [row[0] for row in book.db.execute("SELECT id FROM sheets ORDER BY position,id")]
                     private = Path(book._temp_store_dir) / "calc.sqlite" if book.store.schema == "dhcalc" else None
                     break
-            self.requested.wait(.01)
+            if not progress:
+                self.requested.wait(.01)
         for sheet in sheets:
             cursor = (0, 0)
             while cursor is not None:
                 self.checkpoint()
                 with self.reading:
                     self.checkpoint()
-                    cursor, batch, digests = evaluate_page(book.path, private, sheet, cursor, self.checkpoint)
-                if batch and not self.publish(state, batch, digests):
-                    return
-                with self.workbook_lock():
-                    self.check_state(state)
+                    cursor, batch, digests = evaluate_page(book.path, private, sheet, cursor, self.checkpoint, indexed_only)
+                if batch:
+                    if not self.publish(state, batch, digests):
+                        indexed_only = True
+                else:
+                    with self.workbook_lock():
+                        self.check_state(state)
 
     def run(self):
         while self.requested.wait():

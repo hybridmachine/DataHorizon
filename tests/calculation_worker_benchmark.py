@@ -31,8 +31,8 @@ def no_cancel():
     pass
 
 
-def evaluate_in_child(*args):
-    return evaluate_page(*args, no_cancel)
+def evaluate_in_child(path, private, sheet, cursor, indexed_only):
+    return evaluate_page(path, private, sheet, cursor, no_cancel, indexed_only)
 
 
 def measure(path, rows, mode):
@@ -40,11 +40,11 @@ def measure(path, rows, mode):
     first_page = threading.Event()
     with (ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
           if mode == "process" else nullcontext()) as pool:
-        def evaluate(path, private, sheet, cursor, checkpoint):
+        def evaluate(path, private, sheet, cursor, checkpoint, indexed_only):
             first_page.set()
             if pool:
-                return pool.submit(evaluate_in_child, path, private, sheet, cursor).result()
-            return evaluate_page(path, private, sheet, cursor, checkpoint)
+                return pool.submit(evaluate_in_child, path, private, sheet, cursor, indexed_only).result()
+            return evaluate_page(path, private, sheet, cursor, checkpoint, indexed_only)
 
         with patch("datahorizon.calculation_worker.evaluate_page", evaluate):
             start = time.monotonic()

@@ -18,6 +18,7 @@ from datahorizon.calculation_worker import CalculationWorker
 from datahorizon.calculation_store import CalculationStore
 from datahorizon.client import LocalService
 from datahorizon.engine import EngineError, Workbook
+from datahorizon.formula import FormulaError
 from test_format_v9 import make_downgraded_v8
 
 
@@ -77,6 +78,71 @@ class CalculationWorkerTests(unittest.TestCase):
             with closing(Workbook(path)) as book:
                 book.start_calculation_worker()
                 self.wait_for_result(path, (sheet, rows, 10), expected_value(rows, "Sheet1", rows, 10) + 9)
+
+    def test_restart_at_cap_recovers_indexed_formulas_after_unadmitted_batch(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              patch("datahorizon.engine.STORED_FORMULA_LIMIT", 5),
+              patch("datahorizon.calculation_worker.BATCH_RESULTS", 2)):
+            path = Path(temp) / "cap.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                sheet = book.sheet("Sheet1")
+                inputs = [dict(row=1, col=1, source="1")]
+                inputs += [dict(row=r, col=1, source=f"=A1+{r}") for r in range(10, 15)]
+                book.mutate(dict(action="edit", operation_id=uuid.uuid4().hex,
+                                 expected_state=book.state(), cells=inputs))
+                book.read(sheet, dict(r1=10, r2=14, c1=1, c2=1))
+                self.assertEqual(len(book.index), 5)
+                # The first new formula fills a batch from its nested precedents.
+                # Every member is unindexed, and the invalidated rows follow it.
+                book.mutate(dict(action="edit", operation_id=uuid.uuid4().hex,
+                                 expected_state=book.state(), cells=[
+                                     dict(row=r, col=2, source=f"=B{r+1}+1") for r in range(1, 7)]))
+                edit_first(book, "5")
+                self.assertEqual(book.store.formula_count(), 0)
+            with closing(Workbook(path)) as book:
+                book.start_calculation_worker()
+                self.wait_for_result(path, (sheet, 14, 1), 19)
+                with book.lock:
+                    self.assertEqual(len(book.index), 5)
+                    self.assertEqual(book.store.formula_count(), 5)
+                    for r in range(10, 15):
+                        self.assertEqual(book.store.result((sheet, r, 1)), (True, r+5))
+
+    def test_each_worker_formula_gets_its_own_input_budget(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "budget.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                sheet = book.sheet("Sheet1")
+            rows = 145
+            payload = "x" * 60000
+            large = "=SUM(" + ",".join(f"LEN(B{r})" for r in range(1, rows+1)) + ")"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,1,1,?)", (sheet, large))
+                db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,2,?)",
+                               ((sheet, r, payload) for r in range(1, rows+1)))
+                db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,3,?)",
+                               ((sheet, r, f"=LEN(B{r})") for r in range(1, rows+1)))
+            with patch("datahorizon.calculation_worker.BATCH_RESULTS", 512), closing(Workbook(path)) as book:
+                with self.assertRaisesRegex(FormulaError, "input cache exceeds"):
+                    book.calculator(seconds=5, transactional=True).cell(sheet, 1, 1)
+                book.start_calculation_worker()
+                self.wait_for_result(path, (sheet, rows, 3), len(payload))
+                with book.lock:
+                    self.assertEqual(book.store.result((sheet, 1, 1)), (False, None))
+                    self.assertEqual(book.store.formula_count(), rows)
+
+    def test_consecutive_worker_edits_leave_dependent_walk_until_after_commit(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"rapid.dhwb", create=True)) as book:
+            sheet = book.sheet("Sheet1")
+            book.mutate(dict(action="edit", operation_id=uuid.uuid4().hex, expected_state=book.state(),
+                             cells=[dict(row=1, col=1, source="1"), dict(row=1, col=2, source="=A1*2")]))
+            book.start_calculation_worker()
+            self.wait_for_result(book.path, (sheet, 1, 2), 2)
+            with book.lock, patch.object(book.index, "affected", side_effect=AssertionError("synchronous walk")):
+                edit_first(book, "3")
+                edit_first(book, "5")
+                self.assertTrue(book.store.roots())
+            self.wait_for_result(book.path, (sheet, 1, 2), 10)
 
     def test_newer_edit_wins_between_evaluation_and_publication(self):
         with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"race.dhwb", create=True)) as book:
@@ -178,14 +244,16 @@ class CalculationWorkerTests(unittest.TestCase):
             path = Path(temp)/"legacy.dhwb"
             make_downgraded_v8(path)
             with closing(sqlite3.connect(path)) as db, db:
-                db.execute("UPDATE cells SET source='=6*7',kind='auto'")
+                db.execute("INSERT INTO cells(sheet_id,row,col,source) SELECT sheet_id,1,2,'=A1+1' FROM cells")
             with closing(Workbook(path)) as book:
-                key = book.sheet("Sheet1"), 1, 1
+                key = book.sheet("Sheet1"), 1, 2
                 private = Path(book._temp_store_dir)
                 book.start_calculation_worker()
-                self.wait_for_result(private/"calc.sqlite", key, 42)
-                edit_first(book, "=7*7")
-                self.wait_for_result(path, key, 49)
+                self.wait_for_result(private/"calc.sqlite", key, 43)
+                with book.lock:
+                    edit_first(book, "49")
+                    self.assertEqual(book.store.roots(), [])
+                self.wait_for_result(path, key, 50)
                 self.assertFalse(private.exists())
 
     def test_invalid_external_cell_leaves_independent_results_available(self):
