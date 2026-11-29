@@ -1,0 +1,316 @@
+{
+  "base_commit": "848a08d",
+  "recorded": "2026-11-29",
+  "executor_comparison_before_unreferenced_sheet_optimization": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
+    "samples": [
+      {
+        "executor": "thread",
+        "rows": 100000,
+        "start_load": [
+          7.46630859375,
+          7.41796875,
+          7.16162109375
+        ],
+        "open_s": 4.7216111250018,
+        "edit_ms": [
+          5.5131660046754405,
+          1.6497079996042885
+        ],
+        "first_row_s": 0.9782076670016977,
+        "last_row_s": 10.83481954200397,
+        "store_skips": 1,
+        "max_batch": 103,
+        "median_publish_ms": 1.8961040004796814,
+        "max_publish_ms": 18.584166005894076,
+        "parent_peak_bytes": 120586240,
+        "child_peak_bytes": 0
+      },
+      {
+        "executor": "process",
+        "rows": 100000,
+        "start_load": [
+          6.380859375,
+          7.1650390625,
+          7.07568359375
+        ],
+        "open_s": 2.770834417002334,
+        "open_verified": true,
+        "edit_ms": [
+          7.227041998703498,
+          1.8777919976855628
+        ],
+        "first_row_s": 1.2589889170048991,
+        "last_row_s": 22.340684624999994,
+        "store_skips": 7,
+        "max_batch": 103,
+        "median_publish_ms": 3.0568130023311824,
+        "max_publish_ms": 34.86358400550671,
+        "parent_peak_bytes": 118161408,
+        "child_peak_bytes": 40108032
+      },
+      {
+        "executor": "process",
+        "rows": 100000,
+        "start_load": [
+          5.57666015625,
+          6.89306640625,
+          6.9794921875
+        ],
+        "open_s": 5.105162041996664,
+        "open_verified": false,
+        "edit_ms": [
+          18.171042000176385,
+          4.537875000096392
+        ],
+        "first_row_s": 0.05112662500323495,
+        "last_row_s": 37.21308066700294,
+        "store_skips": 6,
+        "max_batch": 103,
+        "median_publish_ms": 3.7119580010767095,
+        "max_publish_ms": 2536.3796669989824,
+        "parent_peak_bytes": 53870592,
+        "child_peak_bytes": 40845312
+      },
+      {
+        "executor": "thread",
+        "rows": 100000,
+        "start_load": [
+          12.47998046875,
+          8.76416015625,
+          7.67529296875
+        ],
+        "open_s": 4.0096092090025195,
+        "open_verified": true,
+        "edit_ms": [
+          3.598499999498017,
+          1.4924589995644055
+        ],
+        "first_row_s": 0.9935089580030763,
+        "last_row_s": 19.385119541999302,
+        "store_skips": 1,
+        "max_batch": 103,
+        "median_publish_ms": 3.133416499622399,
+        "max_publish_ms": 97.91149999364279,
+        "parent_peak_bytes": 119521280,
+        "child_peak_bytes": 0
+      },
+      {
+        "executor": "thread",
+        "rows": 100000,
+        "start_load": [
+          10.82861328125,
+          8.6708984375,
+          7.671875
+        ],
+        "open_s": 3.6626106670009904,
+        "open_verified": true,
+        "edit_ms": [
+          2.5378339996677823,
+          1.3539999999920838
+        ],
+        "first_row_s": 0.9416532080067554,
+        "last_row_s": 16.05417883300106,
+        "store_skips": 5,
+        "max_batch": 103,
+        "median_publish_ms": 2.6648749990272336,
+        "max_publish_ms": 21.06570900650695,
+        "parent_peak_bytes": 121094144,
+        "child_peak_bytes": 0
+      },
+      {
+        "executor": "process",
+        "rows": 100000,
+        "start_load": [
+          9.2119140625,
+          8.45703125,
+          7.62255859375
+        ],
+        "open_s": 3.70673954099766,
+        "open_verified": true,
+        "edit_ms": [
+          16.974291997030377,
+          2.3418749988195486
+        ],
+        "first_row_s": 0.9578396249999059,
+        "last_row_s": 19.810142249996716,
+        "store_skips": 5,
+        "max_batch": 103,
+        "median_publish_ms": 2.814812498399988,
+        "max_publish_ms": 20.47291700000642,
+        "parent_peak_bytes": 114688000,
+        "child_peak_bytes": 42106880
+      }
+    ],
+    "restart": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_value": 4799784,
+      "open_to_last_row_s": 20.807668500005093
+    },
+    "end_load": [
+      7.875,
+      8.0849609375,
+      7.5283203125
+    ]
+  },
+  "final_capacity_recheck": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
+    "samples": [
+      {
+        "executor": "thread",
+        "rows": 100000,
+        "start_load": [
+          3.63232421875,
+          6.22998046875,
+          6.86962890625
+        ],
+        "open_s": 2.202335249996395,
+        "open_verified": true,
+        "edit_ms": [
+          2.0232500028214417,
+          1.8894169988925569
+        ],
+        "first_row_s": 0.9389522499986924,
+        "last_row_s": 9.50037545899977,
+        "store_skips": 0,
+        "max_batch": 103,
+        "median_publish_ms": 1.6948545016930439,
+        "max_publish_ms": 6.267707998631522,
+        "parent_peak_bytes": 122814464,
+        "child_peak_bytes": 0
+      },
+      {
+        "executor": "process",
+        "rows": 100000,
+        "start_load": [
+          3.86767578125,
+          6.15283203125,
+          6.830078125
+        ],
+        "open_s": 2.404654459001904,
+        "open_verified": true,
+        "edit_ms": [
+          7.637708004040178,
+          2.9587499957415275
+        ],
+        "first_row_s": 1.018417541999952,
+        "last_row_s": 23.119157000000996,
+        "store_skips": 5,
+        "max_batch": 103,
+        "median_publish_ms": 2.290062500833301,
+        "max_publish_ms": 94.6971660014242,
+        "parent_peak_bytes": 114130944,
+        "child_peak_bytes": 40124416
+      }
+    ],
+    "restart": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_value": 4799784,
+      "open_to_last_row_s": 39.6573745420028
+    },
+    "end_load": [
+      7.013671875,
+      6.89013671875,
+      7.06787109375
+    ]
+  },
+  "final_rest_benchmark": {
+    "recorded_at_utc": "2026-11-29T17:59:35.716379+00:00",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "architecture": "arm64",
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
+    "cpu_count": 8,
+    "transport": "authenticated loopback REST",
+    "formula_chains": {
+      "16": {
+        "samples": 100,
+        "median_ms": 0.563,
+        "p95_ms": 1.707,
+        "expected": 16,
+        "p95_target_ms": 150
+      },
+      "64": {
+        "samples": 100,
+        "median_ms": 0.928,
+        "p95_ms": 2.4,
+        "expected": 64,
+        "p95_target_ms": 150
+      },
+      "128": {
+        "samples": 100,
+        "median_ms": 0.696,
+        "p95_ms": 2.475,
+        "expected": 128,
+        "p95_target_ms": 150
+      },
+      "129": {
+        "samples": 100,
+        "median_ms": 0.529,
+        "p95_ms": 1.949,
+        "expected": 129,
+        "p95_target_ms": 150
+      },
+      "edit_and_fresh_read": {
+        "samples": 100,
+        "median_ms": 4.985,
+        "p95_ms": 8.255
+      }
+    },
+    "limitations": [
+      "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+      "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+    ],
+    "dataset": {
+      "storage_fixture_cells": 390001,
+      "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+    },
+    "first_read_viewport": {
+      "samples": 1,
+      "median_ms": 2.068,
+      "p95_ms": 2.068
+    },
+    "os_cache_state": "uncontrolled",
+    "warm_viewport": {
+      "samples": 100,
+      "median_ms": 1.381,
+      "p95_ms": 2.123
+    },
+    "distant_viewport": {
+      "samples": 100,
+      "median_ms": 1.283,
+      "p95_ms": 1.885
+    },
+    "edit_acknowledgement": {
+      "samples": 100,
+      "median_ms": 1.339,
+      "p95_ms": 3.224
+    },
+    "dense_viewport": {
+      "samples": 100,
+      "median_ms": 8.002,
+      "p95_ms": 10.195
+    },
+    "large_disk_viewport": {
+      "samples": 100,
+      "median_ms": 1.912,
+      "p95_ms": 3.084
+    },
+    "database_bytes": 340951040,
+    "driver_peak_rss_bytes": 43941888,
+    "service_peak_rss_bytes": 98254848
+  },
+  "previous_first_viewport_ms": 127.157,
+  "qualification_notes": [
+    "Each capacity sample uses a new process and a copy of the same prepopulated workbook. Edit and row timings are engine measurements. REST measurements use authenticated loopback.",
+    "One fixture setup attempt exceeded the five-second verification deadline and was repeated. One measured process comparison also used the existing open fallback. The first thread comparison did not record the verification flag.",
+    "Host load varied. The process prototype hands pages back to the same writer and checks state on publication. It does not interrupt computation midway through a child page.",
+    "macOS arm64 with an uncontrolled OS file cache. Windows, Linux and cold-cache qualification remain open."
+  ]
+}

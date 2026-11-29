@@ -425,7 +425,26 @@ def _is_skip_sqlite_error(error: sqlite3.Error) -> bool:
     return any(word in text for word in ("locked", "busy", "readonly", "read-only", "full"))
 
 
-class Workbook:
+class CellReader:
+    """Cell and sheet lookups shared by a workbook and a calculation reader."""
+
+    def sheet(self, sheet):
+        require(isinstance(sheet,str) and bool(sheet), "INVALID_ARGUMENT", "Sheet must be a nonempty name or ID")
+        row = self.db.execute("SELECT id FROM sheets WHERE id=? OR name=? COLLATE NOCASE", (sheet, sheet)).fetchone()
+        require(row is not None, "SHEET_NOT_FOUND", "Sheet does not exist", 404)
+        return row[0]
+
+    def raw(self, sheet, row, col):
+        data = self.db.execute("SELECT source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col=?", (sheet, row, col)).fetchone()
+        if data is None:
+            return None
+        try:
+            return {"source": data[0], "kind": data[1], "style": json.loads(data[2])}
+        except (ValueError, TypeError) as error:
+            raise EngineError("INVALID_INPUT", "Invalid externally stored cell metadata") from error
+
+
+class Workbook(CellReader):
     def __init__(self, path, create=False, readonly=False, handler=None, *, cancel_event=None, repair=False, approved_code=(), store=True):
         create, readonly, store = boolean(create, "create"), boolean(readonly, "readonly"), boolean(store, "store")
         from .workbook_code import approval_store
@@ -446,9 +465,11 @@ class Workbook:
         self.lock = threading.RLock()
         self.undo, self.redo = [], []
         self.index = None
+        self._needs_mark = False
         self.unserved = set()
         self._calculators = []
         self.unverified_records=set()
+        self.worker = None
         self._calculation_jobs=None
         self._chart_jobs=None
         self._operation_jobs=None
@@ -582,6 +603,8 @@ class Workbook:
 
     def _close_temp_store(self, *, detach=True):
         if self._temp_store_dir is not None:
+            if self.worker is not None:
+                self.worker.release_private_store()
             if detach and self.db is not None:
                 try: self.db.execute("DETACH DATABASE dhcalc")
                 except sqlite3.Error: pass
@@ -606,6 +629,17 @@ class Workbook:
             for key in self.changes
             if key[0] not in ("table", "chart")
         }
+
+    def calculation_roots(self, cells):
+        """Keep roots for stored readers and for edited entries to unlink after commit."""
+        if self.worker is not None:
+            if self.index is not None:
+                sheets = {sheet for sheet, _, _ in cells}
+                referenced = {sheet for sheet in sheets if self.index.has_readers_on(sheet)}
+                cells = (key for key in cells if key[0] in referenced or key in self.index)
+            elif not self.store.has_precedents():
+                return []
+        return [(sheet, row, col, row, col) for sheet, row, col in cells]
 
     def store_write(self, work) -> bool:
         """Run work in a non-waiting transaction against self.store; returns False if skipped."""
@@ -685,7 +719,18 @@ class Workbook:
     def verify_file(self):
         _verify_destination(self.path,self.file_identity)
 
+    def start_calculation_worker(self):
+        from .calculation_worker import CalculationWorker
+        with self.lock:
+            if self.worker is None and self.store is not None:
+                worker = CalculationWorker(self)
+                worker.start()
+                self.worker = worker
+
     def close(self):
+        if self.worker is not None:
+            self.worker.close()
+            self.worker = None
         if self._query_jobs is not None:self._query_jobs.close()
         if self._operation_jobs is not None:self._operation_jobs.close()
         if self._calculation_jobs is not None:self._calculation_jobs.close()
@@ -889,6 +934,8 @@ class Workbook:
         if current != self.version:
             self.validate(deadline=deadline)
             self.version, self.epoch = current, str(uuid.uuid4())
+            if self.worker is not None:
+                self.worker.wake()
             self.undo.clear()
             self.redo.clear()
             self.reset_calculation()
@@ -961,29 +1008,19 @@ class Workbook:
                     "undo": self.undo[-1][0] if self.undo else None, "redo": self.redo[-1][0] if self.redo else None,
                     "storage": "stored", "calculation": "evaluated_on_read", "format_version": self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]}
 
-    def sheet(self, sheet):
-        require(isinstance(sheet,str) and bool(sheet), "INVALID_ARGUMENT", "Sheet must be a nonempty name or ID")
-        row = self.db.execute("SELECT id FROM sheets WHERE id=? OR name=? COLLATE NOCASE", (sheet, sheet)).fetchone()
-        require(row is not None, "SHEET_NOT_FOUND", "Sheet does not exist", 404)
-        return row[0]
-
-    def raw(self, sheet, row, col):
-        data = self.db.execute("SELECT source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col=?", (sheet, row, col)).fetchone()
-        if data is None:
-            return None
-        try:
-            return {"source": data[0], "kind": data[1], "style": json.loads(data[2])}
-        except (ValueError, TypeError) as error:
-            raise EngineError("INVALID_INPUT", "Invalid externally stored cell metadata") from error
-
     def ready(self, *, settle=True):
         if self.store is None:
             return
         if self.index is None:
             self.index = DependentsIndex(self.store.precedents())
+            self._needs_mark = True
+        if self._needs_mark:
             roots = self.store.roots()
             if roots:
-                self._mark_roots(roots, settle=settle and not self.db.in_transaction)
+                self._mark_roots(roots, settle=False)
+            self._needs_mark = False
+            if roots and settle and not self.db.in_transaction:
+                self.settle()
 
     def _mark_roots(self, roots, *, settle=True):
         if roots:
@@ -996,6 +1033,11 @@ class Workbook:
 
     def mark(self, roots=None):
         if self.store is None or self.distrusted:
+            return
+        if self.worker is not None:
+            # The commit already recorded the roots. The worker or the next
+            # managed reader must mark them before using a stored value.
+            self._needs_mark = True
             return
         if self.index is None:
             self.ready(settle=True)
@@ -1035,7 +1077,9 @@ class Workbook:
         self.index = None
         self.unserved.clear()
 
-    def flush_results(self, batch=None) -> bool:
+    def flush_results(self, batch=None, *, prepared_digests=None) -> bool:
+        """Publish results under the index cap. A worker supplies a bounded batch
+        and its digests after checking its input state under the workbook lock."""
         if batch is None:
             calculators = self._calculators
             self._calculators = []
@@ -1049,7 +1093,7 @@ class Workbook:
         if not items or self.store is None or self.distrusted:
             return False
         self.ready()
-        if STORE_WRITE_SECONDS <= 0 or len(self.index) >= STORED_FORMULA_LIMIT:
+        if (prepared_digests is None and STORE_WRITE_SECONDS <= 0) or len(self.index) >= STORED_FORMULA_LIMIT:
             return False
         deadline = time.monotonic() + STORE_WRITE_SECONDS
         written = []
@@ -1064,7 +1108,7 @@ class Workbook:
             seen_new = set()
             base_count = len(self.index)
             to_write = []
-            pending_digests = []
+            pending_digests = [] if prepared_digests is None else prepared_digests
 
             def _ensure_for_rect(sheet_id, r1, r2, item_digests, item_known):
                 known = known_digests.setdefault(sheet_id, set())
@@ -1096,25 +1140,26 @@ class Workbook:
                 return True
 
             for key, value, rects in items:
-                if time.monotonic() >= deadline:
+                if prepared_digests is None and time.monotonic() >= deadline:
                     break
                 is_new = key not in self.index and key not in seen_new
                 if is_new and base_count + added >= STORED_FORMULA_LIMIT:
                     break
-                item_digests = []
-                item_known = set()
-                if not _ensure_for_rect(key[0], key[1], key[1], item_digests, item_known):
-                    break
-                ok = True
-                for p_sheet, r1, _c1, r2, _c2 in rects:
-                    if not _ensure_for_rect(p_sheet, r1, r2, item_digests, item_known):
-                        ok = False
+                if prepared_digests is None:
+                    item_digests = []
+                    item_known = set()
+                    if not _ensure_for_rect(key[0], key[1], key[1], item_digests, item_known):
                         break
-                if not ok:
-                    break
-                pending_digests.extend(item_digests)
-                for sid, blk in item_known:
-                    known_digests.setdefault(sid, set()).add(blk)
+                    ok = True
+                    for p_sheet, r1, _c1, r2, _c2 in rects:
+                        if not _ensure_for_rect(p_sheet, r1, r2, item_digests, item_known):
+                            ok = False
+                            break
+                    if not ok:
+                        break
+                    pending_digests.extend(item_digests)
+                    for sid, blk in item_known:
+                        known_digests.setdefault(sid, set()).add(blk)
                 to_write.append((key, value, rects))
                 written.append((key, rects))
                 if is_new:
@@ -1129,6 +1174,8 @@ class Workbook:
         try:
             committed = self.store_write(_work)
         except Exception:
+            if prepared_digests is not None:
+                raise
             self.store_skips += 1
             return False
         if not committed or not written:
@@ -1800,6 +1847,10 @@ class Workbook:
                     raise EngineError("JOB_NOT_FOUND","Import stage is unavailable; prepare the workbook again",404,operation_id=operation)
                 # Also before any transaction or write, after the stored receipts were consulted: rejected, naming the operation.
                 if self.readonly: raise EngineError("READ_ONLY", "Workbook is open read-only", 403, operation_id=operation)
+                if self.worker is not None:
+                    # Release cursors on the worker's read connection before
+                    # this operation needs SQLite's exclusive commit lock.
+                    self.worker.wake()
                 self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged else 5)
                 self.bulk_loaded = 0
                 self.refresh(deadline=self.deadline)
@@ -2148,8 +2199,9 @@ class Workbook:
                         if digest_updates:
                             self.store.set_digests(digest_updates)
                         if cell_changes:
-                            cell_roots = [(s, r, c, r, c) for s, r, c in cell_changes]
-                            self.store.add_roots(cell_roots)
+                            cell_roots = self.calculation_roots(cell_changes)
+                            if cell_roots:
+                                self.store.add_roots(cell_roots)
                             for key in cell_changes:
                                 self.store.delete_formula(key)
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
@@ -2164,6 +2216,8 @@ class Workbook:
                 self.db.execute("COMMIT")
                 in_transaction = False
                 self._remember_marks()
+                if self.worker is not None:
+                    self.worker.wake()
                 if emptied_distrust:
                     self.distrusted = False
                 if upgraded:

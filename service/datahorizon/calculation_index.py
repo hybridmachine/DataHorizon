@@ -322,6 +322,11 @@ class DependentsIndex:
     def __len__(self) -> int:
         return len(self._edges)
 
+    def has_readers_on(self, sheet_id: str) -> bool:
+        """Whether any indexed formula reads a cell or a range on this sheet."""
+        sheet = self._sheet_to_num.get(sheet_id)
+        return sheet in self._single_by_block or sheet in self._col_trees or sheet in self._wide_trees
+
     def __contains__(self, key) -> bool:
         snum = self._sheet_to_num.get(key[0])
         if snum is None:

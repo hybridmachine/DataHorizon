@@ -255,6 +255,9 @@ class CalculationStore:
             if sheet_id is not None and p_sheet is not None:
                 yield (sheet_id, row, col), (p_sheet, r1, c1, r2, c2)
 
+    def has_precedents(self) -> bool:
+        return self.db.execute(f"SELECT 1 FROM {self.schema}.dh_calc_precedents LIMIT 1").fetchone() is not None
+
     def formula_count(self) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self.schema}.dh_calc_results").fetchone()[0]
 

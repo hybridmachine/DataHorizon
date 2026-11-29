@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Recovery tests observe the SQLite result store without triggering a calculation."""
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+from calculation_fixture import create_fixture, expected_value
+from datahorizon.calculation_worker import CalculationWorker
+from datahorizon.calculation_store import CalculationStore
+from datahorizon.client import LocalService
+from datahorizon.engine import EngineError, Workbook
+from test_format_v9 import make_downgraded_v8
+
+
+def edit_first(book, source):
+    return book.mutate(dict(action="edit", operation_id=uuid.uuid4().hex,
+                            expected_state=book.state(), sheet="Sheet1",
+                            cells=[dict(row=1, col=1, source=source)]))
+
+
+class CalculationWorkerTests(unittest.TestCase):
+    def wait_for_result(self, path, key, expected):
+        with closing(sqlite3.connect(path)) as db:
+            store = CalculationStore(db, "main")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                result = store.result(key)
+                if result == (True, expected):
+                    return
+                time.sleep(.01)
+            self.fail(f"Expected stored {expected} at {key}, last observed {result}")
+
+    def test_idle_service_recovers_running_total_after_committed_invalidation(self):
+        rows = 512
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "total.dhwb"
+            sheet = create_fixture(path, rows)["data"]
+            key = sheet, rows, 10
+            total = expected_value(rows, "Sheet1", rows, 10)
+            with closing(Workbook(path)) as book:
+                for first in range(1, rows + 1, 64):
+                    book.read(sheet, dict(r1=first, r2=first+63, c1=10, c2=10))
+                self.assertEqual(book.store.result(key), (True, total))
+
+            child = subprocess.run([sys.executable, __file__, "--child", str(path), "before"], timeout=10)
+            self.assertEqual(child.returncode, 73)
+            with closing(sqlite3.connect(path)) as db:
+                store = CalculationStore(db, "main")
+                self.assertEqual(store.roots(), [])
+                self.assertEqual(store.result(key), (False, None))
+
+            with LocalService() as client, client.open(path) as managed:
+                self.wait_for_result(path, key, total + 9)
+                managed.set(1, 1, "21")
+                self.wait_for_result(path, key, total + 20)
+
+    def test_kill_after_first_worker_batch_resumes_remaining_chain(self):
+        rows = 1536
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "partial.dhwb"
+            sheet = create_fixture(path, rows)["data"]
+            child = subprocess.run([sys.executable, __file__, "--child", str(path), "during"], timeout=15)
+            self.assertEqual(child.returncode, 74)
+            with closing(sqlite3.connect(path)) as db:
+                store = CalculationStore(db, "main")
+                self.assertEqual(store.result((sheet, 1, 10)), (True, 10))
+                self.assertEqual(store.result((sheet, rows, 10)), (False, None))
+            with closing(Workbook(path)) as book:
+                book.start_calculation_worker()
+                self.wait_for_result(path, (sheet, rows, 10), expected_value(rows, "Sheet1", rows, 10) + 9)
+
+    def test_newer_edit_wins_between_evaluation_and_publication(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"race.dhwb", create=True)) as book:
+            sheet = book.sheet("Sheet1")
+            edit_first(book, "=1+1")
+            evaluated, resume = threading.Event(), threading.Event()
+            publish = CalculationWorker.publish
+            writes = []
+            write = book.store.write
+            def record(items):
+                writes.extend(value for key, value, _ in items if key == (sheet, 1, 1))
+                write(items)
+            def paused(worker, state, batch, digests):
+                evaluated.set()
+                if not resume.wait(5):
+                    raise TimeoutError("Test did not release worker")
+                return publish(worker, state, batch, digests)
+            with patch.object(CalculationWorker, "publish", paused), patch.object(book.store, "write", record):
+                book.start_calculation_worker()
+                try:
+                    self.assertTrue(evaluated.wait(3))
+                    receipt = edit_first(book, "=3+4")
+                    with book.lock:
+                        self.assertFalse(book.store.result((sheet, 1, 1))[0])
+                finally:
+                    resume.set()
+                self.wait_for_result(book.path, (sheet, 1, 1), 7)
+                with book.lock:
+                    self.assertEqual(set(writes), {7})
+                    self.assertEqual(book.state(), receipt["state"])
+                    self.assertEqual(len(book.undo), 2)
+                    self.assertEqual(book.db.execute("SELECT count(*) FROM operations").fetchone()[0], 2)
+
+    def test_immediate_cached_read_undo_and_structural_edit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"changes.dhwb"
+            sheet = create_fixture(path, 160)["data"]
+            key = (sheet, 160, 10)
+            total = expected_value(160, "Sheet1", 160, 10)
+            with closing(Workbook(path)) as book:
+                book.start_calculation_worker()
+                self.wait_for_result(path, key, total)
+                with book.lock:
+                    edit_first(book, "5")
+                    response = book.read(sheet, dict(r1=160, r2=160, c1=10, c2=10, calculation="cached"))
+                    self.assertEqual(response["cells"][0]["calculation"], "pending")
+                self.wait_for_result(path, key, total + 4)
+                book.mutate(dict(action="undo", operation_id=uuid.uuid4().hex, expected_state=book.state()))
+                self.wait_for_result(path, key, total)
+                book.mutate(dict(action="rows_insert", sheet=sheet, start=1, count=1,
+                                 operation_id=uuid.uuid4().hex, expected_state=book.state()))
+                self.wait_for_result(path, (sheet, 161, 10), total)
+
+    def test_locked_store_retries_and_readonly_work_uses_private_store(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"locked.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                sheet = book.sheet("Sheet1")
+                edit_first(book, "=6*7")
+                with closing(sqlite3.connect(path)) as reader:
+                    reader.execute("BEGIN")
+                    reader.execute("SELECT * FROM dh_meta").fetchall()
+                    book.start_calculation_worker()
+                    deadline = time.monotonic()+3
+                    while not book.store_skips and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertGreater(book.store_skips, 0)
+                self.wait_for_result(path, (sheet, 1, 1), 42)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE cells SET source='=2+3'")
+            before = path.read_bytes()
+            with closing(Workbook(path, readonly=True)) as book:
+                book.start_calculation_worker()
+                self.wait_for_result(Path(book._temp_store_dir)/"calc.sqlite", (sheet, 1, 1), 5)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_direct_write_during_evaluation_discards_batch(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"direct.dhwb", create=True)) as book:
+            sheet = book.sheet("Sheet1")
+            edit_first(book, "=1+1")
+            publish = CalculationWorker.publish
+            attempted = []
+            def edit_once(worker, state, batch, digests):
+                if not attempted:
+                    with closing(sqlite3.connect(book.path)) as direct, direct:
+                        direct.execute("UPDATE cells SET source='=3+5' WHERE row=1 AND col=1")
+                attempted.append(batch[0][1])
+                return publish(worker, state, batch, digests)
+            with patch.object(CalculationWorker, "publish", edit_once):
+                book.start_calculation_worker()
+                self.wait_for_result(book.path, (sheet, 1, 1), 8)
+                self.assertEqual(attempted, [2, 8])
+                with book.lock:
+                    self.assertEqual(book.undo, [])
+                    self.assertEqual(book.db.execute("SELECT count(*) FROM operations").fetchone()[0], 1)
+
+    def test_legacy_private_results_follow_first_managed_upgrade(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"legacy.dhwb"
+            make_downgraded_v8(path)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE cells SET source='=6*7',kind='auto'")
+            with closing(Workbook(path)) as book:
+                key = book.sheet("Sheet1"), 1, 1
+                private = Path(book._temp_store_dir)
+                book.start_calculation_worker()
+                self.wait_for_result(private/"calc.sqlite", key, 42)
+                edit_first(book, "=7*7")
+                self.wait_for_result(path, key, 49)
+                self.assertFalse(private.exists())
+
+    def test_invalid_external_cell_leaves_independent_results_available(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"invalid.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                sheet = book.sheet("Sheet1")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,1,?,?,'formula')",
+                               [(sheet, 1, "invalid"), (sheet, 2, "=A1"), (sheet, 3, "=3+5")])
+            with closing(Workbook(path)) as book:
+                book.start_calculation_worker()
+                self.wait_for_result(path, (sheet, 1, 3), 8)
+                with self.assertRaises(EngineError) as failure:
+                    book.read(sheet, dict(r1=1, r2=1, c1=2, c2=2))
+                self.assertEqual(failure.exception.body["code"], "INVALID_INPUT")
+
+    def test_required_hook_sees_transaction_and_rollback_keeps_stored_value(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"hook.dhwb", create=True)) as book:
+            sheet = book.sheet("Sheet1")
+            book.mutate(dict(action="edit", operation_id=uuid.uuid4().hex, expected_state=book.state(),
+                             cells=[dict(row=1, col=1, source="2"), dict(row=1, col=2, source="=A1*2")]))
+            book.start_calculation_worker()
+            self.wait_for_result(book.path, (sheet, 1, 2), 4)
+            handler = Path(temp)/"reject.py"
+            handler.write_text("def on_change(ctx, changes):\n"
+                               "    raise ValueError('saw ' + str(ctx.value('Sheet1', 1, 2)))\n")
+            book.handler = str(handler)
+            state = book.state()
+            with self.assertRaises(EngineError) as failure:
+                edit_first(book, "10")
+            self.assertEqual(failure.exception.body["code"], "HOOK_FAILED")
+            self.assertIn("saw 20", str(failure.exception))
+            with book.lock:
+                self.assertEqual(book.state(), state)
+                self.assertEqual(book.store.result((sheet, 1, 2)), (True, 4))
+
+    def test_unreferenced_sheet_skips_roots_but_cross_sheet_range_invalidates(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"sheets.dhwb", create=True)) as book:
+            def apply(action, **args):
+                book.mutate(dict(action=action, operation_id=uuid.uuid4().hex, expected_state=book.state(), **args))
+            apply("sheet_add", name="Report")
+            edit_first(book, "2")
+            apply("edit", sheet="Report", cells=[dict(row=1, col=1, source="=SUM(Sheet1!A1:A5)")])
+            key = (book.sheet("Report"), 1, 1)
+            book.start_calculation_worker()
+            self.wait_for_result(book.path, key, 2)
+            with book.lock:
+                apply("edit", sheet="Report", cells=[dict(row=1, col=2, source="123")])
+                self.assertEqual(book.store.roots(), [])
+                edit_first(book, "9")
+                cached = book.read("Report", dict(r1=1, r2=1, c1=1, c2=1, calculation="cached"))
+                self.assertEqual(cached["cells"][0]["calculation"], "pending")
+            self.wait_for_result(book.path, key, 9)
+
+    def test_close_while_holding_workbook_lock_stops_worker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            book = Workbook(Path(temp)/"close.dhwb", create=True)
+            entered = threading.Event()
+            calculate = CalculationWorker.calculate
+            def started(worker):
+                entered.set()
+                calculate(worker)
+            with book.lock, patch.object(CalculationWorker, "calculate", started):
+                book.start_calculation_worker()
+                self.assertTrue(entered.wait(2))
+                worker = book.worker
+                book.close()
+            self.assertFalse(worker.thread.is_alive())
+
+
+def crash_child(path, point):
+    book = Workbook(Path(path))
+    edit_first(book, "10")
+    if point == "during":
+        publish = CalculationWorker.publish
+        def kill_after_publication(worker, state, batch, digests):
+            if publish(worker, state, batch, digests):
+                os._exit(74)
+        with patch.object(CalculationWorker, "publish", kill_after_publication):
+            book.start_calculation_worker()
+            book.worker.thread.join(10)
+        raise AssertionError("Worker did not reach the crash point")
+    os._exit(73)  # Simulated process death after COMMIT, before any result publication.
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--child"]:
+        crash_child(*sys.argv[2:])
+    else:
+        unittest.main()

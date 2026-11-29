@@ -4,6 +4,30 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Calculation stage 4 — recoverable background worker, November 29, 2026
+
+The first [stage 4 milestone](calculation-stage-4-plan.md) runs a service
+thread for each managed workbook. Opening a workbook or committing an edit
+wakes the worker. After invalidation, a missing result for a stored formula
+input identifies unfinished work across process restarts, including when the
+last invalidation root has already been cleared. This uses native format v9.
+Managed readers must mark committed roots before serving a cached result.
+
+The worker scans input coordinates in pages and uses stored precedents'
+values during evaluation. It checks the workbook state and SQLite data version
+before publishing completed results through the workbook's transaction owner.
+Read-only and older-format sessions use the existing private calculation store.
+A snapshot lock delays publication, and a superseding edit interrupts the
+worker. Direct SQLite changes observed at refresh invalidate results through
+the existing digest checks. Calculation writes preserve revision, history and
+operation receipts.
+
+This milestone uses stage 3's storable formula set and index cap. Each wake
+starts discovery at the first sheet. Fresh/visible-range prioritization,
+session-clock semantics, status and wait across clients, snapshot-consumer
+coordination and generation-driven Qt refresh are subsequent stage 4 work.
+The public read contract is still `evaluated_on_read`.
+
 ## Calculation stage 3 (native v9 calculation store, freshness and serving) — November 24, 2026
 
 Stage 3 of the [calculation design](calculation-design.md) is built across three
