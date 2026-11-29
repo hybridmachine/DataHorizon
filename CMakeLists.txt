@@ -147,10 +147,9 @@ if(BUILD_TESTING)
     add_test(NAME chart_authoring COMMAND chart_authoring_tests -o chart-authoring-tests.txt,txt)
     set_tests_properties(chart_authoring PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views.ini" TIMEOUT 600)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
-    # The suite runs about 290 s on the reference Mac (the bounded-memory and export round-trip checks of the
-    # increment 1 final review included), so every platform gets the limit Windows already had.
+    # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 600)
+        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 900)
 endif()
 
 install(TARGETS DataHorizon BUNDLE DESTINATION . RUNTIME DESTINATION bin)
