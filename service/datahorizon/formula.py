@@ -20,7 +20,7 @@ TOKEN = re.compile(
     rf'\s*(?:(?P<ref>{REF})(?![A-Za-z_0-9]|\s*\()|'
     r'(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|'
     r'(?P<string>"(?:[^"]|"")*")|(?P<error>\#REF!)|'
-    r'(?P<name>[A-Za-z_][A-Za-z_0-9]*)|(?P<op><=|>=|<>|[+*/^&(),:=<>-]))'
+    r'(?P<name>[A-Za-z_][A-Za-z_0-9]*)|(?P<op><=|>=|<>|[+*/%^&(),:=<>-]))'
 )
 ADDRESS = re.compile(r"(\$?)([A-Za-z]{1,3})(\$?)([1-9][0-9]*)\Z")
 QUOTED_TOKEN = re.compile(r''' "(?:[^"]|"")*" | '(?:[^']|'')*' ''', re.VERBOSE)
@@ -683,13 +683,21 @@ class Parser:
         else:
             raise FormulaError("#VALUE!", "Incomplete formula")
         precedence = {"=": 5, "<>": 5, "<": 5, ">": 5, "<=": 5, ">=": 5,
-                      "&": 7, "+": 10, "-": 10, "*": 20, "/": 20, "^": 40, ":": 50}
+                      "&": 7, "+": 10, "-": 10, "*": 20, "/": 20, "^": 40, "%": 45, ":": 50}
+        postfix_depth = depth
         while self.tokens[self.pos][1] in precedence:
             op = self.tokens[self.pos][1]
             power = precedence[op]
             if power < minimum:
                 break
             self.take()
+            if op == "%":
+                postfix_depth += 1
+                if postfix_depth > 128:
+                    raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
+                node = ("unary", "%", node)
+                continue
+            postfix_depth = depth
             right = self.expression(power if op == "^" else power + 1, depth + 1)
             node = ("range" if op == ":" else "binary", op, node, right)
             if self.spans is not None and op == ":":
@@ -1517,6 +1525,8 @@ class Calculator:
             return self.cell(*self.reference(node[1], sheet))
         if kind == "unary":
             value = numeric(self.evaluate(node[2], sheet))
+            if node[1] == "%":
+                return value / 100
             return -value if node[1] == "-" else value
         if kind == "range":
             # Read for its first error, as when a list of the values was built, but give only the rectangle.

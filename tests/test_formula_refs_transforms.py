@@ -166,6 +166,7 @@ class MoveFallbackTests(unittest.TestCase):
 
     def test_postfix_percent_no_longer_blocks_a_move(self):
         self.assertEqual(move_references("=A1%+1", "Sheet1", "Sheet1", (1, 1, 2, 2), 3, 0), "=A4%+1")
+        self.assertEqual(move_references("=IFS(A1%>0,1)", "Sheet1", "Sheet1", (1, 1, 2, 2), 3, 0), "=IFS(A4%>0,1)")
 
     def test_untokenizable_formula_raises_unmaintainable(self):
         with self.assertRaises(Unmaintainable):

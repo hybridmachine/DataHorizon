@@ -135,7 +135,7 @@ class SheetTests(unittest.TestCase):
 
     def test_duplicate_ignores_unsupported_formulas_on_other_sheets(self):
         self.apply("sheet_add",name="Other")
-        self.apply(sheet="Other",cells=[{"row":1,"col":1,"source":"=Sheet1!A1%+1"}])
+        self.apply(sheet="Other",cells=[{"row":1,"col":1,"source":"=Sheet1!A1 ` 1"}])
         self.apply(cells=[{"row":1,"col":1,"source":"7"}])
         self.apply("sheet_duplicate",name="Copy")
         self.assertEqual(self.book.read("Copy",{})["cells"][0]["value"],7)

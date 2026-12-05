@@ -102,7 +102,7 @@ def native_to_ods(source,bounds=None,sheet_names=None):
         if kind=="binary":
             require(item[1]!="^","UNSUPPORTED_FORMULA","ODS power precedence is outside this formula tier")
             return "("+render(item[2])+item[1]+render(item[3])+")"
-        if kind=="unary": return "("+item[1]+render(item[2])+")"
+        if kind=="unary": return "("+render(item[2])+"%)" if item[1]=="%" else "("+item[1]+render(item[2])+")"
         if kind=="range":
             require(item[2][0]==item[3][0]=="ref","UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
             inherited=split_ref(item[2][1])[0]
