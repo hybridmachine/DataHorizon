@@ -386,6 +386,7 @@ private:
     bool m_pointDragPrependComma = false;
     bool m_pointDragAfterColon = false;
     QString m_pointDragSheetId;
+    QString m_pointDragBaseText;
     QPoint m_pointDragPressGlobal;
     QPoint m_pointDragLastGlobal;
     QString m_formulaOriginSheet;

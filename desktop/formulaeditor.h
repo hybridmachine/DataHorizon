@@ -44,7 +44,7 @@ public:
         setMaxLength(65536);m_completer->setWidget(this);m_completer->setModel(m_names);m_completer->setCaseSensitivity(Qt::CaseInsensitive);m_completer->setCompletionMode(QCompleter::PopupCompletion);m_completer->setMaxVisibleItems(8);m_completer->popup()->setAccessibleName(tr("Formula function suggestions"));
         m_hint->setObjectName("formulaArgumentHint");m_hint->setTextFormat(Qt::PlainText);m_hint->setWordWrap(true);m_hint->setMaximumWidth(600);m_hint->setMargin(5);m_hint->setAccessibleName(tr("Formula argument hint"));m_hint->setAttribute(Qt::WA_ShowWithoutActivating);m_hint->hide();
         connect(m_completer,qOverload<const QString &>(&QCompleter::activated),this,[this](const QString &name){completeFunction(name);});
-        connect(this,&QLineEdit::textChanged,this,[this]{updateSyntax();});connect(this,&QLineEdit::cursorPositionChanged,this,[this]{updateSyntax();});
+        connect(this,&QLineEdit::textChanged,this,[this]{if(!m_updating)updateSyntax();});connect(this,&QLineEdit::cursorPositionChanged,this,[this]{if(!m_updating)updateSyntax();});
         connect(this,&QLineEdit::textEdited,this,[this]{updateAssistance(true);});connect(this,&QLineEdit::cursorPositionChanged,this,[this]{updateAssistance(false);});
     }
     void setCatalog(const QJsonObject &catalog){m_functions={};QStringList names;for(const auto &value:catalog["functions"].toArray()){const auto f=value.toObject();const auto name=f["name"].toString();if(!name.isEmpty()){m_functions[name]=f;names.append(name);}}names.sort();m_names->setStringList(names);dismissAssistance();}
@@ -56,7 +56,10 @@ public:
     std::function<void(int,int,int)> referenceCycled;
     bool isProgrammaticEdit()const{return m_updating;}
     void replaceSpanProgrammatically(int start,int length,const QString &replacement){
-        m_updating=true;setCursorPosition(0);setSelection(start,length);insert(replacement);m_updating=false;updateAssistance(false);
+        m_updating=true;setCursorPosition(0);setSelection(start,length);insert(replacement);m_updating=false;updateSyntax();updateAssistance(false);
+    }
+    void setCursorPositionProgrammatically(int pos){
+        m_updating=true;setCursorPosition(pos);m_updating=false;updateSyntax();
     }
     void undoProgrammatically(){m_updating=true;undo();m_updating=false;}
     FormulaSyntaxCues syntaxCues()const{return m_syntax;}
@@ -73,7 +76,7 @@ public:
     bool completeFunction(const QString &name){
         if(!editableFormula() || !m_functions.contains(name))return false;const auto context=formulaCursorContext(text(),cursorPosition());if(context.start<0 || context.quoted)return false;
         const auto suffix=text().mid(context.end);const auto insertion=name+(suffix.trimmed().startsWith('(')?QString():QString("("));
-        m_updating=true;setSelection(context.start,context.end-context.start);insert(insertion);m_updating=false;m_completer->popup()->hide();updateAssistance(false);return true;
+        m_updating=true;setSelection(context.start,context.end-context.start);insert(insertion);m_updating=false;m_completer->popup()->hide();updateSyntax();updateAssistance(false);return true;
     }
     bool cycleReference(){
         if(!editableFormula())return false;
@@ -86,7 +89,7 @@ public:
         if(text().size()-change.length+change.replacement.size()>maxLength() || (text().left(change.start)+change.replacement+text().mid(change.start+change.length)).toUtf8().size()>65536)return false;
         dismissAssistance();m_updating=true;setCursorPosition(0);setSelection(change.start,change.length);insert(change.replacement);m_updating=false;
         if(referenceCycled)referenceCycled(change.start,change.length,change.replacement.size());
-        updateAssistance(false);return true;
+        updateSyntax();updateAssistance(false);return true;
     }
     void updateAssistance(bool suggestions){
         if(m_updating)return;if(!editableFormula()){dismissAssistance();return;}const auto context=formulaCursorContext(text(),cursorPosition());QString hint;

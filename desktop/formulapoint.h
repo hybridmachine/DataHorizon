@@ -78,12 +78,7 @@ inline ScanState scanPrefix(const QString &text, int limit) {
         }
     }
     state.inQuotes = !quote.isNull();
-    for (auto it = parenIsFunction.crbegin(); it != parenIsFunction.crend(); ++it) {
-        if (*it) {
-            state.inFunctionCall = true;
-            break;
-        }
-    }
+    state.inFunctionCall = !parenIsFunction.isEmpty() && parenIsFunction.last();
     return state;
 }
 
@@ -162,7 +157,7 @@ inline FormulaPointSlot formulaPointSlot(const QString &text,
             start = 1;
             --length;
         }
-        if (start < 1 || length < 0 || start + length > text.size()) return {};
+        if (start < 1 || length <= 0 || start + length > text.size()) return {};
         const auto state = FormulaPointDetail::scanPrefix(text, start);
         if (state.inQuotes) return {};
         bool afterColon = false;
@@ -234,4 +229,24 @@ inline QString formatPointReference(const QString &originSheetId,
         return QStringLiteral("'") + escaped + QStringLiteral("'!") + range;
     }
     return targetSheetName + QStringLiteral("!") + range;
+}
+
+// Returns the unescaped sheet name qualifying the cell immediately before ':',
+// or an empty string if the left endpoint is unqualified (origin sheet).
+inline QString colonLeftSheetName(const QString &text, int pos) {
+    int idx = 0;
+    if (FormulaPointDetail::previousNonSpace(text, pos, &idx) != QLatin1Char(':') || idx < 2) {
+        return {};
+    }
+    const QString left = text.left(idx - 1).trimmed();
+    static const QRegularExpression leftRef(
+        QStringLiteral("(?:(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z_0-9]*))!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*$"));
+    const auto match = leftRef.match(left);
+    if (!match.hasMatch()) return {};
+    if (!match.captured(1).isEmpty()) {
+        QString sheet = match.captured(1);
+        sheet.replace(QStringLiteral("''"), QStringLiteral("'"));
+        return sheet;
+    }
+    return match.captured(2);
 }

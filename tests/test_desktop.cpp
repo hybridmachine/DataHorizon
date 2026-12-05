@@ -2342,6 +2342,16 @@ private slots:
         QVERIFY(comma.prependComma);
         FormulaPointSpan liveTop{true, 1, 2, "s1", 1, 1, 1, 1};
         QCOMPARE(formulaPointSlot("=A1", 3, -1, 0, liveTop, false, true, "s1").kind, FormulaPointSlot::Kind::ReplaceLive);
+        // Nested grouping parens inside a function call must NOT append comma on Ctrl/Cmd+Click.
+        FormulaPointSpan liveGrouped{true, 6, 2, "s1", 1, 1, 1, 1};
+        QCOMPARE(formulaPointSlot("=SUM((A1", 8, -1, 0, liveGrouped, false, true, "s1").kind, FormulaPointSlot::Kind::ReplaceLive);
+        QCOMPARE(formulaPointSlot("=SUM((A1", 8, -1, 0, {}, false, true, "s1").kind, FormulaPointSlot::Kind::None);
+        // Selecting only the leading '=' must not allow insertion.
+        QCOMPARE(formulaPointSlot("=A1", 1, 0, 1).kind, FormulaPointSlot::Kind::None);
+        // colonLeftSheetName inspects sheet qualifier before ':'.
+        QCOMPARE(colonLeftSheetName("=SUM(A1:", 8), QString());
+        QCOMPARE(colonLeftSheetName("=SUM(Sheet2!A1:", 15), QString("Sheet2"));
+        QCOMPARE(colonLeftSheetName("=SUM('Sales ''26'!$B$2:", 23), QString("Sales '26"));
         // Explicit selection replaces operand without overwriting '='.
         const auto sel = formulaPointSlot("=SUM(A1:B2)", 10, 5, 5);
         QCOMPARE(sel.kind, FormulaPointSlot::Kind::ReplaceSelection);
@@ -2555,6 +2565,47 @@ private slots:
         QTest::keyClick(source,Qt::Key_Escape);
         QCOMPARE(model->sheet(),sheet1);QCOMPARE(tabs->currentIndex(),0);
         QCOMPARE(grid->currentIndex(),model->index(4,3));QCOMPARE(edits.count(),1);
+
+        // Unmodified formula: switching to Sheet2 then clicking at a non-operand position clears cross-sheet mode cleanly without locking grid editing.
+        grid->setCurrentIndex(model->index(3,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();source->setCursorPosition(5); // after "=SUM("
+        tabs->setCurrentIndex(1);QCOMPARE(model->sheet(),sheet2);QVERIFY(!source->isModified());
+        source->setCursorPosition(source->text().size()); // non-operand position after ')'
+        clickCell(1,1);
+        QCOMPARE(grid->currentIndex(),model->index(1,1));
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        QVERIFY(grid->findChild<QLineEdit *>()!=nullptr);
+        QTest::keyClick(grid->findChild<QLineEdit *>(),Qt::Key_Escape);
+
+        // Switching back to origin sheet and clicking a non-operand cell commits and selects the clicked cell on the origin sheet.
+        tabs->setCurrentIndex(0);grid->setCurrentIndex(model->index(5,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(");
+        tabs->setCurrentIndex(1);clickCell(0,0);QCOMPARE(source->text(),QString("=SUM(Sheet2!A1"));
+        tabs->setCurrentIndex(0);QTest::keyClicks(source,")");
+        clickCell(0,4);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),7,10000);
+        QCOMPARE(model->sheet(),sheet1);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(),QString("10"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(0,4),5000);
+
+        // Non-operand in-cell edit does not silently discard draft when clicking a sheet tab (prompts resolveDraft).
+        grid->setCurrentIndex(model->index(6,3));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        auto *nonOpEditor=grid->findChild<QLineEdit *>();QVERIFY(nonOpEditor);
+        nonOpEditor->setFocus();QTest::keyClicks(nonOpEditor,"=1+2");
+        answerNextDialog(QMessageBox::Cancel);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(tabs->currentIndex(),0);QCOMPARE(source->text(),QString("=1+2"));QVERIFY(source->isModified());
+        QTest::keyClick(source,Qt::Key_Escape);
+
+        // afterColon (=SUM(A1:) blocks cross-sheet switching (prompts resolveDraft instead of producing 3D range).
+        grid->setCurrentIndex(model->index(6,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(A1:");
+        answerNextDialog(QMessageBox::Cancel);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(tabs->currentIndex(),0);QCOMPARE(source->text(),QString("=SUM(A1:"));
+        QTest::keyClick(source,Qt::Key_Escape);
     }
     void referencePickingKeepsDraftTargetAcrossBodyFrozenCornerCancelAndHiddenRanges() {
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("pick.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);

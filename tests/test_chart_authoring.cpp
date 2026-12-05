@@ -2,6 +2,7 @@
 #include "chartlayer.h"
 #include "chartpanel.h"
 #include "chartspec.h"
+#include "formulaeditor.h"
 #include "mainwindow.h"
 #include <QAccessible>
 #include <QAction>
@@ -639,6 +640,24 @@ private slots:
         windowClick(grid->viewport(),point);
         QCOMPARE(source->text(),QString("=SUM(D4"));QCOMPARE(window.focusWidget(),source);
         QCOMPARE(changed.count(),0);QCOMPARE(grid->currentIndex(),model->index(0,0));
+        QTest::keyClick(source,Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents),5000);
+    }
+    void autocompleteFormulaEnablesChartPassThrough() {
+        CHART_WINDOW;QVERIFY(addChart(window,opened,"Covering",3,3,0,0,400,300));
+        QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
+        auto *source=dynamic_cast<FormulaLineEdit *>(window.findChild<QLineEdit *>("source"));QVERIFY(source);
+        QTRY_VERIFY_WITH_TIMEOUT(source->functionNames().contains("SUM"),5000);
+        grid->setCurrentIndex(model->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM");
+        QVERIFY(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QTRY_VERIFY_WITH_TIMEOUT(source->completionVisible(),3000);
+        QTest::keyClick(source,Qt::Key_Tab);
+        QCOMPARE(source->text(),QString("=SUM("));
+        QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+        const QPoint point(grid->columnViewportPosition(3)+5,grid->rowViewportPosition(3)+5);
+        windowClick(grid->viewport(),point);
+        QCOMPARE(source->text(),QString("=SUM(D4"));
         QTest::keyClick(source,Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents),5000);
     }
