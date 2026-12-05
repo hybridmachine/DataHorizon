@@ -56,6 +56,68 @@ target_sources(datahorizon_desktop PRIVATE desktop/querydefinitions.cpp desktop/
 target_sources(datahorizon_desktop PRIVATE desktop/pythonworkspace.cpp desktop/pythonworkspace.h
     desktop/codeeditor.h desktop/pythonhighlighter.h desktop/macrodeclarationpanel.h desktop/namemanager.h
     desktop/codeapprovaldialog.h)
+target_sources(datahorizon_desktop PRIVATE
+    desktop/uiicons.cpp desktop/uiicons.h
+    desktop/uitheme.cpp desktop/uitheme.h
+    desktop/inlinebanner.cpp desktop/inlinebanner.h
+    desktop/commandpalette.cpp desktop/commandpalette.h
+    desktop/commandband.cpp desktop/commandband.h
+    desktop/workbooknavigator.cpp desktop/workbooknavigator.h
+    desktop/gridchrome.cpp desktop/gridchrome.h)
+qt_add_resources(datahorizon_desktop modern_ui_icons
+    PREFIX "/ui-icons"
+    BASE desktop/icons/ui
+    FILES
+        desktop/icons/ui/approve.svg
+        desktop/icons/ui/autosum.svg
+        desktop/icons/ui/borders.svg
+        desktop/icons/ui/calendar.svg
+        desktop/icons/ui/chart_area.svg
+        desktop/icons/ui/chart_bar.svg
+        desktop/icons/ui/chart_col.svg
+        desktop/icons/ui/chart_line.svg
+        desktop/icons/ui/chart_pie.svg
+        desktop/icons/ui/chart_scatter.svg
+        desktop/icons/ui/clear.svg
+        desktop/icons/ui/copy.svg
+        desktop/icons/ui/cut.svg
+        desktop/icons/ui/density.svg
+        desktop/icons/ui/export_file.svg
+        desktop/icons/ui/eye.svg
+        desktop/icons/ui/fill_color.svg
+        desktop/icons/ui/fill_series.svg
+        desktop/icons/ui/fit_cols.svg
+        desktop/icons/ui/freeze.svg
+        desktop/icons/ui/fx.svg
+        desktop/icons/ui/import_file.svg
+        desktop/icons/ui/issues.svg
+        desktop/icons/ui/jobs.svg
+        desktop/icons/ui/names.svg
+        desktop/icons/ui/new_book.svg
+        desktop/icons/ui/open_book.svg
+        desktop/icons/ui/painter.svg
+        desktop/icons/ui/panels.svg
+        desktop/icons/ui/paste.svg
+        desktop/icons/ui/pick.svg
+        desktop/icons/ui/portable.svg
+        desktop/icons/ui/python.svg
+        desktop/icons/ui/recalc.svg
+        desktop/icons/ui/redo.svg
+        desktop/icons/ui/relations.svg
+        desktop/icons/ui/rows_cols.svg
+        desktop/icons/ui/rules.svg
+        desktop/icons/ui/run_macro.svg
+        desktop/icons/ui/save.svg
+        desktop/icons/ui/search.svg
+        desktop/icons/ui/sheet.svg
+        desktop/icons/ui/sort_filter.svg
+        desktop/icons/ui/sql.svg
+        desktop/icons/ui/stop.svg
+        desktop/icons/ui/table.svg
+        desktop/icons/ui/trace_dep.svg
+        desktop/icons/ui/trace_prec.svg
+        desktop/icons/ui/undo.svg
+        desktop/icons/ui/wrap.svg)
 target_link_libraries(datahorizon_desktop PUBLIC Qt6::Widgets Qt6::Network Qt6::Svg)
 target_include_directories(datahorizon_desktop PUBLIC desktop)
 target_compile_definitions(datahorizon_desktop PRIVATE
@@ -136,16 +198,20 @@ if(BUILD_TESTING)
     add_test(NAME desktop COMMAND desktop_tests -o desktop-tests.txt,txt)
     # These cover the complete process suites, including spawned services and
     # modal-dialog automation. Individual operation deadlines remain unchanged.
-    set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views.ini" TIMEOUT 600)
+    set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-desktop.ini" TIMEOUT 600)
     add_executable(python_workspace_tests tests/test_python_workspace.cpp)
     target_link_libraries(python_workspace_tests PRIVATE datahorizon_desktop Qt6::Test)
     target_compile_definitions(python_workspace_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME python_workspace COMMAND python_workspace_tests -o python-workspace-tests.txt,txt)
-    set_tests_properties(python_workspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views.ini" TIMEOUT 600)
+    set_tests_properties(python_workspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-python.ini" TIMEOUT 600)
     add_executable(chart_authoring_tests tests/test_chart_authoring.cpp)
     target_link_libraries(chart_authoring_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME chart_authoring COMMAND chart_authoring_tests -o chart-authoring-tests.txt,txt)
-    set_tests_properties(chart_authoring PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views.ini" TIMEOUT 600)
+    set_tests_properties(chart_authoring PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-charts.ini" TIMEOUT 600)
+    add_executable(modern_ui_tests tests/test_modern_ui.cpp)
+    target_link_libraries(modern_ui_tests PRIVATE datahorizon_desktop Qt6::Test)
+    add_test(NAME modern_ui COMMAND modern_ui_tests -o modern-ui-tests.txt,txt)
+    set_tests_properties(modern_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-modern-ui.ini" TIMEOUT 180)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
