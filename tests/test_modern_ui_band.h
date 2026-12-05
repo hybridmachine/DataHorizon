@@ -184,7 +184,8 @@ inline void testActionBindingPartialAndFull()
         QStringLiteral("traceDependents"), QStringLiteral("calculateSelection"),
         QStringLiteral("operationJobs"), QStringLiteral("saveNamedView"),
         QStringLiteral("applyNamedView"), QStringLiteral("clearList"),
-        QStringLiteral("relationalWorkbench"), QStringLiteral("importFile"),
+        QStringLiteral("relationalWorkbench"), QStringLiteral("relationships"),
+        QStringLiteral("importFile"),
         QStringLiteral("exportFile"), QStringLiteral("refreshStored"),
         QStringLiteral("issuesToggle"), QStringLiteral("freezeTopRow"),
         QStringLiteral("freezeFirstColumn"), QStringLiteral("freezePanes"),
@@ -387,6 +388,161 @@ inline void testWorkspaceModePaletteAndChartQuickTypes()
     QCOMPARE(chartSpy.at(2).at(0).toString(), QStringLiteral("scatter"));
 }
 
+inline void testEnablementNarrowWidthAndChartInvariants()
+{
+    CommandBand band;
+
+    const QStringList keys = {
+        QStringLiteral("save"), QStringLiteral("undo"), QStringLiteral("redo"),
+        QStringLiteral("tableFromSelection"), QStringLiteral("relationalWorkbench"),
+        QStringLiteral("relationships"), QStringLiteral("exportFile"),
+        QStringLiteral("refreshStored"), QStringLiteral("operationJobs"),
+        QStringLiteral("freezeTopRow"), QStringLiteral("savePortableView"),
+        QStringLiteral("navigatorToggle"), QStringLiteral("chartDockToggle"),
+        QStringLiteral("issuesDockToggle"),
+    };
+    std::vector<std::unique_ptr<QAction>> ownedActions;
+    ownedActions.reserve(static_cast<std::size_t>(keys.size()));
+    CommandBand::ActionSet actions;
+    for (const QString &key : keys) {
+        ownedActions.push_back(std::make_unique<QAction>(key));
+        actions.byKey.insert(key, ownedActions.back().get());
+    }
+    band.bindActions(actions);
+
+    // Page 7 (Table & SQL) must not expose sheet-only tableFromSelection and must
+    // host all relational/SQL-safe actions.
+    QVERIFY(band.findChild<QToolButton *>(QStringLiteral("commandBandAction_tableSql_tableFromSelection")) == nullptr);
+    QVERIFY(band.findChild<QToolButton *>(QStringLiteral("commandBandAction_tableSql_relationalWorkbench")) != nullptr);
+    QVERIFY(band.findChild<QToolButton *>(QStringLiteral("commandBandAction_tableSql_relationships")) != nullptr);
+    QVERIFY(band.findChild<QToolButton *>(QStringLiteral("commandBandAction_tableSql_exportFile")) != nullptr);
+    QVERIFY(band.findChild<QToolButton *>(QStringLiteral("commandBandAction_tableSql_refreshStored")) != nullptr);
+    QVERIFY(band.findChild<QToolButton *>(QStringLiteral("commandBandAction_tableSql_operationJobs")) != nullptr);
+
+    // Quick Access host gating must not be overridden by QAction::changed().
+    auto *saveBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandQuick_save"));
+    auto *undoBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandQuick_undo"));
+    auto *redoBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandQuick_redo"));
+    QVERIFY(saveBtn != nullptr);
+    QVERIFY(undoBtn != nullptr);
+    QVERIFY(redoBtn != nullptr);
+
+    band.setQuickAccessEnabled(false, true);
+    QVERIFY(!saveBtn->isEnabled());
+    QVERIFY(undoBtn->isEnabled());
+    QVERIFY(redoBtn->isEnabled());
+
+    QAction *saveAct = actions.byKey.value(QStringLiteral("save"));
+    saveAct->setEnabled(false);
+    saveAct->setEnabled(true);
+    QVERIFY(!saveBtn->isEnabled());
+
+    band.setQuickAccessEnabled(true, false);
+    QVERIFY(saveBtn->isEnabled());
+    QVERIFY(!undoBtn->isEnabled());
+    QVERIFY(!redoBtn->isEnabled());
+
+    band.setQuickAccessEnabled(true, true);
+    QVERIFY(saveBtn->isEnabled());
+    QVERIFY(undoBtn->isEnabled());
+    QVERIFY(redoBtn->isEnabled());
+
+    // Relational commands and sheet/view group enablement.
+    auto *stack = band.findChild<QStackedWidget *>(QStringLiteral("commandBandStack"));
+    auto *freezeBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandAction_view_freezeTopRow"));
+    auto *portableBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandAction_view_savePortableView"));
+    auto *navToggleBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandAction_view_navigatorToggle"));
+    auto *issuesToggleBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandAction_view_issuesDockToggle"));
+    auto *viewDensityBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandViewDensityButton"));
+    QVERIFY(stack != nullptr);
+    QVERIFY(freezeBtn != nullptr);
+    QVERIFY(portableBtn != nullptr);
+    QVERIFY(navToggleBtn != nullptr);
+    QVERIFY(issuesToggleBtn != nullptr);
+    QVERIFY(viewDensityBtn != nullptr);
+
+    band.setRelationalCommandsEnabled(false);
+    QVERIFY(!stack->widget(7)->isEnabled());
+    band.setRelationalCommandsEnabled(true);
+    QVERIFY(stack->widget(7)->isEnabled());
+
+    band.setSheetCommandsEnabled(false);
+    for (int idx : {0, 1, 2, 3, 6}) {
+        QVERIFY(!stack->widget(idx)->isEnabled());
+    }
+    QVERIFY(!freezeBtn->isEnabled());
+    QVERIFY(!portableBtn->isEnabled());
+    QVERIFY(navToggleBtn->isEnabled());
+    QVERIFY(issuesToggleBtn->isEnabled());
+    QVERIFY(viewDensityBtn->isEnabled());
+
+    band.setViewDocksGroupEnabled(false);
+    QVERIFY(!navToggleBtn->isEnabled());
+    QVERIFY(!issuesToggleBtn->isEnabled());
+    QVERIFY(!viewDensityBtn->isEnabled());
+
+    band.setViewDocksGroupEnabled(true);
+    band.setSheetCommandsEnabled(true);
+    QVERIFY(freezeBtn->isEnabled());
+    QVERIFY(portableBtn->isEnabled());
+    QVERIFY(navToggleBtn->isEnabled());
+
+    // Narrow-window minimum width & responsive header collapsing.
+    band.setWorkbookInfo(QStringLiteral("QuarterlyBudget2026_Final.dhwb"),
+                         QStringLiteral("SQLite Managed"),
+                         false);
+    QVERIFY2(band.minimumSizeHint().width() <= 520,
+             qPrintable(QStringLiteral("Expected CommandBand minimumSizeHint().width() <= 520, got %1")
+                            .arg(band.minimumSizeHint().width())));
+
+    auto *storagePill = band.findChild<QLabel *>(QStringLiteral("workbookStoragePill"));
+    auto *paletteBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandPaletteButton"));
+    QVERIFY(storagePill != nullptr);
+    QVERIFY(paletteBtn != nullptr);
+
+    band.resize(700, 96);
+    band.show();
+    QCoreApplication::processEvents();
+    QVERIFY(storagePill->isHidden());
+    QCOMPARE(paletteBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    QVERIFY(paletteBtn->text().isEmpty());
+
+    band.resize(1024, 96);
+    QCoreApplication::processEvents();
+    QVERIFY(!storagePill->isHidden());
+    QCOMPARE(paletteBtn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+    QVERIFY(!paletteBtn->text().isEmpty());
+
+    // Chart-type button single-checked invariant on refused / no-op clicks.
+    auto *colBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandChartType_column"));
+    auto *lineBtn = band.findChild<QToolButton *>(QStringLiteral("commandBandChartType_line"));
+    QVERIFY(colBtn != nullptr);
+    QVERIFY(lineBtn != nullptr);
+
+    QSignalSpy chartSpy(&band, &CommandBand::chartTypeQuickRequested);
+    band.setActiveChartType(QStringLiteral("column"));
+    QVERIFY(colBtn->isChecked());
+    QVERIFY(!lineBtn->isChecked());
+
+    // Clicking another type when receiver refuses must leave only "column" checked.
+    lineBtn->click();
+    QCOMPARE(chartSpy.count(), qsizetype(1));
+    QCOMPARE(chartSpy.at(0).at(0).toString(), QStringLiteral("line"));
+    QVERIFY(colBtn->isChecked());
+    QVERIFY(!lineBtn->isChecked());
+
+    // Clicking the already active type must not uncheck it.
+    colBtn->click();
+    QCOMPARE(chartSpy.count(), qsizetype(2));
+    QVERIFY(colBtn->isChecked());
+    QVERIFY(!lineBtn->isChecked());
+
+    // Authoritative update switches checked state cleanly.
+    band.setActiveChartType(QStringLiteral("line"));
+    QVERIFY(!colBtn->isChecked());
+    QVERIFY(lineBtn->isChecked());
+}
+
 inline void runAll()
 {
     testObjectNamesAndWorkbookInfo();
@@ -406,6 +562,10 @@ inline void runAll()
         return;
     }
     testWorkspaceModePaletteAndChartQuickTypes();
+    if (QTest::currentTestFailed()) {
+        return;
+    }
+    testEnablementNarrowWidthAndChartInvariants();
 }
 
 } // namespace ModernUiBandTests

@@ -229,7 +229,7 @@ RelationalWorkbench::RelationalWorkbench(RestClient *client,QWidget *parent):QWi
     connect(m_inspectRecord,&QPushButton::clicked,this,&RelationalWorkbench::reconcileRequested);
     m_records->installEventFilter(this);m_records->viewport()->installEventFilter(this);
     connect(m_objects,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem *item){if(!item)return;const auto kind=item->data(0,Qt::UserRole+1).toString(),id=item->data(0,Qt::UserRole).toString();if(kind=="sheet"){if(!m_info.value("repair").toBool())emit sheetSelected(id);return;}if(kind=="query"){m_workbenchTabs->setCurrentIndex(1);m_query->loadSavedQuery(id);return;}showTable(id);});
-    connect(m_client,&RestClient::configured,this,[this]{++m_generation;m_info={};m_catalog={};m_objects->clear();m_schema->setRowCount(0);setLocked(true);});
+    connect(m_client,&RestClient::configured,this,[this]{++m_generation;m_catalogLoading=false;m_openRelationshipsPending=false;m_info={};m_catalog={};m_objects->clear();m_schema->setRowCount(0);setLocked(true);});
     connect(m_workbenchTabs,&QTabWidget::currentChanged,this,[this](int index){if(index==1){++m_readGeneration;m_page={};m_records->setRowCount(0);m_records->setColumnCount(0);m_query->resumeView();}else{m_query->suspendView();if(!m_table.isEmpty())loadRecords();}});
     setLocked(true);
 }
@@ -247,8 +247,11 @@ bool RelationalWorkbench::eventFilter(QObject *object,QEvent *event){
 }
 
 void RelationalWorkbench::bind(const QJsonObject &info) {
-    if(m_info.value("id")!=info["id"]) {m_table.clear();m_catalog={};m_draftDefinition={};m_browse={};m_projection={};}
-    ++m_generation;++m_readGeneration;m_info=info;m_query->bind(info);setLocked(info.isEmpty());
+    const bool workbookChanged=m_info.value("id")!=info.value("id");
+    const bool stateChanged=workbookChanged || m_info.value("state")!=info.value("state");
+    if(workbookChanged) {m_table.clear();m_catalog={};m_draftDefinition={};m_browse={};m_projection={};}
+    if(stateChanged)m_openRelationshipsPending=false;
+    ++m_generation;++m_readGeneration;m_catalogLoading=false;m_info=info;m_query->bind(info);setLocked(info.isEmpty());
     if(isVisible() && !info.isEmpty())refreshCatalog();
 }
 
@@ -269,11 +272,13 @@ void RelationalWorkbench::setLocked(bool locked) {
 void RelationalWorkbench::refreshCatalog() {
     if(m_info.isEmpty())return;
     const auto generation=++m_generation;const auto state=m_info.value("state");
+    m_catalogLoading=true;
     m_status->setText(tr("Loading table catalog…"));
     m_client->request(base()+"/tables",{{"expected_state",state}},[this,generation,state](QJsonObject result,QString error){
         if(generation!=m_generation)return;
-        if(!error.isEmpty()){m_status->setText(error);emit issue(error);return;}
-        if(result["state"]!=state){m_status->setText(tr("Catalog changed. Refresh the workbook."));return;}
+        m_catalogLoading=false;
+        if(!error.isEmpty()){m_openRelationshipsPending=false;m_status->setText(error);emit issue(error);return;}
+        if(result["state"]!=state){m_openRelationshipsPending=false;m_status->setText(tr("Catalog changed. Refresh the workbook."));return;}
         m_catalog=result;m_query->setCatalog(result);m_objects->blockSignals(true);m_objects->clear();
         const QIcon tableIcon=UiIcons::icon(QStringLiteral("table"));
         const QIcon sheetIcon=UiIcons::icon(QStringLiteral("sheet"));
@@ -288,7 +293,22 @@ void RelationalWorkbench::refreshCatalog() {
         tables->setExpanded(true);m_objects->setCurrentItem(selected);m_objects->blockSignals(false);
         showTable(selected?selected->data(0,Qt::UserRole).toString():QString{});
         m_status->setText(result["tables"].toArray().isEmpty()?tr("No tables. Create an empty table to begin."):tr("Choose a table to inspect its columns."));
+        if(m_openRelationshipsPending) {
+            m_openRelationshipsPending=false;
+            if(isVisible() && !m_blocked)manageRelationships();
+        }
     });
+}
+
+void RelationalWorkbench::openRelationshipsWhenReady() {
+    if(m_info.isEmpty() || m_blocked){m_openRelationshipsPending=false;return;}
+    if(!m_catalog.isEmpty() && !m_catalogLoading && m_catalog.value("state")==m_info.value("state")) {
+        m_openRelationshipsPending=false;
+        manageRelationships();
+        return;
+    }
+    m_openRelationshipsPending=true;
+    if(!m_catalogLoading)refreshCatalog();
 }
 
 void RelationalWorkbench::showTable(const QString &id) {
@@ -330,7 +350,7 @@ void RelationalWorkbench::loadRecords(const QString &after) {
     });
 }
 
-void RelationalWorkbench::suspend(){++m_generation;++m_readGeneration;m_catalog={};m_query->setCatalog({});m_query->suspendView();m_page={};m_objects->clear();m_schema->setRowCount(0);m_records->setRowCount(0);m_records->setColumnCount(0);m_previousPages.clear();}
+void RelationalWorkbench::suspend(){++m_generation;++m_readGeneration;m_catalogLoading=false;m_openRelationshipsPending=false;m_catalog={};m_query->setCatalog({});m_query->suspendView();m_page={};m_objects->clear();m_schema->setRowCount(0);m_records->setRowCount(0);m_records->setColumnCount(0);m_previousPages.clear();}
 bool RelationalWorkbench::hasQueryJob()const{return m_query->hasActiveJob();}
 void RelationalWorkbench::closeQuery(std::function<void(QString)> completion){m_query->closeJob(std::move(completion));}
 QJsonObject RelationalWorkbench::queryDraft()const{return m_query->recoveryDraft();}

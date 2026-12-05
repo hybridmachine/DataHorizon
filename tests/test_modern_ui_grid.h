@@ -182,8 +182,16 @@ inline void testFrozenPanesCompatibility()
 
     for (QTableView *pane : frozen.views()) {
         GridChrome::styleGridView(pane);
-        QVERIFY(GridChrome::installActiveHeaderHighlight(pane) != nullptr);
+        QVERIFY(GridChrome::installActiveHeaderHighlight(pane, &body) != nullptr);
     }
+
+    QObject *topHelper = GridChrome::installActiveHeaderHighlight(frozen.view(), &body);
+    QObject *leftHelper = GridChrome::installActiveHeaderHighlight(frozen.leftView(), &body);
+    QObject *cornerHelper = GridChrome::installActiveHeaderHighlight(frozen.cornerView(), &body);
+    QVERIFY(topHelper != nullptr);
+    QVERIFY(leftHelper != nullptr);
+    QVERIFY(cornerHelper != nullptr);
+    QCOMPARE(GridChrome::installActiveHeaderHighlight(frozen.view(), &body), topHelper);
 
     QCOMPARE(body.horizontalHeader(), origH);
     QCOMPARE(body.verticalHeader(), origV);
@@ -196,6 +204,20 @@ inline void testFrozenPanesCompatibility()
     body.setCurrentIndex(model.index(3, 2));
     QCOMPARE(bodyHelper->property("dhActiveRow").toInt(), 3);
     QCOMPARE(bodyHelper->property("dhActiveColumn").toInt(), 2);
+    QCOMPARE(topHelper->property("dhActiveRow").toInt(), 3);
+    QCOMPARE(topHelper->property("dhActiveColumn").toInt(), 2);
+    QCOMPARE(leftHelper->property("dhActiveRow").toInt(), 3);
+    QCOMPARE(leftHelper->property("dhActiveColumn").toInt(), 2);
+    QCOMPARE(cornerHelper->property("dhActiveRow").toInt(), 3);
+    QCOMPARE(cornerHelper->property("dhActiveColumn").toInt(), 2);
+
+    body.setCurrentIndex(model.index(0, 0));
+    QCOMPARE(topHelper->property("dhActiveRow").toInt(), 0);
+    QCOMPARE(topHelper->property("dhActiveColumn").toInt(), 0);
+    QCOMPARE(leftHelper->property("dhActiveRow").toInt(), 0);
+    QCOMPARE(leftHelper->property("dhActiveColumn").toInt(), 0);
+    QCOMPARE(cornerHelper->property("dhActiveRow").toInt(), 0);
+    QCOMPARE(cornerHelper->property("dhActiveColumn").toInt(), 0);
 
     frozen.resizeSection(true, 1, 140);
     QCOMPARE(body.columnWidth(1), 140);

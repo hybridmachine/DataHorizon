@@ -428,9 +428,9 @@ private:
     bool chartCatalogCurrent() const;
     // The catalog's chart for the panel: none while the catalog is not current.
     QJsonObject panelChart(const QString &chartId) const;
-    // Reads the tables and saved queries the panel's source fields offer,
-    // while the panel is shown; an answer for another workbook or state is
-    // dropped.
+    // Reads the tables and saved queries for the Navigator, Command Palette,
+    // and (while shown) the chart panel's source fields; deduplicated per
+    // workbook+state and answers for another workbook or state are dropped.
     void readChartSources();
     // Reads one saved query's result columns for the chart panel.
     void readQueryColumns(const QString &queryId);
@@ -438,7 +438,7 @@ private:
     QJsonArray m_chartTables, m_chartQueries;
     // What the panel's lists were last given.
     QJsonArray m_chartGivenSheets, m_chartGivenTables, m_chartGivenQueries;
-    QString m_chartSourcesWorkbook;
+    QString m_chartSourcesWorkbook, m_chartSourcesLoadedState, m_chartSourcesPendingState;
     // A suggest request is outstanding; a second Insert waits for it.
     bool m_chartSuggesting = false;
     // The chart range pick for a Range or Cell field of the panel: the panel's field, its chart, the

@@ -158,6 +158,27 @@ inline void testObjectNamesAndHeaderButtons()
     QCOMPARE(collapseSpy.count(), qsizetype(1));
     QCOMPARE(addSheetSpy.count(), qsizetype(1));
     QCOMPARE(newQuerySpy.count(), qsizetype(1));
+
+    // setQuickActionsEnabled gates header quick-action buttons independently.
+    nav.setQuickActionsEnabled(false, true);
+    QVERIFY(!addSheetBtn->isEnabled());
+    QVERIFY(newQueryBtn->isEnabled());
+    addSheetBtn->click();
+    newQueryBtn->click();
+    QCOMPARE(addSheetSpy.count(), qsizetype(1));
+    QCOMPARE(newQuerySpy.count(), qsizetype(2));
+
+    nav.setQuickActionsEnabled(true, false);
+    QVERIFY(addSheetBtn->isEnabled());
+    QVERIFY(!newQueryBtn->isEnabled());
+    addSheetBtn->click();
+    newQueryBtn->click();
+    QCOMPARE(addSheetSpy.count(), qsizetype(2));
+    QCOMPARE(newQuerySpy.count(), qsizetype(2));
+
+    nav.setQuickActionsEnabled(true, true);
+    QVERIFY(addSheetBtn->isEnabled());
+    QVERIFY(newQueryBtn->isEnabled());
 }
 
 inline void testHasRichObjects()

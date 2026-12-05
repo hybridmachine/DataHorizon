@@ -239,13 +239,14 @@ class ActiveHeaderHighlight : public QObject {
     Q_PROPERTY(int dhActiveColumn READ activeColumn NOTIFY activeCellChanged)
 
 public:
-    explicit ActiveHeaderHighlight(QTableView *view)
+    explicit ActiveHeaderHighlight(QTableView *view, QTableView *sourceView = nullptr)
         : QObject(view)
         , m_view(view)
     {
         setObjectName(QStringLiteral("dhActiveHeaderHighlight"));
         if (m_view) {
             m_view->installEventFilter(this);
+            setSourceView(sourceView);
             attachHeaders();
             ensureConnected();
         }
@@ -257,11 +258,42 @@ public:
         if (m_view) {
             m_view->removeEventFilter(this);
         }
+        if (m_sourceView && m_sourceView != m_view) {
+            m_sourceView->removeEventFilter(this);
+        }
         if (m_hViewport) {
             m_hViewport->removeEventFilter(this);
         }
         if (m_vViewport) {
             m_vViewport->removeEventFilter(this);
+        }
+    }
+
+    void setSourceView(QTableView *sourceView)
+    {
+        QTableView *nextSource = sourceView ? sourceView : m_view.data();
+        const bool nextExternal = (sourceView != nullptr && sourceView != m_view);
+        if (nextSource == m_sourceView && nextExternal == m_usesExternalSource) {
+            return;
+        }
+        if (m_sourceView && m_sourceView != m_view) {
+            m_sourceView->removeEventFilter(this);
+        }
+        QObject::disconnect(m_sourceDestroyedConn);
+        m_sourceView = nextSource;
+        m_usesExternalSource = nextExternal;
+        if (m_sourceView && m_sourceView != m_view) {
+            m_sourceView->installEventFilter(this);
+            m_sourceDestroyedConn = connect(m_sourceView,
+                                            &QObject::destroyed,
+                                            this,
+                                            [this, tracked = m_sourceView.data()] {
+                                                if (m_sourceView == tracked) {
+                                                    m_sourceView.clear();
+                                                    disconnectSourceModelAndSelection();
+                                                    updateActive(-1, -1);
+                                                }
+                                            });
         }
     }
 
@@ -286,7 +318,14 @@ public:
 
         attachHeaders();
 
-        QAbstractItemModel *currentModel = m_view->model();
+        QTableView *src = trackingView();
+        if (!src) {
+            disconnectSourceModelAndSelection();
+            updateActive(-1, -1);
+            return;
+        }
+
+        QAbstractItemModel *currentModel = src->model();
         if (currentModel != m_model) {
             QObject::disconnect(m_modelResetConn);
             QObject::disconnect(m_modelDestroyedConn);
@@ -308,7 +347,7 @@ public:
             }
         }
 
-        QItemSelectionModel *currentSel = m_view->selectionModel();
+        QItemSelectionModel *currentSel = src->selectionModel();
         if (currentSel != m_selectionModel) {
             QObject::disconnect(m_currentChangedConn);
             QObject::disconnect(m_selDestroyedConn);
@@ -330,7 +369,7 @@ public:
             }
         }
 
-        const QModelIndex idx = m_view->currentIndex();
+        const QModelIndex idx = src->currentIndex();
         updateActive(idx.isValid() ? idx.row() : -1,
                      idx.isValid() ? idx.column() : -1);
     }
@@ -347,7 +386,7 @@ protected:
 
         const QEvent::Type type = event->type();
 
-        if (object == m_view) {
+        if (object == m_view || (m_usesExternalSource && object == m_sourceView)) {
             if (type == QEvent::ChildAdded || type == QEvent::ChildRemoved
                 || type == QEvent::Show || type == QEvent::FocusIn
                 || type == QEvent::Polish || type == QEvent::UpdateRequest) {
@@ -420,23 +459,37 @@ private:
         }
     }
 
-    void disconnectTracked()
+    QTableView *trackingView() const
+    {
+        return m_usesExternalSource ? m_sourceView.data() : m_view.data();
+    }
+
+    void disconnectSourceModelAndSelection()
     {
         QObject::disconnect(m_currentChangedConn);
         QObject::disconnect(m_selDestroyedConn);
         QObject::disconnect(m_modelResetConn);
         QObject::disconnect(m_modelDestroyedConn);
+        m_model.clear();
+        m_selectionModel.clear();
+    }
+
+    void disconnectTracked()
+    {
+        disconnectSourceModelAndSelection();
+        QObject::disconnect(m_sourceDestroyedConn);
         QObject::disconnect(m_hCountConn);
         QObject::disconnect(m_vCountConn);
     }
 
     void syncCurrentIndex()
     {
-        if (!m_view) {
+        QTableView *src = trackingView();
+        if (!src) {
             updateActive(-1, -1);
             return;
         }
-        const QModelIndex idx = m_view->currentIndex();
+        const QModelIndex idx = src->currentIndex();
         updateActive(idx.isValid() ? idx.row() : -1,
                      idx.isValid() ? idx.column() : -1);
     }
@@ -458,10 +511,10 @@ private:
         m_activeRow = row;
         m_activeColumn = column;
 
-        if (colChanged && m_hViewport) {
+        if (colChanged && m_hViewport && m_hHeader && !m_hHeader->isHidden()) {
             m_hViewport->update();
         }
-        if (rowChanged && m_vViewport) {
+        if (rowChanged && m_vViewport && m_vHeader && !m_vHeader->isHidden()) {
             m_vViewport->update();
         }
         emit activeCellChanged(m_activeRow, m_activeColumn);
@@ -469,7 +522,7 @@ private:
 
     void paintHeaderHighlight(QHeaderView *header, Qt::Orientation orientation) const
     {
-        if (!header) {
+        if (!header || header->isHidden()) {
             return;
         }
         QWidget *vp = header->viewport();
@@ -525,6 +578,7 @@ private:
     }
 
     QPointer<QTableView> m_view;
+    QPointer<QTableView> m_sourceView;
     QPointer<QAbstractItemModel> m_model;
     QPointer<QItemSelectionModel> m_selectionModel;
     QPointer<QHeaderView> m_hHeader;
@@ -532,6 +586,7 @@ private:
     QPointer<QWidget> m_hViewport;
     QPointer<QWidget> m_vViewport;
 
+    QMetaObject::Connection m_sourceDestroyedConn;
     QMetaObject::Connection m_currentChangedConn;
     QMetaObject::Connection m_selDestroyedConn;
     QMetaObject::Connection m_modelResetConn;
@@ -541,6 +596,7 @@ private:
 
     int m_activeRow = -1;
     int m_activeColumn = -1;
+    bool m_usesExternalSource = false;
     bool m_syncing = false;
     bool m_painting = false;
 };
@@ -585,7 +641,7 @@ void styleGridView(QTableView *view)
     }
 }
 
-QObject *installActiveHeaderHighlight(QTableView *view)
+QObject *installActiveHeaderHighlight(QTableView *view, QTableView *sourceView)
 {
     if (!view) {
         return nullptr;
@@ -593,11 +649,14 @@ QObject *installActiveHeaderHighlight(QTableView *view)
 
     if (auto *existing = view->findChild<GridChromeDetail::ActiveHeaderHighlight *>(
             QStringLiteral("dhActiveHeaderHighlight"), Qt::FindDirectChildrenOnly)) {
+        if (sourceView != nullptr) {
+            existing->setSourceView(sourceView);
+        }
         existing->ensureConnected();
         return existing;
     }
 
-    return new GridChromeDetail::ActiveHeaderHighlight(view);
+    return new GridChromeDetail::ActiveHeaderHighlight(view, sourceView);
 }
 
 void styleFormulaBar(QWidget *container,

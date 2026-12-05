@@ -778,7 +778,7 @@ void PythonWorkspace::updateState() {
         :tr("%1 changed in the workbook since your draft began. Save shows both versions before anything is replaced.").arg(m_drafts[m_current].name));
     m_status->setText(readonly?tr("Read-only workbook"):!selected?QString():draft?draftStatus():tr("Saved in workbook"));
     setPillTone(m_status,(readonly || draft)?QStringLiteral("warning"):selected?QStringLiteral("ok"):QString());
-    const bool approved=m_catalogReady && m_catalog["approved"].toBool();
+    const bool approved=m_catalogReady && m_catalog.value("approved").toBool();
     m_approval->setText(approved?tr("Approved for this session"):tr("Not approved to run"));
     setPillTone(m_approval,approved?QStringLiteral("ok"):QStringLiteral("warning"));
     const auto approvalReason=approvalBlockedReason();
@@ -1447,7 +1447,7 @@ void PythonWorkspace::refreshBindings() {
     const auto selected=m_bindings->currentItem()?m_bindings->currentItem()->data(Qt::UserRole).toString():QString();
     {
         QSignalBlocker blocker(m_bindings);m_bindings->clear();
-        for(const auto &value:m_catalog["bindings"].toArray()) {
+        for(const auto &value:m_catalog.value("bindings").toArray()) {
             const auto binding=value.toObject();
             auto *item=new QListWidgetItem(bindingText(binding),m_bindings);item->setData(Qt::UserRole,binding["id"].toString());
             const auto kind=binding["scope"].toObject()["kind"].toString();
@@ -1551,7 +1551,7 @@ void PythonWorkspace::removeBinding() {
     if(const auto reason=bindingBlockedReason();!reason.isEmpty()){showMessage(reason);return;}
     auto *item=m_bindings->currentItem();if(!item)return;
     const auto id=item->data(Qt::UserRole).toString();QString label;
-    for(const auto &value:m_catalog["bindings"].toArray())if(value.toObject()["id"].toString()==id)
+    for(const auto &value:m_catalog.value("bindings").toArray())if(value.toObject()["id"].toString()==id)
         label=value.toObject()["module"].toString()+QLatin1Char('.')+value.toObject()["function"].toString();
     if(!confirmHistoryClear(this,m_info,tr("Changing a rule clears Undo history for this workbook. Continue?"),QStringLiteral("bindingHistory")) || !bindingBlockedReason().isEmpty())return;
     startOperation({{"action","binding_delete"},{"binding_id",id},{"fingerprint",fingerprint()},{"label","Remove rule"}},Pending::Binding,{},label,fingerprint());

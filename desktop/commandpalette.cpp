@@ -19,6 +19,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPixmap>
+#include <QPointer>
 #include <QRect>
 #include <QScreen>
 #include <QSignalBlocker>
@@ -287,6 +288,13 @@ std::optional<MatchScore> scoreEntry(const CommandPaletteDialog::Entry &entry,
     return std::nullopt;
 }
 
+bool isEntryAvailable(const CommandPaletteDialog::Entry &entry) {
+    if (entry.action) {
+        return entry.action->isEnabled();
+    }
+    return static_cast<bool>(entry.callback);
+}
+
 } // namespace
 
 CommandPaletteDialog::CommandPaletteDialog(QWidget *parent)
@@ -469,7 +477,7 @@ QList<CommandPaletteDialog::Entry> CommandPaletteDialog::filterEntries(
         QList<Entry> enabled;
         enabled.reserve(all.size());
         for (const Entry &entry : all) {
-            if (entry.action != nullptr && !entry.action->isEnabled()) {
+            if (!isEntryAvailable(entry)) {
                 continue;
             }
             enabled.append(entry);
@@ -499,7 +507,7 @@ QList<CommandPaletteDialog::Entry> CommandPaletteDialog::filterEntries(
     scored.reserve(all.size());
     for (qsizetype i = 0; i < all.size(); ++i) {
         const Entry &entry = all.at(i);
-        if (entry.action != nullptr && !entry.action->isEnabled()) {
+        if (!isEntryAvailable(entry)) {
             continue;
         }
         const auto match = scoreEntry(entry, queryLower, tokens, compactQuery);
@@ -615,17 +623,26 @@ void CommandPaletteDialog::triggerCurrentEntry() {
 }
 
 void CommandPaletteDialog::triggerEntry(const Entry &entry) {
-    if (entry.action != nullptr && !entry.action->isEnabled()) {
+    if (!isEntryAvailable(entry)) {
         return;
     }
     const Entry chosen = entry;
+    const QString id = chosen.id;
+    QPointer<CommandPaletteDialog> self(this);
     accept();
-    if (chosen.action != nullptr) {
-        chosen.action->trigger();
+    bool triggered = false;
+    if (chosen.action) {
+        if (chosen.action->isEnabled()) {
+            chosen.action->trigger();
+            triggered = true;
+        }
     } else if (chosen.callback) {
         chosen.callback();
+        triggered = true;
     }
-    emit entryTriggered(chosen.id);
+    if (self && triggered) {
+        emit entryTriggered(id);
+    }
 }
 
 void CommandPaletteDialog::moveSelection(int delta) {

@@ -571,6 +571,18 @@ void WorkbookNavigator::clear()
     m_tree->clear();
 }
 
+void WorkbookNavigator::setQuickActionsEnabled(bool addSheetEnabled, bool newQueryEnabled)
+{
+    m_addSheetEnabled = addSheetEnabled;
+    m_newQueryEnabled = newQueryEnabled;
+    if (m_addSheetButton) {
+        m_addSheetButton->setEnabled(addSheetEnabled);
+    }
+    if (m_newQueryButton) {
+        m_newQueryButton->setEnabled(newQueryEnabled);
+    }
+}
+
 bool WorkbookNavigator::hasRichObjects() const
 {
     return m_snapshot.sheets.size() >= 2
@@ -730,6 +742,7 @@ void WorkbookNavigator::showContextMenu(const QPoint &pos)
         || (kind == QLatin1String("section") && id == QLatin1String("sheets"))) {
         QAction *addSheetAction = menu.addAction(UiIcons::icon(QStringLiteral("sheet")),
                                                  tr("Add sheet"));
+        addSheetAction->setEnabled(m_addSheetEnabled);
         connect(addSheetAction, &QAction::triggered,
                 this, &WorkbookNavigator::addSheetRequested);
     }
@@ -739,6 +752,7 @@ void WorkbookNavigator::showContextMenu(const QPoint &pos)
         || (kind == QLatin1String("section") && id == QLatin1String("queries"))) {
         QAction *newQueryAction = menu.addAction(UiIcons::icon(QStringLiteral("sql")),
                                                  tr("New saved query"));
+        newQueryAction->setEnabled(m_newQueryEnabled);
         connect(newQueryAction, &QAction::triggered,
                 this, &WorkbookNavigator::newQueryRequested);
     }

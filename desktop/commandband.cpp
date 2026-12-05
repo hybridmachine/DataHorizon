@@ -8,13 +8,16 @@
 #include <QBoxLayout>
 #include <QButtonGroup>
 #include <QEvent>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPixmap>
+#include <QResizeEvent>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QSizePolicy>
 #include <QStackedWidget>
@@ -180,6 +183,7 @@ void CommandBand::buildHeader()
     m_header->setObjectName(QStringLiteral("commandBandHeader"));
     m_header->setAttribute(Qt::WA_StyledBackground, true);
     m_header->setFixedHeight(kHeaderHeightPx);
+    m_header->setMinimumWidth(0);
     m_header->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     auto *headerLayout = new QHBoxLayout(m_header);
@@ -195,14 +199,39 @@ void CommandBand::buildHeader()
     m_brandIconLabel->setAccessibleName(tr("DataHorizon"));
     headerLayout->addWidget(m_brandIconLabel, 0, Qt::AlignVCenter);
 
-    // Quick Access buttons (Save, Undo, Redo)
+    // Quick Access buttons hosted in separate containers so enablement gating
+    // never fights QAction::changed() notifications on QToolButton::setDefaultAction.
+    m_quickSaveHost = new QWidget(m_header);
+    m_quickSaveHost->setObjectName(QStringLiteral("commandBandQuickSaveHost"));
+    m_quickSaveHost->setAutoFillBackground(false);
+    auto *quickSaveLayout = new QHBoxLayout(m_quickSaveHost);
+    quickSaveLayout->setContentsMargins(0, 0, 0, 0);
+    quickSaveLayout->setSpacing(0);
+    m_quickSaveHost->setEnabled(m_quickSaveAllowed);
+    m_quickSaveHost->setVisible(false);
+    headerLayout->addWidget(m_quickSaveHost, 0, Qt::AlignVCenter);
+
+    m_quickHistoryHost = new QWidget(m_header);
+    m_quickHistoryHost->setObjectName(QStringLiteral("commandBandQuickHistoryHost"));
+    m_quickHistoryHost->setAutoFillBackground(false);
+    auto *quickHistoryLayout = new QHBoxLayout(m_quickHistoryHost);
+    quickHistoryLayout->setContentsMargins(0, 0, 0, 0);
+    quickHistoryLayout->setSpacing(4);
+    m_quickHistoryHost->setEnabled(m_quickUndoRedoAllowed);
+    m_quickHistoryHost->setVisible(false);
+    headerLayout->addWidget(m_quickHistoryHost, 0, Qt::AlignVCenter);
+
     const QList<ActionSpec> quickSpecs = {
         {QStringLiteral("save"), QStringLiteral("save"), tr("Save")},
         {QStringLiteral("undo"), QStringLiteral("undo"), tr("Undo")},
         {QStringLiteral("redo"), QStringLiteral("redo"), tr("Redo")},
     };
     for (const ActionSpec &spec : quickSpecs) {
-        auto *btn = new QToolButton(m_header);
+        const bool isSave = (spec.key == QLatin1String("save"));
+        QWidget *host = isSave ? m_quickSaveHost : m_quickHistoryHost;
+        QHBoxLayout *hostLayout = isSave ? quickSaveLayout : quickHistoryLayout;
+
+        auto *btn = new QToolButton(host);
         btn->setObjectName(QStringLiteral("commandBandQuick_%1").arg(spec.key));
         btn->setAutoRaise(true);
         btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -213,7 +242,7 @@ void CommandBand::buildHeader()
         btn->setAccessibleName(spec.fallbackLabel);
         btn->setEnabled(false);
         btn->setVisible(false);
-        headerLayout->addWidget(btn, 0, Qt::AlignVCenter);
+        hostLayout->addWidget(btn, 0, Qt::AlignVCenter);
 
         ActionSlot slot;
         slot.actionKey = spec.key;
@@ -234,11 +263,11 @@ void CommandBand::buildHeader()
     m_workbookTitleLabel = new QLabel(tr("Untitled"), m_header);
     m_workbookTitleLabel->setObjectName(QStringLiteral("workbookTitleLabel"));
     m_workbookTitleLabel->setTextFormat(Qt::PlainText);
-    m_workbookTitleLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    m_workbookTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_workbookTitleLabel->setMinimumWidth(0);
-    m_workbookTitleLabel->setMaximumWidth(180);
     m_workbookTitleLabel->setAccessibleName(tr("Workbook title"));
-    headerLayout->addWidget(m_workbookTitleLabel, 0, Qt::AlignVCenter);
+    updateWorkbookTitleMaxWidth();
+    headerLayout->addWidget(m_workbookTitleLabel, 1, Qt::AlignVCenter);
 
     m_workbookStoragePill = new QLabel(m_header);
     m_workbookStoragePill->setObjectName(QStringLiteral("workbookStoragePill"));
@@ -263,7 +292,8 @@ void CommandBand::buildHeader()
     m_tabBar->setUsesScrollButtons(true);
     m_tabBar->setElideMode(Qt::ElideNone);
     m_tabBar->setFocusPolicy(Qt::StrongFocus);
-    m_tabBar->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    m_tabBar->setMinimumWidth(0);
+    m_tabBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     m_tabBar->setAccessibleName(tr("Command Band tabs"));
 
     const QStringList primaryTabLabels = {
@@ -306,8 +336,9 @@ void CommandBand::buildHeader()
 #else
     const QString shortcutHint = QStringLiteral("Ctrl+K");
 #endif
-    m_paletteButton->setText(
-        tr("Quick command%1 %2").arg(QChar(0x2026)).arg(shortcutHint));
+    m_paletteFullText =
+        tr("Quick command%1 %2").arg(QChar(0x2026)).arg(shortcutHint);
+    m_paletteButton->setText(m_paletteFullText);
     m_paletteButton->setToolTip(tr("Open Quick Command Palette (%1)").arg(shortcutHint));
     m_paletteButton->setAccessibleName(tr("Quick command palette"));
     connect(m_paletteButton, &QToolButton::clicked, this, &CommandBand::commandPaletteRequested);
@@ -535,6 +566,7 @@ void CommandBand::buildPages()
     m_stack = new QStackedWidget(this);
     m_stack->setObjectName(QStringLiteral("commandBandStack"));
     m_stack->setAttribute(Qt::WA_StyledBackground, true);
+    m_stack->setMinimumWidth(0);
     m_stack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_stack->installEventFilter(this);
 
@@ -755,6 +787,7 @@ void CommandBand::buildPages()
 
         {
             auto &g = addGroup(p, content, layout, false);
+            m_viewSheetGroups.append(g.container);
             addSecondaryPair(g, p, {
                 {QStringLiteral("freezeTopRow"), QStringLiteral("freeze"), tr("Freeze Top Row")},
                 {QStringLiteral("freezeFirstColumn"), QStringLiteral("freeze"), tr("Freeze First Col")},
@@ -768,6 +801,7 @@ void CommandBand::buildPages()
         }
         {
             auto &g = addGroup(p, content, layout, true);
+            m_viewSheetGroups.append(g.container);
             addSecondaryPair(g, p, {
                 {QStringLiteral("savePortableView"), QStringLiteral("portable"), tr("Save View")},
                 {QStringLiteral("loadPortableView"), QStringLiteral("portable"), tr("Load View")},
@@ -775,6 +809,7 @@ void CommandBand::buildPages()
         }
         {
             auto &g = addGroup(p, content, layout, true);
+            m_viewNonSheetGroups.append(g.container);
             addPrimaryAction(g, p, {QStringLiteral("navigatorToggle"), QStringLiteral("panels"), tr("Navigator")});
             addSecondaryPair(g, p, {
                 {QStringLiteral("chartDockToggle"), QStringLiteral("chart_col"), tr("Chart Panel")},
@@ -783,6 +818,7 @@ void CommandBand::buildPages()
         }
         {
             auto &g = addGroup(p, content, layout, true);
+            m_viewNonSheetGroups.append(g.container);
             auto *densityBtn = addBuiltInPrimaryButton(
                 g,
                 QStringLiteral("commandBandViewDensityButton"),
@@ -827,6 +863,7 @@ void CommandBand::buildPages()
                 btn->setCheckable(true);
                 m_chartTypeButtons.insert(typeStr, btn);
                 connect(btn, &QToolButton::clicked, this, [this, typeStr]() {
+                    setActiveChartType(m_activeChartType);
                     emit chartTypeQuickRequested(typeStr);
                 });
             }
@@ -860,7 +897,7 @@ void CommandBand::buildPages()
         {
             auto &g = addGroup(p, content, layout, false);
             addPrimaryAction(g, p, {QStringLiteral("relationalWorkbench"), QStringLiteral("sql"), tr("SQL Workbench")});
-            addPrimaryAction(g, p, {QStringLiteral("tableFromSelection"), QStringLiteral("table"), tr("Table")});
+            addPrimaryAction(g, p, {QStringLiteral("relationships"), QStringLiteral("relations"), tr("Relationships")});
         }
         {
             auto &g = addGroup(p, content, layout, true);
@@ -874,7 +911,8 @@ void CommandBand::buildPages()
 
 void CommandBand::bindActions(const ActionSet &actions)
 {
-    bool anyQuickAccessBound = false;
+    bool anyQuickSaveBound = false;
+    bool anyQuickHistoryBound = false;
 
     for (ActionSlot &slot : m_actionSlots) {
         QAction *nextAction = actions.byKey.value(slot.actionKey, nullptr);
@@ -899,7 +937,11 @@ void CommandBand::bindActions(const ActionSet &actions)
                 cleanText.isEmpty() ? slot.fallbackLabel : cleanText);
             slot.button->setVisible(true);
             if (slot.isQuickAccess) {
-                anyQuickAccessBound = true;
+                if (slot.actionKey == QLatin1String("save")) {
+                    anyQuickSaveBound = true;
+                } else {
+                    anyQuickHistoryBound = true;
+                }
             }
         } else {
             slot.boundAction = nullptr;
@@ -909,8 +951,16 @@ void CommandBand::bindActions(const ActionSet &actions)
         }
     }
 
+    if (m_quickSaveHost) {
+        m_quickSaveHost->setVisible(anyQuickSaveBound);
+        m_quickSaveHost->setEnabled(m_quickSaveAllowed);
+    }
+    if (m_quickHistoryHost) {
+        m_quickHistoryHost->setVisible(anyQuickHistoryBound);
+        m_quickHistoryHost->setEnabled(m_quickUndoRedoAllowed);
+    }
     if (m_quickAccessDivider) {
-        m_quickAccessDivider->setVisible(anyQuickAccessBound);
+        m_quickAccessDivider->setVisible(anyQuickSaveBound || anyQuickHistoryBound);
     }
 
     updateGroupVisibility();
@@ -925,11 +975,13 @@ void CommandBand::setWorkbookInfo(const QString &title,
     m_workbookTitleLabel->setText(displayTitle);
     m_workbookTitleLabel->setToolTip(displayTitle);
     m_workbookTitleLabel->setAccessibleName(tr("Workbook title: %1").arg(displayTitle));
+    updateWorkbookTitleMaxWidth();
 
+    m_storagePillText = storagePill;
     m_workbookStoragePill->setText(storagePill);
     m_workbookStoragePill->setToolTip(
         readOnly ? tr("%1 (Read-only)").arg(storagePill) : storagePill);
-    m_workbookStoragePill->setVisible(!storagePill.isEmpty());
+    m_workbookStoragePill->setVisible(!storagePill.isEmpty() && !m_compactHeader);
     m_workbookStoragePill->setProperty(
         "dhReadOnly", readOnly ? QStringLiteral("true") : QStringLiteral("false"));
     const QString pillTone = readOnly
@@ -1101,6 +1153,13 @@ int CommandBand::currentTabIndex() const
     return m_tabBar ? m_tabBar->currentIndex() : -1;
 }
 
+QSize CommandBand::minimumSizeHint() const
+{
+    const QSize base = QWidget::minimumSizeHint();
+    const int minWidth = base.width() > 0 ? qMin(base.width(), 440) : 440;
+    return QSize(minWidth, base.height());
+}
+
 bool CommandBand::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == m_tabBar && event) {
@@ -1132,8 +1191,26 @@ bool CommandBand::eventFilter(QObject *watched, QEvent *event)
 void CommandBand::changeEvent(QEvent *event)
 {
     QWidget::changeEvent(event);
-    if (event && event->type() == QEvent::DevicePixelRatioChange) {
+    if (!event) {
+        return;
+    }
+    if (event->type() == QEvent::DevicePixelRatioChange) {
         updateBrandIcon();
+    } else if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+        updateWorkbookTitleMaxWidth();
+    }
+}
+
+void CommandBand::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (!event) {
+        return;
+    }
+    const bool compact = event->size().width() < 860;
+    if (compact != m_compactHeader) {
+        m_compactHeader = compact;
+        updateResponsiveHeader();
     }
 }
 
@@ -1148,6 +1225,7 @@ void CommandBand::setChartTypeControlsEnabled(bool enabled)
 
 void CommandBand::setActiveChartType(const QString &type)
 {
+    m_activeChartType = type;
     for (auto it = m_chartTypeButtons.begin(); it != m_chartTypeButtons.end(); ++it) {
         if (it.value()) {
             QSignalBlocker blocker(it.value());
@@ -1156,14 +1234,50 @@ void CommandBand::setActiveChartType(const QString &type)
     }
 }
 
+void CommandBand::setQuickAccessEnabled(bool saveEnabled, bool undoRedoEnabled)
+{
+    m_quickSaveAllowed = saveEnabled;
+    m_quickUndoRedoAllowed = undoRedoEnabled;
+    if (m_quickSaveHost) {
+        m_quickSaveHost->setEnabled(saveEnabled);
+    }
+    if (m_quickHistoryHost) {
+        m_quickHistoryHost->setEnabled(undoRedoEnabled);
+    }
+}
+
+void CommandBand::setRelationalCommandsEnabled(bool enabled)
+{
+    if (!m_stack) {
+        return;
+    }
+    if (QWidget *page = m_stack->widget(kPageTableAndSql)) {
+        page->setEnabled(enabled);
+    }
+}
+
 void CommandBand::setSheetCommandsEnabled(bool enabled)
 {
     if (!m_stack) {
         return;
     }
-    for (int idx : {0, 1, 2, 3, 5, kPageChartDesign}) {
+    for (int idx : {0, 1, 2, 3, kPageChartDesign}) {
         if (QWidget *page = m_stack->widget(idx)) {
             page->setEnabled(enabled);
+        }
+    }
+    for (QWidget *group : m_viewSheetGroups) {
+        if (group) {
+            group->setEnabled(enabled);
+        }
+    }
+}
+
+void CommandBand::setViewDocksGroupEnabled(bool enabled)
+{
+    for (QWidget *group : m_viewNonSheetGroups) {
+        if (group) {
+            group->setEnabled(enabled);
         }
     }
 }
@@ -1254,6 +1368,35 @@ void CommandBand::updateDensityControls()
         m_densityButton->setAccessibleName(
             tr("Command Band density: Hidden. Activate to expand Command Band."));
         break;
+    }
+}
+
+void CommandBand::updateWorkbookTitleMaxWidth()
+{
+    if (!m_workbookTitleLabel) {
+        return;
+    }
+    const int textWidth =
+        m_workbookTitleLabel->fontMetrics().horizontalAdvance(m_workbookTitleLabel->text());
+    m_workbookTitleLabel->setMaximumWidth(qBound(24, textWidth + 8, 180));
+}
+
+void CommandBand::updateResponsiveHeader()
+{
+    if (m_workbookStoragePill) {
+        m_workbookStoragePill->setVisible(!m_storagePillText.isEmpty() && !m_compactHeader);
+    }
+    if (m_paletteButton) {
+        if (m_compactHeader) {
+            m_paletteButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            m_paletteButton->setText(QString());
+            m_paletteButton->setFixedWidth(26);
+        } else {
+            m_paletteButton->setMinimumWidth(0);
+            m_paletteButton->setMaximumWidth(QWIDGETSIZE_MAX);
+            m_paletteButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            m_paletteButton->setText(m_paletteFullText);
+        }
     }
 }
 

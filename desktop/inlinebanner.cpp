@@ -147,6 +147,10 @@ QString InlineBanner::message() const {
     return m_message;
 }
 
+QLabel *InlineBanner::messageLabel() const {
+    return m_messageLabel;
+}
+
 void InlineBanner::changeEvent(QEvent *event) {
     QFrame::changeEvent(event);
     if (event && event->type() == QEvent::DevicePixelRatioChange) {

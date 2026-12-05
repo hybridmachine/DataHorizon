@@ -30,8 +30,11 @@ void styleGridView(QTableView *view);
 // Installs (or returns an existing) lightweight child QObject parented to
 // `view` that tracks current cell changes across model replacements and paints
 // a soft emerald highlight + 2px accent edge on the active column and row
-// header sections. Exposes `dhActiveRow` and `dhActiveColumn` properties.
-QObject *installActiveHeaderHighlight(QTableView *view);
+// header sections. When `sourceView` is provided (e.g. the main grid for a
+// FrozenPanes header view), selection/model tracking follows `sourceView` while
+// highlighting paints onto `view`'s visible headers. Exposes `dhActiveRow` and
+// `dhActiveColumn` properties.
+QObject *installActiveHeaderHighlight(QTableView *view, QTableView *sourceView = nullptr);
 
 // Styles the formula bar container and existing child controls in-place
 // without modifying `address`, `source`, `pickBtn`, or `otherSheetBtn`

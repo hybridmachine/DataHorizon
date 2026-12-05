@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QList>
 #include <QPointer>
+#include <QSize>
 #include <QString>
 #include <QWidget>
 
@@ -14,6 +15,7 @@ class QEvent;
 class QFrame;
 class QHBoxLayout;
 class QLabel;
+class QResizeEvent;
 class QStackedWidget;
 class QTabBar;
 class QToolButton;
@@ -58,11 +60,15 @@ public:
 
     void setChartTypeControlsEnabled(bool enabled);
     void setActiveChartType(const QString &type);
+    void setQuickAccessEnabled(bool saveEnabled, bool undoRedoEnabled);
+    void setRelationalCommandsEnabled(bool enabled);
     void setSheetCommandsEnabled(bool enabled);
+    void setViewDocksGroupEnabled(bool enabled);
     void setWorkspaceModeSwitchEnabled(bool enabled);
 
     void setActiveTab(PrimaryTab tab);
     int currentTabIndex() const;
+    QSize minimumSizeHint() const override;
 
 signals:
     void workspaceModeRequested(WorkspaceMode mode);
@@ -73,6 +79,7 @@ signals:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     struct ActionSlot {
@@ -118,6 +125,8 @@ private:
     void updateBrandIcon();
     void updateContextTone();
     void updateDensityControls();
+    void updateWorkbookTitleMaxWidth();
+    void updateResponsiveHeader();
     void applyBandDensity(Density effectiveDensity);
     void updateGroupVisibility();
     int stackIndexForTab(int tabIndex) const;
@@ -131,6 +140,8 @@ private:
 
     QWidget *m_header = nullptr;
     QLabel *m_brandIconLabel = nullptr;
+    QWidget *m_quickSaveHost = nullptr;
+    QWidget *m_quickHistoryHost = nullptr;
     QFrame *m_quickAccessDivider = nullptr;
     QLabel *m_workbookTitleLabel = nullptr;
     QLabel *m_workbookStoragePill = nullptr;
@@ -153,11 +164,19 @@ private:
     QList<SecondaryPair> m_secondaryPairs;
     QList<QFrame *> m_groupDividers;
     QList<BandGroup> m_pageGroups[kTotalPageCount];
+    QList<QWidget *> m_viewSheetGroups;
+    QList<QWidget *> m_viewNonSheetGroups;
 
     Density m_density = Density::Expanded;
     WorkspaceMode m_workspaceMode = WorkspaceMode::Sheets;
     PrimaryTab m_lastPrimaryTab = PrimaryTab::Home;
     ContextTab m_contextTab = ContextTab::None;
+    QString m_activeChartType;
+    QString m_storagePillText;
+    QString m_paletteFullText;
+    bool m_quickSaveAllowed = true;
+    bool m_quickUndoRedoAllowed = true;
+    bool m_compactHeader = false;
     bool m_transientReveal = false;
     int m_tabIndexBeforePress = -1;
 };

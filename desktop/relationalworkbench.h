@@ -21,6 +21,7 @@ public:
     void bind(const QJsonObject &info);
     void setLocked(bool locked);
     void refreshCatalog();
+    void openRelationshipsWhenReady();
     void selectTable(const QString &id){if(id!=m_table){m_browse={};m_projection={};}m_table=id;}
     static bool editDefinition(QWidget *parent,QJsonObject &definition,const QString &title,bool fixedWidth=false);
     bool eventFilter(QObject *object,QEvent *event)override;
@@ -83,6 +84,7 @@ private:
     QString m_table;
     quint64 m_generation=0;
     bool m_locked=true,m_blocked=true;
+    bool m_catalogLoading=false,m_openRelationshipsPending=false;
     quint64 m_readGeneration=0;
     QString m_nextAfter,m_after;
     QStringList m_previousPages;

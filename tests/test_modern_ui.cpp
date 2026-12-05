@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QSettings>
 #include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -69,6 +70,14 @@ private slots:
             QVERIFY(ruleBanner != nullptr);
             QVERIFY(refreshBanner != nullptr);
 
+            // Single filter summary label backed directly by InlineBanner::messageLabel()
+            auto *listSummary = window.findChild<QLabel *>(QStringLiteral("listCriteriaSummary"));
+            QVERIFY(listSummary != nullptr);
+            QCOMPARE(listSummary, filterBanner->messageLabel());
+            QCOMPARE(window.findChildren<QLabel *>(QStringLiteral("listCriteriaSummary")).size(), 1);
+            QCOMPARE(listSummary->textFormat(), Qt::PlainText);
+            QVERIFY(!listSummary->isVisible());
+
             // Legacy critical objectNames preserved intact
             auto *toolbar = window.findChild<QToolBar *>(QStringLiteral("workbookToolbar"));
             auto *address = window.findChild<QLineEdit *>(QStringLiteral("address"));
@@ -96,6 +105,31 @@ private slots:
             // Phase 0 default: navigator hidden when no rich objects exist
             QVERIFY(navDock->isHidden());
 
+            // Window hide/show must NOT write modernUi/navigatorVisible
+            const QString uiSettingsPath = options.viewStatePath + QStringLiteral(".ui.ini");
+            {
+                QSettings uiSettings(uiSettingsPath, QSettings::IniFormat);
+                QVERIFY(!uiSettings.contains(QStringLiteral("modernUi/navigatorVisible")));
+            }
+            window.hide();
+            QCoreApplication::processEvents();
+            window.show();
+            QCoreApplication::processEvents();
+            {
+                QSettings uiSettings(uiSettingsPath, QSettings::IniFormat);
+                QVERIFY(!uiSettings.contains(QStringLiteral("modernUi/navigatorVisible")));
+            }
+
+            // Narrow 560x440 resize succeeds cleanly without overflowing width
+            QVERIFY2(window.minimumSizeHint().width() <= 560,
+                     qPrintable(QStringLiteral("MainWindow minimumSizeHint().width() = %1 > 560")
+                                    .arg(window.minimumSizeHint().width())));
+            window.resize(560, 440);
+            QCoreApplication::processEvents();
+            QVERIFY(window.width() <= 560);
+            QVERIFY(grid->width() > 0);
+            QVERIFY(grid->height() > 0);
+
             // Command Band density cycling & persistence
             QCOMPARE(band->density(), CommandBand::Density::Expanded);
             band->cycleDensity();
@@ -105,8 +139,23 @@ private slots:
             navDock->toggleViewAction()->trigger();
             QCoreApplication::processEvents();
             QVERIFY(!navDock->isHidden());
+            {
+                QSettings uiSettings(uiSettingsPath, QSettings::IniFormat);
+                QVERIFY(uiSettings.contains(QStringLiteral("modernUi/navigatorVisible")));
+                QCOMPARE(uiSettings.value(QStringLiteral("modernUi/navigatorVisible")).toBool(), true);
+            }
 
-            // Narrow window resize preserves healthy grid geometry
+            // Window hide/show must NOT corrupt persisted navigatorVisible=true
+            window.hide();
+            QCoreApplication::processEvents();
+            window.show();
+            QCoreApplication::processEvents();
+            {
+                QSettings uiSettings(uiSettingsPath, QSettings::IniFormat);
+                QCOMPARE(uiSettings.value(QStringLiteral("modernUi/navigatorVisible")).toBool(), true);
+            }
+
+            // Resize with navigator visible preserves healthy grid geometry
             window.resize(900, 640);
             QCoreApplication::processEvents();
             QVERIFY(grid->width() > 0);

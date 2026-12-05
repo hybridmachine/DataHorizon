@@ -924,10 +924,14 @@ void MainWindow::buildUi() {
     connect(m_source,&QLineEdit::textEdited,this,[this]{++m_referenceGeneration;});
     connect(m_source,&QLineEdit::textEdited,this,&MainWindow::cancelFormatPainter);connect(m_address,&QLineEdit::textEdited,this,&MainWindow::cancelFormatPainter);connect(m_client,&RestClient::configured,this,&MainWindow::cancelFormatPainter);
     m_formulaCues=new QLabel(central);m_formulaCues->setObjectName("formulaSyntaxCues");m_formulaCues->setAccessibleName(tr("Formula references and parentheses"));m_formulaCues->setTextFormat(Qt::PlainText);m_formulaCues->setContentsMargins(10,3,10,3);m_formulaCues->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);m_formulaCues->hide();layout->addWidget(m_formulaCues);dynamic_cast<FormulaLineEdit *>(m_source)->syntaxChanged=[this]{updateFormulaReferences();};
-    m_listSummary=new QLabel(central);m_listSummary->setObjectName("listCriteriaSummary");m_listSummary->setAccessibleName(tr("Active sort and filter criteria"));m_listSummary->setTextFormat(Qt::PlainText);m_listSummary->setContentsMargins(10,3,10,3);
-    m_listSummary->setMinimumWidth(0);m_listSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);m_listSummary->hide();layout->addWidget(m_listSummary);
     m_filterBanner = new InlineBanner(central);
     m_filterBanner->setObjectName("activeFilterBanner");
+    m_listSummary = m_filterBanner->messageLabel();
+    m_listSummary->setObjectName("listCriteriaSummary");
+    m_listSummary->setAccessibleName(tr("Active sort and filter criteria"));
+    m_listSummary->setTextFormat(Qt::PlainText);
+    m_listSummary->setMinimumWidth(0);
+    m_listSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     connect(m_filterBanner, &InlineBanner::buttonClicked, this, [this](const QString &id) {
         if (id == QLatin1String("edit")) {
             listDialog();
@@ -1021,6 +1025,7 @@ void MainWindow::buildUi() {
     m_frozenTop=new FrozenPanes(m_grid,gridArea);
     for(auto *pane:m_frozenTop->views()) {
         GridChrome::styleGridView(pane);
+        GridChrome::installActiveHeaderHighlight(pane, m_grid);
         connect(pane->horizontalHeader(),&QHeaderView::sectionResized,wrapTimer,qOverload<>(&QTimer::start));
         connect(pane->horizontalHeader(),&QHeaderView::sectionResized,this,[recordSize](int section,int,int size){recordSize(true,section,size);});
         connect(pane->verticalHeader(),&QHeaderView::sectionResized,this,[recordSize](int section,int,int size){recordSize(false,section,size);});
@@ -1079,6 +1084,9 @@ void MainWindow::buildUi() {
     connect(m_client,&RestClient::configured,this,[this]{
         m_chartSuggesting=false;m_pendingChartSelect.clear();m_chartToSelect.clear();m_chartInsertTarget={};
         m_chartPlacement.clear();m_queryReads.clear();
+        ++m_chartSourcesGeneration;m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();
+        if (m_ruleBanner) m_ruleBanner->clearBanner();
+        if (m_refreshBanner) m_refreshBanner->clearBanner();
         updateChartActions();
     });
     // Each move, resize, reorder or delete of a chart is one operation. A
@@ -1176,7 +1184,7 @@ void MainWindow::buildUi() {
     sheetTabLayout->addWidget(m_tabs, 1);
     sheetTabLayout->addWidget(addSheetTabBtn, 0, Qt::AlignVCenter);
     layout->addWidget(sheetTabStrip);
-    m_objectStack=new QStackedWidget(this);m_objectStack->addWidget(central);
+    m_objectStack=new QStackedWidget(this);m_objectStack->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);m_objectStack->addWidget(central);
     m_relational=new RelationalWorkbench(m_client,this);m_objectStack->addWidget(m_relational);
     m_commandBand = new CommandBand(this);
     auto *windowHost = new QWidget(this);
@@ -1219,7 +1227,7 @@ void MainWindow::buildUi() {
     });
     // Once per opened handle: required rules that cannot run block edits in their scope.
     connect(m_workspace,&PythonWorkspace::codeCatalogRead,this,[this](const QString &handle,const QJsonObject &catalog){
-        if(handle.isEmpty() || handle!=m_info["id"].toString())return;
+        if(handle.isEmpty() || handle!=m_info.value("id").toString())return;
         m_codeCatalog=catalog;
         updateCommandBandPythonBadge();
         updateNavigatorSnapshot();
@@ -1242,6 +1250,8 @@ void MainWindow::buildUi() {
     // Status text can carry service and workbook-code messages: never markup.
     m_status->setTextFormat(Qt::PlainText);
     m_status->setObjectName("storageStatus");
+    m_status->setMinimumWidth(0);
+    m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->addWidget(m_status, 1);
     m_cancelStructure=new QPushButton(tr("Cancel edit"),this);
     m_cancelStructure->setObjectName("cancelLargeStructure");
@@ -1332,7 +1342,7 @@ void MainWindow::buildUi() {
         QJsonObject operation{{"action","chart_update"},{"chart_id",id}};
         for(auto change=changes.begin();change!=changes.end();++change)operation[change.key()]=change.value();
         m_chartPanelOperation=submit(operation);m_chartPanelField=field;m_chartPanelChart=id;
-        if(m_chartPanelOperation.isEmpty())m_chartPanel->refused(field,{});
+        if(m_chartPanelOperation.isEmpty()){m_chartPanel->refused(field,{});updateChartActions();}
     });
     connect(this,&MainWindow::operationReceipt,m_chartPanel,[this](const QJsonObject &receipt){
         if(m_chartPanelOperation.isEmpty() || receipt["operation_id"].toString()!=m_chartPanelOperation)return;
@@ -1344,6 +1354,7 @@ void MainWindow::buildUi() {
         // The message goes beside the field only while the panel still shows that chart.
         if(m_chartPanel->chartId()==chart)m_chartPanel->refused(field,receipt["message"].toString());
         else m_chartPanel->settle();
+        updateChartActions();
     });
     connect(m_client,&RestClient::configured,m_chartPanel,[this]{
         cancelChartPick();m_chartCatalogStale=true;m_chartPanel->setChart({});
@@ -1359,6 +1370,7 @@ void MainWindow::buildUi() {
     addDockWidget(Qt::LeftDockWidgetArea, m_navigatorDock);
     m_navigatorDock->toggleViewAction()->setIcon(UiIcons::icon(QStringLiteral("panels")));
     view->addAction(m_navigatorDock->toggleViewAction());
+    m_navigatorDock->installEventFilter(this);
     connect(m_navigator, &WorkbookNavigator::collapseRequested, this, [this] {
         m_navigatorUserOverridden = true;
         m_navigatorUserVisible = false;
@@ -1374,12 +1386,6 @@ void MainWindow::buildUi() {
         m_navigatorUserVisible = checked;
         saveModernUiState();
     });
-    connect(m_navigatorDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
-        if (m_applyingNavigatorVisibility || m_shuttingDown || !isVisible()) return;
-        m_navigatorUserOverridden = true;
-        m_navigatorUserVisible = visible;
-        saveModernUiState();
-    });
     connect(m_navigator, &WorkbookNavigator::sheetActivated, this, [this](const QString &sheetId) {
         if (m_busy || m_unknown || m_info.isEmpty()) return;
         if (m_relationalActive) showRelational(false);
@@ -1393,16 +1399,15 @@ void MainWindow::buildUi() {
     });
     connect(m_navigator, &WorkbookNavigator::tableActivated, this, [this](const QString &tableId) {
         if (m_busy || m_unknown || m_info.isEmpty()) return;
+        const bool wasActive = m_relationalActive;
+        if (!wasActive) showRelational(true);
+        if (!m_relationalActive) return;
         m_relational->selectTable(tableId);
-        if (!m_relationalActive) {
-            showRelational(true);
-        } else {
-            m_relational->refreshCatalog();
+        if (auto *pages = m_relational->findChild<QTabWidget *>("relationalPages")) {
+            pages->setCurrentIndex(0);
         }
-        if (m_relationalActive) {
-            if (auto *pages = m_relational->findChild<QTabWidget *>("relationalPages")) {
-                pages->setCurrentIndex(0);
-            }
+        if (wasActive) {
+            m_relational->refreshCatalog();
         }
     });
     connect(m_navigator, &WorkbookNavigator::queryActivated, this, [this](const QString &queryId) {
@@ -1420,8 +1425,16 @@ void MainWindow::buildUi() {
         showPythonWorkspace();
         if (m_workspace && !moduleName.isEmpty()) {
             if (auto *list = m_workspace->findChild<QListWidget *>("moduleList")) {
+                const QString draftPrefix = moduleName + QStringLiteral(" •");
+                const QString foreignPrefix = moduleName + QStringLiteral(" (");
                 for (int i = 0; i < list->count(); ++i) {
-                    if (list->item(i)->text().startsWith(moduleName)) {
+                    const QListWidgetItem *item = list->item(i);
+                    if (!item) continue;
+                    const QString text = item->text();
+                    if (item->data(Qt::UserRole).toString() == moduleName
+                        || text == moduleName
+                        || text.startsWith(draftPrefix)
+                        || text.startsWith(foreignPrefix)) {
                         list->setCurrentRow(i);
                         break;
                     }
@@ -1429,13 +1442,23 @@ void MainWindow::buildUi() {
             }
         }
     });
-    connect(m_navigator, &WorkbookNavigator::addSheetRequested, addSheetAction, &QAction::trigger);
+    connect(m_navigator, &WorkbookNavigator::addSheetRequested, this, [this, addSheetAction] {
+        if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool() || m_relationalActive) return;
+        addSheetAction->trigger();
+    });
     connect(m_navigator, &WorkbookNavigator::newQueryRequested, this, [this] {
         if (m_busy || m_unknown || m_info.isEmpty()) return;
         if (!m_relationalActive) showRelational(true);
         if (!m_relationalActive) return;
+        if (!discardQueryDraft()) return;
         if (auto *pages = m_relational->findChild<QTabWidget *>("relationalPages")) {
             pages->setCurrentIndex(1);
+        }
+        if (auto *qw = m_relational->findChild<QueryWorkbench *>()) {
+            qw->discardDefinition();
+            if (auto *sql = qw->findChild<QPlainTextEdit *>("querySql")) {
+                sql->setFocus(Qt::OtherFocusReason);
+            }
         }
     });
     m_toggleCommandBandDensityAction = tools->addAction(UiIcons::icon(QStringLiteral("density")), tr("Cycle Command Band density"));
@@ -1453,10 +1476,8 @@ void MainWindow::buildUi() {
     connect(relationshipsAction, &QAction::triggered, this, [this] {
         if (m_busy || m_unknown || m_info.isEmpty()) return;
         if (!m_relationalActive) showRelational(true);
-        if (m_relationalActive) {
-            if (auto *btn = m_relational->findChild<QPushButton *>("tableRelationships")) {
-                if (btn->isEnabled()) btn->click();
-            }
+        if (m_relationalActive && m_relational) {
+            m_relational->openRelationshipsWhenReady();
         }
     });
     auto *runMacroAction = new QAction(UiIcons::icon(QStringLiteral("run_macro")), tr("Run Macro"), this);
@@ -1553,6 +1574,7 @@ void MainWindow::buildUi() {
         if (m_busy || m_unknown || m_info.isEmpty() || m_relationalActive
             || m_info.value("readonly").toBool() || m_model->projected()
             || chartPickActive() || m_externalPicking || m_pickingReference) {
+            updateChartActions();
             return;
         }
         if (m_charts && !m_charts->selectedChart().isEmpty() && m_chartPanel) {
@@ -1562,12 +1584,15 @@ void MainWindow::buildUi() {
             if (auto *btn = m_chartPanel->findChild<QToolButton *>(QStringLiteral("chartType_") + type)) {
                 if (btn->isEnabled()) {
                     btn->click();
+                    updateChartActions();
                     return;
                 }
             }
+            updateChartActions();
             return;
         }
         insertChart();
+        updateChartActions();
     });
     connect(m_charts, &ChartLayer::selectionChanged, this, [this](const QString &selectedId) {
         if (!m_commandBand || m_relationalActive) return;
@@ -1898,6 +1923,36 @@ void MainWindow::showCommandPalette() {
     if (!m_commandPalette) {
         m_commandPalette = new CommandPaletteDialog(this);
     }
+    const bool noBookOrBusy = m_busy || m_unknown || m_info.isEmpty();
+    const bool readOnly = !m_info.isEmpty() && m_info.value("readonly").toBool();
+    static const QSet<QString> kReadOnlySafeEditInsertSheetActions{
+        QStringLiteral("copyAction"),
+        QStringLiteral("findAction"),
+        QStringLiteral("findNextAction"),
+        QStringLiteral("findPreviousAction"),
+        QStringLiteral("tracePrecedentsAction"),
+        QStringLiteral("traceDependentsAction"),
+        QStringLiteral("refreshStoredDataAction"),
+        QStringLiteral("selectNextChartAction"),
+        QStringLiteral("selectPreviousChartAction"),
+        QStringLiteral("rowHeightAction"),
+        QStringLiteral("columnWidthAction"),
+        QStringLiteral("fitColumnsAction"),
+        QStringLiteral("resetDimensionsAction"),
+        QStringLiteral("hideRowsAction"),
+        QStringLiteral("hideColumnsAction"),
+        QStringLiteral("showRowsAction"),
+        QStringLiteral("showColumnsAction"),
+    };
+    static const QSet<QString> kReadOnlyBlockedOtherActions{
+        QStringLiteral("tableFromSelectionAction"),
+        QStringLiteral("savePortableViewAction"),
+        QStringLiteral("enterLocalizedAction"),
+        QStringLiteral("declareRecordsAction"),
+        QStringLiteral("importAction"),
+        QStringLiteral("saveAction"),
+    };
+
     QList<CommandPaletteDialog::Entry> entries;
     std::function<void(QMenu *, const QString &)> collectMenu = [&](QMenu *menu, const QString &category) {
         if (!menu || !menu->isEnabled()) return;
@@ -1908,13 +1963,35 @@ void MainWindow::showCommandPalette() {
                 continue;
             }
             if (!act->isEnabled()) continue;
-            if ((m_busy || m_info.isEmpty()) && (category == tr("Edit") || category == tr("Format") || category == tr("Sheet") || category == tr("Insert"))) {
-                continue;
+            const QString objName = act->objectName();
+            if (noBookOrBusy) {
+                if (category == tr("Edit") || category == tr("Format")
+                    || category == tr("Sheet") || category == tr("Insert")
+                    || category == tr("Data")) {
+                    continue;
+                }
+                if (category == tr("Tools") && act != m_toggleCommandBandDensityAction) {
+                    continue;
+                }
+                if (objName == QLatin1String("savePortableViewAction")
+                    || objName == QLatin1String("loadPortableViewAction")) {
+                    continue;
+                }
+            }
+            if (readOnly) {
+                if ((category == tr("Edit") || category == tr("Format")
+                     || category == tr("Sheet") || category == tr("Insert"))
+                    && !kReadOnlySafeEditInsertSheetActions.contains(objName)) {
+                    continue;
+                }
+                if (kReadOnlyBlockedOtherActions.contains(objName)) {
+                    continue;
+                }
             }
             const QString label = stripMenuMnemonic(act->text());
             if (label.isEmpty()) continue;
             CommandPaletteDialog::Entry entry;
-            entry.id = !act->objectName().isEmpty() ? act->objectName() : (category + QLatin1Char(':') + label);
+            entry.id = !objName.isEmpty() ? objName : (category + QLatin1Char(':') + label);
             entry.label = label;
             entry.category = category;
             entry.shortcutText = act->shortcut().toString(QKeySequence::NativeText);
@@ -1931,7 +2008,7 @@ void MainWindow::showCommandPalette() {
             }
         }
     }
-    if (m_tabs && !m_info.isEmpty()) {
+    if (m_tabs && !noBookOrBusy) {
         const QIcon sheetIcon = UiIcons::icon(QStringLiteral("sheet"));
         for (int i = 0; i < m_tabs->count(); ++i) {
             const QString sheetId = m_tabs->tabData(i).toString();
@@ -1955,12 +2032,12 @@ void MainWindow::showCommandPalette() {
             entries.append(entry);
         }
     }
-    if (!m_chartTables.isEmpty()) {
+    if (!noBookOrBusy && !m_chartTables.isEmpty()) {
         const QIcon tableIcon = UiIcons::icon(QStringLiteral("table"));
         for (const auto &val : m_chartTables) {
             const auto obj = val.toObject();
-            const QString id = obj["id"].toString();
-            const QString name = obj["name"].toString();
+            const QString id = obj.value("id").toString();
+            const QString name = obj.value("name").toString();
             if (id.isEmpty() && name.isEmpty()) continue;
             CommandPaletteDialog::Entry entry;
             entry.id = QStringLiteral("table:") + id;
@@ -1969,19 +2046,26 @@ void MainWindow::showCommandPalette() {
             entry.icon = tableIcon;
             entry.callback = [this, id]() {
                 if (m_busy || m_unknown || m_info.isEmpty()) return;
+                const bool wasActive = m_relationalActive;
+                if (!wasActive) showRelational(true);
+                if (!m_relationalActive) return;
+                if (auto *pages = m_relational->findChild<QTabWidget *>("relationalPages")) {
+                    pages->setCurrentIndex(0);
+                }
                 m_relational->selectTable(id);
-                if (!m_relationalActive) showRelational(true);
-                else m_relational->refreshCatalog();
+                if (wasActive) {
+                    m_relational->refreshCatalog();
+                }
             };
             entries.append(entry);
         }
     }
-    if (!m_chartQueries.isEmpty()) {
+    if (!noBookOrBusy && !m_chartQueries.isEmpty()) {
         const QIcon sqlIcon = UiIcons::icon(QStringLiteral("sql"));
         for (const auto &val : m_chartQueries) {
             const auto obj = val.toObject();
-            const QString id = obj["id"].toString();
-            const QString name = obj["name"].toString();
+            const QString id = obj.value("id").toString();
+            const QString name = obj.value("name").toString();
             if (id.isEmpty() && name.isEmpty()) continue;
             CommandPaletteDialog::Entry entry;
             entry.id = QStringLiteral("query:") + id;
@@ -2007,7 +2091,6 @@ void MainWindow::showCommandPalette() {
 }
 
 void MainWindow::saveViewState() {
-    saveModernUiState();
     if(m_viewKey.isEmpty()) return;
     auto encode=[](const QMap<int,int> &sizes){
         QJsonObject result; for(auto it=sizes.begin();it!=sizes.end();++it) result[QString::number(it.key())]=it.value(); return result;
@@ -2181,6 +2264,9 @@ void MainWindow::applyVisibility() {
     m_hiddenButton->setText(tr("Show hidden: %1").arg(sections.join(", ")));
     m_hiddenButton->setAccessibleName(m_hiddenButton->text());
     m_hiddenButton->setToolTip(tr("Show all hidden rows and columns on this sheet.")); m_hiddenButton->setVisible(any);
+    if (auto *act = findChild<QAction *>("showHiddenAllCommandAction")) {
+        act->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_relationalActive && any);
+    }
     updateFrozenRow();
     ensureVisibleCurrent();queueSummary();
 }
@@ -2577,8 +2663,8 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         m_source->setModified(false); clearRecoveredDraft();
     }
     m_enterRequest={}; m_enterNavigation={};
-    if(!m_info.isEmpty() && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info["path"].toString()).canonicalFilePath() && (m_info["repair"].toBool()!=repair || m_info["readonly"].toBool()!=readonly)){
-        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
+    if(!m_info.isEmpty() && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath() && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
+        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
     }
     keepDrafts.dismiss();
     setBusy(true, "Opening workbook…");
@@ -2603,15 +2689,18 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     const auto previous = m_grid->currentIndex();
     const int previousRow=previous.isValid()?m_model->sourceRow(previous.row()):0;
     const int previousColumn=previous.isValid()?previous.column():0;
-    if (info["id"]!=m_info["id"]) {
+    if (info.value("id")!=m_info.value("id")) {
         m_released=false;
         m_codeCatalog={};
         m_chartTables={};
         m_chartQueries={};
+        m_chartSourcesWorkbook.clear();
+        m_chartSourcesLoadedState.clear();
+        m_chartSourcesPendingState.clear();
         if (m_ruleBanner) m_ruleBanner->clearBanner();
         if (m_refreshBanner) m_refreshBanner->clearBanner();
     }
-    if(m_info["id"]!=info["id"] && m_relationalActive)showRelational(false);
+    if(m_info.value("id")!=info.value("id") && m_relationalActive)showRelational(false);
     m_info = info;
     updateCommandBandInfo();
     updateCommandBandPythonBadge();
@@ -2896,52 +2985,101 @@ QJsonObject MainWindow::panelChart(const QString &chartId) const {
 }
 
 void MainWindow::readChartSources() {
-    if(!m_chartPanel || !m_chartDock->isVisible() || m_info.isEmpty())return;
+    if (m_info.isEmpty()) return;
     QJsonArray sheets;
-    for(const auto &value:m_info["sheets"].toArray())sheets.append(QJsonObject{{"id",value.toObject()["id"]},{"name",value.toObject()["name"]}});
-    const auto workbook=m_info["id"].toString();const auto state=m_info["state"];
-    if(m_chartSourcesWorkbook!=workbook){m_chartSourcesWorkbook=workbook;m_chartTables={};m_chartQueries={};}
+    for (const auto &value : m_info.value("sheets").toArray()) {
+        const auto obj = value.toObject();
+        sheets.append(QJsonObject{{"id", obj.value("id")}, {"name", obj.value("name")}});
+    }
+    const QString workbook = m_info.value("id").toString();
+    const QJsonValue state = m_info.value("state");
+    const QString stateKey = workbook + QLatin1Char('\n') + state.toString();
+    if (m_chartSourcesWorkbook != workbook) {
+        m_chartSourcesWorkbook = workbook;
+        m_chartTables = {};
+        m_chartQueries = {};
+        m_chartSourcesLoadedState.clear();
+        m_chartSourcesPendingState.clear();
+    }
+    const bool dockVisible = m_chartPanel && m_chartDock && m_chartDock->isVisible();
     // A saved query's columns are read for one workbook state; another state forgets them.
-    if(const auto key=workbook+'\n'+state.toString();m_chartColumnsState!=key){m_chartColumnsState=key;m_chartPanel->queryColumnsObsolete();}
-    // The panel's lists are refilled only when what they offer changed: the
-    // sheets at once when they changed, the tables and queries when read.
-    // An ordinary edit's refresh refills nothing.
-    auto give=[this](const QJsonArray &sheets) {
-        if(sheets==m_chartGivenSheets && m_chartTables==m_chartGivenTables && m_chartQueries==m_chartGivenQueries)return;
-        m_chartGivenSheets=sheets;m_chartGivenTables=m_chartTables;m_chartGivenQueries=m_chartQueries;
-        m_chartPanel->setCatalog(sheets,m_chartTables,m_chartQueries);
+    if (dockVisible && m_chartColumnsState != stateKey) {
+        m_chartColumnsState = stateKey;
+        m_chartPanel->queryColumnsObsolete();
+    }
+    // The panel's lists are refilled only when the chart dock is visible and
+    // what they offer changed: the sheets at once when they changed, the tables
+    // and queries when read. An ordinary edit's refresh refills nothing.
+    auto give = [this](const QJsonArray &sheetsList) {
+        if (!m_chartPanel || !m_chartDock || !m_chartDock->isVisible()) return;
+        if (sheetsList == m_chartGivenSheets && m_chartTables == m_chartGivenTables && m_chartQueries == m_chartGivenQueries) return;
+        m_chartGivenSheets = sheetsList;
+        m_chartGivenTables = m_chartTables;
+        m_chartGivenQueries = m_chartQueries;
+        m_chartPanel->setCatalog(sheetsList, m_chartTables, m_chartQueries);
     };
-    // The tables and queries last read stand until the new ones arrive.
-    if(sheets!=m_chartGivenSheets)give(sheets);
-    const int generation=++m_chartSourcesGeneration;
-    auto current=[this,generation,workbook,state]{return generation==m_chartSourcesGeneration && m_info["id"].toString()==workbook && m_info["state"]==state;};
-    m_client->request(base()+"/tables",{{"expected_state",state}},[this,current,sheets,state,give](QJsonObject result,QString error){
-        if(!current() || !error.isEmpty() || result["state"]!=state)return;
-        // A saved query's columns are read only when the panel asks for them.
-        m_chartTables=result["tables"].toArray();m_chartQueries=result["queries"].toArray();
+    if (dockVisible) {
         give(sheets);
-        updateNavigatorSnapshot();
-    });
+    }
+    if (m_chartSourcesLoadedState == stateKey || m_chartSourcesPendingState == stateKey) {
+        return;
+    }
+    m_chartSourcesPendingState = stateKey;
+    const int generation = ++m_chartSourcesGeneration;
+    auto current = [this, generation, workbook, state] {
+        return generation == m_chartSourcesGeneration
+            && m_info.value("id").toString() == workbook
+            && m_info.value("state") == state;
+    };
+    m_client->request(base() + "/tables", {{"expected_state", state}},
+        [this, current, sheets, state, stateKey, give](QJsonObject result, QString error) {
+            if (m_chartSourcesPendingState == stateKey) {
+                m_chartSourcesPendingState.clear();
+            }
+            if (!current() || !error.isEmpty() || result.value("state") != state) {
+                return;
+            }
+            m_chartSourcesLoadedState = stateKey;
+            // A saved query's columns are read only when the panel asks for them.
+            m_chartTables = result.value("tables").toArray();
+            m_chartQueries = result.value("queries").toArray();
+            give(sheets);
+            updateNavigatorSnapshot();
+        });
 }
 
 void MainWindow::readQueryColumns(const QString &queryId) {
-    if(m_info.isEmpty())return;
-    const auto workbook=m_info["id"].toString();const auto state=m_info["state"];
+    if (!m_chartPanel || !m_chartDock || !m_chartDock->isVisible() || m_info.isEmpty()) return;
+    const auto workbook = m_info.value("id").toString();
+    const auto state = m_info.value("state");
     // Asked again while the same read is answered (the panel asks once per catalog it is given), it is read once.
-    const auto key=workbook+'\n'+state.toString()+'\n'+queryId;
-    if(m_queryReads.contains(key))return;
+    const auto key = workbook + '\n' + state.toString() + '\n' + queryId;
+    if (m_queryReads.contains(key)) return;
     m_queryReads.insert(key);
-    m_client->request(base()+"/queries/read",{{"query",queryId},{"expected_state",state}},[this,workbook,state,queryId,key](QJsonObject result,QString error){
-        m_queryReads.remove(key);
-        // An answer for another workbook or state is dropped and the panel may ask again.
-        if(m_info["id"].toString()!=workbook || m_info["state"]!=state){m_chartPanel->queryColumnsFailed(queryId);return;}
-        // A failed read is reported; the columns are asked for again when next wanted.
-        if(!error.isEmpty()){issue(tr("The columns of a saved query could not be read: %1").arg(error));m_chartPanel->queryColumnsFailed(queryId);return;}
-        if(result["state"]!=state){m_chartPanel->queryColumnsFailed(queryId);return;}
-        QStringList columns;
-        for(const auto &column:result["query"].toObject()["shape"].toArray())columns<<column.toObject()["name"].toString();
-        m_chartPanel->setQueryColumns(queryId,columns);
-    });
+    m_client->request(base() + "/queries/read", {{"query", queryId}, {"expected_state", state}},
+        [this, workbook, state, queryId, key](QJsonObject result, QString error) {
+            m_queryReads.remove(key);
+            // An answer for another workbook or state is dropped and the panel may ask again.
+            if (m_info.value("id").toString() != workbook || m_info.value("state") != state) {
+                m_chartPanel->queryColumnsFailed(queryId);
+                return;
+            }
+            // A failed read is reported; the columns are asked for again when next wanted.
+            if (!error.isEmpty()) {
+                issue(tr("The columns of a saved query could not be read: %1").arg(error));
+                m_chartPanel->queryColumnsFailed(queryId);
+                return;
+            }
+            if (result.value("state") != state) {
+                m_chartPanel->queryColumnsFailed(queryId);
+                return;
+            }
+            QStringList columns;
+            for (const auto &column : result.value("query").toObject().value("shape").toArray()) {
+                columns << column.toObject().value("name").toString();
+            }
+            m_chartPanel->setQueryColumns(queryId, columns);
+        });
 }
 
 void MainWindow::showChartPanel() {
@@ -3081,8 +3219,18 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     const bool hasBook = !m_info.isEmpty();
     const bool readOnly = hasBook && m_info.value("readonly").toBool();
     if (m_commandBand) {
+        const bool canSave = !m_busy && !m_unknown && hasBook && !readOnly;
+        const bool canSheetUndoRedo = canSave && !m_relationalActive;
+        m_commandBand->setQuickAccessEnabled(canSave, canSheetUndoRedo);
         m_commandBand->setSheetCommandsEnabled(!m_busy && !m_relationalActive);
+        m_commandBand->setRelationalCommandsEnabled(!m_busy && !m_unknown && hasBook);
+        m_commandBand->setViewDocksGroupEnabled(!m_busy);
         m_commandBand->setWorkspaceModeSwitchEnabled(!m_busy && !m_unknown && hasBook);
+    }
+    if (m_navigator) {
+        m_navigator->setQuickActionsEnabled(
+            !m_busy && !m_unknown && hasBook && !readOnly && !m_relationalActive,
+            !m_busy && !m_unknown && hasBook);
     }
     if (auto *addBtn = findChild<QToolButton *>("addSheetTabButton")) {
         addBtn->setEnabled(!m_busy && !m_unknown && hasBook && !readOnly && !m_relationalActive);
@@ -4194,9 +4342,12 @@ void MainWindow::listDialog() {
 }
 
 void MainWindow::updateListSummary() {
-    if(!m_listSummary)return;const bool visible=!m_busy && m_model->projected() && !m_listSpec.isEmpty();m_listSummary->setVisible(visible);
-    if(!visible) {
-        if (m_filterBanner) m_filterBanner->clearBanner();
+    if (!m_filterBanner || !m_listSummary) return;
+    const bool visible = !m_busy && m_model->projected() && !m_listSpec.isEmpty();
+    if (!visible) {
+        m_filterBanner->clearBanner();
+        m_listSummary->setToolTip({});
+        m_listSummary->setAccessibleName(tr("Active sort and filter criteria"));
         return;
     }
     const auto spec=m_listSpec;QStringList keys,filters;
@@ -4209,17 +4360,17 @@ void MainWindow::updateListSummary() {
     }
     const auto range=tr("%1%2:%3%4").arg(SheetModel::columnName(spec["c1"].toInt())).arg(spec["r1"].toInt()).arg(SheetModel::columnName(spec["c2"].toInt())).arg(spec["r2"].toInt());
     const auto text=tr("List %1 • Header %2 • Sort %3 • Filters (AND): %4").arg(range,spec["header"].toBool()?tr("yes"):tr("no"),keys.isEmpty()?tr("source order"):keys.join(", "),filters.isEmpty()?tr("none"):filters.join("; "));
-    m_listSummary->setText(text);m_listSummary->setToolTip(QStringLiteral("<qt>%1</qt>").arg((text+tr("\nValues are previewed to 120 characters. Open Sort/filter to inspect or edit full criteria. Local hiding is separate from these source criteria.")).toHtmlEscaped().replace(QLatin1Char('\n'),QStringLiteral("<br>"))));
-    if (m_filterBanner) {
-        m_filterBanner->showBanner(
-            InlineBanner::Tone::Filter,
-            QStringLiteral("sort_filter"),
-            text,
-            {
-                {QStringLiteral("edit"), tr("Edit Criteria…"), QStringLiteral("editFilterBannerButton")},
-                {QStringLiteral("clear"), tr("Clear Filter"), QStringLiteral("clearFilterBannerButton")},
-            });
-    }
+    const auto tooltip=QStringLiteral("<qt>%1</qt>").arg((text+tr("\nValues are previewed to 120 characters. Open Sort/filter to inspect or edit full criteria. Local hiding is separate from these source criteria.")).toHtmlEscaped().replace(QLatin1Char('\n'),QStringLiteral("<br>")));
+    m_filterBanner->showBanner(
+        InlineBanner::Tone::Filter,
+        QStringLiteral("sort_filter"),
+        text,
+        {
+            {QStringLiteral("edit"), tr("Edit Criteria…"), QStringLiteral("editFilterBannerButton")},
+            {QStringLiteral("clear"), tr("Clear Filter"), QStringLiteral("clearFilterBannerButton")},
+        });
+    m_listSummary->setToolTip(tooltip);
+    m_listSummary->setAccessibleName(tr("Active sort and filter criteria"));
 }
 
 void MainWindow::showList(QJsonObject scope) {
@@ -4462,7 +4613,7 @@ void MainWindow::findDialog(bool replace) {
 void MainWindow::closeEvent(QCloseEvent *event) {
     if(m_allowJobClose){
         if(!m_workspace->resolveDrafts()){m_allowJobClose=false;event->ignore();return;}
-        m_workspace->commitDiscard();m_workspace->close();event->accept();return;
+        m_workspace->commitDiscard();m_workspace->close();m_shuttingDown=true;event->accept();return;
     }
     if(m_queryClosing){event->ignore();return;}
     const bool skipQueryCleanup=m_skipQueryCleanup;m_skipQueryCleanup=false;
@@ -4503,7 +4654,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
                 .arg(m_info["path"].toString(),m_pendingId,m_recoveryRecord),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel);
         if (answer==QMessageBox::Yes) {
             if(!m_workspace->resolveDrafts()){event->ignore();return;}
-            m_workspace->commitDiscard(); m_workspace->close(); event->accept(); return;
+            m_workspace->commitDiscard(); m_workspace->close(); m_shuttingDown=true; event->accept(); return;
         }
         event->ignore(); return;
     }
@@ -4552,6 +4703,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     m_workspace->commitDiscard();
     m_workspace->close();
+    m_shuttingDown = true;
     event->accept();
 }
 
@@ -4562,6 +4714,12 @@ bool MainWindow::discardQueryDraft(){
 }
 
 bool MainWindow::eventFilter(QObject *object, QEvent *event) {
+    if (object == m_navigatorDock && event->type() == QEvent::Close
+        && !m_applyingNavigatorVisibility && !m_shuttingDown) {
+        m_navigatorUserOverridden = true;
+        m_navigatorUserVisible = false;
+        saveModernUiState();
+    }
     // The chart panel never scrolls sideways: its dock stays as wide as the
     // panel needs, as its Data group grows and shrinks (laid out once the
     // request is handled).

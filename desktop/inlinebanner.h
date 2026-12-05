@@ -32,6 +32,7 @@ public:
 
     Tone tone() const;
     QString message() const;
+    QLabel *messageLabel() const;
 
 signals:
     void buttonClicked(const QString &id);

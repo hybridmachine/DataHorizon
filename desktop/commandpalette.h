@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include <QAction>
 #include <QDialog>
 #include <QIcon>
 #include <QList>
+#include <QPointer>
 #include <QString>
 #include <functional>
 
-class QAction;
 class QEvent;
 class QLabel;
 class QLineEdit;
@@ -22,7 +23,7 @@ public:
         QString category;
         QString shortcutText;
         QIcon icon;
-        QAction *action = nullptr;
+        QPointer<QAction> action;
         std::function<void()> callback;
     };
 

@@ -9,9 +9,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QtTest>
+#include <memory>
 
 namespace ModernUiOverlayTests {
 
@@ -24,6 +26,8 @@ inline void testInlineBanner() {
 
     auto *messageLabel = banner.findChild<QLabel *>(QStringLiteral("bannerMessage"));
     QVERIFY(messageLabel != nullptr);
+    QCOMPARE(banner.messageLabel(), messageLabel);
+    QCOMPARE(banner.messageLabel()->textFormat(), Qt::PlainText);
     QVERIFY(messageLabel->text().isEmpty());
 
     struct ToneCase {
@@ -84,6 +88,13 @@ inline void testInlineBanner() {
                       {{QStringLiteral("inspect"), QStringLiteral("Inspect Rule"), QStringLiteral("bannerInspectButton")}});
     QVERIFY(banner.findChild<QPushButton *>(QStringLiteral("bannerEditButton")) == nullptr);
     QVERIFY(banner.findChild<QPushButton *>(QStringLiteral("bannerInspectButton")) != nullptr);
+
+    // Plain-text contract preserves literal markup characters without HTML parsing.
+    banner.showBanner(InlineBanner::Tone::Filter,
+                      QString(),
+                      QStringLiteral("<b>A < B</b>"));
+    QCOMPARE(banner.messageLabel()->textFormat(), Qt::PlainText);
+    QCOMPARE(banner.messageLabel()->text(), QStringLiteral("<b>A < B</b>"));
 
     QSignalSpy dismissedSpy(&banner, &InlineBanner::dismissed);
     banner.clearBanner();
@@ -228,6 +239,73 @@ inline void testCommandPaletteKeyboardNavigation() {
     QCOMPARE(paletteSpy.at(1).at(0).toString(), QStringLiteral("go_budget"));
 }
 
+inline void testCommandPalettePointerAndLifetimeSafety() {
+    // Destroyed QAction entries must be skipped safely via QPointer without UAF,
+    // while callback-only entries remain available.
+    auto tempAction = std::make_unique<QAction>(QStringLiteral("Ephemeral Command"));
+    int cbCount = 0;
+    QList<CommandPaletteDialog::Entry> entries = {
+        {QStringLiteral("ephemeral"), QStringLiteral("Ephemeral Command"), QStringLiteral("Tools"), QString(), QIcon(), tempAction.get(), {}},
+        {QStringLiteral("callback_only"), QStringLiteral("Open Budget"), QStringLiteral("Sheet"), QString(), QIcon(), nullptr, [&cbCount]() { ++cbCount; }},
+        {QStringLiteral("dead_noop"), QStringLiteral("Noop Entry"), QStringLiteral("Tools"), QString(), QIcon(), nullptr, {}},
+    };
+
+    const auto aliveResults = CommandPaletteDialog::filterEntries(entries, QString());
+    QCOMPARE(aliveResults.size(), qsizetype(2));
+    QCOMPARE(aliveResults.at(0).id, QStringLiteral("ephemeral"));
+    QCOMPARE(aliveResults.at(1).id, QStringLiteral("callback_only"));
+
+    tempAction.reset();
+    QVERIFY(entries.at(0).action.isNull());
+
+    const auto afterDestroyEmpty = CommandPaletteDialog::filterEntries(entries, QString());
+    QCOMPARE(afterDestroyEmpty.size(), qsizetype(1));
+    QCOMPARE(afterDestroyEmpty.at(0).id, QStringLiteral("callback_only"));
+
+    const auto afterDestroyQuery = CommandPaletteDialog::filterEntries(entries, QStringLiteral("Ephemeral"));
+    QVERIFY(afterDestroyQuery.isEmpty());
+
+    // Self-destruction during callback trigger must not cause use-after-free.
+    {
+        auto *dialog = new CommandPaletteDialog();
+        QPointer<CommandPaletteDialog> guard(dialog);
+        int ran = 0;
+        dialog->setEntries({
+            {QStringLiteral("close_self_cb"), QStringLiteral("Close Window"), QStringLiteral("File"), QString(), QIcon(), nullptr, [&ran, dialog]() {
+                ++ran;
+                delete dialog;
+            }},
+        });
+        dialog->openPalette();
+        auto *input = dialog->findChild<QLineEdit *>(QStringLiteral("commandPaletteInput"));
+        QVERIFY(input != nullptr);
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(ran, 1);
+        QVERIFY(guard.isNull());
+    }
+
+    // Self-destruction during QAction::trigger() must not cause use-after-free.
+    {
+        auto *dialog = new CommandPaletteDialog();
+        QPointer<CommandPaletteDialog> guard(dialog);
+        QAction closeAction(QStringLiteral("Close Window"));
+        int ran = 0;
+        QObject::connect(&closeAction, &QAction::triggered, &closeAction, [&ran, dialog]() {
+            ++ran;
+            delete dialog;
+        });
+        dialog->setEntries({
+            {QStringLiteral("close_self_act"), QStringLiteral("Close Window"), QStringLiteral("File"), QString(), QIcon(), &closeAction, {}},
+        });
+        dialog->openPalette();
+        auto *input = dialog->findChild<QLineEdit *>(QStringLiteral("commandPaletteInput"));
+        QVERIFY(input != nullptr);
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(ran, 1);
+        QVERIFY(guard.isNull());
+    }
+}
+
 inline void runAll() {
     testInlineBanner();
     if (QTest::currentTestFailed()) {
@@ -238,6 +316,10 @@ inline void runAll() {
         return;
     }
     testCommandPaletteKeyboardNavigation();
+    if (QTest::currentTestFailed()) {
+        return;
+    }
+    testCommandPalettePointerAndLifetimeSafety();
 }
 
 } // namespace ModernUiOverlayTests

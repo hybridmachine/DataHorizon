@@ -40,3 +40,16 @@ Not verified in this automated run:
   - Windows 11 and Linux desktop builds/tests
   - Full Python service unittest suite (service/ was untouched)
   - Desktop RSS/latency benchmark run
+
+PR #152 Adversarial Review & Final Verification Pass (2026-12-05):
+  - Resolved all 7 critical + 9 important findings from independent PR reviewer:
+    * Decoupled /tables catalog fetch from Chart dock visibility (Navigator & Command Palette always populate)
+    * Reused InlineBanner::messageLabel() as listCriteriaSummary (eliminated duplicate filter bar)
+    * Split CommandBand enablement (Quick Access Save/Undo/Redo, Table & SQL page, View docks, narrow-window <= 560px)
+    * Removed visibilityChanged override writer; persisted Navigator state only on explicit user actions/close
+    * Hardened CommandPaletteDialog with QPointer<QAction> and QPointer self-guard in triggerEntry()
+    * Added RelationalWorkbench::openRelationshipsWhenReady() for async catalog loading
+    * Replaced remaining non-const m_info["id"] / m_catalog["approved"] reads with .value(...)
+    * Propagated GridChrome active header highlight across FrozenPanes, synced Show Hidden in applyVisibility()
+    * Added build/modern-ui-tests.txt to CI failure diagnostics & isolated DATAHORIZON_VIEW_STATE per CTest suite
+  - Re-ran all 6 CTest suites: 6/6 passed (600/600 Qt Test cases: modern_ui 8/8, python_workspace 72/72, chart_authoring 227/227, desktop 293/293, development_bundle_signature, chart_svg_probe_smoke).

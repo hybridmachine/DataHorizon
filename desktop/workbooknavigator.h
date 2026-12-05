@@ -31,6 +31,7 @@ public:
 
     void setSnapshot(const Snapshot &snapshot);
     void clear();
+    void setQuickActionsEnabled(bool addSheetEnabled, bool newQueryEnabled);
     bool hasRichObjects() const;
     QSize sizeHint() const override;
 
@@ -59,6 +60,8 @@ private:
     Snapshot m_snapshot;
     QHash<QString, bool> m_expandedState;
     bool m_rebuilding = false;
+    bool m_addSheetEnabled = true;
+    bool m_newQueryEnabled = true;
 
     QWidget *m_header = nullptr;
     QLabel *m_titleLabel = nullptr;
