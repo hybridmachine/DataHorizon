@@ -3,13 +3,14 @@
 from contextlib import closing
 import io
 from pathlib import Path
+import sqlite3
 import tempfile
+import time
 import unittest
 
 from datahorizon.engine import Workbook,display,EngineError,parse_percent
 from datahorizon.interchange import xlsx_export,xlsx_preview
 from datahorizon.ods import ods_export,ods_preview
-import sqlite3
 
 
 class PercentageTests(unittest.TestCase):
@@ -72,10 +73,20 @@ class PercentageTests(unittest.TestCase):
             ('1.5e2%',('1.5',0)),
             ('1.5e-2%',('1.5e-4',3)),
             ('1e309%',('1e307',0)),
+            ('-0e2%',('0',0)),
+            ('-0e0%',('0',0)),
+            ('-0.0e2%',('0',0)),
+            ('-0e-2%',('0',2)),
+            ('-0e1000000000%',('0',0)),
+            ('-0e-1000000000%',('0',15)),
+            ('0e1000000000%',('0',0)),
+            ('1e-1000000000%',('1e-1000000000',15)),
+            ('1.500e-2%',('1.5e-4',5)),
+            ('1.'+'0'*65530+'e-9%',('1e-11',15)),
         ]
         for source,expected in cases:
             self.assertEqual(parse_percent(source),expected,source)
-        for text in ('','%','6.99','6.99%%','6.99% off',' 6.99%','6.99 %',"'6.99%",'1,000%','abc%','NaN%'):
+        for text in ('','%','6.99','6.99%%','6.99% off',' 6.99%','6.99 %',"'6.99%",'1,000%','abc%','NaN%','０%','-０%','５０%','٠%'):
             self.assertIsNone(parse_percent(text),text)
 
     def test_percent_entry_parses_number_formats_general_and_evaluates(self):
@@ -149,6 +160,10 @@ class PercentageTests(unittest.TestCase):
                     {'row':4,'col':1,'style':{'format':'percent','decimals':3}},
                     {'row':5,'col':1,'style':{'format':'number','decimals':4}},
                     {'row':6,'col':1,'style':{'format':'text'}},
+                    {'row':12,'col':1,'style':{'format':'currency','currency':'EUR'}},
+                    {'row':13,'col':1,'style':{'format':'fixed2'}},
+                    {'row':14,'col':1,'style':{'format':'date_iso'}},
+                    {'row':15,'col':1,'style':{'format':'text'}},
                 ])
                 apply(cells=[
                     {'row':1,'col':1,'source':'6.99%'},
@@ -162,8 +177,12 @@ class PercentageTests(unittest.TestCase):
                     {'row':9,'col':1,'source':'6.99%','style':{'format':'general'}},
                     {'row':10,'col':1,'source':'6.99%','style':{'bold':True}},
                     {'row':11,'col':1,'source':'6.99%%'},
+                    {'row':12,'col':1,'source':'6.99%'},
+                    {'row':13,'col':1,'source':'6.99%'},
+                    {'row':14,'col':1,'source':'50%'},
+                    {'row':15,'col':1,'source':'6.99%','style':{},'replace_style':True},
                 ])
-                cells={c['row']:c for c in book.read('Sheet1',{'r2':11,'c2':1})['cells']}
+                cells={c['row']:c for c in book.read('Sheet1',{'r2':15,'c2':1})['cells']}
                 # General + bold keeps bold and applies percent
                 self.assertEqual(cells[1]['style'],{'bold':True,'format':'percent','decimals':2})
                 self.assertEqual(cells[1]['display'],'6.99%')
@@ -204,6 +223,27 @@ class PercentageTests(unittest.TestCase):
                 # Non-matching text stays text
                 self.assertEqual(cells[11]['kind'],'text')
                 self.assertEqual(cells[11]['value'],'6.99%%')
+                # Currency, fixed2, and temporal formats preserved while numeric fraction is stored
+                self.assertEqual(cells[12]['style'],{'format':'currency','currency':'EUR'})
+                self.assertEqual(cells[12]['value'],0.0699)
+                self.assertEqual(cells[13]['style'],{'format':'fixed2'})
+                self.assertEqual(cells[13]['value'],0.0699)
+                self.assertEqual(cells[14]['style'],{'format':'date_iso'})
+                self.assertEqual(cells[14]['value'],0.5)
+                # replace_style with {} clears prior text format so 6.99% becomes a formatted percent number
+                self.assertEqual(cells[15]['kind'],'number')
+                self.assertEqual(cells[15]['value'],0.0699)
+                self.assertEqual(cells[15]['style'],{'format':'percent','decimals':2})
+                # Re-entering a new percent or plain fraction into an auto-formatted percent cell preserves its decimals
+                apply(cells=[{'row':1,'col':1,'source':'7.5%'}])
+                reentered=book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(reentered['value'],0.075)
+                self.assertEqual(reentered['display'],'7.50%')
+                self.assertEqual(reentered['style'],{'bold':True,'format':'percent','decimals':2})
+                apply(cells=[{'row':1,'col':1,'source':'0.0825'}])
+                plain=book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(plain['value'],0.0825)
+                self.assertEqual(plain['display'],'8.25%')
 
     def test_percent_entry_limits_and_existing_stored_text_compatibility(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -219,16 +259,21 @@ class PercentageTests(unittest.TestCase):
                         apply(cells=[{'row':1,'col':1,'source':'6.99%'},{'row':1,'col':2,'source':bad}])
                     self.assertEqual(failure.exception.body['code'],code,bad)
                     self.assertEqual(book.state(),before)
-                # Staged operation job validates overflow at staging and applies valid percent edits
-                job=book.operation_jobs().create({'action':'edit','job_id':'pct-job','expected_state':book.state(),'sheet':'Sheet1'})
+                # Explicit kind=number rejects percent suffix
                 with self.assertRaises(EngineError) as failure:
-                    book.operation_jobs().append(job['job_id'],[{'row':1,'col':1,'source':'1e311%'}])
+                    apply(cells=[{'row':1,'col':1,'source':'6.99%','kind':'number'}])
                 self.assertEqual(failure.exception.body['code'],'INVALID_INPUT')
+                self.assertEqual(book.state(),before)
+                # Staged operation job validates overflow and kind=number at staging and applies valid percent edits
+                job=book.operation_jobs().create({'action':'edit','job_id':'pct-job','expected_state':book.state(),'sheet':'Sheet1'})
+                for invalid in ({'row':1,'col':1,'source':'1e311%'},{'row':1,'col':1,'source':'6.99%','kind':'number'}):
+                    with self.assertRaises(EngineError) as failure:
+                        book.operation_jobs().append(job['job_id'],[invalid])
+                    self.assertEqual(failure.exception.body['code'],'INVALID_INPUT')
                 book.operation_jobs().append(job['job_id'],[{'row':1,'col':1,'source':'6.99%'}])
                 sealed=book.operation_jobs().seal(job['job_id'])
                 book.operation_jobs().start(job['job_id'],{'expected_state':book.state(),'plan_digest':sealed['plan_digest']})
                 # Wait for completion
-                import time
                 deadline=time.monotonic()+5
                 while time.monotonic()<deadline:
                     status=book.operation_jobs().view(job['job_id'])
@@ -250,3 +295,27 @@ class PercentageTests(unittest.TestCase):
                 pasted=book.read('Sheet1',{'r1':3,'r2':3,'c1':1,'c2':1})['cells'][0]
                 self.assertEqual(pasted['kind'],'text')
                 self.assertEqual(pasted['value'],'6.99%')
+
+    def test_percent_entry_runs_consistently_with_python_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            hook=Path(temp)/'percent_hook.py'
+            hook.write_text(
+                'def on_change(context, changes):\n'
+                '    for change in changes:\n'
+                '        if (change["row"], change["col"]) == (1, 1):\n'
+                '            after = change["after"]\n'
+                '            assert after["source"] == "0.0699", after\n'
+                '            assert after["style"] == {"format": "percent", "decimals": 2}, after\n'
+                '            assert abs(context.value(change["sheet"], 1, 1) - 0.0699) < 1e-12\n'
+                '            context.set(change["sheet"], 1, 2, "12.5%")\n'
+            )
+            path=Path(temp)/'percent-hook.dhwb'
+            with closing(Workbook(path,create=True,handler=hook)) as book:
+                book.mutate({'action':'edit','operation_id':'hook-1','expected_state':book.state(),
+                             'cells':[{'row':1,'col':1,'source':'6.99%'}]})
+                cells={c['col']:c for c in book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':2})['cells']}
+                self.assertEqual(cells[1]['display'],'6.99%')
+                self.assertAlmostEqual(cells[1]['value'],0.0699,places=12)
+                self.assertEqual(cells[2]['display'],'12.5%')
+                self.assertEqual(cells[2]['value'],0.125)
+                self.assertEqual(cells[2]['style'],{'format':'percent','decimals':1})

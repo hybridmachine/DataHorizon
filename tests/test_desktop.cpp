@@ -2974,11 +2974,16 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,1)).toString(),QString("6.99"),5000);
         grid->setCurrentIndex(model->index(0,0)); QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);
+        QCOMPARE(source->text(),QString("0.0699"));
         window.findChild<QAction *>("moreDecimalsAction")->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("6.990%"),5000);
         window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("6.99%"),5000);
+        // Undo the formula, 50%, and initial 6.99% entry (reverts both value and auto-applied style)
+        for(int step=7;step<=9;++step){window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),step,10000);}
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString(),5000);
+        QVERIFY(model->cell(model->index(0,0))["style"].toObject().isEmpty());
     }
     void numericFunctionsRenderDecimalRoundingRules() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;

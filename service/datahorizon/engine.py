@@ -49,7 +49,7 @@ STAGE_PATH = "_stage_path"
 STAGE_SECONDS = 300
 STAGE_BATCH = 10_000
 NUMBER_SOURCE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
-PERCENT_SOURCE = re.compile(r"([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?%\Z")
+PERCENT_SOURCE = re.compile(r"([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?%\Z")
 # Typed kinds whose value comes from the calculator; an unmaintained cell always yields its #REF! error.
 EVALUATED = ("formula", "unmaintained")
 SCHEMA = """
@@ -289,17 +289,24 @@ def parse_percent(source):
     prefix = "-" if sign == "-" else ""
     frac_part = frac_after_dot if frac_after_dot is not None else (frac_only or "")
     if exp_part is not None:
-        mantissa = (int_part or "") + ("." + frac_part if (frac_after_dot is not None or frac_only is not None) else "")
         exp_sign = -1 if exp_part.startswith("-") else 1
         exp_digits = exp_part.lstrip("+-").lstrip("0") or "0"
+        mantissa_whole = (int_part or "").lstrip("0")
+        mantissa_frac = frac_part.rstrip("0")
         if len(exp_digits) > 9:
+            places = 0 if exp_sign > 0 else 15
+            if not mantissa_whole and not mantissa_frac:
+                return "0", places
+            mantissa = (mantissa_whole or "0") + ("." + mantissa_frac if mantissa_frac else "")
             scaled = f"{prefix}{mantissa}e{exp_part}"
-            places = 2
         else:
             exp_val = exp_sign * int(exp_digits)
+            places = max(0, min(15, len(frac_part) - exp_val))
+            if not mantissa_whole and not mantissa_frac:
+                return "0", places
+            mantissa = (mantissa_whole or "0") + ("." + mantissa_frac if mantissa_frac else "")
             new_exp = exp_val - 2
             scaled = f"{prefix}{mantissa}" if new_exp == 0 else f"{prefix}{mantissa}e{new_exp}"
-            places = max(0, min(15, len(frac_part) - exp_val))
         return scaled, places
     whole = (int_part or "").lstrip("0")
     frac = frac_part.rstrip("0")
