@@ -49,6 +49,7 @@ STAGE_PATH = "_stage_path"
 STAGE_SECONDS = 300
 STAGE_BATCH = 10_000
 NUMBER_SOURCE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+PERCENT_SOURCE = re.compile(r"([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?%\Z")
 # Typed kinds whose value comes from the calculator; an unmaintained cell always yields its #REF! error.
 EVALUATED = ("formula", "unmaintained")
 SCHEMA = """
@@ -277,6 +278,41 @@ def typed(item):
 BLANK_INPUT = {"source": "", "kind": "auto", "style": {}}
 
 
+def parse_percent(source):
+    """Parse an invariant percent-suffixed numeric entry (e.g. '6.99%') into (decimal_source, decimals)."""
+    if not isinstance(source, str) or len(source) > 65_536 or not source.endswith("%"):
+        return None
+    match = PERCENT_SOURCE.fullmatch(source)
+    if not match:
+        return None
+    sign, int_part, frac_after_dot, frac_only, exp_part = match.groups()
+    prefix = "-" if sign == "-" else ""
+    frac_part = frac_after_dot if frac_after_dot is not None else (frac_only or "")
+    if exp_part is not None:
+        mantissa = (int_part or "") + ("." + frac_part if (frac_after_dot is not None or frac_only is not None) else "")
+        exp_sign = -1 if exp_part.startswith("-") else 1
+        exp_digits = exp_part.lstrip("+-").lstrip("0") or "0"
+        if len(exp_digits) > 9:
+            scaled = f"{prefix}{mantissa}e{exp_part}"
+            places = 2
+        else:
+            exp_val = exp_sign * int(exp_digits)
+            new_exp = exp_val - 2
+            scaled = f"{prefix}{mantissa}" if new_exp == 0 else f"{prefix}{mantissa}e{new_exp}"
+            places = max(0, min(15, len(frac_part) - exp_val))
+        return scaled, places
+    whole = (int_part or "").lstrip("0")
+    frac = frac_part.rstrip("0")
+    padded = "00" + whole
+    new_whole = padded[:-2].lstrip("0") or "0"
+    new_frac = (padded[-2:] + frac).rstrip("0")
+    if new_whole == "0" and not new_frac:
+        scaled = "0"
+    else:
+        scaled = f"{prefix}{new_whole}.{new_frac}" if new_frac else f"{prefix}{new_whole}"
+    return scaled, min(len(frac_part), 15)
+
+
 def edited(item, edit, *, preserve_inputs=False, copied=False):
     """The input a cell edit leaves in a cell currently holding item (None when empty), or None to clear it."""
     for flag in ("clear", "clear_input", "replace_style"):
@@ -305,6 +341,14 @@ def edited(item, edit, *, preserve_inputs=False, copied=False):
         item["kind"] = "text"
     elif not preserve_inputs and "source" in edit and item["kind"] == "auto" and isinstance(item["source"], str) and item["source"].startswith("="):
         item["kind"] = "formula"
+    elif not preserve_inputs and "source" in edit and item["kind"] == "auto":
+        parsed = parse_percent(item["source"])
+        if parsed is not None:
+            item["source"], places = parsed
+            explicit_number_format = "style" in edit and any(key in edit["style"] for key in ("format", "decimals", "grouping", "currency"))
+            if not explicit_number_format and numeric_spec(item["style"]) is None and item["style"].get("format") not in ("text", *TEMPORAL_FORMATS):
+                base_style = {key: value for key, value in item["style"].items() if key not in ("grouping", "currency")}
+                item["style"] = {**base_style, "format": "percent", "decimals": places}
     return item
 
 

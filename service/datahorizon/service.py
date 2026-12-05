@@ -214,7 +214,7 @@ def openapi():
             "background":{"type":"string","pattern":"^#[0-9a-fA-F]{6}$"}}},
         "CellEdit": {"type":"object","required":["row","col"],"properties":{
             "row":row,"col":col,"source":{"type":"string","maxLength":65536,"description":"Stored input, at most 64 KiB of UTF-8"},
-            "kind":{"type":"string","enum":kinds,"default":"auto","description":"Explicit date/time/datetime use YYYY-MM-DD, HH:MM:SS[.ffffff], or YYYY-MM-DDTHH:MM:SS[.ffffff], without timezone offsets. Auto never guesses dates."},
+            "kind":{"type":"string","enum":kinds,"default":"auto","description":"Explicit date/time/datetime use YYYY-MM-DD, HH:MM:SS[.ffffff], or YYYY-MM-DDTHH:MM:SS[.ffffff], without timezone offsets. Auto parses invariant decimal numbers, percent-suffixed numbers (storing the unscaled fraction and applying a percentage format on general cells), booleans, and formulas, and never guesses dates."},
             "style":{"$ref":"#/components/schemas/Style"},
             "clear":{"type":"boolean"},"clear_input":{"type":"boolean"},"replace_style":{"type":"boolean"}}},
         "ClipboardCell":{"type":"object","description":"A full clipboard cell, or {} for an absent cell. Full paste preserves input_kind and translates formula source using the origin coordinates. Kind unmaintained (native format 7) is a formula whose references a structural edit could not maintain: it is never evaluated, reads as the #REF! error, and copies as unmaintained without translation. An edit request naming the kind is rejected; paste preserves the kind a clipboard cell carries (the clipboard is client data).","properties":{
