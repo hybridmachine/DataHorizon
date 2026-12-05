@@ -2,19 +2,28 @@
 #include "queryworkbench.h"
 #include "recordinputdialog.h"
 #include "relationalexport.h"
+#include "uiicons.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
+#include <QFont>
+#include <QFontDatabase>
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QListWidget>
 #include <QMimeData>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSize>
 #include <QSplitter>
+#include <QSyntaxHighlighter>
 #include <QTableWidget>
+#include <QTextCharFormat>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUuid>
@@ -22,18 +31,350 @@
 #include <QShortcut>
 #include <QFileInfo>
 
+namespace {
+
+// Lightweight display-only SQLite SQL syntax highlighter calibrated for the
+// dark-navy (#0B1924) query editor surface.
+class SqlSyntaxHighlighter : public QSyntaxHighlighter {
+public:
+    explicit SqlSyntaxHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
+        auto makeFormat = [](const QColor &color, bool bold = false, bool italic = false) {
+            QTextCharFormat fmt;
+            fmt.setForeground(color);
+            if (bold) {
+                fmt.setFontWeight(QFont::Bold);
+            }
+            fmt.setFontItalic(italic);
+            return fmt;
+        };
+
+        m_keyword = makeFormat(QColor(0x60, 0xA5, 0xFA), true);
+        m_function = makeFormat(QColor(0x34, 0xD3, 0x99), true);
+        m_parameter = makeFormat(QColor(0xFB, 0xBF, 0x24), true);
+        m_number = makeFormat(QColor(0xFB, 0x92, 0x3C));
+        m_identifier = makeFormat(QColor(0xC4, 0xB5, 0xFD));
+        m_string = makeFormat(QColor(0x86, 0xEF, 0xAC));
+        m_comment = makeFormat(QColor(0x64, 0x74, 0x8B), false, true);
+
+        static const QStringList keywords{
+            QStringLiteral("SELECT"), QStringLiteral("DISTINCT"), QStringLiteral("ALL"),
+            QStringLiteral("FROM"), QStringLiteral("WHERE"), QStringLiteral("AS"),
+            QStringLiteral("JOIN"), QStringLiteral("INNER"), QStringLiteral("LEFT"),
+            QStringLiteral("RIGHT"), QStringLiteral("FULL"), QStringLiteral("OUTER"),
+            QStringLiteral("CROSS"), QStringLiteral("NATURAL"), QStringLiteral("ON"),
+            QStringLiteral("USING"), QStringLiteral("GROUP"), QStringLiteral("BY"),
+            QStringLiteral("HAVING"), QStringLiteral("ORDER"), QStringLiteral("ASC"),
+            QStringLiteral("DESC"), QStringLiteral("NULLS"), QStringLiteral("FIRST"),
+            QStringLiteral("LAST"), QStringLiteral("LIMIT"), QStringLiteral("OFFSET"),
+            QStringLiteral("WITH"), QStringLiteral("RECURSIVE"), QStringLiteral("UNION"),
+            QStringLiteral("INTERSECT"), QStringLiteral("EXCEPT"), QStringLiteral("VALUES"),
+            QStringLiteral("CASE"), QStringLiteral("WHEN"), QStringLiteral("THEN"),
+            QStringLiteral("ELSE"), QStringLiteral("END"), QStringLiteral("AND"),
+            QStringLiteral("OR"), QStringLiteral("NOT"), QStringLiteral("IN"),
+            QStringLiteral("IS"), QStringLiteral("NULL"), QStringLiteral("BETWEEN"),
+            QStringLiteral("LIKE"), QStringLiteral("GLOB"), QStringLiteral("EXISTS"),
+            QStringLiteral("CAST"), QStringLiteral("COLLATE"), QStringLiteral("OVER"),
+            QStringLiteral("PARTITION"), QStringLiteral("WINDOW"), QStringLiteral("FILTER"),
+            QStringLiteral("TRUE"), QStringLiteral("FALSE")
+        };
+        static const QStringList functions{
+            QStringLiteral("COUNT"), QStringLiteral("SUM"), QStringLiteral("AVG"),
+            QStringLiteral("MIN"), QStringLiteral("MAX"), QStringLiteral("ROUND"),
+            QStringLiteral("ABS"), QStringLiteral("COALESCE"), QStringLiteral("IFNULL"),
+            QStringLiteral("NULLIF"), QStringLiteral("LOWER"), QStringLiteral("UPPER"),
+            QStringLiteral("LENGTH"), QStringLiteral("SUBSTR"), QStringLiteral("SUBSTRING"),
+            QStringLiteral("TRIM"), QStringLiteral("LTRIM"), QStringLiteral("RTRIM"),
+            QStringLiteral("REPLACE"), QStringLiteral("INSTR"), QStringLiteral("TYPEOF"),
+            QStringLiteral("TOTAL"), QStringLiteral("GROUP_CONCAT"), QStringLiteral("DATE"),
+            QStringLiteral("TIME"), QStringLiteral("DATETIME"), QStringLiteral("STRFTIME"),
+            QStringLiteral("PRINTF"), QStringLiteral("JSON"), QStringLiteral("JSON_EXTRACT")
+        };
+
+        m_keywords = QRegularExpression(
+            QStringLiteral("\\b(?:") + keywords.join(QLatin1Char('|')) + QStringLiteral(")\\b"),
+            QRegularExpression::CaseInsensitiveOption);
+        m_functions = QRegularExpression(
+            QStringLiteral("\\b(?:") + functions.join(QLatin1Char('|')) + QStringLiteral(")\\b(?=\\s*\\()"),
+            QRegularExpression::CaseInsensitiveOption);
+        m_parameters = QRegularExpression(QStringLiteral(":[A-Za-z_][A-Za-z0-9_]*"));
+        m_numbers = QRegularExpression(QStringLiteral("\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b"));
+    }
+
+protected:
+    void highlightBlock(const QString &text) override {
+        for (auto it = m_keywords.globalMatch(text); it.hasNext();) {
+            const auto m = it.next();
+            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_keyword);
+        }
+        for (auto it = m_functions.globalMatch(text); it.hasNext();) {
+            const auto m = it.next();
+            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_function);
+        }
+        for (auto it = m_numbers.globalMatch(text); it.hasNext();) {
+            const auto m = it.next();
+            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_number);
+        }
+        for (auto it = m_parameters.globalMatch(text); it.hasNext();) {
+            const auto m = it.next();
+            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_parameter);
+        }
+
+        // Scan strings, double-quoted identifiers, and comments left-to-right so
+        // keywords/parameters inside quotes or comments are formatted accurately.
+        // Block state 1 carries an open /* ... */ block comment across lines.
+        const int length = static_cast<int>(text.size());
+        int pos = 0;
+        bool inBlockComment = (previousBlockState() == 1);
+        setCurrentBlockState(0);
+
+        while (pos < length) {
+            if (inBlockComment) {
+                const int end = static_cast<int>(text.indexOf(QStringLiteral("*/"), pos));
+                if (end < 0) {
+                    setFormat(pos, length - pos, m_comment);
+                    setCurrentBlockState(1);
+                    return;
+                }
+                setFormat(pos, end + 2 - pos, m_comment);
+                pos = end + 2;
+                inBlockComment = false;
+                continue;
+            }
+
+            const QChar ch = text[pos];
+            if (ch == u'-' && pos + 1 < length && text[pos + 1] == u'-') {
+                setFormat(pos, length - pos, m_comment);
+                return;
+            }
+            if (ch == u'/' && pos + 1 < length && text[pos + 1] == u'*') {
+                const int end = static_cast<int>(text.indexOf(QStringLiteral("*/"), pos + 2));
+                if (end < 0) {
+                    setFormat(pos, length - pos, m_comment);
+                    setCurrentBlockState(1);
+                    return;
+                }
+                setFormat(pos, end + 2 - pos, m_comment);
+                pos = end + 2;
+                continue;
+            }
+            if (ch == u'\'' || ch == u'"') {
+                const QTextCharFormat &fmt = (ch == u'\'') ? m_string : m_identifier;
+                int end = pos + 1;
+                while (end < length) {
+                    if (text[end] == ch) {
+                        if (end + 1 < length && text[end + 1] == ch) {
+                            end += 2;
+                            continue;
+                        }
+                        ++end;
+                        break;
+                    }
+                    ++end;
+                }
+                setFormat(pos, end - pos, fmt);
+                pos = end;
+                continue;
+            }
+            ++pos;
+        }
+    }
+
+private:
+    QTextCharFormat m_keyword, m_function, m_parameter, m_number, m_identifier, m_string, m_comment;
+    QRegularExpression m_keywords, m_functions, m_parameters, m_numbers;
+};
+
+QString queryWorkbenchStyleSheet() {
+    // Strictly scoped to #queryWorkbench and its named controls so child modal
+    // dialogs (parameter input, column chooser, save review) stay unaffected.
+    return QStringLiteral(R"QSS(
+QWidget#queryWorkbench {
+    background-color: #F8FAFC;
+    color: #0F172A;
+}
+QWidget#queryWorkbench QLabel#querySourceBanner {
+    background-color: #EFF6FF;
+    color: #1E40AF;
+    border: 1px solid #BFDBFE;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-weight: 600;
+}
+QWidget#queryWorkbench QLabel#savedQueryName {
+    color: #0A3644;
+    font-weight: 700;
+    padding: 2px 4px;
+}
+QWidget#queryWorkbench QPlainTextEdit#querySql {
+    background-color: #0B1924;
+    color: #E2E8F0;
+    border: 1px solid #1E293B;
+    border-radius: 7px;
+    padding: 6px 8px;
+    selection-background-color: #1D4ED8;
+    selection-color: #FFFFFF;
+}
+QWidget#queryWorkbench QPlainTextEdit#querySql:focus {
+    border-color: #2563EB;
+}
+QWidget#queryWorkbench QTreeWidget#querySchema {
+    background-color: #FFFFFF;
+    color: #1E293B;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    outline: 0;
+}
+QWidget#queryWorkbench QTreeWidget#querySchema::item {
+    padding: 4px 6px;
+    border-radius: 4px;
+}
+QWidget#queryWorkbench QTreeWidget#querySchema::item:hover {
+    background-color: #EFF6FF;
+    color: #0F172A;
+}
+QWidget#queryWorkbench QTreeWidget#querySchema::item:selected {
+    background-color: #DBEAFE;
+    color: #1E3A8A;
+    font-weight: 600;
+}
+QWidget#queryWorkbench QTableWidget#queryParameters,
+QWidget#queryWorkbench QTableWidget#queryResults {
+    background-color: #FFFFFF;
+    gridline-color: #EDF2F7;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+}
+QWidget#queryWorkbench QTableWidget#queryParameters QHeaderView::section,
+QWidget#queryWorkbench QTableWidget#queryResults QHeaderView::section {
+    background-color: #F1F5F9;
+    color: #0F172A;
+    font-weight: 600;
+    padding: 4px 8px;
+    border: none;
+    border-right: 1px solid #E2E8F0;
+    border-bottom: 1px solid #CBD5E1;
+}
+QWidget#queryWorkbench QPushButton#saveQueryDefinition,
+QWidget#queryWorkbench QPushButton#saveQueryAs,
+QWidget#queryWorkbench QPushButton#deleteSavedQuery,
+QWidget#queryWorkbench QPushButton#addQueryParameter,
+QWidget#queryWorkbench QPushButton#removeQueryParameter,
+QWidget#queryWorkbench QPushButton#cancelQuery,
+QWidget#queryWorkbench QPushButton#queryChooseColumns,
+QWidget#queryWorkbench QPushButton#copyQueryValues,
+QWidget#queryWorkbench QPushButton#exportQueryResult,
+QWidget#queryWorkbench QPushButton#refreshQuerySource,
+QWidget#queryWorkbench QPushButton#previousQueryPage,
+QWidget#queryWorkbench QPushButton#nextQueryPage {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 5px;
+    padding: 4px 10px;
+    color: #1E293B;
+    font-weight: 600;
+}
+QWidget#queryWorkbench QPushButton#saveQueryDefinition:hover,
+QWidget#queryWorkbench QPushButton#saveQueryAs:hover,
+QWidget#queryWorkbench QPushButton#addQueryParameter:hover,
+QWidget#queryWorkbench QPushButton#queryChooseColumns:hover,
+QWidget#queryWorkbench QPushButton#copyQueryValues:hover,
+QWidget#queryWorkbench QPushButton#exportQueryResult:hover,
+QWidget#queryWorkbench QPushButton#refreshQuerySource:hover,
+QWidget#queryWorkbench QPushButton#previousQueryPage:hover,
+QWidget#queryWorkbench QPushButton#nextQueryPage:hover {
+    background-color: #EFF6FF;
+    border-color: #93C5FD;
+    color: #1E40AF;
+}
+QWidget#queryWorkbench QPushButton#deleteSavedQuery:hover,
+QWidget#queryWorkbench QPushButton#removeQueryParameter:hover,
+QWidget#queryWorkbench QPushButton#cancelQuery:hover {
+    background-color: #FFF1F2;
+    border-color: #FECDD3;
+    color: #9F1239;
+}
+QWidget#queryWorkbench QPushButton#saveQueryDefinition:disabled,
+QWidget#queryWorkbench QPushButton#saveQueryAs:disabled,
+QWidget#queryWorkbench QPushButton#deleteSavedQuery:disabled,
+QWidget#queryWorkbench QPushButton#addQueryParameter:disabled,
+QWidget#queryWorkbench QPushButton#removeQueryParameter:disabled,
+QWidget#queryWorkbench QPushButton#cancelQuery:disabled,
+QWidget#queryWorkbench QPushButton#queryChooseColumns:disabled,
+QWidget#queryWorkbench QPushButton#copyQueryValues:disabled,
+QWidget#queryWorkbench QPushButton#exportQueryResult:disabled,
+QWidget#queryWorkbench QPushButton#refreshQuerySource:disabled,
+QWidget#queryWorkbench QPushButton#previousQueryPage:disabled,
+QWidget#queryWorkbench QPushButton#nextQueryPage:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+QWidget#queryWorkbench QPushButton#runQuery {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #1D4ED8;
+    border-radius: 5px;
+    padding: 5px 14px;
+    font-weight: 600;
+}
+QWidget#queryWorkbench QPushButton#runQuery:hover {
+    background-color: #1D4ED8;
+}
+QWidget#queryWorkbench QPushButton#runQuery:disabled {
+    background-color: #93C5FD;
+    border-color: #93C5FD;
+    color: #FFFFFF;
+}
+QWidget#queryWorkbench QLabel#queryStatus {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 5px;
+    padding: 5px 8px;
+    color: #334155;
+}
+)QSS");
+}
+
+} // namespace
+
 static QString sqlName(QString name){name.replace('"',"\"\"");return '"'+name+'"';}
 static QString resultText(const QJsonValue &value){return value.isObject() && value.toObject()["type"]=="integer"?value.toObject()["value"].toString():tableValueText(value);}
 
 QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(parent),m_client(client){
-    setObjectName("queryWorkbench");auto *layout=new QVBoxLayout(this);m_source=new QLabel; m_source->setWordWrap(true);layout->addWidget(m_source);
-    auto *definitions=new QHBoxLayout;m_savedName=new QLabel(tr("Unsaved SQL"));m_savedName->setObjectName("savedQueryName");definitions->addWidget(m_savedName,1);m_save=new QPushButton(tr("Save definition…"));m_save->setObjectName("saveQueryDefinition");m_saveAs=new QPushButton(tr("Save as…"));m_saveAs->setObjectName("saveQueryAs");m_delete=new QPushButton(tr("Delete saved definition…"));m_delete->setObjectName("deleteSavedQuery");for(auto *button:{m_save,m_saveAs,m_delete})definitions->addWidget(button);layout->addLayout(definitions);connect(m_save,&QPushButton::clicked,this,[this]{saveDefinition();});connect(m_saveAs,&QPushButton::clicked,this,[this]{saveDefinition(true);});connect(m_delete,&QPushButton::clicked,this,&QueryWorkbench::deleteDefinition);
+    UiIcons::ensureResources();
+    setObjectName("queryWorkbench");
+    setStyleSheet(queryWorkbenchStyleSheet());
+    auto *layout=new QVBoxLayout(this);layout->setContentsMargins(10,8,10,8);layout->setSpacing(8);
+    m_source=new QLabel;m_source->setObjectName("querySourceBanner");m_source->setWordWrap(true);layout->addWidget(m_source);
+    auto *definitions=new QHBoxLayout;definitions->setSpacing(6);m_savedName=new QLabel(tr("Unsaved SQL"));m_savedName->setObjectName("savedQueryName");definitions->addWidget(m_savedName,1);
+    m_save=new QPushButton(UiIcons::icon(QStringLiteral("save")),tr("Save definition…"));m_save->setObjectName("saveQueryDefinition");
+    m_saveAs=new QPushButton(UiIcons::icon(QStringLiteral("save")),tr("Save as…"));m_saveAs->setObjectName("saveQueryAs");
+    m_delete=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Delete saved definition…"));m_delete->setObjectName("deleteSavedQuery");
+    for(auto *button:{m_save,m_saveAs,m_delete}){button->setIconSize(QSize(15,15));definitions->addWidget(button);}layout->addLayout(definitions);
+    connect(m_save,&QPushButton::clicked,this,[this]{saveDefinition();});connect(m_saveAs,&QPushButton::clicked,this,[this]{saveDefinition(true);});connect(m_delete,&QPushButton::clicked,this,&QueryWorkbench::deleteDefinition);
     auto *splitter=new QSplitter;layout->addWidget(splitter,1);m_schema=new QTreeWidget;m_schema->setHeaderLabel(tr("SQL schema — double-click to insert"));m_schema->setObjectName("querySchema");m_schema->setAccessibleName(tr("Registered SQL tables and columns"));splitter->addWidget(m_schema);
-    auto *editor=new QWidget;auto *form=new QVBoxLayout(editor);m_sql=new QPlainTextEdit;m_sql->setObjectName("querySql");m_sql->setAccessibleName(tr("Read-only SQL editor"));m_sql->setTabChangesFocus(true);m_sql->setPlaceholderText(tr("SELECT ... FROM ... WHERE key = :parameter"));form->addWidget(m_sql,2);
+    auto *editor=new QWidget;auto *form=new QVBoxLayout(editor);form->setContentsMargins(6,0,0,0);form->setSpacing(6);
+    m_sql=new QPlainTextEdit;m_sql->setObjectName("querySql");m_sql->setAccessibleName(tr("Read-only SQL editor"));m_sql->setTabChangesFocus(true);
+    m_sql->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_sql->setPlaceholderText(tr("SELECT ... FROM ... WHERE key = :parameter"));
+    {
+        QPalette sqlPal=m_sql->palette();
+        sqlPal.setColor(QPalette::PlaceholderText,QColor(0x64,0x74,0x8B));
+        m_sql->setPalette(sqlPal);
+    }
+    new SqlSyntaxHighlighter(m_sql->document());
+    form->addWidget(m_sql,2);
     m_parameters=new QTableWidget(0,3);m_parameters->setObjectName("queryParameters");m_parameters->setAccessibleName(tr("Named parameter declarations"));m_parameters->setHorizontalHeaderLabels({tr("Name after colon"),tr("Type"),tr("Allow NULL")});m_parameters->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);form->addWidget(m_parameters,1);
-    auto *parameterButtons=new QHBoxLayout;auto *add=new QPushButton(tr("Add parameter")),*remove=new QPushButton(tr("Remove parameter"));add->setObjectName("addQueryParameter");remove->setObjectName("removeQueryParameter");parameterButtons->addWidget(add);parameterButtons->addWidget(remove);form->addLayout(parameterButtons);connect(add,&QPushButton::clicked,this,[this]{addParameter();});connect(remove,&QPushButton::clicked,this,[this]{if(m_parameters->currentRow()>=0)m_parameters->removeRow(m_parameters->currentRow());});splitter->addWidget(editor);splitter->setStretchFactor(1,3);
-    auto *actions=new QHBoxLayout;m_run=new QPushButton(tr("Run / Refresh"));m_run->setObjectName("runQuery");m_cancel=new QPushButton(tr("Cancel / Discard result"));m_cancel->setObjectName("cancelQuery");m_columns=new QPushButton(tr("Displayed columns…"));m_columns->setObjectName("queryChooseColumns");m_copy=new QPushButton(tr("Copy selected values"));m_copy->setObjectName("copyQueryValues");for(auto *button:{m_run,m_cancel,m_columns,m_copy})actions->addWidget(button);layout->addLayout(actions);
-    auto *exports=new QHBoxLayout;m_export=new QPushButton(tr("Export complete result…"));m_export->setObjectName("exportQueryResult");exports->addWidget(m_export);auto *refresh=new QPushButton(tr("Refresh stored data"));refresh->setObjectName("refreshQuerySource");exports->addWidget(refresh);exports->addStretch();layout->addLayout(exports);connect(refresh,&QPushButton::clicked,this,&QueryWorkbench::refreshRequested);connect(m_export,&QPushButton::clicked,this,[this]{const auto target=RelationalExport::destination(this);if(!target.first.isEmpty())exportTo(target.first,target.second);});
+    auto *parameterButtons=new QHBoxLayout;parameterButtons->setSpacing(6);auto *add=new QPushButton(tr("Add parameter")),*remove=new QPushButton(tr("Remove parameter"));add->setObjectName("addQueryParameter");remove->setObjectName("removeQueryParameter");parameterButtons->addWidget(add);parameterButtons->addWidget(remove);form->addLayout(parameterButtons);connect(add,&QPushButton::clicked,this,[this]{addParameter();});connect(remove,&QPushButton::clicked,this,[this]{if(m_parameters->currentRow()>=0)m_parameters->removeRow(m_parameters->currentRow());});splitter->addWidget(editor);splitter->setStretchFactor(1,3);
+    auto *actions=new QHBoxLayout;actions->setSpacing(6);
+    m_run=new QPushButton(UiIcons::icon(QStringLiteral("run_macro")),tr("Run / Refresh"));m_run->setObjectName("runQuery");
+    m_cancel=new QPushButton(UiIcons::icon(QStringLiteral("stop")),tr("Cancel / Discard result"));m_cancel->setObjectName("cancelQuery");
+    m_columns=new QPushButton(UiIcons::icon(QStringLiteral("panels")),tr("Displayed columns…"));m_columns->setObjectName("queryChooseColumns");
+    m_copy=new QPushButton(UiIcons::icon(QStringLiteral("copy")),tr("Copy selected values"));m_copy->setObjectName("copyQueryValues");
+    for(auto *button:{m_run,m_cancel,m_columns,m_copy}){button->setIconSize(QSize(16,16));actions->addWidget(button);}layout->addLayout(actions);
+    auto *exports=new QHBoxLayout;exports->setSpacing(6);
+    m_export=new QPushButton(UiIcons::icon(QStringLiteral("export_file")),tr("Export complete result…"));m_export->setObjectName("exportQueryResult");m_export->setIconSize(QSize(15,15));exports->addWidget(m_export);
+    auto *refresh=new QPushButton(UiIcons::icon(QStringLiteral("recalc")),tr("Refresh stored data"));refresh->setObjectName("refreshQuerySource");refresh->setIconSize(QSize(15,15));exports->addWidget(refresh);exports->addStretch();layout->addLayout(exports);connect(refresh,&QPushButton::clicked,this,&QueryWorkbench::refreshRequested);connect(m_export,&QPushButton::clicked,this,[this]{const auto target=RelationalExport::destination(this);if(!target.first.isEmpty())exportTo(target.first,target.second);});
     m_grid=new QTableWidget;m_grid->setObjectName("queryResults");m_grid->setAccessibleName(tr("Read-only query result page"));m_grid->setEditTriggers(QAbstractItemView::NoEditTriggers);layout->addWidget(m_grid,2);
     auto *paging=new QHBoxLayout;m_previous=new QPushButton(tr("Previous page"));m_previous->setObjectName("previousQueryPage");m_next=new QPushButton(tr("Next page"));m_next->setObjectName("nextQueryPage");paging->addWidget(m_previous);paging->addWidget(m_next);paging->addStretch();layout->addLayout(paging);m_status=new QLabel(tr("Run one read-only SELECT or CTE. Results are private, frozen and ephemeral."));m_status->setObjectName("queryStatus");m_status->setAccessibleName(tr("SQL execution and result status"));m_status->setWordWrap(true);m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(m_status);
     connect(m_run,&QPushButton::clicked,this,&QueryWorkbench::run);connect(m_cancel,&QPushButton::clicked,this,&QueryWorkbench::cancel);connect(m_columns,&QPushButton::clicked,this,&QueryWorkbench::chooseColumns);connect(m_copy,&QPushButton::clicked,this,&QueryWorkbench::copyValues);
@@ -54,7 +395,9 @@ void QueryWorkbench::bind(const QJsonObject &info){
     m_info=info;m_source->setText(tr("Read-only SQL — %1").arg(QFileInfo(info["path"].toString()).fileName()));m_source->setToolTip(info["path"].toString());m_source->setAccessibleDescription(info["path"].toString());buttons();
 }
 void QueryWorkbench::setCatalog(const QJsonObject &catalog){
-    m_catalog=catalog;m_schema->clear();for(const auto &entry:catalog["tables"].toArray()){const auto table=entry.toObject();auto *node=new QTreeWidgetItem(m_schema,{table["name"].toString()});node->setData(0,Qt::UserRole,sqlName(table["name"].toString()));node->setData(0,Qt::UserRole+1,table["id"]);node->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);}
+    m_catalog=catalog;m_schema->clear();
+    const QIcon tableIcon=UiIcons::icon(QStringLiteral("table"));
+    for(const auto &entry:catalog["tables"].toArray()){const auto table=entry.toObject();auto *node=new QTreeWidgetItem(m_schema,{table["name"].toString()});node->setIcon(0,tableIcon);node->setData(0,Qt::UserRole,sqlName(table["name"].toString()));node->setData(0,Qt::UserRole+1,table["id"]);node->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);}
 }
 
 void QueryWorkbench::setLocked(bool locked){m_locked=locked;buttons();}

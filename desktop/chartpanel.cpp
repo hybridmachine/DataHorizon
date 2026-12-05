@@ -2,6 +2,7 @@
 #include "chartpanel.h"
 #include "chartspec.h"
 #include "chartsourcefield.h"
+#include "uiicons.h"
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
@@ -14,6 +15,7 @@
 #include <QLocale>
 #include <QRegularExpression>
 #include <QPushButton>
+#include <QSize>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
@@ -24,6 +26,118 @@
 namespace {
 const QStringList Types{"column","bar","line","area","pie","scatter"};
 const QStringList TextFields{"chartTitle","categoryAxisTitle","valueAxisTitle"};
+
+QString chartTypeIconName(const QString &type) {
+    if(type=="column")return QStringLiteral("chart_col");
+    if(type=="bar")return QStringLiteral("chart_bar");
+    if(type=="line")return QStringLiteral("chart_line");
+    if(type=="area")return QStringLiteral("chart_area");
+    if(type=="pie")return QStringLiteral("chart_pie");
+    if(type=="scatter")return QStringLiteral("chart_scatter");
+    return {};
+}
+
+QString chartPanelStyleSheet() {
+    // Strictly scoped to #chartPanel. Intentionally avoids QLabel/QLineEdit
+    // color overrides so error-message QPalette red text and ChartSourceField
+    // pick-mode QPalette highlights remain untouched.
+    return QStringLiteral(R"QSS(
+QWidget#chartPanel {
+    background-color: #F8FAFC;
+    color: #0F172A;
+}
+QWidget#chartPanel QLabel#chartPanelEmpty {
+    color: #64748B;
+    padding: 16px;
+}
+QWidget#chartPanel QLabel#chartPanelReason {
+    background-color: #FFF1F2;
+    color: #9F1239;
+    border: 1px solid #FECDD3;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QWidget#chartPanel QGroupBox {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    margin-top: 10px;
+    padding: 10px 8px 8px 8px;
+    font-weight: 600;
+    color: #0A3644;
+}
+QWidget#chartPanel QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    padding: 0 4px;
+    color: #475569;
+}
+QWidget#chartPanel QGroupBox[dhSeriesCard="true"] {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+}
+QWidget#chartPanel QToolButton {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    padding: 5px 6px;
+    color: #334155;
+    font-weight: 600;
+}
+QWidget#chartPanel QToolButton:hover {
+    background-color: #F1F5F9;
+    border-color: #CBD5E1;
+    color: #0F172A;
+}
+QWidget#chartPanel QToolButton:checked {
+    background-color: #F5F3FF;
+    border: 1.5px solid #7C3AED;
+    color: #5B21B6;
+}
+QWidget#chartPanel QToolButton:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+QWidget#chartPanel QPushButton {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 5px;
+    padding: 4px 10px;
+    color: #334155;
+    font-weight: 600;
+}
+QWidget#chartPanel QPushButton:hover {
+    background-color: #F1F5F9;
+    border-color: #94A3B8;
+    color: #0F172A;
+}
+QWidget#chartPanel QPushButton:pressed {
+    background-color: #E2E8F0;
+}
+QWidget#chartPanel QPushButton:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+QWidget#chartPanel QPushButton#addSeries {
+    background-color: #F5F3FF;
+    border-color: #C4B5FD;
+    color: #5B21B6;
+}
+QWidget#chartPanel QPushButton#addSeries:hover {
+    background-color: #EDE9FE;
+    border-color: #8B5CF6;
+}
+QWidget#chartPanel QPushButton#addSeries:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+)QSS");
+}
 
 QJsonObject axesOf(const QJsonObject &spec) {
     auto axes=spec["axes"].toObject();
@@ -52,12 +166,14 @@ QWidget *withMessage(QWidget *field,QLabel *message) {
 }
 
 ChartPanel::ChartPanel(QWidget *parent) : QWidget(parent) {
+    UiIcons::ensureResources();
     setObjectName("chartPanel");
+    setStyleSheet(chartPanelStyleSheet());
     auto *outer=new QVBoxLayout(this);outer->setContentsMargins(0,0,0,0);
     m_pages=new QStackedWidget;outer->addWidget(m_pages);
-    auto *none=new QLabel(tr("No chart selected"));none->setAlignment(Qt::AlignCenter);
+    auto *none=new QLabel(tr("No chart selected"));none->setObjectName("chartPanelEmpty");none->setAlignment(Qt::AlignCenter);
     m_pages->addWidget(none);
-    auto *page=new QWidget;auto *column=new QVBoxLayout(page);m_pages->addWidget(page);
+    auto *page=new QWidget;auto *column=new QVBoxLayout(page);column->setContentsMargins(10,10,10,10);column->setSpacing(10);m_pages->addWidget(page);
     m_reasonLabel=new QLabel;m_reasonLabel->setObjectName("chartPanelReason");m_reasonLabel->setWordWrap(true);m_reasonLabel->hide();
     column->addWidget(m_reasonLabel);
 
@@ -67,7 +183,7 @@ ChartPanel::ChartPanel(QWidget *parent) : QWidget(parent) {
     chartForm->addRow(tr("Name"),withMessage(m_name,messageLabel("chartName")));
     m_front=new QPushButton(tr("Bring to Front"));m_front->setObjectName("chartToFront");
     m_back=new QPushButton(tr("Send to Back"));m_back->setObjectName("chartToBack");
-    auto *order=new QHBoxLayout;order->addWidget(m_front);order->addWidget(m_back);order->addStretch();
+    auto *order=new QHBoxLayout;order->setSpacing(6);order->addWidget(m_front);order->addWidget(m_back);order->addStretch();
     chartForm->addRow(order);chartForm->addRow(messageLabel("chartOrder"));
     column->addWidget(m_chartGroup);
 
@@ -76,11 +192,13 @@ ChartPanel::ChartPanel(QWidget *parent) : QWidget(parent) {
     // Exactly one pressed, kept by the panel rather than by a QButtonGroup:
     // Qt's Tab passes over a group's unpressed buttons, and a group's arrow
     // keys would press (and so apply) each type in turn.
-    auto *buttons=new QGridLayout;
+    auto *buttons=new QGridLayout;buttons->setContentsMargins(0,2,0,2);buttons->setSpacing(6);
     const QStringList labels{tr("Column"),tr("Bar"),tr("Line"),tr("Area"),tr("Pie"),tr("Scatter")};
     for(int i=0;i<Types.size();++i) {
         auto *button=new QToolButton;button->setObjectName("chartType_"+Types[i]);button->setText(labels[i]);button->setCheckable(true);
-        button->setToolButtonStyle(Qt::ToolButtonTextOnly);button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+        button->setIcon(UiIcons::icon(chartTypeIconName(Types[i])));button->setIconSize(QSize(20,20));
+        button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);button->setMinimumHeight(48);
+        button->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         m_typeButtons.insert(Types[i],button);buttons->addWidget(button,i/3,i%3);
     }
     typeForm->addRow(buttons);typeForm->addRow(messageLabel("chartType"));
@@ -104,7 +222,7 @@ ChartPanel::ChartPanel(QWidget *parent) : QWidget(parent) {
     m_categoriesForm->addRow(tr("Categories"),withMarkers(m_categories));
     dataColumn->addLayout(m_categoriesForm);
     dataColumn->addWidget(new QLabel(tr("Series")));
-    m_seriesLayout=new QVBoxLayout;m_seriesLayout->setContentsMargins(0,0,0,0);dataColumn->addLayout(m_seriesLayout);
+    m_seriesLayout=new QVBoxLayout;m_seriesLayout->setContentsMargins(0,0,0,0);m_seriesLayout->setSpacing(8);dataColumn->addLayout(m_seriesLayout);
     dataColumn->addWidget(messageLabel("series"));
     m_seriesMarker=new QLabel(tr("Not applied yet"));m_seriesMarker->setObjectName("seriesMarker");m_seriesMarker->hide();dataColumn->addWidget(m_seriesMarker);
     m_addSeries=new QPushButton(tr("Add Series"));m_addSeries->setObjectName("addSeries");
@@ -198,6 +316,11 @@ void ChartPanel::connectSource(ChartSourceField *source) {
         emit queryColumnsWanted(id);
     });
     source->setCatalog(m_tables,queriesWithColumns());
+    if(auto *pick=source->findChild<QToolButton *>(field+QStringLiteral("Pick"))) {
+        pick->setIcon(UiIcons::icon(QStringLiteral("pick")));
+        pick->setIconSize(QSize(14,14));
+        pick->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    }
     for(auto *input:source->inputs())if(qobject_cast<QComboBox *>(input) || qobject_cast<QToolButton *>(input))takeKeyboard(input);
 }
 
@@ -700,7 +823,7 @@ void ChartPanel::ensureSeries(int count) {
         const int row=int(m_series.size());
         const auto n=QString::number(row+1);
         SeriesBox box;
-        box.box=new QGroupBox(tr("Series %1").arg(n));box.form=new QFormLayout(box.box);
+        box.box=new QGroupBox(tr("Series %1").arg(n));box.box->setProperty("dhSeriesCard",true);box.form=new QFormLayout(box.box);
         auto field=[&](ChartSourceField *&source,const QString &part,const QString &label,bool name) {
             source=new ChartSourceField("series"+n+part,tr("Series %1 %2").arg(n,label),name);
             box.form->addRow(label,withMarkers(source));
@@ -711,7 +834,7 @@ void ChartPanel::ensureSeries(int count) {
         box.remove=new QPushButton(tr("Remove"));box.remove->setObjectName("removeSeries"+n);
         box.up=new QPushButton(tr("Move Up"));box.up->setObjectName("seriesUp"+n);
         box.down=new QPushButton(tr("Move Down"));box.down->setObjectName("seriesDown"+n);
-        auto *buttons=new QHBoxLayout;
+        auto *buttons=new QHBoxLayout;buttons->setSpacing(6);
         for(auto *button:{box.remove,box.up,box.down})buttons->addWidget(button);
         buttons->addStretch();box.form->addRow(buttons);
         connect(box.remove,&QPushButton::clicked,this,[this,row]{removeSeries(row);});

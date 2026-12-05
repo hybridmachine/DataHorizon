@@ -4,17 +4,20 @@
 #include "codeeditor.h"
 #include "macrodeclarationpanel.h"
 #include "namemanager.h"
-#include "pythonhighlighter.h"
+#include "uiicons.h"
+#include "uitheme.h"
 #include <QAction>
 #include <QActionGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QColor>
 #include <QComboBox>
 #include <QDialog>
 #include <QDeadlineTimer>
 #include <QDialogButtonBox>
 #include <QDate>
 #include <QFileInfo>
+#include <QFont>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -24,20 +27,26 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
 #include <QShortcut>
+#include <QSize>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStyle>
+#include <QSyntaxHighlighter>
 #include <QTabWidget>
+#include <QTextCharFormat>
 #include <QTime>
 #include <QTimer>
 #include <QToolBar>
 #include <QUuid>
+#include <QVariant>
 #include <QVBoxLayout>
 #include <cmath>
 
@@ -51,40 +60,344 @@ QString scalarText(const QJsonValue &value) {
     const auto text=QString::fromUtf8(QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact));
     return text.mid(1,text.size()-2);
 }
+
+// Display-only Python syntax highlighter calibrated for the dark-navy
+// (#0B1924) code editor surface. Reads editor text only; never imports,
+// compiles, or executes workbook code.
+class DarkPythonHighlighter : public QSyntaxHighlighter {
+public:
+    explicit DarkPythonHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
+        auto makeFormat = [](const QColor &color, bool bold = false, bool italic = false) {
+            QTextCharFormat fmt;
+            fmt.setForeground(color);
+            if (bold) {
+                fmt.setFontWeight(QFont::Bold);
+            }
+            fmt.setFontItalic(italic);
+            return fmt;
+        };
+
+        m_keyword = makeFormat(QColor(0x82, 0xAA, 0xFF), true);
+        m_definition = makeFormat(QColor(0xFF, 0xCB, 0x6B), true);
+        m_context = makeFormat(QColor(0x5E, 0xEA, 0xD4));
+        m_number = makeFormat(QColor(0xF7, 0x8C, 0x6C));
+        m_string = makeFormat(QColor(0xC3, 0xE8, 0x8D));
+        m_comment = makeFormat(QColor(0x94, 0xA3, 0xB8), false, true);
+
+        static const QStringList keywords{
+            QStringLiteral("False"), QStringLiteral("None"), QStringLiteral("True"),
+            QStringLiteral("and"), QStringLiteral("as"), QStringLiteral("assert"),
+            QStringLiteral("async"), QStringLiteral("await"), QStringLiteral("break"),
+            QStringLiteral("class"), QStringLiteral("continue"), QStringLiteral("def"),
+            QStringLiteral("del"), QStringLiteral("elif"), QStringLiteral("else"),
+            QStringLiteral("except"), QStringLiteral("finally"), QStringLiteral("for"),
+            QStringLiteral("from"), QStringLiteral("global"), QStringLiteral("if"),
+            QStringLiteral("import"), QStringLiteral("in"), QStringLiteral("is"),
+            QStringLiteral("lambda"), QStringLiteral("nonlocal"), QStringLiteral("not"),
+            QStringLiteral("or"), QStringLiteral("pass"), QStringLiteral("raise"),
+            QStringLiteral("return"), QStringLiteral("try"), QStringLiteral("while"),
+            QStringLiteral("with"), QStringLiteral("yield"), QStringLiteral("match"),
+            QStringLiteral("case")
+        };
+        m_keywords = QRegularExpression(QStringLiteral("\\b(?:") + keywords.join(QLatin1Char('|')) + QStringLiteral(")\\b"));
+        m_names = QRegularExpression(QStringLiteral("\\b(?:def|class)\\s+([A-Za-z_][A-Za-z0-9_]*)"));
+        m_contextWord = QRegularExpression(QStringLiteral("\\bctx\\b"));
+        m_numbers = QRegularExpression(QStringLiteral("\\b(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(?:\\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?[jJ]?)\\b"));
+    }
+
+protected:
+    void highlightBlock(const QString &text) override {
+        for (auto match = m_keywords.globalMatch(text); match.hasNext();) {
+            const auto item = match.next();
+            setFormat(static_cast<int>(item.capturedStart()), static_cast<int>(item.capturedLength()), m_keyword);
+        }
+        for (auto match = m_numbers.globalMatch(text); match.hasNext();) {
+            const auto item = match.next();
+            setFormat(static_cast<int>(item.capturedStart()), static_cast<int>(item.capturedLength()), m_number);
+        }
+        for (auto match = m_contextWord.globalMatch(text); match.hasNext();) {
+            const auto item = match.next();
+            setFormat(static_cast<int>(item.capturedStart()), static_cast<int>(item.capturedLength()), m_context);
+        }
+        for (auto match = m_names.globalMatch(text); match.hasNext();) {
+            const auto item = match.next();
+            setFormat(static_cast<int>(item.capturedStart(1)), static_cast<int>(item.capturedLength(1)), m_definition);
+        }
+
+        // Strings and comments are scanned left to right so quotes inside
+        // comments and hashes inside strings are coloured accurately. Block
+        // state 1/2 carries an open ''' or """ string to the next line.
+        int position = 0;
+        const int length = static_cast<int>(text.size());
+        QString open = previousBlockState() == 1 ? QStringLiteral("'''")
+                     : previousBlockState() == 2 ? QStringLiteral("\"\"\"")
+                                                 : QString();
+        setCurrentBlockState(0);
+        while (position < length) {
+            if (!open.isEmpty()) {
+                const int end = static_cast<int>(text.indexOf(open, position));
+                if (end < 0) {
+                    setFormat(position, length - position, m_string);
+                    setCurrentBlockState(open.startsWith(u'\'') ? 1 : 2);
+                    return;
+                }
+                setFormat(position, end + 3 - position, m_string);
+                position = end + 3;
+                open.clear();
+                continue;
+            }
+            const QChar ch = text[position];
+            if (ch == u'#') {
+                setFormat(position, length - position, m_comment);
+                return;
+            }
+            if (ch == u'\'' || ch == u'"') {
+                const QString triple(3, ch);
+                if (text.mid(position, 3) == triple) {
+                    setFormat(position, 3, m_string);
+                    open = triple;
+                    position += 3;
+                    continue;
+                }
+                int end = position + 1;
+                while (end < length && text[end] != ch) {
+                    if (text[end] == u'\\') {
+                        ++end;
+                    }
+                    ++end;
+                }
+                setFormat(position, qMin(end + 1, length) - position, m_string);
+                position = end + 1;
+                continue;
+            }
+            ++position;
+        }
+    }
+
+private:
+    QTextCharFormat m_keyword, m_definition, m_context, m_number, m_string, m_comment;
+    QRegularExpression m_keywords, m_names, m_contextWord, m_numbers;
+};
+
+void setPillTone(QLabel *label, const QString &tone) {
+    if (!label || label->property("dhPillTone").toString() == tone) {
+        return;
+    }
+    label->setProperty("dhPillTone", tone.isEmpty() ? QVariant() : QVariant(tone));
+    if (QStyle *st = label->style()) {
+        st->unpolish(label);
+        st->polish(label);
+    }
+    label->update();
+}
+
+QString pythonWorkspaceStyleSheet() {
+    // Strictly scoped to #pythonWorkspace and its named child widgets so
+    // modal dialogs (CodeApprovalDialog, QInputDialog, QMessageBox) and
+    // per-field invalid-input QLineEdit styles stay untouched.
+    return QStringLiteral(R"QSS(
+QMainWindow#pythonWorkspace QToolBar#workspaceToolbar {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                      stop:0 #FFFDF7, stop:1 #FEF9EC);
+    border: none;
+    border-bottom: 1px solid #FDE68A;
+    spacing: 3px;
+    padding: 2px 6px;
+}
+QMainWindow#pythonWorkspace QToolBar#workspaceToolbar QToolButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: #334155;
+    font-weight: 600;
+}
+QMainWindow#pythonWorkspace QToolBar#workspaceToolbar QToolButton:hover {
+    background-color: #FEF3C7;
+    border-color: #FCD34D;
+    color: #92400E;
+}
+QMainWindow#pythonWorkspace QToolBar#workspaceToolbar QToolButton:checked {
+    background-color: #FEF3C7;
+    border-color: #D97706;
+    color: #78350F;
+}
+QMainWindow#pythonWorkspace QToolBar#workspaceToolbar QToolButton:disabled {
+    color: #94A3B8;
+}
+QMainWindow#pythonWorkspace QPlainTextEdit#codeEditor {
+    background-color: #0B1924;
+    color: #E2E8F0;
+    border: 1px solid #1E293B;
+    border-radius: 6px;
+    selection-background-color: #B45309;
+    selection-color: #FFFFFF;
+}
+QMainWindow#pythonWorkspace QPlainTextEdit#codeEditor:focus {
+    border-color: #D97706;
+}
+QMainWindow#pythonWorkspace QPlainTextEdit#runOutput {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    padding: 4px 6px;
+}
+QMainWindow#pythonWorkspace QLabel#workspaceConflict {
+    background-color: #FFFBEB;
+    color: #92400E;
+    border: 1px solid #FCD34D;
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QMainWindow#pythonWorkspace QListWidget#moduleList,
+QMainWindow#pythonWorkspace QListWidget#macroList,
+QMainWindow#pythonWorkspace QListWidget#bindingList {
+    background-color: #FFFFFF;
+    color: #1E293B;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    outline: 0;
+}
+QMainWindow#pythonWorkspace QListWidget#moduleList::item,
+QMainWindow#pythonWorkspace QListWidget#macroList::item,
+QMainWindow#pythonWorkspace QListWidget#bindingList::item {
+    padding: 4px 6px;
+    border-radius: 4px;
+}
+QMainWindow#pythonWorkspace QListWidget#moduleList::item:hover,
+QMainWindow#pythonWorkspace QListWidget#macroList::item:hover,
+QMainWindow#pythonWorkspace QListWidget#bindingList::item:hover {
+    background-color: #FFFBEB;
+    color: #0F172A;
+}
+QMainWindow#pythonWorkspace QListWidget#moduleList::item:selected,
+QMainWindow#pythonWorkspace QListWidget#macroList::item:selected,
+QMainWindow#pythonWorkspace QListWidget#bindingList::item:selected {
+    background-color: #FEF3C7;
+    color: #78350F;
+    font-weight: 600;
+}
+QMainWindow#pythonWorkspace QTabWidget#workspaceTabs::pane {
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    background-color: #FFFFFF;
+}
+QMainWindow#pythonWorkspace QTabWidget#workspaceTabs > QTabBar::tab {
+    background-color: #F1F5F9;
+    color: #475569;
+    font-weight: 600;
+    padding: 3px 10px;
+    margin-right: 3px;
+    border: 1px solid #E2E8F0;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+QMainWindow#pythonWorkspace QTabWidget#workspaceTabs > QTabBar::tab:hover {
+    background-color: #FFFBEB;
+    color: #92400E;
+}
+QMainWindow#pythonWorkspace QTabWidget#workspaceTabs > QTabBar::tab:selected {
+    background-color: #FFFFFF;
+    color: #0A3644;
+    border-top: 2px solid #D97706;
+}
+QMainWindow#pythonWorkspace QPushButton#newModuleButton {
+    background-color: #FFFBEB;
+    color: #92400E;
+    border: 1px solid #FCD34D;
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-weight: 600;
+}
+QMainWindow#pythonWorkspace QPushButton#newModuleButton:hover {
+    background-color: #FEF3C7;
+    border-color: #D97706;
+}
+QMainWindow#pythonWorkspace QPushButton#newModuleButton:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+QMainWindow#pythonWorkspace QPushButton#runButton {
+    background-color: #D97706;
+    color: #FFFFFF;
+    border: 1px solid #B45309;
+    border-radius: 5px;
+    padding: 3px 11px;
+    font-weight: 600;
+}
+QMainWindow#pythonWorkspace QPushButton#runButton:hover {
+    background-color: #B45309;
+}
+QMainWindow#pythonWorkspace QPushButton#runButton:disabled {
+    background-color: #FDE68A;
+    border-color: #FDE68A;
+    color: #92400E;
+}
+QMainWindow#pythonWorkspace QPushButton#cancelRunButton {
+    background-color: #FFF1F2;
+    color: #9F1239;
+    border: 1px solid #FECDD3;
+    border-radius: 5px;
+    padding: 3px 10px;
+    font-weight: 600;
+}
+QMainWindow#pythonWorkspace QPushButton#cancelRunButton:hover {
+    background-color: #FFE4E6;
+    border-color: #FB7185;
+}
+QMainWindow#pythonWorkspace QPushButton#cancelRunButton:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+QMainWindow#pythonWorkspace QStatusBar {
+    background-color: #FFFFFF;
+    border-top: 1px solid #E2E8F0;
+}
+)QSS");
+}
 }
 
 PythonWorkspace::PythonWorkspace(RestClient *client,QWidget *owner):QMainWindow(owner,Qt::Window),m_client(client) {
+    UiIcons::ensureResources();
     setObjectName("pythonWorkspace");setWindowTitle(tr("Python workspace"));setAccessibleName(tr("Python workspace"));
+    UiTheme::apply(this);
+    setStyleSheet(styleSheet()+pythonWorkspaceStyleSheet());
 
     auto *toolbar=addToolBar(tr("Workspace"));toolbar->setObjectName("workspaceToolbar");toolbar->setMovable(false);
-    m_save=toolbar->addAction(tr("Save"));m_save->setObjectName("saveModuleAction");m_save->setShortcut(QKeySequence::Save);m_save->setShortcutContext(Qt::WindowShortcut);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);toolbar->setIconSize(QSize(16,16));
+    m_save=toolbar->addAction(UiIcons::icon(QStringLiteral("save")),tr("Save"));m_save->setObjectName("saveModuleAction");m_save->setShortcut(QKeySequence::Save);m_save->setShortcutContext(Qt::WindowShortcut);
     connect(m_save,&QAction::triggered,this,&PythonWorkspace::save);
-    m_reviewApprove=toolbar->addAction(tr("Review && approve"));m_reviewApprove->setObjectName("reviewApproveAction");
+    m_reviewApprove=toolbar->addAction(UiIcons::icon(QStringLiteral("approve")),tr("Review && approve"));m_reviewApprove->setObjectName("reviewApproveAction");
     connect(m_reviewApprove,&QAction::triggered,this,&PythonWorkspace::reviewApprove);
     toolbar->addSeparator();
-    m_showMacro=toolbar->addAction(tr("Declaration"));m_showMacro->setObjectName("showMacroAction");m_showMacro->setCheckable(true);m_showMacro->setChecked(true);
+    m_showMacro=toolbar->addAction(UiIcons::icon(QStringLiteral("rules")),tr("Declaration"));m_showMacro->setObjectName("showMacroAction");m_showMacro->setCheckable(true);m_showMacro->setChecked(true);
     m_showMacro->setToolTip(tr("Show the selected macro's declaration"));
-    m_showNames=toolbar->addAction(tr("Names"));m_showNames->setObjectName("showNamesAction");m_showNames->setCheckable(true);
+    m_showNames=toolbar->addAction(UiIcons::icon(QStringLiteral("names")),tr("Names"));m_showNames->setObjectName("showNamesAction");m_showNames->setCheckable(true);
     m_showNames->setToolTip(tr("Show the workbook's names"));
     toolbar->addSeparator();
-    m_pick=toolbar->addAction(tr("Pick from sheet"));m_pick->setObjectName("pickFromSheetAction");m_pick->setCheckable(true);
+    m_pick=toolbar->addAction(UiIcons::icon(QStringLiteral("pick")),tr("Pick from sheet"));m_pick->setObjectName("pickFromSheetAction");m_pick->setCheckable(true);
     auto *sideGroup=new QActionGroup(this);sideGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);sideGroup->addAction(m_showMacro);sideGroup->addAction(m_showNames);
-    m_find=new QAction(tr("Find…"),this);m_find->setObjectName("findAction");m_find->setShortcut(QKeySequence::Find);m_find->setShortcutContext(Qt::WindowShortcut);addAction(m_find);
+    m_find=new QAction(UiIcons::icon(QStringLiteral("search")),tr("Find…"),this);m_find->setObjectName("findAction");m_find->setShortcut(QKeySequence::Find);m_find->setShortcutContext(Qt::WindowShortcut);addAction(m_find);
 
     auto *vertical=new QSplitter(Qt::Vertical);vertical->setObjectName("workspaceVerticalSplitter");setCentralWidget(vertical);
     auto *splitter=new QSplitter(Qt::Horizontal);splitter->setObjectName("workspaceSplitter");vertical->addWidget(splitter);
 
-    auto *modulesColumn=new QWidget;auto *modulesLayout=new QVBoxLayout(modulesColumn);modulesLayout->setContentsMargins(4,4,4,4);
+    auto *modulesColumn=new QWidget;auto *modulesLayout=new QVBoxLayout(modulesColumn);modulesLayout->setContentsMargins(4,2,4,2);modulesLayout->setSpacing(3);
     modulesLayout->addWidget(new QLabel(tr("Modules")));
-    m_modules=new QListWidget;m_modules->setObjectName("moduleList");m_modules->setAccessibleName(tr("Workbook modules"));modulesLayout->addWidget(m_modules,1);
+    m_modules=new QListWidget;m_modules->setObjectName("moduleList");m_modules->setAccessibleName(tr("Workbook modules"));m_modules->setMinimumHeight(48);modulesLayout->addWidget(m_modules,1);
     m_emptyHint=new QLabel(tr("This workbook has no Python modules yet. Create one to write macros."));m_emptyHint->setObjectName("moduleEmptyHint");m_emptyHint->setWordWrap(true);modulesLayout->addWidget(m_emptyHint);
-    m_newModule=new QPushButton(tr("New module…"));m_newModule->setObjectName("newModuleButton");modulesLayout->addWidget(m_newModule);
+    m_newModule=new QPushButton(UiIcons::icon(QStringLiteral("python")),tr("New module…"));m_newModule->setObjectName("newModuleButton");m_newModule->setIconSize(QSize(15,15));modulesLayout->addWidget(m_newModule);
     m_renameModule=new QPushButton(tr("Rename module…"));m_renameModule->setObjectName("renameModuleButton");modulesLayout->addWidget(m_renameModule);
-    m_deleteModule=new QPushButton(tr("Delete module…"));m_deleteModule->setObjectName("deleteModuleButton");modulesLayout->addWidget(m_deleteModule);
+    m_deleteModule=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Delete module…"));m_deleteModule->setObjectName("deleteModuleButton");m_deleteModule->setIconSize(QSize(14,14));modulesLayout->addWidget(m_deleteModule);
     m_discard=new QPushButton(tr("Discard draft…"));m_discard->setObjectName("discardDraftButton");modulesLayout->addWidget(m_discard);
     splitter->addWidget(modulesColumn);
 
-    auto *editorColumn=new QWidget;auto *editorLayout=new QVBoxLayout(editorColumn);editorLayout->setContentsMargins(0,4,0,4);
+    auto *editorColumn=new QWidget;auto *editorLayout=new QVBoxLayout(editorColumn);editorLayout->setContentsMargins(0,2,0,2);editorLayout->setSpacing(3);
     m_findBar=new QWidget;m_findBar->setObjectName("findBar");auto *findLayout=new QHBoxLayout(m_findBar);findLayout->setContentsMargins(0,0,0,0);
     findLayout->addWidget(new QLabel(tr("Find")));
     m_findField=new QLineEdit;m_findField->setObjectName("findField");m_findField->setAccessibleName(tr("Find in module"));m_findField->setPlaceholderText(tr("Return finds the next match"));findLayout->addWidget(m_findField,1);
@@ -93,21 +406,32 @@ PythonWorkspace::PythonWorkspace(RestClient *client,QWidget *owner):QMainWindow(
     // Persistent until the conflict is resolved or another module is selected;
     // ordinary messages never clear it.
     m_conflict=new QLabel;m_conflict->setObjectName("workspaceConflict");m_conflict->setAccessibleName(tr("Conflict with stored code"));m_conflict->setWordWrap(true);
-    m_conflict->setStyleSheet("QLabel{background:rgba(255,170,0,60);padding:4px;}");m_conflict->hide();editorLayout->addWidget(m_conflict);
-    m_editor=new CodeEditor;m_editor->setObjectName("codeEditor");m_editor->setAccessibleName(tr("Module source"));editorLayout->addWidget(m_editor,1);
-    new PythonHighlighter(m_editor->document());
+    m_conflict->hide();editorLayout->addWidget(m_conflict);
+    m_editor=new CodeEditor;m_editor->setObjectName("codeEditor");m_editor->setAccessibleName(tr("Module source"));m_editor->setMinimumHeight(60);
+    {
+        QPalette editorPal=m_editor->palette();
+        editorPal.setColor(QPalette::Base,QColor(0x0B,0x19,0x24));
+        editorPal.setColor(QPalette::Text,QColor(0xE2,0xE8,0xF0));
+        editorPal.setColor(QPalette::AlternateBase,QColor(0x11,0x22,0x30));
+        editorPal.setColor(QPalette::PlaceholderText,QColor(0x64,0x74,0x8B));
+        editorPal.setColor(QPalette::Highlight,QColor(0xB4,0x53,0x09));
+        editorPal.setColor(QPalette::HighlightedText,QColor(0xFF,0xFF,0xFF));
+        m_editor->setPalette(editorPal);
+    }
+    editorLayout->addWidget(m_editor,1);
+    new DarkPythonHighlighter(m_editor->document());
     splitter->addWidget(editorColumn);
 
     m_side=new QStackedWidget;m_side->setObjectName("sidePanel");
-    auto *macroPage=m_macroPage=new QWidget;macroPage->setObjectName("macroPage");auto *macroLayout=new QVBoxLayout(macroPage);macroLayout->setContentsMargins(4,4,4,4);
+    auto *macroPage=m_macroPage=new QWidget;macroPage->setObjectName("macroPage");auto *macroLayout=new QVBoxLayout(macroPage);macroLayout->setContentsMargins(4,2,4,2);macroLayout->setSpacing(3);
     macroLayout->addWidget(new QLabel(tr("Macros")));
-    m_macros=new QListWidget;m_macros->setObjectName("macroList");m_macros->setAccessibleName(tr("Declared macros"));m_macros->setMaximumHeight(140);macroLayout->addWidget(m_macros);
+    m_macros=new QListWidget;m_macros->setObjectName("macroList");m_macros->setAccessibleName(tr("Declared macros"));m_macros->setMinimumHeight(40);m_macros->setMaximumHeight(140);macroLayout->addWidget(m_macros);
     auto *macroButtons=new QHBoxLayout;macroLayout->addLayout(macroButtons);
     m_addMacro=new QPushButton(tr("Add declaration…"));m_addMacro->setObjectName("addMacroButton");macroButtons->addWidget(m_addMacro);
     m_removeMacro=new QPushButton(tr("Remove declaration"));m_removeMacro->setObjectName("removeMacroButton");macroButtons->addWidget(m_removeMacro);
     m_panel=new MacroDeclarationPanel;macroLayout->addWidget(m_panel,1);
     m_side->addWidget(macroPage);
-    m_namesPage=new QWidget;m_namesPage->setObjectName("namesPage");auto *namesLayout=new QVBoxLayout(m_namesPage);namesLayout->setContentsMargins(4,4,4,4);
+    m_namesPage=new QWidget;m_namesPage->setObjectName("namesPage");auto *namesLayout=new QVBoxLayout(m_namesPage);namesLayout->setContentsMargins(4,2,4,2);namesLayout->setSpacing(3);
     namesLayout->addWidget(new QLabel(tr("Names (double-click to insert)")));
     m_names=new NamesPanel;namesLayout->addWidget(m_names,1);
     m_side->addWidget(m_namesPage);splitter->addWidget(m_side);
@@ -116,45 +440,45 @@ PythonWorkspace::PythonWorkspace(RestClient *client,QWidget *owner):QMainWindow(
     // Run, Output and Events share the bottom of the window.
     m_tabs=new QTabWidget;m_tabs->setObjectName("workspaceTabs");vertical->addWidget(m_tabs);
     vertical->setStretchFactor(0,3);vertical->setStretchFactor(1,1);
-    auto *runTab=new QWidget;runTab->setObjectName("runTab");auto *runLayout=new QVBoxLayout(runTab);runLayout->setContentsMargins(4,4,4,4);
+    auto *runTab=new QWidget;runTab->setObjectName("runTab");auto *runLayout=new QVBoxLayout(runTab);runLayout->setContentsMargins(6,4,6,4);runLayout->setSpacing(4);
     auto *macroRow=new QHBoxLayout;runLayout->addLayout(macroRow);
     auto *macroLabel=new QLabel(tr("Macro"));macroRow->addWidget(macroLabel);
     m_macroSelect=new QComboBox;m_macroSelect->setObjectName("macroSelect");m_macroSelect->setAccessibleName(tr("Macro to run"));macroLabel->setBuddy(m_macroSelect);
     m_macroSelect->setSizeAdjustPolicy(QComboBox::AdjustToContents);macroRow->addWidget(m_macroSelect);macroRow->addStretch(1);
     m_argumentsBox=new QWidget;m_argumentsBox->setObjectName("runArguments");m_argumentsLayout=new QFormLayout(m_argumentsBox);m_argumentsLayout->setContentsMargins(0,0,0,0);
     runLayout->addWidget(m_argumentsBox);
-    auto *runButtons=new QHBoxLayout;runLayout->addLayout(runButtons);
-    m_run=new QPushButton(tr("Run"));m_run->setObjectName("runButton");runButtons->addWidget(m_run);
-    m_cancelRun=new QPushButton(tr("Cancel run"));m_cancelRun->setObjectName("cancelRunButton");m_cancelRun->setToolTip(tr("Ask the service to stop this run. Nothing is stored unless it already finished."));
+    auto *runButtons=new QHBoxLayout;runButtons->setSpacing(6);runLayout->addLayout(runButtons);
+    m_run=new QPushButton(UiIcons::icon(QStringLiteral("run_macro")),tr("Run"));m_run->setObjectName("runButton");m_run->setIconSize(QSize(16,16));runButtons->addWidget(m_run);
+    m_cancelRun=new QPushButton(UiIcons::icon(QStringLiteral("stop")),tr("Cancel run"));m_cancelRun->setObjectName("cancelRunButton");m_cancelRun->setIconSize(QSize(15,15));m_cancelRun->setToolTip(tr("Ask the service to stop this run. Nothing is stored unless it already finished."));
     runButtons->addWidget(m_cancelRun);runButtons->addStretch(1);runLayout->addStretch(1);
-    m_tabs->addTab(runTab,tr("Run"));
-    m_outputTab=new QWidget;m_outputTab->setObjectName("outputTab");auto *outputLayout=new QVBoxLayout(m_outputTab);outputLayout->setContentsMargins(4,4,4,4);
+    m_tabs->addTab(runTab,UiIcons::icon(QStringLiteral("run_macro")),tr("Run"));
+    m_outputTab=new QWidget;m_outputTab->setObjectName("outputTab");auto *outputLayout=new QVBoxLayout(m_outputTab);outputLayout->setContentsMargins(6,4,6,4);
     // Plain text only: everything here comes from the service or workbook code.
     m_output=new QPlainTextEdit;m_output->setObjectName("runOutput");m_output->setAccessibleName(tr("Run outcome, log and traceback"));m_output->setReadOnly(true);
     m_output->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);m_output->setLineWrapMode(QPlainTextEdit::NoWrap);
     m_output->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     m_output->setToolTip(tr("Double-click or press Return on a traceback line in a workbook module to show it in the editor."));
     m_output->installEventFilter(this);m_output->viewport()->installEventFilter(this);outputLayout->addWidget(m_output);
-    m_tabs->addTab(m_outputTab,tr("Output"));
+    m_tabs->addTab(m_outputTab,UiIcons::icon(QStringLiteral("jobs")),tr("Output"));
     // Rules: a stored top-level function bound to edits in a scope. Rows and
     // choices show workbook text, so they are plain text only.
-    auto *eventsTab=new QWidget;eventsTab->setObjectName("eventsTab");auto *eventsLayout=new QVBoxLayout(eventsTab);eventsLayout->setContentsMargins(4,4,4,4);
-    m_bindings=new QListWidget;m_bindings->setObjectName("bindingList");m_bindings->setAccessibleName(tr("Rules bound to edits"));m_bindings->setMinimumHeight(48);eventsLayout->addWidget(m_bindings,1);
-    auto *bindingRow=new QHBoxLayout;eventsLayout->addLayout(bindingRow);
+    auto *eventsTab=new QWidget;eventsTab->setObjectName("eventsTab");auto *eventsLayout=new QVBoxLayout(eventsTab);eventsLayout->setContentsMargins(6,4,6,4);eventsLayout->setSpacing(4);
+    m_bindings=new QListWidget;m_bindings->setObjectName("bindingList");m_bindings->setAccessibleName(tr("Rules bound to edits"));m_bindings->setMinimumHeight(36);eventsLayout->addWidget(m_bindings,1);
+    auto *bindingRow=new QHBoxLayout;bindingRow->setSpacing(6);eventsLayout->addLayout(bindingRow);
     m_bindingEvent=new QComboBox;m_bindingEvent->setObjectName("bindingEvent");m_bindingEvent->setAccessibleName(tr("Event"));
     m_bindingEvent->addItem(tr("cells change"),QStringLiteral("cell_change"));m_bindingEvent->addItem(tr("table records change"),QStringLiteral("table_change"));bindingRow->addWidget(m_bindingEvent);
     auto *inLabel=new QLabel(tr("in"));bindingRow->addWidget(inLabel);
     m_bindingScope=new QLineEdit;m_bindingScope->setObjectName("bindingScope");m_bindingScope->setAccessibleName(tr("Scope"));inLabel->setBuddy(m_bindingScope);bindingRow->addWidget(m_bindingScope,1);
-    m_scopePick=new QPushButton(tr("Pick"));m_scopePick->setObjectName("bindingScopePickButton");m_scopePick->setCheckable(true);m_scopePick->setAccessibleName(tr("Pick the scope from the sheet"));bindingRow->addWidget(m_scopePick);
+    m_scopePick=new QPushButton(UiIcons::icon(QStringLiteral("pick")),tr("Pick"));m_scopePick->setObjectName("bindingScopePickButton");m_scopePick->setIconSize(QSize(14,14));m_scopePick->setCheckable(true);m_scopePick->setAccessibleName(tr("Pick the scope from the sheet"));bindingRow->addWidget(m_scopePick);
     auto *callsLabel=new QLabel(tr("calls"));bindingRow->addWidget(callsLabel);
     m_bindingFunction=new QComboBox;m_bindingFunction->setObjectName("bindingFunction");m_bindingFunction->setAccessibleName(tr("Function to call"));callsLabel->setBuddy(m_bindingFunction);
     m_bindingFunction->setSizeAdjustPolicy(QComboBox::AdjustToContents);bindingRow->addWidget(m_bindingFunction);
     m_bindingRequired=new QCheckBox(tr("Required"));m_bindingRequired->setObjectName("bindingRequired");m_bindingRequired->setChecked(true);
     m_bindingRequired->setToolTip(tr("A required rule blocks edits in its scope while its code is not approved or cannot be loaded; an optional one is skipped with a notice."));bindingRow->addWidget(m_bindingRequired);
-    m_addBinding=new QPushButton(tr("Add rule"));m_addBinding->setObjectName("addBindingButton");bindingRow->addWidget(m_addBinding);
-    m_removeBinding=new QPushButton(tr("Remove rule"));m_removeBinding->setObjectName("removeBindingButton");bindingRow->addWidget(m_removeBinding);
+    m_addBinding=new QPushButton(UiIcons::icon(QStringLiteral("rules")),tr("Add rule"));m_addBinding->setObjectName("addBindingButton");m_addBinding->setIconSize(QSize(14,14));bindingRow->addWidget(m_addBinding);
+    m_removeBinding=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Remove rule"));m_removeBinding->setObjectName("removeBindingButton");m_removeBinding->setIconSize(QSize(14,14));bindingRow->addWidget(m_removeBinding);
     plainLabels(*eventsTab);
-    m_tabs->addTab(eventsTab,tr("Events"));
+    m_tabs->addTab(eventsTab,UiIcons::icon(QStringLiteral("rules")),tr("Events"));
     macroLabel->setTextFormat(Qt::PlainText);
 
     m_status=new QLabel;m_status->setObjectName("workspaceStatus");m_status->setAccessibleName(tr("Draft or saved state"));
@@ -363,10 +687,11 @@ void PythonWorkspace::refreshList() {
     {
         QScopedValueRollback<bool> loading(m_loading,true);
         m_modules->clear();QSet<QString> listed;
-        auto add=[this,&listed](const QString &key,const QString &name,const QString &tip){
+        const QIcon moduleIcon=UiIcons::icon(QStringLiteral("python"));
+        auto add=[this,&listed,&moduleIcon](const QString &key,const QString &name,const QString &tip){
             const bool draft=m_drafts.contains(key);QString text=draft?name+QStringLiteral(" •"):name;
             if(foreign(key))text+=tr(" (previous workbook)");
-            auto *item=new QListWidgetItem(text);
+            auto *item=new QListWidgetItem(moduleIcon,text);
             item->setData(Qt::UserRole,key);item->setToolTip(draft?tip+"\n"+draftStatus():tip);m_modules->addItem(item);listed.insert(key);};
         for(const auto &value:catalogModules()){const auto module=value.toObject();add(module["id"].toString(),module["name"].toString(),tr("Stored module"));}
         for(auto it=m_drafts.begin();it!=m_drafts.end();++it)if(!listed.contains(it.key()))
@@ -452,7 +777,10 @@ void PythonWorkspace::updateState() {
         ?tr("%1 was deleted from the workbook since your draft began. Save asks whether to keep your draft or discard it.").arg(m_drafts[m_current].name)
         :tr("%1 changed in the workbook since your draft began. Save shows both versions before anything is replaced.").arg(m_drafts[m_current].name));
     m_status->setText(readonly?tr("Read-only workbook"):!selected?QString():draft?draftStatus():tr("Saved in workbook"));
-    m_approval->setText(m_catalogReady && m_catalog["approved"].toBool()?tr("Approved for this session"):tr("Not approved to run"));
+    setPillTone(m_status,(readonly || draft)?QStringLiteral("warning"):selected?QStringLiteral("ok"):QString());
+    const bool approved=m_catalogReady && m_catalog["approved"].toBool();
+    m_approval->setText(approved?tr("Approved for this session"):tr("Not approved to run"));
+    setPillTone(m_approval,approved?QStringLiteral("ok"):QStringLiteral("warning"));
     const auto approvalReason=approvalBlockedReason();
     m_reviewApprove->setEnabled(approvalReason.isEmpty());
     m_reviewApprove->setToolTip(!approvalReason.isEmpty()?approvalReason:tr("Review the stored code and approve it to run in this session"));

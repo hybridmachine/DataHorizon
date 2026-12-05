@@ -3,10 +3,12 @@
 #include "recordinputdialog.h"
 #include "queryworkbench.h"
 #include "relationalexport.h"
+#include "uiicons.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QMimeData>
 #include <QJsonDocument>
+#include <QSize>
 #include <QTimer>
 #include <QGridLayout>
 #include "listcriteriadialog.h"
@@ -31,32 +33,161 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+namespace {
+QString relationalWorkbenchStyleSheet() {
+    // Strictly scoped to #relationalWorkbench and its named child surfaces so
+    // modal dialogs and cell item fonts/tooltips remain untouched.
+    return QStringLiteral(R"QSS(
+QWidget#relationalWorkbench {
+    background-color: #F8FAFC;
+    color: #0F172A;
+}
+QTabWidget#relationalPages::pane,
+QTabWidget#tableViews::pane {
+    border: 1px solid #E2E8F0;
+    border-radius: 7px;
+    background-color: #FFFFFF;
+}
+QTabWidget#relationalPages > QTabBar::tab,
+QTabWidget#tableViews > QTabBar::tab {
+    background-color: #F1F5F9;
+    color: #475569;
+    font-weight: 600;
+    padding: 5px 12px;
+    margin-right: 3px;
+    border: 1px solid #E2E8F0;
+    border-bottom: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+QTabWidget#relationalPages > QTabBar::tab:hover,
+QTabWidget#tableViews > QTabBar::tab:hover {
+    background-color: #EFF6FF;
+    color: #1E40AF;
+}
+QTabWidget#relationalPages > QTabBar::tab:selected,
+QTabWidget#tableViews > QTabBar::tab:selected {
+    background-color: #FFFFFF;
+    color: #0A3644;
+    border-top: 2px solid #2563EB;
+}
+QWidget#relationalTablePage QPushButton {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 5px;
+    padding: 4px 10px;
+    color: #1E293B;
+    font-weight: 600;
+}
+QWidget#relationalTablePage QPushButton:hover {
+    background-color: #EFF6FF;
+    border-color: #93C5FD;
+    color: #1E40AF;
+}
+QWidget#relationalTablePage QPushButton:pressed {
+    background-color: #DBEAFE;
+}
+QWidget#relationalTablePage QPushButton:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
+QWidget#relationalTablePage QPushButton#createTable {
+    background-color: #EFF6FF;
+    border-color: #93C5FD;
+    color: #1D4ED8;
+}
+QWidget#relationalTablePage QPushButton#createTable:hover {
+    background-color: #DBEAFE;
+    border-color: #2563EB;
+}
+QWidget#relationalTablePage QPushButton#dropTable:hover,
+QWidget#relationalTablePage QPushButton#cancelTableOperation:hover,
+QWidget#relationalTablePage QPushButton#deleteTableRecords:hover {
+    background-color: #FFF1F2;
+    border-color: #FECDD3;
+    color: #9F1239;
+}
+QTreeWidget#relationalObjects {
+    background-color: #F8FAFC;
+    color: #1E293B;
+    border: 1px solid #E2E8F0;
+    border-radius: 6px;
+    outline: 0;
+}
+QTreeWidget#relationalObjects::item {
+    padding: 4px 6px;
+    border-radius: 4px;
+}
+QTreeWidget#relationalObjects::item:hover {
+    background-color: #EFF6FF;
+    color: #0F172A;
+}
+QTreeWidget#relationalObjects::item:selected {
+    background-color: #DBEAFE;
+    color: #1E3A8A;
+    font-weight: 600;
+}
+QTableWidget#tableRecords,
+QTableWidget#tableSchema {
+    background-color: #FFFFFF;
+    gridline-color: #EDF2F7;
+    border: none;
+}
+QTableWidget#tableRecords QHeaderView::section,
+QTableWidget#tableSchema QHeaderView::section {
+    background-color: #F1F5F9;
+    color: #0F172A;
+    font-weight: 600;
+    padding: 5px 8px;
+    border: none;
+    border-right: 1px solid #E2E8F0;
+    border-bottom: 1px solid #CBD5E1;
+}
+QLabel#tableStatus {
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 5px;
+    padding: 5px 8px;
+    color: #334155;
+}
+)QSS");
+}
+}
+
 RelationalWorkbench::RelationalWorkbench(RestClient *client,QWidget *parent):QWidget(parent),m_client(client) {
+    UiIcons::ensureResources();
     setObjectName("relationalWorkbench");
-    auto *root=new QVBoxLayout(this);m_workbenchTabs=new QTabWidget;m_workbenchTabs->setObjectName("relationalPages");root->addWidget(m_workbenchTabs);
-    auto *tablePage=new QWidget;auto *layout=new QVBoxLayout(tablePage);m_workbenchTabs->addTab(tablePage,tr("Tables"));m_query=new QueryWorkbench(client);m_workbenchTabs->addTab(m_query,tr("Read-only SQL"));connect(m_query,&QueryWorkbench::issue,this,&RelationalWorkbench::issue);
-    auto *buttons=new QGridLayout;
-    auto *sheets=new QPushButton(tr("Return to sheets"));sheets->setObjectName("returnToSheets");
-    m_create=new QPushButton(tr("Create empty table…"));m_create->setObjectName("createTable");
-    m_drop=new QPushButton(tr("Drop table…"));m_drop->setObjectName("dropTable");
-    m_editSchema=new QPushButton(tr("Edit table columns…"));m_editSchema->setObjectName("editTableSchema");
-    auto *refresh=new QPushButton(tr("Refresh tables"));refresh->setObjectName("refreshTables");
-    int b=0;for(auto *button:{sheets,m_create,m_editSchema,m_drop,refresh}){buttons->addWidget(button,b/3,b%3);++b;}
-    auto *browse=new QPushButton(tr("Sort and filter…"));browse->setObjectName("tableBrowseOptions");buttons->addWidget(browse,1,2);connect(browse,&QPushButton::clicked,this,&RelationalWorkbench::browseOptions);
-    auto *columns=new QPushButton(tr("Choose displayed columns…"));columns->setObjectName("tableChooseColumns");buttons->addWidget(columns,2,0);connect(columns,&QPushButton::clicked,this,&RelationalWorkbench::chooseColumns);
-    auto *indexes=new QPushButton(tr("Indexes…"));indexes->setObjectName("tableIndexes");buttons->addWidget(indexes,2,1);connect(indexes,&QPushButton::clicked,this,&RelationalWorkbench::manageIndexes);
-    auto *cancel=new QPushButton(tr("Cancel current operation"));cancel->setObjectName("cancelTableOperation");buttons->addWidget(cancel,2,2);connect(cancel,&QPushButton::clicked,this,&RelationalWorkbench::cancelOperationRequested);
-    auto *relations=new QPushButton(tr("Relationships…"));relations->setObjectName("tableRelationships");buttons->addWidget(relations,3,0);connect(relations,&QPushButton::clicked,this,&RelationalWorkbench::manageRelationships);
-    auto *violations=new QPushButton(tr("Inspect relationship violations…"));violations->setObjectName("relationshipViolations");buttons->addWidget(violations,3,1);connect(violations,&QPushButton::clicked,this,&RelationalWorkbench::inspectViolations);
-    auto *exportTable=new QPushButton(tr("Export complete table/filter…"));exportTable->setObjectName("exportTableValues");buttons->addWidget(exportTable,3,2);connect(exportTable,&QPushButton::clicked,this,[this]{if(m_blocked || m_table.isEmpty())return;const auto target=RelationalExport::destination(this);if(!target.first.isEmpty())exportTableTo(target.first,target.second);});
+    setStyleSheet(relationalWorkbenchStyleSheet());
+    auto *root=new QVBoxLayout(this);root->setContentsMargins(8,8,8,8);root->setSpacing(6);
+    m_workbenchTabs=new QTabWidget;m_workbenchTabs->setObjectName("relationalPages");root->addWidget(m_workbenchTabs);
+    auto *tablePage=new QWidget;tablePage->setObjectName("relationalTablePage");auto *layout=new QVBoxLayout(tablePage);layout->setContentsMargins(10,8,10,8);layout->setSpacing(8);
+    m_workbenchTabs->addTab(tablePage,UiIcons::icon(QStringLiteral("table")),tr("Tables"));
+    m_query=new QueryWorkbench(client);
+    m_workbenchTabs->addTab(m_query,UiIcons::icon(QStringLiteral("sql")),tr("Read-only SQL"));
+    connect(m_query,&QueryWorkbench::issue,this,&RelationalWorkbench::issue);
+    auto *buttons=new QGridLayout;buttons->setSpacing(6);
+    auto *sheets=new QPushButton(UiIcons::icon(QStringLiteral("sheet")),tr("Return to sheets"));sheets->setObjectName("returnToSheets");
+    m_create=new QPushButton(UiIcons::icon(QStringLiteral("table")),tr("Create empty table…"));m_create->setObjectName("createTable");
+    m_drop=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Drop table…"));m_drop->setObjectName("dropTable");
+    m_editSchema=new QPushButton(UiIcons::icon(QStringLiteral("rows_cols")),tr("Edit table columns…"));m_editSchema->setObjectName("editTableSchema");
+    auto *refresh=new QPushButton(UiIcons::icon(QStringLiteral("recalc")),tr("Refresh tables"));refresh->setObjectName("refreshTables");
+    int b=0;for(auto *button:{sheets,m_create,m_editSchema,m_drop,refresh}){button->setIconSize(QSize(16,16));buttons->addWidget(button,b/3,b%3);++b;}
+    auto *browse=new QPushButton(UiIcons::icon(QStringLiteral("sort_filter")),tr("Sort and filter…"));browse->setObjectName("tableBrowseOptions");browse->setIconSize(QSize(16,16));buttons->addWidget(browse,1,2);connect(browse,&QPushButton::clicked,this,&RelationalWorkbench::browseOptions);
+    auto *columns=new QPushButton(UiIcons::icon(QStringLiteral("panels")),tr("Choose displayed columns…"));columns->setObjectName("tableChooseColumns");columns->setIconSize(QSize(16,16));buttons->addWidget(columns,2,0);connect(columns,&QPushButton::clicked,this,&RelationalWorkbench::chooseColumns);
+    auto *indexes=new QPushButton(UiIcons::icon(QStringLiteral("table")),tr("Indexes…"));indexes->setObjectName("tableIndexes");indexes->setIconSize(QSize(16,16));buttons->addWidget(indexes,2,1);connect(indexes,&QPushButton::clicked,this,&RelationalWorkbench::manageIndexes);
+    auto *cancel=new QPushButton(UiIcons::icon(QStringLiteral("stop")),tr("Cancel current operation"));cancel->setObjectName("cancelTableOperation");cancel->setIconSize(QSize(16,16));buttons->addWidget(cancel,2,2);connect(cancel,&QPushButton::clicked,this,&RelationalWorkbench::cancelOperationRequested);
+    auto *relations=new QPushButton(UiIcons::icon(QStringLiteral("relations")),tr("Relationships…"));relations->setObjectName("tableRelationships");relations->setIconSize(QSize(16,16));buttons->addWidget(relations,3,0);connect(relations,&QPushButton::clicked,this,&RelationalWorkbench::manageRelationships);
+    auto *violations=new QPushButton(UiIcons::icon(QStringLiteral("issues")),tr("Inspect relationship violations…"));violations->setObjectName("relationshipViolations");violations->setIconSize(QSize(16,16));buttons->addWidget(violations,3,1);connect(violations,&QPushButton::clicked,this,&RelationalWorkbench::inspectViolations);
+    auto *exportTable=new QPushButton(UiIcons::icon(QStringLiteral("export_file")),tr("Export complete table/filter…"));exportTable->setObjectName("exportTableValues");exportTable->setIconSize(QSize(16,16));buttons->addWidget(exportTable,3,2);connect(exportTable,&QPushButton::clicked,this,[this]{if(m_blocked || m_table.isEmpty())return;const auto target=RelationalExport::destination(this);if(!target.first.isEmpty())exportTableTo(target.first,target.second);});
     layout->addLayout(buttons);
-    auto *records=new QGridLayout;b=0;
+    auto *records=new QGridLayout;records->setSpacing(6);b=0;
     const QList<QPair<QPushButton **,QStringList>> actions{
-        {&m_addRecord,{tr("Add record…"),"addTableRecord"}},{&m_editCell,{tr("Edit cell…"),"editTableCell"}},
-        {&m_deleteRecords,{tr("Delete records…"),"deleteTableRecords"}},{&m_clearRecords,{tr("Clear cells…"),"clearTableCells"}},
-        {&m_copyRecords,{tr("Copy values"),"copyTableValues"}},{&m_pasteRecords,{tr("Paste values…"),"pasteTableValues"}},
-        {&m_undoRecords,{tr("Undo"),"undoTableRecords"}},{&m_redoRecords,{tr("Redo"),"redoTableRecords"}}};
-    for(const auto &entry:actions){auto *button=new QPushButton(entry.second[0]);button->setObjectName(entry.second[1]);*entry.first=button;records->addWidget(button,b/4,b%4);++b;}layout->addLayout(records);
+        {&m_addRecord,{tr("Add record…"),"addTableRecord","rows_cols"}},{&m_editCell,{tr("Edit cell…"),"editTableCell",""}},
+        {&m_deleteRecords,{tr("Delete records…"),"deleteTableRecords","clear"}},{&m_clearRecords,{tr("Clear cells…"),"clearTableCells","clear"}},
+        {&m_copyRecords,{tr("Copy values"),"copyTableValues","copy"}},{&m_pasteRecords,{tr("Paste values…"),"pasteTableValues","paste"}},
+        {&m_undoRecords,{tr("Undo"),"undoTableRecords","undo"}},{&m_redoRecords,{tr("Redo"),"redoTableRecords","redo"}}};
+    for(const auto &entry:actions){auto *button=new QPushButton(entry.second[0]);button->setObjectName(entry.second[1]);if(!entry.second[2].isEmpty()){button->setIcon(UiIcons::icon(entry.second[2]));button->setIconSize(QSize(14,14));}*entry.first=button;records->addWidget(button,b/4,b%4);++b;}layout->addLayout(records);
     auto *drafts=new QHBoxLayout;m_draftStatus=new QLabel;m_draftStatus->setWordWrap(true);drafts->addWidget(m_draftStatus,1);
     m_reviewDraft=new QPushButton(tr("Review retained draft"));m_discardDraft=new QPushButton(tr("Discard draft"));m_inspectRecord=new QPushButton(tr("Inspect operation"));
     m_reviewDraft->setObjectName("reviewRetainedTableDraft");m_discardDraft->setObjectName("discardTableDraft");
@@ -71,7 +202,7 @@ RelationalWorkbench::RelationalWorkbench(RestClient *client,QWidget *parent):QWi
     auto *tabs=new QTabWidget;tabs->setObjectName("tableViews");
     m_records=new QTableWidget; m_records->setObjectName("tableRecords");m_records->setAccessibleName(tr("Table records"));
     m_records->setEditTriggers(QAbstractItemView::NoEditTriggers);m_records->setSelectionBehavior(QAbstractItemView::SelectItems);
-    tabs->addTab(m_records,tr("Records"));tabs->addTab(m_schema,tr("Columns"));splitter->addWidget(tabs);splitter->setStretchFactor(1,1);
+    tabs->addTab(m_records,UiIcons::icon(QStringLiteral("table")),tr("Records"));tabs->addTab(m_schema,UiIcons::icon(QStringLiteral("rows_cols")),tr("Columns"));splitter->addWidget(tabs);splitter->setStretchFactor(1,1);
     auto *paging=new QHBoxLayout;m_previous=new QPushButton(tr("Previous page"));m_previous->setObjectName("previousTablePage");
     m_next=new QPushButton(tr("Next page"));m_next->setObjectName("nextTablePage");paging->addWidget(m_previous);paging->addWidget(m_next);paging->addStretch();layout->addLayout(paging);
     connect(m_next,&QPushButton::clicked,this,[this]{if(!m_nextAfter.isEmpty()){m_previousPages.append(m_after);loadRecords(m_nextAfter);}});
@@ -144,13 +275,16 @@ void RelationalWorkbench::refreshCatalog() {
         if(!error.isEmpty()){m_status->setText(error);emit issue(error);return;}
         if(result["state"]!=state){m_status->setText(tr("Catalog changed. Refresh the workbook."));return;}
         m_catalog=result;m_query->setCatalog(result);m_objects->blockSignals(true);m_objects->clear();
-        auto *tables=new QTreeWidgetItem(m_objects,{tr("Tables")});QTreeWidgetItem *selected=nullptr;
+        const QIcon tableIcon=UiIcons::icon(QStringLiteral("table"));
+        const QIcon sheetIcon=UiIcons::icon(QStringLiteral("sheet"));
+        const QIcon sqlIcon=UiIcons::icon(QStringLiteral("sql"));
+        auto *tables=new QTreeWidgetItem(m_objects,{tr("Tables")});tables->setIcon(0,tableIcon);QTreeWidgetItem *selected=nullptr;
         for(const auto &entry:result["tables"].toArray()) {
-            const auto table=entry.toObject();auto *item=new QTreeWidgetItem(tables,{table["name"].toString()});item->setData(0,Qt::UserRole,table["id"]);item->setData(0,Qt::UserRole+1,"table");
+            const auto table=entry.toObject();auto *item=new QTreeWidgetItem(tables,{table["name"].toString()});item->setIcon(0,tableIcon);item->setData(0,Qt::UserRole,table["id"]);item->setData(0,Qt::UserRole+1,"table");
             if(table["id"].toString()==m_table)selected=item;
         }
-        auto *sheets=new QTreeWidgetItem(m_objects,{tr("Sheets")});for(const auto &entry:m_info.value("sheets").toArray()){const auto sheet=entry.toObject();auto *item=new QTreeWidgetItem(sheets,{sheet["name"].toString()});item->setData(0,Qt::UserRole,sheet["id"]);item->setData(0,Qt::UserRole+1,"sheet");}
-        auto *queries=new QTreeWidgetItem(m_objects,{tr("Queries / views")});queries->setExpanded(true);for(const auto &entry:result["queries"].toArray()){const auto query=entry.toObject();auto *item=new QTreeWidgetItem(queries,{query["name"].toString()});item->setData(0,Qt::UserRole,query["id"]);item->setData(0,Qt::UserRole+1,"query");}
+        auto *sheets=new QTreeWidgetItem(m_objects,{tr("Sheets")});sheets->setIcon(0,sheetIcon);for(const auto &entry:m_info.value("sheets").toArray()){const auto sheet=entry.toObject();auto *item=new QTreeWidgetItem(sheets,{sheet["name"].toString()});item->setIcon(0,sheetIcon);item->setData(0,Qt::UserRole,sheet["id"]);item->setData(0,Qt::UserRole+1,"sheet");}
+        auto *queries=new QTreeWidgetItem(m_objects,{tr("Queries / views")});queries->setIcon(0,sqlIcon);queries->setExpanded(true);for(const auto &entry:result["queries"].toArray()){const auto query=entry.toObject();auto *item=new QTreeWidgetItem(queries,{query["name"].toString()});item->setIcon(0,sqlIcon);item->setData(0,Qt::UserRole,query["id"]);item->setData(0,Qt::UserRole+1,"query");}
         tables->setExpanded(true);m_objects->setCurrentItem(selected);m_objects->blockSignals(false);
         showTable(selected?selected->data(0,Qt::UserRole).toString():QString{});
         m_status->setText(result["tables"].toArray().isEmpty()?tr("No tables. Create an empty table to begin."):tr("Choose a table to inspect its columns."));

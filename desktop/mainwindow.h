@@ -22,6 +22,7 @@ class QLabel;
 class QPlainTextEdit;
 class QToolBar;
 class QPushButton;
+class QToolButton;
 class FrozenPanes;
 class ChartLayer;
 class ChartPanel;
@@ -34,6 +35,10 @@ class RelationalWorkbench;
 class PythonWorkspace;
 class NamesPanel;
 class NameManagerDialog;
+class CommandBand;
+class CommandPaletteDialog;
+class InlineBanner;
+class WorkbookNavigator;
 
 // A destination outside the formula bar for references picked in the grid.
 // insert receives the exact-match name, or the always-quoted qualified address
@@ -283,6 +288,13 @@ private:
     QString viewSettingsPath() const;
     void saveViewState();
     void restoreViewState();
+    void saveModernUiState();
+    void restoreModernUiState();
+    void updateCommandBandInfo();
+    void updateCommandBandPythonBadge();
+    void updateStatusPillTone();
+    void updateNavigatorSnapshot();
+    void showCommandPalette();
     void hideSections(bool columns);
     void showHidden(bool rows,bool columns);
     void applyVisibility();
@@ -456,4 +468,21 @@ private:
     QAction *m_freezeAction = nullptr, *m_freezeColumnAction = nullptr, *m_freezePanesAction = nullptr, *m_unfreezePanesAction = nullptr;
     int m_frozenRows = 0, m_frozenColumns = 0;
     bool m_frozenSizeIssue = false;
+    CommandBand *m_commandBand = nullptr;
+    QDockWidget *m_navigatorDock = nullptr;
+    WorkbookNavigator *m_navigator = nullptr;
+    QWidget *m_formulaBar = nullptr;
+    InlineBanner *m_filterBanner = nullptr;
+    InlineBanner *m_pickingBanner = nullptr;
+    InlineBanner *m_ruleBanner = nullptr;
+    InlineBanner *m_refreshBanner = nullptr;
+    CommandPaletteDialog *m_commandPalette = nullptr;
+    QAction *m_commandPaletteAction = nullptr;
+    QAction *m_toggleCommandBandDensityAction = nullptr;
+    QJsonObject m_codeCatalog;
+    bool m_toolbarWasVisible = false;
+    bool m_navigatorUserOverridden = false;
+    bool m_navigatorUserVisible = false;
+    bool m_applyingNavigatorVisibility = false;
+    bool m_applyingModernUiState = false;
 };

@@ -127,6 +127,7 @@ applications, and AI agents through REST.
 | [Desktop UI wireframes (PDF)](../../output/pdf/datahorizon-ui-wireframes.pdf) | 18 landscape pages covering everyday editing, dialogs, storage/calculation states, and error recovery |
 | [Modernized desktop UI storyboard](modern-ui-storyboard.md) | Clean light-first visual redesign: ribbon-inspired Command Band, semantic colored SVG iconography, Qt 6 Widgets mapping, and open review decisions |
 | [Modernized desktop UI storyboard (PDF)](../../output/pdf/datahorizon-modern-ui-storyboard.pdf) | 10 landscape pages covering palette, 40 duotone icons, Command Band modes, everyday sheets, charts, SQL workbench, side-by-side Python, and operational states |
+| [Modernized desktop UI swarm plan](modern-ui-implementation-plan.md) | Wave-based, conflict-free agent swarm implementation plan with disjoint file ownership, C++ header contracts, ready-to-use worker briefs, and verification gates |
 
 ## How to read this design
 

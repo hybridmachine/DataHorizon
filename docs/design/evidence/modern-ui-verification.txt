@@ -1,0 +1,42 @@
+Modernized Desktop UI — Verification Record
+Date: 2026-12-04
+Platform: macOS (arm64), Qt 6.12.0, Apple LLVM 17.0.0, Python 3.14 (Homebrew)
+Plan: docs/design/modern-ui-implementation-plan.md
+Storyboard: docs/design/modern-ui-storyboard.md / output/pdf/datahorizon-modern-ui-storyboard.pdf
+
+Build command:
+  cmake --build build --target DataHorizon development_bundle_signature modern_ui_tests chart_authoring_tests python_workspace_tests desktop_tests -j8
+Result:
+  Succeeded with 0 compiler warnings under -Wall -Wextra -Wpedantic.
+  Verified ad-hoc development bundle: build/DataHorizon.app
+
+CTest command:
+  PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" ctest --test-dir build -j2 -R '^(development_bundle_signature|chart_svg_probe_smoke|modern_ui|python_workspace|chart_authoring|desktop)$' --output-on-failure
+
+Results (6/6 passed, 600/600 Qt Test cases passed):
+  - development_bundle_signature: Passed (0.46 s)
+  - chart_svg_probe_smoke:        Passed (0.03 s)
+  - modern_ui:                    Passed (1.08 s)  — Totals:   8 passed, 0 failed, 0 skipped (971 ms)
+  - python_workspace:             Passed (79.24 s) — Totals:  72 passed, 0 failed, 0 skipped (79137 ms)
+  - chart_authoring:              Passed (188.04 s)— Totals: 227 passed, 0 failed, 0 skipped (187854 ms)
+  - desktop:                      Passed (292.92 s)— Totals: 293 passed, 0 failed, 0 skipped (292720 ms)
+
+UX & Accessibility Audit (ux-a11y-reviewer):
+  - SPDX GPL-3.0-only headers on all 20 new source/test files: PASS
+  - Zero changes under service/: PASS
+  - Scoped QSS (no blanket QTableView::item or unscoped QDialog/QLineEdit overrides): PASS
+  - Preserved objectNames (381/381 test locators verified): PASS
+  - P0/P1 findings resolved and verified in final pass:
+    * Contextual Chart Design quick-type buttons now obey read-only/busy/projected/pick guards and reflect active chart type
+    * CommandBand sheet pages, mode switch, add-sheet button, and wrapper actions mirror busy/relational/read-only/no-workbook states
+    * Ctrl+Shift+R stays active in Tables & SQL mode
+    * Visible :focus rings added to CommandBand and WorkbookNavigator controls
+    * Modern UI preferences stored in isolated <viewStatePath>.ui.ini so legacy view-state keys remain untouched
+    * Non-mutating m_info.value(...) reads used across new UI helpers
+
+Not verified in this automated run:
+  - Interactive manual run in GUI window (build/DataHorizon.app)
+  - Physical macOS VoiceOver screen-reader pass
+  - Windows 11 and Linux desktop builds/tests
+  - Full Python service unittest suite (service/ was untouched)
+  - Desktop RSS/latency benchmark run
