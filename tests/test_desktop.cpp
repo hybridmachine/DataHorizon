@@ -2950,6 +2950,41 @@ private slots:
         window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
         QTRY_COMPARE_WITH_TIMEOUT(window.model()->data(window.model()->index(0,0)).toString(),QString("0.125"),5000);
     }
+    void percentEntryThroughFormulaBarAndGridEvaluatesAsNumberAndSupportsUndo() {
+        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady); window.openBook(temp.filePath("percent-entry.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        auto *grid=window.findChild<QTableView *>("grid"); auto *model=window.model();
+        auto *source=window.findChild<QLineEdit *>("source"); QVERIFY(grid && model && source);
+        grid->setCurrentIndex(model->index(0,0)); QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus(); QTest::keyClicks(source,"6.99%"); QTest::keyClick(source,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("6.99%"),5000);
+        QCOMPARE(model->cell(model->index(0,0))["kind"].toString(),QString("number"));
+        QVERIFY(qAbs(model->cell(model->index(0,0))["value"].toDouble()-0.0699)<1e-12);
+        QVERIFY(model->data(model->index(0,0),Qt::TextAlignmentRole).toInt() & Qt::AlignRight);
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(1,0)),5000);
+        QVERIFY(model->setData(model->index(1,0),"50%",Qt::EditRole));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(1,0)).toString(),QString("50%"),5000);
+        QCOMPARE(model->cell(model->index(1,0))["value"].toDouble(),0.5);
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",2},{"source","=A1*100"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,1)).toString(),QString("6.99"),5000);
+        grid->setCurrentIndex(model->index(0,0)); QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);
+        QCOMPARE(source->text(),QString("0.0699"));
+        window.findChild<QAction *>("moreDecimalsAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("6.990%"),5000);
+        window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("6.99%"),5000);
+        // Undo the formula, 50%, and initial 6.99% entry (reverts both value and auto-applied style)
+        for(int step=7;step<=9;++step){window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),step,10000);}
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString(),5000);
+        QVERIFY(model->cell(model->index(0,0))["style"].toObject().isEmpty());
+    }
     void numericFunctionsRenderDecimalRoundingRules() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);

@@ -3,10 +3,12 @@
 from contextlib import closing
 import io
 from pathlib import Path
+import sqlite3
 import tempfile
+import time
 import unittest
 
-from datahorizon.engine import Workbook,display,EngineError
+from datahorizon.engine import Workbook,display,EngineError,parse_percent
 from datahorizon.interchange import xlsx_export,xlsx_preview
 from datahorizon.ods import ods_export,ods_preview
 
@@ -50,3 +52,270 @@ class PercentageTests(unittest.TestCase):
             self.assertEqual(float(reviewed['cells'][0]['source']),0.125)
             literal=preview(export(snapshot,{'mode':'values'}))
             self.assertEqual([float(c['source']) for c in literal['cells']],[0.125,0.25])
+
+    def test_parse_percent_exact_decimal_scaling_and_non_matches(self):
+        cases=[
+            ('6.99%',('0.0699',2)),
+            ('50%',('0.5',0)),
+            ('100%',('1',0)),
+            ('100.00%',('1',2)),
+            ('-12.5%',('-0.125',1)),
+            ('+6.99%',('0.0699',2)),
+            ('.5%',('0.005',1)),
+            ('0.5%',('0.005',1)),
+            ('6.%',('0.06',0)),
+            ('0%',('0',0)),
+            ('-0%',('0',0)),
+            ('0.00%',('0',2)),
+            ('14.05%',('0.1405',2)),
+            ('1234.56%',('12.3456',2)),
+            ('0.1234567890123456789%',('0.001234567890123456789',15)),
+            ('1.5e2%',('1.5',0)),
+            ('1.5e-2%',('1.5e-4',3)),
+            ('1e309%',('1e307',0)),
+            ('-0e2%',('0',0)),
+            ('-0e0%',('0',0)),
+            ('-0.0e2%',('0',0)),
+            ('-0e-2%',('0',2)),
+            ('-0e1000000000%',('0',0)),
+            ('-0e-1000000000%',('0',15)),
+            ('0e1000000000%',('0',0)),
+            ('1e-1000000000%',('1e-1000000000',15)),
+            ('1.500e-2%',('1.5e-4',5)),
+            ('1.'+'0'*65530+'e-9%',('1e-11',15)),
+        ]
+        for source,expected in cases:
+            self.assertEqual(parse_percent(source),expected,source)
+        for text in ('','%','6.99','6.99%%','6.99% off',' 6.99%','6.99 %',"'6.99%",'1,000%','abc%','NaN%','０%','-０%','５０%','٠%'):
+            self.assertIsNone(parse_percent(text),text)
+
+    def test_percent_entry_parses_number_formats_general_and_evaluates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'percent-entry.dhwb'
+            with closing(Workbook(path,create=True)) as book:
+                def apply(action='edit',**args):
+                    return book.mutate({'action':action,'operation_id':f'{len(book.undo)}-{book.state()}','expected_state':book.state(),**args})
+                apply(cells=[
+                    {'row':1,'col':1,'source':'6.99%'},
+                    {'row':2,'col':1,'source':'50%'},
+                    {'row':3,'col':1,'source':'-12.5%'},
+                    {'row':4,'col':1,'source':'.5%'},
+                    {'row':5,'col':1,'source':'6.995%'},
+                    {'row':6,'col':1,'source':'14.05%'},
+                    {'row':1,'col':2,'source':'=A1*100'},
+                    {'row':2,'col':2,'source':'=SUM(A1:A2)'},
+                ])
+                cells={(c['row'],c['col']):c for c in book.read('Sheet1',{'r2':6,'c2':2})['cells']}
+                self.assertEqual(cells[1,1]['kind'],'number')
+                self.assertEqual(cells[1,1]['input_kind'],'auto')
+                self.assertEqual(cells[1,1]['source'],'0.0699')
+                self.assertAlmostEqual(cells[1,1]['value'],0.0699,places=12)
+                self.assertEqual(cells[1,1]['display'],'6.99%')
+                self.assertEqual(cells[1,1]['style'],{'format':'percent','decimals':2})
+                self.assertEqual(cells[2,1]['display'],'50%')
+                self.assertEqual(cells[2,1]['value'],0.5)
+                self.assertEqual(cells[2,1]['style'],{'format':'percent','decimals':0})
+                self.assertEqual(cells[3,1]['display'],'-12.5%')
+                self.assertEqual(cells[3,1]['value'],-0.125)
+                self.assertEqual(cells[4,1]['display'],'0.5%')
+                self.assertEqual(cells[4,1]['value'],0.005)
+                self.assertEqual(cells[5,1]['display'],'6.995%')
+                self.assertEqual(cells[5,1]['value'],0.06995)
+                self.assertEqual(cells[6,1]['source'],'0.1405')
+                self.assertEqual(cells[6,1]['display'],'14.05%')
+                self.assertAlmostEqual(cells[1,2]['value'],6.99,places=12)
+                self.assertAlmostEqual(cells[2,2]['value'],0.5699,places=12)
+                summary=book.summary('Sheet1',{'r1':1,'r2':2,'c1':1,'c2':1})
+                self.assertEqual(summary['numeric_count'],2)
+                self.assertAlmostEqual(summary['sum'],0.5699,places=12)
+                self.assertEqual(book.csv_export('Sheet1',{'r1':1,'r2':2,'c1':1,'c2':1})['csv'],'0.0699\r\n0.5\r\n')
+                # XLSX and ODS export round-trip value and percentage style.
+                snap=book.read('Sheet1',{'r1':1,'r2':2,'c1':1,'c2':1})
+                for export,preview in ((xlsx_export,xlsx_preview),(ods_export,ods_preview)):
+                    reviewed=preview(export(snap,{}))
+                    self.assertTrue(reviewed['can_import'],reviewed)
+                    self.assertEqual([float(c['source']) for c in reviewed['cells']],[0.0699,0.5])
+                    self.assertEqual([c['style']['format'] for c in reviewed['cells']],['percent2','percent'])
+                    self.assertEqual(reviewed['cells'][1]['style']['decimals'],0)
+                # Undo reverts both value and auto-applied style in one step.
+                apply('undo')
+                self.assertEqual(book.read('Sheet1',{'r2':6,'c2':2})['cells'],[])
+                apply('redo')
+            with closing(Workbook(path)) as book:
+                cell=book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(cell['display'],'6.99%')
+                self.assertEqual(cell['value'],0.0699)
+
+    def test_percent_entry_respects_existing_and_explicit_styles_and_text_guards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'percent-styles.dhwb'
+            with closing(Workbook(path,create=True)) as book:
+                def apply(action='edit',**args):
+                    return book.mutate({'action':action,'operation_id':f'{len(book.undo)}-{book.state()}','expected_state':book.state(),**args})
+                # Pre-formatted cells
+                apply(cells=[
+                    {'row':1,'col':1,'style':{'bold':True}},
+                    {'row':2,'col':1,'style':{'format':'general','decimals':14,'grouping':True,'bold':True}},
+                    {'row':3,'col':1,'style':{'format':'percent2'}},
+                    {'row':4,'col':1,'style':{'format':'percent','decimals':3}},
+                    {'row':5,'col':1,'style':{'format':'number','decimals':4}},
+                    {'row':6,'col':1,'style':{'format':'text'}},
+                    {'row':12,'col':1,'style':{'format':'currency','currency':'EUR'}},
+                    {'row':13,'col':1,'style':{'format':'fixed2'}},
+                    {'row':14,'col':1,'style':{'format':'date_iso'}},
+                    {'row':15,'col':1,'style':{'format':'text'}},
+                ])
+                apply(cells=[
+                    {'row':1,'col':1,'source':'6.99%'},
+                    {'row':2,'col':1,'source':'1234.5%'},
+                    {'row':3,'col':1,'source':'6.5%'},
+                    {'row':4,'col':1,'source':'6.99%'},
+                    {'row':5,'col':1,'source':'6.99%'},
+                    {'row':6,'col':1,'source':'6.99%'},
+                    {'row':7,'col':1,'source':"'6.99%"},
+                    {'row':8,'col':1,'source':'6.99%','kind':'text'},
+                    {'row':9,'col':1,'source':'6.99%','style':{'format':'general'}},
+                    {'row':10,'col':1,'source':'6.99%','style':{'bold':True}},
+                    {'row':11,'col':1,'source':'6.99%%'},
+                    {'row':12,'col':1,'source':'6.99%'},
+                    {'row':13,'col':1,'source':'6.99%'},
+                    {'row':14,'col':1,'source':'50%'},
+                    {'row':15,'col':1,'source':'6.99%','style':{},'replace_style':True},
+                ])
+                cells={c['row']:c for c in book.read('Sheet1',{'r2':15,'c2':1})['cells']}
+                # General + bold keeps bold and applies percent
+                self.assertEqual(cells[1]['style'],{'bold':True,'format':'percent','decimals':2})
+                self.assertEqual(cells[1]['display'],'6.99%')
+                # General with stale grouping/decimals drops stale grouping, uses typed decimals, keeps bold
+                self.assertEqual(cells[2]['style'],{'bold':True,'format':'percent','decimals':1})
+                self.assertEqual(cells[2]['display'],'1234.5%')
+                # Existing percent2 preserved
+                self.assertEqual(cells[3]['style'],{'format':'percent2'})
+                self.assertEqual(cells[3]['display'],'6.50%')
+                self.assertEqual(cells[3]['value'],0.065)
+                # Existing percent(3) preserved
+                self.assertEqual(cells[4]['style'],{'format':'percent','decimals':3})
+                self.assertEqual(cells[4]['display'],'6.990%')
+                # Existing number(4) preserved
+                self.assertEqual(cells[5]['style'],{'format':'number','decimals':4})
+                self.assertEqual(cells[5]['display'],'0.0699')
+                self.assertEqual(cells[5]['value'],0.0699)
+                # Text-formatted cell keeps literal text
+                self.assertEqual(cells[6]['kind'],'text')
+                self.assertEqual(cells[6]['source'],'6.99%')
+                self.assertEqual(cells[6]['value'],'6.99%')
+                # Leading apostrophe keeps text
+                self.assertEqual(cells[7]['kind'],'text')
+                self.assertEqual(cells[7]['value'],'6.99%')
+                self.assertEqual(cells[7]['style'],{})
+                # Explicit kind=text keeps text
+                self.assertEqual(cells[8]['kind'],'text')
+                self.assertEqual(cells[8]['value'],'6.99%')
+                self.assertEqual(cells[8]['style'],{})
+                # Explicit style format=general in same edit keeps general
+                self.assertEqual(cells[9]['kind'],'number')
+                self.assertEqual(cells[9]['value'],0.0699)
+                self.assertEqual(cells[9]['style'],{'format':'general'})
+                self.assertEqual(cells[9]['display'],'0.0699')
+                # Non-format style patch (bold) in same edit still auto-applies percent
+                self.assertEqual(cells[10]['style'],{'bold':True,'format':'percent','decimals':2})
+                self.assertEqual(cells[10]['display'],'6.99%')
+                # Non-matching text stays text
+                self.assertEqual(cells[11]['kind'],'text')
+                self.assertEqual(cells[11]['value'],'6.99%%')
+                # Currency, fixed2, and temporal formats preserved while numeric fraction is stored
+                self.assertEqual(cells[12]['style'],{'format':'currency','currency':'EUR'})
+                self.assertEqual(cells[12]['value'],0.0699)
+                self.assertEqual(cells[13]['style'],{'format':'fixed2'})
+                self.assertEqual(cells[13]['value'],0.0699)
+                self.assertEqual(cells[14]['style'],{'format':'date_iso'})
+                self.assertEqual(cells[14]['value'],0.5)
+                # replace_style with {} clears prior text format so 6.99% becomes a formatted percent number
+                self.assertEqual(cells[15]['kind'],'number')
+                self.assertEqual(cells[15]['value'],0.0699)
+                self.assertEqual(cells[15]['style'],{'format':'percent','decimals':2})
+                # Re-entering a new percent or plain fraction into an auto-formatted percent cell preserves its decimals
+                apply(cells=[{'row':1,'col':1,'source':'7.5%'}])
+                reentered=book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(reentered['value'],0.075)
+                self.assertEqual(reentered['display'],'7.50%')
+                self.assertEqual(reentered['style'],{'bold':True,'format':'percent','decimals':2})
+                apply(cells=[{'row':1,'col':1,'source':'0.0825'}])
+                plain=book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(plain['value'],0.0825)
+                self.assertEqual(plain['display'],'8.25%')
+
+    def test_percent_entry_limits_and_existing_stored_text_compatibility(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'percent-limits.dhwb'
+            with closing(Workbook(path,create=True)) as book:
+                seq=0
+                def apply(action='edit',**args):
+                    nonlocal seq; seq+=1
+                    return book.mutate({'action':action,'operation_id':f'op-{seq}','expected_state':book.state(),**args})
+                before=book.state()
+                for bad,code in [('1e311%','INVALID_INPUT'),('1e999999999999%','INVALID_INPUT'),('900719925474099200%','PRECISION')]:
+                    with self.assertRaises(EngineError) as failure:
+                        apply(cells=[{'row':1,'col':1,'source':'6.99%'},{'row':1,'col':2,'source':bad}])
+                    self.assertEqual(failure.exception.body['code'],code,bad)
+                    self.assertEqual(book.state(),before)
+                # Explicit kind=number rejects percent suffix
+                with self.assertRaises(EngineError) as failure:
+                    apply(cells=[{'row':1,'col':1,'source':'6.99%','kind':'number'}])
+                self.assertEqual(failure.exception.body['code'],'INVALID_INPUT')
+                self.assertEqual(book.state(),before)
+                # Staged operation job validates overflow and kind=number at staging and applies valid percent edits
+                job=book.operation_jobs().create({'action':'edit','job_id':'pct-job','expected_state':book.state(),'sheet':'Sheet1'})
+                for invalid in ({'row':1,'col':1,'source':'1e311%'},{'row':1,'col':1,'source':'6.99%','kind':'number'}):
+                    with self.assertRaises(EngineError) as failure:
+                        book.operation_jobs().append(job['job_id'],[invalid])
+                    self.assertEqual(failure.exception.body['code'],'INVALID_INPUT')
+                book.operation_jobs().append(job['job_id'],[{'row':1,'col':1,'source':'6.99%'}])
+                sealed=book.operation_jobs().seal(job['job_id'])
+                book.operation_jobs().start(job['job_id'],{'expected_state':book.state(),'plan_digest':sealed['plan_digest']})
+                # Wait for completion
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    status=book.operation_jobs().view(job['job_id'])
+                    if status['status'] in ('completed','failed'): break
+                    time.sleep(0.02)
+                self.assertEqual(status['status'],'completed',status)
+                cell=book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(cell['value'],0.0699)
+                self.assertEqual(cell['display'],'6.99%')
+                sheet_id=book.info()['sheets'][0]['id']
+            # Direct/older workbook row containing raw ('6.99%', 'auto', '{}') stays Text on reopen and paste
+            with closing(sqlite3.connect(path)) as direct, direct:
+                direct.execute("INSERT INTO cells(sheet_id,row,col,source,kind,style) VALUES(?,2,1,'6.99%','auto','{}')",(sheet_id,))
+            with closing(Workbook(path)) as book:
+                old=book.read('Sheet1',{'r1':2,'r2':2,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(old['kind'],'text')
+                self.assertEqual(old['value'],'6.99%')
+                book.mutate({'action':'paste','operation_id':'paste-old','expected_state':book.state(),'row':3,'col':1,'mode':'all','rows':[[old]]})
+                pasted=book.read('Sheet1',{'r1':3,'r2':3,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(pasted['kind'],'text')
+                self.assertEqual(pasted['value'],'6.99%')
+
+    def test_percent_entry_runs_consistently_with_python_hooks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            hook=Path(temp)/'percent_hook.py'
+            hook.write_text(
+                'def on_change(context, changes):\n'
+                '    for change in changes:\n'
+                '        if (change["row"], change["col"]) == (1, 1):\n'
+                '            after = change["after"]\n'
+                '            assert after["source"] == "0.0699", after\n'
+                '            assert after["style"] == {"format": "percent", "decimals": 2}, after\n'
+                '            assert abs(context.value(change["sheet"], 1, 1) - 0.0699) < 1e-12\n'
+                '            context.set(change["sheet"], 1, 2, "12.5%")\n'
+            )
+            path=Path(temp)/'percent-hook.dhwb'
+            with closing(Workbook(path,create=True,handler=hook)) as book:
+                book.mutate({'action':'edit','operation_id':'hook-1','expected_state':book.state(),
+                             'cells':[{'row':1,'col':1,'source':'6.99%'}]})
+                cells={c['col']:c for c in book.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':2})['cells']}
+                self.assertEqual(cells[1]['display'],'6.99%')
+                self.assertAlmostEqual(cells[1]['value'],0.0699,places=12)
+                self.assertEqual(cells[2]['display'],'12.5%')
+                self.assertEqual(cells[2]['value'],0.125)
+                self.assertEqual(cells[2]['style'],{'format':'percent','decimals':1})

@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 
-from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,validate_style,rectangle,display,sql_deadline
+from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline
 from .temporal import Temporal,temporal_key,utc_clock
 from .csv_import import preview_csv,ENCODINGS,COLUMN_TYPES
 from .conversion import PROFILES
@@ -109,8 +109,8 @@ class OperationJobs:
             integer(item.get('row'),1,1048576,'row');integer(item.get('col'),1,16384,'col')
             for flag in ('clear','clear_input','replace_style'):boolean(item.get(flag,False),flag)
             require(item.get('kind','auto') in ('auto','formula','text','number','boolean','null','date','time','datetime'),'INVALID_INPUT','Unknown staged input kind')
-            if 'source' in item:typed(dict(source=item['source'],kind=item.get('kind','auto'),style=item.get('style',{})))
             if 'style' in item:validate_style(item['style'])
+            if 'source' in item:typed(edited(None,{k:v for k,v in item.items() if k!='clear'}))
             payload=encoded(item);size+=len(payload.encode());prepared.append((item,payload))
         require(size<=1024*1024,'LIMIT','Upload chunks are at most 1 MiB')
         with self.lock,self.journal(identifier) as (db,meta),db:
