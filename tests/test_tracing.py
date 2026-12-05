@@ -41,6 +41,8 @@ class TraceTests(unittest.TestCase):
             with self.assertRaises(EngineError) as error:b.trace(sid,dict(row=1,col=1,direction='precedents',expected_state=expected))
             self.assertEqual(error.exception.body['code'],'STALE_STATE')
             b.db.execute("UPDATE cells SET source='=B1%'")
+            self.assertEqual([t['address'] for t in b.trace(sid,dict(row=1,col=1,direction='precedents',expected_state=b.state()))['targets']],['B1'])
+            b.db.execute("UPDATE cells SET source='=B1@'")
             with self.assertRaises(EngineError) as error:b.trace(sid,dict(row=1,col=1,direction='dependents',expected_state=b.state()))
             self.assertEqual(error.exception.body['code'],'UNSUPPORTED_FORMULA')
             b.db.execute("UPDATE cells SET source='=B1'")

@@ -478,7 +478,7 @@ class RefreshVerificationTests(unittest.TestCase):
 
 
 class CalculationVersionTests(unittest.TestCase):
-    RECORDED_VERSION = 1
+    RECORDED_VERSION = 2
     RECORDED_FUNCTION_SHA256 = "2d55a5ec1722932b1e8d30ce3f5a0d5514cc64d77063dcb033840e697ede0019"
 
     def setUp(self):

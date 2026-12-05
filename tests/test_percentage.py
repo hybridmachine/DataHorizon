@@ -319,3 +319,116 @@ class PercentageTests(unittest.TestCase):
                 self.assertEqual(cells[2]['display'],'12.5%')
                 self.assertEqual(cells[2]['value'],0.125)
                 self.assertEqual(cells[2]['style'],{'format':'percent','decimals':1})
+
+    def test_percent_operator_in_formulas_precedence_transforms_and_interchange(self):
+        from datahorizon.formula import (
+            translate,
+            transform_structure,
+            move_references,
+            rename_sheet_references,
+            delete_sheet_references,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'percent-formulas.dhwb'
+            with closing(Workbook(path,create=True)) as book:
+                def apply(action='edit',**args):
+                    return book.mutate({'action':action,'operation_id':f'{len(book.undo)}-{book.state()}','expected_state':book.state(),**args})
+                apply(cells=[
+                    {'row':1,'col':1,'source':'340000'},
+                    {'row':2,'col':1,'source':'6.99'},
+                    {'row':3,'col':1,'source':'abc','kind':'text'},
+                    {'row':1,'col':2,'source':'=6.99%'},
+                    {'row':2,'col':2,'source':'=A1*6.99%'},
+                    {'row':3,'col':2,'source':'=-6.99%'},
+                    {'row':4,'col':2,'source':'=+6.99%'},
+                    {'row':5,'col':2,'source':'=50%%'},
+                    {'row':6,'col':2,'source':'=A2%'},
+                    {'row':7,'col':2,'source':'=(6+0.99)%'},
+                    {'row':8,'col':2,'source':'=SUM(10%,20%)'},
+                    {'row':9,'col':2,'source':'=SUM(A1:A2)%'},
+                    {'row':10,'col':2,'source':'=2^50%'},
+                    {'row':11,'col':2,'source':'=50%^2'},
+                    {'row':12,'col':2,'source':'=-50%^2'},
+                    {'row':13,'col':2,'source':'=100+6.99%'},
+                    {'row':14,'col':2,'source':'=TRUE%'},
+                    {'row':15,'col':2,'source':'=Z1%'},
+                    {'row':16,'col':2,'source':'=6.99 %'},
+                    # Error cases
+                    {'row':1,'col':3,'source':'=%'},
+                    {'row':2,'col':3,'source':'=1+%'},
+                    {'row':3,'col':3,'source':'=10%2'},
+                    {'row':4,'col':3,'source':'=A3%'},
+                    {'row':5,'col':3,'source':'=A1:A2%'},
+                    {'row':6,'col':3,'source':'=DATE(2024,1,1)%'},
+                    {'row':7,'col':3,'source':'=1'+'%'*129},
+                    {'row':8,'col':3,'source':'=(1/0)%'},
+                    {'row':9,'col':3,'source':'=#REF!%'},
+                ])
+                cells={(c['row'],c['col']):c for c in book.read('Sheet1',{'r2':16,'c2':3})['cells']}
+                # Core user case: =6.99% stays a formula and evaluates to 0.0699
+                self.assertEqual(cells[1,2]['kind'],'formula')
+                self.assertEqual(cells[1,2]['source'],'=6.99%')
+                self.assertEqual(cells[1,2]['value'],0.0699)
+                self.assertEqual(cells[1,2]['display'],'0.0699')
+                self.assertEqual(cells[1,2]['style'],{})
+                self.assertAlmostEqual(cells[2,2]['value'],23766.0,places=12)
+                self.assertEqual(cells[3,2]['value'],-0.0699)
+                self.assertEqual(cells[4,2]['value'],0.0699)
+                self.assertAlmostEqual(cells[5,2]['value'],0.005,places=12)
+                self.assertEqual(cells[6,2]['value'],0.0699)
+                self.assertAlmostEqual(cells[7,2]['value'],0.0699,places=12)
+                self.assertAlmostEqual(cells[8,2]['value'],0.3,places=12)
+                self.assertAlmostEqual(cells[9,2]['value'],3400.0699,places=12)
+                self.assertAlmostEqual(cells[10,2]['value'],2**0.5,places=12)
+                self.assertAlmostEqual(cells[11,2]['value'],0.25,places=12)
+                self.assertAlmostEqual(cells[12,2]['value'],-0.25,places=12)
+                self.assertAlmostEqual(cells[13,2]['value'],100.0699,places=12)
+                self.assertEqual(cells[14,2]['value'],0.01)
+                self.assertEqual(cells[15,2]['value'],0.0)
+                self.assertEqual(cells[16,2]['value'],0.0699)
+                # Errors
+                for r,expected_err in [(1,'#VALUE!'),(2,'#VALUE!'),(3,'#VALUE!'),(4,'#VALUE!'),(5,'#VALUE!'),(6,'#VALUE!'),(7,'#LIMIT!'),(8,'#DIV/0!'),(9,'#REF!')]:
+                    self.assertEqual(cells[r,3]['display'],expected_err,f'C{r}')
+                # XLSX and ODS round-trip of formulas containing %
+                snap=book.read('Sheet1',{'r1':1,'r2':6,'c1':1,'c2':2})
+                for fmt,(export,preview) in (('xlsx',(xlsx_export,xlsx_preview)),('ods',(ods_export,ods_preview))):
+                    reviewed=preview(export(snap,{}))
+                    self.assertTrue(reviewed['can_import'],reviewed)
+                    imported_by_pos={(c['row'],c['col']):c for c in reviewed['cells']}
+                    self.assertIn('6.99%',imported_by_pos[1,2]['source'])
+                    self.assertIn('%',imported_by_pos[5,2]['source'])
+                    with closing(Workbook(Path(temp)/f'roundtrip-{fmt}.dhwb',create=True)) as rebook:
+                        rebook.mutate({'action':'edit','operation_id':'rt','expected_state':rebook.state(),
+                                       'cells':[{'row':c['row'],'col':c['col'],'source':c['source'],'kind':c['kind']} for c in reviewed['cells']]})
+                        recells={(c['row'],c['col']):c for c in rebook.read('Sheet1',{'r1':1,'r2':6,'c1':1,'c2':2})['cells']}
+                        self.assertEqual(recells[1,2]['value'],0.0699)
+                        self.assertAlmostEqual(recells[2,2]['value'],23766.0,places=12)
+                        self.assertEqual(recells[3,2]['value'],-0.0699)
+                        self.assertEqual(recells[4,2]['value'],0.0699)
+                        self.assertAlmostEqual(recells[5,2]['value'],0.005,places=12)
+                        self.assertEqual(recells[6,2]['value'],0.0699)
+                # Formula reference transforms preserve %
+                self.assertEqual(translate('=A1*6.99%+B1%',1,2),'=C2*6.99%+D2%')
+                self.assertEqual(transform_structure('=A1%+SUM(A1:A2)%','Sheet1','Sheet1','row',1,1),('=A2%+SUM(A2:A3)%',0))
+                self.assertEqual(move_references('=A1%','Sheet1','Sheet1',(1,1,1,1),2,1),'=B3%')
+                self.assertEqual(rename_sheet_references('=Rates!A1%','Rates','APR'),"='APR'!A1%")
+                self.assertEqual(delete_sheet_references('=Rates!A1%','Sheet1','Rates'),('=#REF!%',1))
+
+    def test_stale_v1_cached_percent_formula_error_recomputes_on_reopen(self):
+        from datahorizon.formula import FormulaError
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'stale-percent-formula.dhwb'
+            with closing(Workbook(path,create=True)) as book:
+                sheet=book.sheet('Sheet1')
+                book.mutate({'action':'edit','operation_id':'seed','expected_state':book.state(),
+                             'cells':[{'row':1,'col':1,'source':'=6.99%'}]})
+                book.db.execute('BEGIN IMMEDIATE')
+                book.store.write([((sheet,1,1),FormulaError('#VALUE!','Unsupported syntax near %'),())])
+                book.db.execute('COMMIT')
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('UPDATE dh_calc_meta SET calculation_version=1 WHERE singleton=1')
+            with closing(Workbook(path)) as reopened:
+                cell=reopened.read('Sheet1',{'r1':1,'r2':1,'c1':1,'c2':1})['cells'][0]
+                self.assertEqual(cell['source'],'=6.99%')
+                self.assertEqual(cell['value'],0.0699)
+                self.assertEqual(cell['display'],'0.0699')

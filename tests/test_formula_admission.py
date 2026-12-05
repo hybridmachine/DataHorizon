@@ -15,7 +15,11 @@ CASES = [("=SUM(A1:A3)", None),
          ('=IF(A1="[x]{y}",1,2)', None),
          ("=sheet1!A1+SUM(A1)", None),
          ("=Sheet1!A1:Sheet2!B2", ("formula.syntax", "range spans different sheets")),
-         ("=TRUE", None)]
+         ("=TRUE", None),
+         ("=6.99%", None),
+         ("=A1*6.99%", None),
+         ("=Other!A1%", ("formula.missing_sheet", "Other")),
+         ("=10%2", ("formula.syntax", ""))]
 
 
 class FormulaAdmissionTests(unittest.TestCase):
