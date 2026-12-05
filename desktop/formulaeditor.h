@@ -52,6 +52,13 @@ public:
     void setFormulaAllowed(bool allowed){m_allowed=allowed;if(!allowed)dismissAssistance();updateSyntax();}
     bool formulaAllowed()const{return m_allowed;}
     std::function<void()> syntaxChanged;
+    std::function<QPair<int,int>()> activePointSpan;
+    std::function<void(int,int,int)> referenceCycled;
+    bool isProgrammaticEdit()const{return m_updating;}
+    void replaceSpanProgrammatically(int start,int length,const QString &replacement){
+        m_updating=true;setCursorPosition(0);setSelection(start,length);insert(replacement);m_updating=false;updateAssistance(false);
+    }
+    void undoProgrammatically(){m_updating=true;undo();m_updating=false;}
     FormulaSyntaxCues syntaxCues()const{return m_syntax;}
     void updateSyntax(){m_syntax=m_allowed?formulaSyntaxCues(text(),cursorPosition()):FormulaSyntaxCues{};setProperty("formulaReferenceCount",m_syntax.references.size());setProperty("formulaParentheses",m_syntax.parentheses);setAccessibleDescription(argumentHint()+"\n"+m_syntax.parentheses);update();if(syntaxChanged)syntaxChanged();}
     QString argumentHint()const{return property("formulaArgumentHint").toString();}
@@ -70,9 +77,16 @@ public:
     }
     bool cycleReference(){
         if(!editableFormula())return false;
-        const auto change=cycleFormulaReference(text(),cursorPosition(),selectionStart(),selectedText().size());if(change.start<0)return false;
+        int selStart=selectionStart(),selLength=selectedText().size();
+        if(selLength==0 && activePointSpan){
+            const auto span=activePointSpan();
+            if(span.first>=1 && span.second>0 && cursorPosition()==span.first+span.second){selStart=span.first;selLength=span.second;}
+        }
+        const auto change=cycleFormulaReference(text(),cursorPosition(),selStart,selLength);if(change.start<0)return false;
         if(text().size()-change.length+change.replacement.size()>maxLength() || (text().left(change.start)+change.replacement+text().mid(change.start+change.length)).toUtf8().size()>65536)return false;
-        dismissAssistance();setCursorPosition(0);setSelection(change.start,change.length);insert(change.replacement);updateAssistance(false);return true;
+        dismissAssistance();m_updating=true;setCursorPosition(0);setSelection(change.start,change.length);insert(change.replacement);m_updating=false;
+        if(referenceCycled)referenceCycled(change.start,change.length,change.replacement.size());
+        updateAssistance(false);return true;
     }
     void updateAssistance(bool suggestions){
         if(m_updating)return;if(!editableFormula()){dismissAssistance();return;}const auto context=formulaCursorContext(text(),cursorPosition());QString hint;

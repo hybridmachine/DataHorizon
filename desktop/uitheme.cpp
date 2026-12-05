@@ -214,6 +214,15 @@ QWidget#formulaBarContainer {
     border-bottom: 1px solid #E2E8F0;
 }
 
+QWidget#formulaCuesContainer {
+    background-color: #F8FAFC;
+    border-bottom: 1px solid #E2E8F0;
+}
+
+QLabel#formulaSyntaxCues {
+    color: #475569;
+}
+
 QWidget#formulaBarContainer QLineEdit#address {
     background-color: #FFFFFF;
     color: #0F172A;

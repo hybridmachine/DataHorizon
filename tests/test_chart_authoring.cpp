@@ -626,6 +626,22 @@ private slots:
         QVERIFY(!painter->isChecked());
         auto *again=layer->overlays().first();QVERIFY(!again->testAttribute(Qt::WA_TransparentForMouseEvents));QCOMPARE(again->focusPolicy(),Qt::ClickFocus);
     }
+    void automaticFormulaPointingClicksThroughCharts() {
+        CHART_WINDOW;QVERIFY(addChart(window,opened,"Covering",3,3,0,0,400,300));
+        QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
+        auto *source=window.findChild<QLineEdit *>("source");QVERIFY(source);
+        grid->setCurrentIndex(model->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(");
+        QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QSignalSpy changed(layer,&ChartLayer::selectionChanged);
+        const QPoint point(grid->columnViewportPosition(3)+5,grid->rowViewportPosition(3)+5);
+        QVERIFY(overlay->geometry().contains(grid->viewport()->mapTo(overlay->parentWidget(),point)));
+        windowClick(grid->viewport(),point);
+        QCOMPARE(source->text(),QString("=SUM(D4"));QCOMPARE(window.focusWidget(),source);
+        QCOMPARE(changed.count(),0);QCOMPARE(grid->currentIndex(),model->index(0,0));
+        QTest::keyClick(source,Qt::Key_Escape);
+        QTRY_VERIFY_WITH_TIMEOUT(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents),5000);
+    }
     void referencePickClicksThroughCharts() {
         CHART_WINDOW;QVERIFY(addChart(window,opened,"Covering",3,3,0,0,400,300));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);

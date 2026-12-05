@@ -5,6 +5,7 @@
 #include "sheetmodel.h"
 #include <QMainWindow>
 #include "formulasyntax.h"
+#include "formulapoint.h"
 #include <QProcess>
 #include <QHash>
 #include <QSet>
@@ -17,6 +18,8 @@
 
 class QTableView;
 class QLineEdit;
+class FormulaLineEdit;
+class QFocusEvent;
 class QTabBar;
 class QLabel;
 class QPlainTextEdit;
@@ -195,6 +198,25 @@ private:
     void operationJobs();
     void updateFormulaReferences();
     QList<QColor> formulaReferenceColors(int row,int column) const;
+    QRect livePointSourceRect() const;
+    qreal livePointDashOffset() const { return m_pointDashOffset; }
+    FormulaLineEdit *activeCellEditor(QModelIndex *index = nullptr) const;
+    FormulaLineEdit *activeFormulaEditor(bool *inCell = nullptr) const;
+    bool canPointFormula() const;
+    bool formulaPointingEligible(bool shiftHeld = false, bool ctrlHeld = false) const;
+    bool shouldKeepCellEditorOnFocusOut(FormulaLineEdit *editor, QFocusEvent *event);
+    bool handoffCellEditorToSource(bool preservePointSpan = true);
+    void clearFormulaPointSession(bool clearCrossSheet = false);
+    void onFormulaEditorTextChanged(FormulaLineEdit *editor, bool inCell);
+    void onFormulaEditorCursorChanged(FormulaLineEdit *editor);
+    void onFormulaReferenceCycled(FormulaLineEdit *editor, int start, int oldLength, int newLength);
+    bool formulaPointMouseEvent(QObject *object, QEvent *event);
+    bool applyFormulaPointCell(const QModelIndex &cell, bool isPress, bool shiftHeld, bool ctrlHeld);
+    void formulaPointAutoScrollTick();
+    bool canSwitchSheetForFormula() const;
+    void cancelCrossSheetFormula();
+    QString sheetNameForId(const QString &sheetId) const;
+    void updateLivePointVisuals();
     void startReferencePick();
     void pickOtherSheetReference();
     void finishReferencePick(bool insert);
@@ -350,6 +372,27 @@ private:
     QString m_referenceText,m_referencePreview,m_referenceIssue;
     int m_referenceStart=0,m_referenceLength=0;
     QPoint m_referenceAnchor;
+    // Automatic Excel-style formula reference pointing session state.
+    FormulaPointSpan m_pointSpan;
+    bool m_sourceFormulaEditing = false;
+    bool m_formulaCrossSheet = false;
+    bool m_switchingFormulaSheet = false;
+    bool m_handingOffEditor = false;
+    bool m_pointDragging = false;
+    bool m_pointDragMoved = false;
+    bool m_pointDragHadUndo = false;
+    int m_pointDragReplaceStart = -1;
+    int m_pointDragReplaceLength = 0;
+    bool m_pointDragPrependComma = false;
+    bool m_pointDragAfterColon = false;
+    QString m_pointDragSheetId;
+    QPoint m_pointDragPressGlobal;
+    QPoint m_pointDragLastGlobal;
+    QString m_formulaOriginSheet;
+    int m_formulaOriginRow = 0, m_formulaOriginCol = 0;
+    QTimer *m_pointAutoScrollTimer = nullptr;
+    QTimer *m_pointDashTimer = nullptr;
+    qreal m_pointDashOffset = 0.0;
     // External (Python) picking state; it shares the drag state above.
     QAction *m_externalPickCancel = nullptr;
     // Each editing action disabled for the pick, with the enabled state it
