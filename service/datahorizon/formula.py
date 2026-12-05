@@ -684,6 +684,7 @@ class Parser:
             raise FormulaError("#VALUE!", "Incomplete formula")
         precedence = {"=": 5, "<>": 5, "<": 5, ">": 5, "<=": 5, ">=": 5,
                       "&": 7, "+": 10, "-": 10, "*": 20, "/": 20, "^": 40, "%": 45, ":": 50}
+        postfix_depth = depth
         while self.tokens[self.pos][1] in precedence:
             op = self.tokens[self.pos][1]
             power = precedence[op]
@@ -691,11 +692,12 @@ class Parser:
                 break
             self.take()
             if op == "%":
-                depth += 1
-                if depth > 128:
+                postfix_depth += 1
+                if postfix_depth > 128:
                     raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
                 node = ("unary", "%", node)
                 continue
+            postfix_depth = depth
             right = self.expression(power if op == "^" else power + 1, depth + 1)
             node = ("range" if op == ":" else "binary", op, node, right)
             if self.spans is not None and op == ":":

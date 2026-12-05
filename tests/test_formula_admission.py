@@ -19,6 +19,8 @@ CASES = [("=SUM(A1:A3)", None),
          ("=6.99%", None),
          ("=A1*6.99%", None),
          ("=Other!A1%", ("formula.missing_sheet", "Other")),
+         ("=FOO%", ("formula.name", "FOO")),
+         ("=A1%:A2", ("formula.syntax", "range endpoints must be cell references")),
          ("=10%2", ("formula.syntax", ""))]
 
 
