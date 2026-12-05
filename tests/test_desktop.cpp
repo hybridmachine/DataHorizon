@@ -2307,6 +2307,306 @@ private slots:
         QTest::keyClick(source,Qt::Key_Escape);QVERIFY(!legend->isVisible());grid->setCurrentIndex(model->index(4,3));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);grid->edit(grid->currentIndex());auto *editor=dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());QVERIFY(editor);editor->setFocus();QTest::keyClicks(editor,"=SUM(B1");QCOMPARE(editor->syntaxCues().references.size(),1);QVERIFY(legend->text().contains("B1"));QVERIFY(editor->property("formulaParentheses").toString().contains("unmatched"));QTest::keyClick(editor,Qt::Key_Escape);QTRY_VERIFY_WITH_TIMEOUT(!legend->isVisible(),3000);QVERIFY(edits.isEmpty());
         source->setText("=A1");source->setFormulaAllowed(false);QCOMPARE(source->syntaxCues().references.size(),0);QCOMPARE(grid->property("formulaReferenceCount").toInt(),0);source->setText(QString(65000,'x'));source->setFormulaAllowed(true);QCOMPARE(source->syntaxCues().references.size(),0);
     }
+    void formulaPointSlotAndSheetFormattingFollowExcelRules() {
+        QCOMPARE(formulaPointSlot("=", 1, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("= ", 2, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=SUM(", 5, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=SUM(A1,", 8, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=A1+", 4, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=A1 - ", 6, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=A1<=", 5, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=A1<>", 5, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        const auto colon = formulaPointSlot("=A1:", 4, -1, 0);
+        QCOMPARE(colon.kind, FormulaPointSlot::Kind::Insert);
+        QVERIFY(colon.afterColon);
+        // Inside string literals or non-operand positions must not insert references.
+        QCOMPARE(formulaPointSlot("=\"hello+", 8, -1, 0).kind, FormulaPointSlot::Kind::None);
+        QCOMPARE(formulaPointSlot("=\"hi\"&", 6, -1, 0).kind, FormulaPointSlot::Kind::Insert);
+        QCOMPARE(formulaPointSlot("=1+2", 4, -1, 0).kind, FormulaPointSlot::Kind::None);
+        QCOMPARE(formulaPointSlot("=SUM(A1)", 8, -1, 0).kind, FormulaPointSlot::Kind::None);
+        QCOMPARE(formulaPointSlot("=SU", 3, -1, 0).kind, FormulaPointSlot::Kind::None);
+        QCOMPARE(formulaPointSlot("=50%", 4, -1, 0).kind, FormulaPointSlot::Kind::None);
+        QCOMPARE(formulaPointSlot("A1+", 3, -1, 0).kind, FormulaPointSlot::Kind::None);
+        // Live Point span: normal click replaces, Shift extends on same sheet, Ctrl/Cmd appends comma inside function call.
+        FormulaPointSpan live{true, 5, 2, "s1", 1, 1, 1, 1};
+        const auto rep = formulaPointSlot("=SUM(A1", 7, -1, 0, live, false, false, "s1");
+        QCOMPARE(rep.kind, FormulaPointSlot::Kind::ReplaceLive);
+        QCOMPARE(rep.start, 5);
+        QCOMPARE(rep.length, 2);
+        const auto ext = formulaPointSlot("=SUM(A1", 7, -1, 0, live, true, false, "s1");
+        QCOMPARE(ext.kind, FormulaPointSlot::Kind::ExtendLive);
+        const auto otherSheetShift = formulaPointSlot("=SUM(A1", 7, -1, 0, live, true, false, "s2");
+        QCOMPARE(otherSheetShift.kind, FormulaPointSlot::Kind::ReplaceLive);
+        const auto comma = formulaPointSlot("=SUM(A1", 7, -1, 0, live, false, true, "s1");
+        QCOMPARE(comma.kind, FormulaPointSlot::Kind::AppendComma);
+        QVERIFY(comma.prependComma);
+        FormulaPointSpan liveTop{true, 1, 2, "s1", 1, 1, 1, 1};
+        QCOMPARE(formulaPointSlot("=A1", 3, -1, 0, liveTop, false, true, "s1").kind, FormulaPointSlot::Kind::ReplaceLive);
+        // Nested grouping parens inside a function call must NOT append comma on Ctrl/Cmd+Click.
+        FormulaPointSpan liveGrouped{true, 6, 2, "s1", 1, 1, 1, 1};
+        QCOMPARE(formulaPointSlot("=SUM((A1", 8, -1, 0, liveGrouped, false, true, "s1").kind, FormulaPointSlot::Kind::ReplaceLive);
+        QCOMPARE(formulaPointSlot("=SUM((A1", 8, -1, 0, {}, false, true, "s1").kind, FormulaPointSlot::Kind::None);
+        // Selecting only the leading '=' must not allow insertion.
+        QCOMPARE(formulaPointSlot("=A1", 1, 0, 1).kind, FormulaPointSlot::Kind::None);
+        // colonLeftSheetName inspects sheet qualifier before ':'.
+        QCOMPARE(colonLeftSheetName("=SUM(A1:", 8), QString());
+        QCOMPARE(colonLeftSheetName("=SUM(Sheet2!A1:", 15), QString("Sheet2"));
+        QCOMPARE(colonLeftSheetName("=SUM('Sales ''26'!$B$2:", 23), QString("Sales '26"));
+        // Explicit selection replaces operand without overwriting '='.
+        const auto sel = formulaPointSlot("=SUM(A1:B2)", 10, 5, 5);
+        QCOMPARE(sel.kind, FormulaPointSlot::Kind::ReplaceSelection);
+        QCOMPARE(sel.start, 5);
+        QCOMPARE(sel.length, 5);
+        const auto selAll = formulaPointSlot("=A1", 3, 0, 3);
+        QCOMPARE(selAll.kind, FormulaPointSlot::Kind::ReplaceSelection);
+        QCOMPARE(selAll.start, 1);
+        QCOMPARE(selAll.length, 2);
+        QCOMPARE(formulaPointSlot("=\"A1\"", 4, 2, 2).kind, FormulaPointSlot::Kind::None);
+        // Sheet reference formatting rules.
+        QCOMPARE(formatPointReference("s1", "s1", "Sheet1", 1, 1, 1, 1), QString("A1"));
+        QCOMPARE(formatPointReference("s1", "s1", "Sheet1", 3, 2, 1, 1), QString("A1:B3"));
+        QCOMPARE(formatPointReference("s1", "s2", "Sheet2", 1, 1, 2, 2), QString("Sheet2!A1:B2"));
+        QCOMPARE(formatPointReference("s1", "s2", "Sales 2026", 2, 2, 4, 3), QString("'Sales 2026'!B2:C4"));
+        QCOMPARE(formatPointReference("s1", "s2", "O'Brien", 1, 1, 1, 1), QString("'O''Brien'!A1"));
+        QCOMPARE(formatPointReference("s1", "s2", "Q1", 1, 1, 1, 1), QString("'Q1'!A1"));
+        QCOMPARE(formatPointReference("s1", "s2", "TRUE", 1, 1, 1, 1), QString("'TRUE'!A1"));
+    }
+    void excelFormulaPointingWorksInCellAndFormulaBarWithLiveDragShiftCtrlF4AndUndo() {
+        QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();
+        QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("excel-point.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        window.submit({{"action","edit"},{"cells",QJsonArray{
+            QJsonObject{{"row",1},{"col",1},{"source","1"}},
+            QJsonObject{{"row",1},{"col",2},{"source","2"}},
+            QJsonObject{{"row",2},{"col",1},{"source","3"}},
+            QJsonObject{{"row",2},{"col",2},{"source","4"}},
+            QJsonObject{{"row",1},{"col",3},{"source","10"}},
+        }}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        auto *grid=window.findChild<QTableView *>("grid");auto *model=window.model();auto *source=window.findChild<QLineEdit *>("source");
+        QSignalSpy edits(&window,&MainWindow::operationFinished);
+        auto clickCell=[&](QTableView *view,int r,int c,Qt::KeyboardModifiers mods=Qt::NoModifier,bool simulateFocusSteal=false){
+            const auto pt=view->visualRect(view->model()->index(r,c)).center();
+            const auto gpt=view->viewport()->mapToGlobal(pt);
+            if(simulateFocusSteal){
+                // Simulate QWidgetWindow::handleMouseEvent transferring ClickFocus before MouseButtonPress.
+                view->setFocus(Qt::MouseFocusReason);
+            }
+            QMouseEvent press(QEvent::MouseButtonPress,pt,gpt,Qt::LeftButton,Qt::LeftButton,mods);
+            QApplication::sendEvent(view->viewport(),&press);
+            QMouseEvent release(QEvent::MouseButtonRelease,pt,gpt,Qt::LeftButton,Qt::NoButton,mods);
+            QApplication::sendEvent(view->viewport(),&release);
+        };
+        auto dragCells=[&](QTableView *from,int r1,int c1,QTableView *to,int r2,int c2){
+            const auto a=from->visualRect(from->model()->index(r1,c1)).center(),b=to->visualRect(to->model()->index(r2,c2)).center();
+            const auto ga=from->viewport()->mapToGlobal(a),gb=to->viewport()->mapToGlobal(b);
+            QMouseEvent press(QEvent::MouseButtonPress,a,ga,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(from->viewport(),&press);
+            QMouseEvent mid(QEvent::MouseMove,from->viewport()->mapFromGlobal(from->viewport()->mapToGlobal(from->visualRect(from->model()->index(r1,c2)).center())),from->viewport()->mapToGlobal(from->visualRect(from->model()->index(r1,c2)).center()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(from->viewport(),&mid);
+            QMouseEvent move(QEvent::MouseMove,from->viewport()->mapFromGlobal(gb),gb,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(from->viewport(),&move);
+            QMouseEvent release(QEvent::MouseButtonRelease,from->viewport()->mapFromGlobal(gb),gb,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(from->viewport(),&release);
+        };
+
+        // 1. In-cell editing: click inserts, consecutive click replaces, operator + drag + F4 cycles whole range, live mirrors in formula bar, FocusOut does not kill editor, and cues strip never shifts grid vertically.
+        const int gridTopBefore = grid->mapTo(&window, QPoint(0, 0)).y();
+        grid->setCurrentIndex(model->index(3,3));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        auto *editor=dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());QVERIFY(editor);
+        editor->setFocus();QTest::keyClicks(editor,"=");
+        QCOMPARE(source->text(),QString("="));QVERIFY(!source->isModified());
+        clickCell(grid,0,0,Qt::NoModifier,true);
+        QCoreApplication::processEvents();
+        QCOMPARE(grid->mapTo(&window, QPoint(0, 0)).y(), gridTopBefore);
+        QCOMPARE(grid->findChild<QLineEdit *>(),editor);
+        QCOMPARE(editor->text(),QString("=A1"));QCOMPARE(source->text(),QString("=A1"));
+        QCOMPARE(grid->currentIndex(),model->index(3,3));QVERIFY(edits.isEmpty());
+        // First click on C6 from C7 must pick single cell C6 (not C5:C6).
+        clickCell(grid,5,2,Qt::NoModifier,true);
+        QCOMPARE(editor->text(),QString("=C6"));
+        // Consecutive click replaces live span C6 -> B1.
+        clickCell(grid,0,1,Qt::NoModifier,true);
+        QCOMPARE(editor->text(),QString("=B1"));
+        // Header click during pointing must not shift selection or close editor.
+        {
+            auto *hdr=grid->horizontalHeader()->viewport();
+            const QPoint hpt(grid->columnViewportPosition(1)+5,5);
+            QMouseEvent hp(QEvent::MouseButtonPress,hpt,hdr->mapToGlobal(hpt),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(hdr,&hp);
+            QCOMPARE(grid->findChild<QLineEdit *>(),editor);
+            QCOMPARE(grid->currentIndex(),model->index(3,3));
+        }
+        QTest::keyClicks(editor,"+SUM(");
+        dragCells(grid,0,0,grid,1,1);
+        QCOMPARE(editor->text(),QString("=B1+SUM(A1:B2"));
+        // Single Undo reverts entire multi-move drag.
+        editor->undo();QCOMPARE(editor->text(),QString("=B1+SUM("));
+        dragCells(grid,0,0,grid,1,1);
+        QCOMPARE(editor->text(),QString("=B1+SUM(A1:B2"));
+        // F4 cycles BOTH endpoints of the live pointed range.
+        QTest::keyClick(editor,Qt::Key_F4);QCOMPARE(editor->text(),QString("=B1+SUM($A$1:$B$2"));
+        QTest::keyClick(editor,Qt::Key_F4);QCOMPARE(editor->text(),QString("=B1+SUM(A$1:B$2"));
+        QTest::keyClicks(editor,")");QTest::keyClick(editor,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(3,3)).toString(),QString("12"),5000);
+
+        // 2. Formula bar editing: click, Shift+Click extend, Ctrl/Cmd+Click comma append, Enter evaluates.
+        grid->setCurrentIndex(model->index(4,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(");
+        clickCell(grid,0,0,Qt::NoModifier,true);QCOMPARE(source->text(),QString("=SUM(A1"));
+        clickCell(grid,1,1,Qt::ShiftModifier,true);QCOMPARE(source->text(),QString("=SUM(A1:B2"));
+        clickCell(grid,0,2,Qt::ControlModifier,true);QCOMPARE(source->text(),QString("=SUM(A1:B2,C1"));
+        QCOMPARE(grid->currentIndex(),model->index(4,3));QCOMPARE(edits.count(),1);
+        QTest::keyClicks(source,")");QTest::keyClick(source,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(4,3)).toString(),QString("20"),5000);
+
+        // 3. In-cell -> Formula Bar handoff preserves unsubmitted draft and live Point span.
+        grid->setCurrentIndex(model->index(5,3));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        editor=dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());QVERIFY(editor);
+        editor->setFocus();QTest::keyClicks(editor,"=SUM(");
+        clickCell(grid,0,0,Qt::NoModifier,true);QCOMPARE(editor->text(),QString("=SUM(A1"));
+        QTest::mouseClick(source,Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(grid->findChild<QLineEdit *>()==nullptr,3000);
+        QCOMPARE(source->text(),QString("=SUM(A1"));QVERIFY(source->isModified());QCOMPARE(edits.count(),2);
+        clickCell(grid,1,1,Qt::NoModifier,true);QCOMPARE(source->text(),QString("=SUM(B2"));
+        QTest::keyClick(source,Qt::Key_Escape);QCOMPARE(edits.count(),2);
+
+        // 4. Frozen panes drag without clicking Pick reference.
+        grid->setCurrentIndex(model->index(2,2));window.findChild<QAction *>("freezePanesAction")->trigger();
+        auto *corner=window.findChild<QTableView *>("frozenCorner");QVERIFY(corner->isVisible());
+        grid->setCurrentIndex(model->index(5,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(");
+        dragCells(corner,0,0,grid,2,2);QCOMPARE(source->text(),QString("=SUM(A1:C3"));
+        QCOMPARE(grid->currentIndex(),model->index(5,3));
+        QTest::keyClick(source,Qt::Key_Escape);
+        window.findChild<QAction *>("unfreezePanesAction")->trigger();
+
+        // 5. Completed formula in formula bar (=1+2|) commits and moves selection on cell click.
+        grid->setCurrentIndex(model->index(5,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=1+2");
+        clickCell(grid,0,4,Qt::NoModifier,true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(),QString("3"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(0,4),5000);
+
+        // 6. Guardrail: literal Text cell starting with '=' navigates normally on click instead of inserting references.
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",7},{"col",4},{"source","=SUM("},{"kind","text"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);
+        grid->setCurrentIndex(model->index(6,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QVERIFY(!dynamic_cast<FormulaLineEdit *>(source)->formulaAllowed());
+        clickCell(grid,0,0,Qt::NoModifier,false);
+        QCOMPARE(grid->currentIndex(),model->index(0,0));
+        QCOMPARE(model->cell(model->index(6,3))["source"].toString(),QString("=SUM("));
+    }
+    void excelFormulaPointingSwitchesSheetsViaTabsAndReturnsOnEnterOrEscape() {
+        QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();
+        QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("cross-sheet-point.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        window.submit({{"action","sheet_add"},{"name","Sheet2"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        window.submit({{"action","sheet_add"},{"name","Sales 2026"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        auto *tabs=window.findChild<QTabBar *>("sheets");auto *grid=window.findChild<QTableView *>("grid");
+        auto *model=window.model();auto *source=window.findChild<QLineEdit *>("source");auto *address=window.findChild<QLineEdit *>("address");
+        QVERIFY(tabs && tabs->count()==3);
+        const QString sheet1=tabs->tabData(0).toString(),sheet2=tabs->tabData(1).toString(),sheet3=tabs->tabData(2).toString();
+        tabs->setCurrentIndex(1);
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","10"}},QJsonObject{{"row",1},{"col",2},{"source","20"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
+        tabs->setCurrentIndex(2);
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","5"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);
+        QSignalSpy edits(&window,&MainWindow::operationFinished);
+        auto clickCell=[&](int r,int c){
+            const auto pt=grid->visualRect(model->index(r,c)).center();const auto gpt=grid->viewport()->mapToGlobal(pt);
+            grid->setFocus(Qt::MouseFocusReason);
+            QMouseEvent press(QEvent::MouseButtonPress,pt,gpt,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(grid->viewport(),&press);
+            QMouseEvent release(QEvent::MouseButtonRelease,pt,gpt,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(grid->viewport(),&release);
+        };
+        auto dragCells=[&](int r1,int c1,int r2,int c2){
+            const auto a=grid->visualRect(model->index(r1,c1)).center(),b=grid->visualRect(model->index(r2,c2)).center();
+            const auto ga=grid->viewport()->mapToGlobal(a),gb=grid->viewport()->mapToGlobal(b);
+            QMouseEvent press(QEvent::MouseButtonPress,a,ga,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(grid->viewport(),&press);
+            QMouseEvent move(QEvent::MouseMove,grid->viewport()->mapFromGlobal(gb),gb,Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(grid->viewport(),&move);
+            QMouseEvent release(QEvent::MouseButtonRelease,grid->viewport()->mapFromGlobal(gb),gb,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(grid->viewport(),&release);
+        };
+
+        // Start in-cell on Sheet1!D4, switch to Sheet2, drag A1:B1, type ',', switch to Sales 2026, click A1, press Enter -> commits to Sheet1!D4 and returns to Sheet1!D5.
+        tabs->setCurrentIndex(0);grid->setCurrentIndex(model->index(3,3));
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        auto *editor=grid->findChild<QLineEdit *>();QVERIFY(editor);
+        editor->setFocus();QTest::keyClicks(editor,"=SUM(");
+        tabs->setCurrentIndex(1);
+        QCOMPARE(model->sheet(),sheet2);QCOMPARE(source->text(),QString("=SUM("));
+        QVERIFY(address->text().endsWith("D4"));
+        dragCells(0,0,0,1);
+        QCOMPARE(source->text(),QString("=SUM(Sheet2!A1:B1"));
+        QTest::keyClicks(source,",");
+        tabs->setCurrentIndex(2);
+        QCOMPARE(model->sheet(),sheet3);
+        clickCell(0,0);
+        QCOMPARE(source->text(),QString("=SUM(Sheet2!A1:B1,'Sales 2026'!A1"));
+        QVERIFY(edits.isEmpty());
+        QTest::keyClicks(source,")");
+        QTest::keyClick(source,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);
+        QCOMPARE(model->sheet(),sheet1);QCOMPARE(tabs->currentIndex(),0);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(3,3)).toString(),QString("35"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(4,3),5000);
+
+        // Escape while pointing on another sheet discards draft and returns to origin cell without committing.
+        QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=");
+        tabs->setCurrentIndex(1);QCOMPARE(model->sheet(),sheet2);
+        clickCell(0,0);QCOMPARE(source->text(),QString("=Sheet2!A1"));
+        QTest::keyClick(source,Qt::Key_Escape);
+        QCOMPARE(model->sheet(),sheet1);QCOMPARE(tabs->currentIndex(),0);
+        QCOMPARE(grid->currentIndex(),model->index(4,3));QCOMPARE(edits.count(),1);
+
+        // Unmodified formula: switching to Sheet2 then clicking at a non-operand position clears cross-sheet mode cleanly without locking grid editing.
+        grid->setCurrentIndex(model->index(3,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();source->setCursorPosition(5); // after "=SUM("
+        tabs->setCurrentIndex(1);QCOMPARE(model->sheet(),sheet2);QVERIFY(!source->isModified());
+        source->setCursorPosition(source->text().size()); // non-operand position after ')'
+        clickCell(1,1);
+        QCOMPARE(grid->currentIndex(),model->index(1,1));
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        QVERIFY(grid->findChild<QLineEdit *>()!=nullptr);
+        QTest::keyClick(grid->findChild<QLineEdit *>(),Qt::Key_Escape);
+
+        // Switching back to origin sheet and clicking a non-operand cell commits and selects the clicked cell on the origin sheet.
+        tabs->setCurrentIndex(0);grid->setCurrentIndex(model->index(5,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(");
+        tabs->setCurrentIndex(1);clickCell(0,0);QCOMPARE(source->text(),QString("=SUM(Sheet2!A1"));
+        tabs->setCurrentIndex(0);QTest::keyClicks(source,")");
+        clickCell(0,4);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),7,10000);
+        QCOMPARE(model->sheet(),sheet1);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(),QString("10"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(0,4),5000);
+
+        // Non-operand in-cell edit does not silently discard draft when clicking a sheet tab (prompts resolveDraft).
+        grid->setCurrentIndex(model->index(6,3));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);
+        grid->edit(grid->currentIndex());
+        auto *nonOpEditor=grid->findChild<QLineEdit *>();QVERIFY(nonOpEditor);
+        nonOpEditor->setFocus();QTest::keyClicks(nonOpEditor,"=1+2");
+        answerNextDialog(QMessageBox::Cancel);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(tabs->currentIndex(),0);QCOMPARE(source->text(),QString("=1+2"));QVERIFY(source->isModified());
+        QTest::keyClick(source,Qt::Key_Escape);
+
+        // afterColon (=SUM(A1:) blocks cross-sheet switching (prompts resolveDraft instead of producing 3D range).
+        grid->setCurrentIndex(model->index(6,3));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();QTest::keyClicks(source,"=SUM(A1:");
+        answerNextDialog(QMessageBox::Cancel);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(tabs->currentIndex(),0);QCOMPARE(source->text(),QString("=SUM(A1:"));
+        QTest::keyClick(source,Qt::Key_Escape);
+    }
     void referencePickingKeepsDraftTargetAcrossBodyFrozenCornerCancelAndHiddenRanges() {
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("pick.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","1"}},QJsonObject{{"row",1},{"col",2},{"source","2"}},QJsonObject{{"row",2},{"col",1},{"source","3"}},QJsonObject{{"row",2},{"col",2},{"source","4"}}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);auto *grid=window.findChild<QTableView *>("grid");auto *model=window.model();auto *source=window.findChild<QLineEdit *>("source");auto *pick=window.findChild<QAction *>("pickReferenceAction");QSignalSpy edits(&window,&MainWindow::operationFinished);
