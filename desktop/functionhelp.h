@@ -14,7 +14,7 @@
 #include <QVBoxLayout>
 
 inline bool validFunctionCatalog(const QJsonObject &catalog) {
-    if(catalog["version"].toInt()!=1 || !catalog["functions"].isArray() || catalog["functions"].toArray().isEmpty() || catalog["functions"].toArray().size()>256)return false;
+    if(catalog["version"].toInt()!=1 || !catalog["functions"].isArray() || catalog["functions"].toArray().isEmpty() || catalog["functions"].toArray().size()>4096)return false;
     QSet<QString> names;for(const auto &value:catalog["functions"].toArray()) {const auto item=value.toObject();const auto name=item["name"].toString();if(name.isEmpty() || names.contains(name) || !item["signature"].isString() || !item["summary"].isString() || !item["rules"].isString() || !item["examples"].isArray())return false;names.insert(name);}return true;
 }
 

@@ -10,6 +10,9 @@
 #include "namedlistviews.h"
 #include "functionhelp.h"
 #include "formulaeditor.h"
+#include "functionsignature.h"
+#include "functionhelper.h"
+#include "appsettings.h"
 #include "referencepickerdialog.h"
 #include "tracenavigation.h"
 #include "formatcellsdialog.h"
@@ -52,6 +55,7 @@
 #include <QProcessEnvironment>
 #include <QProgressDialog>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScopedValueRollback>
@@ -188,7 +192,9 @@ public:
     std::function<bool()> canEdit;
     std::function<void(const QModelIndex &,int)> enterPressed;
     std::function<bool(const QModelIndex &,int)> tabPressed;
+    std::function<bool()> escapePressed;
     std::function<bool(FormulaLineEdit *, QFocusEvent *)> keepOpenOnFocusOut;
+    std::function<void()> editorDirectInteraction;
     std::function<void(FormulaLineEdit *, const QModelIndex &)> editorCreated;
     std::function<void(FormulaLineEdit *)> editorTextChanged;
     std::function<void(FormulaLineEdit *)> editorCursorChanged;
@@ -261,9 +267,13 @@ protected:
             if(line->completionVisible())return false;
             if(keepOpenOnFocusOut && keepOpenOnFocusOut(line,static_cast<QFocusEvent *>(event)))return false;
         }
+        if (object==m_editor && (event->type()==QEvent::MouseButtonPress || event->type()==QEvent::KeyPress)) {
+            if (editorDirectInteraction) editorDirectInteraction();
+        }
         if (object==m_editor && event->type()==QEvent::KeyPress) {
             const auto *key=static_cast<QKeyEvent *>(event);
             if(auto *line=dynamic_cast<FormulaLineEdit *>(object))if(line->completionKey(key))return true;
+            if(key->key()==Qt::Key_Escape && escapePressed && escapePressed())return true;
             if((key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) && !(key->modifiers()&~Qt::ShiftModifier) && tabPressed
                 && tabPressed(m_index,key->key()==Qt::Key_Backtab || key->modifiers().testFlag(Qt::ShiftModifier)?-1:1)) {
                 QPointer<QLineEdit> editor=m_editor;emit commitData(editor);
@@ -349,6 +359,10 @@ MainWindow::~MainWindow() {
     if (m_chartPanel) m_chartPanel->disconnect(this);
     if (m_chartDock) m_chartDock->disconnect(this);
     if (m_navigatorDock) m_navigatorDock->disconnect(this);
+    if (m_functionHelper) {
+        m_functionHelper->disconnect(this);
+        m_functionHelper->hide();
+    }
     if (m_grid) m_grid->selectionModel()->disconnect(this);
     qApp->disconnect(this);
     if (m_service.state() != QProcess::NotRunning) {
@@ -382,6 +396,7 @@ void MainWindow::showRelational(bool visible) {
             return;
         }
         cancelChartPick();
+        hideFunctionHelper(true);
     }
     if (visible && !m_relationalActive) {
         m_toolbarWasVisible = m_toolbar && !m_toolbar->isHidden();
@@ -723,6 +738,16 @@ void MainWindow::buildUi() {
     m_commandPaletteAction->setObjectName("commandPaletteAction");
     m_commandPaletteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
     connect(m_commandPaletteAction,&QAction::triggered,this,&MainWindow::showCommandPalette);
+    m_summonFunctionHelperAction=tools->addAction(UiIcons::icon(QStringLiteral("fx")),tr("Function helper"));
+    m_summonFunctionHelperAction->setObjectName("functionHelperAction");
+    m_summonFunctionHelperAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+    connect(m_summonFunctionHelperAction,&QAction::triggered,this,&MainWindow::summonFunctionHelper);
+    tools->addSeparator();
+    m_settingsAction=tools->addAction(tr("Settings…"));
+    m_settingsAction->setObjectName("appSettingsAction");
+    m_settingsAction->setMenuRole(QAction::PreferencesRole);
+    m_settingsAction->setShortcut(QKeySequence::Preferences);
+    connect(m_settingsAction,&QAction::triggered,this,[this]{showAppSettings(static_cast<int>(AppSettingsDialog::Page::Formulas));});
     auto *view = menuBar()->addMenu(tr("&View"));
     auto *savePortable=view->addAction(tr("Save view in workbook"));savePortable->setObjectName("savePortableViewAction");savePortable->setIcon(UiIcons::icon(QStringLiteral("portable")));connect(savePortable,&QAction::triggered,this,[this]{portableView(true);});
     auto *loadPortable=view->addAction(tr("Load view from workbook"));loadPortable->setObjectName("loadPortableViewAction");loadPortable->setIcon(UiIcons::icon(QStringLiteral("open_book")));connect(loadPortable,&QAction::triggered,this,[this]{portableView(false);});
@@ -934,12 +959,23 @@ void MainWindow::buildUi() {
     m_formulaBar->setObjectName("formulaBarContainer");
     auto *formula = new QHBoxLayout(m_formulaBar);
     m_address = new QLineEdit("A1", m_formulaBar); m_address->setObjectName("address"); m_address->setAccessibleName(tr("Cell address or name")); m_address->setMaximumWidth(180); m_address->setToolTip(tr("Cell, range or name, for example B2:D20 or Quantities (up to 10,000 cells)"));
+    m_address->installEventFilter(this);
     auto *fxButton = new QToolButton(m_formulaBar);
     fxButton->setObjectName("formulaFxButton");
     fxButton->setToolTip(tr("Formula functions…"));
     fxButton->setAccessibleName(tr("Insert function"));
     fxButton->setFocusPolicy(Qt::NoFocus);
-    connect(fxButton, &QToolButton::clicked, this, &MainWindow::showFunctionHelp);
+    connect(fxButton, &QToolButton::clicked, this, [this] {
+        bool inCell = false;
+        if (auto *editor = activeFormulaEditor(&inCell)) {
+            const auto ctx = parseFormulaCallContext(editor->text(), editor->cursorPosition());
+            if (ctx.valid() && !editor->functionEntry(ctx.innermost().functionName).isEmpty()) {
+                summonFunctionHelper();
+                return;
+            }
+        }
+        showFunctionHelp();
+    });
     m_source = new FormulaLineEdit(m_formulaBar); m_source->setObjectName("source"); m_source->setAccessibleName(tr("Cell input or formula")); m_source->setPlaceholderText(tr("Value or formula"));
     m_source->setMaxLength(65536);
     m_source->installEventFilter(this);
@@ -1061,14 +1097,42 @@ void MainWindow::buildUi() {
             if(!m_frozenTop || !(m_frozenTop->active() || m_frozenTop->columnActive()))return false;
             m_enterRequest=enterDestination(index,direction,true);return true;
         };
+        delegate->escapePressed=[this]{
+            hideFunctionHelper(true);
+            return false;
+        };
         delegate->keepOpenOnFocusOut=[this](FormulaLineEdit *editor,QFocusEvent *event){
             return shouldKeepCellEditorOnFocusOut(editor,event);
         };
+        delegate->editorDirectInteraction=[this]{
+            if(m_functionHelper)m_functionHelper->clearActiveParameterTarget();
+            m_helperLiveSpanStart=-1;
+            m_helperLiveSpanLength=0;
+        };
         delegate->editorCreated=[this](FormulaLineEdit *editor,const QModelIndex &){
-            m_pointSpan.clear();m_pointDragging=false;
-            if(m_pointAutoScrollTimer)m_pointAutoScrollTimer->stop();
+            m_pointSpan.clear();
+            resetPointDragState();
+            m_helperDismissedForEdit=false;
+            m_helperManuallySummoned=false;
+            m_helperSelectedStackIndex=-1;
+            m_helperHasBounds=false;
+            m_helperPrefix.clear();
+            m_helperSuffix.clear();
+            m_helperBoundStackIndex=-1;
+            m_helperLiveSpanStart=-1;
+            m_helperLiveSpanLength=0;
+            if(m_functionHelper)m_functionHelper->resetUserDragOffset();
             updateLivePointVisuals();
-            if(editor && editor->formulaAllowed() && editor->text().startsWith('='))updateChartPassThrough();
+            if(editor){
+                editor->setTooltipSuppressed(m_showFunctionHelperOnEdit || !m_showTooltipWhenHelperOff);
+                if(editor->formulaAllowed() && editor->text().startsWith('='))updateChartPassThrough();
+                QPointer<FormulaLineEdit> guard(editor);
+                QTimer::singleShot(0,this,[this,guard]{
+                    if(guard && activeCellEditor()==guard.data() && guard->text().startsWith('=')){
+                        syncFunctionHelperFromEditor(guard.data(),true);
+                    }
+                });
+            }
         };
         delegate->editorTextChanged=[this](FormulaLineEdit *editor){onFormulaEditorTextChanged(editor,true);};
         delegate->editorCursorChanged=[this](FormulaLineEdit *editor){onFormulaEditorCursorChanged(editor);};
@@ -1081,6 +1145,7 @@ void MainWindow::buildUi() {
         connect(delegate,&QAbstractItemDelegate::closeEditor,this,[this]{
             m_enterRequest={};
             if(!m_handingOffEditor){
+                hideFunctionHelper(true);
                 clearFormulaPointSession(false);
                 QTimer::singleShot(0,this,[this]{
                     if(!activeCellEditor() && !m_source->isModified() && !m_formulaCrossSheet)syncSource();
@@ -1721,6 +1786,33 @@ void MainWindow::buildUi() {
     });
 
     m_commandPalette = new CommandPaletteDialog(this);
+    m_functionHelper = new FunctionHelperDialog(this);
+    m_functionHelper->hide();
+    connect(m_functionHelper, &FunctionHelperDialog::parametersEdited, this, &MainWindow::onFunctionHelperEdited);
+    connect(m_functionHelper, &FunctionHelperDialog::breadcrumbSelected, this, [this](int stackIndex) {
+        m_helperSelectedStackIndex = stackIndex;
+        m_helperHasBounds = false;
+        m_helperLiveSpanStart = -1;
+        m_helperLiveSpanLength = 0;
+        bool inCell = false;
+        if (auto *editor = activeFormulaEditor(&inCell)) {
+            syncFunctionHelperFromEditor(editor, inCell);
+        }
+    });
+    connect(m_functionHelper, &FunctionHelperDialog::applyRequested, this, &MainWindow::onFunctionHelperApply);
+    connect(m_functionHelper, &FunctionHelperDialog::dismissRequested, this, &MainWindow::onFunctionHelperDismiss);
+    connect(m_functionHelper, &FunctionHelperDialog::showOnFunctionEditToggled, this, &MainWindow::onFunctionHelperShowOnEditToggled);
+    connect(m_functionHelper, &FunctionHelperDialog::activeParameterChanged, this, [this](int) {
+        if (m_pointSpan.active) {
+            m_pointSpan.clear();
+            updateLivePointVisuals();
+        }
+        m_helperLiveSpanStart = -1;
+        m_helperLiveSpanLength = 0;
+        updateChartPassThrough();
+    });
+    connect(m_grid->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { repositionFunctionHelper(); });
+    connect(m_grid->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this] { repositionFunctionHelper(); });
     add(help, tr("Preview capabilities"), {}, [this] {
         m_client->request("/v1/capabilities", {}, [this](QJsonObject, QString error) {
             if (!error.isEmpty()) issue(error);
@@ -1742,10 +1834,14 @@ void MainWindow::buildUi() {
             syncSource();
             return;
         }
+        if (!m_formulaCrossSheet) {
+            hideFunctionHelper(true);
+        }
         syncSource();
     });
     connect(m_tabs, &QTabBar::currentChanged, this, &MainWindow::changeSheet);
     connect(m_source, &QLineEdit::returnPressed, this, [this] {
+        hideFunctionHelper(true);
         submitDraft();
     });
     connect(m_address,&QLineEdit::returnPressed,this,[this] {
@@ -1772,12 +1868,53 @@ void MainWindow::buildUi() {
         goToRange(qMin(row,endRow),qMin(col,endCol),qMax(row,endRow),qMax(col,endCol),row,col);
     });
     auto referenceViews=m_frozenTop->views();referenceViews.append(m_grid);for(auto *pane:referenceViews){pane->installEventFilter(this);pane->viewport()->installEventFilter(this);pane->horizontalHeader()->viewport()->installEventFilter(this);pane->verticalHeader()->viewport()->installEventFilter(this);}
-    connect(m_model,&QAbstractItemModel::modelAboutToBeReset,this,[this]{finishReferencePick(false);if(!m_switchingFormulaSheet)clearFormulaPointSession(true);if(!m_changingSheet)cancelExternalReferencePick();});
+    connect(m_model,&QAbstractItemModel::modelAboutToBeReset,this,[this]{finishReferencePick(false);if(!m_switchingFormulaSheet){hideFunctionHelper(true);clearFormulaPointSession(true);}if(!m_changingSheet)cancelExternalReferencePick();});
     // A chart range pick follows the grid's selection on any sheet, and ends
     // when a cell edit starts in the formula bar or in a cell, or focus goes
     // to another text field outside the chart panel.
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{if(chartPickActive() && !m_chartPickReturning)updateChartPick(true);});
-    connect(qApp,&QApplication::focusChanged,this,[this](QWidget *,QWidget *now){
+    connect(qApp,&QApplication::focusChanged,this,[this](QWidget *old,QWidget *now){
+        if (m_functionHelper && m_functionHelper->isVisible()) {
+            auto *cellEd = activeCellEditor();
+            if (now && m_functionHelper->isHelperWidget(now)) {
+                const QVariant idx = now->property("dhParamIndex");
+                if (idx.isValid()) {
+                    m_functionHelper->rememberFocusedParameter(idx.toInt());
+                }
+            } else if (old && m_functionHelper->isHelperWidget(old)) {
+                const QVariant idx = old->property("dhParamIndex");
+                if (idx.isValid()) {
+                    m_functionHelper->rememberFocusedParameter(idx.toInt());
+                }
+                if (now == m_source) {
+                    m_functionHelper->clearActiveParameterTarget();
+                    m_helperLiveSpanStart = -1;
+                    m_helperLiveSpanLength = 0;
+                } else if (now && now->window() == this && now != cellEd
+                           && !isFormulaCompanionWidget(now) && !m_formulaCrossSheet) {
+                    m_sourceFormulaEditing = false;
+                    m_pointSpan.clear();
+                    m_helperLiveSpanStart = -1;
+                    m_helperLiveSpanLength = 0;
+                    hideFunctionHelper(true);
+                    updateLivePointVisuals();
+                    updateChartPassThrough();
+                }
+            } else if (now && now == m_source) {
+                m_functionHelper->clearActiveParameterTarget();
+                m_helperLiveSpanStart = -1;
+                m_helperLiveSpanLength = 0;
+            } else if (old == m_source && now && now->window() == this && now != cellEd
+                       && !isFormulaCompanionWidget(now) && !m_formulaCrossSheet) {
+                m_sourceFormulaEditing = false;
+                m_pointSpan.clear();
+                m_helperLiveSpanStart = -1;
+                m_helperLiveSpanLength = 0;
+                hideFunctionHelper(true);
+                updateLivePointVisuals();
+                updateChartPassThrough();
+            }
+        }
         if(!chartPickActive() || !now)return;
         // Any text field outside the chart panel (the formula bar, the
         // address box) takes Enter itself; so does a cell editor.
@@ -1786,7 +1923,7 @@ void MainWindow::buildUi() {
         for(auto *view:views)editor=editor || (now!=view->viewport() && view->viewport()->isAncestorOf(now));
         if(editor)cancelChartPick();
     });
-    connect(m_client,&RestClient::configured,this,[this]{finishReferencePick(false);clearFormulaPointSession(true);cancelExternalReferencePick();});
+    connect(m_client,&RestClient::configured,this,[this]{finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(true);cancelExternalReferencePick();});
     m_toolbar->hide();
     restoreModernUiState();
     updateCommandBandInfo();
@@ -1911,6 +2048,10 @@ void MainWindow::restoreModernUiState() {
             m_navigatorDock->hide();
         }
     }
+    AppSettings appSettings(viewSettingsPath() + QStringLiteral(".ui.ini"));
+    m_showFunctionHelperOnEdit = appSettings.showFunctionHelperOnEdit();
+    m_showTooltipWhenHelperOff = appSettings.showCompactTooltipWhenHelperOff();
+    applyFunctionHelperTooltipPolicy();
 }
 
 void MainWindow::updateCommandBandInfo() {
@@ -2070,6 +2211,7 @@ void MainWindow::showCommandPalette() {
         QStringLiteral("declareRecordsAction"),
         QStringLiteral("importAction"),
         QStringLiteral("saveAction"),
+        QStringLiteral("functionHelperAction"),
     };
 
     QList<CommandPaletteDialog::Entry> entries;
@@ -2089,7 +2231,7 @@ void MainWindow::showCommandPalette() {
                     || category == tr("Data")) {
                     continue;
                 }
-                if (category == tr("Tools") && act != m_toggleCommandBandDensityAction) {
+                if (category == tr("Tools") && act != m_toggleCommandBandDensityAction && act != m_settingsAction) {
                     continue;
                 }
                 if (objName == QLatin1String("savePortableViewAction")
@@ -2584,6 +2726,9 @@ bool MainWindow::formulaPointingEligible(bool shiftHeld, bool ctrlHeld) const {
     if (!canPointFormula()) return false;
     auto *editor = activeFormulaEditor();
     if (!editor) return false;
+    if (m_functionHelper && m_functionHelper->isVisible() && m_functionHelper->hasActiveParameterTarget()) {
+        return true;
+    }
     const auto slot = formulaPointSlot(editor->text(), editor->cursorPosition(),
                                        editor->selectionStart(), editor->selectedText().size(),
                                        m_pointSpan, shiftHeld, ctrlHeld, m_model->sheet());
@@ -2607,8 +2752,25 @@ void MainWindow::updateLivePointVisuals() {
     }
 }
 
-void MainWindow::clearFormulaPointSession(bool clearCrossSheet) {
-    m_pointSpan.clear();
+bool MainWindow::isFormulaCompanionWidget(QWidget *w) const {
+    if (!w) return false;
+    if (w == m_tabs || (m_tabs && m_tabs->isAncestorOf(w))) return true;
+    if (m_grid && (w == m_grid->verticalScrollBar() || w == m_grid->horizontalScrollBar())) return true;
+    QList<QTableView *> views;
+    if (m_frozenTop) views = m_frozenTop->views();
+    if (m_grid) views.append(m_grid);
+    for (auto *v : views) {
+        if (!v) continue;
+        if (w == v || w == v->viewport()
+            || w == v->horizontalHeader() || w == v->horizontalHeader()->viewport()
+            || w == v->verticalHeader() || w == v->verticalHeader()->viewport()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MainWindow::resetPointDragState() {
     m_pointDragging = false;
     m_pointDragMoved = false;
     m_pointDragHadUndo = false;
@@ -2618,13 +2780,25 @@ void MainWindow::clearFormulaPointSession(bool clearCrossSheet) {
     m_pointDragAfterColon = false;
     m_pointDragSheetId.clear();
     m_pointDragBaseText.clear();
+    m_helperPointParamIndex = -1;
+    m_helperPointBaseText.clear();
+    m_helperPointReplaceStart = -1;
+    m_helperPointReplaceLength = 0;
     if (m_pointAutoScrollTimer) m_pointAutoScrollTimer->stop();
+}
+
+void MainWindow::clearFormulaPointSession(bool clearCrossSheet) {
+    m_pointSpan.clear();
+    resetPointDragState();
+    m_helperLiveSpanStart = -1;
+    m_helperLiveSpanLength = 0;
     if (clearCrossSheet) {
         m_formulaCrossSheet = false;
         m_sourceFormulaEditing = false;
         m_formulaOriginSheet.clear();
         m_formulaOriginRow = 0;
         m_formulaOriginCol = 0;
+        hideFunctionHelper(true);
     }
     updateLivePointVisuals();
     updateChartPassThrough();
@@ -2640,30 +2814,30 @@ bool MainWindow::shouldKeepCellEditorOnFocusOut(FormulaLineEdit *editor, QFocusE
     if (reason != Qt::MouseFocusReason && reason != Qt::OtherFocusReason) return false;
     if (reason == Qt::MouseFocusReason && QApplication::mouseButtons().testFlag(Qt::RightButton)) return false;
 
-    auto isCompanion = [this](QWidget *w) -> bool {
-        if (!w) return false;
-        if (w == m_tabs || (m_tabs && m_tabs->isAncestorOf(w))) return true;
-        if (w == m_grid->verticalScrollBar() || w == m_grid->horizontalScrollBar()) return true;
-        QList<QTableView *> views;
-        if (m_frozenTop) views = m_frozenTop->views();
-        views.append(m_grid);
-        for (auto *v : views) {
-            if (!v) continue;
-            if (w == v || w == v->viewport()
-                || w == v->horizontalHeader() || w == v->horizontalHeader()->viewport()
-                || w == v->verticalHeader() || w == v->verticalHeader()->viewport()) {
-                return true;
-            }
-        }
-        return false;
-    };
-
     QWidget *next = focusWidget();
     if (!next) next = QApplication::focusWidget();
+    // Keep cell editor open whenever focus moves into the Function Helper overlay
+    // (parameter fields, documentation, checkbox, or Apply/Close buttons).
+    if (m_functionHelper && m_functionHelper->isVisible()) {
+        if (m_functionHelper->isHelperWidget(next)) return true;
+        if (reason == Qt::MouseFocusReason) {
+            if (QWidget *under = QApplication::widgetAt(QCursor::pos())) {
+                if (m_functionHelper->isHelperWidget(under)) return true;
+            }
+        }
+    }
     // Clicking the formula bar while editing in-cell hands the draft cleanly to m_source.
     if (next == m_source || QApplication::focusWidget() == m_source) {
         handoffCellEditorToSource(true);
         return true;
+    }
+    if (m_functionHelper && m_functionHelper->isVisible() && m_functionHelper->hasActiveParameterTarget()) {
+        if (next && isFormulaCompanionWidget(next)) return true;
+        if (reason == Qt::MouseFocusReason) {
+            if (QWidget *under = QApplication::widgetAt(QCursor::pos())) {
+                if (isFormulaCompanionWidget(under)) return true;
+            }
+        }
     }
     const auto mods = QApplication::keyboardModifiers();
     const bool shiftHeld = mods.testFlag(Qt::ShiftModifier);
@@ -2672,10 +2846,10 @@ bool MainWindow::shouldKeepCellEditorOnFocusOut(FormulaLineEdit *editor, QFocusE
                                        editor->selectionStart(), editor->selectedText().size(),
                                        m_pointSpan, shiftHeld, ctrlHeld, m_model->sheet());
     if (!slot.valid()) return false;
-    if (next) return isCompanion(next);
+    if (next) return isFormulaCompanionWidget(next);
     if (reason == Qt::MouseFocusReason) {
         if (QWidget *under = QApplication::widgetAt(QCursor::pos())) {
-            return isCompanion(under);
+            return isFormulaCompanionWidget(under);
         }
     }
     return false;
@@ -2761,6 +2935,18 @@ void MainWindow::onFormulaEditorTextChanged(FormulaLineEdit *editor, bool inCell
             updateLivePointVisuals();
         }
     }
+    if (!m_syncingFunctionHelper) {
+        if (m_functionHelper) m_functionHelper->clearActiveParameterTarget();
+        m_helperSelectedStackIndex = -1;
+        m_helperHasBounds = false;
+        m_helperLiveSpanStart = -1;
+        m_helperLiveSpanLength = 0;
+        if (!editor->text().startsWith('=')) {
+            hideFunctionHelper(true);
+        } else {
+            syncFunctionHelperFromEditor(editor, inCell);
+        }
+    }
     updateChartPassThrough();
 }
 
@@ -2775,6 +2961,14 @@ void MainWindow::onFormulaEditorCursorChanged(FormulaLineEdit *editor) {
         if (!matchesEnd && !matchesSel) {
             m_pointSpan.clear();
             updateLivePointVisuals();
+        }
+    }
+    if (!m_syncingFunctionHelper) {
+        m_helperSelectedStackIndex = -1;
+        m_helperHasBounds = false;
+        const bool inCell = (editor == activeCellEditor());
+        if (editor == activeFormulaEditor()) {
+            syncFunctionHelperFromEditor(editor, inCell);
         }
     }
     updateChartPassThrough();
@@ -2792,6 +2986,9 @@ bool MainWindow::canSwitchSheetForFormula() const {
     if (!canPointFormula() || m_draftNeedsReview) return false;
     auto *editor = activeFormulaEditor();
     if (!editor) return false;
+    if (m_functionHelper && m_functionHelper->isVisible() && m_functionHelper->hasActiveParameterTarget()) {
+        return true;
+    }
     const auto slot = formulaPointSlot(editor->text(), editor->cursorPosition(),
                                        editor->selectionStart(), editor->selectedText().size(),
                                        m_pointSpan, false, false, m_model->sheet());
@@ -2968,11 +3165,7 @@ bool MainWindow::applyFormulaPointCell(const QModelIndex &cell, bool isPress, bo
 void MainWindow::formulaPointAutoScrollTick() {
     if (!m_pointDragging || !m_grid || !m_grid->viewport()
         || !QApplication::mouseButtons().testFlag(Qt::LeftButton)) {
-        m_pointDragging = false;
-        m_pointDragMoved = false;
-        m_pointDragHadUndo = false;
-        m_pointDragBaseText.clear();
-        if (m_pointAutoScrollTimer) m_pointAutoScrollTimer->stop();
+        resetPointDragState();
         return;
     }
     const QPoint local = m_grid->viewport()->mapFromGlobal(m_pointDragLastGlobal);
@@ -2997,7 +3190,10 @@ void MainWindow::formulaPointAutoScrollTick() {
     const QPoint clamped(qBound(vr.left() + 2, local.x(), qMax(vr.left() + 2, vr.right() - 2)),
                          qBound(vr.top() + 2, local.y(), qMax(vr.top() + 2, vr.bottom() - 2)));
     const QModelIndex cell = m_grid->indexAt(clamped);
-    if (cell.isValid()) applyFormulaPointCell(cell, false, false, false);
+    if (cell.isValid()) {
+        if (m_helperPointParamIndex >= 0) applyHelperParameterPointCell(cell, false, false);
+        else applyFormulaPointCell(cell, false, false, false);
+    }
 }
 
 bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
@@ -3007,7 +3203,7 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
         return false;
     }
     if (!canPointFormula()) {
-        if (m_pointDragging) { m_pointDragging = false; if (m_pointAutoScrollTimer) m_pointAutoScrollTimer->stop(); }
+        if (m_pointDragging) resetPointDragState();
         return false;
     }
 
@@ -3030,7 +3226,7 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
     bool inCell = false;
     auto *editor = activeFormulaEditor(&inCell);
     if (!editor) {
-        if (m_pointDragging) { m_pointDragging = false; if (m_pointAutoScrollTimer) m_pointAutoScrollTimer->stop(); }
+        if (m_pointDragging) resetPointDragState();
         return false;
     }
 
@@ -3069,8 +3265,18 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
         return {};
     };
 
+    const bool helperFieldPicking = m_functionHelper && m_functionHelper->isVisible() && m_functionHelper->hasActiveParameterTarget();
     if (type == QEvent::MouseButtonPress) {
         if (mouse->button() != Qt::LeftButton) return false;
+        if (helperFieldPicking) {
+            const QModelIndex cell = cellAtGlobal(mouse->globalPosition().toPoint());
+            if (!cell.isValid()) return true;
+            m_pointDragMoved = false;
+            m_pointDragPressGlobal = mouse->globalPosition().toPoint();
+            m_pointDragLastGlobal = m_pointDragPressGlobal;
+            m_pointDragging = applyHelperParameterPointCell(cell, true, shiftHeld);
+            return true;
+        }
         const auto slot = formulaPointSlot(editor->text(), editor->cursorPosition(),
                                            editor->selectionStart(), editor->selectedText().size(),
                                            m_pointSpan, shiftHeld, ctrlHeld, m_model->sheet());
@@ -3113,6 +3319,7 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
                 }
                 m_sourceFormulaEditing = false;
                 m_pointSpan.clear();
+                hideFunctionHelper(true);
                 updateLivePointVisuals();
                 updateChartPassThrough();
             }
@@ -3133,9 +3340,7 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
     if (type == QEvent::MouseMove) {
         if (!m_pointDragging) return false;
         if (!mouse->buttons().testFlag(Qt::LeftButton)) {
-            m_pointDragging = false;
-            m_pointDragMoved = false;
-            if (m_pointAutoScrollTimer) m_pointAutoScrollTimer->stop();
+            resetPointDragState();
             return false;
         }
         m_pointDragLastGlobal = mouse->globalPosition().toPoint();
@@ -3146,7 +3351,11 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
         const QModelIndex cell = cellAtGlobal(m_pointDragLastGlobal);
         if (cell.isValid()) {
             if (m_pointAutoScrollTimer && m_pointAutoScrollTimer->isActive()) m_pointAutoScrollTimer->stop();
-            applyFormulaPointCell(cell, false, false, false);
+            if (m_helperPointParamIndex >= 0) {
+                applyHelperParameterPointCell(cell, false, false);
+            } else {
+                applyFormulaPointCell(cell, false, false, false);
+            }
         } else if (m_grid && m_grid->viewport() && m_pointAutoScrollTimer) {
             const QPoint local = m_grid->viewport()->mapFromGlobal(m_pointDragLastGlobal);
             if (!m_grid->viewport()->rect().contains(local)) {
@@ -3158,17 +3367,27 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
 
     if (type == QEvent::MouseButtonRelease) {
         if (!m_pointDragging) return false;
+        const bool wasHelperPick = (m_helperPointParamIndex >= 0);
         const QPoint releaseGlobal = mouse->globalPosition().toPoint();
         if (m_pointDragMoved || (releaseGlobal - m_pointDragPressGlobal).manhattanLength() >= 4) {
             const QModelIndex cell = cellAtGlobal(releaseGlobal);
-            if (cell.isValid()) applyFormulaPointCell(cell, false, false, false);
+            if (cell.isValid()) {
+                if (wasHelperPick) applyHelperParameterPointCell(cell, false, false);
+                else applyFormulaPointCell(cell, false, false, false);
+            }
         }
-        m_pointDragging = false;
-        m_pointDragMoved = false;
-        m_pointDragHadUndo = false;
-        m_pointDragBaseText.clear();
-        if (m_pointAutoScrollTimer) m_pointAutoScrollTimer->stop();
-        if (editor->window()->focusWidget() != editor) editor->setFocus(Qt::OtherFocusReason);
+        resetPointDragState();
+        if (wasHelperPick) {
+            if (m_functionHelper) {
+                if (auto *paramEdit = m_functionHelper->focusedParameterEdit()) {
+                    if (paramEdit->window()->focusWidget() != paramEdit) {
+                        paramEdit->setFocus(Qt::OtherFocusReason);
+                    }
+                }
+            }
+        } else if (editor->window()->focusWidget() != editor) {
+            editor->setFocus(Qt::OtherFocusReason);
+        }
         return true;
     }
 
@@ -3176,7 +3395,7 @@ bool MainWindow::formulaPointMouseEvent(QObject *object, QEvent *event) {
 }
 
 void MainWindow::startReferencePick() {
-    cancelFormatPainter();cancelExternalReferencePick();cancelChartPick();clearFormulaPointSession(false);
+    cancelFormatPainter();cancelExternalReferencePick();cancelChartPick();hideFunctionHelper(true);clearFormulaPointSession(false);
     ++m_referenceGeneration;
     QSignalBlocker blocker(m_pickReferenceAction);m_pickReferenceAction->setChecked(false);
     if(m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool() || m_model->projected()){issue("Reference picking needs an editable source sheet.");return;}
@@ -3343,6 +3562,453 @@ void MainWindow::loadFunctionCatalog() {
         if(!error.isEmpty() || !validFunctionCatalog(catalog))return;
         m_functionCatalog=catalog;for(auto *line:findChildren<QLineEdit *>())if(auto *formula=dynamic_cast<FormulaLineEdit *>(line))formula->setCatalog(catalog);
     },false);
+}
+
+void MainWindow::showAppSettings(int initialPage) {
+    AppSettingsDialog dialog(viewSettingsPath() + QStringLiteral(".ui.ini"), this);
+    dialog.openPage(static_cast<AppSettingsDialog::Page>(qBound(0, initialPage, 2)));
+    connect(&dialog, &AppSettingsDialog::showFunctionHelperChanged, this, [this](bool enabled) {
+        m_showFunctionHelperOnEdit = enabled;
+        if (m_functionHelper) {
+            m_functionHelper->setShowOnFunctionEdit(enabled, false);
+        }
+        applyFunctionHelperTooltipPolicy();
+    });
+    connect(&dialog, &AppSettingsDialog::showTooltipWhenOffChanged, this, [this](bool enabled) {
+        m_showTooltipWhenHelperOff = enabled;
+        applyFunctionHelperTooltipPolicy();
+    });
+    dialog.exec();
+}
+
+void MainWindow::applyFunctionHelperTooltipPolicy() {
+    if (m_shuttingDown) return;
+    const bool suppress = (m_showFunctionHelperOnEdit && !m_helperDismissedForEdit)
+        || (m_functionHelper && m_functionHelper->isVisible())
+        || !m_showTooltipWhenHelperOff;
+    if (auto *sourceFormula = dynamic_cast<FormulaLineEdit *>(m_source)) {
+        sourceFormula->setTooltipSuppressed(suppress);
+    }
+    if (auto *cellFormula = activeCellEditor()) {
+        cellFormula->setTooltipSuppressed(suppress);
+    }
+}
+
+void MainWindow::summonFunctionHelper() {
+    if (!canPointFormula() || !m_functionHelper) return;
+    bool inCell = false;
+    auto *editor = activeFormulaEditor(&inCell);
+    if (!editor) return;
+    m_helperDismissedForEdit = false;
+    m_helperManuallySummoned = true;
+    m_helperHasBounds = false;
+    syncFunctionHelperFromEditor(editor, inCell);
+}
+
+void MainWindow::hideFunctionHelper(bool resetDismissed) {
+    if (m_functionHelper && m_functionHelper->isVisible()) {
+        m_functionHelper->hide();
+        m_functionHelper->setShowOnFunctionEdit(m_showFunctionHelperOnEdit, false);
+    }
+    m_helperSelectedStackIndex = -1;
+    m_helperManuallySummoned = false;
+    m_helperHasBounds = false;
+    m_helperPrefix.clear();
+    m_helperSuffix.clear();
+    m_helperBoundStackIndex = -1;
+    m_helperLiveSpanStart = -1;
+    m_helperLiveSpanLength = 0;
+    if (resetDismissed) {
+        m_helperDismissedForEdit = false;
+        if (m_functionHelper) m_functionHelper->resetUserDragOffset();
+    }
+    applyFunctionHelperTooltipPolicy();
+}
+
+QRect MainWindow::computeFunctionHelperAnchorRect(FormulaLineEdit *editor, bool inCell) const {
+    if (inCell && editor && editor->isVisible()) {
+        const QPoint topLeft = editor->mapTo(this, QPoint(0, 0));
+        return QRect(topLeft, editor->size());
+    }
+    if (!m_formulaCrossSheet && m_grid && m_grid->isVisible()) {
+        const QModelIndex current = m_grid->currentIndex();
+        if (current.isValid()) {
+            QList<QTableView *> views;
+            if (m_frozenTop) views = m_frozenTop->views();
+            views.append(m_grid);
+            for (auto *view : views) {
+                if (!view || !view->isVisible()) continue;
+                const QRect vr = view->visualRect(current);
+                if (vr.isValid() && view->viewport()->rect().intersects(vr)) {
+                    const QPoint topLeft = view->viewport()->mapTo(this, vr.topLeft());
+                    return QRect(topLeft, vr.size());
+                }
+            }
+        }
+    }
+    if (m_source && m_source->isVisible()) {
+        const QPoint topLeft = m_source->mapTo(this, QPoint(0, 0));
+        return QRect(topLeft, m_source->size());
+    }
+    return QRect(24, 120, 140, 26);
+}
+
+void MainWindow::repositionFunctionHelper() {
+    if (m_shuttingDown || !m_functionHelper || !m_functionHelper->isVisible()) return;
+    bool inCell = false;
+    auto *editor = activeFormulaEditor(&inCell);
+    const QRect anchor = computeFunctionHelperAnchorRect(editor, inCell);
+    m_functionHelper->anchorToRect(anchor, rect());
+    m_functionHelper->raise();
+}
+
+void MainWindow::syncFunctionHelperFromEditor(FormulaLineEdit *editor, bool inCell) {
+    if (!m_functionHelper || m_shuttingDown || m_syncingFunctionHelper) return;
+    if (!editor || !canPointFormula() || !editor->isEnabled() || editor->isReadOnly()
+        || !editor->formulaAllowed() || !editor->text().startsWith('=')) {
+        hideFunctionHelper(true);
+        return;
+    }
+    if (editor->completionVisible()) {
+        if (m_functionHelper->isVisible()) m_functionHelper->hide();
+        return;
+    }
+
+    const auto ctx = parseFormulaCallContext(editor->text(), editor->cursorPosition(), true);
+    if (!ctx.hasCalls()) {
+        hideFunctionHelper(false);
+        return;
+    }
+    if (ctx.inQuotes && !m_functionHelper->isVisible()) {
+        hideFunctionHelper(false);
+        return;
+    }
+
+    const int stackSize = static_cast<int>(ctx.stack.size());
+    int targetIdx = stackSize - 1;
+    if (m_helperSelectedStackIndex >= 0 && m_helperSelectedStackIndex < stackSize) {
+        targetIdx = m_helperSelectedStackIndex;
+    }
+
+    const QString fnName = ctx.stack.at(targetIdx).functionName;
+    const QJsonObject entry = editor->functionEntry(fnName);
+    if (entry.isEmpty()) {
+        hideFunctionHelper(false);
+        return;
+    }
+
+    if (m_helperDismissedForEdit) {
+        if (m_functionHelper->isVisible()) m_functionHelper->hide();
+        applyFunctionHelperTooltipPolicy();
+        return;
+    }
+
+    if (!m_showFunctionHelperOnEdit && !m_helperManuallySummoned && !m_functionHelper->isVisible()) {
+        applyFunctionHelperTooltipPolicy();
+        return;
+    }
+
+    const QString text = editor->text();
+    const FormulaCallSpan &targetCall = ctx.stack.at(targetIdx);
+    m_helperPrefix = text.left(targetCall.openParen + 1);
+    m_helperSuffix = (targetCall.closeParen >= 0) ? text.mid(targetCall.closeParen) : QString();
+    m_helperBoundStackIndex = targetIdx;
+    m_helperHasBounds = true;
+
+    const bool wasVisible = m_functionHelper->isVisible();
+    m_functionHelper->setFunctionContext(entry, ctx, targetIdx, m_showFunctionHelperOnEdit);
+    const QRect anchor = computeFunctionHelperAnchorRect(editor, inCell);
+    m_functionHelper->anchorToRect(anchor, rect());
+    if (!wasVisible) {
+        m_functionHelper->show();
+    }
+    m_functionHelper->raise();
+    editor->setTooltipSuppressed(true);
+}
+
+void MainWindow::onFunctionHelperEdited(int stackIndex, const QStringList &values, int activeArgIndex) {
+    if (m_syncingFunctionHelper || m_shuttingDown || !m_functionHelper) return;
+    bool inCell = false;
+    auto *editor = activeFormulaEditor(&inCell);
+    if (!editor) return;
+
+    int newCursor = editor->cursorPosition();
+    QString updated;
+    if (m_helperHasBounds && m_helperBoundStackIndex == stackIndex) {
+        updated = buildFormulaFromCachedBounds(m_helperPrefix, m_helperSuffix, values, false, activeArgIndex, &newCursor);
+    } else {
+        const auto ctx = parseFormulaCallContext(editor->text(), editor->cursorPosition(), true);
+        if (!ctx.hasCalls()) return;
+        const int idx = qBound(0, stackIndex, static_cast<int>(ctx.stack.size()) - 1);
+        const auto &call = ctx.stack.at(idx);
+        m_helperPrefix = editor->text().left(call.openParen + 1);
+        m_helperSuffix = (call.closeParen >= 0) ? editor->text().mid(call.closeParen) : QString();
+        m_helperBoundStackIndex = idx;
+        m_helperHasBounds = true;
+        updated = buildFormulaFromCachedBounds(m_helperPrefix, m_helperSuffix, values, false, activeArgIndex, &newCursor);
+    }
+
+    if (updated.size() > editor->maxLength() || updated.toUtf8().size() > 65536) {
+        if (m_status) {
+            m_status->setText(tr("Formula exceeds the 64 KiB input limit."));
+        }
+        const auto revertCtx = parseFormulaCallContext(editor->text(), editor->cursorPosition(), true);
+        if (revertCtx.hasCalls()) {
+            const int rIdx = qBound(0, stackIndex, static_cast<int>(revertCtx.stack.size()) - 1);
+            QStringList revertVals;
+            for (const auto &arg : revertCtx.stack.at(rIdx).args) {
+                revertVals.append(arg.trimmed);
+            }
+            m_functionHelper->updateParameterValues(revertVals, activeArgIndex);
+        }
+        return;
+    }
+
+    if (!m_applyingHelperPoint) {
+        if (m_pointSpan.active) {
+            m_pointSpan.clear();
+            updateLivePointVisuals();
+        }
+        m_helperLiveSpanStart = -1;
+        m_helperLiveSpanLength = 0;
+    }
+
+    QScopedValueRollback<bool> guard(m_syncingFunctionHelper, true);
+    if (updated != editor->text()) {
+        editor->replaceSpanProgrammatically(0, static_cast<int>(editor->text().size()), updated);
+        if (!inCell) m_source->setModified(true);
+    }
+    editor->setCursorPositionProgrammatically(newCursor);
+    if (inCell && m_source && !m_handingOffEditor) {
+        QSignalBlocker block(m_source);
+        m_source->setText(editor->text());
+        m_source->setModified(false);
+        m_source->update();
+    }
+    updateFormulaReferences();
+    updateChartPassThrough();
+}
+
+void MainWindow::onFunctionHelperApply() {
+    if (!m_functionHelper || m_shuttingDown) return;
+    bool inCell = false;
+    auto *editor = activeFormulaEditor(&inCell);
+    if (editor) {
+        const int selectedIdx = m_functionHelper->selectedStackIndex();
+        int newCursor = editor->cursorPosition();
+        QString finalized;
+        bool haveFinalized = false;
+        if (m_helperHasBounds && m_helperBoundStackIndex == selectedIdx) {
+            finalized = buildFormulaFromCachedBounds(
+                m_helperPrefix, m_helperSuffix, m_functionHelper->parameterValues(), true, -1, &newCursor);
+            haveFinalized = true;
+        } else {
+            const auto ctx = parseFormulaCallContext(editor->text(), editor->cursorPosition(), true);
+            if (ctx.hasCalls()) {
+                const int idx = qBound(0, selectedIdx, static_cast<int>(ctx.stack.size()) - 1);
+                const auto &call = ctx.stack.at(idx);
+                finalized = buildFormulaFromCachedBounds(
+                    editor->text().left(call.openParen + 1),
+                    (call.closeParen >= 0) ? editor->text().mid(call.closeParen) : QString(),
+                    m_functionHelper->parameterValues(),
+                    true,
+                    -1,
+                    &newCursor);
+                haveFinalized = true;
+            }
+        }
+        if (haveFinalized) {
+            if (finalized.size() > editor->maxLength() || finalized.toUtf8().size() > 65536) {
+                if (m_status) {
+                    m_status->setText(tr("Formula exceeds the 64 KiB input limit."));
+                }
+                return;
+            }
+            QScopedValueRollback<bool> guard(m_syncingFunctionHelper, true);
+            if (finalized != editor->text()) {
+                editor->replaceSpanProgrammatically(0, static_cast<int>(editor->text().size()), finalized);
+                if (!inCell) m_source->setModified(true);
+            }
+            editor->setCursorPositionProgrammatically(newCursor);
+            if (inCell && m_source) {
+                QSignalBlocker block(m_source);
+                m_source->setText(editor->text());
+                m_source->setModified(false);
+            }
+        }
+    }
+    hideFunctionHelper(true);
+    if (inCell && editor) {
+        QList<QTableView *> views;
+        if (m_frozenTop) views = m_frozenTop->views();
+        views.append(m_grid);
+        for (auto *view : views) {
+            if (!view) continue;
+            if (auto *delegate = dynamic_cast<CellDelegate *>(view->itemDelegate())) {
+                if (delegate->activeEditor() == editor) {
+                    QPointer<QLineEdit> ed(editor);
+                    emit delegate->commitData(ed);
+                    if (ed) emit delegate->closeEditor(ed, QAbstractItemDelegate::NoHint);
+                    return;
+                }
+            }
+        }
+    } else if (editor == m_source) {
+        submitDraft(false);
+    }
+}
+
+void MainWindow::onFunctionHelperDismiss() {
+    m_helperDismissedForEdit = true;
+    m_helperManuallySummoned = false;
+    if (m_functionHelper) m_functionHelper->hide();
+    applyFunctionHelperTooltipPolicy();
+    bool inCell = false;
+    if (auto *editor = activeFormulaEditor(&inCell)) {
+        editor->setFocus(Qt::OtherFocusReason);
+    }
+}
+
+void MainWindow::onFunctionHelperShowOnEditToggled(bool enabled) {
+    m_showFunctionHelperOnEdit = enabled;
+    AppSettings settings(viewSettingsPath() + QStringLiteral(".ui.ini"));
+    settings.setShowFunctionHelperOnEdit(enabled);
+    applyFunctionHelperTooltipPolicy();
+}
+
+bool MainWindow::applyHelperParameterPointCell(const QModelIndex &cell, bool isPress, bool shiftHeld) {
+    if (!cell.isValid() || !m_functionHelper || !m_functionHelper->isVisible() || !canPointFormula()) {
+        return false;
+    }
+    bool inCell = false;
+    auto *editor = activeFormulaEditor(&inCell);
+    if (!editor) return false;
+
+    const int paramIndex = isPress ? m_functionHelper->focusedParameterIndex() : m_helperPointParamIndex;
+    auto *paramEdit = m_functionHelper->focusedParameterEdit();
+    if (paramIndex < 0 || !paramEdit) return false;
+
+    const QString currentSheetId = m_model->sheet();
+    const QString originSheetId = m_formulaCrossSheet && !m_formulaOriginSheet.isEmpty()
+        ? m_formulaOriginSheet
+        : (m_draftTarget.contains("sheet") && !inCell ? m_draftTarget["sheet"].toString() : currentSheetId);
+    const int cellRow = m_model->sourceRow(cell.row()) + 1;
+    const int cellCol = cell.column() + 1;
+    if (cellRow < 1 || cellCol < 1) return false;
+
+    int anchorRow = cellRow, anchorCol = cellCol;
+    if (isPress) {
+        const bool sameSheetLive = m_pointSpan.active && m_pointSpan.sheetId == currentSheetId;
+        if (shiftHeld && sameSheetLive) {
+            anchorRow = m_pointSpan.anchorRow;
+            anchorCol = m_pointSpan.anchorCol;
+        }
+        m_helperPointParamIndex = paramIndex;
+        m_helperPointBaseText = paramEdit->text();
+        const int baseLen = static_cast<int>(m_helperPointBaseText.size());
+        const bool validLiveSpan = m_pointSpan.active
+            && m_helperLiveSpanStart >= 0
+            && m_helperLiveSpanLength >= 0
+            && m_helperLiveSpanStart + m_helperLiveSpanLength <= baseLen;
+        if (paramEdit->hasSelectedText()) {
+            m_helperPointReplaceStart = paramEdit->selectionStart();
+            m_helperPointReplaceLength = static_cast<int>(paramEdit->selectedText().size());
+        } else if (validLiveSpan && (sameSheetLive || !shiftHeld)) {
+            m_helperPointReplaceStart = m_helperLiveSpanStart;
+            m_helperPointReplaceLength = m_helperLiveSpanLength;
+        } else {
+            // Clicking a cell replaces a pure existing reference, or inserts at cursor after an operator (skipping spaces).
+            const QString trimmed = m_helperPointBaseText.trimmed();
+            const int cur = qBound(0, paramEdit->cursorPosition(), baseLen);
+            int prevIdx = cur - 1;
+            while (prevIdx >= 0 && m_helperPointBaseText.at(prevIdx).isSpace()) {
+                --prevIdx;
+            }
+            const bool atOp = (prevIdx >= 0 && QStringLiteral("+-*/^&=<>:(,").contains(m_helperPointBaseText.at(prevIdx)));
+            if (trimmed.isEmpty() || !atOp) {
+                m_helperPointReplaceStart = 0;
+                m_helperPointReplaceLength = baseLen;
+            } else {
+                m_helperPointReplaceStart = cur;
+                m_helperPointReplaceLength = 0;
+            }
+        }
+    } else {
+        anchorRow = m_pointSpan.active ? m_pointSpan.anchorRow : cellRow;
+        anchorCol = m_pointSpan.active ? m_pointSpan.anchorCol : cellCol;
+    }
+
+    const qint64 area = qint64(qAbs(cellRow - anchorRow) + 1) * (qAbs(cellCol - anchorCol) + 1);
+    if (area > 4194304) {
+        m_status->setText(tr("Picked reference exceeds the 4,194,304-cell formula limit."));
+        return !isPress;
+    }
+    const QString ref = formatPointReference(originSheetId, currentSheetId, sheetNameForId(currentSheetId),
+                                             anchorRow, anchorCol, cellRow, cellCol);
+    if (ref.isEmpty()) return false;
+
+    const int baseLen = static_cast<int>(m_helperPointBaseText.size());
+    const int start = qBound(0, m_helperPointReplaceStart, baseLen);
+    const int len = qBound(0, m_helperPointReplaceLength, baseLen - start);
+    const QString nextValue = m_helperPointBaseText.left(start) + ref + m_helperPointBaseText.mid(start + len);
+    const int nextCursor = start + static_cast<int>(ref.size());
+
+    QStringList candidateVals = m_functionHelper->parameterValues();
+    while (static_cast<int>(candidateVals.size()) <= paramIndex) {
+        candidateVals.append(QString());
+    }
+    candidateVals[paramIndex] = nextValue;
+    const QString candidateFormula = m_helperHasBounds
+        ? buildFormulaFromCachedBounds(m_helperPrefix, m_helperSuffix, candidateVals, false, paramIndex)
+        : nextValue;
+    if (nextValue.size() > paramEdit->maxLength() || nextValue.toUtf8().size() > 65536
+        || candidateFormula.size() > editor->maxLength() || candidateFormula.toUtf8().size() > 65536) {
+        m_status->setText(tr("Formula exceeds the 64 KiB input limit."));
+        return !isPress;
+    }
+
+    {
+        QScopedValueRollback<bool> pointGuard(m_applyingHelperPoint, true);
+        m_functionHelper->setParameterValue(paramIndex, nextValue, nextCursor, true);
+    }
+
+    int argOffsetInArgs = 0;
+    const QStringList currentVals = m_functionHelper->parameterValues();
+    for (int i = 0; i < paramIndex && i < static_cast<int>(currentVals.size()); ++i) {
+        argOffsetInArgs += static_cast<int>(currentVals.at(i).trimmed().size()) + 2;
+    }
+    int leadingSpaces = 0;
+    while (leadingSpaces < static_cast<int>(nextValue.size()) && nextValue.at(leadingSpaces).isSpace()) {
+        ++leadingSpaces;
+    }
+    const int refOffsetInTrimmed = qMax(0, start - leadingSpaces);
+    const int formulaStart = m_helperHasBounds
+        ? qBound(1,
+                 static_cast<int>(m_helperPrefix.size()) + argOffsetInArgs + refOffsetInTrimmed,
+                 qMax(1, static_cast<int>(editor->text().size())))
+        : 1;
+
+    m_helperLiveSpanStart = start;
+    m_helperLiveSpanLength = static_cast<int>(ref.size());
+
+    m_pointSpan.active = true;
+    m_pointSpan.start = formulaStart;
+    m_pointSpan.length = static_cast<int>(ref.size());
+    m_pointSpan.sheetId = currentSheetId;
+    m_pointSpan.anchorRow = anchorRow;
+    m_pointSpan.anchorCol = anchorCol;
+    m_pointSpan.endRow = cellRow;
+    m_pointSpan.endCol = cellCol;
+    if (paramEdit->window()->focusWidget() != paramEdit) {
+        paramEdit->setFocus(Qt::OtherFocusReason);
+    }
+    updateLivePointVisuals();
+    return true;
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    repositionFunctionHelper();
 }
 
 void MainWindow::showFunctionHelp() {
@@ -4012,7 +4678,7 @@ void MainWindow::restartService() {
 
 void MainWindow::setBusy(bool busy, const QString &message) {
     busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_largeStructurePending;
-    if(busy){finishReferencePick(false);clearFormulaPointSession(false);cancelExternalReferencePick();cancelFormatPainter();cancelChartPick();}
+    if(busy){finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(false);cancelExternalReferencePick();cancelFormatPainter();cancelChartPick();}
     m_busy = busy || m_releasing;
     if(m_busy){clearFindResults();++m_navigationGeneration;m_navigationExtending=false;}
     for(auto *action:m_navigationActions)action->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected());
@@ -4305,10 +4971,18 @@ void MainWindow::changeSheet(int index) {
             QSignalBlocker block(m_grid->selectionModel());
             m_grid->setCurrentIndex(m_model->index(0, 0));
         }
+        const bool helperHadFocus = m_functionHelper && m_functionHelper->isVisible() && m_functionHelper->hasActiveParameterTarget();
+        QPointer<QLineEdit> savedHelperParam = helperHadFocus ? m_functionHelper->focusedParameterEdit() : nullptr;
         syncSource();
         m_source->setEnabled(!m_busy && !m_info["readonly"].toBool());
         m_sourceFormulaEditing = true;
-        m_source->setFocus(Qt::OtherFocusReason);
+        if (savedHelperParam) {
+            repositionFunctionHelper();
+            savedHelperParam->setFocus(Qt::OtherFocusReason);
+        } else {
+            m_source->setFocus(Qt::OtherFocusReason);
+            repositionFunctionHelper();
+        }
         const QString originName = sheetNameForId(m_formulaOriginSheet);
         const QString originAddr = (originName.isEmpty() ? QString() : originName + QStringLiteral("!"))
             + SheetModel::columnName(m_formulaOriginCol) + QString::number(m_formulaOriginRow);
@@ -4466,7 +5140,7 @@ void MainWindow::beginChartPick(const QString &field) {
         if(!m_chartPickReturning){carriedChart=m_chartPickChart;carriedSheet=m_chartPickSheet;}
         cancelChartPick();
     }
-    finishReferencePick(false);clearFormulaPointSession(false);cancelFormatPainter();cancelExternalReferencePick();
+    finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(false);cancelFormatPainter();cancelExternalReferencePick();
     bool editing=false;auto views=m_frozenTop->views();views.append(m_grid);
     for(auto *view:views)if(auto *delegate=dynamic_cast<CellDelegate *>(view->itemDelegate()))if(delegate->activeEditor())editing=true;
     const auto chartId=m_chartPanel->chartId();const auto chart=m_charts->chart(chartId);
@@ -5652,6 +6326,15 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         if(event->type()==QEvent::KeyPress){const auto *key=static_cast<QKeyEvent *>(event);finishReferencePick(false);if(key->key()==Qt::Key_Escape)return true;}
         else if(referenceMouseEvent(object,event))return true;
     }
+    if (object == m_address && event->type() == QEvent::MouseButtonPress) {
+        if (m_functionHelper && m_functionHelper->isVisible() && !m_formulaCrossSheet) {
+            m_sourceFormulaEditing = false;
+            m_pointSpan.clear();
+            hideFunctionHelper(true);
+            updateLivePointVisuals();
+            updateChartPassThrough();
+        }
+    }
     if(object==m_source) {
         if(event->type()==QEvent::MouseButtonPress && activeCellEditor()) {
             handoffCellEditorToSource(true);
@@ -5663,33 +6346,22 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
             updateChartPassThrough();
         } else if(event->type()==QEvent::FocusOut) {
             const auto *fe = static_cast<QFocusEvent *>(event);
-            auto isCompanion = [this](QWidget *w) -> bool {
-                if (!w) return false;
-                if (w == m_tabs || (m_tabs && m_tabs->isAncestorOf(w))) return true;
-                if (w == m_grid->verticalScrollBar() || w == m_grid->horizontalScrollBar()) return true;
-                QList<QTableView *> views;
-                if (m_frozenTop) views = m_frozenTop->views();
-                views.append(m_grid);
-                for (auto *v : views) {
-                    if (!v) continue;
-                    if (w == v || w == v->viewport()
-                        || w == v->horizontalHeader() || w == v->horizontalHeader()->viewport()
-                        || w == v->verticalHeader() || w == v->verticalHeader()->viewport()) {
-                        return true;
-                    }
-                }
-                return false;
-            };
             QWidget *nextFocus = focusWidget();
             if (!nextFocus) nextFocus = QApplication::focusWidget();
             auto *sourceLine = dynamic_cast<FormulaLineEdit *>(m_source);
+            const bool nextKnown = (nextFocus != nullptr && nextFocus != m_source);
+            const bool keepHelper = m_sourceFormulaEditing && m_functionHelper && m_functionHelper->isVisible()
+                && (nextKnown
+                    ? m_functionHelper->isHelperWidget(nextFocus)
+                    : (fe->reason() == Qt::MouseFocusReason && m_functionHelper->isHelperWidget(QApplication::widgetAt(QCursor::pos()))));
             const bool keepPopup = fe->reason() == Qt::PopupFocusReason && sourceLine && sourceLine->completionVisible();
             const bool keepMouse = m_sourceFormulaEditing && fe->reason() == Qt::MouseFocusReason
                 && !QApplication::mouseButtons().testFlag(Qt::RightButton)
-                && (nextFocus ? isCompanion(nextFocus) : isCompanion(QApplication::widgetAt(QCursor::pos())));
-            const bool keep = m_formulaCrossSheet || m_pickingReference || keepPopup || keepMouse;
+                && (nextKnown ? isFormulaCompanionWidget(nextFocus) : isFormulaCompanionWidget(QApplication::widgetAt(QCursor::pos())));
+            const bool keep = m_formulaCrossSheet || m_pickingReference || keepHelper || keepPopup || keepMouse;
             if (!keep) {
                 m_sourceFormulaEditing = false;
+                hideFunctionHelper(true);
                 if (m_pointSpan.active) {
                     m_pointSpan.clear();
                     updateLivePointVisuals();
@@ -5708,9 +6380,11 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         ++m_referenceGeneration;
         if(auto *line=dynamic_cast<FormulaLineEdit *>(m_source))if(line->completionKey(key))return true;
         if (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
+            hideFunctionHelper(true);
             submitDraft(true,key->modifiers().testFlag(Qt::ShiftModifier)?-1:1); return true;
         }
         if (key->key()==Qt::Key_Escape) {
+            hideFunctionHelper(true);
             if (m_formulaCrossSheet) {
                 cancelCrossSheetFormula();
                 return true;

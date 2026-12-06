@@ -42,6 +42,8 @@ class CommandBand;
 class CommandPaletteDialog;
 class InlineBanner;
 class WorkbookNavigator;
+class FunctionHelperDialog;
+class AppSettingsDialog;
 
 // A destination outside the formula bar for references picked in the grid.
 // insert receives the exact-match name, or the always-quoted qualified address
@@ -205,7 +207,9 @@ private:
     bool canPointFormula() const;
     bool formulaPointingEligible(bool shiftHeld = false, bool ctrlHeld = false) const;
     bool shouldKeepCellEditorOnFocusOut(FormulaLineEdit *editor, QFocusEvent *event);
+    bool isFormulaCompanionWidget(QWidget *w) const;
     bool handoffCellEditorToSource(bool preservePointSpan = true);
+    void resetPointDragState();
     void clearFormulaPointSession(bool clearCrossSheet = false);
     void onFormulaEditorTextChanged(FormulaLineEdit *editor, bool inCell);
     void onFormulaEditorCursorChanged(FormulaLineEdit *editor);
@@ -317,6 +321,19 @@ private:
     void updateStatusPillTone();
     void updateNavigatorSnapshot();
     void showCommandPalette();
+    void showAppSettings(int initialPage = 1);
+    void summonFunctionHelper();
+    void syncFunctionHelperFromEditor(FormulaLineEdit *editor, bool inCell);
+    void repositionFunctionHelper();
+    void hideFunctionHelper(bool resetDismissed);
+    void onFunctionHelperEdited(int stackIndex, const QStringList &values, int activeArgIndex);
+    void onFunctionHelperApply();
+    void onFunctionHelperDismiss();
+    void onFunctionHelperShowOnEditToggled(bool enabled);
+    void applyFunctionHelperTooltipPolicy();
+    QRect computeFunctionHelperAnchorRect(FormulaLineEdit *editor, bool inCell) const;
+    bool applyHelperParameterPointCell(const QModelIndex &cell, bool isPress, bool shiftHeld);
+    void resizeEvent(QResizeEvent *event) override;
     void hideSections(bool columns);
     void showHidden(bool rows,bool columns);
     void applyVisibility();
@@ -522,7 +539,27 @@ private:
     InlineBanner *m_refreshBanner = nullptr;
     CommandPaletteDialog *m_commandPalette = nullptr;
     QAction *m_commandPaletteAction = nullptr;
+    QAction *m_settingsAction = nullptr;
+    QAction *m_summonFunctionHelperAction = nullptr;
     QAction *m_toggleCommandBandDensityAction = nullptr;
+    QPointer<FunctionHelperDialog> m_functionHelper;
+    bool m_showFunctionHelperOnEdit = true;
+    bool m_showTooltipWhenHelperOff = true;
+    bool m_helperDismissedForEdit = false;
+    bool m_helperManuallySummoned = false;
+    bool m_syncingFunctionHelper = false;
+    bool m_applyingHelperPoint = false;
+    int m_helperSelectedStackIndex = -1;
+    bool m_helperHasBounds = false;
+    QString m_helperPrefix;
+    QString m_helperSuffix;
+    int m_helperBoundStackIndex = -1;
+    int m_helperPointParamIndex = -1;
+    QString m_helperPointBaseText;
+    int m_helperPointReplaceStart = -1;
+    int m_helperPointReplaceLength = 0;
+    int m_helperLiveSpanStart = -1;
+    int m_helperLiveSpanLength = 0;
     QJsonObject m_codeCatalog;
     bool m_toolbarWasVisible = false;
     bool m_navigatorUserOverridden = false;
