@@ -40,11 +40,11 @@ def measure(path, rows, mode):
     first_page = threading.Event()
     with (ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
           if mode == "process" else nullcontext()) as pool:
-        def evaluate(path, private, sheet, cursor, checkpoint, indexed_only):
+        def evaluate(path, private, sheet, cursor, checkpoint, indexed_only, **kwargs):
             first_page.set()
             if pool:
                 return pool.submit(evaluate_in_child, path, private, sheet, cursor, indexed_only).result()
-            return evaluate_page(path, private, sheet, cursor, checkpoint, indexed_only)
+            return evaluate_page(path, private, sheet, cursor, checkpoint, indexed_only, **kwargs)
 
         with patch("datahorizon.calculation_worker.evaluate_page", evaluate):
             start = time.monotonic()

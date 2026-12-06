@@ -258,8 +258,20 @@ class CalculationStore:
     def has_precedents(self) -> bool:
         return self.db.execute(f"SELECT 1 FROM {self.schema}.dh_calc_precedents LIMIT 1").fetchone() is not None
 
+    def has_results(self) -> bool:
+        return self.db.execute(f"SELECT 1 FROM {self.schema}.dh_calc_results LIMIT 1").fetchone() is not None
+
     def formula_count(self) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self.schema}.dh_calc_results").fetchone()[0]
+
+    def counts(self) -> tuple[int, int]:
+        """Return (total_results, limit_error_count) in dh_calc_results."""
+        row = self.db.execute(
+            f"SELECT count(*), coalesce(sum(CASE WHEN kind=? AND value='#LIMIT!' THEN 1 ELSE 0 END), 0) "
+            f"FROM {self.schema}.dh_calc_results",
+            (_KIND_ERROR,),
+        ).fetchone()
+        return (0, 0) if row is None else (int(row[0]), int(row[1]))
 
     def digest(self, sheet_id: str, block: int) -> bytes | None:
         row = self.db.execute(

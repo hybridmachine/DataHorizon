@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Recover missing stored results while a managed workbook is open."""
+"""Recover and prioritize missing stored and session-local formula results in the background."""
+from collections import deque
 from contextlib import closing, contextmanager
 import logging
 from pathlib import Path
 import sqlite3
 import threading
+import time
 
 from . import engine
 from .calculation_freshness import missing_block_digests
@@ -14,26 +16,90 @@ from .formula import FormulaError
 
 PAGE_CELLS = 1024
 BATCH_RESULTS = 128
+MAX_VISIBLE_RANGES = 16
 
 
 class _Restart(Exception):
-    """An edit or shutdown superseded this pass."""
+    """An edit, refresh, clock change, or shutdown superseded this pass."""
+
+
+class _Preempt(Exception):
+    """A higher-priority fresh or visible request preempted background scanning."""
 
 
 class _BatchFull(Exception):
     """Publish completed precedents and resume at the current formula."""
 
 
+class _SessionSnapshot:
+    """Read-only view of resolved session entries for a single optimistic worker pass."""
+
+    def __init__(self, results, kinds, clock):
+        self._results = results
+        self._kinds = kinds
+        self._clock = clock
+
+    def current_clock(self):
+        return self._clock
+
+    def result_with_kind(self, key):
+        if key in self._results:
+            return True, self._results[key], self._kinds.get(key, "dependent")
+        return False, None, None
+
+    def result(self, key):
+        if key in self._results:
+            return True, self._results[key]
+        return False, None
+
+    def results_in_with_kind(self, rectangle):
+        sheet_id, r1, c1, r2, c2 = rectangle
+        out = {}
+        for key, value in self._results.items():
+            if key[0] == sheet_id and r1 <= key[1] <= r2 and c1 <= key[2] <= c2:
+                out[key] = (value, self._kinds.get(key, "dependent"))
+        return out
+
+    def results_in(self, rectangle):
+        return {k: v for k, (v, _) in self.results_in_with_kind(rectangle).items()}
+
+
 class _Reader(engine.CellReader):
-    def __init__(self, db, private_store):
+    def __init__(self, db, private_store, session_snapshot=None, spill_candidates=None):
         self.db = db
         if private_store:
             db.execute("ATTACH DATABASE ? AS dhcalc", (private_store.as_uri() + "?mode=ro",))
         self.store = CalculationStore(db, "dhcalc" if private_store else "main")
+        self.session = session_snapshot
+        self.index = None
+        self._spill_candidates = spill_candidates or {}
         # The owner drains invalidation before each pass. Its state and SQLite
         # data_version guard every publication, including writes to a private store.
         self.distrusted = False
         self.unserved = frozenset()
+
+    def sheet_order(self):
+        return [(row[0], row[1]) for row in self.db.execute("SELECT id,name FROM sheets ORDER BY position,id")]
+
+    def _prepare_sheet_spills(self, calc, sheet):
+        if sheet in calc._spills_prepared_sheets:
+            return
+        candidates = self._spill_candidates.get(sheet, ())
+        calc._spills_prepared_sheets.add(sheet)
+        if not candidates:
+            return
+        from .formulas.evaluator import Pending
+        saved_count = calc.count
+        try:
+            for row, col in candidates:
+                calc.check()
+                calc.count = 0
+                calc.result((sheet, row, col))
+        except Pending:
+            calc._spills_prepared_sheets.discard(sheet)
+            raise
+        finally:
+            calc.count = saved_count
 
     def scan(self, sheet, r1, c1, r2, c2):
         # Release each SQL statement before evaluating a formula from its
@@ -54,32 +120,62 @@ class _Reader(engine.CellReader):
 
 
 class _Calculator(StoreCalculator):
-    def __init__(self, reader, checkpoint, batch, staged, indexed_only):
-        super().__init__(reader, seconds=float("inf"))
+    def __init__(
+        self,
+        reader,
+        checkpoint,
+        batch,
+        staged,
+        indexed_only,
+        *,
+        session_batch=None,
+        staged_session=None,
+        overflow_mode=False,
+        clock=None,
+    ):
+        super().__init__(reader, seconds=float("inf"), clock=clock)
         self.checkpoint = checkpoint
         self.batch = batch
         self.staged = staged
         self.indexed_only = indexed_only
+        self.session_batch = [] if session_batch is None else session_batch
+        self.staged_session = {} if staged_session is None else staged_session
+        self.overflow_mode = overflow_mode
 
     def result(self, key):
         if key in self.staged:
             return self.staged[key]
+        if key in self.staged_session:
+            self._unstorable.add(key)
+            val, kind = self.staged_session[key]
+            if kind in ("volatile", "overflow"):
+                self._hard_volatile.add(key)
+            return val
         return super().result(key)
 
     def _input(self, sheet, row, col):
         item = super()._input(sheet, row, col)
         if self.indexed_only and item and item["kind"] == "formula":
-            # An invalidated indexed formula retains its precedent rows. An
-            # unindexed missing formula cannot be stored or safely cached by a reader.
-            schema = self._store.schema
-            indexed = self._book.db.execute(
-                f"SELECT 1 FROM {schema}.dh_calc_precedents WHERE sheet="
-                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
-                "AND row=? AND col=? LIMIT 1", (sheet, row, col)
-            ).fetchone()
-            if not indexed:
-                self._unstorable.add((sheet, row, col))
-                raise FormulaError("#LIMIT!", "Stored formula limit reached")
+            key = (sheet, row, col)
+            # Volatile/dynamic formulas belong to the session overlay, not the v9 index.
+            if key not in self._unstorable:
+                schema = self._store.schema
+                indexed = self._book.db.execute(
+                    f"SELECT 1 FROM {schema}.dh_calc_precedents WHERE sheet="
+                    f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+                    "AND row=? AND col=? LIMIT 1",
+                    (sheet, row, col),
+                ).fetchone()
+                if not indexed:
+                    if self.overflow_mode:
+                        # Priority readers at cap evaluate overflow cells into the session LRU.
+                        self._cell_class[key] = "overflow"
+                        self._unstorable.add(key)
+                        self._hard_volatile.add(key)
+                    else:
+                        self._unstorable.add(key)
+                        self._hard_volatile.add(key)
+                        raise FormulaError("#LIMIT!", "Stored formula limit reached", storable=False)
         return item
 
     def check(self):
@@ -87,11 +183,25 @@ class _Calculator(StoreCalculator):
         super().check()
 
     def remember(self, key, result):
-        previous = len(self.batch)
+        prev_batch = len(self.batch)
+        prev_session = len(self.session_batch)
+        if self.overflow_mode and self._cell_class.get(key) == "overflow":
+            super(StoreCalculator, self).remember(key, result)
+            if key in self._formulas and not (isinstance(result, FormulaError) and not getattr(result, "storable", True)):
+                self.session_batch.append((key, result, (), "overflow"))
+                self.staged_session[key] = (result, "overflow")
+                if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
+                    raise _BatchFull
+            return
         super().remember(key, result)
-        if len(self.batch) > previous:
+        if len(self.batch) > prev_batch:
             self.staged[key] = result
-            if len(self.batch) >= BATCH_RESULTS:
+            if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
+                raise _BatchFull
+        elif len(self.session_batch) > prev_session:
+            _, val, _, kind = self.session_batch[-1]
+            self.staged_session[key] = (val, kind)
+            if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
                 raise _BatchFull
 
 
@@ -112,8 +222,199 @@ def _prepare_digests(reader, batch, checkpoint):
     return digests
 
 
-def evaluate_page(path, private_store, sheet, cursor, checkpoint, indexed_only=False):
+def _evaluate_keys(
+    db,
+    reader,
+    coords,
+    checkpoint,
+    indexed_only,
+    *,
+    overflow_mode=False,
+    clock=None,
+    session_resolved=None,
+    force_keys=None,
+):
+    """Evaluate a sequence of (sheet, row, col) formula coordinates up to BATCH_RESULTS.
+
+    Returns ``(completed_all, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap)``.
+    """
+    batch, staged = [], {}
+    session_batch, staged_session = [], {}
+    spills, spilled_cells, failed_spills = {}, {}, {}
+    skipped_cap = False
+    last_coord = None
+    session_resolved = session_resolved or {}
+    force_keys = force_keys or set()
+
+    for key in coords:
+        checkpoint()
+        sheet, row, col = key
+        if key not in staged and key not in staged_session and (key in force_keys or key not in session_resolved):
+            calc = _Calculator(
+                reader,
+                checkpoint,
+                batch,
+                staged,
+                indexed_only,
+                session_batch=session_batch,
+                staged_session=staged_session,
+                overflow_mode=overflow_mode,
+                clock=clock,
+            )
+            try:
+                calc.cell(sheet, row, col)
+            except _BatchFull:
+                if calc.spills:
+                    spills.update(calc.spills)
+                if calc.spilled_cells:
+                    spilled_cells.update(calc.spilled_cells)
+                if calc.failed_spills:
+                    failed_spills.update(calc.failed_spills)
+                if key in staged or key in staged_session:
+                    last_coord = (row, col)
+                return False, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap
+            except FormulaError as err:
+                if not getattr(err, "storable", True) and err.code == "#LIMIT!":
+                    skipped_cap = True
+            except engine.EngineError as error:
+                if error.body["code"] not in {"INVALID_INPUT", "INVALID_STYLE", "UNSUPPORTED_STYLE", "PRECISION"}:
+                    raise
+            if calc.spills:
+                spills.update(calc.spills)
+            if calc.spilled_cells:
+                spilled_cells.update(calc.spilled_cells)
+            if calc.failed_spills:
+                failed_spills.update(calc.failed_spills)
+        last_coord = (row, col)
+    return True, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap
+
+
+def evaluate_page(
+    path,
+    private_store,
+    sheet,
+    cursor,
+    checkpoint,
+    indexed_only=False,
+    *,
+    session_snapshot=None,
+    spill_candidates=None,
+    clock=None,
+):
     """Optimistic reads on a separate connection. No transaction spans a publication."""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
+        def interrupt():
+            try:
+                checkpoint()
+            except (_Restart, _Preempt):
+                return 1
+            return 0
+        db.set_progress_handler(interrupt, 2048)
+        try:
+            reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
+            schema = reader.store.schema
+            cells = db.execute(
+                "SELECT row,col,CASE WHEN kind='formula' OR (kind='auto' AND substr(source,1,1)='=') "
+                f"THEN NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
+                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+                "AND r.row=c.row AND r.col=c.col) ELSE 0 END "
+                "FROM cells AS c WHERE sheet_id=? AND (row,col)>(?,?) ORDER BY row,col LIMIT ?",
+                (sheet, sheet, *cursor, PAGE_CELLS),
+            ).fetchall()
+            session_resolved = session_snapshot._results if session_snapshot is not None else {}
+            missing_coords = [(sheet, row, col) for row, col, missing in cells if missing]
+            if missing_coords:
+                done, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = _evaluate_keys(
+                    db,
+                    reader,
+                    missing_coords,
+                    checkpoint,
+                    indexed_only,
+                    overflow_mode=False,
+                    clock=clock,
+                    session_resolved=session_resolved,
+                )
+                if done:
+                    cursor = None if len(cells) < PAGE_CELLS else (cells[-1][0], cells[-1][1])
+                elif last_coord is not None:
+                    cursor = last_coord
+            else:
+                batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = [], [], {}, {}, {}, False
+                cursor = None if len(cells) < PAGE_CELLS else (cells[-1][0], cells[-1][1])
+            digests = _prepare_digests(reader, batch, checkpoint) if batch else []
+            return cursor, batch, digests, session_batch, spills, spilled_cells, failed_spills, skipped_cap
+        except sqlite3.OperationalError as err:
+            if "interrupted" in str(err).lower():
+                checkpoint()
+            raise
+
+
+def evaluate_rectangle(
+    path,
+    private_store,
+    rect,
+    checkpoint,
+    indexed_only=False,
+    *,
+    session_snapshot=None,
+    spill_candidates=None,
+    clock=None,
+):
+    """Evaluate missing formula cells in one priority rectangle (sheet, r1, c1, r2, c2)."""
+    sheet, r1, c1, r2, c2 = rect
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
+        def interrupt():
+            try:
+                checkpoint()
+            except (_Restart, _Preempt):
+                return 1
+            return 0
+        db.set_progress_handler(interrupt, 2048)
+        try:
+            reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
+            schema = reader.store.schema
+            rows = db.execute(
+                "SELECT row,col FROM cells AS c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+                "AND (kind='formula' OR (kind='auto' AND substr(source,1,1)='=')) "
+                f"AND NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
+                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+                "AND r.row=c.row AND r.col=c.col) ORDER BY row,col",
+                (sheet, r1, r2, c1, c2, sheet),
+            ).fetchall()
+            session_resolved = session_snapshot._results if session_snapshot is not None else {}
+            coords = [(sheet, r, c) for r, c in rows if (sheet, r, c) not in session_resolved]
+            if not coords:
+                return True, [], [], [], {}, {}, {}
+            done, _, batch, session_batch, spills, spilled_cells, failed_spills, _ = _evaluate_keys(
+                db,
+                reader,
+                coords,
+                checkpoint,
+                indexed_only,
+                overflow_mode=indexed_only,
+                clock=clock,
+                session_resolved=session_resolved,
+            )
+            digests = _prepare_digests(reader, batch, checkpoint) if batch else []
+            return done, batch, digests, session_batch, spills, spilled_cells, failed_spills
+        except sqlite3.OperationalError as err:
+            if "interrupted" in str(err).lower():
+                checkpoint()
+            raise
+
+
+def evaluate_clock_keys(
+    path,
+    private_store,
+    keys,
+    checkpoint,
+    indexed_only=False,
+    *,
+    session_snapshot=None,
+    spill_candidates=None,
+    clock=None,
+):
+    """Re-evaluate clock-volatile cells after a session clock advance."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
         def interrupt():
             try:
@@ -122,45 +423,24 @@ def evaluate_page(path, private_store, sheet, cursor, checkpoint, indexed_only=F
                 return 1
             return 0
         db.set_progress_handler(interrupt, 2048)
-        reader = _Reader(db, private_store)
-        # Bound the number of *stored inputs* visited even on sheets without formulas.
-        schema = reader.store.schema
-        cells = db.execute(
-            "SELECT row,col,CASE WHEN kind='formula' OR (kind='auto' AND substr(source,1,1)='=') "
-            f"THEN NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
-            f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
-            "AND r.row=c.row AND r.col=c.col) ELSE 0 END "
-            "FROM cells AS c WHERE sheet_id=? AND (row,col)>(?,?) ORDER BY row,col LIMIT ?",
-            (sheet, sheet, *cursor, PAGE_CELLS),
-        ).fetchall()
-        batch, staged = [], {}
-        for row, col, missing in cells:
-            checkpoint()
-            if missing and (sheet, row, col) not in staged:
-                # Keep only publishable results across cells. Each independent
-                # calculation gets its own input budget, cache and error state.
-                calc = _Calculator(reader, checkpoint, batch, staged, indexed_only)
-                try:
-                    calc.cell(sheet, row, col)
-                except _BatchFull:
-                    if (sheet, row, col) in staged:
-                        cursor = row, col
-                    break
-                except FormulaError:
-                    # Storable errors are in the batch. Other errors retain the
-                    # foreground evaluator's behavior during this worker milestone.
-                    pass
-                except engine.EngineError as error:
-                    # Direct SQLite access can leave an invalid cell in an
-                    # otherwise readable workbook. Its managed read reports
-                    # the validation error; independent formulas can finish.
-                    if error.body["code"] not in {"INVALID_INPUT", "INVALID_STYLE", "UNSUPPORTED_STYLE", "PRECISION"}:
-                        raise
-            cursor = row, col
-        else:
-            if len(cells) < PAGE_CELLS:
-                cursor = None
-        return cursor, batch, _prepare_digests(reader, batch, checkpoint)
+        try:
+            reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
+            done, _, batch, session_batch, spills, spilled_cells, failed_spills, _ = _evaluate_keys(
+                db,
+                reader,
+                keys,
+                checkpoint,
+                indexed_only,
+                overflow_mode=indexed_only,
+                clock=clock,
+                force_keys=set(keys),
+            )
+            digests = _prepare_digests(reader, batch, checkpoint) if batch else []
+            return done, batch, digests, session_batch, spills, spilled_cells, failed_spills
+        except sqlite3.OperationalError as err:
+            if "interrupted" in str(err).lower():
+                checkpoint()
+            raise
 
 
 class CalculationWorker:
@@ -169,6 +449,18 @@ class CalculationWorker:
         self.requested = threading.Event()
         self.stopped = threading.Event()
         self.reading = threading.Lock()
+        self._sched_lock = threading.Lock()
+        self._progress_cond = threading.Condition(self._sched_lock)
+        self._progress_seq = 0
+        self._fresh_queue: deque[tuple] = deque()
+        self._visible_ranges: deque[tuple] = deque(maxlen=MAX_VISIBLE_RANGES)
+        self._priority_event = threading.Event()
+        self._scan_state = None
+        self._scan_sheets: list[str] = []
+        self._scan_sheet_idx = 0
+        self._scan_cursor = (0, 0)
+        self._idle_state = None
+        self._cap_skipped = False
         self.thread = threading.Thread(target=self.run, name="DataHorizon recalculation", daemon=True)
 
     def start(self):
@@ -176,11 +468,77 @@ class CalculationWorker:
         self.thread.start()
 
     def wake(self):
+        """Wake worker and restart background pass (used on open, commit, refresh, recalc)."""
+        with self._sched_lock:
+            self._idle_state = None
+            self._scan_state = None
+            self._cap_skipped = False
+            self._progress_seq += 1
+            self._progress_cond.notify_all()
         self.requested.set()
+
+    def prioritize_fresh(self, rect: tuple) -> None:
+        """Enqueue a Tier-1 fresh waiter rectangle and preempt background scanning."""
+        with self._sched_lock:
+            if rect not in self._fresh_queue:
+                self._fresh_queue.append(rect)
+            self._priority_event.set()
+            self._progress_seq += 1
+            self._progress_cond.notify_all()
+
+    def set_visible_range(self, rect: tuple) -> None:
+        """Register a Tier-2 visible rectangle (most-recent-first) and preempt background scanning."""
+        with self._sched_lock:
+            try:
+                self._visible_ranges.remove(rect)
+            except ValueError:
+                pass
+            self._visible_ranges.append(rect)
+            self._priority_event.set()
+            self._progress_seq += 1
+            self._progress_cond.notify_all()
+
+    def is_idle_for(self, state_pair) -> bool:
+        with self._sched_lock:
+            return (
+                self._idle_state == state_pair
+                and not self._fresh_queue
+                and not self._visible_ranges
+                and not self.requested.is_set()
+            )
+
+    def cap_skipped(self) -> bool:
+        with self._sched_lock:
+            return self._cap_skipped
+
+    def wait_until(self, predicate, deadline: float, cancel_event=None) -> bool:
+        """Wait on progress notifications until predicate() returns True, deadline expires, or cancelled."""
+        while True:
+            with self._progress_cond:
+                seq = self._progress_seq
+            if predicate():
+                return True
+            if self.stopped.is_set():
+                return predicate()
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return predicate()
+            with self._progress_cond:
+                if self._progress_seq == seq and not self.stopped.is_set():
+                    self._progress_cond.wait(timeout=min(remaining, 0.05))
+
+    def notify_progress(self):
+        with self._progress_cond:
+            self._progress_seq += 1
+            self._progress_cond.notify_all()
 
     def close(self):
         self.stopped.set()
-        self.wake()
+        self.requested.set()
+        self._priority_event.set()
+        self.notify_progress()
         self.thread.join()
 
     def release_private_store(self):
@@ -193,6 +551,11 @@ class CalculationWorker:
     def checkpoint(self):
         if self.requested.is_set() or self.stopped.is_set():
             raise _Restart
+
+    def _background_checkpoint(self):
+        self.checkpoint()
+        if self._priority_event.is_set():
+            raise _Preempt
 
     @contextmanager
     def workbook_lock(self):
@@ -219,6 +582,7 @@ class CalculationWorker:
                 self.check_state(state)
                 skips = self.book.store_skips
                 if self.book.flush_results(batch, prepared_digests=digests):
+                    self.notify_progress()
                     return True
                 if self.book.store_skips == skips:
                     return False  # No admissible result at the index cap.
@@ -227,51 +591,283 @@ class CalculationWorker:
             self.requested.wait(retry_seconds)
             retry_seconds = min(retry_seconds * 2, 1)
 
-    def calculate(self):
+    def publish_session(self, state, session_batch, spills=None, spilled_cells=None, failed_spills=None):
+        if not session_batch and not spills and not spilled_cells and not failed_spills:
+            return False
+        with self.workbook_lock():
+            self.check_state(state)
+            changed, invalidated = self.book.flush_session_results(
+                session_batch,
+                spills=spills,
+                spilled_cells=spilled_cells,
+                failed_spills=failed_spills,
+            )
+            if changed:
+                self.notify_progress()
+            if invalidated:
+                with self._sched_lock:
+                    self._idle_state = None
+                    self._scan_state = None
+            return changed
+
+    def _snapshot_context(self):
+        book = self.book
+        sess_results, sess_recheck, clock = book.session.snapshot_for_worker()
+        with book.session._lock:
+            sess_kinds = dict(book.session._kinds)
+        snapshot = _SessionSnapshot(sess_results, sess_kinds, clock)
+        # Snapshot spill candidate order per sheet so the read-only worker connection needs no scan.
+        if not book._spill_candidates_loaded:
+            book._reload_spill_candidates()
+        spill_candidates = {
+            sid: book._sheet_spill_candidates(sid, transactional=False)
+            for sid in book._spill_candidates
+        }
+        return snapshot, list(sess_recheck.keys()), clock, spill_candidates
+
+    def _pop_priority(self):
+        with self._sched_lock:
+            if self._fresh_queue:
+                return "fresh", self._fresh_queue.popleft()
+            if self._visible_ranges:
+                return "visible", self._visible_ranges.pop()
+            self._priority_event.clear()
+            return None, None
+
+    def _drain_ready(self):
         book = self.book
         while True:
             self.checkpoint()
             with self.workbook_lock():
-                # refresh settles one deletion slice. A workbook whose roots
-                # are already clear can be scanned without loading its index.
                 progress = book.refresh()
                 if not book.distrusted and not book.unserved and not book.store.roots():
                     state = book.state(), book.version
                     indexed_only = book.index is not None and len(book.index) >= engine.STORED_FORMULA_LIMIT
                     sheets = [row[0] for row in book.db.execute("SELECT id FROM sheets ORDER BY position,id")]
                     private = Path(book._temp_store_dir) / "calc.sqlite" if book.store.schema == "dhcalc" else None
-                    break
+                    session_snap, clock_keys, clock, spill_candidates = self._snapshot_context()
+                    return state, indexed_only, sheets, private, session_snap, clock_keys, clock, spill_candidates
             if not progress:
                 self.requested.wait(.01)
-        for sheet in sheets:
-            cursor = (0, 0)
-            while cursor is not None:
+
+    def _run_clock_rechecks(self, state, indexed_only, private, session_snap, clock_keys, clock, spill_candidates):
+        if not clock_keys:
+            return False
+        remaining = list(clock_keys)
+        while remaining:
+            self.checkpoint()
+            with self.reading:
                 self.checkpoint()
-                with self.reading:
-                    self.checkpoint()
-                    cursor, batch, digests = evaluate_page(book.path, private, sheet, cursor, self.checkpoint, indexed_only)
-                if batch:
-                    if not self.publish(state, batch, digests):
-                        indexed_only = True
+                done, batch, digests, sess_batch, spills, spilled_cells, failed_spills = evaluate_clock_keys(
+                    self.book.path,
+                    private,
+                    remaining,
+                    self.checkpoint,
+                    indexed_only,
+                    session_snapshot=session_snap,
+                    spill_candidates=spill_candidates,
+                    clock=clock,
+                )
+            batch_ok = True
+            if batch:
+                batch_ok = self.publish(state, batch, digests)
+            if batch_ok and (sess_batch or spills or spilled_cells or failed_spills):
+                self.publish_session(state, sess_batch, spills, spilled_cells, failed_spills)
+            if done or (not batch and not sess_batch):
+                break
+            with self.workbook_lock():
+                self.check_state(state)
+                session_snap, remaining, clock, spill_candidates = self._snapshot_context()
+        return True
+
+    def _run_priority_rect(self, state, indexed_only, private, rect, session_snap, clock, spill_candidates, *, tier="fresh"):
+        while True:
+            self.checkpoint()
+            with self.reading:
+                self.checkpoint()
+                done, batch, digests, sess_batch, spills, spilled_cells, failed_spills = evaluate_rectangle(
+                    self.book.path,
+                    private,
+                    rect,
+                    self.checkpoint,
+                    indexed_only,
+                    session_snapshot=session_snap,
+                    spill_candidates=spill_candidates,
+                    clock=clock,
+                )
+            published_any = False
+            batch_ok = True
+            if batch:
+                if not self.publish(state, batch, digests):
+                    indexed_only = True
+                    batch_ok = False
                 else:
+                    published_any = True
+            if batch_ok and (sess_batch or spills or spilled_cells or failed_spills):
+                self.publish_session(state, sess_batch, spills, spilled_cells, failed_spills)
+                published_any = True
+            if done or not published_any:
+                break
+            if tier == "visible":
+                with self._sched_lock:
+                    if self._fresh_queue:
+                        # Re-queue unfinished visible rect and yield immediately to Tier-1 fresh waiter.
+                        self._visible_ranges.append(rect)
+                        break
+            with self.workbook_lock():
+                self.check_state(state)
+                session_snap, _, clock, spill_candidates = self._snapshot_context()
+        return indexed_only
+
+    def calculate(self):
+        book = self.book
+        (
+            state,
+            indexed_only,
+            sheets,
+            private,
+            session_snap,
+            clock_keys,
+            clock,
+            spill_candidates,
+        ) = self._drain_ready()
+
+        # 0. Recheck clock-volatile cells first so same-day TODAY() dependents stay valid.
+        if clock_keys:
+            self._run_clock_rechecks(state, indexed_only, private, session_snap, clock_keys, clock, spill_candidates)
+            with self.workbook_lock():
+                self.check_state(state)
+                session_snap, _, clock, spill_candidates = self._snapshot_context()
+
+        # Reset resumable cursor only when state changed since last scan.
+        with self._sched_lock:
+            if self._scan_state != state:
+                self._scan_state = state
+                self._scan_sheets = list(sheets)
+                self._scan_sheet_idx = 0
+                self._scan_cursor = (0, 0)
+                self._cap_skipped = False
+
+        while True:
+            self.checkpoint()
+            # 1 & 2. Drain Tier-1 fresh waiters, then Tier-2 visible ranges.
+            tier, rect = self._pop_priority()
+            while rect is not None:
+                with self.workbook_lock():
+                    self.check_state(state)
+                    session_snap, _, clock, spill_candidates = self._snapshot_context()
+                indexed_only = self._run_priority_rect(
+                    state, indexed_only, private, rect, session_snap, clock, spill_candidates, tier=tier
+                )
+                tier, rect = self._pop_priority()
+
+            # 3. Resume background sheet scan until finished or preempted.
+            with self._sched_lock:
+                sheet_idx = self._scan_sheet_idx
+                cursor = self._scan_cursor
+                scan_sheets = self._scan_sheets
+            if sheet_idx >= len(scan_sheets):
+                # Background pass complete for this state.
+                with self.workbook_lock():
+                    self.check_state(state)
+                    has_clock = book.session.has_pending_clock()
+                if has_clock:
                     with self.workbook_lock():
                         self.check_state(state)
+                        session_snap, clock_keys, clock, spill_candidates = self._snapshot_context()
+                    self._run_clock_rechecks(
+                        state, indexed_only, private, session_snap, clock_keys, clock, spill_candidates
+                    )
+                    continue
+                with self._sched_lock:
+                    if not self._fresh_queue and not self._visible_ranges and not self.requested.is_set():
+                        self._idle_state = state
+                        self._progress_seq += 1
+                        self._progress_cond.notify_all()
+                        return
+                continue
+
+            sheet = scan_sheets[sheet_idx]
+            with self.workbook_lock():
+                self.check_state(state)
+                session_snap, _, clock, spill_candidates = self._snapshot_context()
+            try:
+                with self.reading:
+                    self._background_checkpoint()
+                    (
+                        next_cursor,
+                        batch,
+                        digests,
+                        sess_batch,
+                        spills,
+                        spilled_cells,
+                        failed_spills,
+                        skipped_cap,
+                    ) = evaluate_page(
+                        book.path,
+                        private,
+                        sheet,
+                        cursor,
+                        self._background_checkpoint,
+                        indexed_only,
+                        session_snapshot=session_snap,
+                        spill_candidates=spill_candidates,
+                        clock=clock,
+                    )
+            except _Preempt:
+                # Yield immediately to Tier-1/Tier-2; cursor stays intact to resume later.
+                continue
+
+            if skipped_cap:
+                with self._sched_lock:
+                    self._cap_skipped = True
+            retry_page_indexed = False
+            batch_ok = True
+            if batch:
+                if not self.publish(state, batch, digests):
+                    if not indexed_only:
+                        retry_page_indexed = True
+                    indexed_only = True
+                    batch_ok = False
+                    with self._sched_lock:
+                        self._cap_skipped = True
+            if batch_ok and (sess_batch or spills or spilled_cells or failed_spills):
+                self.publish_session(state, sess_batch, spills, spilled_cells, failed_spills)
+            if not batch and not sess_batch:
+                with self.workbook_lock():
+                    self.check_state(state)
+
+            if not retry_page_indexed:
+                with self._sched_lock:
+                    if next_cursor is None:
+                        self._scan_sheet_idx = sheet_idx + 1
+                        self._scan_cursor = (0, 0)
+                    else:
+                        self._scan_cursor = next_cursor
 
     def run(self):
-        while self.requested.wait():
+        while True:
+            if not self.requested.is_set() and not self._priority_event.is_set() and not self.stopped.is_set():
+                with self._progress_cond:
+                    if not self.requested.is_set() and not self._priority_event.is_set() and not self.stopped.is_set():
+                        self._progress_cond.wait(timeout=0.5)
+            if self.stopped.is_set():
+                return
+            if not self.requested.is_set() and not self._priority_event.is_set():
+                continue
             self.requested.clear()
             if self.stopped.is_set():
                 return
             try:
                 self.calculate()
             except _Restart:
-                self.wake()
+                self.requested.set()
             except sqlite3.OperationalError as error:
-                if self.requested.is_set():
+                if self.requested.is_set() or self._priority_event.is_set():
                     continue
                 if "locked" in str(error).lower() or "busy" in str(error).lower():
                     self.stopped.wait(.05)
-                    self.wake()
+                    self.requested.set()
                 else:
                     logging.getLogger(__name__).exception("Background calculation failed")
             except (engine.EngineError, sqlite3.Error, OSError, ValueError):

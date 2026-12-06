@@ -74,7 +74,7 @@ class StoredResultsTests(unittest.TestCase):
         self.assertEqual(self.book.store.result((sheet, 1, 2)), (False, None))
         self.assertEqual(self.book.store.result((sheet, 1, 3)), (True, 15))
 
-    def test_limit_and_cycle_are_not_stored(self):
+    def test_cycle_stored_and_budget_timeout_not_stored(self):
         self.apply(cells=[
             dict(row=1, col=1, source="=A1"),
             dict(row=1, col=2, source="=A1+1"),
@@ -84,10 +84,15 @@ class StoredResultsTests(unittest.TestCase):
         ])
         sheet = self.book.sheet("Sheet1")
         self.book.read("Sheet1", dict(r1=1, c1=1, r2=1, c2=2))
-        self.assertEqual(self.book.store.result((sheet, 1, 1)), (False, None))
-        self.assertEqual(self.book.store.result((sheet, 1, 2)), (False, None))
+        found1, err1 = self.book.store.result((sheet, 1, 1))
+        found2, err2 = self.book.store.result((sheet, 1, 2))
+        self.assertTrue(found1 and isinstance(err1, FormulaError) and err1.code == "#CYCLE!")
+        self.assertTrue(found2 and isinstance(err2, FormulaError) and err2.code == "#CYCLE!")
+        # Breaking the cycle invalidates both stored #CYCLE! results.
+        self.apply(cells=[dict(row=1, col=1, source="5")])
+        self.assertEqual(self.value(1, 2), 6)
 
-        # Force #LIMIT! with a zero-second calculator; neither it nor its reader is stored.
+        # Force time-budget #LIMIT! with a zero-second calculator; neither it nor its reader is stored.
         calc = self.book.calculator(seconds=0)
         with self.assertRaises(FormulaError) as raised:
             calc.cell(sheet, 2, 3)
