@@ -57,6 +57,7 @@ class DatabaseCatalogTests(unittest.TestCase):
         for name in ALL_DATABASE_FUNCTIONS:
             self.assertIn(name, REGISTRY)
             self.assertEqual(REGISTRY[name].category, "Database")
+            self.assertTrue(REGISTRY[name].dynamic_precedents)
             self.assertTrue(REGISTRY[name].takes_refs)
             self.assertFalse(REGISTRY[name].array_lifting)
         verify_module_catalog(self, "fn_database")
@@ -568,6 +569,43 @@ class DatabaseEdgeCasesAndErrorsTests(unittest.TestCase):
         calc = Calculator(lambda s, r, c: store.get((s, r, c)), lambda n: n, scan=None)
         tree = Parser('DSUM(A1:B4,"Yield",D1:D2)').parse()
         self.assertEqual(calc.evaluate(tree, "Sheet1"), 40)
+
+    def test_computed_criteria_external_cell_change_does_not_serve_stale_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "db_cache.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": "seed",
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 1, "col": 1, "source": "Val", "kind": "text"},
+                        {"row": 2, "col": 1, "source": "10"},
+                        {"row": 3, "col": 1, "source": "20"},
+                        {"row": 2, "col": 3, "source": "=A2>E2"},
+                        {"row": 2, "col": 5, "source": "5"},
+                        {"row": 3, "col": 5, "source": "5"},
+                        {"row": 1, "col": 4, "source": "=DSUM(A1:A3, 1, C1:C2)"},
+                        {"row": 2, "col": 4, "source": "=D1*2"},
+                    ],
+                })
+                first = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r1": 1, "c1": 4, "r2": 2, "c2": 4})["cells"]}
+                self.assertEqual(first[(1, 4)]["value"], 30.0)
+                self.assertEqual(first[(2, 4)]["value"], 60.0)
+
+                sheet_id = book.sheet("Sheet1")
+                self.assertEqual(book.store.result((sheet_id, 1, 4)), (False, None))
+                self.assertEqual(book.store.result((sheet_id, 2, 4)), (False, None))
+
+                # Mutate E3 outside A1:A3 and C1:C2; DSUM and its downstream dependent must recompute.
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": "update-e3",
+                    "expected_state": book.state(),
+                    "cells": [{"row": 3, "col": 5, "source": "25"}],
+                })
+                second = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r1": 1, "c1": 4, "r2": 2, "c2": 4})["cells"]}
+                self.assertEqual(second[(1, 4)]["value"], 10.0)
+                self.assertEqual(second[(2, 4)]["value"], 20.0)
 
 
 if __name__ == "__main__":

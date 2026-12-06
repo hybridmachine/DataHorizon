@@ -4,6 +4,7 @@
 import math
 
 from ..temporal import Temporal, to_serial
+from .arrays import ArrayValue
 from .coercion import NUMBER_TEXT, iter_numbers, to_int_trunc, to_number
 from .errors import CELL_ERRORS, FormulaError, UNMAINTAINED_MESSAGE
 from .evaluator import RangeValue
@@ -44,7 +45,7 @@ def _as_range_number(value) -> float | None:
 
 
 def _resolve_array_arg(calc, node, sheet):
-    """Resolve a SUMPRODUCT / SUMX* argument to ``("scope", scope, shape)`` or ``("scalar", value, (1, 1))``.
+    """Resolve a SUMPRODUCT / SUMX* argument to ``("scope", scope, shape)``, ``("array", arr, shape)``, or ``("scalar", value, (1, 1))``.
 
     Multi-area unions and 3D references raise ``#VALUE!``. Reference errors (``#REF!``, ``#NULL!``)
     and scalar evaluation errors propagate.
@@ -52,7 +53,7 @@ def _resolve_array_arg(calc, node, sheet):
     kind = node[0]
     if kind == "error":
         raise FormulaError(node[1])
-    if kind in ("ref", "range", "union", "intersect"):
+    if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and node[1] == "#"):
         areas = calc.resolve_areas(node, sheet)
         if len(areas) != 1:
             raise FormulaError("#VALUE!", "Multi-area and 3D references are unsupported")
@@ -60,6 +61,8 @@ def _resolve_array_arg(calc, node, sheet):
         shape = (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
         return "scope", scope, shape
     value = calc.evaluate(node, sheet)
+    if isinstance(value, ArrayValue):
+        return "array", value, value.shape
     if isinstance(value, RangeValue):
         scope = value.scope
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
@@ -88,6 +91,8 @@ def _node_has_3d_ref(node) -> bool:
         elif kind == "intersect":
             pending.append(cur[2])
             pending.append(cur[3])
+        elif kind == "unary":
+            pending.append(cur[2])
     return False
 
 
@@ -172,11 +177,14 @@ def _iter_area_cells(
                 if key in calc.active:
                     raise FormulaError("#CYCLE!", "Circular reference")
                 item = calc.read(target, row, col)
-                if item is None:
+                if item is None or item["kind"] in ("blank", "null"):
+                    spilled = calc.spilled_cells.get(key)
+                    if spilled is None:
+                        continue
+                    value = spilled[1]
+                elif skip_calls and item["kind"] == "formula" and _formula_calls_any(item["source"], skip_calls):
                     continue
-                if skip_calls and item["kind"] == "formula" and _formula_calls_any(item["source"], skip_calls):
-                    continue
-                if item["kind"] == "formula":
+                elif item["kind"] == "formula":
                     value = calc.result(key)
                 elif item["kind"] == "unmaintained":
                     value = FormulaError("#REF!", UNMAINTAINED_MESSAGE)
@@ -190,7 +198,38 @@ def _iter_area_cells(
                 yield value
         return
 
+    spill_list = calc._spilled_in_rect(target, r1, c1, r2, c2) if calc.spills else None
+    spill_count = len(calc.spills)
+    spill_idx = 0
+
+    def _emit_spilled(sr: int, sc: int, sval):
+        nonlocal seen
+        seen += 1
+        if seen & 63 == 0:
+            calc.check()
+        if check_hidden and _is_row_hidden(calc, target, sr, include_manual_hidden=include_manual_hidden):
+            return False, None
+        calc.charge(1)
+        skey = (target, sr, sc)
+        if skey in calc.active:
+            raise FormulaError("#CYCLE!", "Circular reference")
+        if isinstance(sval, FormulaError):
+            if sval.code not in CELL_ERRORS:
+                raise sval
+            if ignore_errors:
+                return False, None
+        return True, sval
+
     for row, col, stored in calc.scanned(target, r1, c1, r2, c2):
+        if spill_list is not None:
+            while spill_idx < len(spill_list) and (spill_list[spill_idx][0], spill_list[spill_idx][1]) < (row, col):
+                sr, sc, sval = spill_list[spill_idx]
+                spill_idx += 1
+                ok, val = _emit_spilled(sr, sc, sval)
+                if ok:
+                    yield val
+            if spill_idx < len(spill_list) and (spill_list[spill_idx][0], spill_list[spill_idx][1]) == (row, col):
+                spill_idx += 1
         seen += 1
         if seen & 63 == 0:
             calc.check()
@@ -201,12 +240,23 @@ def _iter_area_cells(
         if key in calc.active:
             raise FormulaError("#CYCLE!", "Circular reference")
         item = calc.decode(stored)
-        if item is None:
+        if item is None or item["kind"] in ("blank", "null"):
+            spilled = calc.spilled_cells.get(key)
+            if spilled is None:
+                continue
+            value = spilled[1]
+        elif skip_calls and item["kind"] == "formula" and _formula_calls_any(item["source"], skip_calls):
             continue
-        if skip_calls and item["kind"] == "formula" and _formula_calls_any(item["source"], skip_calls):
-            continue
-        if item["kind"] == "formula":
+        elif item["kind"] == "formula":
             value = calc.result(key)
+            if len(calc.spills) != spill_count:
+                spill_count = len(calc.spills)
+                spill_list = [
+                    entry
+                    for entry in calc._spilled_in_rect(target, r1, c1, r2, c2)
+                    if (entry[0], entry[1]) > (row, col)
+                ]
+                spill_idx = 0
         elif item["kind"] == "unmaintained":
             value = FormulaError("#REF!", UNMAINTAINED_MESSAGE)
         else:
@@ -217,6 +267,13 @@ def _iter_area_cells(
             if ignore_errors:
                 continue
         yield value
+    if spill_list is not None:
+        while spill_idx < len(spill_list):
+            sr, sc, sval = spill_list[spill_idx]
+            spill_idx += 1
+            ok, val = _emit_spilled(sr, sc, sval)
+            if ok:
+                yield val
 
 
 def _iter_agg_values(
@@ -231,13 +288,13 @@ def _iter_agg_values(
     include_manual_hidden: bool,
     ignore_errors: bool,
 ):
-    """Yield ``(value, referenced)`` across all reference (and optionally scalar) arguments."""
+    """Yield ``(value, referenced)`` across all reference (and optionally scalar/array) arguments."""
     for arg in args:
         calc.check()
         kind = arg[0]
         if kind == "missing":
             raise FormulaError("#VALUE!", f"{fn_name} missing argument")
-        if kind in ("ref", "range", "union", "intersect"):
+        if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and arg[1] == "#"):
             if _node_has_3d_ref(arg):
                 raise FormulaError("#VALUE!", f"{fn_name} does not support 3D references")
             try:
@@ -272,7 +329,7 @@ def _iter_agg_values(
             yield error, False
             continue
 
-        # Non-reference AST node: evaluate to check for ReferenceValue/RangeValue or scalar.
+        # Non-reference AST node: evaluate to check for ReferenceValue/RangeValue/ArrayValue or scalar.
         try:
             value = calc.evaluate(arg, sheet)
         except FormulaError as error:
@@ -305,6 +362,18 @@ def _iter_agg_values(
                     include_manual_hidden=include_manual_hidden,
                     ignore_errors=ignore_errors,
                 ):
+                    yield item, True
+        elif isinstance(value, ArrayValue):
+            if not allow_scalars:
+                raise FormulaError("#VALUE!", f"{fn_name} requires cell or range references")
+            for row in value.rows:
+                for item in row:
+                    calc.check()
+                    if isinstance(item, FormulaError):
+                        if item.code not in CELL_ERRORS:
+                            raise item
+                        if ignore_errors:
+                            continue
                     yield item, True
         else:
             if not allow_scalars:
@@ -600,12 +669,14 @@ def fn_sumproduct(calc, args, sheet):
         if shape != expected_shape:
             raise FormulaError("#VALUE!", "SUMPRODUCT arguments must have the same dimensions")
 
-    # Fast path when all arguments are (1, 1) (supports mixing single-cell refs and scalars).
+    # Fast path when all arguments are (1, 1) (supports mixing single-cell refs, 1x1 arrays, and scalars).
     if expected_shape == (1, 1):
         nums = []
         for kind, payload, _ in resolved:
             if kind == "scope":
                 val = calc.cell(payload[0], payload[1], payload[2])
+            elif kind == "array":
+                val = payload.rows[0][0]
             else:
                 val = payload
             num = _as_range_number(val)
@@ -617,18 +688,42 @@ def fn_sumproduct(calc, args, sheet):
                 raise FormulaError("#NUM!", "SUMPRODUCT product exceeds finite range")
         return _finite(prod)
 
-    # All arguments have shape != (1, 1), so every argument is a range scope.
-    scopes = [payload for _, payload, _ in resolved]
+    if all(kind == "scope" for kind, _, _ in resolved):
+        scopes = [payload for _, payload, _ in resolved]
+        total = 0.0
+        steps = 0
+        for _, values in calc.aligned(scopes):
+            steps += 1
+            if steps & 63 == 0:
+                calc.check()
+            # Evaluate every cell at this aligned position first so errors never hide behind 0/blank.
+            row_nums = []
+            for entry in values:
+                val = calc.taken(entry)
+                num = _as_range_number(val)
+                row_nums.append(0.0 if num is None else num)
+            prod = 1.0
+            for num in row_nums:
+                prod *= num
+                if not math.isfinite(prod):
+                    raise FormulaError("#NUM!", "SUMPRODUCT intermediate product exceeds finite range")
+            total += prod
+            if not math.isfinite(total):
+                raise FormulaError("#NUM!", "SUMPRODUCT total exceeds finite range")
+        return _finite(total)
+
+    iters = [
+        calc.range_values(payload, empty=True) if kind == "scope" else payload.iter_flat()
+        for kind, payload, _ in resolved
+    ]
     total = 0.0
     steps = 0
-    for _, values in calc.aligned(scopes):
+    for entries in zip(*iters):
         steps += 1
         if steps & 63 == 0:
             calc.check()
-        # Evaluate every cell at this aligned position first so errors never hide behind 0/blank.
         row_nums = []
-        for entry in values:
-            val = calc.taken(entry)
+        for val in entries:
             num = _as_range_number(val)
             row_nums.append(0.0 if num is None else num)
         prod = 1.0
@@ -661,23 +756,51 @@ def _sum_paired(calc, args, sheet, mode: str) -> float:
         return _finite(diff * diff, "SUMXMY2 term exceeds finite range")
 
     if x_shape == (1, 1):
-        xv = calc.cell(x_payload[0], x_payload[1], x_payload[2]) if x_kind == "scope" else x_payload
-        yv = calc.cell(y_payload[0], y_payload[1], y_payload[2]) if y_kind == "scope" else y_payload
+        if x_kind == "scope":
+            xv = calc.cell(x_payload[0], x_payload[1], x_payload[2])
+        elif x_kind == "array":
+            xv = x_payload.rows[0][0]
+        else:
+            xv = x_payload
+        if y_kind == "scope":
+            yv = calc.cell(y_payload[0], y_payload[1], y_payload[2])
+        elif y_kind == "array":
+            yv = y_payload.rows[0][0]
+        else:
+            yv = y_payload
         xn = _as_range_number(xv)
         yn = _as_range_number(yv)
         if xn is None or yn is None:
             return 0.0
         return _pair_term(xn, yn)
 
+    if x_kind == "scope" and y_kind == "scope":
+        total = 0.0
+        steps = 0
+        for _, values in calc.aligned([x_payload, y_payload]):
+            steps += 1
+            if steps & 63 == 0:
+                calc.check()
+            # Take both entries before checking numeric types so errors on either side always propagate.
+            xv = calc.taken(values[0])
+            yv = calc.taken(values[1])
+            xn = _as_range_number(xv)
+            yn = _as_range_number(yv)
+            if xn is None or yn is None:
+                continue
+            total += _pair_term(xn, yn)
+            if not math.isfinite(total):
+                raise FormulaError("#NUM!", f"{mode} total exceeds finite range")
+        return _finite(total)
+
+    x_iter = calc.range_values(x_payload, empty=True) if x_kind == "scope" else x_payload.iter_flat()
+    y_iter = calc.range_values(y_payload, empty=True) if y_kind == "scope" else y_payload.iter_flat()
     total = 0.0
     steps = 0
-    for _, values in calc.aligned([x_payload, y_payload]):
+    for xv, yv in zip(x_iter, y_iter):
         steps += 1
         if steps & 63 == 0:
             calc.check()
-        # Take both entries before checking numeric types so errors on either side always propagate.
-        xv = calc.taken(values[0])
-        yv = calc.taken(values[1])
         xn = _as_range_number(xv)
         yn = _as_range_number(yv)
         if xn is None or yn is None:

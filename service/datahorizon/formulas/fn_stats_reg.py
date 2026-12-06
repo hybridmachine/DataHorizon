@@ -7,6 +7,7 @@ import math
 from typing import NamedTuple
 
 from ..temporal import Temporal, from_serial, to_serial
+from .arrays import ArrayValue
 from .coercion import extract_paired_numbers, to_int_trunc, to_number
 from .errors import FormulaError
 from .evaluator import RangeValue
@@ -104,19 +105,21 @@ class _ETSModel(NamedTuple):
 
 
 def _resolve_ets_scope(calc, node, sheet):
-    """Resolve an ETS values/timeline argument to a single-area scope or scalar value."""
+    """Resolve an ETS values/timeline argument to a single-area scope, ArrayValue, or scalar value."""
     kind = node[0]
     if kind == "error":
         raise FormulaError(node[1])
     if kind == "missing":
         raise FormulaError("#VALUE!", "Missing required range argument")
-    if kind in ("ref", "range", "union", "intersect"):
+    if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and node[1] == "#"):
         areas = calc.resolve_areas(node, sheet)
         if len(areas) != 1:
             raise FormulaError("#VALUE!", "Multi-area and 3D references are unsupported")
         scope = areas[0]
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
     value = calc.evaluate(node, sheet)
+    if isinstance(value, ArrayValue):
+        return "array", value, value.shape
     if isinstance(value, RangeValue):
         scope = value.scope
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
@@ -260,7 +263,7 @@ def _prepare_ets_series(
     t_kind, t_obj, t_shape = _resolve_ets_scope(calc, timeline_node, sheet)
     if v_shape != t_shape:
         raise FormulaError("#N/A", "Values and timeline ranges must have the same dimensions")
-    if v_kind != "scope" or t_kind != "scope":
+    if v_kind == "scalar" or t_kind == "scalar":
         raise FormulaError("#NUM!", "ETS requires at least two timeline points")
     if v_shape[0] > 1 and v_shape[1] > 1:
         raise FormulaError("#VALUE!", "ETS values and timeline must be one-dimensional ranges")
@@ -268,21 +271,38 @@ def _prepare_ets_series(
     grouped: dict[float, list[float]] = {}
     seen_timestamps: set[float] = set()
     rows_seen = 0
-    for _, pair in calc.aligned([v_obj, t_obj]):
-        rows_seen += 1
-        if (rows_seen & 63) == 0:
-            calc.check()
-        raw_v = calc.taken(pair[0])
-        raw_t = calc.taken(pair[1])
-        if raw_v is None and raw_t is None:
-            continue
-        t_num = _to_ets_number(raw_t, allow_blank=False)
-        v_num = _to_ets_number(raw_v, allow_blank=True)
-        assert t_num is not None
-        seen_timestamps.add(t_num)
-        bucket = grouped.setdefault(t_num, [])
-        if v_num is not None:
-            bucket.append(v_num)
+    if v_kind == "scope" and t_kind == "scope":
+        for _, pair in calc.aligned([v_obj, t_obj]):
+            rows_seen += 1
+            if (rows_seen & 63) == 0:
+                calc.check()
+            raw_v = calc.taken(pair[0])
+            raw_t = calc.taken(pair[1])
+            if raw_v is None and raw_t is None:
+                continue
+            t_num = _to_ets_number(raw_t, allow_blank=False)
+            v_num = _to_ets_number(raw_v, allow_blank=True)
+            assert t_num is not None
+            seen_timestamps.add(t_num)
+            bucket = grouped.setdefault(t_num, [])
+            if v_num is not None:
+                bucket.append(v_num)
+    else:
+        v_iter = calc.range_values(v_obj, empty=True) if v_kind == "scope" else v_obj.iter_flat()
+        t_iter = calc.range_values(t_obj, empty=True) if t_kind == "scope" else t_obj.iter_flat()
+        for raw_v, raw_t in zip(v_iter, t_iter):
+            rows_seen += 1
+            if (rows_seen & 63) == 0:
+                calc.check()
+            if raw_v is None and raw_t is None:
+                continue
+            t_num = _to_ets_number(raw_t, allow_blank=False)
+            v_num = _to_ets_number(raw_v, allow_blank=True)
+            assert t_num is not None
+            seen_timestamps.add(t_num)
+            bucket = grouped.setdefault(t_num, [])
+            if v_num is not None:
+                bucket.append(v_num)
 
     ts = sorted(seen_timestamps)
     if len(ts) < 2:

@@ -530,6 +530,121 @@ class ForecastETSTests(unittest.TestCase):
         err_val = self._table([10, "=1/0", 30, 40], [1, 2, 3, 4])
         assert_formula_error(self, "=FORECAST.ETS(5,A1:A4,B1:B4)", "#DIV/0!", err_val)
 
+    def test_array_values_and_spill_refs_in_regression_ets_prob_and_hypothesis_tests(self):
+        # Finding #7: Array literals, LET names, calls, call_exprs in regression & covariance
+        assert_excel_close(self, eval_formula("=SLOPE({2,4,6}, {1,2,3})"), 2.0, tier=1)
+        assert_excel_close(self, eval_formula("=INTERCEPT({3,5,7}, {1,2,3})"), 1.0, tier=1)
+        assert_excel_close(self, eval_formula("=CORREL({2,4,6}, {1,2,3})"), 1.0, tier=1)
+        assert_excel_close(self, eval_formula("=PEARSON({2,4,6}, {1,2,3})"), 1.0, tier=1)
+        assert_excel_close(self, eval_formula("=RSQ({2,4,6}, {1,2,3})"), 1.0, tier=1)
+        assert_excel_close(self, eval_formula("=STEYX({2,5,3,6}, {1,2,2,3})"), 1.0, tier=1)
+        assert_excel_close(self, eval_formula("=FORECAST(4, {3,5,7}, {1,2,3})"), 9.0, tier=1)
+        assert_excel_close(self, eval_formula("=FORECAST.LINEAR(4, {3,5,7}, {1,2,3})"), 9.0, tier=1)
+        assert_excel_close(self, eval_formula("=COVARIANCE.P({1,2,3,4}, {2,4,6,8})"), 2.5, tier=1)
+        assert_excel_close(self, eval_formula("=COVARIANCE.S({1,2,3}, {2,4,6})"), 2.0, tier=1)
+        assert_excel_close(self, eval_formula("=COVAR({1,2,3,4}, {2,4,6,8})"), 2.5, tier=1)
+
+        # LET variables ("name"), SEQUENCE ("call"), LAMBDA invocation ("call_expr")
+        assert_excel_close(self, eval_formula("=LET(y, {2,4,6}, x, {1,2,3}, SLOPE(y, x))"), 2.0, tier=1)
+        assert_excel_close(self, eval_formula("=SLOPE(SEQUENCE(3, 1, 2, 2), SEQUENCE(3))"), 2.0, tier=1)
+        assert_excel_close(
+            self,
+            eval_formula("=SLOPE(LAMBDA(n, SEQUENCE(n, 1, 2, 2))(3), SEQUENCE(3))"),
+            2.0,
+            tier=1,
+        )
+
+        # Non-numeric pairs skipped, errors propagated, length mismatch -> #N/A
+        assert_excel_close(self, eval_formula('=SLOPE({2,"skip",6,8}, {1,2,3,4})'), 2.0, tier=1)
+        assert_formula_error(self, "=SLOPE({2, #DIV/0!, 6}, {1, 2, 3})", "#DIV/0!")
+        assert_formula_error(self, "=SLOPE({2, 4}, {1, 2, 3})", "#N/A")
+        assert_formula_error(self, "=COVAR({2, 4}, {1, 2, 3})", "#N/A")
+
+        # PROB on ArrayValue
+        assert_excel_close(self, eval_formula("=PROB({0,1}, {0.4,0.6}, 1)"), 0.6, tier=1)
+        assert_excel_close(self, eval_formula("=PROB({0,1,2}, {0.2,0.5,0.3}, 1, 2)"), 0.8, tier=1)
+        assert_formula_error(self, "=PROB({0,1}, {0.4,0.3,0.3}, 1)", "#N/A")
+
+        # FORECAST.ETS* on ArrayValue
+        assert_excel_close(self, eval_formula("=FORECAST.ETS(4, {10;20;30}, {1;2;3})"), 40.0, tier=1)
+        assert_excel_close(self, eval_formula("=FORECAST.ETS.CONFINT(4, {10;20;30}, {1;2;3})"), 0.0, tier=1)
+        self.assertEqual(eval_formula("=FORECAST.ETS.SEASONALITY({10;20;30;15;10;20;30;15}, {1;2;3;4;5;6;7;8})"), 4)
+        assert_excel_close(self, eval_formula("=FORECAST.ETS.STAT({10;20;30}, {1;2;3}, 8)"), 1.0, tier=1)
+        assert_formula_error(self, "=FORECAST.ETS(4, {10;20}, {1;2;3})", "#N/A")
+
+        # Hypothesis tests (T.TEST/TTEST, F.TEST/FTEST, CHISQ.TEST/CHITEST, Z.TEST/ZTEST) on ArrayValue
+        self.assertAlmostEqual(
+            eval_formula("=T.TEST({3,4,5,8,9,1,2,4,5}, {6,19,3,2,14,4,5,17,1}, 2, 1)"),
+            0.196016,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            eval_formula("=TTEST({3,4,5,8,9,1,2,4,5}, {6,19,3,2,14,4,5,17,1}, 2, 1)"),
+            0.196016,
+            places=5,
+        )
+        assert_formula_error(self, "=T.TEST({1,2}, {1,2,3}, 2, 1)", "#N/A")
+        assert_formula_error(self, "=TTEST({1,2}, {1,2,3}, 2, 1)", "#N/A")
+        self.assertAlmostEqual(
+            eval_formula("=F.TEST({6,7,9,15,21}, {20,28,31,38,40})"),
+            0.648318,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            eval_formula("=FTEST({6,7,9,15,21}, {20,28,31,38,40})"),
+            0.648318,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            eval_formula("=CHISQ.TEST({58,35;11,25;10,23}, {45.35,47.65;17.56,18.44;16.09,16.91})"),
+            0.000308,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            eval_formula("=CHITEST({58,35;11,25;10,23}, {45.35,47.65;17.56,18.44;16.09,16.91})"),
+            0.000308,
+            places=5,
+        )
+        assert_formula_error(self, "=CHISQ.TEST({1,2}, {1,2,3})", "#N/A")
+        assert_formula_error(self, "=CHITEST({1,2}, {1,2,3})", "#N/A")
+        assert_excel_close(self, eval_formula("=Z.TEST({2,4,6,8,10}, 6)"), 0.5, tier=1)
+        assert_excel_close(self, eval_formula("=ZTEST({1,2,3,4}, 2.5)"), 0.5, tier=1)
+
+        # Workbook spill-ref B10# in regression, COVAR, ETS, PROB, and hypothesis tests
+        with tempfile.TemporaryDirectory() as temp, closing(
+            Workbook(Path(temp) / "stats_spill.dhwb", create=True)
+        ) as book:
+            book.mutate({
+                "action": "edit",
+                "operation_id": "stats-spill",
+                "expected_state": book.state(),
+                "cells": [
+                    {"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 10, 10)"},  # B10:B12 = 10, 20, 30
+                    {"row": 10, "col": 3, "source": "=SEQUENCE(3, 1, 1, 1)"},    # C10:C12 = 1, 2, 3
+                    {"row": 10, "col": 4, "source": "={0.2;0.5;0.3}"},           # D10:D12
+                    {"row": 15, "col": 1, "source": "=SLOPE(B10#, C10#)"},
+                    {"row": 16, "col": 1, "source": "=INTERCEPT(B10#, C10#)"},
+                    {"row": 17, "col": 1, "source": "=FORECAST.LINEAR(4, B10#, C10#)"},
+                    {"row": 18, "col": 1, "source": "=COVAR(B10#, C10#)"},
+                    {"row": 19, "col": 1, "source": "=FORECAST.ETS(4, B10#, C10#)"},
+                    {"row": 20, "col": 1, "source": "=PROB(C10#, D10#, 2)"},
+                    {"row": 21, "col": 1, "source": "=Z.TEST(B10#, 20)"},
+                    {"row": 22, "col": 1, "source": "=T.TEST(B10#, {12;19;32}, 2, 1)"},
+                    {"row": 23, "col": 1, "source": "=CHISQ.TEST(B10#, {10;20;30})"},
+                ],
+            })
+            resp = book.read("Sheet1", {"r1": 10, "c1": 1, "r2": 23, "c2": 4})
+            by_coord = {(c["row"], c["col"]): c["value"] for c in resp["cells"]}
+            assert_excel_close(self, by_coord[(15, 1)], 10.0, tier=1)
+            assert_excel_close(self, by_coord[(16, 1)], 0.0, tier=1)
+            assert_excel_close(self, by_coord[(17, 1)], 40.0, tier=1)
+            assert_excel_close(self, by_coord[(18, 1)], 20.0 / 3.0, tier=1)
+            assert_excel_close(self, by_coord[(19, 1)], 40.0, tier=1)
+            assert_excel_close(self, by_coord[(20, 1)], 0.5, tier=1)
+            assert_excel_close(self, by_coord[(21, 1)], 0.5, tier=1)
+            self.assertTrue(0.0 < by_coord[(22, 1)] <= 1.0)
+            assert_excel_close(self, by_coord[(23, 1)], 1.0, tier=1)
+
 
 if __name__ == "__main__":
     unittest.main()

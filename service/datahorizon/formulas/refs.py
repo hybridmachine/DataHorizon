@@ -231,14 +231,33 @@ def adjust_interval(first, last, start, count, delete, maximum=None):
     return (low, high) if first <= last else (high, low)
 
 
+DYNAMIC_REF_FUNCTIONS = frozenset({
+    "INDEX",
+    "OFFSET",
+    "INDIRECT",
+    "CHOOSE",
+    "IF",
+    "IFS",
+    "SWITCH",
+    "IFERROR",
+    "IFNA",
+    "XLOOKUP",
+    "LET",
+})
+
+
+def _is_dynamic_range_endpoint(node):
+    return node[0] == "call" and node[1] in DYNAMIC_REF_FUNCTIONS
+
+
 def _strict_parse(source):
     """Return (parser, tree) for the strict transforms, or None when only the scanner reads it right.
 
     Strict transforms handle simple single-sheet A1 cell references and ranges.
-    Whole-row/column ranges, 3D or external references, unions, intersections,
-    arrays, bare names, call_expr, omitted args, and @/# operators fall back to
-    the lenient scanner, which preserves verbatim text and handles 3D/whole-axis
-    clamping rules.
+    Whole-row/column ranges, 3D or external references, dynamic reference-returning
+    range endpoints, unions, intersections, arrays, bare names, call_expr, omitted
+    args, and @/# operators fall back to the lenient scanner, which preserves
+    verbatim text and handles 3D/whole-axis clamping rules.
     """
     from .parser import Parser
 
@@ -256,6 +275,12 @@ def _strict_parse(source):
         elif kind == "binary":
             pending.extend(node[2:])
         elif kind == "range":
+            first, last = node[2], node[3]
+            if (
+                (_is_dynamic_range_endpoint(first) and (last[0] == "ref" or _is_dynamic_range_endpoint(last)))
+                or (_is_dynamic_range_endpoint(last) and (first[0] == "ref" or _is_dynamic_range_endpoint(first)))
+            ):
+                return None
             pending.extend(node[2:])
         elif kind == "unary":
             if node[1] in ("@", "#"):

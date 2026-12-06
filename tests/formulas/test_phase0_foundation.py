@@ -380,5 +380,99 @@ class Phase0RegistryAndFacadeTests(unittest.TestCase):
         self.assertIsNone(admission_status("=SUM(A1:A3)", ["Sheet1"]))
 
 
+class DeepReviewRegressionTests(unittest.TestCase):
+    def test_finding11_dynamic_range_endpoints_reference_transforms(self):
+        # Valid dynamic reference-returning endpoints fall back cleanly to scanned rewrites.
+        self.assertEqual(
+            formula.transform_structure("=SUM(A1:INDEX(B1:B5,2))", "Sheet1", "Sheet1", "row", 1, 1),
+            ("=SUM(A2:INDEX(B2:B6,2))", 0),
+        )
+        self.assertEqual(
+            formula.transform_structure("=SUM(A1:OFFSET(B1,1,0))", "Sheet1", "Sheet1", "row", 1, 1),
+            ("=SUM(A2:OFFSET(B2,1,0))", 0),
+        )
+        self.assertEqual(
+            formula.transform_structure("=SUM(A1:CHOOSE(1,B2,B3))", "Sheet1", "Sheet1", "row", 1, 1),
+            ("=SUM(A2:CHOOSE(1,B3,B4))", 0),
+        )
+        self.assertEqual(
+            formula.transform_structure('=SUM(A1:INDIRECT("B5"))', "Sheet1", "Sheet1", "row", 1, 1),
+            ('=SUM(A2:INDIRECT("B5"))', 0),
+        )
+        self.assertEqual(
+            formula.delete_sheet_references("=SUM(A1:INDEX(B1:B5,2))", "Sheet1", "Sheet2"),
+            ("=SUM(A1:INDEX(B1:B5,2))", 0),
+        )
+        self.assertEqual(
+            formula.move_references("=SUM(A1:INDEX(B1:B5,2))", "Sheet1", "Sheet1", (10, 1, 10, 1), 1, 0),
+            "=SUM(A1:INDEX(B1:B5,2))",
+        )
+        # Invalid non-reference range endpoints still reject via the strict path.
+        for bad in ("=SUM((A1+1):A3)", "=SUM(A1:(A2:A3))"):
+            with self.subTest(bad=bad), self.assertRaises(FormulaError) as caught:
+                formula.transform_structure(bad, "Sheet1", "Sheet1", "row", 1, 1)
+            self.assertEqual(caught.exception.code, "#REF!")
+
+    def test_finding12_spaced_dynamic_calls_and_cross_sheet_whole_axis_ranges(self):
+        # Whitespace before dynamic call arguments parses as call_expr, not space intersection.
+        self.assertEqual(Parser("LAMBDA(x, x+1) (5)").parse()[0], "call_expr")
+        self.assertEqual(Parser("(LAMBDA(x, x+1)) (5)").parse()[0], "call_expr")
+        self.assertEqual(eval_formula("=LAMBDA(x, x+1) (5)"), 6.0)
+        self.assertEqual(eval_formula("=(LAMBDA(x, x+1)) (5)"), 6.0)
+        self.assertEqual(eval_formula("=LAMBDA(x, y, x+y) (3, 4)"), 7.0)
+        self.assertEqual(eval_formula("=LAMBDA(42) ()"), 42.0)
+        self.assertEqual(eval_formula("=LET(k, 10, LAMBDA(x, x+k)) (5)"), 15.0)
+        self.assertEqual(eval_formula("=LAMBDA(a, LAMBDA(b, a*10+b)) (2) (3)"), 23.0)
+        # Parenthesized range intersection still parses and evaluates as intersection.
+        self.assertEqual(Parser("(A1:C3) (B2:D4)").parse()[0], "intersect")
+        cells = {"A1": 1, "B1": 2, "C1": 3, "A2": 4, "B2": 5, "C2": 6, "A3": 7, "B3": 8, "C3": 9}
+        self.assertEqual(eval_formula("=SUM((A1:C3) (B2:C3))", cells), 28)
+        self.assertEqual(eval_formula("=INDEX(A1:C3, 0, 1) (A2:C2)", cells), 4)
+
+        # Cross-sheet whole-axis ranges lex cleanly as range endpoints and raise #REF! on evaluation.
+        self.assertEqual(Parser("A:Sheet2!C").parse(), ("range", ":", ("ref", "A"), ("ref", "Sheet2!C")))
+        self.assertEqual(Parser("1:Sheet2!5").parse(), ("range", ":", ("ref", "1"), ("ref", "Sheet2!5")))
+        self.assertEqual(Parser("Jan:Mar!B2").parse(), ("ref", "Jan:Mar!B2"))
+        self.assertEqual(Parser("Jan:Mar!A:C").parse(), ("range", ":", ("ref", "Jan:Mar!A"), ("ref", "C")))
+        assert_formula_error(self, "=SUM(A:Sheet2!C)", "#REF!", {"A1": 1}, sheets=["Sheet1", "Sheet2"])
+        assert_formula_error(self, "=SUM(1:Sheet2!5)", "#REF!", {"A1": 1}, sheets=["Sheet1", "Sheet2"])
+
+    def test_finding13_formula_admission_evaluable_phase0_to_6(self):
+        admitted = (
+            "=XLOOKUP(1,A1:A3,B1:B3,,0)",
+            "=LET(x,1,x+1)",
+            "=LET(sq,LAMBDA(x,x*x),sq(7))",
+            "=LET(f,SUM,f(1,2,3))",
+            "=LAMBDA(x,x)(5)",
+            "=LAMBDA(x, x+1) (5)",
+            "=BYROW(A1:B2,SUM)",
+            "=SUM(A1:INDEX(B1:B5,2))",
+            "=SUM(A1:OFFSET(B1,1,0))",
+            "=SUM(A1:CHOOSE(1,B2,B3))",
+            '=SUM(A1:INDIRECT("B5"))',
+            "=A1#",
+            "=@A1:A5",
+            "=SUM(A1#:B5)",
+        )
+        for src in admitted:
+            with self.subTest(admitted=src):
+                self.assertIsNone(admission_status(src, ["Sheet1"]))
+
+        rejected = (
+            ("=Rate*2", ("formula.name", "Rate")),
+            ("={1,2}", ("formula.array", "")),
+            ("=A1%:A2", ("formula.syntax", "range endpoints must be cell references")),
+            ("=SUM(A:A)", ("formula.unsupported_reference", "A:A")),
+            ("=LET(x,1,x+Rate)", ("formula.name", "Rate")),
+            ("=LET(x,x+1,x)", ("formula.name", "x")),
+            ("=BYROW(A1:B2,CUBEVALUE)", ("formula.name", "CUBEVALUE")),
+            ("=SUM", ("formula.name", "SUM")),
+            ("=Missing!A1#", ("formula.missing_sheet", "Missing")),
+        )
+        for src, expected in rejected:
+            with self.subTest(rejected=src):
+                self.assertEqual(admission_status(src, ["Sheet1"]), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

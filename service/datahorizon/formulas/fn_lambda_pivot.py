@@ -1274,8 +1274,10 @@ def fn_pivotby(calc, args, sheet):
         out=raw_col_specs,
     )
 
+    val_header_rows = 1 if show_headers else 0
+    header_rows = k_c + val_header_rows
     total_out_cols = k_r + len(raw_col_specs) * n_val_per_col
-    total_out_rows_for_col_sort = k_c + len(raw_row_specs)
+    total_out_rows_for_col_sort = header_rows + len(raw_row_specs)
 
     row_sort = _optional_sort_order(calc, args, 6, sheet, max(1, total_out_cols))
     col_sort = _optional_sort_order(calc, args, 8, sheet, max(1, total_out_rows_for_col_sort))
@@ -1324,8 +1326,8 @@ def fn_pivotby(calc, args, sheet):
                 if r1 <= k_c:
                     if r1 - 1 == lvl:
                         parts.append(_excel_sort_key(child.display_tuple[lvl], descending=desc))
-                else:
-                    body_idx = r1 - k_c - 1
+                elif r1 > header_rows:
+                    body_idx = r1 - header_rows - 1
                     _, _, r_idxs, r_par = raw_row_specs[body_idx]
                     val = _cell_agg(r_idxs, r_par, child.row_indices, child.parent_indices, 0, 0)
                     parts.append(_excel_sort_key(val, descending=desc))

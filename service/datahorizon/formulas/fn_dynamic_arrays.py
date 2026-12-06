@@ -119,7 +119,7 @@ def _is_missing(node) -> bool:
     return node[0] == "missing"
 
 
-def _eval_array_arg(calc, node, sheet: str) -> ArrayValue:
+def _eval_array_arg(calc, node, sheet: str, *, allow_callables: bool = False) -> ArrayValue:
     if _is_missing(node):
         raise FormulaError("#VALUE!", "Missing required array argument")
     arr = to_array(calc, node, sheet)
@@ -129,10 +129,11 @@ def _eval_array_arg(calc, node, sheet: str) -> ArrayValue:
         for elem in row:
             if elem is OMITTED:
                 raise FormulaError("#VALUE!", "Omitted value cannot be used as an array element")
-            if isinstance(elem, EtaFunctionValue):
-                raise FormulaError("#NAME?", f"Unknown name: {elem.name}")
-            if isinstance(elem, LambdaValue):
-                raise FormulaError("#CALC!", "Lambda value cannot be an array element")
+            if not allow_callables:
+                if isinstance(elem, EtaFunctionValue):
+                    raise FormulaError("#NAME?", f"Unknown name: {elem.name}")
+                if isinstance(elem, LambdaValue):
+                    raise FormulaError("#CALC!", "Lambda value cannot be an array element")
     return arr
 
 
@@ -518,7 +519,7 @@ def fn_expand(calc, args, sheet):
     xlfn="_xlfn.",
 )
 def fn_hstack(calc, args, sheet):
-    arrays = [_eval_array_arg(calc, arg, sheet) for arg in args]
+    arrays = [_eval_array_arg(calc, arg, sheet, allow_callables=True) for arg in args]
     max_h = max(a.height for a in arrays)
     total_w = sum(a.width for a in arrays)
     _check_spill_size(max_h, total_w)
@@ -550,7 +551,7 @@ def fn_hstack(calc, args, sheet):
     xlfn="_xlfn.",
 )
 def fn_vstack(calc, args, sheet):
-    arrays = [_eval_array_arg(calc, arg, sheet) for arg in args]
+    arrays = [_eval_array_arg(calc, arg, sheet, allow_callables=True) for arg in args]
     max_w = max(a.width for a in arrays)
     total_h = sum(a.height for a in arrays)
     _check_spill_size(total_h, max_w)
@@ -1162,7 +1163,8 @@ def fn_textsplit(calc, args, sheet):
 
     flags = re.IGNORECASE if match_mode == 1 else 0
     if row_delims is not None:
-        row_pat = re.compile("|".join(re.escape(d) for d in row_delims), flags)
+        ordered_row_delims = sorted(row_delims, key=len, reverse=True)
+        row_pat = re.compile("|".join(re.escape(d) for d in ordered_row_delims), flags)
         raw_rows = row_pat.split(text)
     else:
         raw_rows = [text]
@@ -1170,7 +1172,11 @@ def fn_textsplit(calc, args, sheet):
     if ignore_empty:
         raw_rows = [r for r in raw_rows if r != ""]
 
-    col_pat = re.compile("|".join(re.escape(d) for d in col_delims), flags) if col_delims is not None else None
+    if col_delims is not None:
+        ordered_col_delims = sorted(col_delims, key=len, reverse=True)
+        col_pat = re.compile("|".join(re.escape(d) for d in ordered_col_delims), flags)
+    else:
+        col_pat = None
 
     split_rows: list[list[str]] = []
     max_cols = 0

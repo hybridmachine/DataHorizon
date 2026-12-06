@@ -411,7 +411,7 @@ def fn_isnontext(calc, args, sheet):
 def fn_isref(calc, args, sheet):
     arg = args[0]
     try:
-        if arg[0] in ("ref", "range", "union", "intersect"):
+        if arg[0] in ("ref", "range", "union", "intersect") or (arg[0] == "unary" and arg[1] == "#"):
             calc.resolve_areas(arg, sheet)
             return True
         value = calc.evaluate(arg, sheet)

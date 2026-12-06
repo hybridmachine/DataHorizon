@@ -86,6 +86,7 @@ class CollectingCalculator(Calculator):
         decode=None,
         sheet_order=None,
         rng=None,
+        prepare_spills=None,
     ):
         self._base_read = read
         self._formulas: set[tuple] = set()
@@ -101,6 +102,7 @@ class CollectingCalculator(Calculator):
             decode=decode,
             sheet_order=sheet_order,
             rng=rng,
+            prepare_spills=prepare_spills,
         )
 
     def _input(self, sheet, row, col):
@@ -188,6 +190,13 @@ class CollectingCalculator(Calculator):
         ):
             self._unstorable.add(key)
             return
+        if self.failed_spills and any(
+            fs_sheet == rs and fr1 <= rr2 and rr1 <= fr2 and fc1 <= rc2 and rc1 <= fc2
+            for rs, rr1, rc1, rr2, rc2 in rects
+            for fs_sheet, fr1, fc1, fr2, fc2 in self.failed_spills.values()
+        ):
+            self._unstorable.add(key)
+            return
         self.batch.append((key, result, rects))
 
 
@@ -206,6 +215,7 @@ class StoreCalculator(CollectingCalculator):
         self._book = book
         self._store = book.store
         self._unserved = book.unserved
+        self._spill_unserved: set[tuple] = set()
         self._prefetched: dict[tuple, object] = {}
 
         def resolve(name):
@@ -227,6 +237,7 @@ class StoreCalculator(CollectingCalculator):
             yield from base_scan(target, r1, c1, r2, c2)
 
         sheet_order = getattr(book, "sheet_order", None)
+        prepare_spills = getattr(book, "_prepare_sheet_spills", None)
         super().__init__(
             read,
             resolve,
@@ -235,10 +246,31 @@ class StoreCalculator(CollectingCalculator):
             scan=scan_with_store,
             decode=stored_item,
             sheet_order=sheet_order,
+            prepare_spills=prepare_spills,
         )
 
+    def _record_spill(self, key, rect):
+        super()._record_spill(key, rect)
+        index = self._book.index
+        if index is not None:
+            affected = index.affected([(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2)])
+            if affected:
+                self._spill_unserved.update(affected)
+                for dep in affected:
+                    self._prefetched.pop(dep, None)
+
+    def remember(self, key, result):
+        if key in self._spill_unserved:
+            self._unstorable.add(key)
+        super().remember(key, result)
+
     def _can_serve(self, key: tuple) -> bool:
-        return self._store is not None and not self._book.distrusted and key not in self._unserved
+        return (
+            self._store is not None
+            and not self._book.distrusted
+            and key not in self._unserved
+            and key not in self._spill_unserved
+        )
 
     def result(self, key):
         if key in self.active:

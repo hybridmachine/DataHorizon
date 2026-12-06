@@ -956,6 +956,88 @@ class EdgeCaseCompositionTests(unittest.TestCase):
         assert_formula_error(self, "=PIVOTBY(A1:A5, B1:B5, C1:C5, SUM, 1, 1, , 2)", "#VALUE!", cells)
         assert_formula_error(self, "=PIVOTBY(A1:A5, B1:B5, C1:C5, PERCENTOF, 1, 1, , 1, , , 9)", "#VALUE!", cells)
 
+    def test_groupby_hstack_vstack_callables_and_pivotby_col_sort_with_headers(self):
+        # Finding #9: GROUPBY / PIVOTBY with HSTACK / VSTACK of eta-functions and lambdas
+        assert_array_equal(
+            self,
+            eval_array('=GROUPBY({"A";"B"}, {10;20}, HSTACK(SUM, AVERAGE), 0, 1, , , 1)'),
+            [
+                ["A", 10, 10.0],
+                ["B", 20, 20.0],
+                ["Total", 30, 15.0],
+            ],
+        )
+        assert_array_equal(
+            self,
+            eval_array('=GROUPBY({"A";"B"}, {10;20}, VSTACK(SUM, AVERAGE), 0, 1)'),
+            [
+                ["A", 10, 10.0],
+                ["B", 20, 20.0],
+                ["Total", 30, 15.0],
+            ],
+        )
+        assert_array_equal(
+            self,
+            eval_array('=GROUPBY({"A";"A";"B"}, {10;20;30}, HSTACK(SUM, LAMBDA(x, MAX(x)-MIN(x))), 0, 0)'),
+            [
+                ["A", 30, 10],
+                ["B", 30, 0],
+            ],
+        )
+        assert_array_equal(
+            self,
+            eval_array('=PIVOTBY({"A";"B"}, {"X";"Y"}, {10;20}, HSTACK(SUM, MAX), 0, 0, , 0)'),
+            [
+                ["", "X", "X", "Y", "Y"],
+                ["A", 10, 10, "", ""],
+                ["B", "", "", 20, 20],
+            ],
+        )
+
+        # Finding #10: PIVOTBY col_sort_order accounts for value-label header row when show_headers=True
+        # Output rows (1-based) when field_headers=3:
+        #   Row 1: Col  | Q1  | Q2  | Total
+        #   Row 2: Row  | Val | Val | Val
+        #   Row 3: East | 10  | ""  | 10
+        #   Row 4: West | ""  | 20  | 20
+        #   Row 5: Total| 10  | 20  | 30
+        p3 = eval_array('=PIVOTBY({"Row";"East";"West"}, {"Col";"Q1";"Q2"}, {"Val";10;20}, SUM, 3, 1, , 1, 3)')
+        assert_array_equal(
+            self,
+            p3,
+            [
+                ["Col", "Q1", "Q2", "Total"],
+                ["Row", "Val", "Val", "Val"],
+                ["East", 10, "", 10],
+                ["West", "", 20, 20],
+                ["Total", 10, 20, 30],
+            ],
+        )
+        # Sort by row 4 (West: Q2=20, Q1="" -> Q2 before Q1 because blanks sort last)
+        p4 = eval_array('=PIVOTBY({"Row";"East";"West"}, {"Col";"Q1";"Q2"}, {"Val";10;20}, SUM, 3, 1, , 1, 4)')
+        self.assertEqual(p4.rows[0], ("Col", "Q2", "Q1", "Total"))
+
+        # Sort by row 5 (Total) succeeds instead of raising #VALUE!
+        p5 = eval_array('=PIVOTBY({"Row";"East";"West"}, {"Col";"Q1";"Q2"}, {"Val";10;20}, SUM, 3, 1, , 1, 5)')
+        self.assertEqual(p5.rows[0], ("Col", "Q1", "Q2", "Total"))
+        pm5 = eval_array('=PIVOTBY({"Row";"East";"West"}, {"Col";"Q1";"Q2"}, {"Val";10;20}, SUM, 3, 1, , 1, -5)')
+        self.assertEqual(pm5.rows[0], ("Col", "Q2", "Q1", "Total"))
+
+        # Value-label header row index (2) is valid and does not wrap to Total row
+        p2 = eval_array('=PIVOTBY({"Row";"East";"West"}, {"Col";"Q1";"Q2"}, {"Val";10;20}, SUM, 3, 1, , 1, -2)')
+        self.assertEqual(p2.rows[0], ("Col", "Q1", "Q2", "Total"))
+
+        # Out of bounds (6 > 5) still raises #VALUE!
+        assert_formula_error(
+            self,
+            '=PIVOTBY({"Row";"East";"West"}, {"Col";"Q1";"Q2"}, {"Val";10;20}, SUM, 3, 1, , 1, 6)',
+            "#VALUE!",
+        )
+
+        # Generated headers (field_headers=2, show_headers=True) also accounts for row 5 Total
+        p_gen = eval_array('=PIVOTBY({"East";"West"}, {"Q1";"Q2"}, {10;20}, SUM, 2, 1, , 1, -5)')
+        self.assertEqual(p_gen.rows[0], ("Column Field 1", "Q2", "Q1", "Total"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 import math
 
 from ..temporal import Temporal, to_serial
+from .arrays import ArrayValue
 from .coercion import iter_numbers, iter_numbers_a, to_int_trunc, to_number
 from .criteria import Criterion
 from .errors import FormulaError
@@ -168,17 +169,19 @@ def _conditional_multi_args(calc, name: str, args: list, sheet: str):
 
 
 def _resolve_prob_arg(calc, node, sheet):
-    """Resolve a PROB array argument to ``('scope', scope, shape)`` or ``('scalar', value, (1, 1))``."""
+    """Resolve a PROB array argument to ``('scope', scope, shape)``, ``('array', arr, shape)``, or ``('scalar', value, (1, 1))``."""
     kind = node[0]
     if kind == "error":
         raise FormulaError(node[1])
-    if kind in ("ref", "range", "union", "intersect"):
+    if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and node[1] == "#"):
         areas = calc.resolve_areas(node, sheet)
         if len(areas) != 1:
             raise FormulaError("#VALUE!", "PROB does not support multi-area or 3D references")
         scope = areas[0]
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
     value = calc.evaluate(node, sheet)
+    if isinstance(value, ArrayValue):
+        return "array", value, value.shape
     if isinstance(value, RangeValue):
         scope = value.scope
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
@@ -191,44 +194,48 @@ def _resolve_prob_arg(calc, node, sheet):
 
 
 def _iter_prob_pairs(calc, x_node, p_node, sheet):
-    """Yield finite numeric ``(x, p)`` pairs for PROB, enforcing matching shapes and error propagation."""
+    """Yield finite numeric ``(x, p)`` pairs for PROB, enforcing matching counts and error propagation."""
     x_kind, x_payload, x_shape = _resolve_prob_arg(calc, x_node, sheet)
     p_kind, p_payload, p_shape = _resolve_prob_arg(calc, p_node, sheet)
-    if x_shape != p_shape:
-        if x_shape[0] * x_shape[1] != p_shape[0] * p_shape[1]:
-            raise FormulaError("#N/A", "PROB x_range and prob_range must have the same number of data points")
-        # Same element count, different orientation (e.g. row vector vs column vector)
-        x_iter = calc.range_values(x_payload, empty=True)
-        p_iter = calc.range_values(p_payload, empty=True)
-        for idx, (xv, pv) in enumerate(zip(x_iter, p_iter)):
-            if (idx & 63) == 0:
+    if x_shape[0] * x_shape[1] != p_shape[0] * p_shape[1]:
+        raise FormulaError("#N/A", "PROB x_range and prob_range must have the same number of data points")
+
+    if x_kind == "scope" and p_kind == "scope" and x_shape == p_shape:
+        if x_shape == (1, 1):
+            xv = calc.cell(x_payload[0], x_payload[1], x_payload[2])
+            pv = calc.cell(p_payload[0], p_payload[1], p_payload[2])
+            xn = _as_target_number(xv)
+            pn = _as_target_number(pv)
+            if xn is not None and pn is not None:
+                yield xn, pn
+            return
+        steps = 0
+        for _, values in calc.aligned([x_payload, p_payload]):
+            steps += 1
+            if (steps & 63) == 0:
                 calc.check()
-            if isinstance(xv, FormulaError):
-                raise xv
-            if isinstance(pv, FormulaError):
-                raise pv
+            xv = calc.taken(values[0])
+            pv = calc.taken(values[1])
             xn = _as_target_number(xv)
             pn = _as_target_number(pv)
             if xn is not None and pn is not None:
                 yield xn, pn
         return
 
-    if x_shape == (1, 1):
-        xv = calc.cell(x_payload[0], x_payload[1], x_payload[2]) if x_kind == "scope" else x_payload
-        pv = calc.cell(p_payload[0], p_payload[1], p_payload[2]) if p_kind == "scope" else p_payload
-        xn = _as_target_number(xv)
-        pn = _as_target_number(pv)
-        if xn is not None and pn is not None:
-            yield xn, pn
-        return
+    def _iter_flat(kind, payload):
+        if kind == "scope":
+            return calc.range_values(payload, empty=True)
+        if kind == "array":
+            return payload.iter_flat()
+        return (payload,)
 
-    steps = 0
-    for _, values in calc.aligned([x_payload, p_payload]):
-        steps += 1
-        if (steps & 63) == 0:
+    for idx, (xv, pv) in enumerate(zip(_iter_flat(x_kind, x_payload), _iter_flat(p_kind, p_payload))):
+        if (idx & 63) == 0:
             calc.check()
-        xv = calc.taken(values[0])
-        pv = calc.taken(values[1])
+        if isinstance(xv, FormulaError):
+            raise xv
+        if isinstance(pv, FormulaError):
+            raise pv
         xn = _as_target_number(xv)
         pn = _as_target_number(pv)
         if xn is not None and pn is not None:

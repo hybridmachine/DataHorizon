@@ -509,6 +509,54 @@ class FormatCodesErrorTests(unittest.TestCase):
         # Caching identity on parse_format_code
         self.assertIs(parse_format_code("#,##0.00"), parse_format_code("#,##0.00"))
 
+    def test_large_precision_and_scale_regression_no_invalid_operation(self):
+        """Regression tests for Finding #1: no unhandled decimal.InvalidOperation."""
+        from datahorizon.formulas.registry import load_module
+        from formulas.helpers import assert_formula_error, eval_formula
+
+        load_module("fn_text_format")
+        load_module("fn_text_ext")
+
+        # 1. Long fractional placeholder (>400 digits)
+        res1 = eval_formula('=TEXT(1, "0." & REPT("0", 450))')
+        self.assertEqual(res1, "1." + "0" * 450)
+
+        # 2. Large value with many percentage scaling factors
+        res2 = eval_formula('=TEXT(1e100, "0" & REPT("%", 200))')
+        self.assertEqual(res2, "1" + "0" * 500 + "%" * 200)
+
+        # 3. Scientific format with >400 fractional placeholders
+        res3 = eval_formula('=TEXT(1, "0." & REPT("0", 450) & "E+0")')
+        self.assertEqual(res3, "1." + "0" * 450 + "E+0")
+
+        # 4. Fixed-denominator fraction with >200-digit denominator
+        res4 = eval_formula('=TEXT(0.5, "#/" & REPT("9", 250))')
+        self.assertEqual(res4, "5" + "0" * 249 + "/" + "9" * 250)
+
+        # 5. Huge elapsed time serial (>80 digits)
+        res5 = eval_formula('=TEXT(1e80, "[h]:mm:ss")')
+        self.assertEqual(res5, "24" + "0" * 80 + ":00:00")
+
+        # Huge elapsed time without seconds (previously risked float OverflowError)
+        res6 = eval_formula('=TEXT(1e308, "[h]:mm")')
+        self.assertEqual(res6, "24" + "0" * 308 + ":00")
+
+        # Excessive placeholders / scaling factors / fixed denominator digits fail cleanly
+        assert_formula_error(self, '=TEXT(1, "0." & REPT("0", 2001))', "#VALUE!")
+        assert_formula_error(self, '=TEXT(1e100, "0" & REPT("%", 1001))', "#VALUE!")
+        assert_formula_error(self, '=TEXT(0.5, "#/" & REPT("9", 1001))', "#VALUE!")
+        # Combined decimal precision overflow maps cleanly to #NUM!
+        assert_formula_error(self, '=TEXT(1e308, "0." & REPT("0", 1900) & REPT("%", 1000))', "#NUM!")
+        # Direct format_codes API checks
+        with self.assertRaises(FormatCodeError):
+            parse_format_code("0." + "0" * 2001)
+        with self.assertRaises(FormatCodeError):
+            parse_format_code("0" + "%" * 1001)
+        with self.assertRaises(FormatCodeError):
+            parse_format_code("#/" + "9" * 1001)
+        with self.assertRaises(FormatRangeError):
+            format_value(1e308, "0." + "0" * 1900 + "%" * 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

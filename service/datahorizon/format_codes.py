@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from decimal import Context, Decimal, ROUND_HALF_UP, localcontext
+from decimal import Context, Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from fractions import Fraction
 from functools import lru_cache
 import math
@@ -65,6 +65,13 @@ _TIME_TOKEN_KINDS = frozenset({"hour", "minute", "second", "ampm", "subsec"})
 _ELAPSED_TOKEN_KINDS = frozenset({"elapsed_h", "elapsed_m", "elapsed_s"})
 _DATETIME_TOKEN_KINDS = _DATE_TOKEN_KINDS | _TIME_TOKEN_KINDS | _ELAPSED_TOKEN_KINDS
 _NUMERIC_TOKEN_KINDS = frozenset({"digit", "decimal", "comma", "percent", "exp", "slash"})
+
+# Resource / precision caps for custom numeric, scientific, fraction, and elapsed formats.
+_MAX_DIGIT_PLACEHOLDERS = 2_000
+_MAX_PERCENT_SCALE = 1_000
+_MAX_COMMA_SCALE = 1_000
+_MAX_FIXED_DEN_DIGITS = 1_000
+_MAX_DECIMAL_PREC = 4_000
 
 
 class FormatCodeError(ValueError):
@@ -504,9 +511,16 @@ def _parse_section(raw: str) -> ParsedSection:
 
     has_dt = has_date or has_time or has_elapsed
     has_exp = any(tok.kind == "exp" for tok in tokens)
-    has_digit = any(tok.kind == "digit" for tok in tokens)
-    has_percent = any(tok.kind == "percent" for tok in tokens)
+    digit_count = sum(1 for tok in tokens if tok.kind == "digit")
+    percent_count = sum(1 for tok in tokens if tok.kind == "percent")
+    has_digit = digit_count > 0
+    has_percent = percent_count > 0
     has_fraction = (not has_dt) and _is_fraction_section(tokens)
+
+    if digit_count > _MAX_DIGIT_PLACEHOLDERS:
+        raise FormatCodeError(f"Format section exceeds {_MAX_DIGIT_PLACEHOLDERS} digit placeholders")
+    if percent_count > _MAX_PERCENT_SCALE:
+        raise FormatCodeError(f"Format section exceeds {_MAX_PERCENT_SCALE} percentage scaling tokens")
 
     if has_dt and has_general:
         raise FormatCodeError("Cannot combine General with date/time tokens")
@@ -612,6 +626,8 @@ def _validate_fraction(tokens: list[Token]) -> None:
                 fixed_str.append(tok.value)
             else:
                 break
+        if len(fixed_str) > _MAX_FIXED_DEN_DIGITS:
+            raise FormatCodeError(f"Fixed fraction denominator exceeds {_MAX_FIXED_DEN_DIGITS} digits")
         if int("".join(fixed_str)) <= 0:
             raise FormatCodeError("Fixed fraction denominator must be positive")
 
@@ -925,18 +941,30 @@ def _render_number_section(section: ParsedSection, value: float, negative_sign: 
     scale_commas = int_scale + frac_scale
 
     frac_len = sum(1 for t in frac_tokens if t.kind == "digit")
+    if pct_count > _MAX_PERCENT_SCALE:
+        raise FormatRangeError(f"Format exceeds {_MAX_PERCENT_SCALE} percentage scaling tokens")
+    if scale_commas > _MAX_COMMA_SCALE:
+        raise FormatRangeError(f"Format exceeds {_MAX_COMMA_SCALE} comma scaling tokens")
+    if frac_len > _MAX_DIGIT_PLACEHOLDERS:
+        raise FormatRangeError(f"Format exceeds {_MAX_DIGIT_PLACEHOLDERS} fractional placeholders")
 
-    with localcontext(Context(prec=400)):
+    try:
         dec = Decimal(str(abs(value)))
-        if pct_count:
-            dec *= Decimal(100) ** pct_count
-        if scale_commas:
-            dec /= Decimal(1000) ** scale_commas
-        quant = Decimal(1).scaleb(-frac_len) if frac_len > 0 else Decimal(1)
-        rounded = dec.quantize(quant, rounding=ROUND_HALF_UP)
-        if rounded == 0:
-            rounded = Decimal(0)
-        fixed_str = f"{rounded:.{frac_len}f}"
+        exp_shift = 2 * pct_count - 3 * scale_commas
+        int_digits_est = max(0, dec.adjusted() + exp_shift) + 2 if dec != 0 else 2
+        prec = max(400, int_digits_est + frac_len + 60)
+        if prec > _MAX_DECIMAL_PREC:
+            raise FormatRangeError("Formatted number exceeds supported decimal precision")
+        with localcontext(Context(prec=prec)):
+            if exp_shift:
+                dec = dec.scaleb(exp_shift)
+            quant = Decimal(1).scaleb(-frac_len) if frac_len > 0 else Decimal(1)
+            rounded = dec.quantize(quant, rounding=ROUND_HALF_UP)
+            if rounded == 0:
+                rounded = Decimal(0)
+            fixed_str = f"{rounded:.{frac_len}f}"
+    except (InvalidOperation, OverflowError, ValueError) as error:
+        raise FormatRangeError(f"Formatted number exceeded supported range: {error}") from error
 
     if frac_len > 0:
         int_digits, frac_digits = fixed_str.split(".", 1)
@@ -986,41 +1014,49 @@ def _render_scientific_section(section: ParsedSection, value: float, negative_si
 
     # Engineering notation when >1 integer placeholders and at least one is '#' or '?'
     engineering = int_ph_count > 1 and any(ch in ("#", "?") for ch in int_placeholders)
+    if int_ph_count + frac_len > _MAX_DIGIT_PLACEHOLDERS:
+        raise FormatRangeError(f"Scientific format exceeds {_MAX_DIGIT_PLACEHOLDERS} digit placeholders")
 
-    with localcontext(Context(prec=400)):
-        dec = Decimal(str(abs(value)))
-        if dec == 0:
-            exponent = 0
-            mantissa = Decimal(0)
-        else:
-            raw_exp = dec.adjusted()  # floor(log10(dec))
-            if int_ph_count == 0:
-                exponent = raw_exp + 1
-            elif engineering:
-                exponent = (raw_exp // int_ph_count) * int_ph_count
+    try:
+        prec = max(400, int_ph_count + frac_len + 60)
+        if prec > _MAX_DECIMAL_PREC:
+            raise FormatRangeError("Scientific format exceeds supported decimal precision")
+        with localcontext(Context(prec=prec)):
+            dec = Decimal(str(abs(value)))
+            if dec == 0:
+                exponent = 0
+                mantissa = Decimal(0)
             else:
-                exponent = raw_exp - (int_ph_count - 1)
+                raw_exp = dec.adjusted()  # floor(log10(dec))
+                if int_ph_count == 0:
+                    exponent = raw_exp + 1
+                elif engineering:
+                    exponent = (raw_exp // int_ph_count) * int_ph_count
+                else:
+                    exponent = raw_exp - (int_ph_count - 1)
 
-            mantissa = dec.scaleb(-exponent)
-            quant = Decimal(1).scaleb(-frac_len) if frac_len > 0 else Decimal(1)
-            mantissa = mantissa.quantize(quant, rounding=ROUND_HALF_UP)
+                mantissa = dec.scaleb(-exponent)
+                quant = Decimal(1).scaleb(-frac_len) if frac_len > 0 else Decimal(1)
+                mantissa = mantissa.quantize(quant, rounding=ROUND_HALF_UP)
 
-            # Handle carry across boundary after rounding (e.g. 9.999 -> 10.00 -> 1.00E+01)
-            if int_ph_count == 0:
-                limit = Decimal(1)
-                step = 1
-            elif engineering:
-                limit = Decimal(10) ** int_ph_count
-                step = int_ph_count
-            else:
-                limit = Decimal(10) ** int_ph_count
-                step = 1
+                # Handle carry across boundary after rounding (e.g. 9.999 -> 10.00 -> 1.00E+01)
+                if int_ph_count == 0:
+                    limit = Decimal(1)
+                    step = 1
+                elif engineering:
+                    limit = Decimal(1).scaleb(int_ph_count)
+                    step = int_ph_count
+                else:
+                    limit = Decimal(1).scaleb(int_ph_count)
+                    step = 1
 
-            if mantissa >= limit:
-                mantissa = (mantissa.scaleb(-step)).quantize(quant, rounding=ROUND_HALF_UP)
-                exponent += step
+                if mantissa >= limit:
+                    mantissa = (mantissa.scaleb(-step)).quantize(quant, rounding=ROUND_HALF_UP)
+                    exponent += step
 
-        fixed_str = f"{mantissa:.{frac_len}f}"
+            fixed_str = f"{mantissa:.{frac_len}f}"
+    except (InvalidOperation, OverflowError, ValueError) as error:
+        raise FormatRangeError(f"Scientific formatting exceeded supported range: {error}") from error
 
     if frac_len > 0:
         int_digits, frac_digits = fixed_str.split(".", 1)
@@ -1082,6 +1118,7 @@ def _render_fraction_section(section: ParsedSection, value: float, negative_sign
     assert first_den is not None
     den_prefix = after_slash[:first_den]
     fixed_den: int | None = None
+    fixed_den_digits = 0
     if after_slash[first_den].kind == "const_digit":
         end_den = first_den
         fixed_chars: list[str] = []
@@ -1091,6 +1128,9 @@ def _render_fraction_section(section: ParsedSection, value: float, negative_sign
         ):
             fixed_chars.append(after_slash[end_den].value)
             end_den += 1
+        if len(fixed_chars) > _MAX_FIXED_DEN_DIGITS:
+            raise FormatRangeError(f"Fixed fraction denominator exceeds {_MAX_FIXED_DEN_DIGITS} digits")
+        fixed_den_digits = len(fixed_chars)
         fixed_den = int("".join(fixed_chars))
         den_tokens: list[Token] = []
         den_suffix = after_slash[end_den:]
@@ -1103,38 +1143,48 @@ def _render_fraction_section(section: ParsedSection, value: float, negative_sign
 
     num_phs = [t.value for t in num_tokens if t.kind == "digit"]
     den_phs = [t.value for t in den_tokens if t.kind == "digit"]
+    if int_scale > _MAX_COMMA_SCALE:
+        raise FormatRangeError(f"Fraction format exceeds {_MAX_COMMA_SCALE} comma scaling tokens")
 
-    with localcontext(Context(prec=200)):
-        dec_val = Decimal(str(abs(value)))
-        if int_scale:
-            dec_val /= Decimal(1000) ** int_scale
+    try:
+        dec_raw = Decimal(str(abs(value)))
+        exp_shift = -3 * int_scale
+        val_int_digits = max(0, dec_raw.adjusted() + exp_shift) + 2 if dec_raw != 0 else 2
+        den_digits = fixed_den_digits if fixed_den is not None else min(len(den_phs), 9)
+        prec = max(400, val_int_digits + den_digits + 60)
+        if prec > _MAX_DECIMAL_PREC:
+            raise FormatRangeError("Fraction formatting exceeds supported decimal precision")
+        with localcontext(Context(prec=prec)):
+            dec_val = dec_raw.scaleb(exp_shift) if exp_shift else dec_raw
 
-        if has_int_part:
-            whole = int(dec_val)  # floor since dec_val >= 0
-            frac_dec = dec_val - whole
-            if fixed_den is not None:
-                num = int((frac_dec * fixed_den).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-                den = fixed_den
-                if num >= den:
-                    whole += 1
-                    num = 0
+            if has_int_part:
+                whole = int(dec_val)  # floor since dec_val >= 0
+                frac_dec = dec_val - whole
+                if fixed_den is not None:
+                    num = int((frac_dec * fixed_den).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+                    den = fixed_den
+                    if num >= den:
+                        whole += 1
+                        num = 0
+                else:
+                    max_den = 10 ** min(len(den_phs), 9) - 1
+                    approx = Fraction(frac_dec).limit_denominator(max_den)
+                    num, den = approx.numerator, approx.denominator
+                    if num >= den:
+                        whole += 1
+                        num = 0
+                        den = 1
             else:
-                max_den = 10 ** min(len(den_phs), 9) - 1
-                approx = Fraction(frac_dec).limit_denominator(max_den)
-                num, den = approx.numerator, approx.denominator
-                if num >= den:
-                    whole += 1
-                    num = 0
-                    den = 1
-        else:
-            whole = None
-            if fixed_den is not None:
-                num = int((dec_val * fixed_den).quantize(Decimal(1), rounding=ROUND_HALF_UP))
-                den = fixed_den
-            else:
-                max_den = 10 ** min(len(den_phs), 9) - 1
-                approx = Fraction(dec_val).limit_denominator(max_den)
-                num, den = approx.numerator, approx.denominator
+                whole = None
+                if fixed_den is not None:
+                    num = int((dec_val * fixed_den).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+                    den = fixed_den
+                else:
+                    max_den = 10 ** min(len(den_phs), 9) - 1
+                    approx = Fraction(dec_val).limit_denominator(max_den)
+                    num, den = approx.numerator, approx.denominator
+    except (InvalidOperation, OverflowError, ValueError) as error:
+        raise FormatRangeError(f"Fraction formatting exceeded supported range: {error}") from error
 
     # Render integer part (if mixed)
     sep_text = _render_literal_tokens(tuple(sep_tokens))
@@ -1232,14 +1282,17 @@ def _render_datetime_section(section: ParsedSection, value: Any) -> str:
                 Decimal(clock.microsecond) / Decimal(1_000_000)
             )
             if section.has_seconds:
-                with localcontext(Context(prec=50)):
-                    quant = Decimal(1).scaleb(-subsec_digits) if subsec_digits > 0 else Decimal(1)
-                    rounded = raw_sec.quantize(quant, rounding=ROUND_HALF_UP)
-                    sec_int = int(rounded)
-                    frac_sec = rounded - sec_int
-                    carry_days, sec_int = divmod(sec_int, 86400)
-                    day_date = base_day + timedelta(days=carry_days)
-                    subsec_str = f"{frac_sec:.{subsec_digits}f}"[2:] if subsec_digits > 0 else ""
+                try:
+                    with localcontext(Context(prec=50)):
+                        quant = Decimal(1).scaleb(-subsec_digits) if subsec_digits > 0 else Decimal(1)
+                        rounded = raw_sec.quantize(quant, rounding=ROUND_HALF_UP)
+                        sec_int = int(rounded)
+                        frac_sec = rounded - sec_int
+                        carry_days, sec_int = divmod(sec_int, 86400)
+                        day_date = base_day + timedelta(days=carry_days)
+                        subsec_str = f"{frac_sec:.{subsec_digits}f}"[2:] if subsec_digits > 0 else ""
+                except (InvalidOperation, OverflowError, ValueError) as error:
+                    raise FormatRangeError(f"Date/time formatting exceeded supported range: {error}") from error
             else:
                 sec_int = int(raw_sec)
                 day_date = base_day
@@ -1257,15 +1310,18 @@ def _render_datetime_section(section: ParsedSection, value: Any) -> str:
         frac_days = serial - day_num
 
         if section.has_seconds:
-            with localcontext(Context(prec=50)):
-                raw_sec = Decimal(str(frac_days)) * Decimal(86400)
-                quant = Decimal(1).scaleb(-subsec_digits) if subsec_digits > 0 else Decimal(1)
-                rounded = raw_sec.quantize(quant, rounding=ROUND_HALF_UP)
-                sec_int = int(rounded)
-                frac_sec = rounded - sec_int
-                carry_days, sec_int = divmod(sec_int, 86400)
-                day_num += carry_days
-                subsec_str = f"{frac_sec:.{subsec_digits}f}"[2:] if subsec_digits > 0 else ""
+            try:
+                with localcontext(Context(prec=50)):
+                    raw_sec = Decimal(str(frac_days)) * Decimal(86400)
+                    quant = Decimal(1).scaleb(-subsec_digits) if subsec_digits > 0 else Decimal(1)
+                    rounded = raw_sec.quantize(quant, rounding=ROUND_HALF_UP)
+                    sec_int = int(rounded)
+                    frac_sec = rounded - sec_int
+                    carry_days, sec_int = divmod(sec_int, 86400)
+                    day_num += carry_days
+                    subsec_str = f"{frac_sec:.{subsec_digits}f}"[2:] if subsec_digits > 0 else ""
+            except (InvalidOperation, OverflowError, ValueError) as error:
+                raise FormatRangeError(f"Time formatting exceeded supported range: {error}") from error
         else:
             total_us = round(frac_days * DAY_US)
             carry_days, rem_us = divmod(total_us, DAY_US)
@@ -1307,18 +1363,26 @@ def _render_elapsed_section(section: ParsedSection, value: Any) -> str:
         if serial < 0:
             raise FormatValueError("Negative elapsed time cannot be formatted without a negative section")
 
-    if section.has_seconds:
-        with localcontext(Context(prec=80)):
-            raw_sec = Decimal(str(serial)) * Decimal(86400)
-            quant = Decimal(1).scaleb(-subsec_digits) if subsec_digits > 0 else Decimal(1)
-            rounded = raw_sec.quantize(quant, rounding=ROUND_HALF_UP)
-            total_sec = int(rounded)
-            frac_sec = rounded - total_sec
-            subsec_str = f"{frac_sec:.{subsec_digits}f}"[2:] if subsec_digits > 0 else ""
-    else:
-        total_us = round(serial * DAY_US)
-        total_sec = total_us // 1_000_000
-        subsec_str = ""
+    try:
+        dec_serial = Decimal(str(serial))
+        int_digits_est = max(0, dec_serial.adjusted() + 12) + 2 if dec_serial != 0 else 14
+        prec = max(80, int_digits_est + subsec_digits + 30)
+        if prec > _MAX_DECIMAL_PREC:
+            raise FormatRangeError("Elapsed time serial exceeds supported decimal precision")
+        with localcontext(Context(prec=prec)):
+            if section.has_seconds:
+                raw_sec = dec_serial * Decimal(86400)
+                quant = Decimal(1).scaleb(-subsec_digits) if subsec_digits > 0 else Decimal(1)
+                rounded = raw_sec.quantize(quant, rounding=ROUND_HALF_UP)
+                total_sec = int(rounded)
+                frac_sec = rounded - total_sec
+                subsec_str = f"{frac_sec:.{subsec_digits}f}"[2:] if subsec_digits > 0 else ""
+            else:
+                total_us = int((dec_serial * Decimal(DAY_US)).to_integral_value())
+                total_sec = total_us // 1_000_000
+                subsec_str = ""
+    except (InvalidOperation, OverflowError, ValueError) as error:
+        raise FormatRangeError(f"Elapsed time formatting exceeded supported range: {error}") from error
 
     elapsed_h = total_sec // 3600
     elapsed_m = total_sec // 60

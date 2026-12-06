@@ -809,6 +809,78 @@ class WorkbookDynamicArraySpillIntegrationTests(unittest.TestCase):
                 self.assertEqual(second[(3, 1)]["value"], 3)
                 self.assertEqual(second[(3, 1)]["kind"], "spilled")
 
+    def test_spilled_reverse_lookup_isref_hstack_callables_and_textsplit_longest_match(self):
+        from datahorizon.formulas.lambda_env import EtaFunctionValue, LambdaValue
+
+        # Finding #6: Spilled cells in reverse XLOOKUP/XMATCH + ISREF on B10#
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "rev_spill.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 100, 10)"},  # B10:B12 = 100, 110, 120
+                        {"row": 10, "col": 3, "source": "=SEQUENCE(3, 1, 1, 1)"},     # C10:C12 = 1, 2, 3
+                        {"row": 15, "col": 1, "source": '=XLOOKUP(110, B10:B12, C10:C12, "miss", 0, -1)'},
+                        {"row": 16, "col": 1, "source": "=XMATCH(110, B10:B12, 0, -1)"},
+                        {"row": 17, "col": 1, "source": '=XLOOKUP(110, B10#, C10#, "miss", 0, -1)'},
+                        {"row": 18, "col": 1, "source": "=XMATCH(110, B10#, 0, -1)"},
+                        {"row": 19, "col": 1, "source": "=ISREF(B10#)"},
+                        {"row": 20, "col": 1, "source": "=ISREF((B10:B12)#)"},
+                        # Horizontal spill reverse lookup
+                        {"row": 22, "col": 2, "source": "=SEQUENCE(1, 3, 100, 10)"},  # B22:D22
+                        {"row": 23, "col": 2, "source": "=SEQUENCE(1, 3, 1, 1)"},     # B23:D23
+                        {"row": 24, "col": 1, "source": '=XLOOKUP(110, B22:D22, B23:D23, "miss", 0, -1)'},
+                        {"row": 25, "col": 1, "source": "=XMATCH(110, B22:D22, 0, -1)"},
+                    ],
+                })
+                resp = book.read("Sheet1", {"r1": 10, "c1": 1, "r2": 25, "c2": 4})
+                by_coord = {(c["row"], c["col"]): c for c in resp["cells"]}
+                self.assertEqual(by_coord[(15, 1)]["value"], 2)
+                self.assertEqual(by_coord[(16, 1)]["value"], 2)
+                self.assertEqual(by_coord[(17, 1)]["value"], 2)
+                self.assertEqual(by_coord[(18, 1)]["value"], 2)
+                self.assertIs(by_coord[(19, 1)]["value"], True)
+                self.assertIs(by_coord[(20, 1)]["value"], False)
+                self.assertEqual(by_coord[(24, 1)]["value"], 2)
+                self.assertEqual(by_coord[(25, 1)]["value"], 2)
+
+        # Finding #9: HSTACK/VSTACK preserve EtaFunctionValue & LambdaValue
+        h_lam = eval_array("=HSTACK(LAMBDA(x,x+1), LAMBDA(x,x*2))")
+        self.assertIsInstance(h_lam, ArrayValue)
+        self.assertEqual(h_lam.shape, (1, 2))
+        self.assertTrue(all(isinstance(elem, LambdaValue) for elem in h_lam.rows[0]))
+
+        v_lam = eval_array("=VSTACK(LAMBDA(x,x+1), LAMBDA(x,x*2))")
+        self.assertIsInstance(v_lam, ArrayValue)
+        self.assertEqual(v_lam.shape, (2, 1))
+        self.assertTrue(all(isinstance(row[0], LambdaValue) for row in v_lam.rows))
+
+        h_eta = eval_array("=HSTACK(SUM, AVERAGE)")
+        self.assertEqual(h_eta.shape, (1, 2))
+        self.assertEqual([e.name for e in h_eta.rows[0]], ["SUM", "AVERAGE"])
+        self.assertTrue(all(isinstance(e, EtaFunctionValue) for e in h_eta.rows[0]))
+
+        # Non-stack array functions still reject bare callables
+        assert_formula_error(self, "=SORT(SUM)", "#NAME?")
+        assert_formula_error(self, "=SORT(LAMBDA(x, x))", "#CALC!")
+
+        # Finding #14: TEXTSPLIT longest-match multi-delimiter ordering
+        assert_array_equal(self, eval_array('=TEXTSPLIT("a--b", {"-", "--"})'), [["a", "b"]])
+        assert_array_equal(self, eval_array('=TEXTSPLIT("a--b-c", {"-", "--"})'), [["a", "b", "c"]])
+        assert_array_equal(self, eval_array('=TEXTSPLIT("a;;b;c", , {";", ";;"})'), [["a"], ["b"], ["c"]])
+        assert_array_equal(
+            self,
+            eval_array('=TEXTSPLIT("a--b;;c-d", {"-", "--"}, {";", ";;"})'),
+            [["a", "b"], ["c", "d"]],
+        )
+        assert_array_equal(
+            self,
+            eval_array('=TEXTSPLIT("aXXbXc", {"x", "xx"}, , FALSE, 1)'),
+            [["a", "b", "c"]],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

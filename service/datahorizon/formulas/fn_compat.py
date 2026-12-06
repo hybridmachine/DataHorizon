@@ -10,6 +10,7 @@ mathematical and statistical calculations to ``formulas/special.py`` and
 import math
 
 from ..temporal import Temporal, to_serial
+from .arrays import ArrayValue
 from .coercion import iter_numbers, to_bool, to_number
 from .errors import FormulaError
 from .evaluator import FORMULA_CELL_LIMIT, RangeValue
@@ -141,17 +142,19 @@ def _range_number_or_none(value) -> float | None:
 
 
 def _resolve_array_arg(calc, node, sheet):
-    """Resolve an array argument to ``('scope', scope, shape)`` or ``('scalar', value, (1, 1))``."""
+    """Resolve an array argument to ``('scope', scope, shape)``, ``('array', arr, shape)``, or ``('scalar', value, (1, 1))``."""
     kind = node[0]
     if kind == "error":
         raise FormulaError(node[1])
-    if kind in ("ref", "range", "union", "intersect"):
+    if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and node[1] == "#"):
         areas = calc.resolve_areas(node, sheet)
         if len(areas) != 1:
             raise FormulaError("#REF!", "3D or multi-area references are unsupported here")
         scope = areas[0]
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
     value = calc.evaluate(node, sheet)
+    if isinstance(value, ArrayValue):
+        return "array", value, value.shape
     if isinstance(value, RangeValue):
         scope = value.scope
         return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
@@ -164,15 +167,15 @@ def _resolve_array_arg(calc, node, sheet):
 
 
 def _extract_paired_arrays(calc, node1, node2, sheet) -> tuple[list[float], list[float]]:
-    """Extract aligned numeric pairs from two equal-shaped arrays/references/scalars."""
+    """Extract aligned numeric pairs from two equal-sized arrays/references/scalars."""
     k1, v1, s1 = _resolve_array_arg(calc, node1, sheet)
     k2, v2, s2 = _resolve_array_arg(calc, node2, sheet)
-    if s1 != s2:
+    if s1[0] * s1[1] != s2[0] * s2[1]:
         raise FormulaError("#N/A", "Paired ranges must have the same dimensions")
 
     xs: list[float] = []
     ys: list[float] = []
-    if k1 == "scope" and k2 == "scope":
+    if k1 == "scope" and k2 == "scope" and s1 == s2:
         for _, values in calc.aligned([v1, v2]):
             calc.check()
             a = calc.taken(values[0])
@@ -184,13 +187,20 @@ def _extract_paired_arrays(calc, node1, node2, sheet) -> tuple[list[float], list
                 ys.append(nb)
         return xs, ys
 
-    raw1 = calc.cell(v1[0], v1[1], v1[2]) if k1 == "scope" else v1
-    raw2 = calc.cell(v2[0], v2[1], v2[2]) if k2 == "scope" else v2
-    na = _range_number_or_none(raw1)
-    nb = _range_number_or_none(raw2)
-    if na is not None and nb is not None:
-        xs.append(na)
-        ys.append(nb)
+    def _iter_flat(kind_tag, obj):
+        if kind_tag == "scope":
+            return calc.range_values(obj, empty=True)
+        if kind_tag == "array":
+            return obj.iter_flat()
+        return (obj,)
+
+    for raw1, raw2 in zip(_iter_flat(k1, v1), _iter_flat(k2, v2)):
+        calc.check()
+        na = _range_number_or_none(raw1)
+        nb = _range_number_or_none(raw2)
+        if na is not None and nb is not None:
+            xs.append(na)
+            ys.append(nb)
     return xs, ys
 
 
@@ -420,17 +430,30 @@ def fn_chitest(calc, args, sheet):
         expected_grid.append([1.0] * cols)
 
     valid_pairs = 0
-    for idx, values in calc.aligned([v_a, v_e]):
-        calc.check()
-        va = calc.taken(values[0])
-        ve = calc.taken(values[1])
-        na = _range_number_or_none(va)
-        ne = _range_number_or_none(ve)
-        if na is not None and ne is not None:
-            r, c = divmod(idx, cols)
-            actual_grid[r][c] = na
-            expected_grid[r][c] = ne
-            valid_pairs += 1
+    if k_a == "scope" and k_e == "scope":
+        for idx, values in calc.aligned([v_a, v_e]):
+            calc.check()
+            va = calc.taken(values[0])
+            ve = calc.taken(values[1])
+            na = _range_number_or_none(va)
+            ne = _range_number_or_none(ve)
+            if na is not None and ne is not None:
+                r, c = divmod(idx, cols)
+                actual_grid[r][c] = na
+                expected_grid[r][c] = ne
+                valid_pairs += 1
+    else:
+        iter_a = calc.range_values(v_a, empty=True) if k_a == "scope" else v_a.iter_flat()
+        iter_e = calc.range_values(v_e, empty=True) if k_e == "scope" else v_e.iter_flat()
+        for idx, (va, ve) in enumerate(zip(iter_a, iter_e)):
+            calc.check()
+            na = _range_number_or_none(va)
+            ne = _range_number_or_none(ve)
+            if na is not None and ne is not None:
+                r, c = divmod(idx, cols)
+                actual_grid[r][c] = na
+                expected_grid[r][c] = ne
+                valid_pairs += 1
 
     if valid_pairs == 0:
         raise FormulaError("#DIV/0!", "CHITEST requires at least one numeric pair")

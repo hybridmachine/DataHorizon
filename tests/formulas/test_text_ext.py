@@ -4,7 +4,9 @@
 from contextlib import closing
 from pathlib import Path
 import tempfile
+import time
 import unittest
+import uuid
 
 from datahorizon.engine import Workbook
 from datahorizon.formulas.registry import REGISTRY, load_module
@@ -183,6 +185,30 @@ class TextExtTests(unittest.TestCase):
         _assert_err(self, '=REGEXTEST("abc","(a*)*")', "#LIMIT!")
         _assert_err(self, "=REGEXTEST(\"abc\",B1)", "#LIMIT!", {"B1": "a" * 1025})
 
+    def test_regex_redos_hardening_regression(self):
+        """Regression tests for Finding #2: ReDoS patterns fail fast (<0.05s) with #LIMIT!."""
+        redos_formulas = [
+            '=REGEXTEST(REPT("a", 38) & "!", "[a-z]*[a-z]*[a-z]*[a-z]*[a-z]*[a-z]*c")',
+            '=REGEXEXTRACT(REPT("a", 29) & "!", "(a|aa)+b")',
+            '=REGEXREPLACE(REPT("a", 29) & "!", "(a|aa)+b", "x")',
+            '=REGEXTEST(REPT("a", 30) & "!", "[a-z]*[a-z]*[a-z]*c")',
+            '=REGEXTEST(REPT("a", 30) & "!", "([a-z]*)([a-z]*)([a-z]*)c")',
+            '=REGEXTEST(REPT("a", 30) & "!", "\\w+a\\w+a\\w+a\\w+b")',
+            '=REGEXTEST(REPT("a", 30) & "!", "((a|aa))+b")',
+            '=REGEXTEST(REPT("a", 30) & "!", "(a|A)+b", 1)',
+        ]
+        for formula in redos_formulas:
+            with self.subTest(formula=formula):
+                t0 = time.perf_counter()
+                _assert_err(self, formula, "#LIMIT!")
+                elapsed = time.perf_counter() - t0
+                self.assertLess(elapsed, 0.05, f"ReDoS guard too slow ({elapsed:.4f}s) for {formula}")
+
+        # Safe patterns remain allowed
+        self.assertIs(_eval('=REGEXTEST("cat","(?:cat|dog)")'), True)
+        self.assertIs(_eval('=REGEXTEST("ababa","([ab])+")'), True)
+        self.assertIs(_eval('=REGEXTEST("ababa","(a|b)+")'), True)
+
     def test_regexextract(self):
         self.assertEqual(_eval('=REGEXEXTRACT("Order-2026-AB","[0-9]+")'), "2026")
         self.assertEqual(_eval('=REGEXEXTRACT("Order-2026-AB","ab",0,1)'), "AB")
@@ -311,6 +337,42 @@ class TextExtTests(unittest.TestCase):
         _assert_err(self, "=ARRAYTOTEXT(B1:B1)", "#CYCLE!", {"B1": "=B1"})
         # Bounded incremental check on huge whole-column range
         _assert_err(self, "=ARRAYTOTEXT(B:B)", "#LIMIT!")
+
+        # ArrayValue literals and spill references (B10#)
+        load_module("fn_dynamic_arrays")
+        self.assertEqual(_eval("=ARRAYTOTEXT({1,2;3,4}, 1)"), "{1,2;3,4}")
+        self.assertEqual(_eval("=ARRAYTOTEXT({1,2;3,4}, 0)"), "1, 2, 3, 4")
+        self.assertEqual(_eval('=ARRAYTOTEXT({1,"a";TRUE,#DIV/0!}, 1)'), '{1,"a";TRUE,#DIV/0!}')
+        self.assertEqual(_eval('=ARRAYTOTEXT({1,"a";TRUE,#DIV/0!})'), "1, a, TRUE, #DIV/0!")
+        self.assertEqual(
+            _eval("=ARRAYTOTEXT(B10#)", {"B10": "=SEQUENCE(1,3,100,10)"}),
+            "100, 110, 120",
+        )
+        self.assertEqual(
+            _eval("=ARRAYTOTEXT(B10#, 1)", {"B10": "=SEQUENCE(1,3,100,10)"}),
+            "{100,110,120}",
+        )
+        self.assertEqual(
+            _eval("=ARRAYTOTEXT(B10#, 1)", {"B10": "=SEQUENCE(2,2,1,1)"}),
+            "{1,2;3,4}",
+        )
+
+        # End-to-end Workbook integration with spill reference B10#
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "arraytotext_spill.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 10, "col": 2, "source": "=SEQUENCE(1,3,100,10)"},
+                        {"row": 1, "col": 1, "source": "=ARRAYTOTEXT(B10#)"},
+                        {"row": 2, "col": 1, "source": "=ARRAYTOTEXT(B10#, 1)"},
+                    ],
+                })
+                cells_out = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r2": 10, "c2": 5})["cells"]}
+                self.assertEqual(cells_out[(1, 1)]["value"], "100, 110, 120")
+                self.assertEqual(cells_out[(2, 1)]["value"], "{100,110,120}")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ from .coercion import (
     scalar_text,
     to_number,
 )
+from .arrays import ArrayValue
 from .errors import CELL_ERRORS, FormulaError
 from .evaluator import RangeValue
 from .refs import ReferenceValue
@@ -243,56 +244,214 @@ def _thai_int_words(n: int) -> str:
     return "".join(parts)
 
 
-def _read_quantifier_repeat(pattern: str, pos: int) -> tuple[bool, int]:
-    """Return (is_repeating_gt1, next_pos) if pattern[pos] starts a quantifier."""
+def _read_quantifier(pattern: str, pos: int) -> tuple[bool, bool, bool, int]:
+    """Return (is_repeating_gt1, is_unbounded, is_optional, next_pos) for a quantifier at pos."""
     if pos >= len(pattern):
-        return False, pos
+        return False, False, False, pos
     ch = pattern[pos]
-    if ch in ("*", "+"):
+    if ch == "*":
         nxt = pos + 1
         if nxt < len(pattern) and pattern[nxt] in ("?", "+"):
             nxt += 1
-        return True, nxt
+        return True, True, True, nxt
+    if ch == "+":
+        nxt = pos + 1
+        if nxt < len(pattern) and pattern[nxt] in ("?", "+"):
+            nxt += 1
+        return True, True, False, nxt
     if ch == "?":
         nxt = pos + 1
         if nxt < len(pattern) and pattern[nxt] in ("?", "+"):
             nxt += 1
-        return False, nxt
+        return False, False, True, nxt
     if ch == "{":
-        m = re.match(r"\{(\d+)(?:,(\d*))?\}([?+]?)", pattern[pos:])
-        if m:
-            lo = int(m.group(1))
+        m = re.match(r"\{(\d*)(?:,(\d*))?\}([?+]?)", pattern[pos:])
+        if m and (m.group(1) or m.group(2)):
+            lo = int(m.group(1)) if m.group(1) else 0
             hi_raw = m.group(2)
             if hi_raw is None:
                 is_rep = lo > 1
+                is_unbounded = False
             elif hi_raw == "":
                 is_rep = True
+                is_unbounded = True
             else:
                 is_rep = int(hi_raw) > 1
-            return is_rep, pos + m.end()
-    return False, pos
+                is_unbounded = False
+            return is_rep, is_unbounded, lo == 0, pos + m.end()
+    return False, False, False, pos
 
 
-def _validate_regex_safety(pattern: str) -> None:
-    """Guard against oversized patterns and nested-quantifier catastrophic backtracking."""
+def _read_quantifier_repeat(pattern: str, pos: int) -> tuple[bool, int]:
+    """Return (is_repeating_gt1, next_pos) if pattern[pos] starts a quantifier."""
+    is_rep, _, _, nxt = _read_quantifier(pattern, pos)
+    return is_rep, nxt
+
+
+class _RegexFrame:
+    __slots__ = (
+        "has_inner_rep",
+        "has_backref",
+        "has_alt",
+        "has_unsafe_alt",
+        "branch_tokens",
+        "adj_run",
+        "last_adj_kind",
+        "first_adj_kind",
+        "is_pure_adj",
+        "is_lookaround",
+    )
+
+    def __init__(self, *, is_lookaround: bool = False) -> None:
+        self.has_inner_rep = False
+        self.has_backref = False
+        self.has_alt = False
+        self.has_unsafe_alt = False
+        self.branch_tokens: list[list[str | None]] = [[]]
+        self.adj_run = 0
+        self.last_adj_kind: str | tuple[str, str] | None = None
+        self.first_adj_kind: str | tuple[str, str] | None = None
+        self.is_pure_adj = True
+        self.is_lookaround = is_lookaround
+
+
+def _regex_atoms_overlap(
+    left: str | tuple[str, str] | None,
+    right: str | tuple[str, str] | None,
+) -> bool:
+    if left is None or right is None:
+        return False
+    if left == "broad" or right == "broad":
+        return True
+    return left == right
+
+
+def _validate_regex_safety(pattern: str, *, case_insensitive: bool = False) -> None:
+    """Guard against oversized patterns, nested quantifiers, repeated alternations, and ReDoS."""
     if len(pattern) > _MAX_REGEX_PATTERN_LEN:
         raise FormulaError("#LIMIT!", f"Regex pattern exceeds {_MAX_REGEX_PATTERN_LEN} characters")
 
-    # Stack entries: [has_inner_repeating_quantifier, has_backref]
-    stack: list[list[bool]] = [[False, False]]
-    unbounded_wildcards = 0
+    stack: list[_RegexFrame] = [_RegexFrame()]
+    ignore_case = case_insensitive
+    broad_unbounded = 0
+    lit_unbounded: dict[str, int] = {}
     pos = 0
     n = len(pattern)
+
+    def _record_atom(
+        atom_kind: str | tuple[str, str],
+        *,
+        is_rep: bool,
+        is_unbounded: bool,
+        is_optional: bool,
+        has_quant: bool,
+        lit_char: str | None = None,
+    ) -> None:
+        nonlocal broad_unbounded
+        frame = stack[-1]
+        if lit_char is not None and not has_quant:
+            frame.branch_tokens[-1].append(lit_char)
+        else:
+            frame.branch_tokens[-1].append(None)
+
+        if is_rep:
+            frame.has_inner_rep = True
+
+        if is_unbounded:
+            if atom_kind == "broad":
+                broad_unbounded += 1
+                if broad_unbounded >= 4:
+                    raise FormulaError(
+                        "#LIMIT!",
+                        "Regex pattern contains excessive unbounded quantifiers",
+                    )
+                norm_kind: str | tuple[str, str] = "broad"
+            else:
+                ch = atom_kind[1]
+                key = ch.casefold() if ignore_case else ch
+                lit_unbounded[key] = lit_unbounded.get(key, 0) + 1
+                if lit_unbounded[key] >= 4:
+                    raise FormulaError(
+                        "#LIMIT!",
+                        "Regex pattern contains excessive unbounded quantifiers on overlapping atoms",
+                    )
+                norm_kind = ("lit", key)
+
+            if frame.adj_run > 0 and _regex_atoms_overlap(frame.last_adj_kind, norm_kind):
+                frame.adj_run += 1
+            else:
+                frame.adj_run = 1
+                if frame.is_pure_adj and frame.first_adj_kind is None:
+                    frame.first_adj_kind = norm_kind
+            frame.last_adj_kind = norm_kind
+            if frame.adj_run >= 3:
+                raise FormulaError(
+                    "#LIMIT!",
+                    "Regex pattern contains excessive adjacent unbounded quantifiers",
+                )
+        elif not is_optional:
+            frame.adj_run = 0
+            frame.last_adj_kind = None
+            frame.is_pure_adj = False
 
     while pos < n:
         ch = pattern[pos]
         if ch == "\\":
-            if pos + 1 < n and pattern[pos + 1].isdigit() and pattern[pos + 1] != "0":
-                stack[-1][1] = True
-            pos += 2
-            is_rep, pos = _read_quantifier_repeat(pattern, pos)
-            if is_rep:
-                stack[-1][0] = True
+            if pos + 1 >= n:
+                pos += 1
+                continue
+            esc = pattern[pos + 1]
+            if esc.isdigit() and esc != "0":
+                stack[-1].has_backref = True
+                pos += 2
+                q_start = pos
+                is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+                _record_atom(
+                    "broad",
+                    is_rep=is_rep,
+                    is_unbounded=is_unbounded,
+                    is_optional=is_optional,
+                    has_quant=(pos > q_start),
+                )
+                continue
+            if esc in ("b", "B", "A", "Z"):
+                stack[-1].branch_tokens[-1].append(None)
+                pos += 2
+                continue
+            if esc in ("d", "D", "w", "W", "s", "S"):
+                pos += 2
+                q_start = pos
+                is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+                _record_atom(
+                    "broad",
+                    is_rep=is_rep,
+                    is_unbounded=is_unbounded,
+                    is_optional=is_optional,
+                    has_quant=(pos > q_start),
+                )
+                continue
+            if esc == "x" and pos + 4 <= n:
+                lit_tok = pattern[pos : pos + 4]
+                pos += 4
+            elif esc == "u" and pos + 6 <= n:
+                lit_tok = pattern[pos : pos + 6]
+                pos += 6
+            elif esc == "U" and pos + 10 <= n:
+                lit_tok = pattern[pos : pos + 10]
+                pos += 10
+            else:
+                lit_tok = esc
+                pos += 2
+            q_start = pos
+            is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+            _record_atom(
+                ("lit", lit_tok),
+                is_rep=is_rep,
+                is_unbounded=is_unbounded,
+                is_optional=is_optional,
+                has_quant=(pos > q_start),
+                lit_char=lit_tok,
+            )
             continue
         if ch == "[":
             pos += 1
@@ -307,12 +466,19 @@ def _validate_regex_safety(pattern: str) -> None:
                     pos += 1
             if pos < n:
                 pos += 1
-            is_rep, pos = _read_quantifier_repeat(pattern, pos)
-            if is_rep:
-                stack[-1][0] = True
+            q_start = pos
+            is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+            _record_atom(
+                "broad",
+                is_rep=is_rep,
+                is_unbounded=is_unbounded,
+                is_optional=is_optional,
+                has_quant=(pos > q_start),
+            )
             continue
         if ch == "(":
             pos += 1
+            is_lookaround = False
             if pos < n and pattern[pos] == "?":
                 pos += 1
                 if pos < n and pattern[pos] == "#":
@@ -328,67 +494,172 @@ def _validate_regex_safety(pattern: str) -> None:
                         end = pattern.find(")", pos + 2)
                         if end == -1:
                             break
-                        stack[-1][1] = True
+                        stack[-1].has_backref = True
                         pos = end + 1
-                        is_rep, pos = _read_quantifier_repeat(pattern, pos)
-                        if is_rep:
-                            stack[-1][0] = True
+                        q_start = pos
+                        is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+                        _record_atom(
+                            "broad",
+                            is_rep=is_rep,
+                            is_unbounded=is_unbounded,
+                            is_optional=is_optional,
+                            has_quant=(pos > q_start),
+                        )
                         continue
                     if pos + 1 < n and pattern[pos + 1] == "<":
                         end = pattern.find(">", pos + 2)
                         if end != -1:
                             pos = end + 1
-                elif pos < n and pattern[pos] in (":", "=", "!"):
+                elif pos < n and pattern[pos] == ":":
+                    pos += 1
+                elif pos < n and pattern[pos] in ("=", "!"):
+                    is_lookaround = True
                     pos += 1
                 elif pos + 1 < n and pattern[pos] == "<" and pattern[pos + 1] in ("=", "!"):
+                    is_lookaround = True
                     pos += 2
-            stack.append([False, False])
+                elif pos < n and pattern[pos] in "aiLmsux-":
+                    flag_start = pos
+                    while pos < n and pattern[pos] in "aiLmsux-":
+                        pos += 1
+                    flags_part = pattern[flag_start:pos]
+                    enabled_flags = flags_part.split("-", 1)[0]
+                    if "i" in enabled_flags:
+                        ignore_case = True
+                    if pos < n and pattern[pos] == ")":
+                        pos += 1
+                        continue
+                    if pos < n and pattern[pos] == ":":
+                        pos += 1
+            stack.append(_RegexFrame(is_lookaround=is_lookaround))
+            continue
+        if ch == "|":
+            frame = stack[-1]
+            frame.has_alt = True
+            frame.branch_tokens.append([])
+            frame.adj_run = 0
+            frame.last_adj_kind = None
+            frame.is_pure_adj = False
+            pos += 1
             continue
         if ch == ")":
             pos += 1
             if len(stack) > 1:
-                inner_rep, inner_backref = stack.pop()
+                child = stack.pop()
             else:
-                inner_rep, inner_backref = False, False
-            is_rep, pos = _read_quantifier_repeat(pattern, pos)
+                child = _RegexFrame()
+            group_unsafe_alt = child.has_unsafe_alt
+            if child.has_alt and not group_unsafe_alt:
+                seen_chars: set[str] = set()
+                for branch in child.branch_tokens:
+                    if len(branch) != 1 or branch[0] is None:
+                        group_unsafe_alt = True
+                        break
+                    key = branch[0].casefold() if ignore_case else branch[0]
+                    if key in seen_chars:
+                        group_unsafe_alt = True
+                        break
+                    seen_chars.add(key)
+
+            q_start = pos
+            is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
             if is_rep:
-                if inner_rep or inner_backref:
+                if child.has_inner_rep or child.has_backref:
                     raise FormulaError(
                         "#LIMIT!",
                         "Regex pattern rejected due to nested quantifiers or repeated backreferences",
                     )
-                stack[-1][0] = True
-            elif inner_rep:
-                stack[-1][0] = True
-            if inner_backref:
-                stack[-1][1] = True
+                if group_unsafe_alt:
+                    raise FormulaError(
+                        "#LIMIT!",
+                        "Regex pattern rejected due to repeated alternation",
+                    )
+
+            parent = stack[-1]
+            parent.branch_tokens[-1].append(None)
+            if is_rep or child.has_inner_rep:
+                parent.has_inner_rep = True
+            if child.has_backref:
+                parent.has_backref = True
+            if group_unsafe_alt:
+                parent.has_unsafe_alt = True
+
+            if is_unbounded:
+                broad_unbounded += 1
+                if broad_unbounded >= 4:
+                    raise FormulaError(
+                        "#LIMIT!",
+                        "Regex pattern contains excessive unbounded quantifiers",
+                    )
+                if parent.adj_run > 0 and _regex_atoms_overlap(parent.last_adj_kind, "broad"):
+                    parent.adj_run += 1
+                else:
+                    parent.adj_run = 1
+                    if parent.is_pure_adj and parent.first_adj_kind is None:
+                        parent.first_adj_kind = "broad"
+                parent.last_adj_kind = "broad"
+                if parent.adj_run >= 3:
+                    raise FormulaError(
+                        "#LIMIT!",
+                        "Regex pattern contains excessive adjacent unbounded quantifiers",
+                    )
+            elif child.is_lookaround:
+                pass
+            elif child.is_pure_adj and child.adj_run > 0:
+                if parent.adj_run > 0 and _regex_atoms_overlap(parent.last_adj_kind, child.first_adj_kind):
+                    parent.adj_run += child.adj_run
+                else:
+                    parent.adj_run = child.adj_run
+                    if parent.is_pure_adj and parent.first_adj_kind is None:
+                        parent.first_adj_kind = child.first_adj_kind
+                parent.last_adj_kind = child.last_adj_kind
+                if parent.adj_run >= 3:
+                    raise FormulaError(
+                        "#LIMIT!",
+                        "Regex pattern contains excessive adjacent unbounded quantifiers",
+                    )
+            elif not is_optional:
+                parent.adj_run = child.adj_run
+                parent.last_adj_kind = child.last_adj_kind if child.adj_run > 0 else None
+                parent.is_pure_adj = False
             continue
         if ch == ".":
             pos += 1
-            is_rep, pos = _read_quantifier_repeat(pattern, pos)
-            if is_rep:
-                stack[-1][0] = True
-                unbounded_wildcards += 1
-                if unbounded_wildcards >= 6:
-                    raise FormulaError(
-                        "#LIMIT!",
-                        "Regex pattern contains excessive unbounded wildcard quantifiers",
-                    )
+            q_start = pos
+            is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+            _record_atom(
+                "broad",
+                is_rep=is_rep,
+                is_unbounded=is_unbounded,
+                is_optional=is_optional,
+                has_quant=(pos > q_start),
+            )
+            continue
+        if ch in ("^", "$"):
+            stack[-1].branch_tokens[-1].append(None)
+            pos += 1
             continue
         if ch in ("*", "+", "?", "{"):
             # Bare quantifier (syntax error will be caught by re.compile)
             pos += 1
             continue
         pos += 1
-        is_rep, pos = _read_quantifier_repeat(pattern, pos)
-        if is_rep:
-            stack[-1][0] = True
+        q_start = pos
+        is_rep, is_unbounded, is_optional, pos = _read_quantifier(pattern, pos)
+        _record_atom(
+            ("lit", ch),
+            is_rep=is_rep,
+            is_unbounded=is_unbounded,
+            is_optional=is_optional,
+            has_quant=(pos > q_start),
+            lit_char=ch,
+        )
 
 
 def _compile_regex(pattern: str, case_sensitivity: int) -> re.Pattern:
     if case_sensitivity not in (0, 1):
         raise FormulaError("#VALUE!", "case_sensitivity must be 0 (case-sensitive) or 1 (case-insensitive)")
-    _validate_regex_safety(pattern)
+    _validate_regex_safety(pattern, case_insensitive=(case_sensitivity == 1))
     flags = re.IGNORECASE if case_sensitivity == 1 else 0
     try:
         return re.compile(pattern, flags)
@@ -575,6 +846,8 @@ def _text_before_after(calc, args, sheet: str, *, after: bool):
 
 def _format_scalar_for_totext(value, strict: bool) -> str:
     if isinstance(value, FormulaError):
+        if value.code not in CELL_ERRORS:
+            raise value
         return value.code
     if value is None:
         return ""
@@ -1308,6 +1581,7 @@ def fn_arraytotext(calc, args, sheet):
 
     arg = args[0]
     scope = None
+    array_val: ArrayValue | None = None
     if arg[0] in ("range", "union", "intersect"):
         scope = calc.range_geometry(arg, sheet)
     else:
@@ -1323,14 +1597,23 @@ def fn_arraytotext(calc, args, sheet):
             if len(evaluated.areas) != 1:
                 raise FormulaError("#VALUE!", "ARRAYTOTEXT requires a single rectangular range or scalar")
             scope = evaluated.areas[0]
+        elif isinstance(evaluated, ArrayValue):
+            array_val = evaluated
         else:
             item = _format_scalar_for_totext(evaluated, strict=strict)
             result = "{" + item + "}" if strict else item
             calc.text_work(result)
             return bounded_text(result)
 
-    _, r1, c1, r2, c2 = scope
-    width = c2 - c1 + 1
+    if array_val is not None:
+        width = array_val.width
+        cell_iter = array_val.iter_flat()
+    else:
+        assert scope is not None
+        _, r1, c1, r2, c2 = scope
+        width = c2 - c1 + 1
+        cell_iter = calc.range_values(scope, empty=True)
+
     parts: list[str] = ["{"] if strict else []
     chars = 1 if strict else 0
     byte_count = 1 if strict else 0
@@ -1341,7 +1624,7 @@ def fn_arraytotext(calc, args, sheet):
 
     col_idx = 0
     row_idx = 0
-    for cell_val in calc.range_values(scope, empty=True):
+    for cell_val in cell_iter:
         calc.check()
         if col_idx > 0:
             parts.append(col_sep)

@@ -47,15 +47,54 @@ _REF_END_KINDS = frozenset(("ref", "colref", "rowref"))
 _REF_START_KINDS = frozenset(("ref", "colref", "rowref"))
 
 
-def _is_unquoted_3d_cell_prefix(text: str) -> str | None:
-    """If ``text`` has an unquoted ``first:last!body`` prefix where ``first`` is a cell address, return ``first``."""
+def _is_unquoted_3d_cell_prefix(
+    text: str,
+    *,
+    kind: str = "ref",
+    adjacent_to_colon: bool = False,
+) -> tuple[str, str] | None:
+    """Disambiguate unquoted ``first:last!body`` when ``first`` is a range endpoint rather than a 3D sheet.
+
+    Returns ``(endpoint_kind, first)`` when ``text`` should split before ``:last!body``, else ``None``.
+    """
     if "!" not in text or text.startswith("'"):
         return None
     prefix, _ = text.rsplit("!", 1)
     if ":" not in prefix:
         return None
     first, _ = prefix.split(":", 1)
-    return first if is_cell_address(first) else None
+    if is_cell_address(first):
+        return ("ref", first)
+    if not adjacent_to_colon:
+        if kind == "colref" and is_valid_col(first):
+            return ("colref", first)
+        if kind == "rowref" and is_valid_row(first):
+            return ("rowref", first)
+    return None
+
+
+def _is_callable_node(node) -> bool:
+    """Return True when ``node`` can evaluate to a callable (LAMBDA, curried call_expr, or branch returning one)."""
+    kind = node[0]
+    if kind == "call_expr":
+        return True
+    if kind == "call":
+        fn, args = node[1], node[2]
+        if fn == "LAMBDA":
+            return True
+        if fn == "LET":
+            return bool(args) and _is_callable_node(args[-1])
+        if fn in ("IF", "CHOOSE"):
+            return any(_is_callable_node(arg) for arg in args[1:])
+        if fn in ("IFERROR", "IFNA"):
+            return any(_is_callable_node(arg) for arg in args)
+        if fn == "IFS":
+            return any(_is_callable_node(arg) for arg in args[1::2])
+        if fn == "SWITCH":
+            return any(_is_callable_node(arg) for arg in args[2::2]) or (
+                len(args) >= 4 and len(args) % 2 == 0 and _is_callable_node(args[-1])
+            )
+    return False
 
 
 class Parser:
@@ -79,13 +118,18 @@ class Parser:
             tok_end = match.end(kind)
             had_space = tok_start > pos
 
-            # Disambiguate `A1:Other!B2` where unquoted `A1:Other!` looks like a 3D sheet prefix.
+            # Disambiguate `A1:Other!B2` / `A:Sheet2!C` where unquoted `first:last!` looks like a 3D sheet prefix.
             if kind in ("ref", "colref", "rowref"):
-                cell_first = _is_unquoted_3d_cell_prefix(val)
-                if cell_first is not None:
-                    kind = "ref"
-                    val = cell_first
-                    tok_end = tok_start + len(cell_first)
+                preceded_by_colon = bool(raw and raw[-1][0] == "op" and raw[-1][1] == ":")
+                followed_by_colon = stripped[match.end():].lstrip().startswith(":")
+                split = _is_unquoted_3d_cell_prefix(
+                    val,
+                    kind=kind,
+                    adjacent_to_colon=preceded_by_colon or followed_by_colon,
+                )
+                if split is not None:
+                    kind, val = split
+                    tok_end = tok_start + len(val)
                     pos = tok_end
                 else:
                     pos = match.end()
@@ -271,13 +315,27 @@ class Parser:
         postfix_depth = depth
         while True:
             next_kind, next_val = self.tokens[self.pos]
-            # Postfix dynamic call: e.g. LAMBDA(x, x*2)(5) or (LAMBDA(x, x+1))(5)
-            if next_kind == "op" and next_val == "(" and (callable_primary or node[0] in ("call", "call_expr")):
+            # Postfix dynamic call: e.g. LAMBDA(x, x*2)(5), LAMBDA(x, x+1) (5), or (LAMBDA(x, x+1)) (5)
+            is_direct_call = (
+                next_kind == "op"
+                and next_val == "("
+                and (callable_primary or node[0] in ("call", "call_expr"))
+            )
+            is_spaced_call = (
+                next_kind == "op"
+                and next_val == " "
+                and self.pos + 1 < len(self.tokens)
+                and self.tokens[self.pos + 1] == ("op", "(")
+                and _is_callable_node(node)
+            )
+            if is_direct_call or is_spaced_call:
                 if 55 < minimum:
                     break
                 postfix_depth += 1
                 if postfix_depth > 128:
                     raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
+                if is_spaced_call:
+                    self.take()  # consume " "
                 self.take()  # consume "("
                 args = self._parse_arg_list(postfix_depth)
                 node = ("call_expr", node, args)

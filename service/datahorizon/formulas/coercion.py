@@ -6,7 +6,9 @@ import math
 import re
 
 from ..temporal import Temporal, from_serial, to_serial
+from .arrays import ArrayValue
 from .errors import CELL_ERRORS, FormulaError
+from .refs import ReferenceValue
 
 NUMBER_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z")
 MAX_TEXT_CHARACTERS = 32767
@@ -208,14 +210,11 @@ def iter_numbers_a(calc, args, sheet):
 
 
 def extract_paired_numbers(calc, y_node, x_node, sheet):
-    """Stream aligned (y, x) finite numeric pairs from two same-shaped ranges or scalars.
+    """Stream aligned (y, x) finite numeric pairs from two same-sized ranges, arrays, or scalars.
 
-    Raises #N/A if the two ranges have different shapes. Propagates errors from either
-    side; skips positions where either side is blank, Boolean, or Text.
+    Raises #N/A if the two inputs have different element counts/shapes. Propagates errors from
+    either side; skips positions where either side is blank, Boolean, or Text.
     """
-    def _is_ref_like(node):
-        return node[0] in ("ref", "range", "union", "intersect")
-
     def _to_numeric_pair_val(val):
         if isinstance(val, FormulaError):
             raise val
@@ -231,16 +230,35 @@ def extract_paired_numbers(calc, y_node, x_node, sheet):
             return 0.0 if val == 0 else float(val)
         return None
 
-    y_ref = _is_ref_like(y_node)
-    x_ref = _is_ref_like(x_node)
-    if y_ref and x_ref:
-        y_scope = calc.range_geometry(y_node, sheet)
-        x_scope = calc.range_geometry(x_node, sheet)
-        y_shape = (y_scope[3] - y_scope[1] + 1, y_scope[4] - y_scope[2] + 1)
-        x_shape = (x_scope[3] - x_scope[1] + 1, x_scope[4] - x_scope[2] + 1)
-        if y_shape != x_shape:
-            raise FormulaError("#N/A", "Paired ranges must have the same dimensions")
-        for _, values in calc.aligned([y_scope, x_scope]):
+    def _resolve_source(node):
+        kind = node[0]
+        if kind == "error":
+            raise FormulaError(node[1])
+        if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and node[1] == "#"):
+            scope = calc.range_geometry(node, sheet)
+            return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
+        val = calc.evaluate(node, sheet)
+        if isinstance(val, ArrayValue):
+            return "array", val, val.shape
+        if isinstance(val, ReferenceValue):
+            if len(val.areas) != 1:
+                raise FormulaError("#REF!", "3D or multi-area ranges are unsupported here")
+            scope = val.areas[0]
+            return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
+        if isinstance(val, list) and hasattr(val, "scope"):
+            scope = val.scope
+            return "scope", scope, (scope[3] - scope[1] + 1, scope[4] - scope[2] + 1)
+        val = calc.deref_scalar(val)
+        return "scalar", val, (1, 1)
+
+    y_kind, y_obj, y_shape = _resolve_source(y_node)
+    x_kind, x_obj, x_shape = _resolve_source(x_node)
+
+    if y_shape[0] * y_shape[1] != x_shape[0] * x_shape[1]:
+        raise FormulaError("#N/A", "Paired ranges must have the same dimensions")
+
+    if y_kind == "scope" and x_kind == "scope" and y_shape == x_shape:
+        for _, values in calc.aligned([y_obj, x_obj]):
             calc.check()
             yv = calc.taken(values[0])
             xv = calc.taken(values[1])
@@ -250,10 +268,17 @@ def extract_paired_numbers(calc, y_node, x_node, sheet):
                 yield yn, xn
         return
 
-    # Scalar or mixed scalar + 1x1 range fallback
-    yv = calc.scalar_value(y_node, sheet) if not y_ref else calc.deref_scalar(calc.evaluate(y_node, sheet))
-    xv = calc.scalar_value(x_node, sheet) if not x_ref else calc.deref_scalar(calc.evaluate(x_node, sheet))
-    yn = _to_numeric_pair_val(yv)
-    xn = _to_numeric_pair_val(xv)
-    if yn is not None and xn is not None:
-        yield yn, xn
+    def _iter_flat(kind, obj):
+        if kind == "scope":
+            return calc.range_values(obj, empty=True)
+        if kind == "array":
+            return obj.iter_flat()
+        return (obj,)
+
+    for idx, (yv, xv) in enumerate(zip(_iter_flat(y_kind, y_obj), _iter_flat(x_kind, x_obj))):
+        if (idx & 63) == 0:
+            calc.check()
+        yn = _to_numeric_pair_val(yv)
+        xn = _to_numeric_pair_val(xv)
+        if yn is not None and xn is not None:
+            yield yn, xn

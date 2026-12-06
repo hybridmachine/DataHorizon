@@ -602,6 +602,7 @@ _APPLE_LE20_CRITERIA_INPUTS = _DB_TABLE_INPUTS + [
     ),
     category="Database",
     example=('=DAVERAGE(B1:C5,"Yield",E1:E2)', 20, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -622,6 +623,7 @@ def fn_daverage(calc, args, sheet):
     ),
     category="Database",
     example=('=DCOUNT(B1:C5,"Yield",E1:E2)', 3, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -642,6 +644,7 @@ def fn_dcount(calc, args, sheet):
     ),
     category="Database",
     example=('=DCOUNTA(B1:C5,"Tree",E1:E2)', 3, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -662,6 +665,7 @@ def fn_dcounta(calc, args, sheet):
     ),
     category="Database",
     example=('=DGET(B1:C5,"Yield",E1:E2)', 15, _PEAR_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -682,6 +686,7 @@ def fn_dget(calc, args, sheet):
     ),
     category="Database",
     example=('=DMAX(B1:C5,"Yield",E1:E2)', 30, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -702,6 +707,7 @@ def fn_dmax(calc, args, sheet):
     ),
     category="Database",
     example=('=DMIN(B1:C5,"Yield",E1:E2)', 10, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -722,6 +728,7 @@ def fn_dmin(calc, args, sheet):
     ),
     category="Database",
     example=('=DPRODUCT(B1:C5,"Yield",E1:E2)', 6000, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -742,6 +749,7 @@ def fn_dproduct(calc, args, sheet):
     ),
     category="Database",
     example=('=DSTDEV(B1:C5,"Yield",E1:E2)', 10, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -762,6 +770,7 @@ def fn_dstdev(calc, args, sheet):
     ),
     category="Database",
     example=('=DSTDEVP(B1:C5,"Yield",E1:F2)', 5, _APPLE_LE20_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -782,6 +791,7 @@ def fn_dstdevp(calc, args, sheet):
     ),
     category="Database",
     example=('=DSUM(B1:C5,"Yield",E1:E2)', 60, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -802,6 +812,7 @@ def fn_dsum(calc, args, sheet):
     ),
     category="Database",
     example=('=DVAR(B1:C5,"Yield",E1:E2)', 100, _APPLE_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )
@@ -822,6 +833,7 @@ def fn_dvar(calc, args, sheet):
     ),
     category="Database",
     example=('=DVARP(B1:C5,"Yield",E1:F2)', 25, _APPLE_LE20_CRITERIA_INPUTS),
+    dynamic_precedents=True,
     takes_refs=True,
     array_lifting=False,
 )

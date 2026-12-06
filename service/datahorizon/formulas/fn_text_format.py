@@ -75,6 +75,8 @@ def fn_text(calc, args, sheet):
         parsed = parse_format_code(fmt_text)
     except FormatCodeError as error:
         raise FormulaError("#VALUE!", str(error)) from error
+    except FormatRangeError as error:
+        raise FormulaError("#NUM!", str(error)) from error
 
     # In Excel TEXT(), numeric strings coerce to numbers for non-text formats.
     if type(value) is str and parsed.kind != "text" and fmt_text != "":

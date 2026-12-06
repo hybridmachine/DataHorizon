@@ -195,6 +195,8 @@ def _decode_scanned_cell(calc, target, row, col, stored):
         value = calc.result((target, row, col))
     elif item["kind"] == "unmaintained":
         value = FormulaError("#REF!", UNMAINTAINED_MESSAGE)
+    elif item["kind"] in ("blank", "null") and (target, row, col) in calc.spilled_cells:
+        value = calc.spilled_cells[(target, row, col)][1]
     else:
         value = item["value"]
     if isinstance(value, FormulaError):
@@ -209,6 +211,31 @@ def _iter_vector_forward(calc, scope):
         yield (col - c1 if is_row else row - r1), val
 
 
+def _merge_reverse_band(calc, target, band_items, spill_items, *, is_row: bool, r1: int, c1: int):
+    bi = len(band_items) - 1
+    si = len(spill_items) - 1
+    seen = 0
+    while bi >= 0 or si >= 0:
+        seen += 1
+        if seen % 256 == 0:
+            calc.check()
+        if bi >= 0 and (
+            si < 0 or (band_items[bi][0], band_items[bi][1]) >= (spill_items[si][0], spill_items[si][1])
+        ):
+            row, col, stored = band_items[bi]
+            bi -= 1
+            if si >= 0 and (spill_items[si][0], spill_items[si][1]) == (row, col):
+                si -= 1
+            yield (col - c1 if is_row else row - r1), _decode_scanned_cell(calc, target, row, col, stored)
+        else:
+            sr, sc, sval = spill_items[si]
+            si -= 1
+            calc.charge(1)
+            if isinstance(sval, FormulaError):
+                raise sval
+            yield (sc - c1 if is_row else sr - r1), sval
+
+
 def _iter_vector_reverse(calc, scope):
     target, r1, c1, r2, c2 = scope
     is_row = r1 == r2
@@ -221,26 +248,19 @@ def _iter_vector_reverse(calc, scope):
             col = c1 + idx if is_row else c1
             yield idx, calc.cell(target, row, col)
         return
-    seen = 0
     if is_row:
         calc.check()
         band_items = list(calc.scan(target, r1, c1, r1, c2))
-        for row, col, stored in reversed(band_items):
-            seen += 1
-            if seen % 256 == 0:
-                calc.check()
-            yield col - c1, _decode_scanned_cell(calc, target, row, col, stored)
+        spill_items = calc._spilled_in_rect(target, r1, c1, r1, c2) if calc.spills else []
+        yield from _merge_reverse_band(calc, target, band_items, spill_items, is_row=True, r1=r1, c1=c1)
         return
     band_end = r2
     while band_end >= r1:
         calc.check()
         band_start = max(r1, band_end - SCAN_ROWS + 1)
         band_items = list(calc.scan(target, band_start, c1, band_end, c2))
-        for row, col, stored in reversed(band_items):
-            seen += 1
-            if seen % 256 == 0:
-                calc.check()
-            yield row - r1, _decode_scanned_cell(calc, target, row, col, stored)
+        spill_items = calc._spilled_in_rect(target, band_start, c1, band_end, c2) if calc.spills else []
+        yield from _merge_reverse_band(calc, target, band_items, spill_items, is_row=False, r1=r1, c1=c1)
         band_end = band_start - 1
 
 

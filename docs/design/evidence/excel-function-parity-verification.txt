@@ -244,3 +244,33 @@ B. Legacy Test Expectations Updated for Newly Implemented Functions (6 modules):
 
 Final non-socket regression status across all 170 test modules (26 tests/formulas/
 + 144 top-level tests/): 0 failures, 0 non-socket errors.
+
+
+================================================================================
+ADDENDUM 2 — PR #155 DEEP REVIEW & HARDENING VERIFICATION (December 5, 2026)
+================================================================================
+
+All 14 verified findings (5 P0, 8 P1, 1 P2) from the deep review of PR #155
+were fixed with dedicated regression tests:
+  - P0 #1: Decimal precision/exponent bounds and exception handling in
+    format_codes.py and fn_text_format.py (TEXT/FIXED/DOLLAR/BAHTTEXT).
+  - P0 #2: ReDoS hardening in _validate_regex_safety (fn_text_ext.py) against
+    overlapping alternations and chained broad character-class quantifiers.
+  - P0 #3 & #5: Deterministic sheet spill preparation, eager spill-candidate
+    tracking with zero extra scans on narrow reads, spill-anchor invalidation
+    roots, failed-spill unstorable marking, summary()/read_workbook() spill
+    inclusion, and skipping spilled cells in formulas-mode XLSX/ODS exports.
+  - P0 #4: dynamic_precedents=True on all 12 database D* functions.
+  - P1 #6–#13: Spilled-cell & B10# support in lookup/math/stats/compat/info
+    functions; top-level multi-cell INDEX/OFFSET spilling; HSTACK/VSTACK
+    eta/lambda support for GROUPBY; PIVOTBY col_sort_order header offset fix;
+    strict range-endpoint reference parsing for A1:INDEX(...); parser fixes for
+    whitespace before dynamic calls and cross-sheet whole-axis ranges;
+    formula_admission/interchange/ods alignment with Phase 0–6 syntax.
+  - P2 #14: Longest-first delimiter sorting in TEXTSPLIT.
+
+Post-review verification (Python 3.14.10, CALCULATION_VERSION = 8, 495 functions):
+  - tests/formulas/ (26 modules):                                515 / 515 OK
+  - Core engine/calc/store/freshness/structure/refs/streamed:    273 / 273 OK
+  - Interchange, ODS, degrade, and follow-on (incl. 6 REST):     123 / 123 OK
+  - Total post-review verified:                                  911 / 911 OK

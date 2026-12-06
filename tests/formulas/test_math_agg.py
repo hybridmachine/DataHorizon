@@ -609,6 +609,63 @@ class AggregateTests(unittest.TestCase):
             sheets=["Sheet1", "Sheet2"],
         )
 
+    def test_spilled_cells_spill_refs_and_array_values_in_subtotal_aggregate_sumproduct_sumx(self):
+        # Finding #6: Spilled cells & B10# in SUBTOTAL and AGGREGATE + ArrayValue in AGGREGATE
+        with tempfile.TemporaryDirectory() as temp, closing(
+            Workbook(Path(temp) / "agg_spill.dhwb", create=True)
+        ) as book:
+            book.mutate({
+                "action": "edit",
+                "operation_id": "spill-agg",
+                "expected_state": book.state(),
+                "cells": [
+                    # Formulas placed above the spill anchor
+                    {"row": 1, "col": 1, "source": "=SUBTOTAL(9, B10:B12)"},
+                    {"row": 2, "col": 1, "source": "=AGGREGATE(9, 0, B10:B12)"},
+                    {"row": 3, "col": 1, "source": "=SUBTOTAL(9, B10#)"},
+                    {"row": 4, "col": 1, "source": "=AGGREGATE(9, 0, B10#)"},
+                    # Spill anchors
+                    {"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 100, 10)"},  # B10:B12 = 100, 110, 120
+                    {"row": 10, "col": 3, "source": "=SEQUENCE(3, 1, 1, 1)"},     # C10:C12 = 1, 2, 3
+                    # Formulas placed below the spill anchor
+                    {"row": 15, "col": 1, "source": "=SUBTOTAL(9, B10:B12)"},
+                    {"row": 16, "col": 1, "source": "=AGGREGATE(9, 0, B10:B12)"},
+                    {"row": 17, "col": 1, "source": "=SUBTOTAL(9, B10#)"},
+                    {"row": 18, "col": 1, "source": "=AGGREGATE(9, 0, B10#)"},
+                    {"row": 19, "col": 1, "source": "=SUMPRODUCT(B10#, C10#)"},
+                    {"row": 20, "col": 1, "source": "=SUMXMY2(B10#, C10#)"},
+                ],
+            })
+            resp = book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 21, "c2": 3})
+            by_coord = {(c["row"], c["col"]): c for c in resp["cells"]}
+            for r in (1, 2, 3, 4, 15, 16, 17, 18):
+                self.assertEqual(by_coord[(r, 1)]["value"], 330.0, f"Row {r}")
+            # 100*1 + 110*2 + 120*3 = 680
+            self.assertEqual(by_coord[(19, 1)]["value"], 680.0)
+            # (100-1)^2 + (110-2)^2 + (120-3)^2 = 9801 + 11664 + 13689 = 35154
+            self.assertEqual(by_coord[(20, 1)]["value"], 35154.0)
+
+        # ArrayValue in AGGREGATE (while SUBTOTAL still requires references)
+        self.assertEqual(eval_formula("=AGGREGATE(15, 4, {3,1,2}, 1)"), 1.0)
+        self.assertEqual(eval_formula("=AGGREGATE(14, 4, {3,1,2}, 1)"), 3.0)
+        self.assertEqual(eval_formula("=AGGREGATE(9, 6, {10, #DIV/0!, 20})"), 30.0)
+        assert_formula_error(self, "=AGGREGATE(9, 4, {10, #DIV/0!, 20})", "#DIV/0!")
+        assert_formula_error(self, "=SUBTOTAL(9, {1, 2, 3})", "#VALUE!")
+
+        # Finding #7: ArrayValue in SUMPRODUCT and SUMX*
+        self.assertEqual(eval_formula("=SUMPRODUCT({1,2,3}, {4,5,6})"), 32.0)
+        self.assertEqual(eval_formula("=SUMPRODUCT(B1:B3, {4;5;6})", {"B1": 1, "B2": 2, "B3": 3}), 32.0)
+        self.assertEqual(eval_formula("=SUMPRODUCT({2}, {5})"), 10.0)
+        assert_formula_error(self, "=SUMPRODUCT({1,2}, {1,2,3})", "#VALUE!")
+        assert_formula_error(self, "=SUMPRODUCT({0, 1}, {#DIV/0!, 2})", "#DIV/0!")
+
+        self.assertEqual(eval_formula("=SUMX2MY2({3,4}, {1,2})"), 20.0)
+        self.assertEqual(eval_formula("=SUMX2PY2({3,4}, {1,2})"), 30.0)
+        self.assertEqual(eval_formula("=SUMXMY2({3,4}, {1,2})"), 8.0)
+        self.assertEqual(eval_formula("=SUMXMY2(B1:B2, {1;2})", {"B1": 3, "B2": 4}), 8.0)
+        assert_formula_error(self, "=SUMX2MY2({3,4}, {1,2,3})", "#N/A")
+        assert_formula_error(self, "=SUMXMY2({3, #N/A}, {1, 2})", "#N/A")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 import math
 
 from ..temporal import Temporal, to_serial
+from .arrays import ArrayValue
 from .coercion import iter_numbers, to_bool, to_int_trunc, to_number
 from .errors import FormulaError
 from .evaluator import FORMULA_CELL_LIMIT, RangeValue
@@ -131,16 +132,18 @@ def _pair_number(val) -> float | None:
 
 
 def _resolve_scope_or_scalar(calc, node, sheet):
-    """Return ``('scope', scope_tuple)`` for a single-area reference/range or ``('scalar', value)``."""
+    """Return ``('scope', scope_tuple)``, ``('array', ArrayValue)``, or ``('scalar', value)``."""
     kind = node[0]
     if kind == "error":
         raise FormulaError(node[1])
-    if kind in ("ref", "range", "union", "intersect"):
+    if kind in ("ref", "range", "union", "intersect") or (kind == "unary" and node[1] == "#"):
         areas = calc.resolve_areas(node, sheet)
         if len(areas) != 1:
             raise FormulaError("#VALUE!", "Multi-area or 3D ranges are not supported here")
         return "scope", areas[0]
     value = calc.evaluate(node, sheet)
+    if isinstance(value, ArrayValue):
+        return "array", value
     if isinstance(value, RangeValue):
         return "scope", value.scope
     if isinstance(value, ReferenceValue):
@@ -1174,49 +1177,46 @@ def fn_t_test(calc, args, sheet):
     # Paired t-test (kind == 1): positional alignment with equal cell count
     k1, v1 = _resolve_scope_or_scalar(calc, args[0], sheet)
     k2, v2 = _resolve_scope_or_scalar(calc, args[1], sheet)
+
+    def _shape_of(kind_tag, obj):
+        if kind_tag == "scope":
+            return (obj[3] - obj[1] + 1, obj[4] - obj[2] + 1)
+        if kind_tag == "array":
+            return obj.shape
+        return (1, 1)
+
+    shape1 = _shape_of(k1, v1)
+    shape2 = _shape_of(k2, v2)
+    area1 = shape1[0] * shape1[1]
+    area2 = shape2[0] * shape2[1]
+    if area1 != area2:
+        raise FormulaError("#N/A", "Paired T.TEST requires ranges with the same number of data points")
+
     xs: list[float] = []
     ys: list[float] = []
-    if k1 == "scope" and k2 == "scope":
-        shape1 = (v1[3] - v1[1] + 1, v1[4] - v1[2] + 1)
-        shape2 = (v2[3] - v2[1] + 1, v2[4] - v2[2] + 1)
-        if shape1 == shape2:
-            for _, values in calc.aligned([v1, v2]):
-                calc.check()
-                a_num = _pair_number(calc.taken(values[0]))
-                b_num = _pair_number(calc.taken(values[1]))
-                if a_num is not None and b_num is not None:
-                    xs.append(a_num)
-                    ys.append(b_num)
-        else:
-            area1 = shape1[0] * shape1[1]
-            area2 = shape2[0] * shape2[1]
-            if area1 != area2:
-                raise FormulaError("#N/A", "Paired T.TEST requires ranges with the same number of data points")
-            for a_raw, b_raw in zip(calc.range_values(v1, empty=True), calc.range_values(v2, empty=True)):
-                calc.check()
-                a_num = _pair_number(a_raw)
-                b_num = _pair_number(b_raw)
-                if a_num is not None and b_num is not None:
-                    xs.append(a_num)
-                    ys.append(b_num)
-    elif k1 == "scope" or k2 == "scope":
-        scope = v1 if k1 == "scope" else v2
-        scalar = v2 if k1 == "scope" else v1
-        area = (scope[3] - scope[1] + 1) * (scope[4] - scope[2] + 1)
-        if area != 1:
-            raise FormulaError("#N/A", "Paired T.TEST requires ranges with the same number of data points")
-        s_raw = next(calc.range_values(scope, empty=True))
-        a_num = _pair_number(s_raw)
-        b_num = _pair_number(scalar)
-        if a_num is not None and b_num is not None:
-            xs.append(a_num)
-            ys.append(b_num)
+    if k1 == "scope" and k2 == "scope" and shape1 == shape2:
+        for _, values in calc.aligned([v1, v2]):
+            calc.check()
+            a_num = _pair_number(calc.taken(values[0]))
+            b_num = _pair_number(calc.taken(values[1]))
+            if a_num is not None and b_num is not None:
+                xs.append(a_num)
+                ys.append(b_num)
     else:
-        a_num = _pair_number(v1)
-        b_num = _pair_number(v2)
-        if a_num is not None and b_num is not None:
-            xs.append(a_num)
-            ys.append(b_num)
+        def _iter_flat(kind_tag, obj):
+            if kind_tag == "scope":
+                return calc.range_values(obj, empty=True)
+            if kind_tag == "array":
+                return obj.iter_flat()
+            return (obj,)
+
+        for a_raw, b_raw in zip(_iter_flat(k1, v1), _iter_flat(k2, v2)):
+            calc.check()
+            a_num = _pair_number(a_raw)
+            b_num = _pair_number(b_raw)
+            if a_num is not None and b_num is not None:
+                xs.append(a_num)
+                ys.append(b_num)
 
     return ttest_pvalue(xs, ys, tails, 1, check=calc.check)
 
@@ -1263,7 +1263,7 @@ def fn_f_test(calc, args, sheet):
 def fn_chisq_test(calc, args, sheet):
     k1, v1 = _resolve_scope_or_scalar(calc, args[0], sheet)
     k2, v2 = _resolve_scope_or_scalar(calc, args[1], sheet)
-    if k1 != "scope" or k2 != "scope":
+    if k1 == "scalar" or k2 == "scalar":
         # Propagate any scalar error, then reject 1x1 / non-range shape with #N/A.
         if k1 == "scalar" and isinstance(v1, FormulaError):
             raise v1
@@ -1271,10 +1271,8 @@ def fn_chisq_test(calc, args, sheet):
             raise v2
         raise FormulaError("#N/A", "CHISQ.TEST requires two same-shaped ranges with more than one cell")
 
-    rows = v1[3] - v1[1] + 1
-    cols = v1[4] - v1[2] + 1
-    rows2 = v2[3] - v2[1] + 1
-    cols2 = v2[4] - v2[2] + 1
+    rows, cols = (v1[3] - v1[1] + 1, v1[4] - v1[2] + 1) if k1 == "scope" else v1.shape
+    rows2, cols2 = (v2[3] - v2[1] + 1, v2[4] - v2[2] + 1) if k2 == "scope" else v2.shape
     if (rows, cols) != (rows2, cols2):
         raise FormulaError("#N/A", "CHISQ.TEST actual and expected ranges must have the same dimensions")
     if rows == 1 and cols == 1:
@@ -1294,15 +1292,28 @@ def fn_chisq_test(calc, args, sheet):
         expected.append([1.0] * cols)
 
     valid_pairs = 0
-    for index, values in calc.aligned([v1, v2]):
-        calc.check()
-        a_num = _pair_number(calc.taken(values[0]))
-        e_num = _pair_number(calc.taken(values[1]))
-        if a_num is not None and e_num is not None:
-            r_idx, c_idx = divmod(index, cols)
-            actual[r_idx][c_idx] = a_num
-            expected[r_idx][c_idx] = e_num
-            valid_pairs += 1
+    if k1 == "scope" and k2 == "scope":
+        for index, values in calc.aligned([v1, v2]):
+            calc.check()
+            a_num = _pair_number(calc.taken(values[0]))
+            e_num = _pair_number(calc.taken(values[1]))
+            if a_num is not None and e_num is not None:
+                r_idx, c_idx = divmod(index, cols)
+                actual[r_idx][c_idx] = a_num
+                expected[r_idx][c_idx] = e_num
+                valid_pairs += 1
+    else:
+        iter1 = calc.range_values(v1, empty=True) if k1 == "scope" else v1.iter_flat()
+        iter2 = calc.range_values(v2, empty=True) if k2 == "scope" else v2.iter_flat()
+        for index, (a_raw, e_raw) in enumerate(zip(iter1, iter2)):
+            calc.check()
+            a_num = _pair_number(a_raw)
+            e_num = _pair_number(e_raw)
+            if a_num is not None and e_num is not None:
+                r_idx, c_idx = divmod(index, cols)
+                actual[r_idx][c_idx] = a_num
+                expected[r_idx][c_idx] = e_num
+                valid_pairs += 1
 
     if valid_pairs == 0:
         raise FormulaError("#DIV/0!", "CHISQ.TEST requires at least one numeric actual/expected pair")

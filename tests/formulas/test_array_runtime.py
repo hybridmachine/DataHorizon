@@ -2,12 +2,17 @@
 """Stage 6A dynamic array runtime, broadcasting, spill engine, lexical LAMBDA/eta, and Workbook tests."""
 
 from contextlib import closing
+import base64
+import io
 from pathlib import Path
 import tempfile
 import unittest
 import uuid
+import zipfile
 
-from datahorizon.engine import Workbook
+from datahorizon.engine import EngineError, Workbook
+from datahorizon.interchange import local_formula, xlsx_export, xlsx_preview
+from datahorizon.ods import native_to_ods, ods_export, ods_preview
 from datahorizon.formulas.arrays import (
     MAX_SPILL_CELLS,
     ArrayValue,
@@ -552,6 +557,276 @@ class WorkbookSpillIntegrationTests(unittest.TestCase):
                 self.assertNotIn("spill_origin", resp[(3, 1)])
                 self.assertEqual(resp[(3, 1)]["value"], 3.0)
                 self.assertEqual(book.store.result((book.sheet("Sheet1"), 3, 1)), (True, 3.0))
+
+    def test_spill_cache_safety_outside_anchor_viewport_and_cross_sheet(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "spill_cache.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 1, "col": 1, "source": "=B11+1"},
+                        {"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 100, 10)"},
+                    ],
+                })
+                # Reading ONLY A1:A1 (outside B10 anchor) must prepare B10 first and NOT poison dh_calc_results.
+                a1 = book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"]
+                self.assertEqual(len(a1), 1)
+                self.assertEqual(a1[0]["value"], 111.0)
+                sheet1_id = book.sheet("Sheet1")
+                self.assertEqual(book.store.result((sheet1_id, 1, 1)), (False, None))
+
+                # Reading ONLY spilled cells B11:B12 (outside B10 anchor) must return both spilled cells.
+                spilled_only = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r1": 11, "c1": 2, "r2": 12, "c2": 2})["cells"]}
+                self.assertEqual(sorted(spilled_only), [(11, 2), (12, 2)])
+                self.assertEqual(spilled_only[(11, 2)]["kind"], "spilled")
+                self.assertEqual(spilled_only[(11, 2)]["value"], 110)
+                self.assertEqual(spilled_only[(11, 2)]["spill_origin"], "B10")
+                self.assertEqual(spilled_only[(12, 2)]["kind"], "spilled")
+                self.assertEqual(spilled_only[(12, 2)]["value"], 120)
+                self.assertEqual(spilled_only[(12, 2)]["spill_origin"], "B10")
+
+                # Cross-sheet spill consumer reading Sheet2!B11 without touching Sheet2 directly.
+                book.mutate({
+                    "action": "sheet_add",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "name": "Sheet2",
+                })
+                book.mutate({
+                    "action": "edit",
+                    "sheet": "Sheet2",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [{"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 200, 5)"}],
+                })
+                book.mutate({
+                    "action": "edit",
+                    "sheet": "Sheet1",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [{"row": 2, "col": 1, "source": "=Sheet2!B11+1"}],
+                })
+                a2 = book.read("Sheet1", {"r1": 2, "c1": 1, "r2": 2, "c2": 1})["cells"]
+                self.assertEqual(a2[0]["value"], 206.0)
+                self.assertEqual(book.store.result((sheet1_id, 2, 1)), (False, None))
+
+    def test_obstructed_spill_and_scalar_to_spill_transition_never_serve_stale_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "spill_transition.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 1, "col": 1, "source": "=B11+1"},
+                        {"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 100, 10)"},
+                        {"row": 12, "col": 2, "source": "blocker"},
+                    ],
+                })
+                sheet_id = book.sheet("Sheet1")
+                # B12 obstructs B10, so A1 reads blank B11 -> 1.0, and must NOT be cached.
+                self.assertEqual(book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"][0]["value"], 1.0)
+                self.assertEqual(book.store.result((sheet_id, 1, 1)), (False, None))
+
+                # Clear B12 (not a static precedent of A1): A1 must now see spilled 110 -> 111.0.
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [{"row": 12, "col": 2, "source": ""}],
+                })
+                self.assertEqual(book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"][0]["value"], 111.0)
+
+                # Scalar-to-spill transition controlled by C1.
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 1, "col": 3, "source": "FALSE"},
+                        {"row": 10, "col": 2, "source": "=IF(C1, SEQUENCE(3, 1, 100, 10), 10)"},
+                    ],
+                })
+                self.assertEqual(book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"][0]["value"], 1.0)
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [{"row": 1, "col": 3, "source": "TRUE"}],
+                })
+                self.assertEqual(book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"][0]["value"], 111.0)
+
+    def test_summary_read_workbook_and_xlsx_ods_exports_for_spilled_cells(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "spill_export.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [{"row": 10, "col": 2, "source": "=SEQUENCE(3, 1, 100, 10)"}],
+                })
+                # Summary over anchor + spilled cells
+                full_sum = book.summary("Sheet1", {"r1": 10, "c1": 2, "r2": 12, "c2": 2})
+                self.assertEqual(full_sum["count"], 3)
+                self.assertEqual(full_sum["numeric_count"], 3)
+                self.assertEqual(full_sum["sum"], 330.0)
+                self.assertEqual(full_sum["average"], 110.0)
+
+                # Summary over spilled cells only (excluding anchor B10)
+                spilled_sum = book.summary("Sheet1", {"r1": 11, "c1": 2, "r2": 12, "c2": 2})
+                self.assertEqual(spilled_sum["count"], 2)
+                self.assertEqual(spilled_sum["numeric_count"], 2)
+                self.assertEqual(spilled_sum["sum"], 230.0)
+                self.assertEqual(spilled_sum["average"], 115.0)
+
+                # read_workbook includes spilled cells
+                wb_snap = book.read_workbook()
+                by_coord = {(c["row"], c["col"]): c for c in wb_snap["sheets"][0]["cells"]}
+                self.assertEqual(sorted(by_coord), [(10, 2), (11, 2), (12, 2)])
+                self.assertEqual(by_coord[(10, 2)]["value"], 100)
+                self.assertEqual(by_coord[(11, 2)]["kind"], "spilled")
+                self.assertEqual(by_coord[(11, 2)]["value"], 110)
+                self.assertEqual(by_coord[(12, 2)]["kind"], "spilled")
+                self.assertEqual(by_coord[(12, 2)]["value"], 120)
+
+                # XLSX values export writes B10, B11, B12
+                x_vals = xlsx_export(wb_snap, {"mode": "values"})
+                x_vals_prev = xlsx_preview({"file_base64": x_vals["file_base64"], "mode": "values"})
+                x_vals_map = {(c["row"], c["col"]): c["source"] for c in x_vals_prev["cells"]}
+                self.assertEqual(x_vals_map, {(10, 2): "100", (11, 2): "110", (12, 2): "120"})
+
+                # XLSX formulas export writes ONLY anchor B10 (no blocking literals at B11/B12)
+                x_forms = xlsx_export(wb_snap, {"mode": "formulas"})
+                with zipfile.ZipFile(io.BytesIO(base64.b64decode(x_forms["file_base64"]))) as zf:
+                    sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode()
+                self.assertIn('r="B10"', sheet_xml)
+                self.assertNotIn('r="B11"', sheet_xml)
+                self.assertNotIn('r="B12"', sheet_xml)
+
+                # Re-importing XLSX formula export into a fresh workbook recalculates cleanly without #SPILL!
+                x_forms_prev = xlsx_preview({"file_base64": x_forms["file_base64"], "mode": "formulas"})
+                with closing(Workbook(Path(temp) / "reimport_xlsx.dhwb", create=True)) as reimp:
+                    reimp.mutate({
+                        "action": "edit",
+                        "operation_id": "reimp",
+                        "expected_state": reimp.state(),
+                        "cells": x_forms_prev["cells"],
+                    })
+                    got = {(c["row"], c["col"]): c for c in reimp.read("Sheet1", {"r1": 10, "c1": 2, "r2": 12, "c2": 2})["cells"]}
+                    self.assertEqual(got[(10, 2)]["value"], 100)
+                    self.assertEqual(got[(11, 2)]["value"], 110)
+                    self.assertEqual(got[(12, 2)]["value"], 120)
+
+                # ODS values export writes B10, B11, B12
+                o_vals = ods_export(wb_snap, {"mode": "values"})
+                o_vals_prev = ods_preview({"file_base64": o_vals["file_base64"], "mode": "values"})
+                o_vals_map = {(c["row"], c["col"]): c["source"] for c in o_vals_prev["cells"]}
+                self.assertEqual(o_vals_map, {(10, 2): "100", (11, 2): "110", (12, 2): "120"})
+
+                # ODS formulas export omits spilled cells so Calc does not hit obstruction
+                o_forms = ods_export(wb_snap, {"mode": "formulas"})
+                o_forms_prev = ods_preview({"file_base64": o_forms["file_base64"], "mode": "formulas"})
+                self.assertEqual([(c["row"], c["col"]) for c in o_forms_prev["cells"]], [(10, 2)])
+
+    def test_deterministic_spill_collision_order_independent_of_observer_position(self):
+        with tempfile.TemporaryDirectory() as temp:
+            results = []
+            for observer_col in (1, 5):  # A1 vs E1
+                with closing(Workbook(Path(temp) / f"collide_{observer_col}.dhwb", create=True)) as book:
+                    book.mutate({
+                        "action": "edit",
+                        "operation_id": str(uuid.uuid4()),
+                        "expected_state": book.state(),
+                        "cells": [
+                            {"row": 1, "col": observer_col, "source": "=SUM(A2#)"},
+                            {"row": 1, "col": 2, "source": "={10;20}"},  # B1 -> B1:B2
+                            {"row": 2, "col": 1, "source": "={1,2}"},    # A2 -> A2:B2 (collides at B2)
+                        ],
+                    })
+                    cells = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 2, "c2": 5})["cells"]}
+                    results.append((
+                        cells[(1, 2)]["calculation"],
+                        cells[(1, 2)]["value"],
+                        cells[(2, 2)]["kind"],
+                        cells[(2, 2)]["value"],
+                        cells[(2, 1)]["calculation"],
+                        cells[(2, 1)]["display"],
+                        cells[(1, observer_col)]["calculation"],
+                        cells[(1, observer_col)]["display"],
+                    ))
+            expected = ("current", 10.0, "spilled", 20.0, "error", "#SPILL!", "error", "#SPILL!")
+            self.assertEqual(results[0], expected)
+            self.assertEqual(results[1], expected)
+
+    def test_top_level_index_and_offset_spill_in_workbook(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with closing(Workbook(Path(temp) / "ref_spill.dhwb", create=True)) as book:
+                book.mutate({
+                    "action": "edit",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": book.state(),
+                    "cells": [
+                        {"row": 1, "col": 2, "source": "10"},
+                        {"row": 1, "col": 3, "source": "20"},
+                        {"row": 2, "col": 2, "source": "30"},
+                        {"row": 2, "col": 3, "source": "40"},
+                        {"row": 1, "col": 5, "source": "=INDEX(B1:C2, 0, 2)"},
+                        {"row": 1, "col": 7, "source": "=OFFSET(B1, 0, 0, 2, 1)"},
+                        {"row": 4, "col": 1, "source": "=B1:B2"},
+                    ],
+                })
+                # Outside-anchor viewport read finds spilled E2 and G2
+                row2 = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r1": 2, "c1": 5, "r2": 2, "c2": 7})["cells"]}
+                self.assertEqual(row2[(2, 5)]["kind"], "spilled")
+                self.assertEqual(row2[(2, 5)]["value"], 40.0)
+                self.assertEqual(row2[(2, 5)]["spill_origin"], "E1")
+                self.assertEqual(row2[(2, 7)]["kind"], "spilled")
+                self.assertEqual(row2[(2, 7)]["value"], 30.0)
+                self.assertEqual(row2[(2, 7)]["spill_origin"], "G1")
+
+                full = {(c["row"], c["col"]): c for c in book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 4, "c2": 7})["cells"]}
+                self.assertEqual(full[(1, 5)]["value"], 20.0)
+                self.assertEqual(full[(2, 5)]["value"], 40.0)
+                self.assertEqual(full[(1, 7)]["value"], 10.0)
+                self.assertEqual(full[(2, 7)]["value"], 30.0)
+                # Bare range still raises #VALUE!
+                self.assertEqual(full[(4, 1)]["calculation"], "error")
+                self.assertEqual(full[(4, 1)]["display"], "#VALUE!")
+
+                sheet_id = book.sheet("Sheet1")
+                self.assertEqual(book.store.result((sheet_id, 1, 5)), (False, None))
+                self.assertEqual(book.store.result((sheet_id, 1, 7)), (False, None))
+
+    def test_interchange_local_formula_and_native_to_ods_extended_refs(self):
+        # Whole-row/col, dynamic ':', and '#' allowed when bounds is None, rejected for selection bounds.
+        for src in ("=SUM(A:B)", "=SUM(1:3)", "=SUM(A1:INDEX(A1:A5,3))", "=SUM(A1#)"):
+            with self.subTest(src=src):
+                self.assertEqual(local_formula(src), src)
+                with self.assertRaises(EngineError):
+                    local_formula(src, bounds=[1, 1, 5, 5])
+        self.assertEqual(local_formula("=SUM(Sheet2!A:B)", sheet_names=["Sheet1", "Sheet2"]), "=SUM(Sheet2!A:B)")
+        with self.assertRaises(EngineError):
+            local_formula("=SUM(Missing!A:B)", sheet_names=["Sheet1"])
+
+        # Implicit intersection '@' allowed with bounds checked on inner refs.
+        self.assertEqual(local_formula("=@A1:A3"), "=@A1:A3")
+        self.assertEqual(local_formula("=@A1:A3", bounds=[1, 1, 3, 1]), "=@A1:A3")
+        with self.assertRaises(EngineError):
+            local_formula("=@A1:A3", bounds=[1, 1, 2, 1])
+
+        # OpenFormula translation for whole-row/column refs; '@' and '#' rejected cleanly for ODS.
+        self.assertEqual(native_to_ods("=SUM(A:B)"), "of:=SUM([.A:.B])")
+        self.assertEqual(native_to_ods("=SUM($A:$B)"), "of:=SUM([.$A:.$B])")
+        self.assertEqual(native_to_ods("=SUM(1:3)"), "of:=SUM([.1:.3])")
+        self.assertEqual(
+            native_to_ods("=SUM(Sheet2!A:B)", sheet_names=["Sheet1", "Sheet2"]),
+            "of:=SUM([$'Sheet2'.A:$'Sheet2'.B])",
+        )
+        for ods_bad in ("=SUM(A1#)", "=@A1:A3"):
+            with self.subTest(ods_bad=ods_bad), self.assertRaises(EngineError):
+                native_to_ods(ods_bad)
 
 
 if __name__ == "__main__":

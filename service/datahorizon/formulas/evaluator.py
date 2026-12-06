@@ -97,6 +97,7 @@ class Calculator:
         decode=None,
         sheet_order=None,
         rng=None,
+        prepare_spills=None,
     ):
         # scan(sheet, r1, c1, r2, c2) yields (row, col, stored) for the stored cells of a rectangle in row, then column
         # order; without it a range is read one coordinate at a time. decode(stored) gives the item as read gives it,
@@ -107,6 +108,8 @@ class Calculator:
         self.clock = _default_clock() if clock is None else clock
         self.sheet_order = sheet_order
         self.rng = rng if rng is not None else random.Random()
+        self._prepare_spills = prepare_spills
+        self._spills_prepared_sheets: set[str] = set()
         self.current_cell: tuple[str, int, int] | None = None
         # active holds every cell being evaluated: those of the current recursion, and those in following, the
         # explicit stack (outermost first) of cells whose evaluation unwound because something beneath them nested
@@ -120,6 +123,12 @@ class Calculator:
         self.lambda_depth = 0
         self.spills: dict[tuple, SpillRect] = {}
         self.spilled_cells: dict[tuple, tuple[tuple, Any]] = {}
+        self.failed_spills: dict[tuple, tuple[str, int, int, int, int]] = {}
+
+    def ensure_spills(self, sheet: str) -> None:
+        """Prepare deterministic spills for ``sheet`` once per calculator before reading it."""
+        if self._prepare_spills is not None and sheet not in self._spills_prepared_sheets:
+            self._prepare_spills(self, sheet)
 
     def _record_spill(self, key: tuple, rect: SpillRect) -> None:
         self.spills[key] = rect
@@ -170,6 +179,7 @@ class Calculator:
     def cell(self, sheet, row, col):
         if not self.following:
             self.count = 0  # a read from outside starts afresh: the count belongs to one evaluation of one formula
+        self.ensure_spills(sheet)
         self.charge(1)
         self.check()
         result = self.result((sheet, row, col))
@@ -278,6 +288,14 @@ class Calculator:
                         tree = Parser(item["source"][1:]).parse()
                     self.count = 0  # the count is per evaluation of a formula: one evaluated again starts from nothing
                     result = self.evaluate(tree, sheet)
+                    if (
+                        isinstance(result, ReferenceValue)
+                        and not result.is_single_cell
+                        and len(result.areas) == 1
+                        and tree[0] == "call"
+                        and not (tree[1] == "INDEX" and len(tree[2]) == 2)
+                    ):
+                        result = value_to_array(self, result)
                 except (Pending, RecursionError):
                     self.waiting[key] = item, tree
                     raise
@@ -289,7 +307,18 @@ class Calculator:
                     raise FormulaError("#CALC!", "Lambda value cannot be a cell result")
                 elif isinstance(result, ArrayValue):
                     if not result.is_scalar:
-                        rect = compute_spill(self, sheet, row, col, result)
+                        try:
+                            rect = compute_spill(self, sheet, row, col, result)
+                        except FormulaError as err:
+                            if err.code == "#SPILL!":
+                                self.failed_spills[key] = (
+                                    sheet,
+                                    row,
+                                    col,
+                                    min(MAX_ROWS, row + result.height - 1),
+                                    min(MAX_COLS, col + result.width - 1),
+                                )
+                            raise
                         self._record_spill(key, rect)
                     scalar = result.rows[0][0]
                     if isinstance(scalar, FormulaError):
@@ -479,6 +508,7 @@ class Calculator:
         evaluated in place if it has none when the caller reaches it. A cell error is raised, or with errors=True one
         in CELL_ERRORS is yielded as its FormulaError. Without scan every coordinate is read through cell()."""
         target, r1, c1, r2, c2 = scope
+        self.ensure_spills(target)
         if self.scan is None:
             for row in range(r1, r2 + 1):
                 for col in range(c1, c2 + 1):
@@ -561,6 +591,8 @@ class Calculator:
         are scanned together in bands of SCAN_ROWS rows, so a caller that stops leaves later bands unread; with
         bands=True, (end, None) follows each band, end the first index after it."""
         _, r1, c1, r2, c2 = scopes[0]
+        for scope in scopes:
+            self.ensure_spills(scope[0])
         height, width = r2 - r1 + 1, c2 - c1 + 1
         if self.scan is None:
             for index in range(height * width):
