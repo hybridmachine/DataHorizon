@@ -279,17 +279,26 @@ def _table_suggestion(book, found, chart_type):
     return {"spec": spec}
 
 
-def suggest(book, args):
+def suggest(book, args, *, cancel_event=None):
     """Suggest an input-form specification for the rectangle, or the table, in ``args``."""
     chart_type = args.get("type", "column")
     require(chart_type in charts.TYPES, "INVALID_ARGUMENT", f"type must be one of {', '.join(charts.TYPES)}")
     if "table" in args:
         clash = [key for key in ("sheet", "r1", "c1", "r2", "c2") if key in args]
         require(not clash, "INVALID_ARGUMENT", f"table cannot be combined with {', '.join(clash)}")
-        return _suggest_table(book, args, chart_type)
-    require(args.get("expected_state") == book.state(), "STALE_STATE", "Workbook changed. Select the range again", 409)
+        with book.lock:
+            book.refresh()
+            return _suggest_table(book, args, chart_type)
+    with book.lock:
+        book.refresh()
+        require(args.get("expected_state") == book.state(), "STALE_STATE", "Workbook changed. Select the range again", 409)
     r1, c1, r2, c2 = rectangle(args, MAX_CELLS)
-    result = book.read(args.get("sheet"), {"r1": r1, "c1": c1, "r2": r2, "c2": c2, "calculation": "fresh"}, limit=MAX_CELLS)
+    result = book.read(
+        args.get("sheet"),
+        {"r1": r1, "c1": c1, "r2": r2, "c2": c2, "calculation": "fresh"},
+        limit=MAX_CELLS,
+        cancel_event=cancel_event,
+    )
     require(result["state"] == args["expected_state"], "STALE_STATE", "Workbook changed. Select the range again", 409)
     cells = {(cell["row"], cell["col"]): cell for cell in result["cells"]}
     with book.lock:

@@ -35,10 +35,11 @@ ERROR_LITERAL = re.compile(
 
 
 class FormulaError(Exception):
-    def __init__(self, code, message="", *, storable=True):
+    def __init__(self, code, message="", *, storable=True, timeout=False):
         super().__init__(message or code)
         self.code = code
         self.storable = storable
+        self.timeout = timeout
 
 
 class Unmaintainable(FormulaError):

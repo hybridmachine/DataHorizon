@@ -302,6 +302,7 @@ def main():
     read = commands.add_parser("read")
     read.add_argument("address")
     read.add_argument("--sheet", default="Sheet1")
+    read.add_argument("--calculation", default="fresh", choices=["fresh", "cached"])
     write = commands.add_parser("set")
     write.add_argument("address")
     write.add_argument("source")
@@ -321,6 +322,16 @@ def main():
     cancel=commands.add_parser('cancel-operation',help='Request cancellation; inspect outcome before deciding whether data committed')
     cancel.add_argument('operation_id')
     cancel.add_argument('--handle',help='An existing handle in --url service; cancellation must not wait for a new open')
+    calc_cmd = commands.add_parser("calculation", help="Inspect stored calculation status or wait for calculation to finish")
+    calc_cmd.add_argument("calculation_action", choices=["status", "wait"])
+    calc_cmd.add_argument("--timeout", type=float, default=None, help="Wait timeout in seconds (0-30; default 2.0)")
+    calc_cmd.add_argument("--sheet", help="Optional target sheet for calculation wait")
+    calc_cmd.add_argument("--r1", type=int)
+    calc_cmd.add_argument("--c1", type=int)
+    calc_cmd.add_argument("--r2", type=int)
+    calc_cmd.add_argument("--c2", type=int)
+    calc_cmd.add_argument("--expected-state")
+    calc_cmd.add_argument("--recalculate", action="store_true", help="Advance the session UTC clock and recheck volatile formulas")
     calculate=commands.add_parser('calculate',help='Calculate one bounded range as a background job and wait for its snapshot')
     calculate.add_argument('--sheet',default='Sheet1');calculate.add_argument('--r1',type=int,default=1);calculate.add_argument('--c1',type=int,default=1);calculate.add_argument('--r2',type=int,default=32);calculate.add_argument('--c2',type=int,default=16)
     job=commands.add_parser('job',help='Durable reviewed operation jobs; create/append/start/resume read JSON stdin; execution waits for a terminal outcome')
@@ -489,7 +500,7 @@ def main():
                         options=json.load(sys.stdin);review=book.preview_table(args.name,**options)
                         result=book.promote_table(review) if args.apply else review
                     elif args.command == "read":
-                        result = book.read(args.sheet, row, col, row, col)
+                        result = book.read(args.sheet, row, col, row, col, calculation=args.calculation)
                     elif args.command == "set":
                         if args.locale or args.timezone_policy=="utc":
                             converted=client.convert_value(args.source,args.kind,args.locale or "invariant",args.timezone_policy);result=book.set(row,col,converted['cell']['source'],args.sheet,converted['cell']['kind']);result={**result,'conversion':converted}
@@ -520,6 +531,36 @@ def main():
                         print(report_text(written),flush=True)
                         if args.report_json:write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),args.overwrite)
                         output=terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)");result=None
+                    elif args.command == "calculation":
+                        if args.calculation_action == "status":
+                            wait_only = [
+                                flag
+                                for flag, val in (
+                                    ("--timeout", args.timeout),
+                                    ("--sheet", args.sheet),
+                                    ("--r1", args.r1),
+                                    ("--c1", args.c1),
+                                    ("--r2", args.r2),
+                                    ("--c2", args.c2),
+                                    ("--expected-state", args.expected_state),
+                                    ("--recalculate", args.recalculate or None),
+                                )
+                                if val is not None
+                            ]
+                            if wait_only:
+                                raise ValueError(f"calculation status does not accept {', '.join(wait_only)}")
+                            result = book.calculation_status()
+                        else:
+                            result = book.wait_for_calculation(
+                                timeout=2.0 if args.timeout is None else args.timeout,
+                                sheet=args.sheet,
+                                r1=args.r1,
+                                c1=args.c1,
+                                r2=args.r2,
+                                c2=args.c2,
+                                expected_state=args.expected_state,
+                                recalculate=args.recalculate,
+                            )
                     elif args.command=='calculate':
                         import time
                         result=book.calculate(args.sheet,r1=args.r1,c1=args.c1,r2=args.r2,c2=args.c2)
