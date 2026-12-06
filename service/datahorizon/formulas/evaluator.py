@@ -266,7 +266,7 @@ class Calculator:
                 if item:
                     self.bytes += len(item["source"].encode())
                     if self.bytes > 8 * 1024 * 1024:
-                        raise FormulaError("#LIMIT!", "Calculation input cache exceeds 8 MiB")
+                        raise FormulaError("#LIMIT!", "Calculation input cache exceeds 8 MiB", storable=False)
             if item is None or item["kind"] in ("blank", "null"):
                 spilled = self.spilled_cells.get(key)
                 if spilled is not None:

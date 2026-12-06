@@ -31,8 +31,8 @@ def no_cancel():
     pass
 
 
-def evaluate_in_child(path, private, sheet, cursor, indexed_only):
-    return evaluate_page(path, private, sheet, cursor, no_cancel, indexed_only)
+def evaluate_in_child(path, private, sheet, cursor, indexed_only, spill_candidates=None, clock=None):
+    return evaluate_page(path, private, sheet, cursor, no_cancel, indexed_only, spill_candidates=spill_candidates, clock=clock)
 
 
 def measure(path, rows, mode):
@@ -43,7 +43,16 @@ def measure(path, rows, mode):
         def evaluate(path, private, sheet, cursor, checkpoint, indexed_only, **kwargs):
             first_page.set()
             if pool:
-                return pool.submit(evaluate_in_child, path, private, sheet, cursor, indexed_only).result()
+                return pool.submit(
+                    evaluate_in_child,
+                    path,
+                    private,
+                    sheet,
+                    cursor,
+                    indexed_only,
+                    kwargs.get("spill_candidates"),
+                    kwargs.get("clock"),
+                ).result()
             return evaluate_page(path, private, sheet, cursor, checkpoint, indexed_only, **kwargs)
 
         with patch("datahorizon.calculation_worker.evaluate_page", evaluate):

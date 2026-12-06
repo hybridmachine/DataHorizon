@@ -273,6 +273,19 @@ class CalculationStore:
         ).fetchone()
         return (0, 0) if row is None else (int(row[0]), int(row[1]))
 
+    def limit_keys(self) -> set[tuple]:
+        """Return formula keys whose stored result is a #LIMIT! error."""
+        names = self._sheet_names()
+        out = set()
+        for snum, row, col in self.db.execute(
+            f"SELECT sheet, row, col FROM {self.schema}.dh_calc_results WHERE kind=? AND value='#LIMIT!'",
+            (_KIND_ERROR,),
+        ):
+            sheet_id = names.get(snum)
+            if sheet_id is not None:
+                out.add((sheet_id, row, col))
+        return out
+
     def digest(self, sheet_id: str, block: int) -> bytes | None:
         row = self.db.execute(
             f"SELECT digest FROM {self.schema}.dh_calc_digests "

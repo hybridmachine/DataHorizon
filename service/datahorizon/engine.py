@@ -595,7 +595,11 @@ class Workbook(CellReader):
         self._total_formulas: int | None = 0 if create else None
         self._stored_counts: tuple[int, int] | None = (0, 0) if create else None
         self._stored_counts_gen: int = 0
+        self._last_flush_partial: bool = False
         self._tx_structural: bool = False
+        self._in_mutation: bool = False
+        self.changes = {}
+        self.pending = {}
         self._temp_store_dir = None
         self.verified = False
         self.distrusted = False
@@ -809,6 +813,7 @@ class Workbook(CellReader):
                     self.store_skips += 1
                     return False
                 work()
+                self.store.advance()
                 self.db.execute("COMMIT")
                 if tracked:
                     self._marks_at = self.db.total_changes
@@ -1080,6 +1085,8 @@ class Workbook(CellReader):
             self.version = current
             if self.store is not None and self.store.schema == "main":
                 self.reset_calculation()
+            if self.worker is not None:
+                self.worker.wake()
         elif current == self.version and self._marks_at != self.db.total_changes and not self.db.in_transaction:
             self._remember_marks()
         if current != self.version:
@@ -1183,13 +1190,10 @@ class Workbook(CellReader):
         if roots:
             affected = self.index.affected(roots)
             self.unserved |= affected
-            session_seeds = set(affected)
             for sheet_id, r1, c1, r2, c2 in roots:
                 if r1 == r2 and c1 == c2:
                     self.index.unlink((sheet_id, r1, c1))
-                    session_seeds.add((sheet_id, r1, c1))
-            if session_seeds:
-                self.session.invalidate_keys(session_seeds)
+            self.session.invalidate_rects(roots, extra_keys=affected)
         if settle:
             self.settle()
 
@@ -1247,12 +1251,40 @@ class Workbook(CellReader):
     def flush_session_results(self, session_batch, *, spills=None, spilled_cells=None, failed_spills=None):
         if self.distrusted:
             return False, set()
-        return self.session.publish(
+        session_batch = list(session_batch)
+        published_keys = {key for key, *_ in session_batch}
+        changed, invalidated = self.session.publish(
             session_batch,
             spills=spills,
             spilled_cells=spilled_cells,
             failed_spills=failed_spills,
         )
+        spill_rects = []
+        spill_origins = set()
+        if spills:
+            for origin, rect in spills.items():
+                spill_origins.add(origin)
+                spill_rects.append((rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2))
+        if failed_spills:
+            for origin, frect in failed_spills.items():
+                spill_origins.add(origin)
+                spill_rects.append(frect)
+        if spill_rects and self.store is not None and not self.distrusted and not self.db.in_transaction:
+            self.ready(settle=False)
+            if self.index is not None:
+                affected = self.index.affected(spill_rects) - spill_origins - published_keys
+                if affected:
+                    self.unserved |= affected
+                    def _drop_spill_affected():
+                        for k in affected:
+                            self.store.delete_formula(k)
+                    if self.store_write(_drop_spill_affected):
+                        for k in affected:
+                            self.index.unlink(k)
+                        self.unserved.difference_update(affected)
+                        self._stored_counts = None
+                    invalidated.update(affected)
+        return changed, invalidated
 
     def recalculate(self):
         """Advance the session UTC clock, recheck volatile formulas, and wake the worker."""
@@ -1266,6 +1298,8 @@ class Workbook(CellReader):
     def calculation_status(self) -> dict:
         """Return calculation status counters without scanning cells on steady-state polls."""
         with self.lock:
+            if not self.db.in_transaction:
+                self.refresh()
             if self._total_formulas is None:
                 self._total_formulas = int(
                     self.db.execute(
@@ -1282,16 +1316,19 @@ class Workbook(CellReader):
                 indexed_formulas = 0
                 roots_pending = False
             else:
-                if self._needs_mark and not self.db.in_transaction:
+                roots_pending = bool(self.store.roots())
+                if (self._needs_mark or (roots_pending and self.index is None)) and not self.db.in_transaction:
                     self.ready(settle=False)
+                    roots_pending = bool(self.store.roots())
                 store_gen = self.store.generation()
                 if self._stored_counts is None or self._stored_counts_gen != store_gen:
                     self._stored_counts = self.store.counts()
                     self._stored_counts_gen = store_gen
                 stored_count, stored_limits = self._stored_counts
+                if stored_limits > 0 and self.unserved:
+                    stored_limits = max(0, stored_limits - len(self.store.limit_keys() & self.unserved))
                 valid_stored = max(0, stored_count - len(self.unserved))
                 indexed_formulas = len(self.index) if self.index is not None else stored_count
-                roots_pending = bool(self.store.roots())
             sess_resolved, sess_limits = self.session.counts()
             index_cap_reached = (indexed_formulas >= STORED_FORMULA_LIMIT) or (
                 self.worker is not None and self.worker.cap_skipped()
@@ -1370,21 +1407,29 @@ class Workbook(CellReader):
                         failed_spills.update(calc.failed_spills)
         else:
             items = list(batch)
+        self._last_flush_partial = False
         if not items or self.store is None or self.distrusted:
             if not items and not self.distrusted and (session_items or spills or spilled_cells or failed_spills):
-                self.flush_session_results(
+                sess_changed, sess_inv = self.flush_session_results(
                     session_items,
                     spills=spills,
                     spilled_cells=spilled_cells,
                     failed_spills=failed_spills,
                 )
+                if self.worker is not None:
+                    if sess_inv:
+                        self.worker.wake()
+                    elif sess_changed:
+                        self.worker.notify_progress()
             return False
         self.ready()
         if prepared_digests is None and STORE_WRITE_SECONDS <= 0:
             return False
+        original_count = len(items)
         if len(self.index) + len(items) > STORED_FORMULA_LIMIT:
             items = self._admit_results(items)
             if not items:
+                self._last_flush_partial = True
                 return False
         deadline = time.monotonic() + STORE_WRITE_SECONDS
         written = []
@@ -1466,13 +1511,19 @@ class Workbook(CellReader):
             self.index.link(key, rects)
             self.unserved.discard(key)
         self._stored_counts = None
-        if len(written) == len(items) and (session_items or spills or spilled_cells or failed_spills):
-            self.flush_session_results(
+        self._last_flush_partial = len(written) < original_count
+        if not self._last_flush_partial and (session_items or spills or spilled_cells or failed_spills):
+            sess_changed, sess_inv = self.flush_session_results(
                 session_items,
                 spills=spills,
                 spilled_cells=spilled_cells,
                 failed_spills=failed_spills,
             )
+            if self.worker is not None:
+                if sess_inv:
+                    self.worker.wake()
+                elif sess_changed:
+                    self.worker.notify_progress()
         return True
 
     def _reload_spill_candidates(self):
@@ -1549,6 +1600,7 @@ class Workbook(CellReader):
         if transactional or self.store is None:
             if (
                 transactional
+                and self._in_mutation
                 and self.store is not None
                 and not self.distrusted
                 and not self._tx_structural
@@ -1556,12 +1608,24 @@ class Workbook(CellReader):
                 and self.store.has_results()
             ):
                 self.ready(settle=False)
-                dirty_cells = [key for key in self.changes if key[0] not in ("table", "chart")]
-                if getattr(self, "pending", None):
-                    dirty_cells.extend(key for key in self.pending if key[0] not in ("table", "chart"))
+                dirty_cells = []
+                if self._in_mutation:
+                    dirty_cells = [key for key in self.changes if key[0] not in ("table", "chart")]
+                    if self.pending:
+                        dirty_cells.extend(key for key in self.pending if key[0] not in ("table", "chart"))
                 tx_unserved = set(self.unserved) | set(dirty_cells)
                 if dirty_cells and self.index is not None:
-                    tx_unserved |= self.index.affected([(s, r, c, r, c) for s, r, c in dirty_cells])
+                    tx_rects = [(s, r, c, r, c) for s, r, c in dirty_cells]
+                    if not self._spill_candidates_loaded:
+                        self._reload_spill_candidates()
+                    spill_sheets = set(self._spill_candidates.keys())
+                    for key in dirty_cells:
+                        pair = self.changes.get(key)
+                        if pair and (_is_spill_candidate_item(pair[0]) or _is_spill_candidate_item(pair[1])):
+                            spill_sheets.add(key[0])
+                    for sid in spill_sheets:
+                        tx_rects.append((sid, 1, 1, MAX_ROWS, MAX_COLS))
+                    tx_unserved |= self.index.affected(tx_rects)
                 return TransactionalStoreCalculator(self, seconds, clock=clock, unserved=tx_unserved)
             def resolve(name):
                 try:
@@ -1641,10 +1705,8 @@ class Workbook(CellReader):
                 with sql_deadline(self.db,deadline,cancel_event=self._read_cancel_event):
                     sheet, calc = self.sheet(sheet), self.calculator()
                     is_cached = args.get('calculation', 'fresh') == 'cached'
-                    if is_cached:
-                        if self.worker is not None:
-                            self.worker.set_visible_range((sheet, r1, c1, r2, c2))
-                    else:
+                    had_pending = False
+                    if not is_cached:
                         calc.ensure_spills(sheet)
                     cells = []
                     response = {"cells":cells, "state":self.state(), "sheet":sheet, "range":[r1,c1,r2,c2]}
@@ -1664,6 +1726,7 @@ class Workbook(CellReader):
                                 else:
                                     found, value = False, None
                                 if not found:
+                                    had_pending = True
                                     result.update(value=None, display='…', calculation='pending')
                                 elif isinstance(value, FormulaError):
                                     raise value
@@ -1747,6 +1810,19 @@ class Workbook(CellReader):
                                 added_spills = True
                         if added_spills:
                             cells.sort(key=lambda c: (c["row"], c["col"]))
+                    # Register visible range only when this cached read actually encountered pending cells.
+                    if is_cached and had_pending and self.worker is not None:
+                        if "rows" in args:
+                            runs = []
+                            for row in rows:
+                                if runs and row == runs[-1][1] + 1:
+                                    runs[-1][1] = row
+                                else:
+                                    runs.append([row, row])
+                            for rs, re_row in runs[:16]:
+                                self.worker.set_visible_range((sheet, rs, c1, re_row, c2))
+                        else:
+                            self.worker.set_visible_range((sheet, r1, c1, r2, c2))
                     # The stored charts are attached after the cells are sized: they never count against the read's limit.
                     if native: response.update(self.native_catalog(charts=True,chart_sheet=sheet))
                     ok = True
@@ -2428,6 +2504,7 @@ class Workbook(CellReader):
                 sheet_structural = isinstance(kind, str) and (kind.startswith("sheet_") or kind == "workbook_import" or kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"))
                 structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete")
                 self._tx_structural = bool(structural)
+                self._in_mutation = True
                 from . import records
                 record_context=records.capture(self)
                 self.relational_before={item['id']:item for item in relational.tables(self.db)}
@@ -2879,6 +2956,7 @@ class Workbook(CellReader):
                 raise failure
             finally:
                 self._tx_structural = False
+                self._in_mutation = False
                 if import_plan is not None and import_plan["stage"] is not None:import_plan["stage"].close()
 
     @staticmethod

@@ -128,10 +128,8 @@ class CalculationWorkerTests(unittest.TestCase):
                 book.start_calculation_worker()
                 self.wait_for_result(path, (sheet, rows, 3), len(payload))
                 with book.lock:
-                    found, err = book.store.result((sheet, 1, 1))
-                    self.assertTrue(found and isinstance(err, FormulaError) and err.code == "#LIMIT!")
-                    self.assertEqual(book.store.formula_count(), rows + 1)
-                    self.assertEqual(book.calculation_status()["limit_count"], 1)
+                    self.assertEqual(book.store.result((sheet, 1, 1)), (False, None))
+                    self.assertEqual(book.store.formula_count(), rows)
 
     def test_consecutive_worker_edits_leave_dependent_walk_until_after_commit(self):
         with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"rapid.dhwb", create=True)) as book:

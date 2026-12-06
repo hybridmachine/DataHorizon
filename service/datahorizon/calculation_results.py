@@ -293,6 +293,7 @@ class StoreCalculator(CollectingCalculator):
                         self._unstorable.add(skey)
                         if skind in ("volatile", "overflow"):
                             self._hard_volatile.add(skey)
+                        self._hydrate_session_spill(skey)
             yield from base_scan(target, r1, c1, r2, c2)
 
         sheet_order = getattr(book, "sheet_order", None)
@@ -308,15 +309,32 @@ class StoreCalculator(CollectingCalculator):
             prepare_spills=prepare_spills,
         )
 
+    def _hydrate_session_spill(self, key):
+        if self._session is None:
+            return
+        if key not in self.spills:
+            srect = self._session.spill_rect(key)
+            if srect is not None:
+                self._record_spill(key, srect)
+        if key not in self.failed_spills:
+            frect = self._session.failed_spill_rect(key)
+            if frect is not None:
+                self.failed_spills[key] = frect
+
     def _record_spill(self, key, rect):
         super()._record_spill(key, rect)
+        bounds = [(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2)]
+        affected = set()
         index = self._book.index
         if index is not None:
-            affected = index.affected([(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2)])
-            if affected:
-                self._spill_unserved.update(affected)
-                for dep in affected:
-                    self._prefetched.pop(dep, None)
+            affected.update(index.affected(bounds))
+        if self._session is not None:
+            affected.update(self._session.affected_rects(bounds))
+        affected.discard(key)
+        if affected:
+            self._spill_unserved.update(affected)
+            for dep in affected:
+                self._prefetched.pop(dep, None)
 
     def remember(self, key, result):
         if key in self._spill_unserved:
@@ -350,6 +368,7 @@ class StoreCalculator(CollectingCalculator):
                     self._unstorable.add(key)
                     if skind in ("volatile", "overflow"):
                         self._hard_volatile.add(key)
+                    self._hydrate_session_spill(key)
                     self.cache[key] = value
                     return value
         return super().result(key)

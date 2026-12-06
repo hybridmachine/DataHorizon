@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import uuid
 
-from datahorizon import calculation_index, engine
+from datahorizon import calculation_index, calculation_session, engine, table_promotion
 from datahorizon.calculation_store import CalculationStore
 from datahorizon.calculation_worker import CalculationWorker
 from datahorizon.engine import EngineError, Workbook
@@ -338,8 +338,218 @@ class CalculationSchedulerTests(unittest.TestCase):
             wait_idle(ro_book)
             self.assertEqual(ro_book.store.result((sheet, 1, 2)), (True, 47))
             self.assertTrue(ro_book.session.result((sheet, 1, 3))[0])
-            self.assertEqual(ro_book.calculation_status()["pending_count"], 0)
+            status = ro_book.calculation_status()
+            self.assertEqual(status["pending_count"], 0)
+            # H5: private store generation must advance when persistent results publish.
+            self.assertGreater(status["generation"], 0)
+            self.assertGreater(ro_book.store.generation(), 0)
         self.assertEqual(path.read_bytes(), before_bytes)
+
+    def test_spill_origin_served_from_session_preserves_spills_on_fresh_and_worker_dependents(self):
+        """Regression for C1: worker evaluating C2 = =A3+10 after A2 = =SEQUENCE(3), plus fresh read."""
+        book = self._new_book("c1_spills.dhwb")
+        sheet = book.sheet("Sheet1")
+        mutate(book, cells=[
+            dict(row=2, col=1, source="=SEQUENCE(3)"),
+            dict(row=2, col=2, source="=SUM(A2#)"),
+            dict(row=2, col=3, source="=A3+10"),
+        ])
+        book.start_calculation_worker()
+        wait_idle(book)
+
+        # C2 must NOT have been corrupted into dh_calc_results with 10; it must be 12 in session.
+        self.assertEqual(book.store.result((sheet, 2, 3)), (False, None))
+        self.assertEqual(book.session.result((sheet, 2, 3)), (True, 12))
+
+        # Fresh read after worker warms session must still return all spilled cells and exact values.
+        fresh = book.read("Sheet1", dict(r1=1, r2=5, c1=1, c2=3, calculation="fresh"))
+        by_coord = {(c["row"], c["col"]): c for c in fresh["cells"]}
+        self.assertEqual(by_coord[(2, 1)]["value"], 1)
+        self.assertEqual((by_coord[(3, 1)]["kind"], by_coord[(3, 1)]["value"]), ("spilled", 2))
+        self.assertEqual((by_coord[(4, 1)]["kind"], by_coord[(4, 1)]["value"]), ("spilled", 3))
+        self.assertEqual(by_coord[(2, 2)]["value"], 6)
+        self.assertEqual(by_coord[(2, 3)]["value"], 12)
+
+    def test_overflow_lru_does_not_leak_into_session_results_and_evicts_cleanly(self):
+        """Regression for C2 & H2: overflow stays strictly in bounded _overflow LRU, and its dependents stay volatile."""
+        with (
+            patch.object(engine, "STORED_FORMULA_LIMIT", 2),
+            patch.object(calculation_index, "STORED_FORMULA_LIMIT", 2),
+            patch.object(calculation_session, "OVERFLOW_CACHE_LIMIT", 3),
+        ):
+            book = self._new_book("c2_overflow.dhwb")
+            sheet = book.sheet("Sheet1")
+            mutate(book, cells=[dict(row=1, col=1, source="10")] + [
+                dict(row=r, col=2, source=f"=A1+{r}") for r in range(1, 9)
+            ])
+            book.start_calculation_worker()
+            wait_idle(book)
+
+            for r in range(3, 9):
+                book.worker.prioritize_fresh((sheet, r, 2, r, 2))
+                ok = book.worker.wait_until(
+                    lambda row=r: book.session.result((sheet, row, 2)) == (True, 10 + row),
+                    time.monotonic() + 5.0,
+                )
+                self.assertTrue(ok)
+
+            # Zero overflow keys leaked into unbounded _results or _index; _overflow stays <= 3.
+            self.assertEqual(len(book.session._results), 0)
+            self.assertEqual(len(book.session._overflow), 3)
+
+            # Mid-batch cap crossing during prioritize_fresh (H3) must still resolve every cell in rect
+            # (2 in dh_calc_results + 3 in _overflow LRU == all 5 cells resolved simultaneously).
+            book2 = self._new_book("h3_midbatch.dhwb")
+            s2 = book2.sheet("Sheet1")
+            mutate(book2, cells=[dict(row=1, col=1, source="1")] + [
+                dict(row=r, col=2, source=f"=A1+{r}") for r in range(1, 6)
+            ])
+            book2.start_calculation_worker()
+            book2.worker.prioritize_fresh((s2, 1, 2, 5, 2))
+            ok = book2.worker.wait_until(
+                lambda: all(
+                    book2.store.result((s2, r, 2))[0] or book2.session.result((s2, r, 2))[0]
+                    for r in range(1, 6)
+                ),
+                time.monotonic() + 5.0,
+            )
+            self.assertTrue(ok)
+
+    def test_cross_sheet_shrinking_and_scalar_to_spill_invalidation_and_tx_hooks(self):
+        """Regression for C3: cross-sheet shrink removes ghost spills; scalar->spill invalidates store & session & hooks."""
+        book = self._new_book("c3_spills.dhwb")
+        mutate(book, action="sheet_add", name="Sheet2")
+        s1 = book.sheet("Sheet1")
+        s2 = book.sheet("Sheet2")
+        mutate(book, sheet="Sheet2", cells=[dict(row=1, col=1, source="5")])
+        mutate(book, sheet="Sheet1", cells=[
+            dict(row=1, col=2, source="=SEQUENCE(Sheet2!A1)"),
+            dict(row=1, col=4, source="=B3+10"),
+            dict(row=1, col=3, source="=YEAR(TODAY())+B3"),
+        ])
+        book.start_calculation_worker()
+        wait_idle(book)
+
+        # Shrink Sheet2!A1 from 5 to 2 -> B3..B5 must vanish (no ghost spilled cells!).
+        mutate(book, sheet="Sheet2", cells=[dict(row=1, col=1, source="2")])
+        wait_idle(book)
+        cached = book.read("Sheet1", dict(r1=1, r2=6, c1=1, c2=4, calculation="cached"))
+        by_coord = {(c["row"], c["col"]): c for c in cached["cells"]}
+        self.assertIn((2, 2), by_coord)
+        self.assertNotIn((3, 2), by_coord)
+        self.assertNotIn((4, 2), by_coord)
+        self.assertNotIn((5, 2), by_coord)
+        self.assertEqual(by_coord[(1, 4)]["value"], 10)  # B3 is blank -> 0 + 10
+
+        # Expand Sheet2!A1 from 1 (scalar) to 5 -> stored D1 (=B3+10) and session C1 (=YEAR(TODAY())+B3) must update!
+        mutate(book, sheet="Sheet2", cells=[dict(row=1, col=1, source="1")])
+        wait_idle(book)
+        self.assertEqual(book.store.result((s1, 1, 4)), (True, 10))
+        mutate(book, sheet="Sheet2", cells=[dict(row=1, col=1, source="5")])
+        wait_idle(book)
+        cached2 = book.read("Sheet1", dict(r1=1, r2=6, c1=1, c2=4, calculation="cached"))
+        by_coord2 = {(c["row"], c["col"]): c for c in cached2["cells"]}
+        self.assertEqual(by_coord2[(1, 4)]["value"], 13)
+        self.assertEqual(by_coord2[(1, 3)]["value"], book.session.current_clock().year + 3)
+
+        # Cross-sheet spill edit inside a transaction must not serve stale dh_calc_results to hook.
+        mutate(book, sheet="Sheet2", cells=[dict(row=1, col=1, source="1")])
+        wait_idle(book)
+        self.assertEqual(book.store.result((s1, 1, 4)), (True, 10))
+        handler = Path(self.temp.name) / "spill_hook.py"
+        handler.write_text(
+            "def on_change(ctx, changes):\n"
+            "    v = ctx.value('Sheet1', 1, 4)\n"
+            "    if v != 13:\n"
+            "        raise ValueError(f'stale cross-sheet spill value: {v}')\n"
+        )
+        book.handler = str(handler)
+        receipt = mutate(book, sheet="Sheet2", cells=[dict(row=1, col=1, source="5")])
+        self.assertEqual(receipt["outcome"], "committed")
+
+    def test_table_promotion_preview_on_reopened_workbook_with_stored_results(self):
+        """Regression for C4: table_promotion.preview() must not crash with AttributeError on self.changes."""
+        path = Path(self.temp.name) / "c4_promote.dhwb"
+        with closing(Workbook(path, create=True)) as book:
+            mutate(book, cells=[
+                dict(row=1, col=1, source="Name"),
+                dict(row=1, col=2, source="Total"),
+                dict(row=2, col=1, source="Pen"),
+                dict(row=2, col=2, source="=2+3"),
+            ])
+            book.read("Sheet1", dict(r1=1, r2=2, c1=1, c2=2))
+            self.assertGreater(book.store.formula_count(), 0)
+
+        # Reopen fresh without calling mutate() first.
+        with closing(Workbook(path)) as reopened:
+            preview = table_promotion.preview(
+                reopened,
+                dict(sheet="Sheet1", r1=1, r2=2, c1=1, c2=2, name="Items", expected_state=reopened.state()),
+            )
+            self.assertEqual(len(preview["columns"]), 2)
+
+    def test_clock_recheck_kind_change_back_to_back_and_invalid_cell_no_spin(self):
+        """Regression for H1: kind flip invalidates dependents; double advance preserves prev; invalid cell doesn't spin."""
+        current_now = [datetime(2026, 6, 15, 10, 0, 0)]
+        book = self._new_book("h1_clock.dhwb", clock_source=lambda: current_now[0])
+        sheet = book.sheet("Sheet1")
+        mutate(book, cells=[
+            dict(row=1, col=1, source="=TODAY()"),
+            dict(row=1, col=2, source="=A1+1"),
+            dict(row=3, col=1, source="=IF(TODAY()=DATE(2026,6,15),1,SEQUENCE(2,,10))"),
+            dict(row=3, col=2, source="=A3+5"),
+        ])
+        book.start_calculation_worker()
+        wait_idle(book)
+        self.assertEqual(book.session.result((sheet, 3, 2)), (True, 6))
+
+        # Double advance on same day must NOT clobber saved previous value with None.
+        current_now[0] = datetime(2026, 6, 15, 11, 0, 0)
+        book.session.advance_clock(force_all_clock=True)
+        current_now[0] = datetime(2026, 6, 15, 12, 0, 0)
+        book.session.advance_clock(force_all_clock=True)
+        self.assertEqual(book.session._clock_recheck[(sheet, 1, 1)], Temporal("2026-06-15", "date"))
+        book.worker.wake()
+        wait_idle(book)
+
+        # Flip day to June 16: A3 changes from scalar "clock" (1) to spilling "volatile" (10, 11) -> B3 must update to 15!
+        current_now[0] = datetime(2026, 6, 16, 1, 0, 0)
+        book.recalculate()
+        wait_idle(book)
+        self.assertEqual(book.session.result((sheet, 3, 2)), (True, 15))
+
+    def test_cumulative_8mib_input_cache_does_not_persist_limit_for_valid_formula(self):
+        """Regression for H4: cumulative Calculator.bytes > 8 MiB must not store #LIMIT! in dh_calc_results."""
+        book = self._new_book("h4_bytes.dhwb")
+        sheet = book.sheet("Sheet1")
+        payload = "x" * 60000
+        # 145 * 60 KiB > 8 MiB; read via formulas in one Calculator so Calculator.bytes crosses 8 MiB before =1+1.
+        mutate(book, cells=[dict(row=r, col=2, source=payload, kind="text") for r in range(1, 76)])
+        mutate(book, cells=[dict(row=r, col=2, source=payload, kind="text") for r in range(76, 146)])
+        mutate(book, cells=[dict(row=r, col=1, source=f"=LEN(B{r})") for r in range(1, 146)]
+               + [dict(row=146, col=1, source="=1+1")])
+        resp = book.read("Sheet1", dict(r1=1, r2=146, c1=1, c2=1, preview=True))
+        self.assertEqual(resp["cells"][-1]["display"], "#LIMIT!")
+        # Must NOT have persisted #LIMIT! for =1+1.
+        self.assertEqual(book.store.result((sheet, 146, 1)), (False, None))
+        # Reading =1+1 on its own returns 2.
+        solo = book.read("Sheet1", dict(r1=146, r2=146, c1=1, c2=1))
+        self.assertEqual(solo["cells"][0]["value"], 2)
+
+    def test_warm_cached_read_does_not_wake_idle_worker(self):
+        """Regression for M2: warm calculation='cached' read with zero pending cells keeps worker idle."""
+        book = self._new_book("m2_warm.dhwb")
+        sheet = book.sheet("Sheet1")
+        mutate(book, cells=[dict(row=1, col=1, source="5"), dict(row=1, col=2, source="=A1*3")])
+        book.start_calculation_worker()
+        wait_idle(book)
+        state_pair = (book.state(), book.version)
+        self.assertTrue(book.worker.is_idle_for(state_pair))
+
+        with patch.object(book.worker, "set_visible_range", side_effect=AssertionError("must not wake on warm read")):
+            resp = book.read("Sheet1", dict(r1=1, r2=1, c1=1, c2=2, calculation="cached"))
+        self.assertEqual(resp["cells"][1]["value"], 15)
+        self.assertTrue(book.worker.is_idle_for(state_pair))
 
 
 if __name__ == "__main__":
