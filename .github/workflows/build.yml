@@ -148,6 +148,7 @@ jobs:
             build/python-workspace-tests.txt
             build/chart-authoring-tests.txt
             build/modern-ui-tests.txt
+            build/function-helper-tests.txt
             build/build-toolchain.json
           if-no-files-found: ignore
 

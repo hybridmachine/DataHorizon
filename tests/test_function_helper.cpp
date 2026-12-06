@@ -417,14 +417,14 @@ private slots:
         QTest::keyClicks(source, QStringLiteral("=SUM("));
         QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
         window.activateWindow();
-        QCoreApplication::processEvents();
+        Q_UNUSED(QTest::qWaitForWindowActive(&window, 2000));
         QTest::mouseClick(address, Qt::LeftButton);
         QCoreApplication::processEvents();
         QVERIFY(!helper->isVisible());
 
         // Focus from helper field to address box also hides helper
         window.activateWindow();
-        QCoreApplication::processEvents();
+        Q_UNUSED(QTest::qWaitForWindowActive(&window, 2000));
         QTest::mouseClick(source, Qt::LeftButton);
         source->selectAll();
         QTest::keyClicks(source, QStringLiteral("=SUM("));
@@ -432,7 +432,7 @@ private slots:
         auto *fP0 = helper->findChild<QLineEdit *>(QStringLiteral("functionHelperParam_0"));
         QVERIFY(fP0 != nullptr);
         window.activateWindow();
-        QCoreApplication::processEvents();
+        Q_UNUSED(QTest::qWaitForWindowActive(&window, 2000));
         QTest::mouseClick(fP0, Qt::LeftButton);
         QCoreApplication::processEvents();
         QVERIFY(helper->isVisible());

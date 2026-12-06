@@ -635,10 +635,10 @@ private slots:
         source->setFocus();QTest::keyClicks(source,"=SUM(");
         QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
         QSignalSpy changed(layer,&ChartLayer::selectionChanged);
-        const QPoint point(grid->columnViewportPosition(3)+5,grid->rowViewportPosition(3)+5);
+        const QPoint point(grid->columnViewportPosition(4)+5,grid->rowViewportPosition(3)+5);
         QVERIFY(overlay->geometry().contains(grid->viewport()->mapTo(overlay->parentWidget(),point)));
         windowClick(grid->viewport(),point);
-        QCOMPARE(source->text(),QString("=SUM(D4"));QCOMPARE(window.focusWidget(),source);
+        QCOMPARE(source->text(),QString("=SUM(E4"));QCOMPARE(window.focusWidget(),source);
         QCOMPARE(changed.count(),0);QCOMPARE(grid->currentIndex(),model->index(0,0));
         QTest::keyClick(source,Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents),5000);
@@ -655,9 +655,10 @@ private slots:
         QTest::keyClick(source,Qt::Key_Tab);
         QCOMPARE(source->text(),QString("=SUM("));
         QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
-        const QPoint point(grid->columnViewportPosition(3)+5,grid->rowViewportPosition(3)+5);
+        const QPoint point(grid->columnViewportPosition(4)+5,grid->rowViewportPosition(3)+5);
+        QVERIFY(overlay->geometry().contains(grid->viewport()->mapTo(overlay->parentWidget(),point)));
         windowClick(grid->viewport(),point);
-        QCOMPARE(source->text(),QString("=SUM(D4"));
+        QCOMPARE(source->text(),QString("=SUM(E4"));
         QTest::keyClick(source,Qt::Key_Escape);
         QTRY_VERIFY_WITH_TIMEOUT(!overlay->testAttribute(Qt::WA_TransparentForMouseEvents),5000);
     }

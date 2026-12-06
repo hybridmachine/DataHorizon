@@ -959,6 +959,7 @@ void MainWindow::buildUi() {
     m_formulaBar->setObjectName("formulaBarContainer");
     auto *formula = new QHBoxLayout(m_formulaBar);
     m_address = new QLineEdit("A1", m_formulaBar); m_address->setObjectName("address"); m_address->setAccessibleName(tr("Cell address or name")); m_address->setMaximumWidth(180); m_address->setToolTip(tr("Cell, range or name, for example B2:D20 or Quantities (up to 10,000 cells)"));
+    m_address->installEventFilter(this);
     auto *fxButton = new QToolButton(m_formulaBar);
     fxButton->setObjectName("formulaFxButton");
     fxButton->setToolTip(tr("Formula functions…"));
@@ -6324,6 +6325,15 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         if(object==m_source && event->type()==QEvent::MouseButtonPress)finishReferencePick(false);
         if(event->type()==QEvent::KeyPress){const auto *key=static_cast<QKeyEvent *>(event);finishReferencePick(false);if(key->key()==Qt::Key_Escape)return true;}
         else if(referenceMouseEvent(object,event))return true;
+    }
+    if (object == m_address && event->type() == QEvent::MouseButtonPress) {
+        if (m_functionHelper && m_functionHelper->isVisible() && !m_formulaCrossSheet) {
+            m_sourceFormulaEditing = false;
+            m_pointSpan.clear();
+            hideFunctionHelper(true);
+            updateLivePointVisuals();
+            updateChartPassThrough();
+        }
     }
     if(object==m_source) {
         if(event->type()==QEvent::MouseButtonPress && activeCellEditor()) {
