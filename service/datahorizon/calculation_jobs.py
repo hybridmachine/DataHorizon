@@ -49,7 +49,7 @@ class CalculationJobs:
                             return snapshot.sheet(name)
                         except EngineError as error:
                             raise FormulaError('#REF!','Referenced sheet does not exist') from error
-                    calc=CollectingCalculator(lambda s,r,c:typed(snapshot.raw(s,r,c)),resolve,seconds=2,clock=clock,scan=snapshot.scan,decode=stored_item)
+                    calc=CollectingCalculator(lambda s,r,c:typed(snapshot.raw(s,r,c)),resolve,seconds=2,clock=clock,scan=snapshot.scan,decode=stored_item,sheet_order=snapshot.sheet_order)
                     check=calc.check
                     def checked():checkpoint(calc.count,'Calculating');check()
                     calc.check=checked

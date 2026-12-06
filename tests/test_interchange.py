@@ -62,7 +62,7 @@ class XlsxTests(unittest.TestCase):
                 self.assertTrue(result["can_import"]); self.assertEqual(result["issues"],[]); self.assertEqual(len(result["cells"]),2)
                 self.assertEqual([e["category"] for e in result["report_entries"]],[category])
         # Formulas the calculator cannot evaluate no longer block; they are kept and itemized (see test_xlsx_degrade).
-        for body,category in (("Other!A1","formula.missing_sheet"),("MEDIAN(A2:A3)","formula.unsupported_function")):
+        for body,category in (("Other!A1","formula.missing_sheet"),("CUBEVALUE(A2:A3)","formula.unsupported_function")):
             with self.subTest(body=body):
                 result=preview(fixture(f'<c r="A1"><f>{body}</f><v>8</v></c>'))
                 self.assertTrue(result["can_import"]); self.assertEqual(result["issues"],[])

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed
 from .formula import SUPPORTED_FUNCTIONS, FormulaError, Parser, address, coordinates, split_ref, translate
+from .formulas.refs import parse_ref_endpoint
 from .temporal import Temporal, from_serial, export_temporal_styles, import_temporal
 from .formats import TEMPORAL_FORMATS
 from .conversion_report import ConversionReport
@@ -176,11 +177,12 @@ def xlsx_formula_to_native(source):
 def native_formula_to_xlsx(source,bounds=None,sheet_names=None):
     # A function the calculator lacks is stored verbatim, so it still exports; everything else stays strict.
     if (formula_status(source,sheet_names) or ("",))[0]=="formula.unsupported_function":
-        try: Parser(source[1:]).parse()
-        except FormulaError:
-            # A spelling the parser cannot read (e.g. STDEV.S) cannot be bounds-checked: only whole-workbook export passes it through.
+        try:
+            return map_formula_functions(local_formula(source,bounds,sheet_names,allow_unsupported_functions=True),FUTURE_PREFIX)
+        except EngineError:
+            # A spelling the strict local checker cannot bounds-check (e.g. VLOOKUP with B:C): only whole-workbook export passes it through.
             if bounds is None: return map_formula_functions(source,FUTURE_PREFIX)
-        return map_formula_functions(local_formula(source,bounds,sheet_names,allow_unsupported_functions=True),FUTURE_PREFIX)
+            raise
     return map_formula_functions(local_formula(source,bounds,sheet_names),FUTURE_PREFIX)
 
 
@@ -230,6 +232,7 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
     """Strict check for export: only implemented, local A1 formulas inside the selection."""
     require(not any((ord(c)<32 and c not in "\t\n\r") or ord(c) in (65534,65535) for c in source),
             "UNSUPPORTED_FORMULA","Formula contains characters unavailable in spreadsheet XML")
+    allowed_sheets={fold_name(n) for n in sheet_names} if sheet_names is not None else None
     try:
         pending=[Parser(source[1:]).parse()]
         while pending:
@@ -237,20 +240,49 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
             if item[0]=="call":
                 require(allow_unsupported_functions or item[1] in SUPPORTED_FUNCTIONS,"UNSUPPORTED_FORMULA",f"Unsupported function: {item[1]}")
                 pending.extend(item[2])
-            elif item[0] in ("binary","range"):
-                if item[0]=="range":
-                    require(item[2][0]==item[3][0]=="ref","UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
-                    left=split_ref(item[2][1])[0]; right=split_ref(item[3][1])[0]
-                    require(right is None or (left is not None and fold_name(left)==fold_name(right)),"UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
+            elif item[0]=="binary":
                 pending.extend(item[2:])
-            elif item[0]=="unary": pending.append(item[2])
+            elif item[0]=="range":
+                if item[2][0]==item[3][0]=="ref":
+                    l1,l2,lkind,_,_=parse_ref_endpoint(item[2][1])
+                    r1_,r2_,rkind,_,_=parse_ref_endpoint(item[3][1])
+                    require(lkind==rkind,"UNSUPPORTED_FORMULA","Range endpoints must have matching reference kinds")
+                    require(l2 is None and r2_ is None and (r1_ is None or (l1 is not None and fold_name(l1)==fold_name(r1_))),
+                            "UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
+                    if lkind!="cell":
+                        require(bounds is None,"UNSUPPORTED_FORMULA","Whole-row or whole-column references are unavailable in selection export; export the whole workbook or choose values")
+                        require(l1 is None or (allowed_sheets is not None and fold_name(l1) in allowed_sheets),
+                                "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
+                    else:
+                        pending.extend(item[2:])
+                else:
+                    require(bounds is None,"UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
+                    pending.extend(item[2:])
+            elif item[0]=="unary":
+                if item[1]=="#":
+                    require(bounds is None,"UNSUPPORTED_FORMULA","Spill references are unavailable in selection export; export the whole workbook or choose values")
+                pending.append(item[2])
             elif item[0]=="ref":
-                name,row,col=split_ref(item[1])
-                require(name is None or (sheet_names is not None and fold_name(name) in {fold_name(n) for n in sheet_names}),
+                name,s2,rkind,row,col=parse_ref_endpoint(item[1])
+                require(rkind=="cell","UNSUPPORTED_FORMULA","Expected an A1 address")
+                require(s2 is None,"UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
+                require(name is None or (allowed_sheets is not None and fold_name(name) in allowed_sheets),
                         "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
                 if bounds is not None:
                     r1,c1,r2,c2=bounds
                     require(r1<=row<=r2 and c1<=col<=c2,"UNSUPPORTED_FORMULA","Formula references cells outside the exported selection; expand it or choose values")
+            elif item[0]=="union":
+                pending.extend(item[2])
+            elif item[0]=="intersect":
+                pending.extend(item[2:])
+            elif item[0]=="array":
+                for row_items in item[1]:
+                    pending.extend(row_items)
+            elif item[0]=="call_expr":
+                pending.append(item[1])
+                pending.extend(item[2])
+            elif item[0] not in ("literal","error","missing","name"):
+                raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside this export tier: {item[0]}")
     except FormulaError as error:
         raise EngineError("UNSUPPORTED_FORMULA",str(error)) from error
     return source
@@ -679,6 +711,8 @@ def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None):
     `whole` is whole-workbook scope, where `names` are the exported sheet names and every stored formula is written
     (whole_formula_to_xlsx); a selection checks references against `bounds`."""
     out=ET.Element("c",r=address(cell["row"],cell["col"]),s=str(style))
+    if cell.get("kind")=="spilled" and mode=="formulas":
+        return out
     if cell["kind"]=="unmaintained" and mode=="formulas":
         node(out,"f",unmaintained_formula(cell,sheet,report,whole)[1:])
     elif cell["kind"]=="formula" and mode=="formulas":
@@ -753,13 +787,15 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     report=export_report(head,snapshot,selected_mode=="formulas" and any(uses_future_prefix(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                          chart_lines(len(written),left_out))
     from .xlsx_styles import export_styles
-    styles,style_ids=export_styles([c for s in snapshots for c in s["cells"]])
+    styles,style_ids=export_styles([c for s in snapshots for c in s["cells"] if not (selected_mode=="formulas" and c.get("kind")=="spilled")])
     worksheets=[]
     for index,sheet in enumerate(snapshots,1):
         root=ET.Element("worksheet",xmlns=S,**({"xmlns:r":R} if index in drawings else {}))
         data=node(root,"sheetData")
         current=None
         for cell in sheet["cells"]:
+            if selected_mode=="formulas" and cell.get("kind")=="spilled":
+                continue
             if cell["row"]!=current:
                 current=cell["row"]; row=node(data,"row",r=str(current))
             row.append(export_cell(cell,style_ids[encoded(cell.get("style",{}))],sheet=sheet["name"],mode=selected_mode,report=conversions,

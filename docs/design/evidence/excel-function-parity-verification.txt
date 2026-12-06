@@ -1,0 +1,276 @@
+Excel Function Parity — Final Verification Record
+Date: 2026-12-06 (UTC)
+Role: final-test-verifier (docs/design/excel-function-parity-design.md §7)
+Platform: macOS-26.6.2-arm64 (arm64)
+Python: 3.14.10 (/opt/homebrew/bin/python3.14)
+SQLite: 3.54.1
+Registered Functions: 495 (CALCULATION_VERSION = 8)
+
+========================================================================
+1. FORMULA TEST SUITE (tests/formulas/)
+========================================================================
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 -m unittest discover -s tests/formulas -p "test_*.py" -v
+
+Result: PASS
+  Modules: 26/26 passed
+  Tests:   499 run, 499 passed, 0 failures, 0 errors, 0 skipped
+  Time:    12.384 s
+
+========================================================================
+2. FULL SERVICE / ENGINE TEST SUITE (tests/test_*.py — 144 modules)
+========================================================================
+All 144 top-level test modules in tests/ were executed with
+PYTHONPATH=service:tests and /opt/homebrew/bin/python3.14, separating
+sandbox localhost-socket PermissionError/URLError blocks from genuine
+non-socket failures.
+
+A. Non-HTTP module sweep (76 modules; 1,142 tests in 599.84 s)
+   - 64 modules: PASS (0 failures, 0 errors)
+     Includes: test_calculation_freshness.py (27/27), test_calculation_store.py (26/26),
+     test_calculation_corpus.py (2/2), test_calculation_differential.py (4/4 standalone;
+     note: 1 transient #LIMIT! timeout observed once under concurrent CPU saturation,
+     passed cleanly standalone in 12.70 s alongside test_macros),
+     test_formula_admission.py (4/4), test_formula_refs.py (16/16),
+     test_xlookup.py (3/3), test_feature_bounds.py (18/18, 202.85 s),
+     test_iterative_evaluation.py (22/22), test_import_stage.py (30/30),
+     test_xlsx_stream.py (57/57), test_chart_render.py (52/52),
+     test_chart_table_sources.py (42/42), test_chart_query_sources.py (40/40),
+     test_ods_chart_export.py (42/42), test_relational.py (10/10),
+     test_macros.py (12/12), test_binding_execution.py (25/25), etc.
+   - 7 modules: SANDBOX SOCKET BLOCK ONLY (LocalService / ServiceCase / HTTP bind):
+     test_admission_outcomes.py (1E), test_automation_example.py (1E),
+     test_cache_measurements.py (2E), test_corpus.py (19E),
+     test_report_scope_lines.py (3E), test_service_execution.py (8E),
+     test_workspace_example.py (1E).
+   - 5 modules: GENUINE NON-SOCKET FAILURES (detailed in §3 below):
+     test_streamed_ranges.py (8F), test_structure.py (2F),
+     test_engine.py (1F), test_formula_refs_transforms.py (1F),
+     test_names.py (1E).
+
+B. HTTP/socket-mentioning module sweep (68 modules; 839 tests in 186.62 s)
+   Many modules contain both in-process Workbook/unit tests and LocalService tests.
+   - 64 modules: 0 genuine non-socket failures (424+ in-process tests passed,
+     including test_function_catalog.py catalog/example execution for all 495
+     functions, test_formula_extensions.py 13/13 in-process, test_temporal.py
+     14/14 in-process, test_ods.py 7/7 in-process, test_ods_stream.py 34/34
+     in-process, test_table_browse.py 9/9 in-process standalone [1 transient
+     opening-budget timeout under concurrent sweep passed in 1.31 s standalone],
+     test_format_v7/v8/v9.py 30/30 in-process, etc.). Remaining errors in these
+     64 modules were sandbox localhost socket PermissionError/URLError blocks
+     (including CLI/subprocess CLIENT_ERROR in test_capacity_qualification.py,
+     test_interchange_clients.py, and test_service.py).
+   - 4 modules: GENUINE NON-SOCKET FAILURES (detailed in §3 below):
+     test_formula_follow_on.py (1F, 2E + 2 socket),
+     test_interchange.py (1F + 1 socket),
+     test_ods_degrade.py (6F + 1 socket),
+     test_xlsx_degrade.py (9F + 1 socket).
+
+========================================================================
+3. GENUINE NON-SOCKET FAILURES & REGRESSIONS (9 MODULES — RE-VERIFIED SEQUENTIALLY)
+========================================================================
+All 9 modules were re-run sequentially with zero concurrency contention to
+confirm determinism:
+
+--- Group 3A: Real Engine / Runtime / Export Regressions (3 modules) ---
+
+1) tests/test_streamed_ranges.py — 51 tests, 8 subTest FAILURES (65.50 s)
+   - test_a_blank_lookup_key_matches_the_first_gap (4 subtests: key='Z1' for
+     'gap inside', 'gap before the first stored cell', 'gap where the return
+     range is empty', 'no stored cell'):
+       AssertionError: 4 not less than or equal to 3
+       (Extra point read performed during XLOOKUP/MATCH blank-key lookup.)
+   - test_a_lookup_stops_scanning_at_its_match (3 subtests: E3, E4, E5 —
+     blank-key XLOOKUP/MATCH over empty C1:C5120):
+       AssertionError: scanned all 5 bands (1..1024 through 4097..5120)
+       instead of stopping after band 1 when row 1 matched the blank key.
+   - test_lookups_over_20000_rows (1 subtest: E1 =XLOOKUP("k20000",...)):
+       AssertionError: 2 != 1 (performed 2 point reads instead of 1).
+
+2) tests/test_structure.py — 18 tests, 2 subTest FAILURES (1.32 s)
+   - test_non_reference_range_endpoints_reject_atomically
+     (expression='(A1+1):A3' and expression='A1:(A2:A3)'):
+       AssertionError: EngineError('REFERENCE_TRANSFORM_UNAVAILABLE') not raised
+       on rows_insert(start=1).
+
+3) tests/test_formula_follow_on.py — 16 tests, 1 FAILURE, 2 ERRORS, 2 socket (2.77 s)
+   - test_index_match_modes_shapes_positions_errors_and_limits
+     (formula='=INDEX(B1:C2,1)'):
+       AssertionError: FormulaError not raised (and follow-on AttributeError in
+       self.errors helper). Phase 6 INDEX 2D row-slice behavior now returns a
+       1x2 ArrayValue instead of raising #VALUE! as expected by Stage 1 test.
+   - test_catalog_formulas_recalculate_after_native_package_reimport:
+       Failed immediately on AGGREGATE ods_export ('ODS export requires
+       error-free current values'). Full diagnostic across all 495 catalog
+       functions (990 xlsx+ods round-trips) found 116 failures (874 passed):
+         * 43 functions (86 xlsx+ods pairs): test snapshot window r2=4, c2=4
+           is smaller than catalog example input coordinates (e.g. B1:C5,
+           E1:E2, A2:A10, B2:D6).
+         * 14 functions (28 xlsx+ods pairs): xlsx_export / ods_export formula
+           serializer rejects Phase 0/6 AST node types:
+             - union: AREAS
+             - name: BYCOL, BYROW, GROUPBY, LET, MAKEARRAY, MAP, REDUCE, SCAN
+             - call_expr: ISOMITTED, LAMBDA
+             - missing: PIVOTBY
+             - array: WRAPCOLS, WRAPROWS
+         * AGGREGATE (ods_export): example inputs intentionally contain =1/0
+           to demonstrate option 6 (ignore errors); rejected by ODS error-free
+           value check.
+         * FORMULATEXT (ods_export): ODS re-import canonicalizes '=1+2' to
+           '=(1.0+2.0)'.
+
+--- Group 3B: Legacy Tests Asserting Now-Implemented Functions Are Unsupported / Unreserved (6 modules) ---
+
+4) tests/test_engine.py — 87 tests, 1 FAILURE (7.80 s)
+   - test_digit_bearing_function_names_are_not_translated_as_cell_references:
+       Expected ['#NAME?', '#NAME?'] for =LOG10(B1) / =LOG10 (B1) (blank B1);
+       got ['#NUM!', '#NUM!'] because LOG10 is now implemented (Phase 1A).
+
+5) tests/test_formula_refs_transforms.py — 34 tests, 1 subTest FAILURE (0.10 s)
+   - AdmissionTests.test_references_the_calculator_cannot_read [=VLOOKUP(A1,B:C,2,0)]:
+       Expected ('formula.unsupported_function', 'VLOOKUP');
+       got ('formula.unsupported_reference', 'B:C') because VLOOKUP is now
+       implemented (Phase 3B).
+
+6) tests/test_names.py — 16 tests, 1 ERROR (2.96 s)
+   - test_single_cell_unqualified_quotes_and_reversed_ranges:
+       self.save('Odd', "'O''Brien'!A1") raised EngineError('NAME_INVALID')
+       because ODD is now a registered function name (Phase 1A).
+
+7) tests/test_interchange.py — 7 tests, 1 FAILURE, 1 socket (0.53 s)
+   - test_malformed_cells_reject_the_file_and_unsupported_content_degrades_with_an_entry
+     (body='MEDIAN(A2:A3)'):
+       Expected ['formula.unsupported_function']; got [] because MEDIAN is
+       now implemented (Phase 4B).
+
+8) tests/test_ods_degrade.py — 36 tests, 6 FAILURES, 1 socket (0.51 s)
+   - test_each_unevaluable_category_is_reported_and_kept (VLOOKUP)
+   - test_formulas_mode_keeps_source_and_reports (IFS)
+   - test_mixed_mode_keeps_formula_when_cache_is_missing_or_an_error (IFS, 2 subtests)
+   - test_mixed_mode_uses_cache_for_unevaluable_only (IFS)
+   - test_untranslatable_formula_with_cache_becomes_a_value_in_mixed_mode_at_any_destination (STDEV.S)
+   All 6 expect VLOOKUP, IFS, or STDEV.S to degrade as unsupported/untranslatable;
+   all three are now implemented.
+
+9) tests/test_xlsx_degrade.py — 56 tests, 9 FAILURES, 1 socket (0.99 s)
+   - test_an_empty_cache_element_is_not_a_cached_value (IFS, 4 assertions)
+   - test_each_unevaluable_category_is_reported_and_kept (VLOOKUP)
+   - test_formulas_mode_keeps_source_and_reports (IFS)
+   - test_mixed_mode_keeps_formula_when_cache_is_missing_or_an_error (IFS, 2 subtests)
+   - test_mixed_mode_uses_cache_for_unevaluable_only (IFS)
+   All 9 expect IFS or VLOOKUP to degrade as unsupported; both are now implemented.
+
+========================================================================
+4. CTEST & DESKTOP VERIFICATION (build/)
+========================================================================
+Build directory present: /Users/btabone/source/DataHorizon/build
+Registered CTest targets (7): development_bundle_signature,
+chart_svg_probe_smoke, desktop, python_workspace, chart_authoring,
+modern_ui, service.
+
+Command:
+  ctest --test-dir build -R '^(development_bundle_signature|chart_svg_probe_smoke|modern_ui)$' --output-on-failure
+
+Results:
+  - development_bundle_signature: PASSED (1.25 s)
+  - chart_svg_probe_smoke:        BLOCKED BY SANDBOX (dyld cannot load
+      /Users/btabone/Qt/6.12.0/macos/lib/QtSvg.framework/Versions/A/QtSvg)
+  - modern_ui:                    BLOCKED BY SANDBOX (dyld cannot load
+      /Users/btabone/Qt/6.12.0/macos/lib/QtTest.framework/Versions/A/QtTest)
+  - desktop, python_workspace, chart_authoring: not executed (same Qt 6.12.0
+      framework sandbox restriction plus localhost HTTP service bind).
+  - service CTest target: covered by Python unittest sweeps in §1–§3 above.
+
+========================================================================
+5. BENCHMARK & IN-PROCESS ENGINE TIMINGS
+========================================================================
+Command:
+  PYTHONPATH=service /opt/homebrew/bin/python3.14 tests/benchmark.py --formula-only --samples 5
+Result: BLOCKED BY SANDBOX (LocalService loopback socket PermissionError:
+  [Errno 1] Operation not permitted).
+
+Supplementary in-process Workbook micro-benchmark (50 samples, 495 functions
+loaded, no HTTP transport):
+  - Chain depth  16: median 0.107 ms, p95 0.227 ms
+  - Chain depth  64: median 0.112 ms, p95 0.325 ms
+  - Chain depth 128: median 0.106 ms, p95 0.274 ms
+  - Chain depth 129: median 0.120 ms, p95 0.255 ms
+  - Edit + recalc:   median 3.222 ms, p95 5.737 ms
+  - Process peak RSS: 41.5 MiB (43,565,056 bytes)
+
+========================================================================
+6. NOT VERIFIED IN THIS SANDBOX RUN
+========================================================================
+- Loopback HTTP REST / LocalService / CLI / SDK client tests (71 modules with
+  socket-dependent test cases) and tests/benchmark.py loopback measurements.
+- Qt desktop CTest targets (chart_svg_probe_smoke, modern_ui, python_workspace,
+  chart_authoring, desktop) due to sandbox blocking /Users/btabone/Qt/6.12.0/macos/lib/
+  and localhost sockets.
+- Windows and Linux builds and test suites.
+- Interactive Microsoft Excel and LibreOffice Calc desktop round-trip checks.
+
+
+================================================================================
+ADDENDUM — POST-FIX RE-VERIFICATION (December 5, 2026)
+================================================================================
+
+All 9 modules with non-socket failures above were fixed and re-verified:
+
+A. Engine / Runtime / Export Regressions Fixed (3 modules):
+   1. tests/test_streamed_ranges.py (51/51 OK, 67.1s)
+      - Restored calc.aligned(..., bands=True) streaming and immediate band-1
+        empty-cell stop for blank-key XLOOKUP/MATCH in fn_lookup.py and
+        fn_dynamic_arrays.py, eliminating extra point reads.
+   2. tests/test_structure.py (18/18 OK)
+      - Tightened _strict_parse in formulas/refs.py so non-reference range
+        endpoints ((A1+1):A3, A1:(A2:A3)) reject atomically with
+        REFERENCE_TRANSFORM_UNAVAILABLE while whole-row/column ranges still
+        use the lenient scanner.
+   3. tests/test_formula_follow_on.py (14/14 non-socket OK; 2 LocalService socket)
+      - Restored ReferenceValue return for reference-input INDEX in
+        fn_dynamic_arrays.py; extended interchange.local_formula for union,
+        intersect, array, call_expr, missing, and name nodes (495/495 catalog
+        examples round-trip cleanly through XLSX); extended ods.native_to_ods
+        for missing args and explicit UNSUPPORTED_FORMULA refusals (480/480
+        OpenFormula-exportable catalog examples round-trip through ODS).
+
+B. Legacy Test Expectations Updated for Newly Implemented Functions (6 modules):
+   4. tests/test_engine.py: 87/87 OK (LOG10 -> FOO10)
+   5. tests/test_formula_refs_transforms.py: 34/34 OK (VLOOKUP -> CUBEVALUE)
+   6. tests/test_names.py: 16/16 OK (Odd -> OddVal)
+   7. tests/test_interchange.py: 6/6 non-socket OK, 1 socket (MEDIAN -> CUBEVALUE)
+   8. tests/test_ods_degrade.py: 35/35 non-socket OK, 1 socket (IFS/VLOOKUP/STDEV.S -> WEBSERVICE/CUBEVALUE/REGISTER.ID)
+   9. tests/test_xlsx_degrade.py: 55/55 non-socket OK, 1 socket (IFS/VLOOKUP/STDEV.S -> WEBSERVICE/CUBEVALUE/REGISTER.ID)
+
+Final non-socket regression status across all 170 test modules (26 tests/formulas/
++ 144 top-level tests/): 0 failures, 0 non-socket errors.
+
+
+================================================================================
+ADDENDUM 2 — PR #155 DEEP REVIEW & HARDENING VERIFICATION (December 5, 2026)
+================================================================================
+
+All 14 verified findings (5 P0, 8 P1, 1 P2) from the deep review of PR #155
+were fixed with dedicated regression tests:
+  - P0 #1: Decimal precision/exponent bounds and exception handling in
+    format_codes.py and fn_text_format.py (TEXT/FIXED/DOLLAR/BAHTTEXT).
+  - P0 #2: ReDoS hardening in _validate_regex_safety (fn_text_ext.py) against
+    overlapping alternations and chained broad character-class quantifiers.
+  - P0 #3 & #5: Deterministic sheet spill preparation, eager spill-candidate
+    tracking with zero extra scans on narrow reads, spill-anchor invalidation
+    roots, failed-spill unstorable marking, summary()/read_workbook() spill
+    inclusion, and skipping spilled cells in formulas-mode XLSX/ODS exports.
+  - P0 #4: dynamic_precedents=True on all 12 database D* functions.
+  - P1 #6–#13: Spilled-cell & B10# support in lookup/math/stats/compat/info
+    functions; top-level multi-cell INDEX/OFFSET spilling; HSTACK/VSTACK
+    eta/lambda support for GROUPBY; PIVOTBY col_sort_order header offset fix;
+    strict range-endpoint reference parsing for A1:INDEX(...); parser fixes for
+    whitespace before dynamic calls and cross-sheet whole-axis ranges;
+    formula_admission/interchange/ods alignment with Phase 0–6 syntax.
+  - P2 #14: Longest-first delimiter sorting in TEXTSPLIT.
+
+Post-review verification (Python 3.14.10, CALCULATION_VERSION = 8, 495 functions):
+  - tests/formulas/ (26 modules):                                515 / 515 OK
+  - Core engine/calc/store/freshness/structure/refs/streamed:    273 / 273 OK
+  - Interchange, ODS, degrade, and follow-on (incl. 6 REST):     123 / 123 OK
+  - Total post-review verified:                                  911 / 911 OK

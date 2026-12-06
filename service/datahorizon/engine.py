@@ -20,7 +20,7 @@ import time
 import uuid
 import weakref
 
-from .formula import Calculator, FormulaError, MAX_COLS, MAX_ROWS, Unmaintainable, address, has_sheet_reference, translate, move_references, transform_structure, rename_sheet_references, delete_sheet_references
+from .formula import Calculator, FormulaError, MAX_COLS, MAX_ROWS, Unmaintainable, address, has_sheet_reference, split_ref, translate, move_references, transform_structure, rename_sheet_references, delete_sheet_references
 from .hooks import HookFailure, invoke, supports_structure
 from .formats import numeric_display, numeric_spec, temporal_display, TEMPORAL_FORMATS
 from .borders import SIDES, BORDER_STYLES
@@ -52,6 +52,76 @@ NUMBER_SOURCE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PERCENT_SOURCE = re.compile(r"([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?%\Z")
 # Typed kinds whose value comes from the calculator; an unmaintained cell always yields its #REF! error.
 EVALUATED = ("formula", "unmaintained")
+_SPILL_REF_RE = re.compile(r"#(?![A-Za-z])")
+_ALWAYS_SPILL_CANDIDATE_RE = re.compile(
+    r"\{|#(?![A-Za-z])|\b(?:"
+    r"SEQUENCE|FILTER|SORT|SORTBY|UNIQUE|RANDARRAY|HSTACK|VSTACK|TAKE|DROP|EXPAND|"
+    r"TOCOL|TOROW|WRAPCOLS|WRAPROWS|CHOOSECOLS|CHOOSEROWS|TEXTSPLIT|TRIMRANGE|"
+    r"MUNIT|MMULT|MINVERSE|TRANSPOSE|FREQUENCY|MODE\.MULT|LINEST|LOGEST|TREND|GROWTH|"
+    r"MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|GROUPBY|PIVOTBY|"
+    r"OFFSET|INDIRECT|CHOOSE|FILTERXML|LET|LAMBDA"
+    r")\s*\(",
+    re.IGNORECASE,
+)
+_SPILL_CANDIDATE_RE = re.compile(
+    r"\{|#(?![A-Za-z])|\b(?:"
+    r"SEQUENCE|FILTER|SORT|SORTBY|UNIQUE|RANDARRAY|HSTACK|VSTACK|TAKE|DROP|EXPAND|"
+    r"TOCOL|TOROW|WRAPCOLS|WRAPROWS|CHOOSECOLS|CHOOSEROWS|TEXTSPLIT|TRIMRANGE|"
+    r"MUNIT|MMULT|MINVERSE|TRANSPOSE|FREQUENCY|MODE\.MULT|LINEST|LOGEST|TREND|GROWTH|"
+    r"MAP|REDUCE|SCAN|BYROW|BYCOL|MAKEARRAY|GROUPBY|PIVOTBY|"
+    r"XLOOKUP|INDEX|OFFSET|INDIRECT|CHOOSE|REGEXEXTRACT|FILTERXML|LET|LAMBDA"
+    r")\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _is_static_1d_range(node) -> bool:
+    if node[0] == "ref":
+        return True
+    if node[0] == "range" and node[2][0] == "ref" and node[3][0] == "ref":
+        try:
+            _, r1, c1 = split_ref(node[2][1])
+            _, r2, c2 = split_ref(node[3][1])
+            return r1 == r2 or c1 == c2
+        except FormulaError:
+            return False
+    return False
+
+
+def _source_may_spill(source: str) -> bool:
+    if not isinstance(source, str) or not source.startswith("="):
+        return False
+    if not _SPILL_CANDIDATE_RE.search(source):
+        return False
+    if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
+        return True
+    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls so
+    # large streamed lookup sheets (e.g. 20,000-row XLOOKUP) do not eagerly evaluate.
+    from .formulas.parser import Parser
+    try:
+        tree = Parser(source[1:]).parse()
+    except FormulaError:
+        return False
+    if tree[0] == "call":
+        name, args = tree[1], tree[2]
+        if name == "XLOOKUP" and len(args) >= 3 and _is_static_1d_range(args[2]):
+            if len(args) < 4 or args[3][0] in ("literal", "ref", "missing"):
+                return False
+        elif name == "REGEXEXTRACT" and len(args) == 2:
+            return False
+        elif name == "INDEX" and len(args) in (2, 3):
+            idx_args = args[1:]
+            if all(a[0] == "literal" and type(a[1]) in (int, float) and a[1] >= 1 for a in idx_args):
+                return False
+    return True
+
+
+def _is_spill_candidate_item(item) -> bool:
+    if not item:
+        return False
+    if item.get("kind") not in ("formula", "auto"):
+        return False
+    return _source_may_spill(item.get("source"))
 SCHEMA = """
 CREATE TABLE dh_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
  format_version INTEGER NOT NULL, workbook_id TEXT NOT NULL, revision INTEGER NOT NULL);
@@ -485,6 +555,9 @@ class CellReader:
         require(row is not None, "SHEET_NOT_FOUND", "Sheet does not exist", 404)
         return row[0]
 
+    def sheet_order(self):
+        return [(row[0], row[1]) for row in self.db.execute("SELECT id, name FROM sheets ORDER BY position, id")]
+
     def raw(self, sheet, row, col):
         data = self.db.execute("SELECT source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col=?", (sheet, row, col)).fetchone()
         if data is None:
@@ -519,6 +592,8 @@ class Workbook(CellReader):
         self._needs_mark = False
         self.unserved = set()
         self._calculators = []
+        self._spill_candidates: dict[str, dict[tuple[int, int], bool]] = {}
+        self._spill_candidates_loaded = False
         self.unverified_records=set()
         self.worker = None
         self._calculation_jobs=None
@@ -571,6 +646,11 @@ class Workbook(CellReader):
                 self.verify_file()
                 with sql_deadline(self.db,self._opening_deadline,cancel_event=cancel_event):
                     self.validate()
+                    if create:
+                        self._spill_candidates = {}
+                        self._spill_candidates_loaded = True
+                    else:
+                        self._reload_spill_candidates()
                     check_integrity(self.db,self._opening_deadline)
                     meta_row = self.db.execute("SELECT workbook_id,format_version FROM dh_meta").fetchone()
                     self.id, format_version = meta_row[0], meta_row[1]
@@ -984,6 +1064,11 @@ class Workbook(CellReader):
             self._remember_marks()
         if current != self.version:
             self.validate(deadline=deadline)
+            if deadline is not None:
+                with sql_deadline(self.db, deadline):
+                    self._reload_spill_candidates()
+            else:
+                self._reload_spill_candidates()
             self.version, self.epoch = current, str(uuid.uuid4())
             if self.worker is not None:
                 self.worker.wake()
@@ -1251,6 +1336,75 @@ class Workbook(CellReader):
             self.unserved.discard(key)
         return True
 
+    def _reload_spill_candidates(self):
+        candidates: dict[str, dict[tuple[int, int], bool]] = {}
+        for sheet_id, row, col, source in self.db.execute(
+            "SELECT sheet_id,row,col,source FROM cells "
+            "WHERE kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')"
+        ):
+            if not _source_may_spill(source):
+                continue
+            candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
+        self._spill_candidates = candidates
+        self._spill_candidates_loaded = True
+
+    def _sheet_spill_candidates(self, sheet, *, transactional=False):
+        """Return deterministic row-major (row, col) coordinates of formulas on ``sheet`` that may spill.
+
+        Primary producers (without ``#`` spill refs) precede secondary formulas (with ``#``) so
+        spill collision order is independent of observer placement. Maintained eagerly on open,
+        external refresh, and commit so narrow reads perform zero extra cell scans.
+        """
+        if not transactional:
+            if not self._spill_candidates_loaded:
+                self._reload_spill_candidates()
+            sheet_map = self._spill_candidates.get(sheet)
+            if not sheet_map:
+                return ()
+            return tuple(
+                coord
+                for coord, _ in sorted(
+                    sheet_map.items(),
+                    key=lambda entry: (entry[1], entry[0][0], entry[0][1]),
+                )
+            )
+        primary = []
+        secondary = []
+        for row, col, source in self.db.execute(
+            "SELECT row,col,source FROM cells "
+            "WHERE sheet_id=? AND (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
+            "ORDER BY row,col",
+            (sheet,),
+        ):
+            if not _source_may_spill(source):
+                continue
+            if _SPILL_REF_RE.search(source):
+                secondary.append((row, col))
+            else:
+                primary.append((row, col))
+        return tuple(primary) + tuple(secondary)
+
+    def _prepare_sheet_spills(self, calc, sheet, *, transactional=False):
+        if sheet in calc._spills_prepared_sheets:
+            return
+        candidates = self._sheet_spill_candidates(sheet, transactional=transactional)
+        calc._spills_prepared_sheets.add(sheet)
+        if not candidates:
+            return
+        from .formulas.evaluator import Pending
+        saved_count = calc.count
+        try:
+            for row, col in candidates:
+                if time.monotonic() > calc.deadline:
+                    break
+                calc.count = 0
+                calc.result((sheet, row, col))
+        except Pending:
+            calc._spills_prepared_sheets.discard(sheet)
+            raise
+        finally:
+            calc.count = saved_count
+
     def calculator(self, seconds=0.25, *, clock=None, transactional=False):
         if transactional or self.store is None:
             def resolve(name):
@@ -1259,7 +1413,8 @@ class Workbook(CellReader):
                 except EngineError as error:
                     raise FormulaError("#REF!", "Referenced sheet does not exist") from error
             read=lambda s,r,c: typed(self.raw(s,r,c))
-            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item)
+            prepare = lambda c, s: self._prepare_sheet_spills(c, s, transactional=transactional)
+            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare)
         self.ready()
         calc = StoreCalculator(self, seconds, clock=clock)
         self._calculators.append(calc)
@@ -1329,6 +1484,8 @@ class Workbook(CellReader):
                 self.refresh(deadline=deadline)
                 with sql_deadline(self.db,deadline,cancel_event=self._read_cancel_event):
                     sheet, calc = self.sheet(sheet), self.calculator()
+                    if args.get('calculation', 'fresh') != 'cached':
+                        calc.ensure_spills(sheet)
                     cells = []
                     response = {"cells":cells, "state":self.state(), "sheet":sheet, "range":[r1,c1,r2,c2]}
                     if native: response.update(self.native_catalog())
@@ -1368,6 +1525,61 @@ class Workbook(CellReader):
                         response_bytes += len(encoded(result).encode()) + int(bool(cells))
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
+                    if calc.spilled_cells:
+                        allowed_rows = set(rows) if "rows" in args else None
+                        existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
+                        added_spills = False
+                        for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(calc.spilled_cells.items()):
+                            if sp_sheet != sheet or not (c1 <= sp_col <= c2):
+                                continue
+                            if allowed_rows is not None:
+                                if sp_row not in allowed_rows:
+                                    continue
+                            elif not (r1 <= sp_row <= r2):
+                                continue
+                            require(time.monotonic() <= deadline, "TIMEOUT", "Read exceeded its time budget")
+                            _, ar, ac = origin_key
+                            existing_idx = existing_by_coord.get((sp_row, sp_col))
+                            if existing_idx is not None:
+                                if cells[existing_idx]["kind"] not in ("blank", "null"):
+                                    continue
+                                sp_style = cells[existing_idx]["style"]
+                            else:
+                                sp_style = {}
+                            sp_entry = {
+                                "row": sp_row,
+                                "col": sp_col,
+                                "source": "",
+                                "input_kind": "spilled",
+                                "kind": "spilled",
+                                "style": sp_style,
+                                "spill_origin": address(ar, ac),
+                            }
+                            if isinstance(sp_val, FormulaError):
+                                sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
+                            else:
+                                sp_entry.update(value=sp_val, display=display(sp_val, sp_style), calculation="current")
+                                if isinstance(sp_val, Temporal):
+                                    sp_entry["value_kind"] = sp_val.kind
+                            if preview:
+                                if isinstance(sp_entry["value"], str):
+                                    sp_entry.update(value=None, value_omitted=True)
+                                for field in ("display", "error"):
+                                    if field in sp_entry and len(sp_entry[field]) > 128:
+                                        sp_entry[field] = sp_entry[field][:128] + "…"
+                            if existing_idx is not None:
+                                old_size = len(encoded(cells[existing_idx]).encode())
+                                new_size = len(encoded(sp_entry).encode())
+                                response_bytes += new_size - old_size
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells[existing_idx] = sp_entry
+                            else:
+                                response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells.append(sp_entry)
+                                added_spills = True
+                        if added_spills:
+                            cells.sort(key=lambda c: (c["row"], c["col"]))
                     # The stored charts are attached after the cells are sized: they never count against the read's limit.
                     if native: response.update(self.native_catalog(charts=True,chart_sheet=sheet))
                     ok = True
@@ -1457,13 +1669,18 @@ class Workbook(CellReader):
                 self.refresh(deadline=deadline)
                 with sql_deadline(self.db,deadline):
                     sheet=self.sheet(sheet);calc=self.calculator(seconds=max(0,deadline-time.monotonic()))
+                    calc.ensure_spills(sheet)
                     count=numeric_count=error_count=source_bytes=0
                     total=0.0;numeric_error=None;errors=[]
+                    seen_coords=set()
                     for row,col,source,kind,style in self.range_cells(sheet,range(r1,r2+1),c1,c2,deadline):
                         require(time.monotonic()<=deadline,"TIMEOUT","Summary exceeded its time budget")
                         source_bytes+=len(source.encode())+len(style.encode())
                         require(source_bytes<=4*1024*1024,"READ_LIMIT","Summary inputs exceed 4 MiB; select a smaller rectangle")
                         item=typed({"source":source,"kind":kind,"style":json.loads(style)})
+                        if item["kind"] in ("blank","null") and (sheet,row,col) in calc.spilled_cells:
+                            continue
+                        seen_coords.add((row,col))
                         try:
                             value=calc.cell(sheet,row,col) if item["kind"] in EVALUATED else item["value"]
                         except FormulaError as error:
@@ -1476,6 +1693,26 @@ class Workbook(CellReader):
                             if numeric_error is None:
                                 total+=value
                                 if not math.isfinite(total):numeric_error="#NUM!"
+                    if calc.spilled_cells:
+                        added_spilled_errors=False
+                        for (sp_sheet,sp_row,sp_col),(_,sp_val) in sorted(calc.spilled_cells.items()):
+                            if sp_sheet!=sheet or not (r1<=sp_row<=r2 and c1<=sp_col<=c2) or (sp_row,sp_col) in seen_coords:
+                                continue
+                            require(time.monotonic()<=deadline,"TIMEOUT","Summary exceeded its time budget")
+                            if isinstance(sp_val,FormulaError):
+                                count+=1;error_count+=1
+                                errors.append({"row":sp_row,"col":sp_col,"code":sp_val.code})
+                                added_spilled_errors=True
+                                continue
+                            if sp_val is not None:count+=1
+                            if type(sp_val) in (int,float):
+                                numeric_count+=1
+                                if numeric_error is None:
+                                    total+=sp_val
+                                    if not math.isfinite(total):numeric_error="#NUM!"
+                        if added_spilled_errors:
+                            errors.sort(key=lambda e:(e["row"],e["col"]))
+                            errors=errors[:100]
                     available=not error_count and numeric_error is None
                     ok = True
                     return {"state":self.state(),"sheet":sheet,"range":[r1,c1,r2,c2],
@@ -1525,6 +1762,8 @@ class Workbook(CellReader):
                     result.update(self.native_catalog(omissions=True))
                     targets={key:result["sheets"][index]["cells"] for index,(key,_) in enumerate(catalog)}
                     calc=self.calculator(seconds=2); size=0
+                    for sheet_id,_ in catalog:
+                        calc.ensure_spills(sheet_id)
                     for count,(sheet,row,col,source,kind,style) in enumerate(rows,1):
                         require(count<=MAX_CELLS,"LIMIT","Workbook export exceeds 10,000 stored cells")
                         require(time.monotonic()<=deadline,"TIMEOUT","Workbook export exceeded its time budget")
@@ -1545,6 +1784,47 @@ class Workbook(CellReader):
                         size+=len(encoded(cell).encode())
                         require(size<=4*1024*1024,"READ_LIMIT","Workbook snapshot exceeds 4 MiB")
                         targets[sheet].append(cell)
+                    if calc.spilled_cells:
+                        existing_by_sheet={sid:{(c["row"],c["col"]):idx for idx,c in enumerate(cells_list)} for sid,cells_list in targets.items()}
+                        dirty_sheets=set()
+                        for (sp_sheet,sp_row,sp_col),(origin_key,sp_val) in sorted(calc.spilled_cells.items()):
+                            if sp_sheet not in targets:
+                                continue
+                            require(time.monotonic()<=deadline,"TIMEOUT","Workbook export exceeded its time budget")
+                            _,ar,ac=origin_key
+                            sheet_cells=targets[sp_sheet]
+                            existing_idx=existing_by_sheet[sp_sheet].get((sp_row,sp_col))
+                            if existing_idx is not None:
+                                if sheet_cells[existing_idx]["kind"] not in ("blank","null"):
+                                    continue
+                                sp_style=sheet_cells[existing_idx]["style"]
+                            else:
+                                sp_style={}
+                            sp_entry={
+                                "row":sp_row,
+                                "col":sp_col,
+                                "source":"",
+                                "kind":"spilled",
+                                "style":sp_style,
+                                "spill_origin":address(ar,ac),
+                            }
+                            if isinstance(sp_val,FormulaError):
+                                sp_entry.update(value=None,calculation="error",error=str(sp_val))
+                            else:
+                                sp_entry.update(value=sp_val,calculation="current")
+                                if isinstance(sp_val,Temporal):
+                                    sp_entry["value_kind"]=sp_val.kind
+                            if existing_idx is not None:
+                                size+=len(encoded(sp_entry).encode())-len(encoded(sheet_cells[existing_idx]).encode())
+                                require(size<=4*1024*1024,"READ_LIMIT","Workbook snapshot exceeds 4 MiB")
+                                sheet_cells[existing_idx]=sp_entry
+                            else:
+                                size+=len(encoded(sp_entry).encode())
+                                require(size<=4*1024*1024,"READ_LIMIT","Workbook snapshot exceeds 4 MiB")
+                                sheet_cells.append(sp_entry)
+                                dirty_sheets.add(sp_sheet)
+                        for sp_sheet in dirty_sheets:
+                            targets[sp_sheet].sort(key=lambda c:(c["row"],c["col"]))
                     # As in read: the stored charts are attached after the cells are sized.
                     result.update(self.native_catalog(charts=True))
                     ok = True
@@ -2266,6 +2546,14 @@ class Workbook(CellReader):
                             self.store.set_digests(digest_updates)
                         if cell_changes and not upgraded:
                             cell_roots = self.calculation_roots(cell_changes)
+                            spill_sheets = {
+                                key[0]
+                                for key in cell_changes
+                                if _is_spill_candidate_item(self.changes[key][0]) or _is_spill_candidate_item(self.changes[key][1])
+                            }
+                            if spill_sheets and self.store.has_precedents():
+                                for sid in sorted(spill_sheets):
+                                    cell_roots.append((sid, 1, 1, MAX_ROWS, MAX_COLS))
                             if cell_roots:
                                 self.store.add_roots(cell_roots)
                             for key in cell_changes:
@@ -2281,6 +2569,21 @@ class Workbook(CellReader):
                 self.check_operation()
                 self.db.execute("COMMIT")
                 in_transaction = False
+                if structural or self.bulk_loaded or not self._spill_candidates_loaded:
+                    self._reload_spill_candidates()
+                else:
+                    for key, (_before, after) in self.changes.items():
+                        if key[0] in ("table", "chart"):
+                            continue
+                        sheet_id, r, c = key
+                        sheet_map = self._spill_candidates.get(sheet_id)
+                        if _is_spill_candidate_item(after):
+                            if sheet_map is None:
+                                sheet_map = {}
+                                self._spill_candidates[sheet_id] = sheet_map
+                            sheet_map[(r, c)] = bool(_SPILL_REF_RE.search(after["source"]))
+                        elif sheet_map is not None:
+                            sheet_map.pop((r, c), None)
                 self._remember_marks()
                 if self.worker is not None:
                     self.worker.wake()

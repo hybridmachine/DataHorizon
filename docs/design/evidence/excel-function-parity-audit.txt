@@ -1,0 +1,312 @@
+Excel function parity audit
+===========================
+Date: December 5, 2026 (UTC: 2026-12-06T01:41Z)
+Auditor: parity-auditor (Phase 7 of docs/design/excel-function-parity-design.md)
+Runtime: /opt/homebrew/bin/python3.14 (PYTHONPATH=service)
+Baseline catalog: Microsoft "Excel functions (by category)" snapshot (532 unique functions)
+Verdict: PASS — all 6 audit checks green, 0 violations.
+
+
+1. Function accounting (532 unique Microsoft catalog functions)
+---------------------------------------------------------------
+Summary:
+  Master catalog unique functions:         532
+  Baseline implemented (pre-parity):        53
+  New functions implemented (Phases 1-6):  442
+  Target matchable total:                  495
+  Cannot Match register:                    37
+
+Live service inspection:
+  SUPPORTED_FUNCTIONS count:               495
+  function_catalog()['functions'] count:   495 (495 unique names)
+  formulas.registry.REGISTRY count:        495
+  formulas.registry.CATALOG count:         495
+  SUPPORTED_FUNCTIONS == catalog names:    True
+  Missing from SUPPORTED_FUNCTIONS:          0
+  Extra in SUPPORTED_FUNCTIONS:              0
+  Cannot Match accidentally implemented:     0
+  Catalog entries missing required fields:   0 (name, signature, summary, rules, category, examples)
+  Total executable catalog examples:       505
+
+Per-category breakdown (all 15 Microsoft categories):
+
+  Microsoft Category                                      | Total | Base | New | Impl | CM | Parity
+  --------------------------------------------------------+-------+------+-----+------+----+-------
+  Compatibility                                           |    41 |    0 |  41 |   41 |  0 | 100.0%
+  Cubes                                                   |     7 |    0 |   0 |    0 |  7 |   0.0%
+  Database functions                                      |    12 |    0 |  12 |   12 |  0 | 100.0%
+  Date and time functions                                 |    25 |   10 |  15 |   25 |  0 | 100.0%
+  Dot functions                                           |     9 |    0 |   0 |    0 |  9 |   0.0%
+  Engineering functions                                   |    54 |    0 |  54 |   54 |  0 | 100.0%
+  Financial functions                                     |    55 |    0 |  55 |   55 |  0 | 100.0%
+  Information functions                                   |    22 |    6 |  14 |   20 |  2 |  90.9%
+  Logical functions                                       |    19 |    6 |  13 |   19 |  0 | 100.0%
+  Lookup and reference functions                          |    42 |    3 |  34 |   37 |  5 |  88.1%
+  Math and trigonometry functions                         |    81 |    7 |  74 |   81 |  0 | 100.0%
+  Statistical functions                                   |   110 |    7 | 103 |  110 |  0 | 100.0%
+  Text functions                                          |    49 |   14 |  24 |   38 | 11 |  77.6%
+  User defined functions that are installed with add-ins  |     3 |    0 |   1 |    1 |  2 |  33.3%
+  Web functions                                           |     3 |    0 |   2 |    2 |  1 |  66.7%
+  --------------------------------------------------------+-------+------+-----+------+----+-------
+  TOTAL (15 categories)                                   |   532 |   53 | 442 |  495 | 37 |  93.0%
+
+Categories at 100.0% parity (8 of 15):
+  Compatibility, Database functions, Date and time functions, Engineering functions,
+  Financial functions, Logical functions, Math and trigonometry functions,
+  Statistical functions.
+
+Manifest module handler breakdown (service/datahorizon/formulas/_manifest.py, 25 modules):
+  fn_baseline         47   (6 baseline functions upgraded in-place by later wave modules)
+  fn_math_core        41   (38 new + ROUND, ROUNDDOWN, ROUNDUP upgrades)
+  fn_trig             23
+  fn_logical_info     19
+  fn_math_agg          7   (+ SUMIF top-left resizing upgrade)
+  fn_datetime         15
+  fn_text_format       3
+  fn_text_ext         20   (REGEXEXTRACT upgraded for array modes in fn_dynamic_arrays)
+  fn_web_addin         2   (FILTERXML upgraded for multi-node spill in fn_dynamic_arrays)
+  fn_database         12
+  fn_ref_info          8
+  fn_lookup            8   (7 new + MATCH upgrade; INDEX/XLOOKUP upgraded in fn_dynamic_arrays)
+  fn_stats_desc       40
+  fn_stats_reg        16
+  fn_stats_dist       42
+  fn_compat           38
+  fn_fin_tvm          27
+  fn_fin_bonds        28
+  fn_eng_base         23
+  fn_eng_complex      26
+  fn_eng_convert       1
+  fn_eng_bessel        4
+  fn_matrix_stats     11
+  fn_dynamic_arrays   23   (19 new + XLOOKUP, INDEX, REGEXEXTRACT, FILTERXML spill upgrades)
+  fn_lambda_pivot     11
+  ----------------------
+  Total              495
+
+
+2. Zero third-party runtime imports (AST import scan)
+-----------------------------------------------------
+Scope: All .py files under service/datahorizon/ (recursive).
+Result: PASS
+  Files parsed via ast.parse:   123
+  Third-party imports found:      0
+  Allowed imports observed:     60 Python 3.14 stdlib top-level modules
+                                (sys.stdlib_module_names) + relative/datahorizon imports.
+  Stdlib modules used:
+    __future__, argparse, ast, base64, binascii, bisect, calendar, cmath, collections,
+    contextlib, copy, csv, ctypes, dataclasses, datetime, decimal, fractions, functools,
+    hashlib, heapq, hmac, http, importlib, io, json, keyword, linecache, logging, math,
+    multiprocessing, os, pathlib, posixpath, queue, random, re, runpy, secrets, shutil,
+    signal, socket, socketserver, sqlite3, stat, struct, subprocess, sys, tempfile,
+    threading, time, traceback, types, typing, unicodedata, urllib, uuid, weakref, xml,
+    zipfile, zlib.
+
+
+3. GPL-3.0-only license header audit (SPDX scan)
+------------------------------------------------
+Required line 1: # SPDX-License-Identifier: GPL-3.0-only
+Result: PASS
+  service/datahorizon/formulas/*.py:     41 / 41 PASS
+  service/datahorizon/format_codes.py:    1 /  1 PASS
+  tests/formulas/*.py:                   28 / 28 PASS
+  Total scanned:                         70 / 70 PASS (0 violations)
+
+
+4. Volatility, dynamic precedents, XLSX _xlfn. & ODS interchange audit
+----------------------------------------------------------------------
+Volatile & dynamic-precedent registry (service/datahorizon/formulas/registry.py):
+  VOLATILE_FUNCTIONS (10):
+    CELL, INDIRECT, NOW, OFFSET, RAND, RANDARRAY, RANDBETWEEN, SHEET, SHEETS, TODAY
+    Matches required 10-function set: True
+  DYNAMIC_PRECEDENT_FUNCTIONS (2):
+    INDIRECT, OFFSET
+  v9 calculation store safety (service/datahorizon/calculation_results.py):
+    Volatile functions, dynamic-precedent functions, 3D references, @, #, array/spill
+    outputs, #SPILL!, and LAMBDA/LET/eta-reduced closures are classified unstorable and
+    evaluated on read without altering the native v9 calculation store schema.
+
+XLSX future functions (service/datahorizon/xlsx_future_functions.py):
+  FUTURE count:                          168
+  Master xlfn=True entries covered:      160 / 160 (0 missing)
+  Additional M365/2013+ FUTURE entries:    8 (DBCS, GROUPBY, ISO.CEILING, PERCENTOF,
+                                              PIVOTBY, QUERYSTRING, SINGLE, TRIMRANGE)
+  Implemented functions in FUTURE:       162
+  Unimplemented functions in FUTURE:       6 (DETECTLANGUAGE, IMAGE, QUERYSTRING,
+                                              SINGLE, TRANSLATE, WEBSERVICE)
+  FunctionSpec.xlfn registered count:    162 (0 mismatches against PREFIX)
+  _xlfn._xlws. worksheet functions:        2 (FILTER, SORT)
+  strip_prefix round-trip across 168:    168 / 168 PASS (0 errors)
+
+ODS OpenFormula mappings (service/datahorizon/formulas/registry.py & ods.py):
+  ODS_TO_NATIVE count:                    27
+  NATIVE_TO_ODS count:                    27
+  Bijective / consistency errors:          0
+  ods_to_native(strict=False) round-trip: 27 / 27 PASS (0 errors)
+  Mapped functions (all COM.MICROSOFT.<NAME>):
+    CEILING.MATH, CEILING.PRECISE, CONCAT, COVARIANCE.P, COVARIANCE.S, ENCODEURL,
+    ERF.PRECISE, ERFC.PRECISE, FILTERXML, FLOOR.MATH, FLOOR.PRECISE, FORECAST.ETS,
+    FORECAST.ETS.CONFINT, FORECAST.ETS.SEASONALITY, FORECAST.ETS.STAT, FORECAST.LINEAR,
+    IFS, ISO.CEILING, MAXIFS, MINIFS, MODE.MULT, NETWORKDAYS.INTL, SWITCH, TEXTJOIN,
+    WORKDAY.INTL, XLOOKUP, XMATCH.
+
+
+5. Calculation version & SHA-256 function-set pin
+-------------------------------------------------
+  service/datahorizon/calculation_freshness.py CALCULATION_VERSION:  8
+  tests/test_calculation_freshness.py          RECORDED_VERSION:     8
+  Computed SHA-256 (sorted SUPPORTED_FUNCTIONS):
+    189c310fdee67b9c69653aed6149c43b0aea64d0cfcbdadcb730c76eb42b449e
+  tests/test_calculation_freshness.py RECORDED_FUNCTION_SHA256:
+    189c310fdee67b9c69653aed6149c43b0aea64d0cfcbdadcb730c76eb42b449e
+  Match: PASS (exact version and hash pin match)
+
+
+6. Owner Discussion Agenda: Cannot Match (37) & Caveated (10) Groups
+--------------------------------------------------------------------
+All 495 matchable functions are now implemented. The two structured review agendas below
+cover the 37 unimplemented ("Cannot Match") functions and 10 caveated/dependency-gated
+function groups from docs/design/excel-function-parity-plan.md (§5-§6) for owner decisions.
+
+Note on degrade-never-block behavior for all 37 Cannot Match functions:
+  Imported XLSX formulas calling any of the 37 functions are preserved verbatim with
+  _xlfn. prefixes intact on export, their cell references remain maintained under
+  structural edits, and `mixed` import mode retains their Excel cached values.
+
+--- Part A: 37 Cannot Match Functions (10 Groups) ---
+
+Group A1 — OLAP Cubes (7):
+  Functions: CUBEKPIMEMBER, CUBEMEMBER, CUBEMEMBERPROPERTY, CUBERANKEDMEMBER,
+             CUBESET, CUBESETCOUNT, CUBEVALUE
+  Blocker:   Requires SSAS / Power Pivot OLAP Data Model executing MDX queries
+             (explicit non-goal in excel-fidelity-plan.md §2).
+  Decision:  Confirm permanent non-goal; direct OLAP/analytical workflows to SQL views
+             and workbook Python macros.
+
+Group A2 — Microsoft 365 Dot Functions (9):
+  Functions: .GetFieldNames(), .GetFields(), .GetFieldValues(), .HasField(),
+             .RemoveFields(), .SetEntityText(), .SetFields(), .SetIcon(),
+             .SetNumberFormat()
+  Blocker:   Requires M365 Rich Entity / Linked Data Type nested cell-object model
+             (non-goal in excel-fidelity-plan.md §2-§3; incompatible with scalar SQLite cells).
+  Decision:  Confirm permanent non-goal, or note whether structured SQLite tables / JSON
+             Python helpers cover the underlying user need.
+
+Group A3 — Rich Entities & Value-Attached Formatting (3):
+  Functions: ENTITY, FIELDVALUE, FORMATNUMBER
+  Blocker:   Core constructors/accessors for the same M365 Rich Entity / value-level
+             attached format model as Group A2.
+  Decision:  Confirm permanent non-goal alongside Group A2.
+
+Group A4 — Cloud AI & Proprietary Market Data APIs (3):
+  Functions: STOCKHISTORY, DETECTLANGUAGE, TRANSLATE
+  Blocker:   Requires live paid M365 cloud calls (Refinitiv/LSEG, Microsoft Translator);
+             violates offline, deterministic calculation engine.
+  Decision:  Confirm permanent non-goal in worksheet formulas; recommend approved
+             workbook Python macros / external SDK scripts for network/API fetches.
+
+Group A5 — Live Outbound HTTP & Remote In-Cell Images (2):
+  Functions: WEBSERVICE, IMAGE
+  Blocker:   Outbound HTTPS during formula evaluation violates side-effect-free,
+             bounded-deadline snapshot calculation; IMAGE also requires in-cell image rendering.
+  Decision:  Confirm WEBSERVICE as permanent non-goal (use Python macros); decide whether
+             IMAGE remains a non-goal or could ever support local workbook-embedded assets.
+
+Group A6 — Windows DLL / XLL / COM Automation (3):
+  Functions: CALL, REGISTER.ID, RTD
+  Blocker:   Loads native Windows DLL/XLL binaries or Windows COM real-time push servers;
+             incompatible with cross-platform design and inert-workbook security contract.
+  Decision:  Confirm permanent non-goal; custom Python UDFs (future increment) are
+             DataHorizon's cross-platform, sandboxed equivalent.
+
+Group A7 — PivotTable Report Query (1):
+  Functions: GETPIVOTDATA
+  Blocker:   Queries native Excel PivotTable layout/cache objects (non-goal in
+             excel-fidelity-plan.md §2). Formula-based GROUPBY and PIVOTBY are implemented.
+  Decision:  Confirm permanent non-goal unless PivotTables are ever added to scope.
+
+Group A8 — Host OS / Excel Process Environment (1):
+  Functions: INFO
+  Blocker:   Reports host OS / Excel desktop build / active window directory / memory
+             internals (not even available in Excel for the web); incompatible with
+             headless/remote client-agnostic service execution.
+  Decision:  Confirm permanent non-goal.
+
+Group A9 — East-Asian Phonetic Guides (1):
+  Functions: PHONETIC
+  Blocker:   Extracts Excel <rPh> furigana phonetic-guide metadata not modeled in
+             DataHorizon's plain UTF-8 cell storage.
+  Decision:  Confirm permanent non-goal (or defer unless rich text / <rPh> storage is
+             reconsidered).
+
+Group A10 — Locale-Dependent DBCS Byte Functions (7):
+  Functions: FINDB, LEFTB, LENB, MIDB, REPLACEB, RIGHTB, SEARCHB
+  Blocker:   Excel switches *B behavior by host OS/Office editing language (Shift-JIS/GBK/
+             Big5/CP949 byte counting on DBCS installs vs identical to code-point functions
+             on SBCS installs). DataHorizon is intentionally locale-independent UTF-8.
+  Decision:  Confirm leaving unimplemented (avoids silently diverging from DBCS Excel), OR
+             decide whether to alias them to SBCS/UTF-8 byte semantics with an explicit
+             compatibility note.
+
+--- Part B: 10 Caveated / Dependency-Gated Function Groups ---
+
+Group B1 — CELL (Phase 1D):
+  Current:   Deterministic info_types ("address", "col", "row", "contents", "type")
+             implemented and volatile. UI/host types ("width", "filename", "protect",
+             "prefix", "format", "color", "parentheses") return #VALUE!.
+  Decision:  Confirm whether "format" (once Increment 4 number formats land) or "filename"
+             (redacted/workbook name?) should ever be added, or keep strict current boundary.
+
+Group B2 — SUBTOTAL & AGGREGATE (Phase 1E):
+  Current:   All 11/19 function codes, error-ignoring options, and nested SUBTOTAL/AGGREGATE
+             skipping work. Hidden-row / AutoFilter-row exclusion (101-111, options 1/3/5/7)
+             awaits native hidden rows (Excel Fidelity Inc. 2) and AutoFilter (Inc. 8a).
+  Decision:  Track wiring hidden-row predicates into fn_math_agg.py as an acceptance item
+             on Excel Fidelity Increments 2 and 8a.
+
+Group B3 — TEXT & format_codes.py (Phase 2B):
+  Current:   Pure-Python Excel format-code parser/renderer (service/datahorizon/format_codes.py)
+             handles 4-section codes, conditionals, colors, numeric/scientific/fraction,
+             date/time, elapsed [h]/[m]/[s], and currency tokens with invariant English names.
+  Decision:  Confirm reuse of format_codes.py as the foundation for Excel Fidelity
+             Increment 4 (cell display formatting & Format Cells dialog).
+
+Group B4 — Invariant Locale Parsing/Formatting: DATEVALUE, TIMEVALUE, VALUE, DOLLAR (Phase 2A/2B):
+  Current:   Locale-independent invariant English month names, '.' decimal, ',' grouping,
+             '$' currency (DOLLAR), ISO + standard US date/time patterns.
+  Decision:  Confirm invariant-locale policy holds across macOS/Windows/Linux and remote
+             servers (no host OS locale sniffing).
+
+Group B5 — ASC & DBCS (Phase 2B):
+  Current:   Unconditional deterministic Unicode fullwidth/halfwidth ASCII + Katakana
+             conversion (locale-independent, unlike Excel's DBCS-install-only gating).
+  Decision:  Confirm unconditional deterministic behavior as documented contract.
+
+Group B6 — Regex Functions: REGEXEXTRACT, REGEXREPLACE, REGEXTEST (Phase 2B / 6C):
+  Current:   Powered by Python stdlib `re` (with pattern-length and bounded-execution ReDoS
+             protections, plus array modes 1/2 in Phase 6). Matches nearly all PCRE2 syntax
+             except Unicode property escapes (\p{L}) and niche PCRE2 backtracking verbs.
+  Decision:  Confirm Python `re` parity level is acceptable under the stdlib-only rule.
+
+Group B7 — FILTERXML (Phase 2C / 6C):
+  Current:   Pure-Python XXE/entity-disabled XPath 1.0 evaluator (formulas/xpath1.py) over
+             xml.etree.ElementTree; 64 KiB XML cap; supports multi-node array spill in Phase 6.
+  Decision:  Confirm XXE/DOCTYPE rejection and 64 KiB cap remain permanent safety invariants.
+
+Group B8 — HYPERLINK (Phase 3A):
+  Current:   Returns friendly_name (or link_location) as display text; error propagation matches
+             Excel. Clickable desktop navigation & XLSX link export await Increment 5.
+  Decision:  Track formula-produced link metadata wiring as an acceptance item on Excel
+             Fidelity Increment 5 (Hyperlinks).
+
+Group B9 — Exponential Smoothing: FORECAST.ETS, .CONFINT, .SEASONALITY, .STAT (Phase 4C):
+  Current:   Pure-Python Holt-Winters AAA with autocorrelation seasonality detection, missing-
+             point interpolation, duplicate aggregation, and bounded Nelder-Mead optimization.
+  Decision:  Accept documented small numerical variance on noisy/ambiguous series where
+             Microsoft's internal optimizer initialization/stopping rules are undocumented.
+
+Group B10 — Gregorian Calendar & UTC Snapshot Clock (Baseline / Phase 2A / Phase 5B):
+  Current:   Real Gregorian calendar (serial 60 / 1900-02-29 returns #NUM!; all dates >=
+             1900-03-01 match Excel identically) and UTC snapshot clock for TODAY()/NOW().
+  Decision:  Confirm preserving DataHorizon's existing documented temporal contract across
+             all Date/Time and Financial bond functions.

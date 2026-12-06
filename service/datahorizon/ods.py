@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed, validate_style
 from .formula import Parser, FormulaError, address, split_ref, translate
+from .formulas.refs import parse_ref_endpoint
+from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
 from .borders import SIDES, border_edges, parse_ods_border, ODS_BORDERS
 from .formats import numeric_spec, simple_number_style
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
@@ -79,14 +81,14 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
             part=re.sub(r"\b(TRUE|FALSE)\(\)",lambda m:m[1].upper(),part,flags=re.I)
             parts.append(part.replace(";",","))
     require(pos==len(source)-4,"UNSUPPORTED_FORMULA","Invalid OpenFormula syntax")
-    native=map_formula_functions("="+"".join(parts),{"COM.MICROSOFT.CONCAT":"CONCAT","COM.MICROSOFT.XLOOKUP":"XLOOKUP","COM.MICROSOFT.TEXTJOIN":"TEXTJOIN"})
+    native=map_formula_functions("="+"".join(parts),ODS_TO_NATIVE)
     return local_formula(native,sheet_names=sheet_names) if strict else native
 
 
 def native_to_ods(source,bounds=None,sheet_names=None):
     local_formula(source,bounds,sheet_names)
     def reference(value,inherited=None):
-        name,_,_=split_ref(value)
+        name,_,_,_,_=parse_ref_endpoint(value)
         cell=value.rsplit("!",1)[-1]
         name=name if name is not None else inherited
         return ("$'"+name.replace("'","''")+"'" if name is not None else "")+"."+cell
@@ -98,16 +100,20 @@ def native_to_ods(source,bounds=None,sheet_names=None):
             if type(value) is bool: return "TRUE()" if value else "FALSE()"
             return repr(value)
         if kind=="ref": return "["+reference(item[1])+"]"
-        if kind=="call": return {"CONCAT":"COM.MICROSOFT.CONCAT","XLOOKUP":"COM.MICROSOFT.XLOOKUP","TEXTJOIN":"COM.MICROSOFT.TEXTJOIN"}.get(item[1],item[1])+"("+";".join(map(render,item[2]))+")"
+        if kind=="call": return NATIVE_TO_ODS.get(item[1],item[1])+"("+";".join(map(render,item[2]))+")"
         if kind=="binary":
             require(item[1]!="^","UNSUPPORTED_FORMULA","ODS power precedence is outside this formula tier")
             return "("+render(item[2])+item[1]+render(item[3])+")"
-        if kind=="unary": return "("+render(item[2])+"%)" if item[1]=="%" else "("+item[1]+render(item[2])+")"
+        if kind=="unary":
+            require(item[1] not in ("@","#"),"UNSUPPORTED_FORMULA","Formula operator is outside ODS formula export")
+            return "("+render(item[2])+"%)" if item[1]=="%" else "("+item[1]+render(item[2])+")"
+        if kind=="missing": return ""
         if kind=="range":
             require(item[2][0]==item[3][0]=="ref","UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
-            inherited=split_ref(item[2][1])[0]
+            inherited=parse_ref_endpoint(item[2][1])[0]
             return "["+reference(item[2][1])+":"+reference(item[3][1],inherited)+"]"
-        raise EngineError("UNSUPPORTED_FORMULA","Formula errors are outside ODS formula export")
+        if kind=="error": raise EngineError("UNSUPPORTED_FORMULA","Formula errors are outside ODS formula export")
+        raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside ODS formula export: {kind}")
     return "of:="+render(Parser(source[1:]).parse())
 
 
@@ -496,7 +502,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         return result
 
 
-MODERN_FUNCTIONS={"CONCAT":"COM.MICROSOFT.CONCAT","XLOOKUP":"COM.MICROSOFT.XLOOKUP","TEXTJOIN":"COM.MICROSOFT.TEXTJOIN"}
+MODERN_FUNCTIONS=NATIVE_TO_ODS
 WHOLE_FORMULA_LINE="OpenFormula uses canonical named sheet references and current snapshot caches; sheet-relative movement semantics are not retained. NULL becomes empty."
 TEMPORAL_EXPORT_LINE="Native dates/datetimes use ISO office:date-value; times use nonnegative sub-day office:time-value durations. Date/time formats map to invariant calendar styles; default temporal displays become ISO styles. Unsupported durations/offsets reject import. Target volatile clocks and serial-date arithmetic/type coercions can differ; choose values to freeze native results."
 MODERN_FUNCTIONS_LINE="Known modern functions use COM.MICROSOFT extension identifiers; target support is required. Choose values for other targets."
@@ -594,6 +600,8 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     does not translate to OpenFormula is written as its current value, or empty without one (UNTRANSLATED_FORMULA),
     and a translated formula without a current value is written without a cache (CACHE_CATEGORY)."""
     out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name}); text_nodes=0
+    if cell.get("kind")=="spilled" and mode=="formulas":
+        return out,0
     value=cell.get("value")
     current=cell.get("calculation")=="current"
     if cell["kind"]=="unmaintained" and mode=="formulas":
@@ -691,7 +699,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     root=ET.Element(q(O,"document-content"),{q(O,"version"):"1.3","xmlns:of":OF,**({"xmlns:draw":DRAW,"xmlns:svg":SVG,"xmlns:xlink":XLINK} if frames else {})})
     automatic=node(root,q(O,"automatic-styles"))
     style_table=OdsStyleTable(automatic)
-    for cell in [c for s in snapshots for c in s["cells"]]: style_table.name(cell.get("style",{}))
+    for cell in [c for s in snapshots for c in s["cells"] if not (selected_mode=="formulas" and c.get("kind")=="spilled")]: style_table.name(cell.get("style",{}))
     body=node(root,q(O,"body")); spreadsheet=node(body,q(O,"spreadsheet")); text_nodes=0
     for sheet in snapshots:
         table=node(spreadsheet,q(T,"table"),**{q(T,"name"):sheet["name"]})
@@ -699,7 +707,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         # A chart frame sits in its anchor cell, which may hold no stored cell (or be on a sheet without cells).
         placed={}
         for row,col,frame in frames.get(sheet["name"],()): placed.setdefault((row,col),[]).append(frame)
-        stored={(cell["row"],cell["col"]):cell for cell in sheet["cells"]}
+        stored={(cell["row"],cell["col"]):cell for cell in sheet["cells"] if not (selected_mode=="formulas" and cell.get("kind")=="spilled")}
         for row,col in sorted(stored.keys()|placed.keys()):
             cell=stored.get((row,col))
             if row!=previous_row:

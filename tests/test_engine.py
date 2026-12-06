@@ -719,12 +719,12 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.book.read("Other",{"r2":1,"c2":1})["cells"][0]["value"],9)
 
     def test_digit_bearing_function_names_are_not_translated_as_cell_references(self):
-        self.edit((1,1,"=LOG10(B1)"),(2,1,"=LOG10 (B1)"),(3,1,"=IF(FALSE,LOG10(B1),7)"))
+        self.edit((1,1,"=FOO10(B1)"),(2,1,"=FOO10 (B1)"),(3,1,"=IF(FALSE,FOO10(B1),7)"))
         cells=self.cells()
         self.assertEqual([cells[(row,1)]["display"] for row in (1,2)],["#NAME?"]*2)
         self.assertEqual(cells[(3,1)]["value"],7)
-        self.assertEqual(translate("=LOG10(A1)+LOG10",1,0),"=LOG10(A2)+LOG11")
-        self.assertEqual(translate("=LOG10 (A1)",1,0),"=LOG10 (A2)")
+        self.assertEqual(translate("=FOO10(A1)+FOO10",1,0),"=FOO10(A2)+FOO11")
+        self.assertEqual(translate("=FOO10 (A1)",1,0),"=FOO10 (A2)")
 
     def test_idempotency_and_status(self):
         request = {"action": "edit", "sheet": "Sheet1", "operation_id": "lost-response",
