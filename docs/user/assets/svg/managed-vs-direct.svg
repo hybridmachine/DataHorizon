@@ -1,0 +1,61 @@
+<svg viewBox="0 0 820 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Managed Access versus Direct SQLite Access architecture diagram">
+  <defs>
+    <marker id="arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--emerald)"/>
+    </marker>
+    <marker id="arr-sp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--sapphire)"/>
+    </marker>
+  </defs>
+  <!-- Managed Path Container -->
+  <rect x="14" y="14" width="792" height="170" rx="12" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-width="1.5"/>
+  <text x="30" y="38" fill="var(--emerald)" font-size="13" font-weight="700" font-family="var(--font-sans)">MANAGED ACCESS PATH (Rules, Formulas, Undo, Receipts)</text>
+
+  <!-- Clients -->
+  <rect x="30" y="54" width="150" height="36" rx="7" fill="var(--bg-canvas)" stroke="var(--border-strong)"/>
+  <text x="105" y="76" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600" font-family="var(--font-sans)">Desktop GUI (Qt 6)</text>
+
+  <rect x="30" y="98" width="150" height="36" rx="7" fill="var(--bg-canvas)" stroke="var(--border-strong)"/>
+  <text x="105" y="120" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600" font-family="var(--font-sans)">CLI / Python SDK</text>
+
+  <rect x="30" y="142" width="150" height="30" rx="7" fill="var(--bg-canvas)" stroke="var(--border-strong)"/>
+  <text x="105" y="161" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600" font-family="var(--font-sans)">External / AI Agents</text>
+
+  <!-- Arrows to REST -->
+  <line x1="180" y1="72" x2="236" y2="108" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-em)"/>
+  <line x1="180" y1="116" x2="236" y2="116" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-em)"/>
+  <line x1="180" y1="156" x2="236" y2="124" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#arr-em)"/>
+
+  <!-- REST + Shared Engine -->
+  <rect x="242" y="58" width="205" height="114" rx="10" fill="var(--bg-canvas)" stroke="var(--emerald)" stroke-width="1.5"/>
+  <text x="344" y="82" text-anchor="middle" fill="var(--ink-primary)" font-size="13" font-weight="700" font-family="var(--font-sans)">Localhost REST Engine</text>
+  <text x="344" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">495-Function Calculator</text>
+  <text x="344" y="120" text-anchor="middle" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Transaction &amp; Undo Broker</text>
+  <text x="344" y="138" text-anchor="middle" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Operation Receipts &amp; Jobs</text>
+  <text x="344" y="156" text-anchor="middle" fill="var(--amber)" font-size="11.5" font-weight="600" font-family="var(--font-sans)">Approved Python Hooks</text>
+
+  <line x1="447" y1="115" x2="554" y2="178" stroke="var(--emerald)" stroke-width="2" marker-end="url(#arr-em)"/>
+
+  <!-- Direct Path Container -->
+  <rect x="14" y="202" width="510" height="114" rx="12" fill="var(--sapphire-soft)" stroke="var(--sapphire)" stroke-width="1.5"/>
+  <text x="30" y="226" fill="var(--sapphire)" font-size="13" font-weight="700" font-family="var(--font-sans)">DIRECT SQLITE ACCESS (No Callbacks · No Handler Replay)</text>
+
+  <rect x="30" y="244" width="210" height="54" rx="8" fill="var(--bg-canvas)" stroke="var(--sapphire)"/>
+  <text x="135" y="266" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600" font-family="var(--font-sans)">sqlite3 / DB Tools / Scripts</text>
+  <text x="135" y="284" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">or CLI direct-sql mode</text>
+
+  <rect x="264" y="244" width="244" height="54" rx="8" fill="var(--bg-canvas)" stroke="var(--border-strong)"/>
+  <text x="386" y="265" text-anchor="middle" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Reads/writes stored SQLite data</text>
+  <text x="386" y="283" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Next refresh verifies digests &amp; recalcs</text>
+
+  <line x1="240" y1="271" x2="260" y2="271" stroke="var(--sapphire)" stroke-width="1.8" marker-end="url(#arr-sp)"/>
+  <line x1="508" y1="271" x2="554" y2="225" stroke="var(--sapphire)" stroke-width="2" marker-end="url(#arr-sp)"/>
+
+  <!-- Workbook File -->
+  <rect x="562" y="138" width="228" height="132" rx="12" fill="var(--bg-canvas)" stroke="var(--petrol)" stroke-width="2"/>
+  <text x="676" y="168" text-anchor="middle" fill="var(--ink-brand)" font-size="14" font-weight="700" font-family="var(--font-sans)">Workbook (.dhwb)</text>
+  <text x="676" y="190" text-anchor="middle" fill="var(--ink-secondary)" font-size="12" font-family="var(--font-sans)">Standard SQLite Database</text>
+  <text x="676" y="212" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Sheets · Tables · Queries · Charts</text>
+  <text x="676" y="230" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Inert Python · Names · v9 Calc Store</text>
+  <text x="676" y="252" text-anchor="middle" fill="var(--emerald)" font-size="11" font-weight="600" font-family="var(--font-sans)">No custom SQLite extensions needed</text>
+</svg>

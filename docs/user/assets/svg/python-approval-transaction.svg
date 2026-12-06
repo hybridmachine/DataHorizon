@@ -1,0 +1,48 @@
+<svg viewBox="0 0 820 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Python workbook code approval and transactional execution flow">
+  <defs>
+    <marker id="arr-am" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--amber-bright)"/>
+    </marker>
+    <marker id="arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--emerald)"/>
+    </marker>
+    <marker id="arr-no" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--coral-bright)"/>
+    </marker>
+  </defs>
+
+  <rect x="14" y="54" width="165" height="106" rx="10" fill="var(--bg-canvas)" stroke="var(--border-strong)"/>
+  <text x="96" y="82" text-anchor="middle" fill="var(--ink-primary)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">1. Inert on Open</text>
+  <text x="96" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Modules &amp; bindings</text>
+  <text x="96" y="119" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">are stored as text;</text>
+  <text x="96" y="136" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">never auto-executed</text>
+
+  <line x1="179" y1="107" x2="213" y2="107" stroke="var(--amber-bright)" stroke-width="2" marker-end="url(#arr-am)"/>
+
+  <rect x="220" y="54" width="176" height="106" rx="10" fill="var(--amber-soft)" stroke="var(--amber-bright)"/>
+  <text x="308" y="82" text-anchor="middle" fill="var(--amber)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">2. Review &amp; Approve</text>
+  <text x="308" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Operator approves</text>
+  <text x="308" y="119" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">UUID:SHA-256 key</text>
+  <text x="308" y="136" text-anchor="middle" fill="var(--ink-muted)" font-size="10.5" font-family="var(--font-sans)">(never saved in file)</text>
+
+  <line x1="396" y1="107" x2="430" y2="107" stroke="var(--amber-bright)" stroke-width="2" marker-end="url(#arr-am)"/>
+
+  <rect x="437" y="54" width="175" height="106" rx="10" fill="var(--sapphire-soft)" stroke="var(--sapphire)"/>
+  <text x="524" y="82" text-anchor="middle" fill="var(--sapphire)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">3. Brokered Worker</text>
+  <text x="524" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Macro / Rule runs in</text>
+  <text x="524" y="119" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">parent SQLite txn via</text>
+  <text x="524" y="136" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">ctx.get / value / set</text>
+
+  <line x1="612" y1="84" x2="652" y2="54" stroke="var(--emerald)" stroke-width="2" marker-end="url(#arr-ok)"/>
+  <line x1="612" y1="130" x2="652" y2="162" stroke="var(--coral-bright)" stroke-width="2" marker-end="url(#arr-no)"/>
+
+  <rect x="658" y="20" width="148" height="72" rx="10" fill="var(--emerald-soft)" stroke="var(--emerald)"/>
+  <text x="732" y="47" text-anchor="middle" fill="var(--emerald)" font-size="12" font-weight="700" font-family="var(--font-sans)">Success → Commit</text>
+  <text x="732" y="66" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Single Undo step +</text>
+  <text x="732" y="81" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">durable receipt</text>
+
+  <rect x="658" y="124" width="148" height="76" rx="10" fill="var(--coral-soft)" stroke="var(--coral-bright)"/>
+  <text x="732" y="150" text-anchor="middle" fill="var(--coral)" font-size="12" font-weight="700" font-family="var(--font-sans)">Error / Timeout</text>
+  <text x="732" y="169" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Atomic rollback of</text>
+  <text x="732" y="185" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">all edits; visible error</text>
+</svg>
