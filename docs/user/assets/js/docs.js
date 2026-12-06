@@ -14,13 +14,11 @@
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
 
-  function currentStoredScheme() {
-    try {
-      const v = localStorage.getItem(STORAGE_KEY);
-      return (v === 'light' || v === 'dark') ? v : null;
-    } catch (_) {
-      return null;
+  function currentRenderedScheme() {
+    if (metaScheme && (metaScheme.content === 'light' || metaScheme.content === 'dark')) {
+      return metaScheme.content;
     }
+    return systemScheme();
   }
 
   function applySchemeMeta(value) {
@@ -30,7 +28,7 @@
   if (themeBtn) {
     themeBtn.addEventListener('click', () => {
       const sys = systemScheme();
-      const rendered = currentStoredScheme() || sys;
+      const rendered = currentRenderedScheme();
       const target = rendered === 'dark' ? 'light' : 'dark';
       try {
         if (target === sys) {
@@ -41,7 +39,7 @@
           applySchemeMeta(target);
         }
       } catch (_) {
-        applySchemeMeta(target);
+        applySchemeMeta(target === sys ? 'light dark' : target);
       }
     });
   }
@@ -74,6 +72,9 @@
     mobileBtn.addEventListener('click', () => {
       mobileDlg.showModal();
       mobileBtn.setAttribute('aria-expanded', 'true');
+    });
+    mobileDlg.addEventListener('click', (e) => {
+      if (e.target.closest('a[href]')) mobileDlg.close();
     });
     mobileDlg.addEventListener('close', () => {
       mobileDlg.returnValue = '';
@@ -122,8 +123,9 @@
 
     if (!q) {
       const quick = items.filter((i) => i.kind === 'page').slice(0, 8);
-      searchResults.innerHTML = quick.map((item) =>
-        `<a class="search-result" href="${escapeHtml(rootPrefix + item.url)}">
+      if (searchInput) searchInput.removeAttribute('aria-activedescendant');
+      searchResults.innerHTML = quick.map((item, idx) =>
+        `<a class="search-result" role="option" aria-selected="false" id="search-opt-${idx}" href="${escapeHtml(rootPrefix + item.url)}">
           <div class="search-result-top">
             <span class="search-result-title">${escapeHtml(item.title)}</span>
             <span class="search-result-section">${escapeHtml(item.section)}</span>
@@ -143,13 +145,14 @@
     matches.sort((a, b) => b.s - a.s);
     const top = matches.slice(0, 20);
 
+    if (searchInput) searchInput.removeAttribute('aria-activedescendant');
     if (!top.length) {
       searchResults.innerHTML = `<div class="search-empty">No matching guides, functions, CLI commands, or REST routes for “${escapeHtml(query)}”.</div>`;
       return;
     }
 
-    searchResults.innerHTML = top.map(({ item }) =>
-      `<a class="search-result" href="${escapeHtml(rootPrefix + item.url)}">
+    searchResults.innerHTML = top.map(({ item }, idx) =>
+      `<a class="search-result" role="option" aria-selected="false" id="search-opt-${idx}" href="${escapeHtml(rootPrefix + item.url)}">
         <div class="search-result-top">
           <span class="search-result-title">${escapeHtml(item.title)}</span>
           <span class="search-result-section">${escapeHtml(item.section)}</span>
@@ -157,6 +160,23 @@
         <div class="search-result-snippet">${escapeHtml(item.summary || '')}</div>
       </a>`
     ).join('');
+  }
+
+  function revealTargetIfFiltered(href) {
+    const hashIdx = href.indexOf('#');
+    if (hashIdx < 0) return;
+    const id = href.slice(hashIdx + 1);
+    const target = id ? document.getElementById(id) : null;
+    if (!target || !target.hidden) return;
+    const root = target.closest('[data-filter-root]');
+    if (!root) return;
+    const inp = root.querySelector('[data-filter-input]');
+    if (inp && inp.value) {
+      inp.value = '';
+      inp.dispatchEvent(new Event('input'));
+    }
+    const allPill = root.querySelector('[data-filter-cat="all"]');
+    if (allPill) allPill.click();
   }
 
   function openSearch() {
@@ -172,6 +192,15 @@
   if (searchBtn && searchDlg) {
     searchBtn.addEventListener('click', openSearch);
     searchDlg.addEventListener('close', () => { searchDlg.returnValue = ''; });
+  }
+
+  if (searchResults && searchDlg) {
+    searchResults.addEventListener('click', (e) => {
+      const link = e.target.closest('a.search-result');
+      if (!link) return;
+      revealTargetIfFiltered(link.getAttribute('href') || '');
+      searchDlg.close();
+    });
   }
 
   if (searchInput && searchResults) {
@@ -192,7 +221,14 @@
       } else {
         return;
       }
-      links.forEach((el, i) => el.classList.toggle('selected', i === selectedIdx));
+      links.forEach((el, i) => {
+        const active = i === selectedIdx;
+        el.classList.toggle('selected', active);
+        el.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      if (links[selectedIdx].id) {
+        searchInput.setAttribute('aria-activedescendant', links[selectedIdx].id);
+      }
       links[selectedIdx].scrollIntoView({ block: 'nearest' });
     });
   }
@@ -211,29 +247,46 @@
   });
 
   /* ---------- 5. Synced Tabs (OS / Interface switchers) ---------- */
-  function activateTabGroup(group, label) {
+  function activateTabGroup(group, label, focusActive) {
     const btns = Array.from(group.querySelectorAll(':scope > .tabs-bar > .tab-btn'));
     const panels = Array.from(group.querySelectorAll(':scope > .tab-panel'));
     const idx = btns.findIndex((b) => b.dataset.tab === label);
     if (idx < 0) return;
-    btns.forEach((b, i) => b.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
+    btns.forEach((b, i) => {
+      const sel = i === idx;
+      b.setAttribute('aria-selected', sel ? 'true' : 'false');
+      b.tabIndex = sel ? 0 : -1;
+    });
     panels.forEach((p, i) => { p.hidden = i !== idx; });
+    if (focusActive) btns[idx].focus();
   }
 
   for (const group of document.querySelectorAll('.tabs')) {
     const syncKey = group.dataset.sync || '';
-    for (const btn of group.querySelectorAll(':scope > .tabs-bar > .tab-btn')) {
-      btn.addEventListener('click', () => {
-        const label = btn.dataset.tab;
-        if (syncKey) {
-          for (const g of document.querySelectorAll(`.tabs[data-sync="${CSS.escape(syncKey)}"]`)) {
-            activateTabGroup(g, label);
-          }
-        } else {
-          activateTabGroup(group, label);
+    const btns = Array.from(group.querySelectorAll(':scope > .tabs-bar > .tab-btn'));
+    function selectLabel(label, focusActive) {
+      if (syncKey) {
+        for (const g of document.querySelectorAll(`.tabs[data-sync="${CSS.escape(syncKey)}"]`)) {
+          activateTabGroup(g, label, focusActive && g === group);
+        }
+      } else {
+        activateTabGroup(group, label, focusActive);
+      }
+    }
+    btns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => selectLabel(btn.dataset.tab, false));
+      btn.addEventListener('keydown', (e) => {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % btns.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + btns.length) % btns.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = btns.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          selectLabel(btns[nextIdx].dataset.tab, true);
         }
       });
-    }
+    });
   }
 
   /* ---------- 6. Code Copy Buttons ---------- */
@@ -260,8 +313,7 @@
   }
 
   /* ---------- 7. Interactive Reference Filters (Functions / CLI / REST) ---------- */
-  const filterRoot = document.querySelector('[data-filter-root]');
-  if (filterRoot) {
+  for (const filterRoot of document.querySelectorAll('[data-filter-root]')) {
     const input = filterRoot.querySelector('[data-filter-input]');
     const countEl = filterRoot.querySelector('[data-filter-count]');
     const pills = Array.from(filterRoot.querySelectorAll('[data-filter-cat]'));
@@ -289,7 +341,11 @@
     for (const pill of pills) {
       pill.addEventListener('click', () => {
         activeCat = (pill.dataset.filterCat || 'all').toLowerCase();
-        pills.forEach((p) => p.classList.toggle('active', p === pill));
+        pills.forEach((p) => {
+          const on = p === pill;
+          p.classList.toggle('active', on);
+          p.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
         applyFilter();
       });
     }

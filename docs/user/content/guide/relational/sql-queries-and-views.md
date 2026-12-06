@@ -50,7 +50,8 @@ with LocalService() as client, client.open("/tmp/store.dhwb") as book:
         "SELECT c.Name, SUM(o.Amount) AS Total "
         "FROM Customers c JOIN Orders o ON o.CustomerId = c.CustomerId "
         "GROUP BY c.Name HAVING Total >= :min_total ORDER BY Total DESC",
-        parameters=[{"name": "min_total", "type": "number", "default": 500}],
+        parameters=[{"name": "min_total", "type": "number"}],
+        defaults={"min_total": 500},
     )
     book.save_query(review)
     job = book.run_saved_query("HighValueCustomers", values={"min_total": 300})

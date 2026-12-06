@@ -93,8 +93,7 @@ def rel_prefix_for(rel_html_path: str) -> str:
 
 
 def highlight_code(code: str, lang: str) -> str:
-    """Lightweight stdlib syntax highlighter for docs code blocks."""
-    escaped = html.escape(code)
+    """Lightweight stdlib syntax highlighter operating on raw unescaped code."""
     lang = (lang or "").strip().lower()
     if lang in ("py", "python"):
         kws = (
@@ -104,8 +103,8 @@ def highlight_code(code: str, lang: str) -> str:
         )
         pattern = re.compile(
             r"(?P<com>#[^\n]*)"
-            r"|(?P<str>&#x27;&#x27;&#x27;[\s\S]*?&#x27;&#x27;&#x27;|&quot;&quot;&quot;[\s\S]*?&quot;&quot;&quot;"
-            r"|&#x27;(?:\\.|[^&#\n]|&(?!#x27;))*?&#x27;|&quot;(?:\\.|[^&\n]|&(?!quot;))*?&quot;)"
+            r"|(?P<str>'''[\s\S]*?'''|\"\"\"[\s\S]*?\"\"\""
+            r"|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\")"
             r"|(?P<kw>\b(?:" + kws + r")\b)"
             r"|(?P<num>\b\d+(?:\.\d+)?\b)"
         )
@@ -118,38 +117,44 @@ def highlight_code(code: str, lang: str) -> str:
         )
         pattern = re.compile(
             r"(?P<com>--[^\n]*)"
-            r"|(?P<str>&#x27;(?:&#x27;&#x27;|[^&\n]|&(?!#x27;))*?&#x27;)"
+            r"|(?P<str>'(?:''|[^'\n])*')"
             r"|(?P<kw>\b(?:" + kws + r")\b)"
             r"|(?P<num>\b\d+(?:\.\d+)?\b)",
             re.IGNORECASE,
         )
     elif lang == "json":
         pattern = re.compile(
-            r"(?P<str>&quot;(?:\\.|[^&\n]|&(?!quot;))*?&quot;)"
+            r"(?P<str>\"(?:\\.|[^\"\\\n])*\")"
             r"|(?P<kw>\b(?:true|false|null)\b)"
             r"|(?P<num>-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
         )
     elif lang in ("sh", "bash", "shell", "zsh", "powershell", "cmd"):
         pattern = re.compile(
-            r"(?P<com>#[^\n]*)"
-            r"|(?P<str>&#x27;[^&#\n]*?&#x27;|&quot;[^&\n]*?&quot;)"
-            r"|(?P<kw>\b(?:cmake|ctest|python3|python|open|export|set|printf|echo|sqlite3|cd|ls)\b)"
+            r"(?P<com>(?:^|(?<=\s))#[^\n]*)"
+            r"|(?P<str>'[^'\n]*'|\"(?:\\.|[^\"\\\n])*\")"
+            r"|(?P<kw>\b(?:cmake|ctest|python3|python|open|export|set|printf|echo|sqlite3|cd|ls|curl)\b)"
         )
     elif lang == "formula":
         pattern = re.compile(
-            r"(?P<str>&quot;(?:&quot;&quot;|[^&\n]|&(?!quot;))*?&quot;)"
+            r"(?P<str>\"(?:\"\"|[^\"\n])*\")"
             r"|(?P<fn>\b[A-Z][A-Z0-9._]*(?=\())"
             r"|(?P<kw>#[A-Z0-9/]+[!?])"
             r"|(?P<num>\b\d+(?:\.\d+)?%?\b)"
         )
     else:
-        return escaped
+        return html.escape(code)
 
-    def repl(m: re.Match[str]) -> str:
+    parts: list[str] = []
+    pos = 0
+    for m in pattern.finditer(code):
+        if m.start() > pos:
+            parts.append(html.escape(code[pos:m.start()]))
         kind = m.lastgroup
-        return f'<span class="tok-{kind}">{m.group(0)}</span>'
-
-    return pattern.sub(repl, escaped)
+        parts.append(f'<span class="tok-{kind}">{html.escape(m.group(0))}</span>')
+        pos = m.end()
+    if pos < len(code):
+        parts.append(html.escape(code[pos:]))
+    return "".join(parts)
 
 
 class MarkdownRenderer:
@@ -169,6 +174,7 @@ class MarkdownRenderer:
         self.assets_dir = assets_dir
         self.toc: list[dict[str, Any]] = []
         self._seen_ids: dict[str, int] = {}
+        self._tab_group_seq = 0
 
     def _img_size_attrs(self, raw_src: str) -> str:
         if raw_src.startswith("@root/assets/"):
@@ -186,6 +192,9 @@ class MarkdownRenderer:
 
     def _resolve_url(self, url: str) -> str:
         url = url.strip()
+        lower = url.lower()
+        if lower.startswith(("javascript:", "vbscript:", "data:")):
+            raise ValueError(f"Disallowed URL scheme in Markdown link/image: {url}")
         if url.startswith(("#", "http://", "https://", "mailto:")):
             return url
         if url.startswith("@root/"):
@@ -195,22 +204,24 @@ class MarkdownRenderer:
     def render_inline(self, text: str) -> str:
         # Preserve inline code spans first
         tokens: list[str] = []
+        plain_tokens: list[str] = []
 
-        def stash(replacement: str) -> str:
+        def stash(replacement: str, plain: str = "") -> str:
             idx = len(tokens)
             tokens.append(replacement)
+            plain_tokens.append(plain)
             return f"\x00TOK{idx}\x00"
 
         # Inline code `...`
         text = re.sub(
             r"`([^`\n]+)`",
-            lambda m: stash(f"<code>{html.escape(m.group(1))}</code>"),
+            lambda m: stash(f"<code>{html.escape(m.group(1))}</code>", m.group(1)),
             text,
         )
         # <kbd>...</kbd> passthrough
         text = re.sub(
             r"<kbd>([^<]+)</kbd>",
-            lambda m: stash(f"<kbd>{html.escape(m.group(1))}</kbd>"),
+            lambda m: stash(f"<kbd>{html.escape(m.group(1))}</kbd>", m.group(1)),
             text,
         )
         # Escape remaining raw HTML characters
@@ -218,11 +229,17 @@ class MarkdownRenderer:
 
         # Images ![alt](src)
         def img_repl(m: re.Match[str]) -> str:
-            alt = m.group(1)
+            raw_alt = m.group(1)
+            for idx, plain_val in enumerate(plain_tokens):
+                raw_alt = raw_alt.replace(f"\x00TOK{idx}\x00", plain_val)
+            raw_alt = html.unescape(raw_alt)
             raw_src = html.unescape(m.group(2)).strip()
             src = self._resolve_url(raw_src)
             size_attrs = self._img_size_attrs(raw_src)
-            return stash(f'<img src="{html.escape(src, quote=True)}" alt="{html.escape(alt, quote=True)}"{size_attrs} loading="lazy" decoding="async">')
+            return stash(
+                f'<img src="{html.escape(src, quote=True)}" alt="{html.escape(raw_alt, quote=True)}"{size_attrs} loading="lazy" decoding="async">',
+                raw_alt,
+            )
 
         text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", img_repl, text)
 
@@ -237,9 +254,9 @@ class MarkdownRenderer:
 
         text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", link_repl, text)
 
-        # Bold, italic, strikethrough
-        text = re.sub(r"\*\*([^\n*](?:.*?[^\n*])?)\*\*", r"<strong>\1</strong>", text)
-        text = re.sub(r"(?<!\*)\*([^\n*](?:.*?[^\n*])?)\*(?!\*)", r"<em>\1</em>", text)
+        # Bold, italic, strikethrough (lazy optional tail so 1-char **×** or *x* never over-consumes)
+        text = re.sub(r"\*\*([^\n*](?:(?:(?!\*\*).)*?[^\n*])??)\*\*", r"<strong>\1</strong>", text)
+        text = re.sub(r"(?<!\*)\*([^\n*](?:[^*\n]*?[^\n*])??)\*(?!\*)", r"<em>\1</em>", text)
         text = re.sub(r"~~([^\n~]+?)~~", r"<del>\1</del>", text)
 
         for idx, val in enumerate(tokens):
@@ -331,17 +348,26 @@ class MarkdownRenderer:
                     tabs.append((cur_label, cur_lines))
                 i += 1
                 sync_attr = f' data-sync="{html.escape(sync_key, quote=True)}"' if sync_key else ""
+                self._tab_group_seq += 1
+                grp_num = self._tab_group_seq
                 bar_btns = []
                 panels = []
                 for idx, (label, tab_lines) in enumerate(tabs):
                     sel = "true" if idx == 0 else "false"
+                    tabindex = "0" if idx == 0 else "-1"
                     hid = "" if idx == 0 else " hidden"
+                    btn_id = f"tab-{grp_num}-{idx}"
+                    panel_id = f"tabpanel-{grp_num}-{idx}"
                     bar_btns.append(
-                        f'<button type="button" class="tab-btn" role="tab" aria-selected="{sel}" '
+                        f'<button type="button" class="tab-btn" role="tab" id="{btn_id}" '
+                        f'aria-controls="{panel_id}" aria-selected="{sel}" tabindex="{tabindex}" '
                         f'data-tab="{html.escape(label, quote=True)}">{html.escape(label)}</button>'
                     )
                     inner = self._render_blocks(tab_lines)
-                    panels.append(f'<div class="tab-panel" role="tabpanel"{hid}>{inner}</div>')
+                    panels.append(
+                        f'<div class="tab-panel" role="tabpanel" id="{panel_id}" '
+                        f'aria-labelledby="{btn_id}"{hid}>{inner}</div>'
+                    )
                 out.append(
                     f'<div class="tabs"{sync_attr}>'
                     f'<div class="tabs-bar" role="tablist">{"".join(bar_btns)}</div>'
@@ -432,25 +458,49 @@ class MarkdownRenderer:
                 )
                 continue
 
-            # Lists (unordered or ordered)
+            # Lists (unordered or ordered, preserving nested sub-lists and <ol start="N">)
             ul_m = re.match(r"^(\s*)[-*+]\s+(.+)$", line)
-            ol_m = re.match(r"^(\s*)\d+\.\s+(.+)$", line)
+            ol_m = re.match(r"^(\s*)(\d+)\.\s+(.+)$", line)
             if ul_m or ol_m:
                 is_ol = bool(ol_m)
                 tag = "ol" if is_ol else "ul"
-                item_pat = re.compile(r"^\s*\d+\.\s+(.+)$") if is_ol else re.compile(r"^\s*[-*+]\s+(.+)$")
+                base_indent = len((ol_m or ul_m).group(1))
+                start_num = int(ol_m.group(2)) if ol_m else 1
+                item_pat = (
+                    re.compile(rf"^\s{{{base_indent}}}\d+\.\s+(.+)$")
+                    if is_ol
+                    else re.compile(rf"^\s{{{base_indent}}}[-*+]\s+(.+)$")
+                )
                 items: list[str] = []
                 while i < n:
                     m = item_pat.match(lines[i])
                     if not m:
                         break
                     item_text = [m.group(1).strip()]
+                    nested_lines: list[str] = []
                     i += 1
-                    while i < n and lines[i].strip() and not item_pat.match(lines[i]) and not re.match(r"^(#{1,4}\s|```|:::|>|\s*[-*+]\s|\s*\d+\.\s)", lines[i]):
-                        item_text.append(lines[i].strip())
+                    while i < n:
+                        cur = lines[i]
+                        if not cur.strip():
+                            break
+                        cur_indent = len(cur) - len(cur.lstrip(" "))
+                        if cur_indent > base_indent and re.match(r"^\s*(?:[-*+]|\d+\.)\s+", cur):
+                            while i < n and lines[i].strip():
+                                sub = lines[i]
+                                sub_indent = len(sub) - len(sub.lstrip(" "))
+                                if sub_indent <= base_indent:
+                                    break
+                                nested_lines.append(sub[min(sub_indent, base_indent + 2):])
+                                i += 1
+                            continue
+                        if item_pat.match(cur) or re.match(r"^(#{1,4}\s|```|:::|>|\s*[-*+]\s|\s*\d+\.\s)", cur):
+                            break
+                        item_text.append(cur.strip())
                         i += 1
-                    items.append(f"<li>{self.render_inline(' '.join(item_text))}</li>")
-                out.append(f"<{tag}>{''.join(items)}</{tag}>")
+                    nested_html = self._render_blocks(nested_lines) if nested_lines else ""
+                    items.append(f"<li>{self.render_inline(' '.join(item_text))}{nested_html}</li>")
+                open_tag = f'<ol start="{start_num}">' if (is_ol and start_num != 1) else f"<{tag}>"
+                out.append(f"{open_tag}{''.join(items)}</{tag}>")
                 continue
 
             # Paragraph
@@ -578,10 +628,10 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
         {"level": 2, "id": "not-implemented", "text": "Unimplemented Excel Functions (37)"},
     ]
 
-    pills = [f'<button type="button" class="filter-pill active" data-filter-cat="all">All ({len(funcs)})</button>']
+    pills = [f'<button type="button" class="filter-pill active" aria-pressed="true" data-filter-cat="all">All ({len(funcs)})</button>']
     for cat in categories:
         pills.append(
-            f'<button type="button" class="filter-pill" data-filter-cat="{html.escape(cat.lower(), quote=True)}">'
+            f'<button type="button" class="filter-pill" aria-pressed="false" data-filter-cat="{html.escape(cat.lower(), quote=True)}">'
             f"{html.escape(cat)} ({cat_counts[cat]})</button>"
         )
 
@@ -653,7 +703,7 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
 <div data-filter-root>
   <div class="filter-toolbar">
     <input type="search" class="filter-input" data-filter-input placeholder="Filter by function name, signature, or description (e.g. XLOOKUP, LAMBDA, IRR, STDEV)…" aria-label="Filter formula functions">
-    <span class="filter-count" data-filter-count>Showing {len(funcs)} of {len(funcs)}</span>
+    <span class="filter-count" data-filter-count aria-live="polite">Showing {len(funcs)} of {len(funcs)}</span>
     <div class="pill-row">{"".join(pills)}</div>
   </div>
   {"".join(cards_html)}
@@ -697,16 +747,21 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
         {"level": 2, "id": "subcommands", "text": f"Subcommands ({len(commands)})"},
     ]
 
+    global_fallbacks = {
+        "--readonly": "Open the workbook read-only (refuses managed writes, format upgrades, and direct SQL mutations)",
+        "file": "Positional workbook file path (.dhwb)",
+    }
     g_rows = []
     for opt in global_opts:
         flag = ", ".join(f"<code>{html.escape(n)}</code>" for n in opt["names"])
-        g_rows.append(f"<tr><td>{flag}</td><td>{html.escape(opt['help'] or 'Positional workbook file path (.dhwb)')}</td></tr>")
+        fallback = next((global_fallbacks[n] for n in opt["names"] if n in global_fallbacks), "")
+        g_rows.append(f"<tr><td>{flag}</td><td>{html.escape(opt['help'] or fallback)}</td></tr>")
 
-    pills = [f'<button type="button" class="filter-pill active" data-filter-cat="all">All ({len(commands)})</button>']
+    pills = [f'<button type="button" class="filter-pill active" aria-pressed="true" data-filter-cat="all">All ({len(commands)})</button>']
     for grp in groups:
         cnt = sum(1 for c in commands if _cli_group(c["name"]) == grp)
         pills.append(
-            f'<button type="button" class="filter-pill" data-filter-cat="{html.escape(grp.lower(), quote=True)}">'
+            f'<button type="button" class="filter-pill" aria-pressed="false" data-filter-cat="{html.escape(grp.lower(), quote=True)}">'
             f"{html.escape(grp)} ({cnt})</button>"
         )
 
@@ -721,8 +776,11 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
             label = ", ".join(a["names"])
             if a["choices"]:
                 label += f" {{{','.join(str(x) for x in a['choices'])}}}"
-            usage_parts.append(f"[{label}]" if label.startswith("-") or a.get("nargs") == "?" else label)
+            is_optional = (label.startswith("-") and not a.get("required")) or a.get("nargs") == "?"
+            usage_parts.append(f"[{label}]" if is_optional else label)
             desc = a["help"] or ""
+            if a.get("required"):
+                desc = (desc + " (required)").strip()
             if a.get("default") is not None and a.get("action") != "store_true":
                 desc = (desc + f" (default: {a['default']})").strip()
             arg_rows.append(f"<tr><td><code>{html.escape(label)}</code></td><td>{html.escape(desc)}</td></tr>")
@@ -776,7 +834,7 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
 <div data-filter-root>
   <div class="filter-toolbar">
     <input type="search" class="filter-input" data-filter-input placeholder="Filter CLI subcommands and flags (e.g. import-spreadsheet, charts, query, macro)…" aria-label="Filter CLI subcommands">
-    <span class="filter-count" data-filter-count>Showing {len(commands)} of {len(commands)}</span>
+    <span class="filter-count" data-filter-count aria-live="polite">Showing {len(commands)} of {len(commands)}</span>
     <div class="pill-row">{"".join(pills)}</div>
   </div>
   {"".join(cards)}
@@ -828,11 +886,11 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
         {"level": 2, "id": "api-endpoints", "text": f"Endpoints ({len(endpoints)})"},
     ]
 
-    pills = [f'<button type="button" class="filter-pill active" data-filter-cat="all">All ({len(endpoints)})</button>']
+    pills = [f'<button type="button" class="filter-pill active" aria-pressed="true" data-filter-cat="all">All ({len(endpoints)})</button>']
     for dom in domains:
         cnt = sum(1 for e in endpoints if e["domain"] == dom)
         pills.append(
-            f'<button type="button" class="filter-pill" data-filter-cat="{html.escape(dom.lower(), quote=True)}">'
+            f'<button type="button" class="filter-pill" aria-pressed="false" data-filter-cat="{html.escape(dom.lower(), quote=True)}">'
             f"{html.escape(dom)} ({cnt})</button>"
         )
 
@@ -887,7 +945,7 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
 <div data-filter-root>
   <div class="filter-toolbar">
     <input type="search" class="filter-input" data-filter-input placeholder="Filter REST routes by path, method, or topic (e.g. charts, operations, queries, export)…" aria-label="Filter REST API endpoints">
-    <span class="filter-count" data-filter-count>Showing {len(endpoints)} of {len(endpoints)}</span>
+    <span class="filter-count" data-filter-count aria-live="polite">Showing {len(endpoints)} of {len(endpoints)}</span>
     <div class="pill-row">{"".join(pills)}</div>
   </div>
   {"".join(cards)}
@@ -922,32 +980,38 @@ class _LinkAnchorCollector(HTMLParser):
                 self.ext_assets.append(src)
 
 
-def validate_site(out_dir: Path) -> list[str]:
+def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = None) -> list[str]:
     """Verify zero broken relative links, missing anchors, missing images, or external assets."""
     errors: list[str] = []
-    html_files = sorted(out_dir.rglob("*.html"))
+    out_root = out_dir.resolve()
+    html_files = sorted(out_root.rglob("*.html"))
     parsed: dict[Path, _LinkAnchorCollector] = {}
 
     for f in html_files:
+        rf = f.resolve()
         col = _LinkAnchorCollector()
-        col.feed(f.read_text(encoding="utf-8"))
-        parsed[f] = col
+        col.feed(rf.read_text(encoding="utf-8"))
+        parsed[rf] = col
         for ext in col.ext_assets:
-            errors.append(f"{f.relative_to(out_dir)}: external asset dependency not allowed: {ext}")
+            errors.append(f"{rf.relative_to(out_root)}: external asset dependency not allowed: {ext}")
 
-    for f, col in parsed.items():
-        rel_f = f.relative_to(out_dir)
+    for rf, col in parsed.items():
+        rel_f = rf.relative_to(out_root)
         for ref in col.hrefs + col.srcs:
-            if ref.startswith(("http://", "https://", "mailto:", "data:", "javascript:")):
+            lower = ref.strip().lower()
+            if lower.startswith(("javascript:", "vbscript:", "data:")):
+                errors.append(f"{rel_f}: disallowed URL scheme: {ref}")
+                continue
+            if lower.startswith(("http://", "https://", "mailto:")):
                 continue
             parts = urlsplit(ref)
             if parts.path == "":
                 if parts.fragment and parts.fragment not in col.ids:
                     errors.append(f"{rel_f}: broken local anchor #{parts.fragment}")
                 continue
-            target = (f.parent / parts.path).resolve()
+            target = (rf.parent / parts.path).resolve()
             try:
-                target.relative_to(out_dir.resolve())
+                target.relative_to(out_root)
             except ValueError:
                 errors.append(f"{rel_f}: link escapes site root: {ref}")
                 continue
@@ -955,8 +1019,20 @@ def validate_site(out_dir: Path) -> list[str]:
                 errors.append(f"{rel_f}: missing target {ref}")
             elif target.suffix == ".html" and parts.fragment:
                 tcol = parsed.get(target)
-                if tcol and parts.fragment not in tcol.ids:
+                if tcol is None or parts.fragment not in tcol.ids:
                     errors.append(f"{rel_f}: broken anchor {ref}")
+
+    if search_items:
+        for item in search_items:
+            url = item.get("url", "")
+            parts = urlsplit(url)
+            target = (out_root / parts.path).resolve()
+            if not target.exists():
+                errors.append(f"search-index: missing target {url}")
+            elif target.suffix == ".html" and parts.fragment:
+                tcol = parsed.get(target)
+                if tcol is None or parts.fragment not in tcol.ids:
+                    errors.append(f"search-index: broken anchor {url}")
 
     return errors
 
@@ -1046,7 +1122,7 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
     (out_dir / "index.html").write_text(
         tmpl.substitute(
             root_prefix="./",
-            page_title=site_cfg["title"],
+            page_title=html.escape(site_cfg["title"]),
             meta_description=html.escape(site_cfg["tagline"], quote=True),
             version_label="Preview",
             top_nav_html=render_top_nav("./", None),
@@ -1164,7 +1240,7 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
         out_path.write_text(
             tmpl.substitute(
                 root_prefix=root_prefix,
-                page_title=f'{page["title"]} — {site_cfg["title"]}',
+                page_title=html.escape(f'{page["title"]} — {site_cfg["title"]}'),
                 meta_description=html.escape(page["summary"], quote=True),
                 version_label="Preview",
                 top_nav_html=render_top_nav(root_prefix, page["section_id"]),
@@ -1176,13 +1252,14 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
 
     # 3. Emit dual Search Index (JSON + JS for file:// portability) and .nojekyll
     index_json = json.dumps(search_items, ensure_ascii=False, separators=(",", ":"))
+    safe_js_json = index_json.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     (assets_dst / "search-index.json").write_text(index_json, encoding="utf-8")
-    (assets_dst / "search-index.js").write_text(f"window.DH_SEARCH_INDEX={index_json};\n", encoding="utf-8")
+    (assets_dst / "search-index.js").write_text(f"window.DH_SEARCH_INDEX={safe_js_json};\n", encoding="utf-8")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
     errors: list[str] = []
     if validate:
-        errors = validate_site(out_dir)
+        errors = validate_site(out_dir, search_items)
 
     return {
         "out_dir": str(out_dir),

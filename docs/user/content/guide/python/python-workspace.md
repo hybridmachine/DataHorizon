@@ -45,7 +45,7 @@ Inside any macro or event handler, `ctx` operates directly in the parent SQLite 
 | `ctx.get(ref)` | Returns the stored cell record (`source`, `kind`, `style`) or `None`. |
 | `ctx.set(ref, source)` | Writes one cell (`text`, `int`, `float`, or `bool`). |
 | `ctx.values(ref)` | Returns a 2D list of rows of calculated values for a rectangle (`None` for blank cells; up to 4,096 cells). |
-| `ctx.table_schema(table, phase='after')` | Inspects a structured table's schema (or `'before'` inside schema-change hooks). |
+| `ctx.table_schema(table, phase='current')` | Inspects a structured table's schema (`'current'` by default, or `'before'` inside schema-change hooks). |
 | `ctx.table_get / table_set / table_insert / table_delete` | Reads and mutates structured SQLite table records inside the same parent transaction. |
 
 > [!TIP]

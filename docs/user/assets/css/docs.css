@@ -21,6 +21,7 @@
   --ink-brand: #0a3644;
   --ink-secondary: #475569;
   --ink-muted: #64748b;
+  --ink-on-accent: #ffffff;
 
   /* DataHorizon semantic domain accents */
   --petrol: #0a3644;
@@ -79,6 +80,7 @@
     --ink-brand: #67e8f9;
     --ink-secondary: #cbd5e1;
     --ink-muted: #94a3b8;
+    --ink-on-accent: #0b1220;
 
     --petrol: #38bdf8;
     --petrol-soft: rgba(56, 189, 248, 0.12);
@@ -119,6 +121,7 @@
   --ink-brand: #67e8f9;
   --ink-secondary: #cbd5e1;
   --ink-muted: #94a3b8;
+  --ink-on-accent: #0b1220;
 
   --petrol: #38bdf8;
   --petrol-soft: rgba(56, 189, 248, 0.12);
@@ -200,7 +203,7 @@ a:hover {
   top: 8px;
   z-index: 1000;
   background: var(--petrol);
-  color: #fff;
+  color: var(--ink-on-accent);
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   text-decoration: none;
@@ -924,11 +927,11 @@ a:hover {
 }
 .btn-primary {
   background: var(--emerald);
-  color: #fff;
+  color: var(--ink-on-accent);
 }
 .btn-primary:hover {
   background: color-mix(in srgb, var(--emerald) 88%, #000);
-  color: #fff;
+  color: var(--ink-on-accent);
 }
 .btn-secondary {
   background: var(--bg-subtle);
@@ -1047,7 +1050,7 @@ a:hover {
 .filter-pill.active {
   background: var(--emerald);
   border-color: var(--emerald);
-  color: #fff;
+  color: var(--ink-on-accent);
 }
 
 .fn-card, .api-card, .cli-card {

@@ -44,6 +44,7 @@ with client.open("/tmp/example.dhwb") as book:
 You can pass reviewed activation keys at startup or dynamically over the private **owner channel**:
 
 ```python
+import time
 from datahorizon.client import LocalService
 
 # Option A: Startup grant
@@ -55,7 +56,7 @@ with LocalService(approved_code=[activation_key]) as client, client.open("/tmp/S
         fingerprint=code["fingerprint"],
         arguments={"extra": 2},
     )
-    print(receipt["result"])
+    print(receipt["macro_result"])
 
 # Option B: Dynamic owner-channel grant (no HTTP endpoint can grant approval)
 svc = LocalService(owner_channel=True)
@@ -63,7 +64,10 @@ with svc as client, client.open("/tmp/Supplies.dhwb") as book:
     code = book.code()
     # Review code["modules"] and code["bindings"] before approving!
     svc.approve(code["activation_key"])
+    while not book.code()["approved"]:
+        time.sleep(0.02)
     receipt = book.run_macro("supplies", "restock_pens", fingerprint=code["fingerprint"], arguments={"extra": 2})
+    print(receipt["macro_result"])
 ```
 
 ## Safe Error Handling & Durable Receipts

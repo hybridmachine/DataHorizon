@@ -2,34 +2,26 @@
 // Deterministic high-DPI screenshot capture driver for DataHorizon user docs.
 #include "mainwindow.h"
 #include "pythonworkspace.h"
-#include "functionhelper.h"
-#include "commandpalette.h"
 #include "chartlayer.h"
-#include "formulaeditor.h"
 
 #include <QAction>
 #include <QApplication>
-#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QDockWidget>
 #include <QElapsedTimer>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QPainter>
-#include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
 #include <QSignalSpy>
-#include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QTreeWidget>
-#include <functional>
 #include <iostream>
 #include <stdexcept>
 
@@ -258,7 +250,9 @@ int main(int argc, char **argv) {
             QItemSelectionModel::ClearAndSelect);
         grid->selectionModel()->setCurrentIndex(window.model()->index(0, 0), QItemSelectionModel::NoUpdate);
         QTest::qWait(120);
-        window.findChild<QAction *>("insertChartAction")->trigger();
+        auto *insertChartAct = window.findChild<QAction *>("insertChartAction");
+        require(insertChartAct != nullptr, "insertChartAction missing");
+        insertChartAct->trigger();
         auto *layer = window.findChild<ChartLayer *>("chartLayer");
         require(layer != nullptr, "ChartLayer missing");
         waitFor([&] { return !layer->overlays().isEmpty() && !layer->selectedChart().isEmpty(); },
@@ -280,6 +274,7 @@ int main(int argc, char **argv) {
         QTest::keyClick(grid, Qt::Key_Escape);
         QTest::qWait(150);
         {
+            bool paletteCaptured = false;
             QTimer::singleShot(180, [&] {
                 if (auto *modal = QApplication::activeModalWidget()) {
                     if (auto *inp = modal->findChild<QLineEdit *>()) {
@@ -287,12 +282,14 @@ int main(int argc, char **argv) {
                     }
                     QTest::qWait(120);
                     saveWithOverlay(&window, modal, QDir(outDir).filePath("command-palette-filter.png"));
+                    paletteCaptured = true;
                     modal->close();
                 }
             });
-            if (auto *palAct = window.findChild<QAction *>("commandPaletteAction")) {
-                palAct->trigger();
-            }
+            auto *palAct = window.findChild<QAction *>("commandPaletteAction");
+            require(palAct != nullptr, "commandPaletteAction missing");
+            palAct->trigger();
+            require(paletteCaptured, "Command palette screenshot was not captured");
         }
         QTest::qWait(180);
 
@@ -303,7 +300,11 @@ int main(int argc, char **argv) {
         PythonWorkspace *ws = nullptr;
         waitFor([&] {
             for (auto *w : QApplication::topLevelWidgets()) {
-                if ((ws = qobject_cast<PythonWorkspace *>(w)) && ws->isVisible()) return true;
+                auto *candidate = qobject_cast<PythonWorkspace *>(w);
+                if (candidate != nullptr && candidate->isVisible()) {
+                    ws = candidate;
+                    return true;
+                }
             }
             return false;
         }, "Python workspace did not open");

@@ -9,7 +9,9 @@ In the **Python Workspace**, open the bottom **Events** tab to attach a Python f
 ```python
 def check_quantity(ctx, changes):
     for change in changes:
-        val = change.get("new_value")
+        if change["after"] is None:
+            continue
+        val = ctx.value(change["sheet"], change["row"], change["col"])
         if isinstance(val, (int, float)) and val < 0:
             raise ValueError("Quantity cannot be negative")
 ```

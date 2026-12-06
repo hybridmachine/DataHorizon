@@ -40,8 +40,8 @@ Keyboard shortcuts across macOS, Windows, and Linux in DataHorizon's desktop app
 | Action | macOS | Windows / Linux |
 | --- | --- | --- |
 | Insert Chart from selection | <kbd>⌥F1</kbd> *(or <kbd>fn+⌥F1</kbd>)* | <kbd>Alt+F1</kbd> |
-| Select Next Chart | <kbd>⌃⌥C</kbd> | <kbd>Ctrl+Alt+C</kbd> |
-| Select Previous Chart | <kbd>⌃⌥⇧C</kbd> | <kbd>Ctrl+Alt+Shift+C</kbd> |
+| Select Next Chart | <kbd>⌥⌘C</kbd> | <kbd>Ctrl+Alt+C</kbd> |
+| Select Previous Chart | <kbd>⇧⌥⌘C</kbd> | <kbd>Ctrl+Alt+Shift+C</kbd> |
 | Open Chart Inspector panel for selected chart | <kbd>Return</kbd> | <kbd>Enter</kbd> |
 | Deselect chart | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 | Move selected chart (8 px steps) | Arrow keys | Arrow keys |

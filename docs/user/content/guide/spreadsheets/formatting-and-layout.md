@@ -46,7 +46,7 @@ DataHorizon distinguishes personal window layout from workbook-shared view prefe
 
 ## App Settings
 
-Open **Tools / View → App Settings** (or search `App Settings` in the <kbd>⌘K</kbd> Command Palette) to configure desktop-wide preferences:
+Open **Tools → Settings…** (on macOS, **DataHorizon → Settings…** / <kbd>⌘,</kbd>, or search `Settings` in the <kbd>⌘K</kbd> Command Palette) to configure desktop-wide preferences:
 
 - **General:** Shows local settings storage location and general desktop options.
 - **Formulas:**

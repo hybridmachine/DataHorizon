@@ -38,7 +38,7 @@ The docked **Chart** panel (toggleable via **View → Chart**) exposes every nat
 
 - **Chart:** Name, **Bring to Front**, **Send to Back**.
 - **Type & Grouping:** Instant switcher across all 6 types and applicable groupings.
-- **Title & Legend:** Multi-line chart title and legend position (top, bottom, left, right, none).
+- **Title & Legend:** Multi-line chart title and legend position (`right`, `bottom`, or `none`).
 - **Data (Categories & Series):** Add, remove, or reorder series; set series name (literal text or cell reference), values source, and scatter X source.
 - **Axes:** Axis titles plus explicit numeric **Minimum** and **Maximum** bounds.
 
@@ -81,6 +81,6 @@ PYTHONPATH=service python3 -m datahorizon.cli /tmp/charts.dhwb charts render CHA
 
 ## Excel (XLSX) & OpenDocument (ODS) Chart Interchange
 
-- **Import:** XLSX and ODS imports automatically convert supported chart types into native DataHorizon charts (up to 64 charts per import, 65 series per chart) and itemize any dropped styling (custom colors, data labels, gridlines) in the Conversion Report.
+- **Import:** XLSX and ODS imports automatically convert supported chart types into native DataHorizon charts (up to 64 charts per import, 64 series per chart, and up to 1,000 slices for pie charts) and itemize any dropped styling (custom colors, data labels, gridlines) in the Conversion Report.
 - **Export:** Sheet-range charts export natively to XLSX DrawingML and ODS chart objects with full type, grouping, title, axes, legend, anchor, size, and z-order fidelity.
 - **Table/Query-sourced charts:** Because XLSX and ODS chart parts require sheet cell ranges, table-sourced and query-sourced charts are skipped cleanly on export with `chart.skipped` (`table_source` / `query_source`) in the Conversion Report rather than failing the export.

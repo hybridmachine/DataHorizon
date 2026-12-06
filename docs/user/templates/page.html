@@ -60,15 +60,15 @@
   ${body_shell_html}
 
   <dialog class="search-dialog" id="search-dialog" closedby="any" aria-labelledby="search-dialog-title">
-    <h1 class="sr-only" id="search-dialog-title">Search DataHorizon Documentation</h1>
+    <h2 class="sr-only" id="search-dialog-title">Search DataHorizon Documentation</h2>
     <div class="search-dialog-head">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input class="search-dialog-input" id="search-input" type="search" placeholder="Search guides, 495 functions, CLI commands, REST endpoints…" autocomplete="off" autofocus>
+      <input class="search-dialog-input" id="search-input" type="search" aria-label="Search documentation" aria-controls="search-results" placeholder="Search guides, 495 functions, CLI commands, REST endpoints…" autocomplete="off" autofocus>
       <form method="dialog">
-        <button class="dialog-close-btn" value="close">Esc</button>
+        <button class="dialog-close-btn" value="close" aria-label="Close search">Esc</button>
       </form>
     </div>
-    <div class="search-results" id="search-results" role="region" aria-label="Search results"></div>
+    <div class="search-results" id="search-results" role="listbox" aria-label="Search results" aria-live="polite"></div>
   </dialog>
 
   <dialog class="mobile-drawer" id="mobile-nav-dialog" closedby="any" aria-label="Documentation navigation">
