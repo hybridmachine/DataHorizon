@@ -4,6 +4,58 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel function parity (495 / 532 functions, Phases 0–6) — December 5, 2026
+
+Phases 0 through 6 of the [Excel function parity plan](excel-function-parity-plan.md)
+and [swarm design](excel-function-parity-design.md) are implemented across the
+shared Python-stdlib-only formula package (`service/datahorizon/formulas/`, 25
+registered manifest modules, 0 third-party runtime imports across all 123
+service `.py` files, and `GPL-3.0-only` SPDX headers on all 70 new/migrated
+formula and test files; [parity audit](evidence/excel-function-parity-audit.txt)).
+Live coverage rises from the 53-function baseline to **495 / 532 (93.0%)** of
+Microsoft's published Excel category catalog (**+442 new functions**, 0 missing,
+0 extra, 505 executable catalog examples across `/v1/functions`), achieving
+**100.0% parity in 8 of 15 categories** (Compatibility 41/41, Database 12/12,
+Date and time 25/25, Engineering 54/54, Financial 55/55, Logical 19/19, Math
+and trigonometry 81/81, Statistical 110/110) alongside Information (20/22),
+Lookup and reference (37/42), Text (38/49), Add-in UDFs (1/3), and Web (2/3).
+
+Key engine milestones delivered:
+- **Phase 0 (modular engine & parser):** Self-registering `formulas/` registry
+  with thin backward-compatible `formula.py` / `functions.py` facades; dotted
+  function names, omitted arguments, all 9 Excel error literals, whole-row and
+  whole-column sparse ranges, 3D sheet ranges, parenthesized unions, space range
+  intersections, `ReferenceValue`, and `current_cell` / `sheet_order` hooks.
+- **Phases 1–5 (401 scalar, lookup, statistical, financial & engineering
+  functions):** Pure-Python special math (`formulas/special.py`), day-count
+  engine (`formulas/daycount.py`), standalone Excel format-code parser/renderer
+  (`service/datahorizon/format_codes.py`, reusable by Excel Fidelity Increment
+  4), XXE-safe pure-Python XPath 1.0 (`formulas/xpath1.py`), full-parity
+  upgrades to `ROUND`/`ROUNDUP`/`ROUNDDOWN`/`SUMIF`/`INDEX`/`MATCH`/`XLOOKUP`,
+  and complete Database, Statistical, Compatibility, Financial, and Engineering
+  coverage.
+- **Phase 6 (41 dynamic-array, matrix & `LAMBDA`/`LET` functions):** 2D
+  `ArrayValue` element-wise broadcasting/lifting, array constants `{...}`,
+  implicit intersection `@`, spill geometry & `A1#` / `#SPILL!` / `#CALC!`
+  runtime, lexical closures (`LET`/`LAMBDA`/`ISOMITTED`) with eta-reduced
+  aggregators, matrix algebra (`MMULT`, `MINVERSE`, `MDETERM`, `LINEST`, etc.),
+  modern dynamic array functions (`FILTER`, `SORT`, `UNIQUE`, `SEQUENCE`,
+  `RANDARRAY`, `TEXTSPLIT`, etc.), and `GROUPBY`/`PIVOTBY`.
+- **v9 store coherence & interchange:** `CALCULATION_VERSION = 8` pinned by
+  SHA-256 `189c310fdee67b9c69653aed6149c43b0aea64d0cfcbdadcb730c76eb42b449e` in
+  `tests/test_calculation_freshness.py`; 10 volatile functions (`CELL`,
+  `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`,
+  `SHEETS`, `TODAY`), 2 dynamic-precedent functions (`INDIRECT`, `OFFSET`),
+  3D refs, and dynamic-array/spill/`LAMBDA` results remain unstorable on v9
+  without schema churn; 162 implemented `_xlfn.`/`_xlfn._xlws.` entries (168
+  total in `FUTURE`) and 27 `COM.MICROSOFT.*` OpenFormula mappings verified.
+
+The 37 unimplemented functions (Cannot Match register) and 10 caveated /
+dependency-gated function groups are itemized in the
+[parity audit](evidence/excel-function-parity-audit.txt) for owner review;
+see [compatibility-v0.md](compatibility-v0.md#excel-function-parity-update-december-5-2026)
+for the updated formula surface contract.
+
 ## Calculation stage 4 — recoverable background worker, November 29, 2026
 
 The first [stage 4 milestone](calculation-stage-4-plan.md) runs a service

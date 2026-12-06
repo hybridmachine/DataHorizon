@@ -5,13 +5,13 @@ from datahorizon.formula_admission import status
 from datahorizon.xlsx_future_functions import FUTURE, PREFIX, strip_prefix
 
 CASES = [("=SUM(A1:A3)", None),
-         ("=VLOOKUP(A1,B:C,2,0)", ("formula.unsupported_function", "VLOOKUP")),
+         ("=CUBEVALUE(A1,B:C)", ("formula.unsupported_function", "CUBEVALUE")),
          ("=[1]Sheet1!A1", ("formula.external_reference", "")),
          ("=Other!A1", ("formula.missing_sheet", "Other")),
          ("=Rate*2", ("formula.name", "Rate")),
          ("={1,2}", ("formula.array", "")),
          ("=SUM(A1:A3", ("formula.syntax", "")),
-         ("=STDEV.S(A1:A3)", ("formula.unsupported_function", "STDEV.S")),
+         ("=REGISTER.ID(A1:A3)", ("formula.unsupported_function", "REGISTER.ID")),
          ('=IF(A1="[x]{y}",1,2)', None),
          ("=sheet1!A1+SUM(A1)", None),
          ("=Sheet1!A1:Sheet2!B2", ("formula.syntax", "range spans different sheets")),

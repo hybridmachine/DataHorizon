@@ -478,8 +478,8 @@ class RefreshVerificationTests(unittest.TestCase):
 
 
 class CalculationVersionTests(unittest.TestCase):
-    RECORDED_VERSION = 2
-    RECORDED_FUNCTION_SHA256 = "2d55a5ec1722932b1e8d30ce3f5a0d5514cc64d77063dcb033840e697ede0019"
+    RECORDED_VERSION = 8
+    RECORDED_FUNCTION_SHA256 = "189c310fdee67b9c69653aed6149c43b0aea64d0cfcbdadcb730c76eb42b449e"
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -51,7 +51,7 @@ def cell(result, location):
 
 
 SHEET = row(number(2),
-            formula('of:=IFS([.A1]>1;"big")', "big", "string"),
+            formula('of:=WEBSERVICE([.A1]>1;"big")', "big", "string"),
             formula("of:=SUM([.A1:.A1])", "2"))
 
 
@@ -60,23 +60,23 @@ class OdsFormulaDegradeTests(unittest.TestCase):
         result = preview(SHEET)
         self.assertTrue(result["can_import"])
         self.assertEqual(result["issues"], [])
-        self.assertEqual(cell(result, "B1"), {"source": '=IFS(A1>1,"big")', "kind": "formula"})
-        self.assertIn(entry("formula.unsupported_function", "unevaluable", "IFS", "B1"), result["report_entries"])
+        self.assertEqual(cell(result, "B1"), {"source": '=WEBSERVICE(A1>1,"big")', "kind": "formula"})
+        self.assertIn(entry("formula.unsupported_function", "unevaluable", "WEBSERVICE", "B1"), result["report_entries"])
         self.assertEqual(result["totals"]["unevaluable"], 1)
-        self.assertTrue(any("IFS" in line for line in result["report"]))
+        self.assertTrue(any("WEBSERVICE" in line for line in result["report"]))
 
     def test_mixed_mode_uses_cache_for_unevaluable_only(self):
         result = preview(SHEET, mode="mixed")
         self.assertEqual(cell(result, "B1"), {"source": "big", "kind": "text"})
         self.assertEqual(cell(result, "C1")["kind"], "formula")
-        self.assertIn(entry("formula.unsupported_function", "converted", "IFS", "B1"), result["report_entries"])
+        self.assertIn(entry("formula.unsupported_function", "converted", "WEBSERVICE", "B1"), result["report_entries"])
 
     def test_mixed_mode_keeps_formula_when_cache_is_missing_or_an_error(self):
-        for cache in (formula("of:=IFS(1;2)"), formula("of:=IFS(1;2)", "#N/A", "string")):
+        for cache in (formula("of:=WEBSERVICE(1;2)"), formula("of:=WEBSERVICE(1;2)", "#N/A", "string")):
             with self.subTest(cache=cache):
                 result = preview(row(cache), mode="mixed")
                 self.assertTrue(result["can_import"], result)
-                self.assertEqual(cell(result, "A1"), {"source": "=IFS(1,2)", "kind": "formula"})
+                self.assertEqual(cell(result, "A1"), {"source": "=WEBSERVICE(1,2)", "kind": "formula"})
                 self.assertEqual(result["totals"]["unevaluable"], 1)
 
     def test_values_mode_uses_every_cache(self):
@@ -85,7 +85,7 @@ class OdsFormulaDegradeTests(unittest.TestCase):
         self.assertEqual(cell(result, "C1"), {"source": "2", "kind": "number"})
 
     def test_each_unevaluable_category_is_reported_and_kept(self):
-        formulas = {"of:=VLOOKUP([.A1];[.A1:.A2];1;0)": "formula.unsupported_function", "of:=[$Other.A1]": "formula.missing_sheet",
+        formulas = {"of:=CUBEVALUE([.A1];[.A1:.A2];1;0)": "formula.unsupported_function", "of:=[$Other.A1]": "formula.missing_sheet",
                     "of:=Rate*2": "formula.name", "of:=SUM([.A1]": "formula.syntax"}
         for source, category in formulas.items():
             with self.subTest(source):
@@ -95,24 +95,24 @@ class OdsFormulaDegradeTests(unittest.TestCase):
                 self.assertEqual([e["category"] for e in result["report_entries"] if e["severity"] == "unevaluable"], [category])
 
     def test_unevaluable_formula_survives_a_destination_offset_when_translatable(self):
-        result = preview(row(formula("of:=IFS([.B1];1)")), row=2, col=2)
-        self.assertEqual(cell(result, "B2")["source"], "=IFS(C2,1)")
+        result = preview(row(formula("of:=WEBSERVICE([.B1];1)")), row=2, col=2)
+        self.assertEqual(cell(result, "B2")["source"], "=WEBSERVICE(C2,1)")
 
     def test_untranslatable_formula_is_omitted_and_reported_at_another_destination(self):
-        rows = row(number(5), formula("of:=STDEV.S([.A1])", "5"), formula("of:=STDEV.S([.A1])"),
+        rows = row(number(5), formula("of:=REGISTER.ID([.A1])", "5"), formula("of:=REGISTER.ID([.A1])"),
                    formula("of:=[.A1] ` 2", "5"), formula("of:=[.A1] ` 2"))
         result = preview(rows, row=2)
         self.assertTrue(result["can_import"], result)
         # Formulas the calculator cannot parse still translate when the scanner can read their references.
         self.assertEqual([(c["row"], c["col"], c["source"]) for c in result["cells"]],
-                         [(2, 1, "5"), (2, 2, "=STDEV.S(A2)"), (2, 3, "=STDEV.S(A2)")])
+                         [(2, 1, "5"), (2, 2, "=REGISTER.ID(A2)"), (2, 3, "=REGISTER.ID(A2)")])
         self.assertIn(entry("formula.untranslatable", "omitted", "", "D1", "E1"), result["report_entries"])
         self.assertEqual(result["totals"]["omitted"], 2)
         self.assertEqual([c["source"] for c in preview(rows)["cells"]],
-                         ["5", "=STDEV.S(A1)", "=STDEV.S(A1)", "=A1 ` 2", "=A1 ` 2"])
+                         ["5", "=REGISTER.ID(A1)", "=REGISTER.ID(A1)", "=A1 ` 2", "=A1 ` 2"])
 
     def test_untranslatable_formula_with_cache_becomes_a_value_in_mixed_mode_at_any_destination(self):
-        result = preview(row(formula("of:=STDEV.S([.A1])", "1")), mode="mixed", row=2)
+        result = preview(row(formula("of:=REGISTER.ID([.A1])", "1")), mode="mixed", row=2)
         self.assertEqual(cell(result, "A2"), {"source": "1", "kind": "number"})
 
 

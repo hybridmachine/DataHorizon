@@ -485,6 +485,9 @@ class CellReader:
         require(row is not None, "SHEET_NOT_FOUND", "Sheet does not exist", 404)
         return row[0]
 
+    def sheet_order(self):
+        return [(row[0], row[1]) for row in self.db.execute("SELECT id, name FROM sheets ORDER BY position, id")]
+
     def raw(self, sheet, row, col):
         data = self.db.execute("SELECT source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col=?", (sheet, row, col)).fetchone()
         if data is None:
@@ -1259,7 +1262,7 @@ class Workbook(CellReader):
                 except EngineError as error:
                     raise FormulaError("#REF!", "Referenced sheet does not exist") from error
             read=lambda s,r,c: typed(self.raw(s,r,c))
-            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item)
+            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order)
         self.ready()
         calc = StoreCalculator(self, seconds, clock=clock)
         self._calculators.append(calc)
@@ -1368,6 +1371,61 @@ class Workbook(CellReader):
                         response_bytes += len(encoded(result).encode()) + int(bool(cells))
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
+                    if calc.spilled_cells:
+                        allowed_rows = set(rows) if "rows" in args else None
+                        existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
+                        added_spills = False
+                        for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(calc.spilled_cells.items()):
+                            if sp_sheet != sheet or not (c1 <= sp_col <= c2):
+                                continue
+                            if allowed_rows is not None:
+                                if sp_row not in allowed_rows:
+                                    continue
+                            elif not (r1 <= sp_row <= r2):
+                                continue
+                            require(time.monotonic() <= deadline, "TIMEOUT", "Read exceeded its time budget")
+                            _, ar, ac = origin_key
+                            existing_idx = existing_by_coord.get((sp_row, sp_col))
+                            if existing_idx is not None:
+                                if cells[existing_idx]["kind"] not in ("blank", "null"):
+                                    continue
+                                sp_style = cells[existing_idx]["style"]
+                            else:
+                                sp_style = {}
+                            sp_entry = {
+                                "row": sp_row,
+                                "col": sp_col,
+                                "source": "",
+                                "input_kind": "spilled",
+                                "kind": "spilled",
+                                "style": sp_style,
+                                "spill_origin": address(ar, ac),
+                            }
+                            if isinstance(sp_val, FormulaError):
+                                sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
+                            else:
+                                sp_entry.update(value=sp_val, display=display(sp_val, sp_style), calculation="current")
+                                if isinstance(sp_val, Temporal):
+                                    sp_entry["value_kind"] = sp_val.kind
+                            if preview:
+                                if isinstance(sp_entry["value"], str):
+                                    sp_entry.update(value=None, value_omitted=True)
+                                for field in ("display", "error"):
+                                    if field in sp_entry and len(sp_entry[field]) > 128:
+                                        sp_entry[field] = sp_entry[field][:128] + "…"
+                            if existing_idx is not None:
+                                old_size = len(encoded(cells[existing_idx]).encode())
+                                new_size = len(encoded(sp_entry).encode())
+                                response_bytes += new_size - old_size
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells[existing_idx] = sp_entry
+                            else:
+                                response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells.append(sp_entry)
+                                added_spills = True
+                        if added_spills:
+                            cells.sort(key=lambda c: (c["row"], c["col"]))
                     # The stored charts are attached after the cells are sized: they never count against the read's limit.
                     if native: response.update(self.native_catalog(charts=True,chart_sheet=sheet))
                     ok = True

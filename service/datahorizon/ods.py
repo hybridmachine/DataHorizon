@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed, validate_style
 from .formula import Parser, FormulaError, address, split_ref, translate
+from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
 from .borders import SIDES, border_edges, parse_ods_border, ODS_BORDERS
 from .formats import numeric_spec, simple_number_style
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
@@ -79,7 +80,7 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
             part=re.sub(r"\b(TRUE|FALSE)\(\)",lambda m:m[1].upper(),part,flags=re.I)
             parts.append(part.replace(";",","))
     require(pos==len(source)-4,"UNSUPPORTED_FORMULA","Invalid OpenFormula syntax")
-    native=map_formula_functions("="+"".join(parts),{"COM.MICROSOFT.CONCAT":"CONCAT","COM.MICROSOFT.XLOOKUP":"XLOOKUP","COM.MICROSOFT.TEXTJOIN":"TEXTJOIN"})
+    native=map_formula_functions("="+"".join(parts),ODS_TO_NATIVE)
     return local_formula(native,sheet_names=sheet_names) if strict else native
 
 
@@ -98,16 +99,18 @@ def native_to_ods(source,bounds=None,sheet_names=None):
             if type(value) is bool: return "TRUE()" if value else "FALSE()"
             return repr(value)
         if kind=="ref": return "["+reference(item[1])+"]"
-        if kind=="call": return {"CONCAT":"COM.MICROSOFT.CONCAT","XLOOKUP":"COM.MICROSOFT.XLOOKUP","TEXTJOIN":"COM.MICROSOFT.TEXTJOIN"}.get(item[1],item[1])+"("+";".join(map(render,item[2]))+")"
+        if kind=="call": return NATIVE_TO_ODS.get(item[1],item[1])+"("+";".join(map(render,item[2]))+")"
         if kind=="binary":
             require(item[1]!="^","UNSUPPORTED_FORMULA","ODS power precedence is outside this formula tier")
             return "("+render(item[2])+item[1]+render(item[3])+")"
         if kind=="unary": return "("+render(item[2])+"%)" if item[1]=="%" else "("+item[1]+render(item[2])+")"
+        if kind=="missing": return ""
         if kind=="range":
             require(item[2][0]==item[3][0]=="ref","UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
             inherited=split_ref(item[2][1])[0]
             return "["+reference(item[2][1])+":"+reference(item[3][1],inherited)+"]"
-        raise EngineError("UNSUPPORTED_FORMULA","Formula errors are outside ODS formula export")
+        if kind=="error": raise EngineError("UNSUPPORTED_FORMULA","Formula errors are outside ODS formula export")
+        raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside ODS formula export: {kind}")
     return "of:="+render(Parser(source[1:]).parse())
 
 
@@ -496,7 +499,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         return result
 
 
-MODERN_FUNCTIONS={"CONCAT":"COM.MICROSOFT.CONCAT","XLOOKUP":"COM.MICROSOFT.XLOOKUP","TEXTJOIN":"COM.MICROSOFT.TEXTJOIN"}
+MODERN_FUNCTIONS=NATIVE_TO_ODS
 WHOLE_FORMULA_LINE="OpenFormula uses canonical named sheet references and current snapshot caches; sheet-relative movement semantics are not retained. NULL becomes empty."
 TEMPORAL_EXPORT_LINE="Native dates/datetimes use ISO office:date-value; times use nonnegative sub-day office:time-value durations. Date/time formats map to invariant calendar styles; default temporal displays become ISO styles. Unsupported durations/offsets reject import. Target volatile clocks and serial-date arithmetic/type coercions can differ; choose values to freeze native results."
 MODERN_FUNCTIONS_LINE="Known modern functions use COM.MICROSOFT extension identifiers; target support is required. Choose values for other targets."

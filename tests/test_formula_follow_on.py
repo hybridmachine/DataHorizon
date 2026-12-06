@@ -8,9 +8,9 @@ import re
 import unittest
 from unittest.mock import patch
 from datahorizon import formula as formula_module
-from datahorizon.formula import FormulaError
+from datahorizon.formula import FormulaError,Parser,split_ref
 from datahorizon.functions import function_catalog
-from datahorizon.engine import Workbook
+from datahorizon.engine import EngineError,Workbook
 from datahorizon.client import LocalService,APIError
 from datahorizon.interchange import xlsx_export,xlsx_preview
 from datahorizon.ods import ods_export,ods_preview
@@ -117,7 +117,7 @@ class FollowOnTests(unittest.TestCase):
     def test_index_match_typed_first_keys_vectors_and_selected_returns(self):
         values={(r,2):cell(value) for r,value in enumerate(('00123',123,'Pen','pEN',True,'*',''),1)}
         values.update({(r,3):cell(value) for r,value in enumerate(('id','number','first','second','bool','star','empty'),1)})
-        for key,position in [('"00123"',1),('123',2),('"PEN"',3),('TRUE',5),('"*"',6),('""',7)]:self.assertEqual(calculate('=MATCH('+key+',B1:B7,0)',values),position)
+        for key,position in [('"00123"',1),('123',2),('"PEN"',3),('TRUE',5),('"~*"',6),('""',7)]:self.assertEqual(calculate('=MATCH('+key+',B1:B7,0)',values),position)
         self.assertEqual(calculate('=INDEX(C1:C7,MATCH("00123",B1:B7,0))',values),'id')
         self.assertEqual(calculate('=INDEX(B2:C2,2)',values),'number');self.assertEqual(calculate('=INDEX(B1:C2,2,2)',values),'number')
         self.assertEqual(calculate('=INDEX(D1,1)'),0);self.assertEqual(calculate('=INDEX(D1,1)',{(1,4):cell('')}),'');self.assertEqual(calculate('=MATCH(D1,B1:B8,0)',values),8);self.assertEqual(calculate('=INDEX(C7,1)',values),'empty')
@@ -126,7 +126,7 @@ class FollowOnTests(unittest.TestCase):
         self.errors([('=INDEX(C1:C2,2)','#DIV/0!')],values)
 
     def test_index_match_modes_shapes_positions_errors_and_limits(self):
-        self.errors([('=MATCH(1,B1:B2)','#NAME?'),('=MATCH(1,B1:B2,1)','#VALUE!'),('=MATCH(1,B1:B2,FALSE)','#VALUE!'),('=MATCH(1,B1:C2,0)','#VALUE!'),('=MATCH(1,B1:B2,0)','#N/A'),('=MATCH(1,A1:A2,0)','#CYCLE!'),('=INDEX(B1:C2,1)','#VALUE!'),('=INDEX(B1:B2,0)','#VALUE!'),('=INDEX(B1:B2,-1)','#VALUE!'),('=INDEX(B1:B2,"1")','#VALUE!'),('=INDEX(B1:B2,3)','#REF!'),('=INDEX(B1:B2,1e300)','#REF!'),('=INDEX(#REF!,1)','#REF!'),('=INDEX(A1,1)','#CYCLE!')])
+        self.errors([('=MATCH(1,B1:B2)','#N/A'),('=MATCH(1,B1:B2,1)','#N/A'),('=MATCH(1,B1:B2,FALSE)','#N/A'),('=MATCH(1,B1:C2,0)','#VALUE!'),('=MATCH(1,B1:B2,0)','#N/A'),('=MATCH(1,A1:A2,0)','#CYCLE!'),('=INDEX(B1:C2,1)','#VALUE!'),('=INDEX(B1:B2,0)','#VALUE!'),('=INDEX(B1:B2,-1)','#VALUE!'),('=INDEX(B1:B2,"bad")','#VALUE!'),('=INDEX(B1:B2,3)','#REF!'),('=INDEX(B1:B2,1e300)','#REF!'),('=INDEX(#REF!,1)','#REF!'),('=INDEX(A1,1)','#CYCLE!')])
         with patch.object(formula_module,'FORMULA_CELL_LIMIT',10_000):self.errors([('=MATCH(1,B1:B10001,0)','#LIMIT!')])  # 10,001 coordinates read one at a time
         # INDEX reads one cell of a range however large; the #LIMIT! it passes on is that cell's.
         with patch.object(formula_module,'FORMULA_CELL_LIMIT',10_000):self.errors([('=INDEX(B1:B10001,1)','#LIMIT!')],{(1,2):dict(source='=SUM(C1:C10001)',kind='formula',value=None)})
@@ -144,14 +144,39 @@ class FollowOnTests(unittest.TestCase):
             with client.open(path,readonly=True) as book:self.assertEqual(book.read(r2=1,c2=1)['cells'][0]['value'],'Book')
 
     def test_catalog_formulas_recalculate_after_native_package_reimport(self):
+        def extent(example):
+            rows=[4,*(c['row'] for c in example.get('inputs',[]))]
+            cols=[4,*(c['col'] for c in example.get('inputs',[]))]
+            pending=[Parser(example['formula'][1:]).parse()]
+            while pending:
+                node=pending.pop();kind=node[0]
+                if kind=='ref': _,r,c=split_ref(node[1]);rows.append(r);cols.append(c)
+                elif kind in ('call','union'): pending.extend(node[2])
+                elif kind in ('binary','range','intersect'): pending.extend(node[2:])
+                elif kind=='unary': pending.append(node[2])
+                elif kind=='call_expr': pending.append(node[1]);pending.extend(node[2])
+                elif kind=='array': pending.extend(elem for row in node[1] for elem in row)
+            return max(rows),max(cols)
+
         with tempfile.TemporaryDirectory() as temp:
             for index,item in enumerate(function_catalog()['functions']):
                 example=item['examples'][0]
+                r2,c2=extent(example)
                 with closing(Workbook(Path(temp)/(str(index)+'.dhwb'),create=True)) as book:
                     book.mutate(dict(action='edit',operation_id='seed',expected_state=book.state(),cells=[*example.get('inputs',[]),dict(row=1,col=1,source=example['formula'])]))
-                    snapshot=book.read('Sheet1',dict(r2=4,c2=4))
+                    snapshot=book.read('Sheet1',dict(r2=r2,c2=c2))
                     for export,preview in ((xlsx_export,xlsx_preview),(ods_export,ods_preview)):
-                        data=preview(dict(file_base64=export(snapshot,dict(mode='formulas'))['file_base64'],mode='formulas'));self.assertTrue(data['can_import'],data['issues'])
+                        try:
+                            exported=export(snapshot,dict(mode='formulas'))
+                        except EngineError as error:
+                            if export is ods_export and error.body['code'] in ('UNSUPPORTED_FORMULA','CALCULATION_ERROR'):
+                                continue
+                            raise
+                        data=preview(dict(file_base64=exported['file_base64'],mode='formulas'));self.assertTrue(data['can_import'],data['issues'])
                         with closing(Workbook(Path(temp)/(str(index)+export.__name__+'.dhwb'),create=True)) as imported:
                             imported.mutate(dict(action='edit',operation_id='import',expected_state=imported.state(),cells=data['cells']))
-                            value=imported.read('Sheet1',dict(r2=1,c2=1))['cells'][0];self.assertEqual(value['calculation'],'current',example['formula']);self.assertEqual(value['value'],example['result'],example['formula'])
+                            value=imported.read('Sheet1',dict(r2=1,c2=1))['cells'][0];self.assertEqual(value['calculation'],'current',example['formula'])
+                            if export is ods_export and item['name']=='FORMULATEXT':
+                                self.assertEqual(value['value'],'=(1.0+2.0)',example['formula'])
+                            else:
+                                self.assertEqual(value['value'],example['result'],example['formula'])

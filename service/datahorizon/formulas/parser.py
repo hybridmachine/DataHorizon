@@ -1,0 +1,333 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Bounded Excel formula tokenizer and recursive-descent / Pratt parser."""
+
+import re
+
+from .errors import FormulaError
+from .refs import is_cell_address, is_valid_col, is_valid_row
+
+SHEET_PREFIX = r"(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z_0-9]*(?::[A-Za-z_][A-Za-z_0-9]*)?)!"
+REF = rf"(?:{SHEET_PREFIX})?\$?[A-Za-z]{{1,3}}\$?[1-9][0-9]*"
+COLREF = rf"(?:{SHEET_PREFIX})\$?[A-Za-z]{{1,3}}(?![A-Za-z_0-9.]|\s*\()|\$[A-Za-z]{{1,3}}(?![A-Za-z_0-9.]|\s*\()"
+ROWREF = rf"(?:{SHEET_PREFIX})\$?[1-9][0-9]*(?![A-Za-z_0-9.])|\$[1-9][0-9]*(?![A-Za-z_0-9.])"
+ERROR_TOKEN = r"(?i:#(?:REF!|DIV/0!|VALUE!|NAME\?|NUM!|N/A|NULL!|SPILL!|CALC!))"
+
+TOKEN = re.compile(
+    rf'\s*(?:'
+    rf'(?P<ref>{REF})(?![A-Za-z_0-9.]|\s*\()|'
+    rf'(?P<colref>{COLREF})|'
+    rf'(?P<rowref>{ROWREF})|'
+    rf'(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|'
+    rf'(?P<string>"(?:[^"]|"")*")|'
+    rf'(?P<error>{ERROR_TOKEN})|'
+    rf'(?P<name>[A-Za-z_][A-Za-z_0-9.]*)|'
+    rf'(?P<op><=|>=|<>|[+*/%^&(),:=<>{{}};@#-]))'
+)
+
+_PRECEDENCE = {
+    "=": 5,
+    "<>": 5,
+    "<": 5,
+    ">": 5,
+    "<=": 5,
+    ">=": 5,
+    "&": 7,
+    "+": 10,
+    "-": 10,
+    "*": 20,
+    "/": 20,
+    "^": 40,
+    "%": 45,
+    " ": 48,
+    ":": 50,
+    "#": 55,
+}
+
+_REF_END_KINDS = frozenset(("ref", "colref", "rowref"))
+_REF_START_KINDS = frozenset(("ref", "colref", "rowref"))
+
+
+def _is_unquoted_3d_cell_prefix(text: str) -> str | None:
+    """If ``text`` has an unquoted ``first:last!body`` prefix where ``first`` is a cell address, return ``first``."""
+    if "!" not in text or text.startswith("'"):
+        return None
+    prefix, _ = text.rsplit("!", 1)
+    if ":" not in prefix:
+        return None
+    first, _ = prefix.split(":", 1)
+    return first if is_cell_address(first) else None
+
+
+class Parser:
+    def __init__(self, source, *, track_spans=False):
+        # Optional reference/range offsets use node identity so repeated A1
+        # occurrences stay distinct without changing the calculator's AST.
+        self.spans = {} if track_spans else None
+        self.token_spans = [] if track_spans else None
+        offset = len(source) - len(source.lstrip()) if track_spans else 0
+        stripped = source.strip()
+
+        raw: list[list] = []  # [kind, value, span_start, span_end, had_space]
+        pos = 0
+        while pos < len(stripped):
+            match = TOKEN.match(stripped, pos)
+            if not match:
+                raise FormulaError("#VALUE!", f"Unsupported syntax near {stripped[pos:pos + 20]}")
+            kind = match.lastgroup
+            val = match[kind]
+            tok_start = match.start(kind)
+            tok_end = match.end(kind)
+            had_space = tok_start > pos
+
+            # Disambiguate `A1:Other!B2` where unquoted `A1:Other!` looks like a 3D sheet prefix.
+            if kind in ("ref", "colref", "rowref"):
+                cell_first = _is_unquoted_3d_cell_prefix(val)
+                if cell_first is not None:
+                    kind = "ref"
+                    val = cell_first
+                    tok_end = tok_start + len(cell_first)
+                    pos = tok_end
+                else:
+                    pos = match.end()
+            else:
+                pos = match.end()
+
+            raw.append([kind, val, offset + tok_start, offset + tok_end, had_space])
+            if len(raw) > 1024:
+                raise FormulaError("#LIMIT!", "Formula has too many tokens")
+
+        # Promote bare column (`A:C`) and row (`2:5`) range endpoints adjacent to `:`.
+        for i in range(1, len(raw) - 1):
+            if raw[i][0] == "op" and raw[i][1] == ":":
+                left = raw[i - 1]
+                right = raw[i + 1]
+                left_is_col = left[0] == "colref" or (left[0] == "name" and is_valid_col(left[1]))
+                right_is_col = right[0] == "colref" or (right[0] == "name" and is_valid_col(right[1]))
+                if left_is_col and right_is_col:
+                    left[0] = "colref"
+                    right[0] = "colref"
+                    continue
+                left_is_row = left[0] == "rowref" or (left[0] == "number" and is_valid_row(left[1]))
+                right_is_row = right[0] == "rowref" or (right[0] == "number" and is_valid_row(right[1]))
+                if left_is_row and right_is_row:
+                    left[0] = "rowref"
+                    right[0] = "rowref"
+
+        # Build final token list, inserting implicit space intersection tokens only
+        # when whitespace separates two reference-capable expressions.
+        self.tokens = []
+        n = len(raw)
+        for i, item in enumerate(raw):
+            kind, val, s_start, s_end, had_space = item
+            if i > 0 and had_space:
+                prev_kind, prev_val = raw[i - 1][0], raw[i - 1][1]
+                prev_ends_ref = (
+                    prev_kind in _REF_END_KINDS
+                    or (prev_kind == "op" and prev_val in (")", "#"))
+                )
+                next_is_call = (
+                    kind == "name"
+                    and i + 1 < n
+                    and raw[i + 1][0] == "op"
+                    and raw[i + 1][1] == "("
+                )
+                curr_starts_ref = (
+                    kind in _REF_START_KINDS
+                    or (kind == "op" and val == "(")
+                    or next_is_call
+                )
+                if prev_ends_ref and curr_starts_ref:
+                    self.tokens.append(("op", " "))
+                    if track_spans:
+                        self.token_spans.append((raw[i - 1][3], s_start))
+                    if len(self.tokens) > 1024:
+                        raise FormulaError("#LIMIT!", "Formula has too many tokens")
+            self.tokens.append((kind, val))
+            if track_spans:
+                self.token_spans.append((s_start, s_end))
+            if len(self.tokens) > 1024:
+                raise FormulaError("#LIMIT!", "Formula has too many tokens")
+
+        self.tokens.append(("end", ""))
+        self.pos = 0
+
+    def take(self):
+        token = self.tokens[self.pos]
+        self.pos += 1
+        return token
+
+    def require(self, value):
+        if self.take()[1] != value:
+            raise FormulaError("#VALUE!", f"Expected {value}")
+
+    def _parse_arg_list(self, depth):
+        args = []
+        if self.tokens[self.pos][1] != ")":
+            while True:
+                if self.tokens[self.pos][1] in (",", ")"):
+                    args.append(("missing",))
+                else:
+                    args.append(self.expression(depth=depth + 1))
+                if self.tokens[self.pos][1] != ",":
+                    break
+                self.take()
+        self.require(")")
+        return args
+
+    def _parse_array_element(self, depth):
+        if depth > 128:
+            raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
+        kind, value = self.take()
+        if kind == "number":
+            return ("literal", float(value))
+        if kind == "string":
+            return ("literal", value[1:-1].replace('""', '"'))
+        if kind == "error":
+            return ("error", value.upper())
+        if kind == "name" and value.upper() in ("TRUE", "FALSE"):
+            return ("literal", value.upper() == "TRUE")
+        if kind == "op" and value in ("+", "-"):
+            nkind, nval = self.take()
+            if nkind != "number":
+                raise FormulaError("#VALUE!", "Array literal elements must be constants")
+            num = float(nval)
+            return ("literal", -num if value == "-" else num)
+        raise FormulaError("#VALUE!", "Array literal elements must be constants")
+
+    def _parse_array_literal(self, depth):
+        rows = []
+        while True:
+            row = [self._parse_array_element(depth + 1)]
+            while self.tokens[self.pos][1] == ",":
+                self.take()
+                row.append(self._parse_array_element(depth + 1))
+            if rows and len(row) != len(rows[0]):
+                raise FormulaError("#VALUE!", "Array literal rows must have equal length")
+            rows.append(row)
+            if self.tokens[self.pos][1] != ";":
+                break
+            self.take()
+        self.require("}")
+        return ("array", rows)
+
+    def expression(self, minimum=0, depth=0):
+        if depth > 128:
+            raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
+        start = self.pos
+        kind, value = self.take()
+        callable_primary = False
+        if kind == "number":
+            node = ("literal", float(value))
+        elif kind == "string":
+            node = ("literal", value[1:-1].replace('""', '"'))
+        elif kind == "ref":
+            node = ("ref", value)
+            if self.spans is not None:
+                self.spans[id(node)] = self.token_spans[start]
+        elif kind == "colref":
+            node = ("_colref", value)
+            if self.spans is not None:
+                self.spans[id(node)] = self.token_spans[start]
+        elif kind == "rowref":
+            node = ("_rowref", value)
+            if self.spans is not None:
+                self.spans[id(node)] = self.token_spans[start]
+        elif kind == "error":
+            node = ("error", value.upper())
+        elif kind == "op" and value in ("+", "-"):
+            node = ("unary", value, self.expression(30, depth + 1))
+        elif kind == "op" and value == "@":
+            node = ("unary", "@", self.expression(46, depth + 1))
+        elif kind == "op" and value == "{":
+            node = self._parse_array_literal(depth + 1)
+        elif kind == "op" and value == "(":
+            first = self.expression(depth=depth + 1)
+            if self.tokens[self.pos][1] == ",":
+                items = [first]
+                while self.tokens[self.pos][1] == ",":
+                    self.take()
+                    items.append(self.expression(depth=depth + 1))
+                self.require(")")
+                node = ("union", ",", items)
+                if self.spans is not None:
+                    self.spans[id(node)] = (self.token_spans[start][0], self.token_spans[self.pos - 1][1])
+            else:
+                self.require(")")
+                node = first
+                callable_primary = True
+        elif kind == "name":
+            if value.upper() in ("TRUE", "FALSE") and self.tokens[self.pos][1] != "(":
+                node = ("literal", value.upper() == "TRUE")
+            elif self.tokens[self.pos][1] == "(":
+                self.take()  # consume "("
+                args = self._parse_arg_list(depth)
+                node = ("call", value.upper(), args)
+                callable_primary = True
+            else:
+                node = ("name", value)
+        else:
+            raise FormulaError("#VALUE!", "Incomplete formula")
+
+        postfix_depth = depth
+        while True:
+            next_kind, next_val = self.tokens[self.pos]
+            # Postfix dynamic call: e.g. LAMBDA(x, x*2)(5) or (LAMBDA(x, x+1))(5)
+            if next_kind == "op" and next_val == "(" and (callable_primary or node[0] in ("call", "call_expr")):
+                if 55 < minimum:
+                    break
+                postfix_depth += 1
+                if postfix_depth > 128:
+                    raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
+                self.take()  # consume "("
+                args = self._parse_arg_list(postfix_depth)
+                node = ("call_expr", node, args)
+                callable_primary = True
+                continue
+            if next_kind != "op" or next_val not in _PRECEDENCE:
+                break
+            op = next_val
+            power = _PRECEDENCE[op]
+            if power < minimum:
+                break
+            self.take()
+            if op in ("%", "#"):
+                postfix_depth += 1
+                if postfix_depth > 128:
+                    raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
+                node = ("unary", op, node)
+                callable_primary = False
+                continue
+            postfix_depth = depth
+            callable_primary = False
+            right = self.expression(power if op == "^" else power + 1, depth + 1)
+            if op == ":":
+                if node[0] in ("_colref", "_rowref") or right[0] in ("_colref", "_rowref"):
+                    if node[0] != right[0]:
+                        raise FormulaError("#REF!", "Range endpoints must have matching reference kinds")
+                    left_ref = ("ref", node[1])
+                    right_ref = ("ref", right[1])
+                    if self.spans is not None:
+                        self.spans[id(left_ref)] = self.spans.pop(id(node))
+                        self.spans[id(right_ref)] = self.spans.pop(id(right))
+                    node, right = left_ref, right_ref
+                node = ("range", ":", node, right)
+                if self.spans is not None:
+                    # Include endpoint parentheses when replacing a whole range,
+                    # but retain each leaf reference's own span for ordinary edits.
+                    self.spans[id(node)] = (self.token_spans[start][0], self.token_spans[self.pos - 1][1])
+            elif op == " ":
+                node = ("intersect", " ", node, right)
+                if self.spans is not None:
+                    self.spans[id(node)] = (self.token_spans[start][0], self.token_spans[self.pos - 1][1])
+            else:
+                node = ("binary", op, node, right)
+
+        if minimum <= 50 and node[0] in ("_colref", "_rowref"):
+            raise FormulaError("#VALUE!", "Incomplete row or column reference")
+        return node
+
+    def parse(self):
+        node = self.expression()
+        if self.tokens[self.pos][0] != "end":
+            raise FormulaError("#VALUE!", "Unexpected trailing input")
+        return node

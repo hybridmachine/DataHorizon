@@ -48,9 +48,9 @@ class NameTests(unittest.TestCase):
 
     def test_single_cell_unqualified_quotes_and_reversed_ranges(self):
         self.save('One','Supplies!B3');self.save('Flip','Supplies!B4:B2')
-        self.apply('sheet_add',name="O'Brien");self.save('Odd',"'O''Brien'!A1")
+        self.apply('sheet_add',name="O'Brien");self.save('OddVal',"'O''Brien'!A1")
         found={n['name']:n['reference'] for n in self.read()['names']}
-        self.assertEqual(found,{'One':"'Supplies'!B3",'Flip':"'Supplies'!B2:B4",'Odd':"'O''Brien'!A1"})
+        self.assertEqual(found,{'One':"'Supplies'!B3",'Flip':"'Supplies'!B2:B4",'OddVal':"'O''Brien'!A1"})
 
     def test_first_name_upgrades_to_v6_and_rolls_back_on_failure(self):
         self.assertEqual(self.version(),9)

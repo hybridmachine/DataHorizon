@@ -38,7 +38,7 @@ def cell(result, location):
 
 
 SHEET = ('<row r="1"><c r="A1"><v>2</v></c>'
-         '<c r="B1" t="str"><f>_xlfn.IFS(A1&gt;1,"big")</f><v>big</v></c>'
+         '<c r="B1" t="str"><f>_xlfn.WEBSERVICE(A1&gt;1,"big")</f><v>big</v></c>'
          '<c r="C1"><f>SUM(A1:A1)</f><v>2</v></c></row>')
 
 
@@ -47,42 +47,42 @@ class XlsxDegradeTests(unittest.TestCase):
         result = preview(SHEET, mode="formulas")
         self.assertTrue(result["can_import"])
         self.assertEqual(result["issues"], [])
-        self.assertEqual(cell(result, "B1"), {"source": '=IFS(A1>1,"big")', "kind": "formula"})
-        self.assertIn({"category": "formula.unsupported_function", "severity": "unevaluable", "detail": "IFS",
+        self.assertEqual(cell(result, "B1"), {"source": '=WEBSERVICE(A1>1,"big")', "kind": "formula"})
+        self.assertIn({"category": "formula.unsupported_function", "severity": "unevaluable", "detail": "WEBSERVICE",
                        "count": 1, "samples": [{"sheet": "Sheet1", "cell": "B1"}]}, result["report_entries"])
         self.assertEqual(result["totals"]["unevaluable"], 1)
-        self.assertTrue(any("IFS" in line for line in result["report"]))
+        self.assertTrue(any("WEBSERVICE" in line for line in result["report"]))
 
     def test_mixed_mode_uses_cache_for_unevaluable_only(self):
         result = preview(SHEET, mode="mixed")
         self.assertEqual(cell(result, "B1"), {"source": "big", "kind": "text"})
         self.assertEqual(cell(result, "C1")["kind"], "formula")
-        self.assertIn({"category": "formula.unsupported_function", "severity": "converted", "detail": "IFS",
+        self.assertIn({"category": "formula.unsupported_function", "severity": "converted", "detail": "WEBSERVICE",
                        "count": 1, "samples": [{"sheet": "Sheet1", "cell": "B1"}]}, result["report_entries"])
 
     def test_mixed_mode_keeps_formula_when_cache_is_missing_or_an_error(self):
         for cache in ("", '<v>#N/A</v>'):
             with self.subTest(cache=cache):
                 kind = ' t="e"' if cache else ""
-                result = preview(f'<row r="1"><c r="B1"{kind}><f>IFS(1,2)</f>{cache}</c></row>', mode="mixed")
+                result = preview(f'<row r="1"><c r="B1"{kind}><f>WEBSERVICE(1,2)</f>{cache}</c></row>', mode="mixed")
                 self.assertTrue(result["can_import"], result)
-                self.assertEqual(cell(result, "B1"), {"source": "=IFS(1,2)", "kind": "formula"})
+                self.assertEqual(cell(result, "B1"), {"source": "=WEBSERVICE(1,2)", "kind": "formula"})
                 self.assertEqual(result["totals"]["unevaluable"], 1)
 
     def test_an_empty_cache_element_is_not_a_cached_value(self):
         # A writer that never calculated (openpyxl) leaves <v/> or <v></v> on a formula cell.
         for cache in ("<v/>", "<v></v>", "<v> </v>"):
             with self.subTest(cache=cache):
-                sheet = f'<row r="1"><c r="B1"><f>IFS(1,2)</f>{cache}</c><c r="C1"><f>1+1</f>{cache}</c></row>'
+                sheet = f'<row r="1"><c r="B1"><f>WEBSERVICE(1,2)</f>{cache}</c><c r="C1"><f>1+1</f>{cache}</c></row>'
                 result = preview(sheet, mode="mixed")
-                self.assertEqual(cell(result, "B1"), {"source": "=IFS(1,2)", "kind": "formula"})
+                self.assertEqual(cell(result, "B1"), {"source": "=WEBSERVICE(1,2)", "kind": "formula"})
                 self.assertEqual(cell(result, "C1")["source"], "=1+1")
                 self.assertEqual((result["totals"]["unevaluable"], result["totals"]["converted"]), (1, 0))
                 result = preview(sheet, mode="values")
                 self.assertEqual(result["cells"], [])
                 self.assertIn(entry("cell.missing_cache", "omitted", "", "B1", "C1"), result["report_entries"])
         # An empty string result is a real cache.
-        result = preview('<row r="1"><c r="B1" t="str"><f>IFS(1,"")</f><v></v></c></row>', mode="mixed")
+        result = preview('<row r="1"><c r="B1" t="str"><f>WEBSERVICE(1,"")</f><v></v></c></row>', mode="mixed")
         self.assertEqual(cell(result, "B1"), {"source": "", "kind": "text"})
 
     def test_values_mode_uses_every_cache(self):
@@ -91,7 +91,7 @@ class XlsxDegradeTests(unittest.TestCase):
         self.assertEqual(cell(result, "C1"), {"source": "2", "kind": "number"})
 
     def test_each_unevaluable_category_is_reported_and_kept(self):
-        formulas = {"VLOOKUP(A1,A1:A2,1,0)": "formula.unsupported_function", "Other!A1": "formula.missing_sheet",
+        formulas = {"CUBEVALUE(A1,A1:A2)": "formula.unsupported_function", "Other!A1": "formula.missing_sheet",
                     "Rate*2": "formula.name", "SUM(A1": "formula.syntax", "{1,2}": "formula.array",
                     "[1]Sheet1!A1": "formula.external_reference"}
         for body, category in formulas.items():
@@ -102,14 +102,14 @@ class XlsxDegradeTests(unittest.TestCase):
                 self.assertEqual([e["category"] for e in result["report_entries"] if e["severity"] == "unevaluable"], [category])
 
     def test_unevaluable_formula_survives_a_destination_offset_when_translatable(self):
-        result = preview('<row r="1"><c r="A1"><f>IFS(B1,1)</f></c></row>', row=2, col=2)
-        self.assertEqual(cell(result, "B2")["source"], "=IFS(C2,1)")
+        result = preview('<row r="1"><c r="A1"><f>WEBSERVICE(B1,1)</f></c></row>', row=2, col=2)
+        self.assertEqual(cell(result, "B2")["source"], "=WEBSERVICE(C2,1)")
 
     def test_shared_member_translates_through_an_unevaluable_master(self):
-        sheet=('<row r="1"><c r="C1"><f t="shared" si="0" ref="C1:C2">_xlfn.IFS(A1&gt;1,B:B)</f></c></row>'
+        sheet=('<row r="1"><c r="C1"><f t="shared" si="0" ref="C1:C2">_xlfn.WEBSERVICE(A1&gt;1,B:B)</f></c></row>'
                '<row r="2"><c r="C2"><f t="shared" si="0"/></c></row>')
         result=preview(sheet)
-        self.assertEqual(cell(result,"C2"),{"source":"=IFS(A2>1,B:B)","kind":"formula"})
+        self.assertEqual(cell(result,"C2"),{"source":"=WEBSERVICE(A2>1,B:B)","kind":"formula"})
         self.assertNotIn("formula.untranslatable",reasons(result))
 
     def test_shared_member_shifts_relative_external_references(self):
@@ -119,20 +119,20 @@ class XlsxDegradeTests(unittest.TestCase):
         self.assertEqual(cell(result,"C2"),{"source":"=[1]Data!A2*2+[1]Data!$A$1","kind":"formula"})
 
     def test_untranslatable_formula_is_omitted_and_reported_at_another_destination(self):
-        sheet=('<row r="1"><c r="A1"><v>5</v></c><c r="B1"><f>{1,2}</f></c><c r="C1"><f>STDEV.S(A1:A1)</f></c>'
-               '<c r="D1"><f>VLOOKUP(A1,B:C,2,0)</f></c><c r="E1"><f>A1 ` 2</f></c></row>')
+        sheet=('<row r="1"><c r="A1"><v>5</v></c><c r="B1"><f>{1,2}</f></c><c r="C1"><f>REGISTER.ID(A1:A1)</f></c>'
+               '<c r="D1"><f>CUBEVALUE(A1,B:C)</f></c><c r="E1"><f>A1 ` 2</f></c></row>')
         result=preview(sheet,row=2)
         self.assertTrue(result["can_import"],result)
         self.assertEqual([(c["row"],c["col"]) for c in result["cells"]],[(2,1),(2,2),(2,3),(2,4)])
         # Formulas the calculator cannot parse still translate when the scanner can read their references.
-        self.assertEqual([c["source"] for c in result["cells"]],["5","={1,2}","=STDEV.S(A2:A2)","=VLOOKUP(A2,B:C,2,0)"])
+        self.assertEqual([c["source"] for c in result["cells"]],["5","={1,2}","=REGISTER.ID(A2:A2)","=CUBEVALUE(A2,B:C)"])
         entry={"category":"formula.untranslatable","severity":"omitted","detail":"","count":1,
                "samples":[{"sheet":"Sheet1","cell":"E1"}]}
         self.assertIn(entry,result["report_entries"])
         self.assertEqual(result["totals"]["omitted"],1)
         self.assertTrue(any("formula.untranslatable" in line and "Sheet1!E1" in line for line in result["report"]))
         kept=preview(sheet)
-        self.assertEqual([c["source"] for c in kept["cells"]],["5","={1,2}","=STDEV.S(A1:A1)","=VLOOKUP(A1,B:C,2,0)","=A1 ` 2"])
+        self.assertEqual([c["source"] for c in kept["cells"]],["5","={1,2}","=REGISTER.ID(A1:A1)","=CUBEVALUE(A1,B:C)","=A1 ` 2"])
 
     def test_untranslatable_formula_with_cache_becomes_a_value_in_mixed_mode_at_any_destination(self):
         result=preview('<row r="1"><c r="B1"><f>{1,2}</f><v>1</v></c></row>',mode="mixed",row=2)
@@ -183,7 +183,7 @@ class XlsxDegradeTests(unittest.TestCase):
             with client.open(Path(temp) / "book.dhwb", create=True) as book:
                 book.apply("edit", "Sheet1", cells=result["cells"])
                 found = {(c["row"], c["col"]): c for c in book.read("Sheet1", r2=1, c2=3)["cells"]}
-        self.assertEqual(found[(1, 2)]["source"], '=IFS(A1>1,"big")')
+        self.assertEqual(found[(1, 2)]["source"], '=WEBSERVICE(A1>1,"big")')
         self.assertEqual(found[(1, 2)]["display"], "#NAME?")
         self.assertEqual(found[(1, 3)]["display"], "2")
 

@@ -156,6 +156,63 @@ generation checks prevent older results from overwriting a newer input state,
 and completed tile jobs populate the store so reopening displays stored tiles
 immediately.
 
+### Excel function parity update (December 5, 2026)
+
+The [Excel function parity programme](excel-function-parity-plan.md)
+([swarm design](excel-function-parity-design.md),
+[audit evidence](evidence/excel-function-parity-audit.txt)) expands the shared
+Python-stdlib-only formula engine (`service/datahorizon/formulas/`) from the
+53-function baseline above to **495 / 532 (93.0%)** of Microsoft's published
+Excel worksheet function catalog across all 15 categories (**8 of 15 categories
+at 100.0% parity**: Compatibility, Database, Date and time, Engineering,
+Financial, Logical, Math and trigonometry, and Statistical). The remaining
+**37** catalog functions are explicitly documented in the Cannot Match register
+(OLAP Cubes, M365 Rich Entity / Dot functions, cloud AI/market APIs, live HTTP /
+remote `IMAGE`, Windows DLL/COM, `GETPIVOTDATA`, `INFO`, `PHONETIC`, and
+locale-dependent DBCS `*B` functions) and remain protected by Increment 1's
+degrade-never-block XLSX import/export contract.
+
+This tier supersedes the earlier baseline limitations in this section as follows:
+
+- **Parser & reference surface:** Adds dotted function names (`STDEV.S`,
+  `T.DIST.2T`, `FORECAST.ETS.CONFINT`), omitted arguments, all 9 Excel error
+  literals (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`,
+  `#SPILL!`, `#CALC!`), whole-column (`A:C`) and whole-row (`1:10`) sparse
+  ranges, 3D sheet ranges (`Sheet1:Sheet3!A1:B5`), parenthesized multi-area
+  unions `(A1:B2, C3:D4)`, space range intersections (`#NULL!` when disjoint),
+  and reference-returning calls (`INDEX`, `OFFSET`, `INDIRECT`, `CHOOSE`).
+  Named ranges, structured table references, and external workbooks remain
+  outside this tier.
+- **Dynamic arrays, spills & `LAMBDA`/`LET`:** Adds 2D `ArrayValue`
+  element-wise broadcasting/lifting, array constants (`{1,2;3,4}`), implicit
+  intersection (`@`), spill references (`A1#`), `#SPILL!` obstruction and
+  out-of-grid detection, `#CALC!` empty/nested array errors, lexical closures
+  for `LET`/`LAMBDA`/`ISOMITTED`, eta-reduced built-in aggregators, matrix
+  algebra (`MMULT`, `MINVERSE`, `MDETERM`, `MUNIT`, `LINEST`, `LOGEST`,
+  `TREND`, `GROWTH`), dynamic array shaping (`FILTER`, `SORT`, `SORTBY`,
+  `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `TEXTSPLIT`, `HSTACK`, `VSTACK`, etc.),
+  and analytical `GROUPBY`/`PIVOTBY`.
+- **Standalone format-code engine & XPath:** Adds pure-Python
+  `service/datahorizon/format_codes.py` backing `TEXT`/`DOLLAR`/`FIXED`
+  (reusable by Excel Fidelity Increment 4) and XXE-safe pure-Python XPath 1.0
+  (`formulas/xpath1.py`) backing `FILTERXML`.
+- **v9 calculation store, freshness & interchange:** `CALCULATION_VERSION = 8`
+  (SHA-256 function-set pin verified in `tests/test_calculation_freshness.py`).
+  Volatile (`CELL`, `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`,
+  `RANDBETWEEN`, `SHEET`, `SHEETS`, `TODAY`), dynamic-precedent (`INDIRECT`,
+  `OFFSET`), 3D-ref, `@`/`#`, and dynamic-array/spill/`LAMBDA` results stay
+  unstorable and evaluate on read without changing native format v9. All 162
+  implemented `_xlfn.`/`_xlfn._xlws.` functions and 27 `COM.MICROSOFT.*`
+  OpenFormula mappings are registry-driven and verified.
+- **Documented parity caveats:** Invariant English/UTF-8 parsing and formatting
+  (`DATEVALUE`, `TIMEVALUE`, `VALUE`, `DOLLAR`, `TEXT`), real Gregorian
+  calendar (serial 60 / `1900-02-29` → `#NUM!`) and UTC snapshot clock
+  (`TODAY`/`NOW`), deterministic `CELL` info types (`address`/`col`/`row`/
+  `contents`/`type`), unconditional Unicode fullwidth/halfwidth `ASC`/`DBCS`,
+  Python stdlib `re` for `REGEX*`, pure-Python Holt-Winters AAA for
+  `FORECAST.ETS*`, and cross-increment hooks for hidden-row `SUBTOTAL`/
+  `AGGREGATE` (Increments 2/8a) and clickable `HYPERLINK` (Increment 5).
+
 ## Import and export
 
 | Feature | Native v1/v2 | CSV import / export | XLSX | ODS |

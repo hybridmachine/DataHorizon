@@ -165,9 +165,11 @@ class NumericTests(unittest.TestCase):
             self.assertEqual(evaluate(source),expected,source)
 
     def test_arity_text_array_and_digit_bounds_are_explicit(self):
-        for source,code in [('ABS()','#NAME?'),('ABS(1,2)','#NAME?'),('ROUND(1)','#NAME?'),('ROUND(1,2,3)','#NAME?'),('ROUND(1,16)','#NUM!'),('ROUND(1,-16)','#NUM!'),('ROUND(1,1.5)','#VALUE!'),('ROUND("2",0)','#VALUE!'),('ABS(A1:A2)','#VALUE!'),('ROUND(1,1/0)','#DIV/0!')]:
+        for source,code in [('ABS()','#NAME?'),('ABS(1,2)','#NAME?'),('ROUND(1)','#NAME?'),('ROUND(1,2,3)','#NAME?'),('ROUND("2",0)','#VALUE!'),('ABS(A1:A2)','#VALUE!'),('ROUND(1,1/0)','#DIV/0!')]:
             with self.assertRaises(FormulaError) as failure: evaluate(source)
             self.assertEqual(failure.exception.code,code,source)
+        self.assertEqual(evaluate('ROUND(1.254,2.9)'),1.25)
+        self.assertEqual(evaluate('ROUND(1,16)'),1.0)
         with self.assertRaises(FormulaError) as failure: evaluate('IFERROR(ROUND(SUM(A1:A1048576),0),0)')
         self.assertEqual(failure.exception.code,'#LIMIT!')
 

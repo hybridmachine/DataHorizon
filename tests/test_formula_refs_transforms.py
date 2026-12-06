@@ -220,7 +220,7 @@ class AdmissionTests(unittest.TestCase):
                  ("=SUM('Jan 1:Mar'!B2)", ("formula.unsupported_reference", "'Jan 1:Mar'!B2")),
                  ("=SUM(2:3)", ("formula.unsupported_reference", "2:3")),
                  ("='[Book.xlsx]Sheet1'!A1", ("formula.external_reference", "")),
-                 ("=VLOOKUP(A1,B:C,2,0)", ("formula.unsupported_function", "VLOOKUP")),
+                 ("=CUBEVALUE(A1,B:C)", ("formula.unsupported_function", "CUBEVALUE")),
                  ("=SUM([1]Sheet1!A1)", ("formula.external_reference", "")),
                  ('=SUM("[1]x")+Table1[Col]', ("formula.syntax", ""))]
         for source, expected in cases:

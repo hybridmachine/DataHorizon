@@ -176,11 +176,12 @@ def xlsx_formula_to_native(source):
 def native_formula_to_xlsx(source,bounds=None,sheet_names=None):
     # A function the calculator lacks is stored verbatim, so it still exports; everything else stays strict.
     if (formula_status(source,sheet_names) or ("",))[0]=="formula.unsupported_function":
-        try: Parser(source[1:]).parse()
-        except FormulaError:
-            # A spelling the parser cannot read (e.g. STDEV.S) cannot be bounds-checked: only whole-workbook export passes it through.
+        try:
+            return map_formula_functions(local_formula(source,bounds,sheet_names,allow_unsupported_functions=True),FUTURE_PREFIX)
+        except EngineError:
+            # A spelling the strict local checker cannot bounds-check (e.g. VLOOKUP with B:C): only whole-workbook export passes it through.
             if bounds is None: return map_formula_functions(source,FUTURE_PREFIX)
-        return map_formula_functions(local_formula(source,bounds,sheet_names,allow_unsupported_functions=True),FUTURE_PREFIX)
+            raise
     return map_formula_functions(local_formula(source,bounds,sheet_names),FUTURE_PREFIX)
 
 
@@ -243,7 +244,9 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
                     left=split_ref(item[2][1])[0]; right=split_ref(item[3][1])[0]
                     require(right is None or (left is not None and fold_name(left)==fold_name(right)),"UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
                 pending.extend(item[2:])
-            elif item[0]=="unary": pending.append(item[2])
+            elif item[0]=="unary":
+                require(item[1] not in ("@","#"),"UNSUPPORTED_FORMULA","Formula uses unsupported operator")
+                pending.append(item[2])
             elif item[0]=="ref":
                 name,row,col=split_ref(item[1])
                 require(name is None or (sheet_names is not None and fold_name(name) in {fold_name(n) for n in sheet_names}),
@@ -251,6 +254,18 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
                 if bounds is not None:
                     r1,c1,r2,c2=bounds
                     require(r1<=row<=r2 and c1<=col<=c2,"UNSUPPORTED_FORMULA","Formula references cells outside the exported selection; expand it or choose values")
+            elif item[0]=="union":
+                pending.extend(item[2])
+            elif item[0]=="intersect":
+                pending.extend(item[2:])
+            elif item[0]=="array":
+                for row_items in item[1]:
+                    pending.extend(row_items)
+            elif item[0]=="call_expr":
+                pending.append(item[1])
+                pending.extend(item[2])
+            elif item[0] not in ("literal","error","missing","name"):
+                raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside this export tier: {item[0]}")
     except FormulaError as error:
         raise EngineError("UNSUPPORTED_FORMULA",str(error)) from error
     return source
