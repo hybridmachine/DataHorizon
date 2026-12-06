@@ -32,6 +32,7 @@ service operation, install smoke and the Supplies walkthrough.
 
 ## Start here
 
+- [User documentation (HTML site & Quick Start)](docs/user/README.md)
 - [Design overview and document map](docs/design/README.md)
 - [Implementation plan](docs/design/implementation-plan.md)
 - [Implementation status and evidence](docs/design/implementation-status.md)

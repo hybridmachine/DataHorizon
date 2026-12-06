@@ -1,0 +1,39 @@
+<svg viewBox="0 0 820 210" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Native v9 calculation store and freshness workflow">
+  <defs>
+    <marker id="arr-c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--emerald)"/>
+    </marker>
+  </defs>
+  <rect x="14" y="34" width="165" height="110" rx="10" fill="var(--emerald-soft)" stroke="var(--emerald)"/>
+  <text x="96" y="64" text-anchor="middle" fill="var(--emerald)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">1. Cell Edit</text>
+  <text x="96" y="86" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Managed commit</text>
+  <text x="96" y="104" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">updates 64-row</text>
+  <text x="96" y="122" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">digest delta</text>
+
+  <line x1="179" y1="89" x2="215" y2="89" stroke="var(--emerald)" stroke-width="2" marker-end="url(#arr-c)"/>
+
+  <rect x="222" y="34" width="175" height="110" rx="10" fill="var(--amber-soft)" stroke="var(--amber-bright)"/>
+  <text x="309" y="64" text-anchor="middle" fill="var(--amber)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">2. Mark Stale</text>
+  <text x="309" y="86" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Interval-tree index</text>
+  <text x="309" y="104" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">records pending root</text>
+  <text x="309" y="122" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">&amp; slices stale deletes</text>
+
+  <line x1="397" y1="89" x2="433" y2="89" stroke="var(--emerald)" stroke-width="2" marker-end="url(#arr-c)"/>
+
+  <rect x="440" y="34" width="175" height="110" rx="10" fill="var(--sapphire-soft)" stroke="var(--sapphire)"/>
+  <text x="527" y="64" text-anchor="middle" fill="var(--sapphire)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">3. Evaluate</text>
+  <text x="527" y="86" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Background worker</text>
+  <text x="527" y="104" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">&amp; viewport reads fill</text>
+  <text x="527" y="122" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">missing results</text>
+
+  <line x1="615" y1="89" x2="651" y2="89" stroke="var(--emerald)" stroke-width="2" marker-end="url(#arr-c)"/>
+
+  <rect x="658" y="34" width="148" height="110" rx="10" fill="var(--bg-canvas)" stroke="var(--petrol)" stroke-width="1.5"/>
+  <text x="732" y="64" text-anchor="middle" fill="var(--ink-brand)" font-size="12.5" font-weight="700" font-family="var(--font-sans)">4. Persist (v9)</text>
+  <text x="732" y="86" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Storable values saved</text>
+  <text x="732" y="104" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">without changing</text>
+  <text x="732" y="122" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">revision or Undo</text>
+
+  <rect x="14" y="160" width="792" height="36" rx="8" fill="var(--bg-subtle)" stroke="var(--border-hairline)"/>
+  <text x="410" y="182" text-anchor="middle" fill="var(--ink-muted)" font-size="11.5" font-family="var(--font-sans)">Direct SQLite edits outside DataHorizon mismatch the 64-row digest on Open/Refresh → stale results clear automatically.</text>
+</svg>

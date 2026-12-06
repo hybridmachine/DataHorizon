@@ -179,6 +179,11 @@ if(BUILD_TESTING)
     target_link_libraries(relational_desktop_benchmark PRIVATE datahorizon_desktop Qt6::Test)
     add_executable(relational_native_acceptance tests/relational_native_acceptance.cpp)
     target_link_libraries(relational_native_acceptance PRIVATE datahorizon_desktop Qt6::Test)
+    add_executable(doc_screenshots tools/capture_doc_screenshots.cpp)
+    target_link_libraries(doc_screenshots PRIVATE datahorizon_desktop Qt6::Test)
+    target_compile_definitions(doc_screenshots PRIVATE
+        DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
+        DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
     if(WIN32)
         target_link_libraries(relational_desktop_benchmark PRIVATE psapi)
         target_link_libraries(relational_native_acceptance PRIVATE psapi)

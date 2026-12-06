@@ -1,0 +1,43 @@
+<svg viewBox="0 0 820 190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Staged import, export, and large operation job lifecycle">
+  <defs>
+    <marker id="arr-vi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 1 L10 5 L0 9 z" fill="var(--violet)"/>
+    </marker>
+  </defs>
+
+  <rect x="14" y="34" width="142" height="96" rx="10" fill="var(--violet-soft)" stroke="var(--violet)"/>
+  <text x="85" y="62" text-anchor="middle" fill="var(--violet)" font-size="12" font-weight="700" font-family="var(--font-sans)">1. Upload / Stage</text>
+  <text x="85" y="84" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Stream source file</text>
+  <text x="85" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">or chunked edits</text>
+
+  <line x1="156" y1="82" x2="182" y2="82" stroke="var(--violet)" stroke-width="2" marker-end="url(#arr-vi)"/>
+
+  <rect x="188" y="34" width="154" height="96" rx="10" fill="var(--sapphire-soft)" stroke="var(--sapphire)"/>
+  <text x="265" y="62" text-anchor="middle" fill="var(--sapphire)" font-size="12" font-weight="700" font-family="var(--font-sans)">2. Preview Report</text>
+  <text x="265" y="84" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Grouped conversion</text>
+  <text x="265" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">report &amp; digest pin</text>
+
+  <line x1="342" y1="82" x2="368" y2="82" stroke="var(--violet)" stroke-width="2" marker-end="url(#arr-vi)"/>
+
+  <rect x="374" y="34" width="136" height="96" rx="10" fill="var(--amber-soft)" stroke="var(--amber-bright)"/>
+  <text x="442" y="62" text-anchor="middle" fill="var(--amber)" font-size="12" font-weight="700" font-family="var(--font-sans)">3. Confirm</text>
+  <text x="442" y="84" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Explicit Apply</text>
+  <text x="442" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">bound to state</text>
+
+  <line x1="510" y1="82" x2="536" y2="82" stroke="var(--violet)" stroke-width="2" marker-end="url(#arr-vi)"/>
+
+  <rect x="542" y="34" width="128" height="96" rx="10" fill="var(--bg-canvas)" stroke="var(--border-strong)"/>
+  <text x="606" y="62" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="700" font-family="var(--font-sans)">4. Run / Cancel</text>
+  <text x="606" y="84" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Background job</text>
+  <text x="606" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">with progress</text>
+
+  <line x1="670" y1="82" x2="696" y2="82" stroke="var(--violet)" stroke-width="2" marker-end="url(#arr-vi)"/>
+
+  <rect x="702" y="34" width="104" height="96" rx="10" fill="var(--emerald-soft)" stroke="var(--emerald)"/>
+  <text x="754" y="62" text-anchor="middle" fill="var(--emerald)" font-size="12" font-weight="700" font-family="var(--font-sans)">5. Receipt</text>
+  <text x="754" y="84" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">Durable ID</text>
+  <text x="754" y="102" text-anchor="middle" fill="var(--ink-secondary)" font-size="11" font-family="var(--font-sans)">&amp; cleanup</text>
+
+  <rect x="14" y="146" width="792" height="32" rx="8" fill="var(--bg-subtle)" stroke="var(--border-hairline)"/>
+  <text x="410" y="166" text-anchor="middle" fill="var(--ink-muted)" font-size="11.5" font-family="var(--font-sans)">Cancel at any step releases staged resources cleanly; lost replies are safely reconciled via durable operation_id receipts.</text>
+</svg>
