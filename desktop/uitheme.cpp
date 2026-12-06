@@ -753,7 +753,9 @@ QListWidget#settingsCategoryList::item:selected {
     font-weight: 700;
 }
 
-QWidget#settingsFormulasPage {
+QWidget#settingsGeneralPage,
+QWidget#settingsFormulasPage,
+QWidget#settingsAppearancePage {
     background-color: #FFFFFF;
 }
 

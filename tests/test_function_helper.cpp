@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTextBrowser>
@@ -314,6 +315,194 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!helper->isVisible(), 3000);
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 4, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(d4).toString(), QStringLiteral("35"), 5000);
+
+        // 9. Unclosed quotes/parens in closed nested formula + outer breadcrumb switching
+        const QModelIndex d5 = model->index(4, 3);
+        grid->setCurrentIndex(d5);
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(d5), 5000);
+        grid->edit(d5);
+        cellEditor = dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());
+        QVERIFY(cellEditor != nullptr);
+        cellEditor->setFocus();
+        QTest::keyClicks(cellEditor, QStringLiteral("=IF(SUM(B1:B2)>0, \"Yes\", \"No\")"));
+        cellEditor->setCursorPosition(10); // inside SUM(B1:B2)
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
+        QCOMPARE(helper->activeFunctionName(), QStringLiteral("SUM"));
+
+        auto *innerP0 = helper->findChild<QLineEdit *>(QStringLiteral("functionHelperParam_0"));
+        QVERIFY(innerP0 != nullptr);
+        QTest::mouseClick(innerP0, Qt::LeftButton);
+        innerP0->selectAll();
+        // Type unbalanced paren and quote -> outer formula suffix must stay intact
+        QTest::keyClicks(innerP0, QStringLiteral("(B1:B2"));
+        QCOMPARE(cellEditor->text(), QStringLiteral("=IF(SUM((B1:B2)>0, \"Yes\", \"No\")"));
+        QTest::keyClicks(innerP0, QStringLiteral(")"));
+        QCOMPARE(cellEditor->text(), QStringLiteral("=IF(SUM((B1:B2))>0, \"Yes\", \"No\")"));
+
+        // Click outer IF breadcrumb -> edits IF's arguments cleanly
+        auto *ifCrumb = helper->findChild<QToolButton *>(QStringLiteral("functionHelperBreadcrumb_0"));
+        QVERIFY(ifCrumb != nullptr);
+        QCOMPARE(ifCrumb->text(), QStringLiteral("IF"));
+        ifCrumb->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(helper->activeFunctionName(), QStringLiteral("IF"));
+        auto *ifTrue = helper->findChild<QLineEdit *>(QStringLiteral("functionHelperParam_1"));
+        QVERIFY(ifTrue != nullptr);
+        QTest::mouseClick(ifTrue, Qt::LeftButton);
+        ifTrue->selectAll();
+        QTest::keyClicks(ifTrue, QStringLiteral("\"Great"));
+        QCOMPARE(cellEditor->text(), QStringLiteral("=IF(SUM((B1:B2))>0, \"Great, \"No\")"));
+        QTest::keyClicks(ifTrue, QStringLiteral("\""));
+        QCOMPARE(cellEditor->text(), QStringLiteral("=IF(SUM((B1:B2))>0, \"Great\", \"No\")"));
+        cancelActiveCellEdit(cellEditor);
+
+        // 10. Expression-prefix grid pointing ("B1 + ") + Shift+Click + direct cellEditor click disarms helper
+        grid->edit(d5);
+        cellEditor = dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());
+        QVERIFY(cellEditor != nullptr);
+        cellEditor->setFocus();
+        QTest::keyClicks(cellEditor, QStringLiteral("=SUM("));
+        QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
+        auto *exprP0 = helper->findChild<QLineEdit *>(QStringLiteral("functionHelperParam_0"));
+        QVERIFY(exprP0 != nullptr);
+        QTest::mouseClick(exprP0, Qt::LeftButton);
+        QTest::keyClicks(exprP0, QStringLiteral("B1 + "));
+        QCOMPARE(exprP0->text(), QStringLiteral("B1 + "));
+
+        // Click B2 -> inserts after "B1 + "
+        QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, b2Rect.center());
+        QCoreApplication::processEvents();
+        QCOMPARE(exprP0->text(), QStringLiteral("B1 + B2"));
+        // Correction click A1 -> replaces only B2, preserving "B1 + "
+        QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, a1Rect.center());
+        QCoreApplication::processEvents();
+        QCOMPARE(exprP0->text(), QStringLiteral("B1 + A1"));
+        // Shift+Click B2 -> extends A1 to A1:B2 while preserving "B1 + "
+        QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::ShiftModifier, b2Rect.center());
+        QCoreApplication::processEvents();
+        QCOMPARE(exprP0->text(), QStringLiteral("B1 + A1:B2"));
+
+        // Direct click back on cellEditor disarms helper parameter targeting
+        QTest::mouseClick(cellEditor, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!helper->hasActiveParameterTarget());
+        cancelActiveCellEdit(cellEditor);
+
+        // 11. 64 KiB UTF-8 guard in helper edits leaves editor untouched
+        grid->edit(d5);
+        cellEditor = dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());
+        QVERIFY(cellEditor != nullptr);
+        cellEditor->setFocus();
+        QTest::keyClicks(cellEditor, QStringLiteral("=SUM(A1)"));
+        cellEditor->setCursorPosition(6);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
+        const QString beforeBig = cellEditor->text();
+        // Multi-byte UTF-8 string (~66 KiB) exceeds the 64 KiB UTF-8 guard
+        helper->setParameterValue(0, QString(22000, QChar(0x2603)), -1, true);
+        QCoreApplication::processEvents();
+        QCOMPARE(cellEditor->text(), beforeBig);
+        auto *statusLabel = window.findChild<QLabel *>(QStringLiteral("status"));
+        if (statusLabel) {
+            QVERIFY(statusLabel->text().contains(QStringLiteral("64 KiB")));
+        }
+        cancelActiveCellEdit(cellEditor);
+
+        // 12. Formula-bar focus loss to address box hides helper (both from m_source and from helper field)
+        auto *address = window.findChild<QLineEdit *>(QStringLiteral("address"));
+        QVERIFY(address != nullptr);
+        QTest::mouseClick(source, Qt::LeftButton);
+        source->selectAll();
+        QTest::keyClicks(source, QStringLiteral("=SUM("));
+        QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        QTest::mouseClick(address, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!helper->isVisible());
+
+        // Focus from helper field to address box also hides helper
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        QTest::mouseClick(source, Qt::LeftButton);
+        source->selectAll();
+        QTest::keyClicks(source, QStringLiteral("=SUM("));
+        QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
+        auto *fP0 = helper->findChild<QLineEdit *>(QStringLiteral("functionHelperParam_0"));
+        QVERIFY(fP0 != nullptr);
+        window.activateWindow();
+        QCoreApplication::processEvents();
+        QTest::mouseClick(fP0, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(helper->isVisible());
+        QTest::mouseClick(address, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!helper->isVisible());
+        QTest::mouseClick(source, Qt::LeftButton);
+        QTest::keyClick(source, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+
+        // 13. fxButton inside unknown function falls through to FunctionHelpDialog
+        auto *fxBtn = window.findChild<QToolButton *>(QStringLiteral("formulaFxButton"));
+        QVERIFY(fxBtn != nullptr);
+        source->setFocus();
+        source->selectAll();
+        QTest::keyClicks(source, QStringLiteral("=NOTAFUNCTION("));
+        QCoreApplication::processEvents();
+        QVERIFY(!helper->isVisible());
+        bool helpDialogOpened = false;
+        QTimer helpPoller;
+        helpPoller.setInterval(15);
+        connect(&helpPoller, &QTimer::timeout, &window, [&] {
+            if (auto *dlg = dynamic_cast<FunctionHelpDialog *>(QApplication::activeModalWidget())) {
+                helpDialogOpened = true;
+                dlg->reject();
+            }
+        });
+        helpPoller.start();
+        fxBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(helpDialogOpened, 5000);
+        helpPoller.stop();
+        QVERIFY(!helper->isVisible());
+        source->setFocus();
+        QTest::keyClick(source, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+
+        // 14. Cross-sheet grid pointing from a helper parameter field
+        window.submit({{QStringLiteral("action"), QStringLiteral("sheet_add")},
+                       {QStringLiteral("name"), QStringLiteral("Sheet2")}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 5, 10000);
+        auto *tabs = window.findChild<QTabBar *>(QStringLiteral("sheets"));
+        QVERIFY(tabs != nullptr && tabs->count() >= 2);
+        tabs->setCurrentIndex(0);
+        QCoreApplication::processEvents();
+
+        grid->setCurrentIndex(d5);
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(d5), 5000);
+        source->setFocus();
+        source->selectAll();
+        QTest::keyClicks(source, QStringLiteral("=SUM("));
+        QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(), 3000);
+        auto *csP0 = helper->findChild<QLineEdit *>(QStringLiteral("functionHelperParam_0"));
+        QVERIFY(csP0 != nullptr);
+        QTest::mouseClick(csP0, Qt::LeftButton);
+        QCoreApplication::processEvents();
+        // Switch to Sheet2 while param field is active target -> helper stays open
+        tabs->setCurrentIndex(1);
+        QCoreApplication::processEvents();
+        QVERIFY(helper->isVisible());
+        const QRect s2a1 = grid->visualRect(model->index(0, 0));
+        QVERIFY(s2a1.isValid());
+        QTest::mouseClick(grid->viewport(), Qt::LeftButton, Qt::NoModifier, s2a1.center());
+        QCoreApplication::processEvents();
+        QVERIFY2(csP0->text().contains(QStringLiteral("Sheet2")) && csP0->text().contains(QStringLiteral("A1")),
+                 qPrintable(csP0->text()));
+        QVERIFY(source->text().contains(QStringLiteral("Sheet2")));
+        source->setFocus();
+        QTest::keyClick(source, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+        QVERIFY(!helper->isVisible());
     }
 };
 

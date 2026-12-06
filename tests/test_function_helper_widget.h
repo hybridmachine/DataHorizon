@@ -239,6 +239,41 @@ inline void testVariadicSingleAndPairedExpansion()
     QVERIFY(helper.findChild<QLineEdit *>(QStringLiteral("functionHelperParam_5")) != nullptr);
     QVERIFY(helper.findChild<QLineEdit *>(QStringLiteral("functionHelperParam_6")) != nullptr);
     QVERIFY(helper.findChild<QLineEdit *>(QStringLiteral("functionHelperParam_7")) == nullptr);
+
+    // Trailing-param variadic: LET and LAMBDA
+    const QJsonObject letEntry = makeCatalogEntry(
+        QStringLiteral("LET"),
+        QStringLiteral("LET(name1, name_value1[, name2, name_value2, \u2026], calculation)"),
+        QStringLiteral("Logical"),
+        QStringLiteral("Assigns names to calculation results."),
+        QStringLiteral("Final argument is the calculation."));
+    helper.setFunctionContext(letEntry, parseFormulaCallContext(QStringLiteral("=LET("), 5), 0, true);
+    QCoreApplication::processEvents();
+    auto *letL2 = helper.findChild<QLabel *>(QStringLiteral("functionHelperParamLabel_2"));
+    QVERIFY(letL2 != nullptr);
+    QCOMPARE(letL2->text(), QStringLiteral("name2 / calculation"));
+    auto *letP2 = helper.findChild<QLineEdit *>(QStringLiteral("functionHelperParam_2"));
+    QVERIFY(letP2 != nullptr);
+    letP2->setFocus();
+    QTest::keyClicks(letP2, QStringLiteral("y"));
+    QCoreApplication::processEvents();
+    auto *letL4 = helper.findChild<QLabel *>(QStringLiteral("functionHelperParamLabel_4"));
+    QVERIFY(letL4 != nullptr);
+    QCOMPARE(letL4->text(), QStringLiteral("name3 / calculation"));
+
+    const QJsonObject lambdaEntry = makeCatalogEntry(
+        QStringLiteral("LAMBDA"),
+        QStringLiteral("LAMBDA([parameter1, \u2026], calculation)"),
+        QStringLiteral("Logical"),
+        QStringLiteral("Creates a custom reusable function."),
+        QStringLiteral("Final argument is the calculation."));
+    helper.setFunctionContext(lambdaEntry, parseFormulaCallContext(QStringLiteral("=LAMBDA("), 8), 0, true);
+    QCoreApplication::processEvents();
+    QVERIFY(helper.findChild<QLineEdit *>(QStringLiteral("functionHelperParam_0")) != nullptr);
+    QVERIFY(helper.findChild<QLineEdit *>(QStringLiteral("functionHelperParam_1")) != nullptr);
+    auto *lamL1 = helper.findChild<QLabel *>(QStringLiteral("functionHelperParamLabel_1"));
+    QVERIFY(lamL1 != nullptr);
+    QCOMPARE(lamL1->text(), QStringLiteral("parameter2 / calculation"));
 }
 
 inline void testNestedBreadcrumbNavigation()
@@ -461,6 +496,12 @@ inline void testAnchoringFlipClampingAndDragOffset()
     helper.resetUserDragOffset();
     helper.anchorToRect(topCell, viewport);
     QCOMPARE(helper.pos(), anchoredPos);
+
+    // 6. Programmatic setShowOnFunctionEdit(false, true) re-anchors when flipped above bottom cell
+    helper.anchorToRect(bottomCell, viewport);
+    helper.setShowOnFunctionEdit(false, true);
+    QCoreApplication::processEvents();
+    QCOMPARE(helper.y() + helper.height(), bottomCell.y() - 4);
 }
 
 inline void runAll()

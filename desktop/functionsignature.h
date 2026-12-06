@@ -16,6 +16,7 @@ struct FunctionParamSpec {
 struct FunctionSignatureSpec {
     QString functionName;
     QList<FunctionParamSpec> params;
+    QList<FunctionParamSpec> trailingParams;
     bool isVariadic = false;
     int variadicGroupSize = 1;
     int variadicSeedStart = -1;
@@ -26,20 +27,40 @@ struct FunctionSignatureSpec {
         for (const auto &p : params) {
             if (!p.optional) ++count;
         }
+        for (const auto &p : trailingParams) {
+            if (!p.optional) ++count;
+        }
         return count;
     }
 
     FunctionParamSpec paramAt(int index) const {
         if (index < 0) return {};
-        if (index < params.size()) return params.at(index);
-        if (!isVariadic || variadicSeedStart < 0 || variadicSeedStart >= params.size()) {
+        const int paramCount = static_cast<int>(params.size());
+        auto maybeAppendTrailingHint = [&](FunctionParamSpec p, int slotIdx) {
+            if (!trailingParams.isEmpty() && isVariadic && variadicSeedStart >= 0
+                && slotIdx >= variadicSeedStart) {
+                const int groupSize = qMax(1, variadicGroupSize);
+                if ((slotIdx - variadicSeedStart) % groupSize == 0) {
+                    p.name = p.name + QStringLiteral(" / ") + trailingParams.constFirst().name;
+                }
+            }
+            return p;
+        };
+        if (index < paramCount) {
+            return maybeAppendTrailingHint(params.at(index), index);
+        }
+        if (!isVariadic || variadicSeedStart < 0 || variadicSeedStart >= paramCount) {
+            const int trailIdx = index - paramCount;
+            if (trailIdx >= 0 && trailIdx < static_cast<int>(trailingParams.size())) {
+                return trailingParams.at(trailIdx);
+            }
             return {QStringLiteral("arg%1").arg(index + 1), true, true};
         }
         const int groupSize = qMax(1, variadicGroupSize);
         const int offsetFromSeed = index - variadicSeedStart;
         const int memberIdx = offsetFromSeed % groupSize;
         const int groupStep = offsetFromSeed / groupSize;
-        const int seedIndex = qBound(0, variadicSeedStart + memberIdx, params.size() - 1);
+        const int seedIndex = qBound(0, variadicSeedStart + memberIdx, paramCount - 1);
         const QString seedName = params.at(seedIndex).name;
 
         static const QRegularExpression trailingDigits(QStringLiteral("^(.*?)(\\d+)$"));
@@ -51,7 +72,7 @@ struct FunctionSignatureSpec {
         } else {
             synthesized = seedName + QString::number(groupStep + 1);
         }
-        return {synthesized, true, true};
+        return maybeAppendTrailingHint({synthesized, true, true}, index);
     }
 };
 
@@ -117,7 +138,7 @@ inline QString stripBracketsAndWhitespace(QString s) {
 inline FunctionSignatureSpec parseFunctionSignature(const QString &signature) {
     FunctionSignatureSpec spec;
     spec.rawSignature = signature.trimmed();
-    const int openIdx = spec.rawSignature.indexOf(QLatin1Char('('));
+    const int openIdx = static_cast<int>(spec.rawSignature.indexOf(QLatin1Char('(')));
     if (openIdx <= 0) {
         spec.functionName = spec.rawSignature.toUpper();
         return spec;
@@ -177,11 +198,11 @@ inline FunctionSignatureSpec parseFunctionSignature(const QString &signature) {
     }
     flush();
 
-    int ellipsisParamCount = -1;
+    bool seenEllipsis = false;
     for (const auto &tok : rawTokens) {
         if (FunctionSignatureDetail::isEllipsisToken(tok.text)) {
             spec.isVariadic = true;
-            if (ellipsisParamCount < 0) ellipsisParamCount = static_cast<int>(spec.params.size());
+            seenEllipsis = true;
             continue;
         }
         // Handle tokens that may have trailing ellipsis glued on, e.g. "number2..."
@@ -199,17 +220,19 @@ inline FunctionSignatureSpec parseFunctionSignature(const QString &signature) {
             tokenVariadic = true;
         }
         if (!cleanName.isEmpty()) {
-            spec.params.append({cleanName, tok.optional, tokenVariadic});
-            if (tokenVariadic && ellipsisParamCount < 0) {
-                ellipsisParamCount = static_cast<int>(spec.params.size());
+            if (seenEllipsis) {
+                spec.trailingParams.append({cleanName, tok.optional, false});
+            } else {
+                spec.params.append({cleanName, tok.optional, tokenVariadic});
+                if (tokenVariadic) {
+                    seenEllipsis = true;
+                }
             }
         }
     }
 
     if (spec.isVariadic && !spec.params.isEmpty()) {
-        const int n = (ellipsisParamCount > 0 && ellipsisParamCount <= static_cast<int>(spec.params.size()))
-            ? ellipsisParamCount
-            : static_cast<int>(spec.params.size());
+        const int n = static_cast<int>(spec.params.size());
         // Detect paired variadic templates like (range1, criteria1[, range2, criteria2, ...])
         // or (logical_test1, value_if_true1[, logical_test2, value_if_true2, ...]).
         if (n >= 2) {
@@ -241,7 +264,8 @@ inline FormulaCallContext parseFormulaCallContext(const QString &formula, int cu
     if (!formula.startsWith(QLatin1Char('=')) || formula.size() > 65536) {
         return result;
     }
-    const int boundedCursor = qBound(1, cursor, formula.size());
+    const int formulaLen = static_cast<int>(formula.size());
+    const int boundedCursor = qBound(1, cursor, formulaLen);
 
     struct OpenFrame {
         bool isFunction = false;
@@ -322,12 +346,12 @@ inline FormulaCallContext parseFormulaCallContext(const QString &formula, int cu
         bool sawComma = false;
 
         int i = frame.openParen + 1;
-        for (; i < formula.size(); ++i) {
+        for (; i < formulaLen; ++i) {
             const QChar ch = formula.at(i);
             if (!q.isNull()) {
                 sawAnyArgChar = true;
                 if (ch == q) {
-                    if (i + 1 < formula.size() && formula.at(i + 1) == q) {
+                    if (i + 1 < formulaLen && formula.at(i + 1) == q) {
                         ++i;
                     } else {
                         q = QChar();
@@ -375,7 +399,7 @@ inline FormulaCallContext parseFormulaCallContext(const QString &formula, int cu
             }
         }
 
-        const int endPos = (span.closeParen >= 0) ? span.closeParen : formula.size();
+        const int endPos = (span.closeParen >= 0) ? span.closeParen : formulaLen;
         if (sawComma || sawAnyArgChar) {
             const QString raw = formula.mid(argStart, endPos - argStart);
             span.args.append({argStart, endPos - argStart, raw, raw.trimmed()});
@@ -391,32 +415,19 @@ inline FormulaCallContext parseFormulaCallContext(const QString &formula, int cu
     return result;
 }
 
-inline QString rewriteFormulaCallArguments(const QString &formula,
-                                           const FormulaCallSpan &call,
-                                           const QStringList &fieldValues,
-                                           bool ensureClosingParen = false,
-                                           int activeArgIndex = -1,
-                                           int *outCursorPos = nullptr) {
-    if (call.openParen < 1 || call.openParen >= formula.size()) {
-        if (outCursorPos) *outCursorPos = formula.size();
-        return formula;
-    }
-
+inline QString joinFormulaCallArguments(const QStringList &fieldValues,
+                                        int activeArgIndex = -1,
+                                        int *outCursorInArgs = nullptr) {
     int lastNonEmpty = static_cast<int>(fieldValues.size()) - 1;
     while (lastNonEmpty >= 0 && fieldValues.at(lastNonEmpty).trimmed().isEmpty()) {
         --lastNonEmpty;
     }
 
-    QStringList kept;
-    for (int i = 0; i <= lastNonEmpty; ++i) {
-        kept.append(fieldValues.at(i).trimmed());
-    }
-
     QString argList;
     int cursorInArgs = -1;
-    for (int i = 0; i < static_cast<int>(kept.size()); ++i) {
+    for (int i = 0; i <= lastNonEmpty; ++i) {
         if (i > 0) argList.append(QStringLiteral(", "));
-        argList.append(kept.at(i));
+        argList.append(fieldValues.at(i).trimmed());
         if (i == activeArgIndex) {
             cursorInArgs = static_cast<int>(argList.size());
         }
@@ -424,9 +435,94 @@ inline QString rewriteFormulaCallArguments(const QString &formula,
     if (cursorInArgs < 0) {
         cursorInArgs = static_cast<int>(argList.size());
     }
+    if (outCursorInArgs) {
+        *outCursorInArgs = cursorInArgs;
+    }
+    return argList;
+}
+
+inline int countUnclosedFormulaParens(const QString &formula) {
+    int depth = 0;
+    QChar quote;
+    int braceDepth = 0;
+    const int len = static_cast<int>(formula.size());
+    for (int i = 0; i < len; ++i) {
+        const QChar ch = formula.at(i);
+        if (!quote.isNull()) {
+            if (ch == quote) {
+                if (i + 1 < len && formula.at(i + 1) == quote) {
+                    ++i;
+                } else {
+                    quote = QChar();
+                }
+            }
+            continue;
+        }
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+            quote = ch;
+            continue;
+        }
+        if (ch == QLatin1Char('{')) {
+            ++braceDepth;
+            continue;
+        }
+        if (ch == QLatin1Char('}')) {
+            braceDepth = qMax(0, braceDepth - 1);
+            continue;
+        }
+        if (braceDepth > 0) continue;
+        if (ch == QLatin1Char('(')) {
+            ++depth;
+        } else if (ch == QLatin1Char(')')) {
+            depth = qMax(0, depth - 1);
+        }
+    }
+    return depth;
+}
+
+inline QString buildFormulaFromCachedBounds(const QString &prefix,
+                                            const QString &suffix,
+                                            const QStringList &fieldValues,
+                                            bool ensureClosingParens = false,
+                                            int activeArgIndex = -1,
+                                            int *outCursorPos = nullptr) {
+    int cursorInArgs = 0;
+    const QString argList = joinFormulaCallArguments(fieldValues, activeArgIndex, &cursorInArgs);
+    const int replaceStart = static_cast<int>(prefix.size());
+    QString updated = prefix + argList;
+    if (!suffix.isEmpty()) {
+        updated.append(suffix);
+    }
+    if (ensureClosingParens) {
+        const int unclosed = countUnclosedFormulaParens(updated);
+        if (unclosed > 0) {
+            updated.append(QString(unclosed, QLatin1Char(')')));
+        }
+    }
+    if (outCursorPos) {
+        const int updatedLen = static_cast<int>(updated.size());
+        *outCursorPos = ensureClosingParens ? updatedLen : qBound(replaceStart, replaceStart + cursorInArgs, updatedLen);
+    }
+    return updated;
+}
+
+inline QString rewriteFormulaCallArguments(const QString &formula,
+                                           const FormulaCallSpan &call,
+                                           const QStringList &fieldValues,
+                                           bool ensureClosingParen = false,
+                                           int activeArgIndex = -1,
+                                           int *outCursorPos = nullptr) {
+    const int formulaLen = static_cast<int>(formula.size());
+    if (call.openParen < 1 || call.openParen >= formulaLen) {
+        if (outCursorPos) *outCursorPos = formulaLen;
+        return formula;
+    }
+
+    int cursorInArgs = 0;
+    const QString argList = joinFormulaCallArguments(fieldValues, activeArgIndex, &cursorInArgs);
 
     const int replaceStart = call.openParen + 1;
-    const int replaceEnd = (call.closeParen >= 0) ? call.closeParen : static_cast<int>(formula.size());
+    const int replaceEnd = (call.closeParen >= 0) ? call.closeParen : formulaLen;
 
     QString updated = formula.left(replaceStart) + argList;
     const int computedCursor = replaceStart + cursorInArgs;
@@ -447,16 +543,17 @@ inline QString formatSignatureHtml(const FunctionSignatureSpec &spec, int active
     if (spec.functionName.isEmpty()) {
         return spec.rawSignature.toHtmlEscaped();
     }
-    if (spec.params.isEmpty() && !spec.isVariadic) {
+    if (spec.params.isEmpty() && spec.trailingParams.isEmpty() && !spec.isVariadic) {
         return QStringLiteral("<b>%1</b>()").arg(spec.functionName.toHtmlEscaped());
     }
 
     const QString hlOpen = QStringLiteral("<span style=\"background-color:#CCFBF1;color:#0A3644;font-weight:700;\">&nbsp;");
     const QString hlClose = QStringLiteral("&nbsp;</span>");
 
+    const int paramCount = static_cast<int>(spec.params.size());
     int highlightIdx = activeArgIndex;
-    if (highlightIdx >= spec.params.size()) {
-        if (spec.isVariadic && spec.variadicSeedStart >= 0 && spec.variadicSeedStart < spec.params.size()) {
+    if (highlightIdx >= paramCount) {
+        if (spec.isVariadic && spec.variadicSeedStart >= 0 && spec.variadicSeedStart < paramCount) {
             const int groupSize = qMax(1, spec.variadicGroupSize);
             highlightIdx = spec.variadicSeedStart + ((highlightIdx - spec.variadicSeedStart) % groupSize);
         } else {
@@ -465,7 +562,7 @@ inline QString formatSignatureHtml(const FunctionSignatureSpec &spec, int active
     }
 
     QString out = QStringLiteral("<b>%1</b>(").arg(spec.functionName.toHtmlEscaped());
-    for (int i = 0; i < spec.params.size(); ++i) {
+    for (int i = 0; i < paramCount; ++i) {
         if (i > 0) out.append(QStringLiteral(", "));
         const auto &p = spec.params.at(i);
         const QString escaped = p.name.toHtmlEscaped();
@@ -479,6 +576,15 @@ inline QString formatSignatureHtml(const FunctionSignatureSpec &spec, int active
     if (spec.isVariadic) {
         if (!spec.params.isEmpty()) out.append(QStringLiteral(", "));
         out.append(QStringLiteral("…"));
+    }
+    for (int i = 0; i < static_cast<int>(spec.trailingParams.size()); ++i) {
+        if (!spec.params.isEmpty() || spec.isVariadic || i > 0) {
+            out.append(QStringLiteral(", "));
+        }
+        const auto &tp = spec.trailingParams.at(i);
+        const QString escaped = tp.name.toHtmlEscaped();
+        const QString formatted = tp.optional ? QStringLiteral("[%1]").arg(escaped) : escaped;
+        out.append(formatted);
     }
     out.append(QLatin1Char(')'));
     return out;

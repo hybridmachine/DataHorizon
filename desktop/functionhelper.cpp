@@ -306,8 +306,8 @@ void FunctionHelperDialog::setFunctionContext(const QJsonObject &catalogEntry,
         newSpec.functionName = catalogEntry.value(QStringLiteral("name")).toString().trimmed().toUpper();
     }
 
-    const bool newZeroArg = newSpec.params.isEmpty() && !newSpec.isVariadic;
-    const bool oldZeroArg = m_spec.params.isEmpty() && !m_spec.isVariadic;
+    const bool newZeroArg = newSpec.params.isEmpty() && newSpec.trailingParams.isEmpty() && !newSpec.isVariadic;
+    const bool oldZeroArg = m_spec.params.isEmpty() && m_spec.trailingParams.isEmpty() && !m_spec.isVariadic;
     const int desiredSlots = computeSlotCount(newSpec, incomingValues);
     const bool sameFunction = !m_spec.functionName.isEmpty()
         && m_spec.functionName == newSpec.functionName
@@ -366,7 +366,7 @@ void FunctionHelperDialog::setFunctionContext(const QJsonObject &catalogEntry,
 
 void FunctionHelperDialog::updateParameterValues(const QStringList &values, int activeArgIndex)
 {
-    if (m_spec.params.isEmpty() && !m_spec.isVariadic) {
+    if (m_spec.params.isEmpty() && m_spec.trailingParams.isEmpty() && !m_spec.isVariadic) {
         m_activeArgIndex = 0;
         return;
     }
@@ -406,6 +406,9 @@ void FunctionHelperDialog::setShowOnFunctionEdit(bool enabled, bool showInlineNo
     if (m_disabledNote->isVisibleTo(this) != showNote) {
         m_disabledNote->setVisible(showNote);
         adjustSize();
+        if (m_hasAnchor) {
+            reapplyAnchor();
+        }
     }
 }
 
@@ -670,7 +673,7 @@ void FunctionHelperDialog::keyPressEvent(QKeyEvent *event)
 
 int FunctionHelperDialog::computeSlotCount(const FunctionSignatureSpec &spec, const QStringList &values) const
 {
-    if (spec.params.isEmpty() && !spec.isVariadic) {
+    if (spec.params.isEmpty() && spec.trailingParams.isEmpty() && !spec.isVariadic) {
         return 0;
     }
 
@@ -688,11 +691,12 @@ int FunctionHelperDialog::computeSlotCount(const FunctionSignatureSpec &spec, co
             count += (groupSize - rem);
         }
 
-        // If the repeating seed itself is required (e.g., SUM(value, ...)), include one
-        // trailing optional variadic group up front so the helper shows 2 initial slots.
+        // If the repeating seed itself is required (e.g., SUM(value, ...)), or if the
+        // signature has a required trailing parameter with only 1 declared pre-ellipsis
+        // slot (e.g., LAMBDA([parameter1, ...], calculation)), show 2 initial slots.
         if (count == seedStart + groupSize
-            && seedStart < declaredCount
-            && !spec.params.at(seedStart).optional) {
+            && ((seedStart < declaredCount && !spec.params.at(seedStart).optional)
+                || (!spec.trailingParams.isEmpty() && count < 2))) {
             if (count + groupSize <= kMaxVariadicSlots) {
                 count += groupSize;
             }
@@ -776,7 +780,7 @@ void FunctionHelperDialog::rebuildBreadcrumb(const FormulaCallContext &context, 
 
 void FunctionHelperDialog::updateParamsHeader()
 {
-    const bool isZeroArg = m_spec.params.isEmpty() && !m_spec.isVariadic;
+    const bool isZeroArg = m_spec.params.isEmpty() && m_spec.trailingParams.isEmpty() && !m_spec.isVariadic;
     m_paramsHeader->setVisible(!isZeroArg);
     if (isZeroArg) {
         m_paramsCountLabel->clear();
@@ -785,7 +789,8 @@ void FunctionHelperDialog::updateParamsHeader()
 
     QStringList parts;
     const int req = m_spec.requiredCount();
-    const int opt = static_cast<int>(m_spec.params.size()) - req;
+    const int totalDeclared = static_cast<int>(m_spec.params.size() + m_spec.trailingParams.size());
+    const int opt = qMax(0, totalDeclared - req);
     if (req > 0) {
         parts.append(tr("%1 required").arg(req));
     }
@@ -819,7 +824,7 @@ void FunctionHelperDialog::rebuildParameterRows(const QStringList &values)
 {
     clearParameterRows();
 
-    if (m_spec.params.isEmpty() && !m_spec.isVariadic) {
+    if (m_spec.params.isEmpty() && m_spec.trailingParams.isEmpty() && !m_spec.isVariadic) {
         m_zeroArgNotice = new QFrame(m_paramsContainer);
         m_zeroArgNotice->setObjectName(QStringLiteral("functionHelperZeroArgNotice"));
         m_zeroArgNotice->setFrameShape(QFrame::StyledPanel);
@@ -890,6 +895,7 @@ void FunctionHelperDialog::appendParameterRow(int index, const QString &initialV
 
     auto *edit = new QLineEdit(row);
     edit->setObjectName(QStringLiteral("functionHelperParam_%1").arg(index));
+    edit->setMaxLength(65536);
     edit->setFixedHeight(26);
     edit->setPlaceholderText(paramSpec.optional
         ? tr("Optional (%1)").arg(paramSpec.name)
@@ -1010,6 +1016,10 @@ bool FunctionHelperDialog::handleParameterKeyPress(QLineEdit *edit, int index, Q
             QString updatedSynthetic = synthetic;
             updatedSynthetic.replace(cycled.start, cycled.length, cycled.replacement);
             const QString newText = updatedSynthetic.mid(1);
+            if (newText.size() > edit->maxLength() || newText.toUtf8().size() > 65536) {
+                event->accept();
+                return true;
+            }
             const int newCursor = qBound(
                 0,
                 (cycled.start - 1) + static_cast<int>(cycled.replacement.size()),

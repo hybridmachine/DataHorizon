@@ -207,7 +207,9 @@ private:
     bool canPointFormula() const;
     bool formulaPointingEligible(bool shiftHeld = false, bool ctrlHeld = false) const;
     bool shouldKeepCellEditorOnFocusOut(FormulaLineEdit *editor, QFocusEvent *event);
+    bool isFormulaCompanionWidget(QWidget *w) const;
     bool handoffCellEditorToSource(bool preservePointSpan = true);
+    void resetPointDragState();
     void clearFormulaPointSession(bool clearCrossSheet = false);
     void onFormulaEditorTextChanged(FormulaLineEdit *editor, bool inCell);
     void onFormulaEditorCursorChanged(FormulaLineEdit *editor);
@@ -546,11 +548,18 @@ private:
     bool m_helperDismissedForEdit = false;
     bool m_helperManuallySummoned = false;
     bool m_syncingFunctionHelper = false;
+    bool m_applyingHelperPoint = false;
     int m_helperSelectedStackIndex = -1;
+    bool m_helperHasBounds = false;
+    QString m_helperPrefix;
+    QString m_helperSuffix;
+    int m_helperBoundStackIndex = -1;
     int m_helperPointParamIndex = -1;
     QString m_helperPointBaseText;
     int m_helperPointReplaceStart = -1;
     int m_helperPointReplaceLength = 0;
+    int m_helperLiveSpanStart = -1;
+    int m_helperLiveSpanLength = 0;
     QJsonObject m_codeCatalog;
     bool m_toolbarWasVisible = false;
     bool m_navigatorUserOverridden = false;

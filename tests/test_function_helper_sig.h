@@ -256,6 +256,61 @@ inline void testSignatureParsing()
         QVERIFY(spec.params.at(3).optional);
         QVERIFY(spec.params.at(3).variadic);
     }
+
+    // Trailing parameters after ellipsis: LET, LAMBDA, MAP, SWITCH
+    {
+        const FunctionSignatureSpec letSpec = parseFunctionSignature(
+            QStringLiteral("LET(name1, name_value1[, name2, name_value2, \u2026], calculation)"));
+        QCOMPARE(letSpec.functionName, QStringLiteral("LET"));
+        QCOMPARE(letSpec.params.size(), qsizetype(4));
+        QCOMPARE(letSpec.trailingParams.size(), qsizetype(1));
+        QCOMPARE(letSpec.trailingParams.at(0).name, QStringLiteral("calculation"));
+        QVERIFY(!letSpec.trailingParams.at(0).optional);
+        QCOMPARE(letSpec.requiredCount(), 3);
+        QVERIFY(letSpec.isVariadic);
+        QCOMPARE(letSpec.variadicGroupSize, 2);
+        QCOMPARE(letSpec.variadicSeedStart, 2);
+        QCOMPARE(letSpec.paramAt(0).name, QStringLiteral("name1"));
+        QCOMPARE(letSpec.paramAt(1).name, QStringLiteral("name_value1"));
+        QCOMPARE(letSpec.paramAt(2).name, QStringLiteral("name2 / calculation"));
+        QCOMPARE(letSpec.paramAt(3).name, QStringLiteral("name_value2"));
+        QCOMPARE(letSpec.paramAt(4).name, QStringLiteral("name3 / calculation"));
+        QCOMPARE(letSpec.paramAt(5).name, QStringLiteral("name_value3"));
+
+        const FunctionSignatureSpec lambdaSpec = parseFunctionSignature(
+            QStringLiteral("LAMBDA([parameter1, \u2026], calculation)"));
+        QCOMPARE(lambdaSpec.params.size(), qsizetype(1));
+        QCOMPARE(lambdaSpec.trailingParams.size(), qsizetype(1));
+        QCOMPARE(lambdaSpec.requiredCount(), 1);
+        QVERIFY(lambdaSpec.isVariadic);
+        QCOMPARE(lambdaSpec.variadicGroupSize, 1);
+        QCOMPARE(lambdaSpec.variadicSeedStart, 0);
+        QCOMPARE(lambdaSpec.paramAt(0).name, QStringLiteral("parameter1 / calculation"));
+        QCOMPARE(lambdaSpec.paramAt(1).name, QStringLiteral("parameter2 / calculation"));
+        QCOMPARE(lambdaSpec.paramAt(2).name, QStringLiteral("parameter3 / calculation"));
+
+        const FunctionSignatureSpec mapSpec = parseFunctionSignature(
+            QStringLiteral("MAP(array1[, array2, \u2026], lambda)"));
+        QCOMPARE(mapSpec.params.size(), qsizetype(2));
+        QCOMPARE(mapSpec.trailingParams.size(), qsizetype(1));
+        QCOMPARE(mapSpec.requiredCount(), 2);
+        QCOMPARE(mapSpec.paramAt(0).name, QStringLiteral("array1"));
+        QCOMPARE(mapSpec.paramAt(1).name, QStringLiteral("array2 / lambda"));
+        QCOMPARE(mapSpec.paramAt(2).name, QStringLiteral("array3 / lambda"));
+
+        const FunctionSignatureSpec switchSpec = parseFunctionSignature(
+            QStringLiteral("SWITCH(expression, value1, result1[, value2, result2, \u2026][, default])"));
+        QCOMPARE(switchSpec.params.size(), qsizetype(5));
+        QCOMPARE(switchSpec.trailingParams.size(), qsizetype(1));
+        QVERIFY(switchSpec.trailingParams.at(0).optional);
+        QCOMPARE(switchSpec.requiredCount(), 3);
+        QCOMPARE(switchSpec.variadicGroupSize, 2);
+        QCOMPARE(switchSpec.variadicSeedStart, 3);
+        QCOMPARE(switchSpec.paramAt(3).name, QStringLiteral("value2 / default"));
+        QCOMPARE(switchSpec.paramAt(4).name, QStringLiteral("result2"));
+        QCOMPARE(switchSpec.paramAt(5).name, QStringLiteral("value3 / default"));
+        QCOMPARE(switchSpec.paramAt(6).name, QStringLiteral("result3"));
+    }
 }
 
 inline void testFormulaCallContext()
@@ -447,6 +502,25 @@ inline void testRewriteFormulaCallArguments()
         QCOMPARE(updated, QStringLiteral("=IF(SUM(C2:C10, D2:D10)>100, \"High\", \"Low\")"));
         QCOMPARE(newCursor, static_cast<int>(updated.indexOf(QStringLiteral(")>100"))));
     }
+
+    // Cached bounds preserve outer formula suffix across transiently unclosed quotes/parens
+    {
+        const QString prefix = QStringLiteral("=VLOOKUP(");
+        const QString suffix = QStringLiteral(") + 10");
+        const QString midQuote = buildFormulaFromCachedBounds(
+            prefix, suffix, {QStringLiteral("\"Widget"), QStringLiteral("A2:C4"), QStringLiteral("3"), QStringLiteral("FALSE")}, false, 0);
+        QCOMPARE(midQuote, QStringLiteral("=VLOOKUP(\"Widget, A2:C4, 3, FALSE) + 10"));
+
+        const QString closedQuote = buildFormulaFromCachedBounds(
+            prefix, suffix, {QStringLiteral("\"Widget\""), QStringLiteral("A2:C4"), QStringLiteral("3"), QStringLiteral("FALSE")}, false, 0);
+        QCOMPARE(closedQuote, QStringLiteral("=VLOOKUP(\"Widget\", A2:C4, 3, FALSE) + 10"));
+
+        // Nested unclosed parens are balanced on Apply
+        const QString nestedClosed = buildFormulaFromCachedBounds(
+            QStringLiteral("=IF(SUM("), QString(), {QStringLiteral("A1"), QStringLiteral("A2")}, true, -1);
+        QCOMPARE(nestedClosed, QStringLiteral("=IF(SUM(A1, A2))"));
+        QCOMPARE(countUnclosedFormulaParens(nestedClosed), 0);
+    }
 }
 
 inline void testFormatSignatureHtml()
@@ -481,6 +555,23 @@ inline void testFormatSignatureHtml()
 
         const QString htmlCrit3 = formatSignatureHtml(spec, 6);
         QVERIFY(htmlCrit3.contains(QStringLiteral("&nbsp;[criteria2]&nbsp;</span>")));
+    }
+
+    // Trailing parameters after ellipsis render after the ellipsis
+    {
+        const FunctionSignatureSpec letSpec = parseFunctionSignature(
+            QStringLiteral("LET(name1, name_value1[, name2, name_value2, \u2026], calculation)"));
+        const QString html = formatSignatureHtml(letSpec, 0);
+        const qsizetype ellipsisPos = html.indexOf(QChar(0x2026));
+        const qsizetype calcPos = html.indexOf(QStringLiteral("calculation"));
+        QVERIFY(ellipsisPos > 0);
+        QVERIFY(calcPos > ellipsisPos);
+
+        const FunctionSignatureSpec switchSpec = parseFunctionSignature(
+            QStringLiteral("SWITCH(expression, value1, result1[, value2, result2, \u2026][, default])"));
+        const QString swHtml = formatSignatureHtml(switchSpec, 1);
+        QVERIFY(swHtml.contains(QStringLiteral("[default]")));
+        QVERIFY(swHtml.indexOf(QStringLiteral("[default]")) > swHtml.indexOf(QChar(0x2026)));
     }
 
     // Special HTML characters are escaped cleanly
@@ -522,6 +613,9 @@ inline void testThemeStyleSheetSelectors()
         QStringLiteral("QLabel#functionHelperDisabledNote"),
         QStringLiteral("QDialog#appSettingsDialog"),
         QStringLiteral("QListWidget#settingsCategoryList"),
+        QStringLiteral("QWidget#settingsGeneralPage"),
+        QStringLiteral("QWidget#settingsFormulasPage"),
+        QStringLiteral("QWidget#settingsAppearancePage"),
         QStringLiteral("QFrame#settingsPrimaryCard"),
         QStringLiteral("QFrame#settingsSecondaryCard"),
         QStringLiteral("QLabel#settingsDefaultPill"),
