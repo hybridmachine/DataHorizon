@@ -163,7 +163,7 @@ class Calculator:
         """Raise #LIMIT! past the deadline or when the formula being evaluated has read too many cells; callers that
         do work charge it to self.count first (cell reads, text_work); other calls only watch the deadline."""
         if time.monotonic() > self.deadline:
-            raise FormulaError("#LIMIT!", "Calculation budget exceeded")
+            raise FormulaError("#LIMIT!", "Calculation budget exceeded", storable=False)
         limit = _cell_limit()
         if self.count > limit:
             raise FormulaError("#LIMIT!", f"Formula reads more than {limit:,} cells")
@@ -266,7 +266,7 @@ class Calculator:
                 if item:
                     self.bytes += len(item["source"].encode())
                     if self.bytes > 8 * 1024 * 1024:
-                        raise FormulaError("#LIMIT!", "Calculation input cache exceeds 8 MiB")
+                        raise FormulaError("#LIMIT!", "Calculation input cache exceeds 8 MiB", storable=False)
             if item is None or item["kind"] in ("blank", "null"):
                 spilled = self.spilled_cells.get(key)
                 if spilled is not None:

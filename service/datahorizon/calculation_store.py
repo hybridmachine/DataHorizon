@@ -258,8 +258,33 @@ class CalculationStore:
     def has_precedents(self) -> bool:
         return self.db.execute(f"SELECT 1 FROM {self.schema}.dh_calc_precedents LIMIT 1").fetchone() is not None
 
+    def has_results(self) -> bool:
+        return self.db.execute(f"SELECT 1 FROM {self.schema}.dh_calc_results LIMIT 1").fetchone() is not None
+
     def formula_count(self) -> int:
         return self.db.execute(f"SELECT count(*) FROM {self.schema}.dh_calc_results").fetchone()[0]
+
+    def counts(self) -> tuple[int, int]:
+        """Return (total_results, limit_error_count) in dh_calc_results."""
+        row = self.db.execute(
+            f"SELECT count(*), coalesce(sum(CASE WHEN kind=? AND value='#LIMIT!' THEN 1 ELSE 0 END), 0) "
+            f"FROM {self.schema}.dh_calc_results",
+            (_KIND_ERROR,),
+        ).fetchone()
+        return (0, 0) if row is None else (int(row[0]), int(row[1]))
+
+    def limit_keys(self) -> set[tuple]:
+        """Return formula keys whose stored result is a #LIMIT! error."""
+        names = self._sheet_names()
+        out = set()
+        for snum, row, col in self.db.execute(
+            f"SELECT sheet, row, col FROM {self.schema}.dh_calc_results WHERE kind=? AND value='#LIMIT!'",
+            (_KIND_ERROR,),
+        ):
+            sheet_id = names.get(snum)
+            if sheet_id is not None:
+                out.add((sheet_id, row, col))
+        return out
 
     def digest(self, sheet_id: str, block: int) -> bytes | None:
         row = self.db.execute(

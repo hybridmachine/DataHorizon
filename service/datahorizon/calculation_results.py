@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Calculators that collect storable formula results and serve stored results."""
+"""Calculators that collect storable formula results and serve stored/session results."""
 
 from .formula import CELL_ERRORS, Calculator, FormulaError, Parser
 from .formulas.arrays import ArrayValue
 from .formulas.lambda_env import OMITTED, EtaFunctionValue, LambdaValue
 from .formulas.refs import split_sheet_prefix
 from .formulas.registry import has_dynamic_precedents, is_volatile
+
+CLOCK_VOLATILES = frozenset({"NOW", "TODAY"})
+STORABLE_ERRORS = (CELL_ERRORS - {"#SPILL!"}) | {"#CYCLE!", "#LIMIT!"}
 
 
 class UnstorableCells:
@@ -68,11 +71,13 @@ def _is_static_ref_expr(node) -> bool:
 
 
 class CollectingCalculator(Calculator):
-    """Calculator that extracts precedents and collects storable formula results in completion order.
+    """Calculator that extracts precedents and collects storable and session-local formula results.
 
-    A formula may be stored when its result is a value or a CELL_ERRORS error, it is neither
-    volatile nor dynamic-precedent nor unparseable, and no precedent rectangle of it contains a cell
-    that this calculator evaluated and found not storable.
+    A formula may be stored in v9 ``dh_calc_results`` when its result is a value or a storable
+    error (``STORABLE_ERRORS`` with ``storable=True``), it is neither volatile nor dynamic-precedent
+    nor unparseable nor spill-related, and no precedent rectangle contains an unstorable cell.
+    Volatile, dynamic, 3D, unparseable, spill-related, and session-dependent formulas are
+    collected into ``session_batch`` for the in-memory session overlay.
     """
 
     def __init__(
@@ -91,8 +96,11 @@ class CollectingCalculator(Calculator):
         self._base_read = read
         self._formulas: set[tuple] = set()
         self._precedents: dict[tuple, tuple] = {}
+        self._cell_class: dict[tuple, str] = {}
         self.batch: list[tuple] = []
+        self.session_batch: list[tuple] = []
         self._unstorable = UnstorableCells()
+        self._hard_volatile = UnstorableCells()
         super().__init__(
             self._input,
             resolve_sheet,
@@ -111,7 +119,8 @@ class CollectingCalculator(Calculator):
         if item and item["kind"] == "formula":
             self._formulas.add(key)
             targets = set()
-            volatile = False
+            clock_volatile = False
+            hard_volatile = False
             unsafe = False
             try:
                 pending = [Parser(item["source"][1:]).parse()]
@@ -147,7 +156,14 @@ class CollectingCalculator(Calculator):
                         unsafe = True
                         pending.extend(node[2:])
                 elif kind == "call":
-                    volatile = volatile or is_volatile(node[1]) or has_dynamic_precedents(node[1])
+                    fn_name = node[1].upper()
+                    if has_dynamic_precedents(fn_name):
+                        hard_volatile = True
+                    elif is_volatile(fn_name):
+                        if fn_name in CLOCK_VOLATILES:
+                            clock_volatile = True
+                        else:
+                            hard_volatile = True
                     pending.extend(node[2])
                 elif kind == "binary":
                     pending.extend(node[2:])
@@ -160,7 +176,12 @@ class CollectingCalculator(Calculator):
                 elif kind == "missing":
                     pass
             self._precedents[key] = tuple(targets)
-            if volatile or unsafe:
+            if hard_volatile or unsafe:
+                self._cell_class[key] = "volatile"
+                self._unstorable.add(key)
+                self._hard_volatile.add(key)
+            elif clock_volatile:
+                self._cell_class[key] = "clock"
                 self._unstorable.add(key)
         return item
 
@@ -170,53 +191,81 @@ class CollectingCalculator(Calculator):
             return
         if isinstance(result, (ArrayValue, LambdaValue, EtaFunctionValue)) or result is OMITTED:
             self._unstorable.add(key)
+            self._hard_volatile.add(key)
             return
-        if key in self.spills or key in self.spilled_cells:
+        # Non-storable errors (e.g. caller time-budget timeouts, worker cap sentinel) are never kept.
+        if isinstance(result, FormulaError) and not getattr(result, "storable", True):
             self._unstorable.add(key)
+            self._hard_volatile.add(key)
             return
-        if isinstance(result, FormulaError) and (result.code not in CELL_ERRORS or result.code == "#SPILL!"):
-            self._unstorable.add(key)
-            return
-        if key in self._unstorable:
-            return
+
         rects = self._precedents.get(key, ())
-        if any(self._unstorable.intersects(*rect) for rect in rects):
+        is_spill_error = isinstance(result, FormulaError) and result.code == "#SPILL!"
+        is_spill_related = key in self.spills or key in self.spilled_cells or is_spill_error
+        if is_spill_related:
             self._unstorable.add(key)
+            self._hard_volatile.add(key)
+            self.session_batch.append((key, result, rects, "volatile"))
             return
-        if self.spills and any(
-            spill.intersects(*rect)
-            for rect in rects
-            for spill in self.spills.values()
-        ):
+
+        if isinstance(result, FormulaError) and result.code not in STORABLE_ERRORS:
             self._unstorable.add(key)
+            self._hard_volatile.add(key)
             return
-        if self.failed_spills and any(
-            fs_sheet == rs and fr1 <= rr2 and rr1 <= fr2 and fc1 <= rc2 and rc1 <= fc2
-            for rs, rr1, rc1, rr2, rc2 in rects
-            for fs_sheet, fr1, fc1, fr2, fc2 in self.failed_spills.values()
-        ):
+
+        has_spill_dep = bool(
+            self.spills and any(spill.intersects(*rect) for rect in rects for spill in self.spills.values())
+        ) or bool(
+            self.failed_spills
+            and any(
+                fs_sheet == rs and fr1 <= rr2 and rr1 <= fr2 and fc1 <= rc2 and rc1 <= fc2
+                for rs, rr1, rc1, rr2, rc2 in rects
+                for fs_sheet, fr1, fc1, fr2, fc2 in self.failed_spills.values()
+            )
+        )
+        if has_spill_dep:
             self._unstorable.add(key)
+            self._hard_volatile.add(key)
+            self.session_batch.append((key, result, rects, "volatile"))
             return
+
+        if key in self._unstorable or any(self._unstorable.intersects(*rect) for rect in rects):
+            self._unstorable.add(key)
+            own_class = self._cell_class.get(key)
+            if own_class == "volatile" or any(self._hard_volatile.intersects(*rect) for rect in rects):
+                kind = "volatile"
+                self._hard_volatile.add(key)
+            elif own_class == "clock":
+                kind = "clock"
+            else:
+                kind = "dependent"
+            self.session_batch.append((key, result, rects, kind))
+            return
+
         self.batch.append((key, result, rects))
 
 
 class StoreCalculator(CollectingCalculator):
-    """CollectingCalculator that serves already-stored results from book.store.
+    """CollectingCalculator that serves already-stored and session-local results.
 
     Streamed ranges fetch stored formula results of each 1,024-row band in one results_in call.
-    Results taken from the store are never put into batch.
+    Results taken from the store or session overlay are never put into batch.
     """
 
     _PREFETCH_CAP = 16_384
 
-    def __init__(self, book, seconds=0.25, clock=None):
+    def __init__(self, book, seconds=0.25, clock=None, *, use_session=True):
         from .engine import EngineError, stored_item, typed
 
         self._book = book
         self._store = book.store
+        self._session = getattr(book, "session", None) if use_session else None
         self._unserved = book.unserved
         self._spill_unserved: set[tuple] = set()
         self._prefetched: dict[tuple, object] = {}
+
+        if clock is None and self._session is not None:
+            clock = self._session.current_clock()
 
         def resolve(name):
             try:
@@ -234,6 +283,17 @@ class StoreCalculator(CollectingCalculator):
                     if len(self._prefetched) + len(stored_rows) > self._PREFETCH_CAP:
                         self._prefetched.clear()
                     self._prefetched.update(stored_rows)
+            if self._session is not None and not self._book.distrusted:
+                sess_rows = self._session.results_in_with_kind((target, r1, c1, r2, c2))
+                if sess_rows:
+                    if len(self._prefetched) + len(sess_rows) > self._PREFETCH_CAP:
+                        self._prefetched.clear()
+                    for skey, (sval, skind) in sess_rows.items():
+                        self._prefetched[skey] = sval
+                        self._unstorable.add(skey)
+                        if skind in ("volatile", "overflow"):
+                            self._hard_volatile.add(skey)
+                        self._hydrate_session_spill(skey)
             yield from base_scan(target, r1, c1, r2, c2)
 
         sheet_order = getattr(book, "sheet_order", None)
@@ -249,19 +309,37 @@ class StoreCalculator(CollectingCalculator):
             prepare_spills=prepare_spills,
         )
 
+    def _hydrate_session_spill(self, key):
+        if self._session is None:
+            return
+        if key not in self.spills:
+            srect = self._session.spill_rect(key)
+            if srect is not None:
+                self._record_spill(key, srect)
+        if key not in self.failed_spills:
+            frect = self._session.failed_spill_rect(key)
+            if frect is not None:
+                self.failed_spills[key] = frect
+
     def _record_spill(self, key, rect):
         super()._record_spill(key, rect)
+        bounds = [(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2)]
+        affected = set()
         index = self._book.index
         if index is not None:
-            affected = index.affected([(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2)])
-            if affected:
-                self._spill_unserved.update(affected)
-                for dep in affected:
-                    self._prefetched.pop(dep, None)
+            affected.update(index.affected(bounds))
+        if self._session is not None:
+            affected.update(self._session.affected_rects(bounds))
+        affected.discard(key)
+        if affected:
+            self._spill_unserved.update(affected)
+            for dep in affected:
+                self._prefetched.pop(dep, None)
 
     def remember(self, key, result):
         if key in self._spill_unserved:
             self._unstorable.add(key)
+            self._hard_volatile.add(key)
         super().remember(key, result)
 
     def _can_serve(self, key: tuple) -> bool:
@@ -280,6 +358,67 @@ class StoreCalculator(CollectingCalculator):
         if self._can_serve(key):
             if key in self._prefetched:
                 return self._prefetched[key]
+            found, value = self._store.result(key)
+            if found:
+                self.cache[key] = value
+                return value
+            if self._session is not None:
+                found, value, skind = self._session.result_with_kind(key)
+                if found:
+                    self._unstorable.add(key)
+                    if skind in ("volatile", "overflow"):
+                        self._hard_volatile.add(key)
+                    self._hydrate_session_spill(key)
+                    self.cache[key] = value
+                    return value
+        return super().result(key)
+
+
+class TransactionalStoreCalculator(Calculator):
+    """Calculator for transactional hook/macro reads that reuses verified stored results
+    for formulas untouched by the transaction's uncommitted edits, and evaluates affected
+    or pending formulas on demand without writing back to the store."""
+
+    def __init__(self, book, seconds=0.25, *, clock=None, unserved=frozenset()):
+        from .engine import EngineError, stored_item, typed
+
+        self._store = book.store
+        self._unserved = unserved
+        self._spill_unserved: set[tuple] = set()
+        self._book_index = book.index
+
+        def resolve(name):
+            try:
+                return book.sheet(name)
+            except EngineError as error:
+                raise FormulaError("#REF!", "Referenced sheet does not exist") from error
+
+        read = lambda s, r, c: typed(book.raw(s, r, c))
+        prepare = lambda c, s: book._prepare_sheet_spills(c, s, transactional=True)
+        super().__init__(
+            read,
+            resolve,
+            seconds,
+            clock=clock,
+            scan=book.scan,
+            decode=stored_item,
+            sheet_order=book.sheet_order,
+            prepare_spills=prepare,
+        )
+
+    def _record_spill(self, key, rect):
+        super()._record_spill(key, rect)
+        if self._book_index is not None:
+            affected = self._book_index.affected([(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2)])
+            if affected:
+                self._spill_unserved.update(affected)
+
+    def result(self, key):
+        if key in self.active:
+            return FormulaError("#CYCLE!", "Circular reference")
+        if key in self.cache:
+            return self.cache[key]
+        if key not in self._unserved and key not in self._spill_unserved:
             found, value = self._store.result(key)
             if found:
                 self.cache[key] = value

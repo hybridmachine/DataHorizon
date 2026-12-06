@@ -163,9 +163,10 @@ class DifferentialCalculationTests(unittest.TestCase):
     def _run_seed(self, seed: int, steps: int = 60, *, worker=False):
         rng = random.Random(seed)
         base_clock = datetime(2025, 1, 1, 12, 0, 0)
+        current_clock = [base_clock]
         with tempfile.TemporaryDirectory(prefix=f"dh-diff-{seed}-") as temp:
             path = Path(temp) / f"diff_{seed}.dhwb"
-            book = Workbook(path, create=True)
+            book = Workbook(path, create=True, clock_source=lambda: current_clock[0])
             rename_counter = 0
             try:
                 if worker:
@@ -185,6 +186,7 @@ class DifferentialCalculationTests(unittest.TestCase):
                 ]
                 for step in range(steps):
                     clock_dt = base_clock + timedelta(days=step)
+                    current_clock[0] = clock_dt
                     action = rng.choice(actions)
                     info = book.info()
                     sheets = info["sheets"]
@@ -245,7 +247,7 @@ class DifferentialCalculationTests(unittest.TestCase):
                                     )
                         elif action == "reopen":
                             book.close()
-                            book = Workbook(path)
+                            book = Workbook(path, clock_source=lambda: current_clock[0])
                             if worker:
                                 book.start_calculation_worker()
                         elif action == "fresh_read":
