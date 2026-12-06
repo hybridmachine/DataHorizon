@@ -63,7 +63,10 @@ target_sources(datahorizon_desktop PRIVATE
     desktop/commandpalette.cpp desktop/commandpalette.h
     desktop/commandband.cpp desktop/commandband.h
     desktop/workbooknavigator.cpp desktop/workbooknavigator.h
-    desktop/gridchrome.cpp desktop/gridchrome.h)
+    desktop/gridchrome.cpp desktop/gridchrome.h
+    desktop/functionsignature.h
+    desktop/appsettings.cpp desktop/appsettings.h
+    desktop/functionhelper.cpp desktop/functionhelper.h)
 qt_add_resources(datahorizon_desktop modern_ui_icons
     PREFIX "/ui-icons"
     BASE desktop/icons/ui
@@ -212,6 +215,10 @@ if(BUILD_TESTING)
     target_link_libraries(modern_ui_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME modern_ui COMMAND modern_ui_tests -o modern-ui-tests.txt,txt)
     set_tests_properties(modern_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-modern-ui.ini" TIMEOUT 180)
+    add_executable(function_helper_tests tests/test_function_helper.cpp)
+    target_link_libraries(function_helper_tests PRIVATE datahorizon_desktop Qt6::Test)
+    add_test(NAME function_helper COMMAND function_helper_tests -o function-helper-tests.txt,txt)
+    set_tests_properties(function_helper PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-function-helper.ini" TIMEOUT 180)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

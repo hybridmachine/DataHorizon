@@ -49,6 +49,9 @@ public:
     }
     void setCatalog(const QJsonObject &catalog){m_functions={};QStringList names;for(const auto &value:catalog["functions"].toArray()){const auto f=value.toObject();const auto name=f["name"].toString();if(!name.isEmpty()){m_functions[name]=f;names.append(name);}}names.sort();m_names->setStringList(names);dismissAssistance();}
     QStringList functionNames()const{return m_names->stringList();}
+    QJsonObject functionEntry(const QString &name)const{return m_functions.value(name.toUpper()).toObject();}
+    void setTooltipSuppressed(bool suppressed){m_suppressTooltip=suppressed;if(suppressed)m_hint->hide();}
+    bool tooltipSuppressed()const{return m_suppressTooltip;}
     void setFormulaAllowed(bool allowed){m_allowed=allowed;if(!allowed)dismissAssistance();updateSyntax();}
     bool formulaAllowed()const{return m_allowed;}
     std::function<void()> syntaxChanged;
@@ -76,7 +79,7 @@ public:
     bool completeFunction(const QString &name){
         if(!editableFormula() || !m_functions.contains(name))return false;const auto context=formulaCursorContext(text(),cursorPosition());if(context.start<0 || context.quoted)return false;
         const auto suffix=text().mid(context.end);const auto insertion=name+(suffix.trimmed().startsWith('(')?QString():QString("("));
-        m_updating=true;setSelection(context.start,context.end-context.start);insert(insertion);m_updating=false;m_completer->popup()->hide();updateSyntax();updateAssistance(false);return true;
+        m_completer->popup()->hide();m_updating=true;setSelection(context.start,context.end-context.start);insert(insertion);m_updating=false;updateSyntax();updateAssistance(false);return true;
     }
     bool cycleReference(){
         if(!editableFormula())return false;
@@ -94,7 +97,7 @@ public:
     void updateAssistance(bool suggestions){
         if(m_updating)return;if(!editableFormula()){dismissAssistance();return;}const auto context=formulaCursorContext(text(),cursorPosition());QString hint;
         if(!context.quoted && m_functions.contains(context.function)){const auto f=m_functions.value(context.function).toObject();hint=f["signature"].toString()+tr(" • Argument %1").arg(context.argument)+"\n"+f["summary"].toString();}
-        setProperty("formulaArgumentHint",hint);setAccessibleDescription(hint+"\n"+m_syntax.parentheses);if(hint.isEmpty())m_hint->hide();else{m_hint->setText(hint);m_hint->adjustSize();auto point=mapToGlobal(QPoint(0,height()+2));const auto bounds=screen()->availableGeometry();point.setX(qBound(bounds.left(),point.x(),qMax(bounds.left(),bounds.right()-m_hint->width()+1)));point.setY(qBound(bounds.top(),point.y(),qMax(bounds.top(),bounds.bottom()-m_hint->height()+1)));m_hint->move(point);m_hint->show();}
+        setProperty("formulaArgumentHint",hint);setAccessibleDescription(hint+"\n"+m_syntax.parentheses);if(hint.isEmpty() || m_suppressTooltip)m_hint->hide();else{m_hint->setText(hint);m_hint->adjustSize();auto point=mapToGlobal(QPoint(0,height()+2));const auto bounds=screen()->availableGeometry();point.setX(qBound(bounds.left(),point.x(),qMax(bounds.left(),bounds.right()-m_hint->width()+1)));point.setY(qBound(bounds.top(),point.y(),qMax(bounds.top(),bounds.bottom()-m_hint->height()+1)));m_hint->move(point);m_hint->show();}
         if(context.start<0 || context.quoted || context.prefix.isEmpty()){m_completer->popup()->hide();return;}m_completer->setCompletionPrefix(context.prefix);
         if(suggestions && m_completer->completionCount()){m_completer->complete();m_completer->popup()->setCurrentIndex(m_completer->completionModel()->index(0,0));}else if(!m_completer->completionCount())m_completer->popup()->hide();
     }
@@ -115,5 +118,5 @@ protected:
     void changeEvent(QEvent *event)override{if(event->type()==QEvent::EnabledChange && !isEnabled())dismissAssistance();QLineEdit::changeEvent(event);}
 private:
     bool editableFormula()const{return m_allowed && isEnabled() && !isReadOnly() && window()->focusWidget()==this && text().startsWith('=') && text().size()<=65536;}
-    QCompleter *m_completer;QStringListModel *m_names;QLabel *m_hint;QJsonObject m_functions;FormulaSyntaxCues m_syntax;bool m_allowed=true,m_updating=false;
+    QCompleter *m_completer;QStringListModel *m_names;QLabel *m_hint;QJsonObject m_functions;FormulaSyntaxCues m_syntax;bool m_allowed=true,m_updating=false,m_suppressTooltip=false;
 };
