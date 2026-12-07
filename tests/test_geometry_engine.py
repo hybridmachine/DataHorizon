@@ -563,5 +563,131 @@ class HiddenRowSubtotalTests(unittest.TestCase):
         self.assertEqual(read_cell(self.book, "Sheet1", 4, 2)["value"], 200)
 
 
+class ReviewRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "regressions.dhwb"
+        self.book = Workbook(self.path, create=True)
+        self.addCleanup(self.book.close)
+
+    def test_declared_list_works_above_256_dh_objects_on_v10(self):
+        mutate(self.book, "edit", sheet="Sheet1", cells=[{"row": 1, "col": 1, "source": "H"}, {"row": 2, "col": 1, "source": "1"}])
+        mutate(self.book, "list_declare", sheet="Sheet1", id="Items", spec={"r1": 1, "c1": 1, "r2": 2, "c2": 1, "header": True})
+        mutate(self.book, "sheet_properties_set", sheet="Sheet1", tab_color="#112233")
+        for i in range(1, 140):
+            name = f"S{i}"
+            mutate(self.book, "sheet_add", name=name)
+            mutate(self.book, "sheet_properties_set", sheet=name, tab_color="#445566")
+            mutate(self.book, "metadata_set", sheet=name, namespace="presentation", id="view", payload={"default_row_height": 30})
+        self.assertGreater(self.book.db.execute("SELECT count(*) FROM dh_objects").fetchone()[0], 256)
+        # Ordinary edit triggers records.finish -> records.store(), which must honor the v10 2,048 cap.
+        receipt = mutate(self.book, "edit", sheet="Sheet1", cells=[{"row": 2, "col": 1, "source": "2"}])
+        self.assertEqual(receipt["outcome"], "committed")
+
+    def test_paste_formats_jagged_values_and_bounding_dos_guard(self):
+        sid = self.book.sheet("Sheet1")
+        mutate(
+            self.book, "edit", sheet="Sheet1",
+            cells=[
+                {"row": 1, "col": 1, "source": "Keep"},
+                {"row": 1, "col": 2, "source": "CoveredVal"},
+                {"row": 2, "col": 2, "source": "JaggedCovered"},
+            ],
+        )
+        # mode="formats" with merges over populated covered cells requires confirm_discard.
+        with self.assertRaises(EngineError) as err:
+            mutate(
+                self.book, "paste", sheet="Sheet1", row=1, col=1, mode="formats",
+                rows=[[{"style": {"bold": True}}, {}], [{}, {}]],
+                merges=[[0, 0, 1, 1]],
+            )
+        self.assertEqual(err.exception.status, 409)
+        self.assertEqual(err.exception.body["code"], "MERGE_DISCARD_REQUIRED")
+        mutate(
+            self.book, "paste", sheet="Sheet1", row=1, col=1, mode="formats", confirm_discard=True,
+            rows=[[{"style": {"bold": True}}, {}], [{}, {}]],
+            merges=[[0, 0, 1, 1]],
+        )
+        self.assertIsNone(self.book.raw(sid, 1, 2))
+        self.assertIsNone(self.book.raw(sid, 2, 2))
+        self.assertEqual(geometry.list_merges(self.book, {"expected_state": self.book.state()})["ranges"], [[1, 1, 2, 2]])
+
+        # Jagged rows in mode="all" still clear unvisited covered cells inside pasted merge.
+        mutate(self.book, "edit", sheet="Sheet1", cells=[{"row": 6, "col": 2, "source": "Buried"}])
+        mutate(
+            self.book, "paste", sheet="Sheet1", row=5, col=1, mode="all",
+            rows=[[{"source": "Top", "input_kind": "text", "style": {}}, {}], [{"source": "Ignored", "input_kind": "text"}]],
+            merges=[[0, 0, 1, 1]],
+        )
+        self.assertIsNone(self.book.raw(sid, 6, 2))
+        self.assertEqual(self.book.raw(sid, 5, 1)["source"], "Top")
+
+        # mode="values" does not create merges and writes all offsets normally.
+        mutate(
+            self.book, "paste", sheet="Sheet1", row=8, col=1, mode="values",
+            rows=[[{"value": 10}, {"value": 20}]],
+            merges=[[0, 0, 0, 1]],
+        )
+        self.assertEqual(self.book.raw(sid, 8, 2)["source"], "20")
+
+        # Jagged bounding-box DoS (>10,000 bounding area) is rejected with LIMIT.
+        with self.assertRaises(EngineError) as err:
+            mutate(
+                self.book, "paste", sheet="Sheet1", row=20, col=1,
+                rows=[[{}] * 200] + [[] for _ in range(100)],
+                merges=[[0, 0, 100, 199]],
+            )
+        self.assertEqual(err.exception.body["code"], "LIMIT")
+
+    def test_fill_down_across_adjacent_column_rejected_and_wide_16384_merge_works(self):
+        mutate(self.book, "edit", sheet="Sheet1", cells=[{"row": 1, "col": 1, "source": "X"}, {"row": 1, "col": 3, "source": "Y"}])
+        mutate(self.book, "merge_cells", sheet="Sheet1", r1=1, c1=1, r2=2, c2=2)
+        with self.assertRaises(EngineError) as err:
+            mutate(self.book, "fill", sheet="Sheet1", r1=1, c1=1, r2=4, c2=4, mode="down")
+        self.assertEqual(err.exception.body["code"], "MERGE_PARTIAL")
+        self.assertEqual(self.book.raw(self.book.sheet("Sheet1"), 1, 3)["source"], "Y")
+
+        # Full-row banner merge (16,384 cells > MAX_CELLS) can be merged, listed, and unmerged.
+        mutate(self.book, "merge_cells", sheet="Sheet1", r1=10, c1=1, r2=10, c2=16384)
+        listed = geometry.list_merges(
+            self.book, {"expected_state": self.book.state(), "r1": 10, "c1": 1, "r2": 10, "c2": 16384}
+        )
+        self.assertEqual(listed["ranges"], [[10, 1, 10, 16384]])
+        unmerged = mutate(self.book, "unmerge_cells", sheet="Sheet1", r1=10, c1=1, r2=10, c2=16384)
+        self.assertEqual(unmerged["removed_ranges"], [[10, 1, 10, 16384]])
+
+    def test_empty_text_triggers_discard_and_generation_advances_on_hidden_row_change(self):
+        mutate(self.book, "edit", sheet="Sheet1", cells=[{"row": 1, "col": 2, "source": "", "kind": "text"}])
+        with self.assertRaises(EngineError) as err:
+            mutate(self.book, "merge_cells", sheet="Sheet1", r1=1, c1=1, r2=1, c2=2)
+        self.assertEqual(err.exception.body["code"], "MERGE_DISCARD_REQUIRED")
+        self.assertEqual(err.exception.body["samples"][0]["preview"], "(empty text)")
+
+        gen0 = self.book.calculation_generation()
+        mutate(self.book, "metadata_set", sheet="Sheet1", namespace="presentation", id="view", payload={"hidden_rows": [1]})
+        self.assertGreater(self.book.calculation_generation(), gen0)
+
+    def test_validate_rejects_malformed_json_nan_and_hidden_row_helper_guards_non_dict(self):
+        sid = self.book.sheet("Sheet1")
+        mutate(self.book, "sheet_properties_set", sheet="Sheet1", tab_color="#123456")
+        self.book.close()
+
+        # Malformed JSON -> structured INVALID_FORMAT (409), not uncaught ValueError.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO dh_objects VALUES('presentation','view',?,'{bad')", (sid,))
+        with self.assertRaises(EngineError) as err:
+            Workbook(self.path)
+        self.assertEqual(err.exception.body["code"], "INVALID_FORMAT")
+
+        # Non-dict JSON in presentation -> sheet_hidden_row_intervals raises structured EngineError.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE dh_objects SET payload='[1,2,3]' WHERE namespace='presentation'")
+        with closing(sqlite3.connect(self.path)) as db:
+            with self.assertRaises(EngineError) as err:
+                geometry.sheet_hidden_row_intervals(db, sid)
+            self.assertEqual(err.exception.body["code"], "INVALID_FORMAT")
+
+
 if __name__ == "__main__":
     unittest.main()

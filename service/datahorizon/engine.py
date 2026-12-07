@@ -1057,10 +1057,20 @@ class Workbook(CellReader):
                 from . import geometry
                 from .metadata import validate
                 row_limit = geometry.MAX_DH_OBJECTS_V10 if meta[0][0] >= 10 else geometry.MAX_DH_OBJECTS_V3
-                record_count=record_cells=chart_count=merge_count=0;chart_ids=set()
-                for count,(namespace,identifier,payload) in enumerate(db.execute("SELECT namespace,id,substr(payload,1,1048577) FROM dh_objects"),1):
+                record_count=record_cells=chart_count=merge_count=total_object_bytes=0;chart_ids=set()
+                def _reject_constant(token):
+                    raise ValueError(f"Non-standard JSON constant: {token}")
+                for count,(namespace,identifier,payload_type,raw_bytes,payload) in enumerate(db.execute(
+                        "SELECT namespace,id,typeof(payload),length(CAST(payload AS BLOB)),substr(payload,1,1048577) FROM dh_objects"),1):
                     require(count<=row_limit and time.monotonic()<=deadline,"LIMIT","Native metadata exceeds validation bounds")
-                    value=json.loads(payload)
+                    require(payload_type=="text","INVALID_FORMAT","Native metadata payload must be Text",409)
+                    require(raw_bytes<=1024*1024,"LIMIT","Native metadata payload exceeds 1 MiB")
+                    total_object_bytes+=raw_bytes
+                    require(total_object_bytes<=geometry.MAX_DH_OBJECTS_BYTES,"LIMIT","Native metadata exceeds 16 MiB")
+                    try:
+                        value=json.loads(payload,parse_constant=_reject_constant)
+                    except (ValueError,TypeError) as error:
+                        raise EngineError("INVALID_FORMAT","Invalid native metadata JSON",409) from error
                     if namespace in ("presentation","list"):validate(namespace,identifier,value,format_version=meta[0][0])
                     elif namespace=="chart":
                         require(meta[0][0]>=8,"INVALID_FORMAT","Charts require native format 8",409)
@@ -2845,10 +2855,11 @@ class Workbook(CellReader):
         self.check_operation()
         if before == item:
             return
-        require(len(self.changes)-len(self.table_record_keys)+len(self.table_field_changes)+(key not in self.changes)<=MAX_CELLS,
+        cell_change_count = sum(1 for k in self.changes if k[0] not in ("table", "chart", "dh_object"))
+        require(cell_change_count + len(self.table_field_changes) + (key not in self.changes) <= MAX_CELLS,
                 'LIMIT','Operation including generated edits exceeds 10,000 scalar fields')
         if key not in self.changes:
-            require(len(self.changes) < MAX_CELLS, "LIMIT", "Operation including Python edits exceeds 10,000 changed cells")
+            require(cell_change_count < MAX_CELLS, "LIMIT", "Operation including Python edits exceeds 10,000 changed cells")
             self.changes[key] = [before, item]
         else:
             self.changes[key][1] = item
@@ -3151,7 +3162,8 @@ class Workbook(CellReader):
                     record_projection=boolean(request.get("record_projection",False),"record_projection")
                     require(mode in ("all", "values", "formats"), "INVALID_ARGUMENT", "Unknown paste mode")
                     paste_width = max((len(row) for row in rows), default=0)
-                    skip_offsets, new_merges = geometry.prepare_paste_merges(
+                    confirm_discard = boolean(request.get("confirm_discard", False), "confirm_discard")
+                    active_rel_merges, new_merges = geometry.prepare_paste_merges(
                         self, sheet, start_row, start_col, len(rows), max(1, paste_width), mode, request.get("merges"),
                     )
                     edits = []
@@ -3159,9 +3171,7 @@ class Workbook(CellReader):
                         for dc, value in enumerate(values):
                             require(isinstance(value, dict), "INVALID_ARGUMENT", "Paste cells must be objects")
                             row, col = start_row + dr, start_col + dc
-                            if (dr, dc) in skip_offsets:
-                                if mode == "all":
-                                    edits.append({"row": row, "col": col, "clear": True})
+                            if active_rel_merges and geometry.is_covered_offset(active_rel_merges, dr, dc):
                                 continue
                             edit = {"row": row, "col": col}
                             require(mode != "all" or not value.get("source_omitted"), "INCOMPLETE_CLIPBOARD", "Use a full clipboard read, not a viewport source preview")
@@ -3197,6 +3207,11 @@ class Workbook(CellReader):
                                 edit["style"] = value.get("style", {})
                                 edit["replace_style"] = True
                             edits.append(edit)
+                    if new_merges:
+                        geometry.clear_paste_merge_covered(
+                            self, sheet, new_merges,
+                            require_confirm=(mode == "formats"), confirm_discard=confirm_discard,
+                        )
                     if edits:
                         self.apply_edit(sheet, edits, preserve_inputs=mode=="all", copied=True, check_merges=False)
                     if new_merges:

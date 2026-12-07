@@ -17,6 +17,7 @@ from .engine import (
     integer,
     rectangle,
     require,
+    sql_deadline,
     typed,
 )
 from .formula import address
@@ -25,6 +26,7 @@ from .metadata import (
     is_section_hidden,
     presentation_needs_v10,
     shift_presentation,
+    validate as validate_metadata,
 )
 
 FORMAT_VERSION = 10
@@ -49,11 +51,11 @@ DEFAULT_SHEET_PROPERTIES = {"visibility": "visible", "tab_color": None}
 
 
 def check_objects_budget(db):
-    """Enforce dh_objects row-count and aggregate-byte bounds for the workbook's format version."""
+    """Enforce dh_objects row-count and aggregate UTF-8 byte bounds for the workbook's format version."""
     version = db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     row_limit = MAX_DH_OBJECTS_V10 if version >= FORMAT_VERSION else MAX_DH_OBJECTS_V3
     count, total_bytes = db.execute(
-        "SELECT count(*), coalesce(sum(length(payload)), 0) FROM dh_objects"
+        "SELECT count(*), coalesce(sum(length(CAST(payload AS BLOB))), 0) FROM dh_objects"
     ).fetchone()
     require(
         count <= row_limit and total_bytes <= MAX_DH_OBJECTS_BYTES,
@@ -316,7 +318,7 @@ def list_merges(book, args):
             sheet_id = book.sheet(args.get("sheet", "Sheet1"))
             ranges = sheet_merges(book.db, sheet_id)
             if any(k in args for k in ("r1", "c1", "r2", "c2")):
-                r1, c1, r2, c2 = rectangle(args)
+                r1, c1, r2, c2 = rectangle(args, limit=MAX_ROWS * MAX_COLS)
                 ranges = merges_overlapping(ranges, r1, c1, r2, c2)
             return {"state": book.state(), "sheet": sheet_id, "ranges": ranges}
         finally:
@@ -341,7 +343,7 @@ def mutate(book, request):
 
 def _merge_cells(book, request):
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
-    r1, c1, r2, c2 = rectangle(request)
+    r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
     require(r2 > r1 or c2 > c1, "INVALID_ARGUMENT", "Merged range must span at least two cells")
     confirm_discard = boolean(request.get("confirm_discard", False), "confirm_discard")
     center = boolean(request.get("center", False), "center")
@@ -368,23 +370,24 @@ def _merge_cells(book, request):
 
     covered_rows = []
     populated = []
-    for row, col, source, kind, style in book.db.execute(
-        "SELECT row, col, source, kind, style FROM cells "
-        "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
-        "ORDER BY row, col",
-        (sheet_id, r1, r2, c1, c2),
-    ):
-        book.check_operation()
-        if row == r1 and col == c1:
-            continue
-        covered_rows.append((row, col))
-        require(
-            len(covered_rows) <= MAX_CELLS,
-            "LIMIT",
-            f"Merging would clear more than {MAX_CELLS:,} stored cells",
-        )
-        if source != "" or kind == "null":
-            populated.append((row, col, source, kind))
+    with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
+        for row, col, source, kind, style in book.db.execute(
+            "SELECT row, col, source, kind, style FROM cells "
+            "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+            "ORDER BY row, col",
+            (sheet_id, r1, r2, c1, c2),
+        ):
+            book.check_operation()
+            if row == r1 and col == c1:
+                continue
+            covered_rows.append((row, col))
+            require(
+                len(covered_rows) <= MAX_CELLS,
+                "LIMIT",
+                f"Merging would clear more than {MAX_CELLS:,} stored cells",
+            )
+            if source != "" or kind != "auto":
+                populated.append((row, col, source, kind))
 
     if populated and not confirm_discard:
         samples = [
@@ -392,9 +395,9 @@ def _merge_cells(book, request):
                 "row": r,
                 "col": c,
                 "cell": address(r, c),
-                "preview": (src[:80] if src else "NULL"),
+                "preview": (src[:80] if src else ("NULL" if knd == "null" else "(empty text)")),
             }
-            for r, c, src, _ in populated[:100]
+            for r, c, src, knd in populated[:100]
         ]
         raise EngineError(
             "MERGE_DISCARD_REQUIRED",
@@ -425,7 +428,7 @@ def _merge_cells(book, request):
 
 def _unmerge_cells(book, request):
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
-    r1, c1, r2, c2 = rectangle(request)
+    r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
     existing = sheet_merges(book.db, sheet_id)
     if not existing:
         return {"removed_ranges": []}
@@ -479,36 +482,68 @@ def _sheet_properties_set(book, request):
 
 
 def check_cell_targets(db, sheet_id, coords):
-    """Reject edits targeting a covered (non-anchor) cell of any merged range."""
+    """Reject edits targeting a covered (non-anchor) cell of any merged range in O((M + N) log M)."""
+    if not coords:
+        return
     ranges = sheet_merges(db, sheet_id)
     if not ranges:
         return
-    for row, col in coords:
-        hit = merge_containing(ranges, row, col)
-        if hit is not None and (row != hit[0] or col != hit[1]):
-            raise EngineError(
-                "MERGED_CELL_COVERED",
-                f"{address(row, col)} is covered by merged range "
-                f"{address(hit[0], hit[1])}:{address(hit[2], hit[3])}; edit {address(hit[0], hit[1])} instead",
-            )
+    min_r = min(r for r, _ in coords)
+    max_r = max(r for r, _ in coords)
+    min_c = min(c for _, c in coords)
+    max_c = max(c for _, c in coords)
+    relevant = merges_overlapping(ranges, min_r, min_c, max_r, max_c)
+    if not relevant:
+        return
+    # Sweep sorted coordinates against sorted disjoint merges.
+    active_cols = []  # sorted list of (c1, c2, r1, r2)
+    expire = []       # min-heap of (r2, c1, c2, r1)
+    idx = 0
+    total = len(relevant)
+    for row, col in sorted(set(coords)):
+        while idx < total and relevant[idx][0] <= row:
+            mr1, mc1, mr2, mc2 = relevant[idx]
+            idx += 1
+            if mr2 < row:
+                continue
+            pos = bisect_left(active_cols, (mc1, mc2, mr1, mr2))
+            active_cols.insert(pos, (mc1, mc2, mr1, mr2))
+            heapq.heappush(expire, (mr2, mc1, mc2, mr1))
+        while expire and expire[0][0] < row:
+            er2, ec1, ec2, er1 = heapq.heappop(expire)
+            pos = bisect_left(active_cols, (ec1, ec2, er1, er2))
+            if pos < len(active_cols) and active_cols[pos] == (ec1, ec2, er1, er2):
+                del active_cols[pos]
+        if not active_cols:
+            continue
+        pos = bisect_left(active_cols, (col + 1, 0, 0, 0)) - 1
+        if pos >= 0:
+            mc1, mc2, mr1, mr2 = active_cols[pos]
+            if mc1 <= col <= mc2 and (row != mr1 or col != mc1):
+                raise EngineError(
+                    "MERGED_CELL_COVERED",
+                    f"{address(row, col)} is covered by merged range "
+                    f"{address(mr1, mc1)}:{address(mr2, mc2)}; edit {address(mr1, mc1)} instead",
+                )
 
 
 def prepare_paste_merges(book, sheet_id, start_row, start_col, height, width, mode, source_merges=None):
     """Validate paste destination against existing merges and optional relative source merges.
 
-    Returns ``(skip_offsets, new_merges)`` where ``skip_offsets`` is a set of ``(dr, dc)`` covered
-    positions inside ``source_merges`` and ``new_merges`` is a list of absolute ``[r1, c1, r2, c2]``
-    ranges to create on ``sheet_id`` after applying cell edits.
+    Returns ``(rel_merges_active, new_merges)`` where ``rel_merges_active`` is the sorted list of
+    relative ``[dr1, dc1, dr2, dc2]`` merges that will be created (empty for ``mode == "values"``)
+    and ``new_merges`` is the corresponding list of absolute ``[r1, c1, r2, c2]`` ranges.
     """
+    require(height * width <= MAX_CELLS, "LIMIT", f"Paste extent exceeds {MAX_CELLS:,} cells")
     existing = sheet_merges(book.db, sheet_id)
     end_row = start_row + height - 1
     end_col = start_col + width - 1
     require(end_row <= MAX_ROWS and end_col <= MAX_COLS, "INVALID_ARGUMENT", "Paste destination exceeds grid bounds")
 
     rel_merges = []
-    skip_offsets = set()
     if source_merges is not None:
         require(isinstance(source_merges, list), "INVALID_ARGUMENT", "Clipboard merges must be a list")
+        require(len(source_merges) <= MAX_CELLS, "LIMIT", f"Clipboard holds more than {MAX_CELLS:,} merged ranges")
         for item in source_merges:
             require(
                 isinstance(item, list) and len(item) == 4 and all(type(x) is int for x in item),
@@ -524,11 +559,6 @@ def prepare_paste_merges(book, sheet_id, start_row, start_col, height, width, mo
             rel_merges.append([dr1, dc1, dr2, dc2])
         rel_merges.sort()
         require(_merge_ranges_disjoint(rel_merges), "INVALID_ARGUMENT", "Clipboard merges must not overlap")
-        for dr1, dc1, dr2, dc2 in rel_merges:
-            for r in range(dr1, dr2 + 1):
-                for c in range(dc1, dc2 + 1):
-                    if r != dr1 or c != dc1:
-                        skip_offsets.add((r, c))
 
     if height == 1 and width == 1 and not rel_merges:
         hit = merge_containing(existing, start_row, start_col)
@@ -538,7 +568,7 @@ def prepare_paste_merges(book, sheet_id, start_row, start_col, height, width, mo
                 f"{address(start_row, start_col)} is covered by merged range "
                 f"{address(hit[0], hit[1])}:{address(hit[2], hit[3])}; edit {address(hit[0], hit[1])} instead",
             )
-        return skip_offsets, []
+        return [], []
 
     hits = merges_overlapping(existing, start_row, start_col, end_row, end_col)
     if hits:
@@ -549,13 +579,61 @@ def prepare_paste_merges(book, sheet_id, start_row, start_col, height, width, mo
             f"overlaps merged range {address(h[0], h[1])}:{address(h[2], h[3])}",
         )
 
-    new_merges = []
     if rel_merges and mode in ("all", "formats"):
         new_merges = [
             [start_row + dr1, start_col + dc1, start_row + dr2, start_col + dc2]
             for dr1, dc1, dr2, dc2 in rel_merges
         ]
-    return skip_offsets, new_merges
+        return rel_merges, new_merges
+    return [], []
+
+
+def is_covered_offset(rel_merges, dr, dc):
+    """Return True if relative offset (dr, dc) is a covered (non-anchor) cell of any merge in ``rel_merges``."""
+    hit = merge_containing(rel_merges, dr, dc)
+    return hit is not None and (dr != hit[0] or dc != hit[1])
+
+
+def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=False, confirm_discard=False):
+    """Ensure every stored non-anchor cell inside ``new_merges`` is cleared before merges are recorded."""
+    if not new_merges:
+        return
+    covered = []
+    populated = []
+    with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
+        for r1, c1, r2, c2 in new_merges:
+            for row, col, source, kind in book.db.execute(
+                "SELECT row, col, source, kind FROM cells "
+                "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? ORDER BY row, col",
+                (sheet_id, r1, r2, c1, c2),
+            ):
+                book.check_operation()
+                if row == r1 and col == c1:
+                    continue
+                covered.append((row, col))
+                require(len(covered) <= MAX_CELLS, "LIMIT", f"Pasting merges would clear more than {MAX_CELLS:,} cells")
+                if source != "" or kind != "auto":
+                    populated.append((row, col, source, kind))
+    if require_confirm and populated and not confirm_discard:
+        samples = [
+            {
+                "row": r,
+                "col": c,
+                "cell": address(r, c),
+                "preview": (src[:80] if src else ("NULL" if knd == "null" else "(empty text)")),
+            }
+            for r, c, src, knd in populated[:100]
+        ]
+        raise EngineError(
+            "MERGE_DISCARD_REQUIRED",
+            f"Pasting merged format(s) would discard {len(populated)} populated covered cell(s); "
+            "resubmit with confirm_discard=true",
+            409,
+            discard_count=len(populated),
+            samples=samples,
+        )
+    for row, col in covered:
+        book.put(sheet_id, row, col, None)
 
 
 def apply_new_merges(book, sheet_id, new_merges):
@@ -637,6 +715,18 @@ def plan_fill_merges(db, sheet_id, r1, c1, r2, c2, mode):
             "MERGE_PARTIAL",
             f"Fill range {address(r1, c1)}:{address(r2, c2)} partially overlaps merged range "
             f"{address(seed[0], seed[1])}:{address(seed[2], seed[3])}",
+        )
+    if mode == "down" and c2 != seed[3]:
+        raise EngineError(
+            "MERGE_PARTIAL",
+            f"Fill down over merged seed {address(seed[0], seed[1])}:{address(seed[2], seed[3])} "
+            "cannot extend across adjacent columns",
+        )
+    if mode == "right" and r2 != seed[2]:
+        raise EngineError(
+            "MERGE_PARTIAL",
+            f"Fill right over merged seed {address(seed[0], seed[1])}:{address(seed[2], seed[3])} "
+            "cannot extend across adjacent rows",
         )
     mh = seed[2] - seed[0] + 1
     mw = seed[3] - seed[1] + 1
@@ -754,7 +844,7 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
     if ranges:
         new_ranges, changed = _transform_merges_axis(ranges, axis, start, count, delete)
         if changed:
-            payload = {"ranges": new_ranges} if new_ranges else None
+            payload = validate_merges({"ranges": new_ranges}) if new_ranges else None
             store_object(book, MERGE_NAMESPACE, sheet_id, MERGE_ID, payload, require_v10=True)
 
     pres = stored_object(book, "presentation", sheet_id, "view")
@@ -762,6 +852,8 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
         updated, changed, hidden_changed = shift_presentation(pres, axis, start, count, delete)
         if changed:
             need_v10 = presentation_needs_v10(updated)
+            cur_ver = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+            validate_metadata("presentation", "view", updated, format_version=10 if need_v10 else cur_ver)
             store_object(book, "presentation", sheet_id, "view", updated, require_v10=need_v10)
             if hidden_changed and axis == "row":
                 book._hidden_rows_changed = True
@@ -812,7 +904,14 @@ def sheet_hidden_row_intervals(db, sheet_id):
     ).fetchone()
     if row is None:
         return ()
-    return tuple(hidden_intervals(json.loads(row[0]), "row"))
+    raw = row[0]
+    require(isinstance(raw, str), "INVALID_FORMAT", "Presentation metadata must be Text", 409)
+    try:
+        data = json.loads(raw)
+    except ValueError as error:
+        raise EngineError("INVALID_FORMAT", "Invalid presentation metadata JSON", 409) from error
+    require(isinstance(data, dict), "INVALID_FORMAT", "Presentation metadata must be an object", 409)
+    return tuple(hidden_intervals(data, "row"))
 
 
 def is_row_manually_hidden(intervals, row_1based):
