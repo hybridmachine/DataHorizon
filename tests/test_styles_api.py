@@ -92,6 +92,14 @@ class StylesRestSdkCliTests(unittest.TestCase):
                 self.assertEqual(err.exception.status, 409)
                 self.assertEqual(err.exception.body["code"], "STALE_STATE")
 
+                # Unknown fields are rejected on /sheet-styles and sheet_styles_set (additionalProperties: false).
+                with self.assertRaises(APIError) as err:
+                    client.request(book.base + "/sheet-styles", {"sheet": "Sheet1", "bogus": 1})
+                self.assertEqual(err.exception.body["code"], "INVALID_ARGUMENT")
+                with self.assertRaises(APIError) as err:
+                    book.apply("sheet_styles_set", sheet="Sheet1", axis="row", ranges=[[1, 1]], style={"bold": True}, replace=True)
+                self.assertEqual(err.exception.body["code"], "INVALID_ARGUMENT")
+
                 # Undo / Redo works through SDK.
                 book.apply("undo")
                 self.assertEqual(book.read("Sheet1", 1, 1, 4, 5)["cells"], [])
@@ -101,12 +109,14 @@ class StylesRestSdkCliTests(unittest.TestCase):
             # Managed CLI parity: set-sheet-styles with column letters and sheet-styles read.
             def run_cli(argv, stdin_text=""):
                 out = io.StringIO()
-                with patch("sys.argv", ["datahorizon", *argv]), patch("sys.stdout", out), patch("sys.stdin", io.StringIO(stdin_text)):
+                err_out = io.StringIO()
+                with patch("sys.argv", ["datahorizon", *argv]), patch("sys.stdout", out), patch("sys.stderr", err_out), patch("sys.stdin", io.StringIO(stdin_text)):
                     try:
                         code = cli.main() or 0
                     except SystemExit as exc:
                         code = exc.code if isinstance(exc.code, int) else 0
-                return code, json.loads(out.getvalue())
+                raw = out.getvalue()
+                return code, (json.loads(raw) if raw.strip() else {})
 
             code, set_res = run_cli([
                 str(path), "set-sheet-styles", "column", "E:F",
@@ -114,6 +124,10 @@ class StylesRestSdkCliTests(unittest.TestCase):
             ])
             self.assertEqual(code, 0)
             self.assertEqual(set_res["column_ranges_count"], 2)
+
+            # Non-ASCII column tokens must be rejected, not mapped to bogus indices.
+            bad_code, _ = run_cli([str(path), "set-sheet-styles", "column", "α", "--style-json", '{"bold":true}'])
+            self.assertNotEqual(bad_code, 0)
 
             code, read_res = run_cli([str(path), "sheet-styles"])
             self.assertEqual(code, 0)

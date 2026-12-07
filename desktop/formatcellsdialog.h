@@ -257,6 +257,7 @@ public:
         connect(m_buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(m_family, &QLineEdit::textChanged, this, [this] { validate(); });
+        connect(m_size, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { validate(); });
         validate();
     }
 
@@ -357,6 +358,9 @@ private:
         const bool borderColorOk = bc.isEmpty() || isHexColor(bc);
         const auto family = m_family->text();
         const bool familyValid = family.isEmpty() || (family == family.trimmed() && !family.contains(QRegularExpression("[\\x00-\\x1f\\x7f,\\\\\"']")));
+        const double sz = m_size ? m_size->value() : 0.5;
+        const bool sizeValid = (std::abs(sz - 0.5) < 1e-6)
+            || (sz >= 1.0 && sz <= 409.0 && std::abs(sz * 2.0 - std::round(sz * 2.0)) < 1e-6);
 
         const auto fillKind = m_fillKind->currentData().toString();
         bool patternOk = true;
@@ -371,13 +375,14 @@ private:
             gradOk = isHexColor(m_gradStart->text().trimmed()) && isHexColor(m_gradEnd->text().trimmed());
         }
 
-        const bool valid = color && currency && textColor && borderColorOk && familyValid && patternOk && gradOk;
+        const bool valid = color && currency && textColor && borderColorOk && familyValid && sizeValid && patternOk && gradOk;
         m_error->setText(
             !color ? tr("Enter a background color as #RRGGBB, or leave it empty to keep existing fills.")
             : !currency ? tr("Enter three uppercase letters for the currency label, such as USD or EUR.")
             : !textColor ? tr("Enter text color as #RRGGBB.")
             : !borderColorOk ? tr("Enter border color as #RRGGBB.")
             : !familyValid ? tr("Use one font family without controls, quotes, comma or backslash.")
+            : !sizeValid ? tr("Enter font size from 1.0 to 409.0 pt in 0.5-pt steps, or 0.5 to keep existing.")
             : !patternOk ? tr("Choose a pattern and enter optional #RRGGBB colors.")
             : !gradOk ? tr("Enter #RRGGBB start and end colors for the gradient.")
             : QString());

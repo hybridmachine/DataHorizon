@@ -361,18 +361,29 @@ def _build_imported_sheet_styles(row_collector, col_collector, sheet_name, repor
     overflow = row_collector.overflow + col_collector.overflow
     payload = None
     if rows or cols:
-        while rows or cols:
-            try:
-                payload = styles_mod._compact_sheet_styles(rows, cols)
-                break
-            except EngineError:
-                overflow += 1
-                if len(rows) >= len(cols) and rows:
-                    rows.pop()
-                elif cols:
-                    cols.pop()
+        try:
+            payload = styles_mod._compact_sheet_styles(rows, cols)
+        except EngineError:
+            # Binary search the largest kept prefix across combined (rows + cols) in O(log N).
+            total = len(rows) + len(cols)
+            lo, hi = 0, total - 1
+            best = None
+            best_kept = 0
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                # Keep proportional prefixes of cols and rows (prioritizing cols first, then rows).
+                keep_cols = min(len(cols), mid)
+                keep_rows = max(0, mid - keep_cols)
+                try:
+                    cand = styles_mod._compact_sheet_styles(rows[:keep_rows], cols[:keep_cols])
+                except EngineError:
+                    hi = mid - 1
                 else:
-                    break
+                    best = cand
+                    best_kept = keep_cols + keep_rows
+                    lo = mid + 1
+            payload = best
+            overflow += total - best_kept
     if overflow:
         report.add(GEOMETRY_CATEGORY, "omitted", "sheet_styles_limit_exceeded", sheet=sheet_name, count=overflow)
     return payload

@@ -94,6 +94,14 @@ QJsonObject SheetStyles::mergeStyle(const QJsonObject &base, const QJsonObject &
                 merged.remove(QStringLiteral("border_") + side + QStringLiteral("_color"));
             }
         }
+    } else if (merged.value(QStringLiteral("border")).toString() == QLatin1String("none")) {
+        for (const auto &side : kCardinalSides) {
+            const auto edge = overlay.value(QStringLiteral("border_") + side).toString();
+            if (!edge.isEmpty() && edge != QLatin1String("none")) {
+                merged.remove(QStringLiteral("border"));
+                break;
+            }
+        }
     }
     for (const auto &side : kAllSides) {
         if (overlay.value(QStringLiteral("border_") + side).toString() == QLatin1String("none")) {

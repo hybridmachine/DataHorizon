@@ -746,11 +746,14 @@ def blocked_values(snapshots,whole):
 
 
 def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None):
-    """The <c> element of one native cell at style index `style`. Both XLSX exporters write exactly this element.
+    """The <c> element of one native cell at style index `style` (or omitted when `style is None` to inherit row/col defaults). Both XLSX exporters write exactly this element.
 
     `whole` is whole-workbook scope, where `names` are the exported sheet names and every stored formula is written
     (whole_formula_to_xlsx); a selection checks references against `bounds`."""
-    out=ET.Element("c",r=address(cell["row"],cell["col"]),s=str(style))
+    attrs={"r":address(cell["row"],cell["col"])}
+    if style is not None:
+        attrs["s"]=str(style)
+    out=ET.Element("c",**attrs)
     if cell.get("kind")=="spilled" and mode=="formulas":
         return out
     if cell["kind"]=="unmaintained" and mode=="formulas":
@@ -834,6 +837,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     report=export_report(head,snapshot,selected_mode=="formulas" and any(uses_future_prefix(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                          chart_lines(len(written),left_out))
     from .xlsx_styles import StyleTable, stylesheet
+    from .styles import SheetStylesIndex
     from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
     style_table=StyleTable(report=conversions)
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
@@ -846,6 +850,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
             root.append(prefix_el)
         data=node(root,"sheetData")
         meta_iter=iter(xlsx_iter_row_meta(geom.get("presentation"),geom.get("sheet_styles")))
+        style_idx=SheetStylesIndex(geom.get("sheet_styles")) if whole else None
         next_meta=next(meta_iter,None)
         current=None
         row=None
@@ -865,8 +870,19 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
                 else:
                     row_attrs={"r":str(r)}
                 current=r; row=node(data,"row",**row_attrs)
-            cell_style=cell.get("effective_style",cell.get("style",{})) if not whole else cell.get("style",{})
-            row.append(export_cell(cell,style_table.index(cell_style),sheet=sheet["name"],mode=selected_mode,report=conversions,
+            raw_style=cell.get("style",{})
+            if not whole:
+                cell_s=style_table.index(cell.get("effective_style",raw_style))
+            elif style_idx:
+                r_def=style_idx.row_style(r); c_def=style_idx.col_style(cell["col"])
+                if not raw_style and not (r_def and c_def):
+                    cell_s=None if (r_def or c_def) else 0
+                else:
+                    eff,_=style_idx.effective(r,cell["col"],raw_style)
+                    cell_s=style_table.index(eff)
+            else:
+                cell_s=style_table.index(raw_style)
+            row.append(export_cell(cell,cell_s,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                    whole=whole,bounds=sheet.get("range"),names=names))
         while next_meta is not None:
             estimated_row_bytes+=28

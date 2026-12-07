@@ -2,6 +2,7 @@
 """Bounded ODF 1.3 sheet interchange with explicit local formula/style translation."""
 import base64
 import io
+import math
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -22,7 +23,7 @@ from .borders import (
     ods_border_value,
     parse_ods_border_edge,
 )
-from .styles import normalize_style
+from .styles import SheetStylesIndex, normalize_style
 from .formats import numeric_spec, simple_number_style
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
@@ -283,8 +284,14 @@ class OdsStyles:
                     if key=="font_size":
                         m=re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)pt",value.strip())
                         if m:
-                            fval=float(m[1])
-                            value=int(round(fval)) if abs(fval-round(fval))<1e-6 else round(fval*2.0)/2.0
+                            try:
+                                fval=float(m[1])
+                                if math.isfinite(fval) and 1.0<=fval<=409.0:
+                                    value=int(round(fval)) if abs(fval-round(fval))<1e-6 else round(fval*2.0)/2.0
+                                else:
+                                    value=None
+                            except (ValueError,OverflowError):
+                                value=None
                         else:
                             value=None
                     try:validate_style({key:value})
@@ -300,10 +307,14 @@ class OdsStyles:
                 if margin:
                     m=re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(pt|in|cm|mm)",margin.strip())
                     if m:
-                        v,u=float(m[1]),m[2]
-                        pt=v if u=="pt" else v*72.0 if u=="in" else v*(72.0/2.54) if u=="cm" else v*(72.0/25.4)
-                        iv=int(round(pt/10.0))
-                        if 1<=iv<=250: result["indent"]=iv
+                        try:
+                            v,u=float(m[1]),m[2]
+                            pt=v if u=="pt" else v*72.0 if u=="in" else v*(72.0/2.54) if u=="cm" else v*(72.0/25.4)
+                            if math.isfinite(pt) and 0.0<=pt<=2505.0:
+                                iv=int(round(pt/10.0))
+                                if 1<=iv<=250: result["indent"]=iv
+                        except (ValueError,OverflowError):
+                            pass
             elif prop.tag==q(Y,"table-cell-properties"):
                 draw_fill=prop.get(q(DRAW_NS,"fill"))
                 if draw_fill=="gradient":
@@ -315,11 +326,18 @@ class OdsStyles:
                             gstyle=gel.get(q(DRAW_NS,"style"),"linear")
                             if gstyle in ("linear","axial"):
                                 raw_ang=gel.get(q(DRAW_NS,"angle"),"0").strip()
-                                raw_ang=raw_ang[:-3] if raw_ang.endswith("deg") else raw_ang
-                                try: ang=float(raw_ang)%360.0
-                                except ValueError: ang=0.0
-                                result["fill"]={"type":"gradient","gradient_type":"linear","degree":int(ang) if ang.is_integer() else ang,
-                                                "stops":[{"position":0.0,"color":sc.lower()},{"position":1.0,"color":ec.lower()}]}
+                                is_deg=raw_ang.endswith("deg")
+                                raw_num=raw_ang[:-3] if is_deg else raw_ang
+                                try:
+                                    ang_f=float(raw_num)
+                                    if not math.isfinite(ang_f): raise ValueError("non-finite")
+                                    # ODF 1.2 §19.112: unitless draw:angle is in tenths of a degree; "deg" is degrees.
+                                    ang=(ang_f if is_deg else ang_f/10.0)%360.0
+                                except (ValueError,OverflowError):
+                                    self.loss("style.fill","Unsupported ODS gradient fill is omitted.")
+                                else:
+                                    result["fill"]={"type":"gradient","gradient_type":"linear","degree":int(ang) if ang.is_integer() else ang,
+                                                    "stops":[{"position":0.0,"color":sc.lower()},{"position":1.0,"color":ec.lower()}]}
                             else:
                                 result["fill"]={"type":"gradient","gradient_type":"path","left":0.5,"right":0.5,"top":0.5,"bottom":0.5,
                                                 "stops":[{"position":0.0,"color":sc.lower()},{"position":1.0,"color":ec.lower()}]}
@@ -346,8 +364,10 @@ class OdsStyles:
                         cleaned=raw_rot.strip()
                         if cleaned.endswith("deg"): cleaned=cleaned[:-3]
                         try:
-                            deg=int(round(float(cleaned)))%360
-                        except ValueError:
+                            rf=float(cleaned)
+                            if not math.isfinite(rf): raise ValueError("non-finite")
+                            deg=int(round(rf))%360
+                        except (ValueError,OverflowError):
                             self.loss("style.alignment","Unsupported ODS text rotation is omitted.")
                         else:
                             if 1<=deg<=90: result["rotation"]=deg
@@ -663,7 +683,7 @@ class OdsStyleTable:
     Both ODS exporters name every cell style through one table, so the same cells in the same order get the
     same style names and data styles. More than MAX_EXPORT_STYLES distinct styles is LIMIT."""
     def __init__(self,automatic):
-        self.automatic=automatic; self.ids={}; self.numeric={}; self.gradients={}
+        self.automatic=automatic; self.ids={}; self.numeric={}; self.gradients={}; self.gradient_elements=[]
         number=node(automatic,q(N,"number-style"),**{q(Y,"name"):"N2"}); node(number,q(N,"number"),**{q(N,"decimal-places"):"2",q(N,"min-integer-digits"):"1"})
         textstyle=node(automatic,q(N,"text-style"),**{q(Y,"name"):"NT"}); node(textstyle,q(N,"text-content"))
         percentage=node(automatic,q(N,"percentage-style"),**{q(Y,"name"):"NP"})
@@ -742,18 +762,19 @@ class OdsStyleTable:
                 if len(stops)>2 and report is not None:
                     report.add("style.fill","approximated","ODS gradients support two color stops; first and last stops are written.")
                 gtype="linear" if f["gradient_type"]=="linear" else "radial"
-                ang=str(f.get("degree",0)) if gtype=="linear" else "0"
+                ang_val=f.get("degree",0) if gtype=="linear" else 0
+                ang=f"{ang_val}deg"
                 gkey=(gtype,ang,stops[0]["color"].lower(),stops[-1]["color"].lower())
                 gname=self.gradients.get(gkey)
                 if gname is None:
                     gname=f"G{len(self.gradients)}"
                     self.gradients[gkey]=gname
-                    node(automatic,q(DRAW_NS,"gradient"),**{
+                    self.gradient_elements.append(ET.Element(q(DRAW_NS,"gradient"),{
                         q(DRAW_NS,"name"):gname,q(DRAW_NS,"style"):gtype,
                         q(DRAW_NS,"start-color"):stops[0]["color"].lower(),
                         q(DRAW_NS,"end-color"):stops[-1]["color"].lower(),
                         q(DRAW_NS,"angle"):ang,
-                    })
+                    }))
                 props[q(DRAW_NS,"fill")]="gradient"
                 props[q(DRAW_NS,"fill-gradient-name")]=gname
         edge_colors=border_edge_colors(style)
@@ -795,7 +816,7 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     a formula is written with no cached value (its result was not evaluated). At whole-workbook scope a formula that
     does not translate to OpenFormula is written as its current value, or empty without one (UNTRANSLATED_FORMULA),
     and a translated formula without a current value is written without a cache (CACHE_CATEGORY)."""
-    out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name}); text_nodes=0
+    out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name} if style_name is not None else {}); text_nodes=0
     if cell.get("kind")=="spilled" and mode=="formulas":
         return out,0
     value=cell.get("value")
@@ -851,10 +872,12 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     return out,text_nodes
 
 
-def package_parts(extra=(),manifest=()):
+def package_parts(extra=(),manifest=(),*,gradients=()):
     """The styles and manifest parts of an ODS export, after its mimetype and content.xml, then the `extra` (path,
     element) parts, whose manifest entries `manifest` lists as (full path, media type)."""
-    styles=ET.Element(q(O,"document-styles"),{q(O,"version"):"1.3"}); node(styles,q(O,"styles"))
+    styles=ET.Element(q(O,"document-styles"),{q(O,"version"):"1.3"}); styles_el=node(styles,q(O,"styles"))
+    for grad in gradients:
+        styles_el.append(grad)
     listing=ET.Element(q(M,"manifest"),{q(M,"version"):"1.3"})
     for name,mime in (("/",MIME),("content.xml","text/xml"),("styles.xml","text/xml"),*manifest):
         node(listing,q(M,"file-entry"),**{q(M,"full-path"):name,q(M,"media-type"):mime})
@@ -909,6 +932,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         table=node(spreadsheet,q(T,"table"),**table_attrs)
         for col_el in ods_column_elements(layout_styles,pres,sheet_styles=geom.get("sheet_styles"),cell_styles=style_table,report=conversions): table.append(col_el)
         row_meta=OdsRowMetaHelper(pres,geom.get("sheet_styles"))
+        style_idx=SheetStylesIndex(geom.get("sheet_styles")) if whole else None
         merge_tracker=OdsMergeTracker(geom.get("merges"))
         # A chart frame sits in its anchor cell, which may hold no stored cell (or be on a sheet without cells).
         placed={}
@@ -953,8 +977,19 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                     cell=row_stored.get(col)
                     if cell is None: out=ET.Element(q(T,"table-cell"))
                     else:
-                        cell_style=cell.get("effective_style",cell.get("style",{})) if not whole else cell.get("style",{})
-                        out,whitespace=export_ods_cell(cell,style_table.name(cell_style,report=conversions),sheet=sheet["name"],mode=selected_mode,report=conversions,
+                        raw_style=cell.get("style",{})
+                        if not whole:
+                            sname=style_table.name(cell.get("effective_style",raw_style),report=conversions)
+                        elif style_idx:
+                            r_def=style_idx.row_style(row); c_def=style_idx.col_style(col)
+                            if not raw_style and not (r_def and c_def):
+                                sname=None if (r_def or c_def) else style_table.name({},report=conversions)
+                            else:
+                                eff,_=style_idx.effective(row,col,raw_style)
+                                sname=style_table.name(eff,report=conversions)
+                        else:
+                            sname=style_table.name(raw_style,report=conversions)
+                        out,whitespace=export_ods_cell(cell,sname,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                                        whole=whole,bounds=sheet.get("range"),names=names)
                         text_nodes+=whitespace
                         require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
@@ -982,7 +1017,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("mimetype",MIME,compress_type=zipfile.ZIP_STORED)
         # The chart objects count against the expanded size with every other part.
-        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest)]]
+        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest,gradients=style_table.gradient_elements)]]
         require(sum(len(data) for _,data in parts)<=16*1024*1024,"LIMIT","Expanded ODS export exceeds 16 MiB")
         for name,data in parts: archive.writestr(name,data)
     result={"file_base64":base64.b64encode(output.getvalue()).decode(),"state":snapshot["state"],"report":report+conversions.lines(),

@@ -513,6 +513,8 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
     emit(f'<worksheet xmlns="{S}" xmlns:r="{R}">' if drawing else f'<worksheet xmlns="{S}">')
     prefix = xlsx_sheet_prefix_xml(geom, style_table=context["styles"])
     if prefix: emit(prefix)
+    from .styles import SheetStylesIndex
+    style_idx = SheetStylesIndex(geom.get("sheet_styles"))
     meta_iter = iter(xlsx_iter_row_meta(geom.get("presentation"), geom.get("sheet_styles")))
     next_meta = next(meta_iter, None)
     opened_data = False
@@ -554,7 +556,18 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
                 context["report"].add(FORMULA_DISPLAY_CATEGORY, "approximated", FORMULA_DISPLAY_DETAIL,
                                       sheet=name, cell=address(cell["row"], cell["col"]))
                 context["unevaluated"] += 1
-        element = export_cell(cell, context["styles"].index(cell.get("style", {})), sheet=name, mode="formulas",
+        raw_style = cell.get("style", {})
+        if style_idx:
+            r_def = style_idx.row_style(r)
+            c_def = style_idx.col_style(cell["col"])
+            if not raw_style and not (r_def and c_def):
+                cell_s = None if (r_def or c_def) else 0
+            else:
+                eff, _ = style_idx.effective(r, cell["col"], raw_style)
+                cell_s = context["styles"].index(eff)
+        else:
+            cell_s = context["styles"].index(raw_style)
+        element = export_cell(cell, cell_s, sheet=name, mode="formulas",
                               report=context["report"], whole=True, names=context["names"])
         emit(ET.tostring(element, encoding="unicode"))
     if current is not None: emit("</row>")

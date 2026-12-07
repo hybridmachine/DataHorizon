@@ -2122,7 +2122,7 @@ void MainWindow::fitVisibleWrappedRows() {
             const auto index=m_model->index(row,col);
             if(!m_model->loaded(index)) continue;
             loaded=true;
-            if(!m_model->cell(index)["style"].toObject()["wrap"].toBool()) continue;
+            if(!m_model->effectiveStyle(index)["wrap"].toBool()) continue;
             const QFontMetrics metrics(qvariant_cast<QFont>(m_model->data(index,Qt::FontRole)));
             const auto bounds=metrics.boundingRect(QRect(0,0,qMax(1,m_frozenTop->sectionSize(true,col)-8),0),Qt::TextWordWrap,
                                                   m_model->data(index).toString());
@@ -6565,7 +6565,7 @@ void MainWindow::showFormatCells() {
 void MainWindow::adjustDecimals(int change) {
     if(m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool())return;
     if(m_address->isModified() || !m_model->loaded(m_grid->currentIndex())){issue("Finish address entry and wait for the active cell before adjusting decimals.");return;}
-    auto range=selectedRange();if(range.isEmpty())return;const auto target=targetContext(range);const auto current=QPersistentModelIndex(m_grid->currentIndex());const auto style=m_model->cell(current)["style"].toObject();const auto mode=style["format"].toString();const bool configurable=QStringList{"number","percent","currency"}.contains(mode) || (mode.isEmpty() && (style.contains("decimals") || style.contains("grouping")));const int places=configurable?style["decimals"].toInt(2):2;const int next=qBound(0,places+change,15);
+    auto range=selectedRange();if(range.isEmpty())return;const auto target=targetContext(range);const auto current=QPersistentModelIndex(m_grid->currentIndex());const auto style=m_model->effectiveStyle(current);const auto mode=style["format"].toString();const bool configurable=QStringList{"number","percent","currency"}.contains(mode) || (mode.isEmpty() && (style.contains("decimals") || style.contains("grouping")));const int places=configurable?style["decimals"].toInt(2):2;const int next=qBound(0,places+change,15);
     captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target) || current!=m_grid->currentIndex())return;
     format({{"decimals",next}},target);
 }

@@ -99,7 +99,12 @@ def _encoded(value):
 
 
 def _is_finite_number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _validate_color(value, label="color"):
@@ -232,18 +237,25 @@ def style_needs_v11(style):
     return False
 
 
-def normalize_style(style):
+def normalize_style(style, *, strip_defaults=True):
     """Return a canonical validated copy of ``style`` (preserving backward-compatible keys)."""
     validate_style(style)
     out = dict(style)
     if "font_size" in out:
         fs = float(out["font_size"])
         out["font_size"] = int(round(fs)) if abs(fs - round(fs)) < 1e-9 else round(fs * 2.0) / 2.0
+    for color_key in ("background", "text_color", "border_color",
+                      *(f"border_{s}_color" for s in ALL_BORDER_SIDES)):
+        if color_key in out and isinstance(out[color_key], str):
+            out[color_key] = out[color_key].lower()
     if "fill" in out:
         fill = out["fill"]
         kind = fill["type"]
         if kind == "none":
-            out.pop("fill")
+            if strip_defaults:
+                out.pop("fill")
+            else:
+                out["fill"] = {"type": "none"}
         elif kind == "pattern":
             if fill["pattern"] == "solid":
                 out.pop("fill")
@@ -270,36 +282,32 @@ def normalize_style(style):
                 for s in fill["stops"]
             ]
             out["fill"] = norm_fill
-    if out.get("vertical_text") is False and "vertical_text" in out:
-        out.pop("vertical_text")
-    if out.get("rotation") == 0 and "rotation" in out:
-        out.pop("rotation")
-    if out.get("indent") == 0 and "indent" in out:
-        out.pop("indent")
-    if out.get("underline") == "none":
-        out.pop("underline")
-    if out.get("vert_align") == "baseline":
-        out.pop("vert_align")
-    if out.get("strike") is False:
-        out.pop("strike")
-    if out.get("shrink_to_fit") is False:
-        out.pop("shrink_to_fit")
+    if strip_defaults:
+        if out.get("vertical_text") is False and "vertical_text" in out:
+            out.pop("vertical_text")
+        if out.get("rotation") == 0 and "rotation" in out:
+            out.pop("rotation")
+        if out.get("indent") == 0 and "indent" in out:
+            out.pop("indent")
+        if out.get("underline") == "none":
+            out.pop("underline")
+        if out.get("vert_align") == "baseline":
+            out.pop("vert_align")
+        if out.get("strike") is False:
+            out.pop("strike")
+        if out.get("shrink_to_fit") is False:
+            out.pop("shrink_to_fit")
     for side in ALL_BORDER_SIDES:
         if out.get(f"border_{side}") == "none":
-            out.pop(f"border_{side}_color", None)
-    if out.get("border") == "none":
-        out.pop("border_color", None)
-        for side in SIDES:
-            out.pop(f"border_{side}", None)
             out.pop(f"border_{side}_color", None)
     return out
 
 
-def patch_style(base, patch, *, replace=False):
+def patch_style(base, patch, *, replace=False, preserve_resets=False):
     """Apply validated ``patch`` onto ``base`` style respecting mutual-exclusion and border rules."""
     validate_style(patch)
     if replace:
-        return normalize_style(patch)
+        return normalize_style(patch, strip_defaults=not preserve_resets)
     merged = dict(base or {})
     # Border shorthand resets cardinal edges (and color on border='none').
     if "border" in patch:
@@ -309,6 +317,9 @@ def patch_style(base, patch, *, replace=False):
             merged.pop("border_color", None)
             for key in _CARDINAL_COLOR_KEYS:
                 merged.pop(key, None)
+    elif merged.get("border") == "none":
+        if any(patch.get(k) not in (None, "none") for k in _CARDINAL_BORDER_KEYS):
+            merged.pop("border", None)
     for side in ALL_BORDER_SIDES:
         if patch.get(f"border_{side}") == "none":
             merged.pop(f"border_{side}_color", None)
@@ -317,7 +328,7 @@ def patch_style(base, patch, *, replace=False):
         merged.pop("fill", None)
     if "fill" in patch:
         merged.pop("background", None)
-        if patch["fill"].get("type") == "none":
+        if patch["fill"].get("type") == "none" and not preserve_resets:
             merged.pop("fill", None)
     # Rotation vs vertical_text mutual exclusion.
     if patch.get("vertical_text") is True:
@@ -326,18 +337,18 @@ def patch_style(base, patch, *, replace=False):
         merged.pop("vertical_text", None)
 
     merged.update(patch)
-    return normalize_style(merged)
+    return normalize_style(merged, strip_defaults=not preserve_resets)
 
 
 def merge_effective_style(col_style, row_style, cell_style):
     """Compute effective style: column default -> row default -> cell style."""
     if not col_style and not row_style:
-        return dict(cell_style) if cell_style else {}
+        return normalize_style(cell_style, strip_defaults=True) if cell_style else {}
     effective = dict(col_style) if col_style else {}
     if row_style:
-        effective = patch_style(effective, row_style, replace=False)
+        effective = patch_style(effective, row_style, replace=False, preserve_resets=False)
     if cell_style:
-        effective = patch_style(effective, cell_style, replace=False)
+        effective = patch_style(effective, cell_style, replace=False, preserve_resets=False)
     return effective
 
 
@@ -496,7 +507,7 @@ def apply_sheet_styles_patch(current_payload, axis, ranges, style, *, replace_st
         base = existing[ex_idx][2] if (ex_idx < len(existing) and existing[ex_idx][0] <= seg_s <= existing[ex_idx][1]) else None
         in_target = tg_idx < len(targets) and targets[tg_idx][0] <= seg_s <= targets[tg_idx][1]
         if in_target:
-            new_style = patch_style(base, style, replace=replace_style)
+            new_style = patch_style(base, style, replace=replace_style, preserve_resets=(axis == "row" and bool(cur_cols)))
             if new_style:
                 updated.append((seg_s, seg_e, new_style))
         elif base:
@@ -657,6 +668,9 @@ def sheet_styles_index(db, sheet_id):
 
 def read_sheet_styles(book, sheet, args):
     """State-checked read of all row/column default styles for one sheet."""
+    _require(isinstance(args, dict), "INVALID_ARGUMENT", "Sheet styles request must be a JSON object")
+    extra = set(args) - {"sheet", "expected_state"}
+    _require(not extra, "INVALID_ARGUMENT", f"Unsupported sheet-styles request field(s): {', '.join(sorted(extra))}")
     with book.lock:
         book.refresh()
         book.db.execute("BEGIN")
@@ -686,6 +700,11 @@ def mutate(book, request):
     from . import geometry
     action = request["action"]
     _require(action == "sheet_styles_set", "UNSUPPORTED_OPERATION", f"Unknown style action: {action}")
+    extra = set(request) - {
+        "operation_id", "expected_state", "action", "label",
+        "sheet", "axis", "ranges", "style", "replace_style",
+    }
+    _require(not extra, "INVALID_ARGUMENT", f"Unsupported sheet_styles_set field(s): {', '.join(sorted(extra))}")
     sid = book.sheet(request.get("sheet", "Sheet1"))
     axis = request.get("axis")
     ranges = request.get("ranges")

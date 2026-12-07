@@ -7,9 +7,9 @@
 #include <QCache>
 #include <QColor>
 #include <QFontMetricsF>
+#include <QImage>
 #include <QJsonArray>
 #include <QLinearGradient>
-#include <QPixmap>
 #include <QRadialGradient>
 #include <QStyle>
 #include <QTableView>
@@ -19,8 +19,8 @@
 
 namespace {
 
-QPixmap buildPatternTile(const QString &pattern, const QColor &fg, const QColor &bg) {
-    QPixmap pm(8, 8);
+QImage buildPatternTile(const QString &pattern, const QColor &fg, const QColor &bg) {
+    QImage pm(8, 8, QImage::Format_ARGB32_Premultiplied);
     pm.fill(bg.isValid() ? bg : Qt::transparent);
     QPainter p(&pm);
     p.setPen(QPen(fg, 1));
@@ -97,13 +97,13 @@ QPixmap buildPatternTile(const QString &pattern, const QColor &fg, const QColor 
     return pm;
 }
 
-QPixmap cachedPatternTile(const QString &pattern, const QColor &fg, const QColor &bg) {
-    static QCache<QString, QPixmap> cache(256);
+QImage cachedPatternTile(const QString &pattern, const QColor &fg, const QColor &bg) {
+    static QCache<QString, QImage> cache(256);
     const QString key = pattern + QLatin1Char('|') + fg.name(QColor::HexArgb) + QLatin1Char('|') + bg.name(QColor::HexArgb);
-    if (auto *pm = cache.object(key)) return *pm;
-    auto *pm = new QPixmap(buildPatternTile(pattern, fg, bg));
-    QPixmap copy = *pm;
-    cache.insert(key, pm, 1);
+    if (auto *img = cache.object(key)) return *img;
+    auto *img = new QImage(buildPatternTile(pattern, fg, bg));
+    QImage copy = *img;
+    cache.insert(key, img, 1);
     return copy;
 }
 
@@ -260,10 +260,11 @@ void paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &styl
                 return;
             }
             const QColor effectiveFg = fg.isValid() ? fg : QColor(Qt::black);
-            const QPixmap tile = cachedPatternTile(pattern, effectiveFg, bg);
+            const QImage tile = cachedPatternTile(pattern, effectiveFg, bg);
             painter->save();
             painter->setClipRect(rect);
-            painter->drawTiledPixmap(rect, tile);
+            painter->setBrushOrigin(rect.topLeft());
+            painter->fillRect(rect, QBrush(tile));
             painter->restore();
             return;
         }
@@ -348,7 +349,7 @@ void paintCellContent(QPainter *painter,
     painter->setClipRect(option.rect);
 
     const bool selected = (option.state & QStyle::State_Selected) != 0;
-    const QJsonObject item = index.data(SheetModel::CellRole).toJsonObject();
+    QJsonObject item = index.data(SheetModel::CellRole).toJsonObject();
     QString text = index.data(Qt::DisplayRole).toString();
     QJsonObject textStyle = style;
 
@@ -383,6 +384,7 @@ void paintCellContent(QPainter *painter,
                     anchorCol = c;
                     text = pText;
                     textStyle = pStyle;
+                    item = probe.data(SheetModel::CellRole).toJsonObject();
                     break;
                 }
             }

@@ -589,7 +589,7 @@ def main():
                             parts=spec.split(':')
                             if len(parts)>2:raise ValueError(f'Invalid range {spec!r}')
                             def _axis_idx(tok):
-                                if args.axis=='column' and tok.isalpha():
+                                if args.axis=='column' and tok.isascii() and tok.isalpha():
                                     val=0
                                     for ch in tok.upper(): val=val*26+(ord(ch)-ord('A')+1)
                                     return val

@@ -130,6 +130,15 @@ private slots:
         }
         QVERIFY(sawRed);
         QVERIFY(sawGreen);
+
+        // Diagonal borders must NOT inherit cardinal border_color (Finding #9).
+        const QImage diagNoInherit = render(QJsonObject{
+            {"border", "box"},
+            {"border_color", "#ff0000"},
+            {"border_diagonal_down", "thin"}
+        });
+        // Center pixel of the cell lies on the diagonal and must be black (default), not red.
+        QCOMPARE(diagNoInherit.pixelColor(50, 20), QColor(Qt::black));
     }
 
     void fillPatternsAndGradientsRender() {
@@ -253,6 +262,12 @@ private slots:
         QVERIFY(!dialog.findChild<QSpinBox *>("cellRotation")->isEnabled());
         QVERIFY(dialog.patch()["vertical_text"].toBool());
         QVERIFY(!dialog.patch().contains("rotation"));
+
+        // Font size in (0.5, 1.0) is rejected rather than silently dropped (Finding #14).
+        dialog.findChild<QDoubleSpinBox *>("fontSize")->setValue(0.8);
+        QVERIFY(!dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->isEnabled());
+        dialog.findChild<QDoubleSpinBox *>("fontSize")->setValue(10.5);
+        QVERIFY(dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->isEnabled());
     }
 
     void wholeRowAndColumnFormattingUsesSheetStylesAndUndoes() {

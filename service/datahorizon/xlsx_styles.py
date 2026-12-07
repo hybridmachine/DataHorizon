@@ -190,8 +190,8 @@ class XlsxStyles:
         main = f"{{{self.ns.main}}}"
         base_align = base_xf.find(f"{main}alignment") if base_xf is not None else None
         cell_align = xf.find(f"{main}alignment")
-        if xf.get("applyAlignment") in ("0", "false") and base_align is not None:
-            align_attrib = dict(base_align.attrib)
+        if xf.get("applyAlignment") in ("0", "false"):
+            align_attrib = dict(base_align.attrib) if base_align is not None else None
         elif cell_align is not None and base_align is not None:
             align_attrib = {**base_align.attrib, **cell_align.attrib}
         elif cell_align is not None:

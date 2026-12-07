@@ -10,16 +10,18 @@
 
 namespace detail {
 
-inline QColor resolveBorderColor(const QJsonObject &style, const QString &sideKey, const QColor &fallback) {
+inline QColor resolveBorderColor(const QJsonObject &style, const QString &sideKey, const QColor &fallback, bool allowSharedFallback = true) {
     const QString specific = style.value(sideKey + QStringLiteral("_color")).toString();
     if (!specific.isEmpty()) {
         const QColor c(specific);
         if (c.isValid()) return c;
     }
-    const QString shared = style.value(QStringLiteral("border_color")).toString();
-    if (!shared.isEmpty()) {
-        const QColor c(shared);
-        if (c.isValid()) return c;
+    if (allowSharedFallback) {
+        const QString shared = style.value(QStringLiteral("border_color")).toString();
+        if (!shared.isEmpty()) {
+            const QColor c(shared);
+            if (c.isValid()) return c;
+        }
     }
     return fallback;
 }
@@ -151,7 +153,7 @@ inline void paintCellBorders(QPainter *painter, const QRect &rect, const QJsonOb
         const QString key = down ? QStringLiteral("border_diagonal_down") : QStringLiteral("border_diagonal_up");
         const QString edge = style.value(key).toString(QStringLiteral("none"));
         if (edge.isEmpty() || edge == QLatin1String("none")) continue;
-        detail::drawDiagonalEdge(painter, rect, down, edge, detail::resolveBorderColor(style, key, color));
+        detail::drawDiagonalEdge(painter, rect, down, edge, detail::resolveBorderColor(style, key, color, false));
     }
     painter->restore();
 }

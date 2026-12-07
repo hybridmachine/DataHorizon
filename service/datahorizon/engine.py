@@ -467,7 +467,7 @@ def edited(item, edit, *, preserve_inputs=False, copied=False, default_style=Non
             if "decimals" not in style:
                 current=numeric_spec(item["style"]);style={**style,"decimals":current[1] if current else 2}
             style={**style,"format":"percent" if item["style"].get("format") in ("percent","percent2") else "currency" if item["style"].get("format")=="currency" else "number"}
-        item["style"] = patch_style(item["style"], style, replace=bool(edit.get("replace_style")))
+        item["style"] = patch_style(item["style"], style, replace=bool(edit.get("replace_style")), preserve_resets=bool(default_style))
     eff_style = item["style"] if not default_style else patch_style(default_style, item["style"], replace=False)
     # Text format affects subsequent entry, never retypes an existing
     # number/formula merely because its presentation changed.

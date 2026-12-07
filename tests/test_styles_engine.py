@@ -273,6 +273,47 @@ class FormatV11AndSheetStylesEngineTests(unittest.TestCase):
             self.assertEqual(by_row[2]["effective_style"], {"format": "fixed2"})
             self.assertEqual(by_row[3]["display"], "3.00")
 
+    def test_border_none_subsequent_edge_and_cascade_resets(self):
+        # Adding a cardinal edge after border='none' must not be wiped out.
+        cleared = styles.patch_style({"border": "box"}, {"border": "none"})
+        self.assertEqual(cleared, {"border": "none"})
+        readded = styles.patch_style(cleared, {"border_top": "thin"})
+        self.assertEqual(readded, {"border_top": "thin"})
+        self.assertEqual(styles.merge_effective_style({"border": "none"}, None, {"border_top": "thin"}), {"border_top": "thin"})
+
+        # Hex colors canonicalize to lowercase across all direct color fields.
+        norm = styles.normalize_style({
+            "background": "#AABBCC",
+            "text_color": "#112233",
+            "border_color": "#FF00AA",
+            "border_left": "thin",
+            "border_left_color": "#00FF88",
+        })
+        self.assertEqual(norm["background"], "#aabbcc")
+        self.assertEqual(norm["border_color"], "#ff00aa")
+        self.assertEqual(norm["border_left_color"], "#00ff88")
+
+        # Huge integers raise EngineError("INVALID_STYLE"), never OverflowError.
+        with self.assertRaises(EngineError) as err:
+            styles.validate_style({"font_size": 10**400})
+        self.assertEqual(err.exception.body["code"], "INVALID_STYLE")
+
+        # Cell-level reset values override inherited column defaults.
+        with closing(Workbook(self.path, create=True)) as book:
+            mutate(book, "sheet_styles_set", sheet="Sheet1", axis="column", ranges=[[1, 1]],
+                   style={"underline": "single", "strike": True, "background": "#ffee00", "rotation": 45})
+            mutate(book, "edit", cells=[{
+                "row": 1, "col": 1, "source": "Override",
+                "style": {"underline": "none", "strike": False, "fill": {"type": "none"}, "rotation": 0},
+            }])
+            c = book.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"][0]
+            eff = c["effective_style"]
+            self.assertNotIn("underline", eff)
+            self.assertNotIn("strike", eff)
+            self.assertNotIn("background", eff)
+            self.assertNotIn("fill", eff)
+            self.assertNotIn("rotation", eff)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -235,6 +235,105 @@ class OdsV11StyleInterchangeTests(unittest.TestCase):
                 self.assertEqual(s2["fill"]["stops"][0]["color"], "#112233")
                 self.assertEqual(s2["fill"]["stops"][1]["color"], "#ddeeff")
 
+    def test_whole_workbook_export_preserves_row_col_defaults_for_excel_and_calc(self):
+        """Populated cells without overrides omit s/table:style-name; partial overrides emit merged effective style."""
+        import xml.etree.ElementTree as ET
+        import zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            wb_path = Path(tmp) / "defaults.dhwb"
+            xlsx_path = Path(tmp) / "defaults.xlsx"
+            ods_path = Path(tmp) / "defaults.ods"
+            with closing(Workbook(wb_path, create=True)) as book:
+                book.mutate({
+                    "action": "sheet_styles_set", "sheet": "Sheet1", "axis": "column", "ranges": [[1, 1]],
+                    "style": {"background": "#eef2ff", "bold": True},
+                    "expected_state": book.state(), "operation_id": "op1",
+                })
+                book.mutate({
+                    "action": "edit", "sheet": "Sheet1",
+                    "cells": [
+                        {"row": 1, "col": 1, "source": "Inherits"},
+                        {"row": 2, "col": 1, "source": "Override", "style": {"italic": True}},
+                    ],
+                    "expected_state": book.state(), "operation_id": "op2",
+                })
+                with book.stream_workbook() as sheets_iter:
+                    xlsx_stream.write_workbook(xlsx_path, sheets_iter, ConversionReport(), lambda *_: None)
+                with book.stream_workbook() as sheets_iter:
+                    ods_stream.write_workbook(ods_path, sheets_iter, ConversionReport(), lambda *_: None)
+
+            with zipfile.ZipFile(xlsx_path) as zf:
+                s1 = ET.fromstring(zf.read("xl/worksheets/sheet1.xml"))
+                styles_root = ET.fromstring(zf.read("xl/styles.xml"))
+            ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+            by_ref = {c.get("r"): c for c in s1.findall(f".//{ns}c")}
+            # A1 has empty stored style inside styled column A -> s attribute omitted so Excel inherits <col style>.
+            self.assertNotIn("s", by_ref["A1"].attrib)
+            # A2 has partial override (italic) -> emits merged style (bold + italic + background).
+            self.assertIn("s", by_ref["A2"].attrib)
+            from datahorizon.xlsx_styles import XlsxStyles
+            with zipfile.ZipFile(xlsx_path) as zf:
+                xs = XlsxStyles(zf, "xl/styles.xml", report=ConversionReport())
+                a2_style = xs.style(by_ref["A2"].get("s"))
+            self.assertTrue(a2_style.get("bold"))
+            self.assertTrue(a2_style.get("italic"))
+            self.assertEqual(a2_style.get("background"), "#eef2ff")
+
+            with zipfile.ZipFile(ods_path) as zf:
+                content = ET.fromstring(zf.read("content.xml"))
+            t_ns = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+            rows_el = content.findall(f".//{t_ns}table-row")
+            a1_cell = rows_el[0].find(f"{t_ns}table-cell")
+            a2_cell = rows_el[1].find(f"{t_ns}table-cell")
+            self.assertNotIn(f"{t_ns}style-name", a1_cell.attrib)
+            self.assertIn(f"{t_ns}style-name", a2_cell.attrib)
+
+    def test_xlsx_apply_alignment_zero_and_ods_nonfinite_fuzz(self):
+        from datahorizon.ods import OdsStyles, O, Y, F, DRAW_NS, q
+        from datahorizon.xlsx_styles import XlsxStyles
+        from xlsx_builder import workbook_bytes
+        import io
+        import xml.etree.ElementTree as ET
+        import zipfile
+        # XLSX applyAlignment="0" with no base <alignment> ignores cell <alignment>.
+        styles_xml = (
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+            '<cellXfs count="2">'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="0">'
+            '<alignment horizontal="center" wrapText="1"/></xf>'
+            '</cellXfs></styleSheet>'
+        )
+        data = workbook_bytes({"Sheet1": '<row r="1"><c r="A1" s="1"><v>1</v></c></row>'}, styles_xml=styles_xml)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            xs = XlsxStyles(zf, "xl/styles.xml", report=ConversionReport())
+            s = xs.style("1")
+            self.assertNotIn("align", s)
+            self.assertNotIn("wrap", s)
+
+        # ODS non-finite / overflow numeric attributes do not raise OverflowError or INVALID_STYLE.
+        root = ET.Element(q(O, "document-content"))
+        ET.SubElement(root, q(DRAW_NS, "gradient"), {
+            q(DRAW_NS, "name"): "GBad", q(DRAW_NS, "style"): "linear",
+            q(DRAW_NS, "start-color"): "#112233", q(DRAW_NS, "end-color"): "#445566",
+            q(DRAW_NS, "angle"): "nan",
+        })
+        st = ET.SubElement(root, q(Y, "style"), {q(Y, "name"): "SBad", q(Y, "family"): "table-cell"})
+        ET.SubElement(st, q(Y, "text-properties"), {q(F, "font-size"): ("9" * 400) + "pt"})
+        ET.SubElement(st, q(Y, "paragraph-properties"), {q(F, "margin-left"): ("9" * 400) + "pt"})
+        ET.SubElement(st, q(Y, "table-cell-properties"), {
+            q(DRAW_NS, "fill"): "gradient", q(DRAW_NS, "fill-gradient-name"): "GBad",
+            q(Y, "rotation-angle"): "inf",
+        })
+        rep = ConversionReport()
+        parsed = OdsStyles([root], report=rep).style("SBad")
+        self.assertEqual(parsed, {})
+        self.assertTrue(rep.entries())
+
 
 if __name__ == "__main__":
     unittest.main()

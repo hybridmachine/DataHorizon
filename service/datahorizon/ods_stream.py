@@ -361,7 +361,9 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None):
     if t_style: table_attrs[q(T, "style-name")] = t_style
     opening = _markup(ET.Element(TABLE, table_attrs))
     col_elements = ods_column_elements(layout_styles, pres, sheet_styles=geom.get("sheet_styles"), cell_styles=context["styles"], report=context["report"])
+    from .styles import SheetStylesIndex
     row_meta = OdsRowMetaHelper(pres, geom.get("sheet_styles"))
+    style_idx = SheetStylesIndex(geom.get("sheet_styles"))
     merge_tracker = OdsMergeTracker(geom.get("merges"))
 
     placed = {}
@@ -503,7 +505,18 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None):
         progress.cell(name)
         if sc_idx < len(special_cols) and special_cols[sc_idx] == col:
             sc_idx += 1
-        element, _ = export_ods_cell(cell, context["styles"].name(cell.get("style", {}), report=context["report"]), sheet=name, mode="formulas",
+        raw_style = cell.get("style", {})
+        if style_idx:
+            r_def = style_idx.row_style(row)
+            c_def = style_idx.col_style(col)
+            if not raw_style and not (r_def and c_def):
+                sname = None if (r_def or c_def) else context["styles"].name({}, report=context["report"])
+            else:
+                eff, _ = style_idx.effective(row, col, raw_style)
+                sname = context["styles"].name(eff, report=context["report"])
+        else:
+            sname = context["styles"].name(raw_style, report=context["report"])
+        element, _ = export_ods_cell(cell, sname, sheet=name, mode="formulas",
                                      report=context["report"], whole=True, names=context["names"], caches=False)
         # A formula that does not translate is written empty (reported by export_ods_cell), so only a written
         # formula counts and lacks a cache.
@@ -606,7 +619,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                     while chunk := source.read(1024*1024):
                         part.write(chunk)
                         checkpoint(progress.cells, "Writing workbook")
-                for part_name, root in package_parts(extra_parts, extra_manifest):
+                for part_name, root in package_parts(extra_parts, extra_manifest, gradients=context["styles"].gradient_elements):
                     data = xml(root)
                     expanded.charge(len(data))
                     archive.writestr(part_name, data)

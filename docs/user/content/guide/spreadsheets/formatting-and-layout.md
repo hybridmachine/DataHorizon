@@ -26,7 +26,7 @@ Open **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) or use
 
 ## Whole-Row & Whole-Column Default Styles
 
-When you select one or more **whole rows** or **whole columns** (by clicking or dragging row/column headers) and apply formatting—via **Format Cells…**, Command Band **Bold / Italic / Underline / Strikethrough / Fill / Borders**, or **Clear formatting**—DataHorizon updates the sheet's compact RLE default styles (`sheet_styles`) in $O(\log K)$ metadata rather than enumerating individual cell edits.
+When you select one or more **whole rows** or **whole columns** (by clicking or dragging row/column headers) and apply formatting—via **Format Cells…**, Command Band **Bold / Italic / Underline / Strikethrough / Fill / Borders**, or **Clear formatting**—DataHorizon updates the sheet's compact RLE default styles (`sheet_styles`) in `O(log K)` metadata rather than enumerating individual cell edits.
 
 - Safe and instant even on 1,000,000-row columns (never blocked by the 10,000-cell direct edit limit).
 - Effective styles cascade property-by-property: **column default → row default → explicit cell style**. Existing cell-level overrides continue to win until cleared.

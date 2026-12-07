@@ -51,7 +51,7 @@ PYTHONPATH=service python3 -m datahorizon.cli /tmp/charts.dhwb charts render CHA
 # Merge cells, set tab color, and format whole columns/rows with default styles
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb merge A1:C1 --center
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-tab-color Sheet1 "#2563EB"
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set-sheet-styles column A:B --style '{"bold":true,"background":"#f1f5f9"}'
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set-sheet-styles column A:B --style-json '{"bold":true,"background":"#f1f5f9"}'
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-styles --sheet Sheet1
 
 # Reconcile an operation receipt by ID

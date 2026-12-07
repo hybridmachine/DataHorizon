@@ -547,11 +547,9 @@ def _verify_ods_styles_xml(ods_path: Path) -> dict:
     with zipfile.ZipFile(ods_path) as zf:
         styles_xml = ET.fromstring(zf.read("styles.xml"))
         content_xml = ET.fromstring(zf.read("content.xml"))
-    gradients = (
-        styles_xml.findall(f".//{{{ODS_DRAW_NS}}}gradient")
-        + content_xml.findall(f".//{{{ODS_DRAW_NS}}}gradient")
-    )
-    assert len(gradients) >= 1, "Expected <draw:gradient> in ODS styles.xml or content.xml"
+    gradients = styles_xml.findall(f".//{{{ODS_DRAW_NS}}}gradient")
+    assert len(gradients) >= 1, "Expected <draw:gradient> in ODS styles.xml <office:styles>"
+    assert all(g.attrib.get(f"{{{ODS_DRAW_NS}}}angle", "").endswith("deg") for g in gradients)
     cell_props = content_xml.findall(f".//{{{ODS_STYLE_NS}}}table-cell-properties")
     assert any(f"{{{ODS_STYLE_NS}}}diagonal-tl-br" in cp.attrib for cp in cell_props)
     assert any(f"{{{ODS_STYLE_NS}}}rotation-angle" in cp.attrib for cp in cell_props)
