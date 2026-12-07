@@ -476,12 +476,14 @@ def openapi():
             "a source_path that is not an absolute path to an existing regular file is INVALID_PATH, an oversized file is LIMIT. "
             "A malformed package ends the job failed with INVALID_SPREADSHEET, a limit with LIMIT, a cancel with CANCELLED; the stage is then deleted."}
     # The same staged preparation for ODS, read by the streaming ODS reader.
+    schemas["OdsInlinePreparation"]=copy.deepcopy(schemas["SpreadsheetPreparation"])
+    schemas["OdsInlinePreparation"]["properties"]["date_mode"]={"type":"string","enum":["native"],"default":"native","description":"ODS stores typed ISO dates; only 'native' is accepted."}
     schemas["OdsUploadPreparation"]={**copy.deepcopy(schemas["XlsxUploadPreparation"]),
         "example":{"job_id":"example-ods-upload","upload_id":"example-ods","scope":"workbook","mode":"mixed"}}
     schemas["OdsUploadPreparation"]["properties"]["date_mode"]={"type":"string","enum":["native"],"default":"native","description":"ODS stores typed ISO dates; only 'native' is accepted."}
     schemas["OdsPathPreparation"]={**copy.deepcopy(schemas["XlsxPathPreparation"]),"example":{"job_id":"example-ods-path","source_path":"/tmp/example.ods","scope":"workbook"}}
     schemas["OdsPathPreparation"]["properties"]["date_mode"]={"type":"string","enum":["native"],"default":"native","description":"ODS stores typed ISO dates; only 'native' is accepted."}
-    schemas["OdsPreparationRequest"]={"oneOf":[{"$ref":"#/components/schemas/"+name} for name in ("SpreadsheetPreparation","OdsUploadPreparation","OdsPathPreparation")],
+    schemas["OdsPreparationRequest"]={"oneOf":[{"$ref":"#/components/schemas/"+name} for name in ("OdsInlinePreparation","OdsUploadPreparation","OdsPathPreparation")],
         "description":schemas["XlsxPreparationRequest"]["description"]+" The ODS package must start with its uncompressed mimetype entry; "
             "an encrypted package is INVALID_SPREADSHEET. Empty repeated rows and cells cost nothing; a repeat that would store more than "
             f"{LARGE_CELLS:,} cells is LIMIT before any cell is stored. The large-path reader (upload_id or source_path) accepts trailing empty "

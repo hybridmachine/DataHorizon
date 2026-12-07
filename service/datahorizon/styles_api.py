@@ -24,6 +24,18 @@ from .temporal import Temporal
 
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PREVIEW_VALUE_KINDS = ("number", "text", "boolean", "date", "time", "datetime", "blank")
+_MAX_PREVIEW_TEXT = 65_536
+
+
+def _to_finite_float(raw_value, message):
+    from .engine import EngineError
+    try:
+        val = float(raw_value)
+    except (ValueError, OverflowError) as error:
+        raise EngineError("INVALID_ARGUMENT", message) from error
+    if not math.isfinite(val):
+        raise EngineError("INVALID_ARGUMENT", message)
+    return val
 
 
 def preview_number_format(body):
@@ -54,31 +66,37 @@ def preview_number_format(body):
             require(type(raw_value) is bool, "INVALID_ARGUMENT", "boolean value_kind requires a boolean value")
             val = raw_value
         elif value_kind == "text":
-            require(isinstance(raw_value, str), "INVALID_ARGUMENT", "text value_kind requires a string value")
+            require(
+                isinstance(raw_value, str) and len(raw_value) <= _MAX_PREVIEW_TEXT,
+                "INVALID_ARGUMENT",
+                f"text value_kind requires a string value of at most {_MAX_PREVIEW_TEXT:,} characters",
+            )
             val = raw_value
         elif value_kind == "number":
             if type(raw_value) in (int, float):
-                val = float(raw_value)
+                val = _to_finite_float(raw_value, "number value_kind requires a finite numeric value")
             elif isinstance(raw_value, str):
-                try:
-                    val = float(raw_value.strip())
-                except ValueError as error:
-                    raise EngineError("INVALID_ARGUMENT", "number value_kind requires a finite numeric value") from error
+                val = _to_finite_float(raw_value.strip(), "number value_kind requires a finite numeric value")
             else:
                 raise EngineError("INVALID_ARGUMENT", "number value_kind requires a finite numeric value")
-            require(math.isfinite(val), "INVALID_ARGUMENT", "number value_kind requires a finite numeric value")
         else:
-            require(isinstance(raw_value, str), "INVALID_ARGUMENT", f"{value_kind} value_kind requires an ISO string value")
+            require(isinstance(raw_value, str) and len(raw_value) <= 128, "INVALID_ARGUMENT", f"{value_kind} value_kind requires an ISO string value")
             try:
                 val = Temporal(raw_value, value_kind)
             except ValueError as error:
                 raise EngineError("INVALID_ARGUMENT", str(error)) from error
     else:
-        if raw_value is None or type(raw_value) is bool or isinstance(raw_value, str):
+        if raw_value is None or type(raw_value) is bool:
+            val = raw_value
+        elif isinstance(raw_value, str):
+            require(
+                len(raw_value) <= _MAX_PREVIEW_TEXT,
+                "INVALID_ARGUMENT",
+                f"String preview value must be at most {_MAX_PREVIEW_TEXT:,} characters",
+            )
             val = raw_value
         elif type(raw_value) in (int, float):
-            require(math.isfinite(float(raw_value)), "INVALID_ARGUMENT", "Numeric preview value must be finite")
-            val = float(raw_value)
+            val = _to_finite_float(raw_value, "Numeric preview value must be finite")
         else:
             raise EngineError("INVALID_ARGUMENT", "Preview value must be a JSON scalar or null")
 
@@ -95,6 +113,7 @@ def preview_number_format(body):
         error_msg = str(error)
 
     display_text, text_color = format_cell_display(val, code)
+    require(len(display_text) <= _MAX_PREVIEW_TEXT, "READ_LIMIT", "Formatted preview exceeds maximum display length")
     return {
         "valid": valid,
         "display": display_text,
@@ -303,11 +322,16 @@ def install(schemas, actions):
                 "description": "Excel number format code to validate and render",
             },
             "value": {
-                "nullable": True,
+                "oneOf": [
+                    {"type": "string", "maxLength": _MAX_PREVIEW_TEXT, "nullable": True},
+                    {"type": "number"},
+                    {"type": "boolean"},
+                ],
                 "description": "Sample scalar value (number, string, boolean, ISO temporal string, or null)",
             },
             "value_kind": {
                 "type": "string",
+                "nullable": True,
                 "enum": list(_PREVIEW_VALUE_KINDS),
                 "description": "Optional explicit value kind (required to treat ISO strings as date/time/datetime)",
             },

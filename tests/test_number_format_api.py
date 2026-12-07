@@ -177,6 +177,42 @@ class NumberFormatApiTests(unittest.TestCase):
                 client.prepare_spreadsheet(b"not-a-zip", format="ods", date_mode="serial")
             self.assertEqual(ctx_ods.exception.body["code"], "INVALID_ARGUMENT")
 
+            # PR 4B review regressions:
+            # 1. Huge int -> 400 INVALID_ARGUMENT (not 500 OverflowError).
+            with self.assertRaises(APIError) as ctx_big:
+                client.preview_number_format("0.00", 10**400)
+            self.assertEqual(ctx_big.exception.status, 400)
+            self.assertEqual(ctx_big.exception.body["code"], "INVALID_ARGUMENT")
+
+            # 2. Oversize string value -> 400 INVALID_ARGUMENT; @ amplification safely bounded.
+            with self.assertRaises(APIError) as ctx_long:
+                client.preview_number_format("@", "A" * 70_000, value_kind="text")
+            self.assertEqual(ctx_long.exception.status, 400)
+            amp = client.preview_number_format("@" * 512, "A" * 1000, value_kind="text")
+            self.assertEqual(amp["display"], "####")
+
+            # 3. OpenAPI OdsPreparationRequest uses OdsInlinePreparation (only "native") and FormatPreviewRequest scalar oneOf.
+            spec = client.request("/openapi.json")
+            ods_refs = [item["$ref"] for item in spec["components"]["schemas"]["OdsPreparationRequest"]["oneOf"]]
+            self.assertIn("#/components/schemas/OdsInlinePreparation", ods_refs)
+            self.assertEqual(spec["components"]["schemas"]["OdsInlinePreparation"]["properties"]["date_mode"]["enum"], ["native"])
+            self.assertIn("oneOf", spec["components"]["schemas"]["FormatPreviewRequest"]["properties"]["value"])
+
+            # 4. CLI format-preview handles non-finite strings and blank validation cleanly.
+            env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "service")}
+            proc_nan = subprocess.run(
+                [sys.executable, "-m", "datahorizon.cli", "-", "format-preview", "--code", '"T-"@', "--value", "NaN"],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertEqual(proc_nan.returncode, 0, msg=proc_nan.stderr)
+            self.assertEqual(json.loads(proc_nan.stdout)["display"], "T-NaN")
+
+            proc_blank = subprocess.run(
+                [sys.executable, "-m", "datahorizon.cli", "-", "format-preview", "--code", "0", "--value", "hello", "--kind", "blank"],
+                capture_output=True, text=True, env=env, timeout=30,
+            )
+            self.assertNotEqual(proc_blank.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

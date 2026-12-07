@@ -6,6 +6,7 @@ import base64
 from contextlib import closing, nullcontext
 from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -525,7 +526,11 @@ def main():
             elif args.command == "format-preview":
                 raw = args.value
                 kind = args.kind
-                if kind == "blank" or raw is None:
+                if kind == "blank":
+                    if raw not in (None, ""):
+                        raise ValueError("blank --kind requires omitted or empty --value")
+                    val = None
+                elif raw is None:
                     val = None
                 elif kind == "boolean":
                     low = raw.strip().lower()
@@ -536,15 +541,21 @@ def main():
                     val = raw
                 elif kind == "number":
                     val = float(raw)
+                    if not math.isfinite(val):
+                        raise ValueError("number --value must be a finite numeric value")
                 else:
                     low = raw.strip().lower()
                     if low in ("true", "false"):
                         val = low == "true"
                     else:
-                        try:
-                            val = float(raw)
-                        except ValueError:
-                            val = raw
+                        val = raw
+                        if "_" not in raw:
+                            try:
+                                parsed_num = float(raw)
+                                if math.isfinite(parsed_num):
+                                    val = parsed_num
+                            except ValueError:
+                                pass
                 result = client.preview_number_format(args.code, val, value_kind=kind)
                 output = json.dumps(result, allow_nan=False)
                 releasing = True

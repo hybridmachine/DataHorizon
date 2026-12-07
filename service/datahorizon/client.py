@@ -235,6 +235,11 @@ class Client:
         source = Path(path).expanduser()
         format = format or spreadsheet_format(source)
         if format not in ("xlsx", "ods"): raise ValueError("Unsupported spreadsheet format")
+        if date_mode is not None:
+            if format == "ods" and date_mode != "native":
+                raise ValueError("ODS import supports only date_mode='native'")
+            if date_mode not in ("native", "serial"):
+                raise ValueError("date_mode must be 'native' or 'serial'")
         job = job_id or uuid.uuid4().hex
         request = {"job_id": job, "scope": "workbook", "mode": mode, "timezone_policy": timezone_policy}
         if date_mode is not None:
