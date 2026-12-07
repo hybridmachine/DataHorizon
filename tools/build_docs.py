@@ -727,6 +727,9 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
 def _cli_group(name: str) -> str:
     if name in ("create", "info", "inspect", "read", "set", "apply", "calculate"):
         return "Workbooks & Cells"
+    if name in ("merge", "unmerge", "merges", "sheet-hide", "sheet-unhide", "sheet-tab-color",
+                "sheet-freeze", "sheet-dimensions", "sheet-styles", "set-sheet-styles"):
+        return "Geometry & Styles"
     if name.startswith("table") or name in ("tables", "relationship", "query", "view"):
         return "Tables & SQL"
     if name in ("code", "names", "bindings", "macro"):
@@ -858,7 +861,7 @@ def _api_domain(path: str) -> str:
         return "Formulas & Calculation"
     if any(k in path for k in ("/jobs", "/operation-jobs", "/recovery/")):
         return "Jobs & Recovery"
-    if any(k in path for k in ("/range", "/styles", "/clipboard", "/find", "/list", "/navigate", "/summary", "/operations")):
+    if any(k in path for k in ("/range", "/styles", "/sheet-styles", "/merges", "/clipboard", "/find", "/list", "/navigate", "/summary", "/operations")):
         return "Cells & Operations"
     return "Workbooks & Service"
 

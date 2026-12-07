@@ -33,6 +33,7 @@ with client.open("/tmp/example.dhwb") as book:
 | Area | Representative Methods |
 | --- | --- |
 | **Cells & Edits** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `find()`, `trace()`, `summary()`, `navigate()` |
+| **Geometry & Styles** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()` |
 | **Tables & Relationships** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `create_relationship()`, `inspect_relationships()`, `create_index()` |
 | **SQL Queries & Views** | `run_query()`, `preview_query()`, `save_query()`, `query_definition()`, `run_saved_query()`, `export_query()` |
 | **Charts** | `charts()`, `suggest_chart()`, `create_chart()`, `update_chart()`, `delete_chart()`, `resolve_chart()`, `render_chart()` |

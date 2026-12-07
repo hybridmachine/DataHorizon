@@ -7,13 +7,18 @@ integrations share application behavior through a REST service.
 
 The repository now includes a Qt Widgets/C++ desktop, SQLite engine, authenticated
 localhost REST service, Python client and managed CLI. The local development
-preview supports spreadsheet editing, bounded views, formulas, range operations,
-Undo/Redo, wrap/borders, local sizing/hide/frozen-row preferences, list projections,
-search and CSV with strict encoding/delimiter choices and reviewed column types.
-Bounded sheet rename/duplicate/delete now update references and report broken
-links. The full implementation plan is
-still in progress; broader Excel/ODS fidelity, unrestricted structural references, advanced programmability
-and cross-platform release qualification remain unfinished.
+preview supports spreadsheet editing, bounded views, 495 Excel functions with a
+stored calculation engine, native sheet geometry (merged cells, row/column sizes
+and defaults, hidden rows/columns with `SUBTOTAL`/`AGGREGATE`, `64×26` frozen
+panes, hidden sheets, and tab colors), wider cell styles (half-point sizes,
+underline/strikethrough/super/subscript, 18 pattern and linear/path gradient
+fills, all 14 border styles with colors and diagonals, rotation/stacked text,
+and RLE row/column default styles), range operations, Undo/Redo, charts,
+structured SQLite tables, read-only SQL views, workbook Python modules/hooks,
+list projections, search, and XLSX/ODS/CSV interchange. The full implementation
+plan is still in progress; custom number-format codes, comments/hyperlinks,
+data validation, conditional formatting, and cross-platform release
+qualification remain ahead.
 
 ## Build and run
 

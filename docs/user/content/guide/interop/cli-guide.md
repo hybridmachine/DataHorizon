@@ -1,4 +1,4 @@
-The DataHorizon CLI (`python3 -m datahorizon.cli`) exposes **31 subcommands** emitting structured JSON on `stdout`—designed equally for people at the terminal, shell scripts, CI pipelines, and AI agents.
+The DataHorizon CLI (`python3 -m datahorizon.cli`) exposes **42 subcommands** emitting structured JSON on `stdout`—designed equally for people at the terminal, shell scripts, CI pipelines, and AI agents.
 
 ## Two Operating Modes
 
@@ -47,6 +47,12 @@ printf '{"sql":"SELECT Name, Region FROM Customers"}' \
 
 # Render a native chart to SVG
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/charts.dhwb charts render CHART_ID --width 800 --height 500 --svg-out /tmp/chart.svg --overwrite
+
+# Merge cells, set tab color, and format whole columns/rows with default styles
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb merge A1:C1 --center
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-tab-color Sheet1 "#2563EB"
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set-sheet-styles column A:B --style '{"bold":true,"background":"#f1f5f9"}'
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-styles --sheet Sheet1
 
 # Reconcile an operation receipt by ID
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb outcome <operation-uuid>

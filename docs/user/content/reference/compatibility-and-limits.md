@@ -1,8 +1,8 @@
 This page summarizes DataHorizon's **Local Development Preview** compatibility surface, native SQLite format versions, measured budgets, and documented preview boundaries.
 
-## Native SQLite Format Versions (v1 – v9)
+## Native SQLite Format Versions (v1 – v11)
 
-New workbooks start at **native format v9**. Older writable workbooks upgrade transactionally on their first managed write (and Undo never downgrades a format version). Read-only opens on older formats use a private temporary calculation store deleted on close without writing the file.
+New workbooks start at **native format v9** and upgrade transactionally to **v10** or **v11** on the first managed write that uses sheet geometry (v10) or wider cell styles / row-column default styles (v11). Undo never downgrades a format version. Read-only opens on older formats use a private temporary calculation store deleted on close without writing the file.
 
 | Format Version | Capabilities Introduced |
 | --- | --- |
@@ -14,7 +14,9 @@ New workbooks start at **native format v9**. Older writable workbooks upgrade tr
 | **v6** | Workbook Names and Python event bindings |
 | **v7** | Unmaintained cell-reference tracking for degraded imported formulas |
 | **v8** | Native Chart objects (6 types, sheet/table/query sources, anchor/size/z-order) |
-| **v9** *(current)* | Persistent derived calculation store (`dh_calc_*`), 64-row sum-mode SHA-256 input digests, and recoverable background calculation worker |
+| **v9** | Persistent derived calculation store (`dh_calc_*`), 64-row sum-mode SHA-256 input digests, and recoverable background calculation worker |
+| **v10** | Native sheet geometry in `dh_objects`: merged cells (`merges`), RLE row/column sizes, sheet defaults, hidden rows/columns (`SUBTOTAL`/`AGGREGATE`-aware), `64×26` frozen panes, sheet visibility, and tab colors |
+| **v11** *(current)* | Wider cell styles (`1–409` pt half-point sizes, underline/strike/super/subscript, 18 pattern & linear/path gradient fills, all 14 border styles + per-edge colors + diagonals, extended alignments, indent, rotation, stacked text, shrink-to-fit) and per-sheet RLE row/column default styles (`sheet_styles`) |
 
 ## Documented Size & Execution Budgets
 
@@ -23,7 +25,9 @@ New workbooks start at **native format v9**. Older writable workbooks upgrade tr
 | **Single cell source (text or formula)** | Up to **64 KiB** UTF-8 |
 | **Formula parser** | Up to **1,024 tokens** and **128** syntax nesting depth |
 | **Formula evaluation** | Up to **4,194,304** stored cells read per formula; **8 MiB** one-at-a-time input budget; bounded by calling operation's time budget (`0.25 s` default read / `2 s` extended / background jobs) |
-| **v9 stored calculation index** | Up to **140,000** linked formulas in memory (`CALCULATION_VERSION = 8`) |
+| **v9+ stored calculation index** | Up to **140,000** linked formulas in memory (`CALCULATION_VERSION = 9`) |
+| **Sheet geometry (v10)** | Up to **10,000 merges/sheet** (**65,536/workbook**), **16,384** RLE size/hidden ranges per axis, **64 × 26** frozen panes, **2,048** `dh_objects` rows (**16 MiB** aggregate) |
+| **Wider styles & `sheet_styles` (v11)** | Up to **4,096** distinct palette styles and **16,384** RLE style ranges per axis per sheet (**512 KiB** per object); **65,536** XLSX/ODS import style table entries; **64,000** distinct XLSX export `cellXfs` (measured under `10 s` and `256 MiB` RSS) |
 | **Clipboard (Copy / Cut / Paste)** | Up to **10,000 cells** and **4 MiB** JSON payload (3 MiB plain-text record paste) |
 | **CSV preview** | Up to **10,000 records**, **10,000 fields**, **3 MiB** raw/decoded UTF-8, **4 MiB** JSON payload |
 | **Inline JSON requests / responses** | **4 MiB** maximum payload (use staged upload/export jobs for whole-workbook XLSX/ODS) |
@@ -38,7 +42,8 @@ New workbooks start at **native format v9**. Older writable workbooks upgrade tr
 | **495 Excel worksheet functions** | Full | Full (`_xlfn.` mapped) | Mapped (`COM.MICROSOFT.*` / OpenFormula) | Values only |
 | **37 unimplemented Excel functions** | Preserved verbatim (`#NAME?` if evaluated) | Preserved with `_xlfn.`; `mixed` keeps cached value | Preserved / cached by mode | Values only |
 | **Dynamic Arrays & `LET`/`LAMBDA`** | Evaluated on read (unstorable in v9) | `_xlfn.` formula export | Mapped where supported; reported otherwise | Values only |
-| **Direct cell formatting & borders** | Full | Mapped & reported | Mapped & reported | Omitted |
+| **Wider cell styles & row/col defaults (v11)** | Full | Full round-trip (theme/indexed RGB resolved, named styles flattened) | Full ODF 1.3 equivalents (patterns/dash-dot approximations reported) | Omitted |
+| **Sheet geometry (merges, sizes, hidden, frozen, tab colors, v10)** | Full | Full round-trip | Full round-trip | Omitted |
 | **Charts (sheet ranges)** | Full (6 types) | Native DrawingML | Native ODS chart object | Omitted |
 | **Charts (table / query sources)** | Full | Skipped (`chart.skipped`) | Skipped (`chart.skipped`) | Omitted |
 | **Structured tables, relationships & SQL views** | Full | Omitted & reported | Omitted & reported | Omitted |

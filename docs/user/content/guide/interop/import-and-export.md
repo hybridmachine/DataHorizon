@@ -40,7 +40,8 @@ Choose **File → Export…** and pick **XLSX**, **ODS**, or **CSV** from the Fo
 | --- | --- | --- | --- |
 | Typed values & leading zeros | Preserved | Preserved | Untyped text; NULL/empty/blank collapse to empty field |
 | Formulas (495 functions) | Preserved & calculated | Preserved (`_xlfn.` & OpenFormula mapped) | Evaluated values only |
-| Supported direct styles | Preserved | Mapped & reported | Omitted |
+| Supported direct & row/column styles | Preserved (format v11) | Full v11 round-trip (theme/indexed RGB resolved, named styles flattened, patterns/gradients, 14 borders + colors + diagonals, row/col defaults, up to `64,000` styles; ODS approximations reported) | Omitted |
+| Sheet geometry (merges, row/col sizes, defaults, hidden rows/cols, frozen panes, hidden sheets, tab colors) | Preserved (format v10+) | Native XLSX & ODS round-trip | Omitted |
 | Sheet-range charts (6 types) | Preserved | Native DrawingML / ODS charts | Omitted |
 | Table/Query-sourced charts | Preserved | Skipped & listed in Conversion Report | Omitted |
 | Python modules, bindings, names, tables, SQL views, relationships | Preserved | Omitted & itemized in Conversion Report (never executed on import) | Omitted |
