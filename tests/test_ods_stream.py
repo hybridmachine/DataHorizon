@@ -133,7 +133,7 @@ def rebuild(data, replace=None, *, first=None, stored=True):
 class ListSink:
     """Keeps every cell; like the on-disk stage, it rejects a duplicate coordinate in a sheet."""
     def __init__(self):
-        self.sheets = []; self.batches = []; self.strings = None; self._seen = set()
+        self.sheets = []; self.batches = []; self.strings = None; self._seen = set(); self.geometries = {}
 
     def sheet(self, name):
         self.sheets.append((name, [])); self._seen = set()
@@ -146,6 +146,8 @@ class ListSink:
         self.sheets[-1][1].extend(batch); self.batches.append(len(batch))
 
     def charts(self, records): self.chart_records = records
+
+    def sheet_geometry(self, position, payload): self.geometries[position] = payload
 
 
 class CountingSink:
@@ -184,6 +186,8 @@ class StreamingReaderTests(unittest.TestCase):
         tree = ods_preview({'file_base64': b64(data), 'scope': 'workbook', 'mode': mode})
         sink, report = self.stream(data, mode)
         self.assertEqual(sink.sheets, [(s['name'], s['cells']) for s in tree['workbook_sheets']])
+        self.assertEqual([sink.geometries.get(i, {}) for i in range(len(sink.sheets))],
+                         [s.get('geometry', {}) for s in tree['workbook_sheets']])
         self.assertEqual(sorted_entries(report.entries()), sorted_entries(tree['report_entries']))
         self.assertEqual(report.totals(), tree['totals'])
         # Both put the fixed scope lines first, then one line per entry; the tree reader names its scope lines.
@@ -243,15 +247,18 @@ class StreamingReaderTests(unittest.TestCase):
         data = workbook_bytes({}, content=content, extra_parts={"settings.xml": settings(("Two", 2, 2)), "Object 1/content.xml": "<x/>"})
         for mode in MODES:
             with self.subTest(mode=mode):
-                _, report = self.assert_agree(data, mode)
+                sink, report = self.assert_agree(data, mode)
                 found = {(e['category'], e['detail']): e for e in report.entries() if e['category'].endswith('.feature')}
-                self.assertEqual(found[('sheet.feature', 'merged_cells')]['samples'], [{'sheet': 'Sheet1', 'cell': None}, {'sheet': 'Two', 'cell': None}])
-                self.assertEqual(found[('sheet.feature', 'frozen_panes')]['samples'], [{'sheet': 'Two', 'cell': None}])
                 self.assertEqual(found[('sheet.feature', 'auto_filter')]['samples'], [{'sheet': 'Sheet1', 'cell': None}])
-                for key in (('workbook.feature', 'defined_names'), ('workbook.feature', 'hidden_sheets'), ('workbook.feature', 'embedded_objects'),
+                for key in (('workbook.feature', 'defined_names'), ('workbook.feature', 'embedded_objects'),
                             ('sheet.feature', 'comments'), ('sheet.feature', 'hyperlinks'), ('sheet.feature', 'conditional_formatting'),
-                            ('sheet.feature', 'column_widths'), ('sheet.feature', 'row_heights')):
+                            ('sheet.feature', 'outline')):
                     self.assertIn(key, found)
+                for imported in ('merged_cells', 'frozen_panes', 'column_widths', 'row_heights', 'hidden_rows_columns'):
+                    self.assertNotIn(('sheet.feature', imported), found)
+                self.assertNotIn(('workbook.feature', 'hidden_sheets'), found)
+                self.assertTrue(sink.geometries[0]['merges'])
+                self.assertEqual(sink.geometries[2]['properties']['visibility'], 'hidden')
 
     def test_unreadable_settings_and_repeated_spans_agree(self):
         rows = ('<table:table-row><table:table-cell table:number-columns-spanned="2" table:number-columns-repeated="3" '
@@ -259,14 +266,17 @@ class StreamingReaderTests(unittest.TestCase):
         content = feature_content(f'<table:table table:name="Sheet1">{rows}</table:table>')
         for payload in (b"", b'<!DOCTYPE x><a/>', b"<broken"):
             with self.subTest(payload=payload):
-                _, report = self.assert_agree(workbook_bytes({}, content=content, extra_parts={"settings.xml": payload}), 'formulas')
-                self.assertEqual({(e['detail'], e['count']) for e in report.entries()}, {('view_settings_unreadable', 1), ('merged_cells', 3)})
+                sink, report = self.assert_agree(workbook_bytes({}, content=content, extra_parts={"settings.xml": payload}), 'formulas')
+                self.assertEqual({(e['detail'], e['count']) for e in report.entries()},
+                                 {('view_settings_unreadable', 1), ('overlapping_merge_range', 1)})
+                self.assertEqual(sink.geometries[0]['merges'], [[1, 1, 1, 2], [1, 3, 1, 4]])
 
     def test_layout_styles_after_the_body_still_agree(self):
         late = feature_content(FEATURE_TABLE, styles="").replace(
             '</office:body>', f'</office:body><office:automatic-styles>{LAYOUT_STYLES}</office:automatic-styles>')
-        _, report = self.assert_agree(workbook_bytes({}, content=late), 'formulas')
-        self.assertIn('row_heights', {e['detail'] for e in report.entries()})
+        sink, report = self.assert_agree(workbook_bytes({}, content=late), 'formulas')
+        self.assertNotIn('row_heights', {e['detail'] for e in report.entries()})
+        self.assertTrue(sink.geometries[0]['presentation']['row_ranges'])
 
     def test_style_definitions_after_the_body_still_agree(self):
         late = content_xml({'S': row(cell(1, style='late'))}).replace(

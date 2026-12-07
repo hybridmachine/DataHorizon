@@ -146,13 +146,22 @@ def _span(col):
     return max(1, min(last, 16384) - max(first, 1) + 1)
 
 
+# Per-sheet features imported natively on workbook scope (still reported omitted on selection scope).
+IMPORTED_SHEET_GEOMETRY = frozenset((
+    "merged_cells", "column_widths", "row_heights", "hidden_rows_columns", "frozen_panes",
+))
+
+
 class SheetFeatures:
     """Counts the unimported features of one worksheet as its elements end, then reports them."""
-    def __init__(self, ns, relationships=None):
+    def __init__(self, ns, relationships=None, *, import_geometry=False):
         """`relationships` is what relationship_summary returns for the sheet part."""
         self.main = "{" + ns.main + "}"
         self.counts = {}
         self.relationships = relationships or Relationships()
+        self.import_geometry = import_geometry
+        self.zero_height = False
+        self.tab_colour_resolved = False
         self.legacy_drawing = False
         self.drawing_id, self.drawings = None, 0  # the r:id of the first <drawing>, and how many the sheet holds
         self.charts_only = False  # set by the chart reading: the sheet's drawing was read and held only chart frames
@@ -266,6 +275,7 @@ class SheetFeatures:
             # Only an explicit default row height or rows hidden by default change the layout in a way worth
             # naming; producers write their own default widths and heights into every file (increment 2 owns sizes).
             self.default_width = _number(item.get("defaultColWidth"), None)
+            if item.get("zeroHeight") in TRUE: self.zero_height = True
             if any(item.get(key) in TRUE for key in ("customHeight", "zeroHeight")): self.add("sheet_format_defaults")
         elif name == "sheetProtection":
             if item.get("sheet") in TRUE: self.add("sheet_protection")
@@ -321,6 +331,10 @@ class SheetFeatures:
         self.settle()
         for feature in SHEET_FEATURES:
             if feature == "drawings" and self.charts_only: continue
+            if self.import_geometry:
+                if feature in IMPORTED_SHEET_GEOMETRY: continue
+                if feature == "tab_colour" and self.tab_colour_resolved: continue
+                if feature == "sheet_format_defaults" and not self.zero_height: continue
             if feature in self.counts:
                 report.add(SHEET_FEATURE, "omitted", feature, sheet=sheet, count=self.counts[feature], at_least=feature in self.saturated)
 
@@ -452,7 +466,7 @@ class StringFeatures:
         if phonetic(item, self.main): self.phonetic += 1
 
 
-def workbook_features(report, workbook, ns, package_names, strings=None, skipped=()):
+def workbook_features(report, workbook, ns, package_names, strings=None, skipped=(), *, import_geometry=False):
     """Add the omitted workbook.feature entries of a parsed <workbook>, its package parts and its shared strings.
 
     `skipped` lists (sheet name, feature id) for the sheets that are not worksheets. Samples stop at MAX_SAMPLES."""
@@ -473,9 +487,10 @@ def workbook_features(report, workbook, ns, package_names, strings=None, skipped
         if name == "definedNames": add("defined_names", sum(1 for item in child if item.tag == main + "definedName"))
         elif name == "externalReferences": add("external_references", sum(1 for item in child if item.tag == main + "externalReference"))
         elif name == "sheets":
-            hidden = [item.get("name", "") for item in child if item.tag == main + "sheet" and item.get("state") in ("hidden", "veryHidden")
-                      and item.get("name", "") not in skipped_names]
-            if hidden: add("hidden_sheets", len(hidden)); samples["hidden_sheets"] = hidden[:MAX_SAMPLES]
+            if not import_geometry:
+                hidden = [item.get("name", "") for item in child if item.tag == main + "sheet" and item.get("state") in ("hidden", "veryHidden")
+                          and item.get("name", "") not in skipped_names]
+                if hidden: add("hidden_sheets", len(hidden)); samples["hidden_sheets"] = hidden[:MAX_SAMPLES]
         elif name == "workbookProtection":
             if any(child.get(key) in TRUE for key in ("lockStructure", "lockWindows", "lockRevision")): add("workbook_protection")
         elif name == "fileSharing":

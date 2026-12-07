@@ -582,6 +582,8 @@ class WorkbookStream:
 
     def __init__(self, db, state, catalog, native):
         self.db, self.state, self.catalog, self.native = db, state, catalog, native
+        from .geometry_interchange import read_sheet_geometry
+        self.geometries = [read_sheet_geometry(db, identity) for identity, _ in catalog]
         # Formulas store sheet identities; one search finds which of them a source mentions.
         self._identities = re.compile("|".join(re.escape(identity) for identity, _ in catalog))
 
@@ -2636,6 +2638,13 @@ class Workbook(CellReader):
                         targets[sp_sheet].sort(key=lambda c: (c["row"], c["col"]))
                 # As in read: the stored charts are attached after the cells are sized.
                 result.update(self.native_catalog(charts=True))
+                from .geometry_interchange import read_sheet_geometry
+                for sheet_entry, (sheet_id, _) in zip(result["sheets"], catalog):
+                    geom = read_sheet_geometry(self.db, sheet_id)
+                    if geom:
+                        size += len(encoded(geom).encode())
+                        require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                        sheet_entry["geometry"] = geom
                 return result
 
         deadline = time.monotonic() + 5
@@ -2745,9 +2754,11 @@ class Workbook(CellReader):
             validate_sheet_names([s.get("name") for s in sheets])
             require(all(isinstance(s.get("cells"),list) for s in sheets),"INVALID_ARGUMENT","Each sheet needs cells")
             require(sum(len(s["cells"]) for s in sheets)<=MAX_CELLS,"LIMIT","Workbook import exceeds 10,000 stored cells")
+            from .geometry_interchange import validate_import_geometry
+            geometries=[validate_import_geometry(s.get("geometry")) for s in sheets]
             # Reviewed chart records name their sheets by position among the imported sheets.
             charts=check_records(request.get("charts",[]),len(sheets))
-            return {"target":target,"sheets":sheets,"stage":None,"names":[s["name"] for s in sheets],"counts":[len(s["cells"]) for s in sheets],"charts":charts}
+            return {"target":target,"sheets":sheets,"stage":None,"names":[s["name"] for s in sheets],"counts":[len(s["cells"]) for s in sheets],"charts":charts,"geometries":geometries}
         require("sheets" not in request,"INVALID_ARGUMENT","Supply sheets or stage_id, not both")
         require("charts" not in request,"INVALID_ARGUMENT","charts come with sheets; a prepared stage holds its own")
         require(isinstance(request["stage_id"],str) and bool(request["stage_id"]),"INVALID_ARGUMENT","stage_id must be text")
@@ -2772,13 +2783,15 @@ class Workbook(CellReader):
                         raise EngineError("STALE_PLAN","The source file is no longer available; prepare it again",409) from error
                     require((info.st_size,info.st_mtime_ns)==(source.get("size"),source.get("mtime_ns")),"STALE_PLAN",
                             "The source file changed after it was reviewed; prepare it again",409)
-                names=stage.sheets(); counts=stage.sheet_counts(); temporal=stage.has_temporal(); charts=stage.chart_records()
+                names=stage.sheets(); counts=stage.sheet_counts(); temporal=stage.has_temporal(); charts=stage.chart_records(); geometries=stage.sheet_geometries()
             validate_sheet_names(names,limit=LARGE_SHEETS)
             check_records(charts,len(names))
+            from .geometry_interchange import validate_import_geometry
+            geometries=[validate_import_geometry(g) for g in geometries]
         except BaseException:
             stage.close()
             raise
-        return {"target":target,"sheets":None,"stage":stage,"names":names,"counts":counts,"temporal":temporal,"charts":charts}
+        return {"target":target,"sheets":None,"stage":stage,"names":names,"counts":counts,"temporal":temporal,"charts":charts,"geometries":geometries}
 
     @staticmethod
     def import_arguments(plan):
@@ -2826,6 +2839,8 @@ class Workbook(CellReader):
         else:
             cells=self.load_stage(plan["stage"],identities,names,start)
             if plan["temporal"]:self.db.execute("UPDATE dh_meta SET format_version=2 WHERE format_version=1")
+        from .geometry_interchange import apply_sheet_geometries
+        apply_sheet_geometries(self,identities,plan.get("geometries",()))
         # Charts bind to the new sheets in this operation; past the workbook's chart limit they are left out and listed.
         from .import_charts import create
         made=create(self,plan["charts"],identities)

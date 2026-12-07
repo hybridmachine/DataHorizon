@@ -104,9 +104,7 @@
     "saved_on": "2026-11-11",
     "sha256": "c4288167c3622985be88fb05b95a4f479e4d469b587f7607b02471227ab65ee5",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "merged_cells"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -124,12 +122,7 @@
     "saved_on": "2026-11-11",
     "sha256": "094e0861400f28820536a1bd7ea3bdbc1b5286e2a78c51a1b05f78082c5033aa",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "column_widths",
-      "frozen_panes",
-      "hidden_rows_columns",
-      "row_heights"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -364,9 +357,7 @@
     "saved_on": "2026-11-11",
     "sha256": "ea33d18d45a9c005c6a0627ca6662470b9ccabb9c9c2aec56c48d72aee120c34",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
-    "unsupported_features": [
-      "merged_cells"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [

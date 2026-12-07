@@ -24,9 +24,10 @@ class XlsxStyles:
         self.report=report if report is not None else ConversionReport()
         self._where=(None,None)
         self._current=[]
-        self.fonts=[]; self.fills=[]; self.borders=[]; self.formats={}; self.xfs=[]
+        self.fonts=[]; self.fills=[]; self.borders=[]; self.formats={}; self.xfs=[]; self.root=None
         if path not in archive.namelist(): return
         root=read_xml(archive,path)
+        self.root=root
         require(root.tag==f"{{{self.ns.main}}}styleSheet","INVALID_SPREADSHEET","Invalid stylesheet")
         for attr,tag in (("fonts","fonts"),("fills","fills"),("borders","borders"),("xfs","cellXfs")):
             setattr(self,attr,root.findall(f"{{{self.ns.main}}}{tag}/*"))

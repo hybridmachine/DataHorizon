@@ -85,7 +85,7 @@ class ListStrings:
 class ListSink:
     """Keeps every cell; like the on-disk stage, it rejects a duplicate coordinate in a sheet."""
     def __init__(self):
-        self.sheets = []; self.batches = []; self.strings = ListStrings(); self._seen = set()
+        self.sheets = []; self.batches = []; self.strings = ListStrings(); self._seen = set(); self.geometries = {}
 
     def sheet(self, name):
         self.sheets.append((name, [])); self._seen = set()
@@ -98,6 +98,8 @@ class ListSink:
         self.sheets[-1][1].extend(batch); self.batches.append(len(batch))
 
     def charts(self, records): self.chart_records = records
+
+    def sheet_geometry(self, position, payload): self.geometries[position] = payload
 
 
 class CountingSink:
@@ -138,6 +140,8 @@ class StreamingReaderTests(unittest.TestCase):
         tree = xlsx_preview({"file_base64": b64(data), "scope": "workbook", "mode": mode})
         sink, report = self.stream(data, mode)
         self.assertEqual(sink.sheets, [(s["name"], s["cells"]) for s in tree["workbook_sheets"]])
+        self.assertEqual([sink.geometries.get(i, {}) for i in range(len(sink.sheets))],
+                         [s.get("geometry", {}) for s in tree["workbook_sheets"]])
         self.assertEqual(report.entries(), tree["report_entries"])
         self.assertEqual(report.totals(), tree["totals"])
         self.assertEqual(scope_lines({"mode": mode})+report.lines(), tree["report"])
@@ -346,16 +350,19 @@ class StreamingReaderTests(unittest.TestCase):
                                                                             "xl/charts/chart1.xml": "<c/>"})
             for mode in ("mixed", "formulas", "values"):
                 with self.subTest(strict=strict, mode=mode):
-                    _, report = self.assert_agree(data, mode)
+                    sink, report = self.assert_agree(data, mode)
                     found = {(e["category"], e["detail"]): e for e in report.entries() if e["category"].endswith(".feature")}
-                    self.assertEqual(found[("sheet.feature", "merged_cells")]["count"], 4)
-                    self.assertEqual(found[("sheet.feature", "merged_cells")]["samples"], [{"sheet": "Data", "cell": None}, {"sheet": "Other", "cell": None}])
                     self.assertEqual(found[("sheet.feature", "comments")]["samples"], [{"sheet": "Data", "cell": None}])
                     self.assertEqual(found[("sheet.feature", "legacy_drawings")]["samples"], [{"sheet": "Other", "cell": None}])
-                    for key in (("sheet.feature", "frozen_panes"), ("sheet.feature", "sparklines"), ("sheet.feature", "rich_values"),
-                                ("sheet.feature", "rich_text"), ("sheet.feature", "row_heights"), ("sheet.feature", "hidden_rows_columns"),
-                                ("workbook.feature", "defined_names")):
+                    for key in (("sheet.feature", "sparklines"), ("sheet.feature", "rich_values"),
+                                ("sheet.feature", "rich_text"), ("workbook.feature", "defined_names"),
+                                ("sheet.feature", "conditional_formatting"), ("sheet.feature", "data_validation"),
+                                ("sheet.feature", "hyperlinks")):
                         self.assertIn(key, found)
+                    for imported in ("merged_cells", "frozen_panes", "row_heights", "hidden_rows_columns", "column_widths"):
+                        self.assertNotIn(("sheet.feature", imported), found)
+                    self.assertTrue(sink.geometries[0]["merges"])
+                    self.assertEqual(sink.geometries[0]["presentation"]["frozen_rows"], 1)
                     self.assertNotIn(("workbook.feature", "charts"), found)  # a chart part is never itemized as omitted
 
     def test_feature_relationships_are_read_as_a_stream(self):
@@ -370,11 +377,13 @@ class StreamingReaderTests(unittest.TestCase):
 
     def test_application_defaults_and_custom_sizes_agree(self):
         rows = LIBREOFFICE_ROWS.replace('customHeight="false"', 'customHeight="true"', 1)
-        for data, expected in ((libreoffice_book(), set()), (libreoffice_book(rows=rows), {"row_heights"})):
+        for data, has_custom_row in ((libreoffice_book(), False), (libreoffice_book(rows=rows), True)):
             for mode in ("mixed", "values"):
-                with self.subTest(expected=expected, mode=mode):
-                    _, report = self.assert_agree(data, mode)
-                    self.assertEqual({e["detail"] for e in report.entries() if e["category"].endswith(".feature")}, expected)
+                with self.subTest(has_custom_row=has_custom_row, mode=mode):
+                    sink, report = self.assert_agree(data, mode)
+                    self.assertEqual({e["detail"] for e in report.entries() if e["category"].endswith(".feature")}, set())
+                    pres = sink.geometries.get(0, {}).get("presentation", {})
+                    self.assertEqual("row_ranges" in pres, has_custom_row)
 
     def test_other_sheet_kinds_agree_and_are_not_imported(self):
         rows = '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>\'Chart1\'!A1+A1</f><v>1</v></c></row>'

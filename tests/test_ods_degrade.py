@@ -343,10 +343,16 @@ class OdsFeatureReportTests(unittest.TestCase):
         for scope in ("selection", "workbook"):
             with self.subTest(scope=scope):
                 result = self.preview(self.book(), scope=scope)
-                self.assertEqual(feature_counts(result, "workbook.feature"),
-                                 {"defined_names": 2, "hidden_sheets": 1, "workbook_protection": 1})
-                (hidden,) = [e for e in result["report_entries"] if e["detail"] == "hidden_sheets"]
-                self.assertEqual(hidden["samples"], [{"sheet": "Hidden", "cell": None}])
+                expected = {"defined_names": 2, "workbook_protection": 1}
+                if scope == "selection":
+                    expected["hidden_sheets"] = 1
+                self.assertEqual(feature_counts(result, "workbook.feature"), expected)
+                if scope == "selection":
+                    (hidden,) = [e for e in result["report_entries"] if e["detail"] == "hidden_sheets"]
+                    self.assertEqual(hidden["samples"], [{"sheet": "Hidden", "cell": None}])
+                else:
+                    by_name = {s["name"]: s.get("geometry", {}) for s in result["workbook_sheets"]}
+                    self.assertEqual(by_name["Hidden"]["properties"]["visibility"], "hidden")
 
     def test_mapped_cell_styles_count_as_conditional_formatting(self):
         rows = row(number(1, **{"table:style-name": "Mapped"}), number(2, **{"table:style-name": "Mapped"}))
@@ -358,9 +364,11 @@ class OdsFeatureReportTests(unittest.TestCase):
         data = workbook_bytes({}, content=content, extra_parts={"settings.xml": settings(("Sheet1", 2, 0), ("Two", 1, 1), ("Three", 0, 0))})
         result = self.preview(data, scope="workbook")
         entries = {e["detail"]: e for e in result["report_entries"]}
-        self.assertEqual(entries["frozen_panes"]["samples"], [{"sheet": "Sheet1", "cell": None}])
         self.assertEqual(entries["split_panes"]["samples"], [{"sheet": "Two", "cell": None}])
-        self.assertEqual(set(entries), {"frozen_panes", "split_panes"})
+        self.assertEqual(set(entries), {"split_panes"})
+        # Selection scope still reports frozen panes as omitted.
+        sel_entries = {e["detail"]: e for e in self.preview(data, scope="selection", sheet_index=1)["report_entries"]}
+        self.assertEqual(sel_entries["frozen_panes"]["samples"], [{"sheet": "Sheet1", "cell": None}])
 
     def test_a_spreadsheet_with_default_settings_reports_no_features(self):
         table = ('<table:table table:name="Sheet1" table:style-name="ta1"><table:table-column table:style-name="co1" table:number-columns-repeated="1024" table:default-cell-style-name="Default"/>'

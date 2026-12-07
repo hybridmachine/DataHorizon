@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 2  # 2: chart records
+VERSION = 3  # 3: per-sheet geometry (merges, presentation, sheet_properties)
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -33,7 +33,8 @@ CREATE TABLE styles(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE cells(sheet INTEGER NOT NULL, row INTEGER NOT NULL, col INTEGER NOT NULL, source TEXT NOT NULL,
                    kind TEXT NOT NULL, style_id INTEGER NOT NULL, PRIMARY KEY(sheet, row, col)) WITHOUT ROWID;
 CREATE TABLE strings(idx INTEGER PRIMARY KEY, text TEXT NOT NULL);
-CREATE TABLE charts(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);"""
+CREATE TABLE charts(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE sheet_geometry(sheet INTEGER PRIMARY KEY, payload TEXT NOT NULL);"""
 SELECT_CELLS = ("SELECT cells.row, cells.col, cells.source, cells.kind, styles.payload FROM cells "
                 "JOIN styles ON styles.id = cells.style_id WHERE cells.sheet = ? ORDER BY cells.row, cells.col")
 
@@ -70,6 +71,11 @@ class StageReader:
         """The chart records (see import_charts) the import creates, in file order."""
         return [json.loads(payload) for (payload,) in self.db.execute("SELECT payload FROM charts ORDER BY position")]
 
+    def sheet_geometries(self):
+        """Per-sheet geometry dicts (merges, properties, presentation), in sheet order."""
+        by_sheet = {pos: json.loads(payload) for pos, payload in self.db.execute("SELECT sheet, payload FROM sheet_geometry")}
+        return [by_sheet.get(position, {}) for position in range(len(self.sheets()))]
+
     def has_temporal(self):
         marks = ",".join("?"*len(TEMPORAL_KINDS))
         return self.db.execute(f"SELECT 1 FROM cells WHERE kind IN ({marks}) LIMIT 1", tuple(TEMPORAL_KINDS)).fetchone() is not None
@@ -82,13 +88,14 @@ class StageReader:
             yield rows
 
     def digest(self):
-        """SHA-256 over the sheet names in order, every cell in primary-key order, with resolved styles, then the chart records."""
+        """SHA-256 over the sheet names in order, every cell in primary-key order, with resolved styles, chart records, and sheet geometries."""
         hasher = hashlib.sha256(encoded(self.sheets()).encode())
         for position in range(len(self.sheets())):
             for rows in self.iter_cells(position):
                 for row in rows:
                     hasher.update(b"\n"+json.dumps([position, *row], separators=(",", ":")).encode())
         hasher.update(b"\n"+encoded(self.chart_records()).encode())
+        hasher.update(b"\n"+encoded(self.sheet_geometries()).encode())
         return hasher.hexdigest()
 
     def sample(self, per_sheet=100, *, source_limit=None):
@@ -246,6 +253,18 @@ class ImportStage(StageReader):
         require(not self.chart_records(), "JOB_CONFLICT", "The import stage already holds its charts", 409)
         self.db.executemany("INSERT INTO charts(position, payload) VALUES (?, ?)",
                             [(position, encoded(record)) for position, record in enumerate(records)])
+
+    def sheet_geometry(self, position, payload):
+        """Store the normalized geometry dict (merges, properties, presentation) for sheet `position`."""
+        self._writable()
+        require(type(position) is int and 0 <= position < self._sheet_count, "INVALID_SPREADSHEET", "Invalid sheet geometry position")
+        if not payload:
+            return
+        self.db.execute(
+            "INSERT INTO sheet_geometry(sheet, payload) VALUES (?, ?) "
+            "ON CONFLICT(sheet) DO UPDATE SET payload = excluded.payload",
+            (position, encoded(payload)),
+        )
 
     def finish(self, report: ConversionReport, extra: dict, *, scope: list[str] | None = None) -> dict:
         """Drop the string table, seal the stage and return the review summary (always under 1 MiB).
