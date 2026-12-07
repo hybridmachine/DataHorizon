@@ -669,6 +669,7 @@ class WorkbookClient:
         return self.apply('unmerge_cells',sheet,operation_id,r1=r1,c1=c1,r2=r2,c2=c2)
 
     def set_sheet_properties(self,sheet,*,visibility=_UNSET,tab_color=_UNSET,operation_id=None):
+        self._ensure_open()
         fields={}
         if visibility is not _UNSET:
             fields['visibility']=visibility

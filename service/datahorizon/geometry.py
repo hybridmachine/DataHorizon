@@ -339,6 +339,11 @@ def list_merges(book, args):
             sheet_id = book.sheet(args.get("sheet", "Sheet1"))
             ranges = sheet_merges(book.db, sheet_id)
             if any(k in args for k in ("r1", "c1", "r2", "c2")):
+                require(
+                    all(k in args for k in ("r1", "c1", "r2", "c2")),
+                    "INVALID_ARGUMENT",
+                    "Viewport merge filter requires all of r1, c1, r2 and c2",
+                )
                 r1, c1, r2, c2 = rectangle(args, limit=MAX_ROWS * MAX_COLS)
                 ranges = merges_overlapping(ranges, r1, c1, r2, c2)
             return {"state": book.state(), "sheet": sheet_id, "ranges": ranges}
@@ -371,6 +376,11 @@ def _merge_cells(book, request):
     _check_request_keys(
         request,
         {"action", "operation_id", "expected_state", "label", "sheet", "r1", "c1", "r2", "c2", "confirm_discard", "center"},
+    )
+    require(
+        all(k in request for k in ("r1", "c1", "r2", "c2")),
+        "INVALID_ARGUMENT",
+        "merge_cells requires r1, c1, r2 and c2",
     )
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
     r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
@@ -460,6 +470,11 @@ def _unmerge_cells(book, request):
     _check_request_keys(
         request,
         {"action", "operation_id", "expected_state", "label", "sheet", "r1", "c1", "r2", "c2"},
+    )
+    require(
+        all(k in request for k in ("r1", "c1", "r2", "c2")),
+        "INVALID_ARGUMENT",
+        "unmerge_cells requires r1, c1, r2 and c2",
     )
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
     r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)

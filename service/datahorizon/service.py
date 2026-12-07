@@ -334,6 +334,8 @@ def openapi():
             "properties":{**common,"action":{"type":"string","enum":[action]},**properties},
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
         if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set"):schemas[schema_name]["additionalProperties"]=False
+    schemas["SheetPropertiesSetOperation"]["anyOf"] = [{"required": ["visibility"]}, {"required": ["tab_color"]}]
+    schemas["SheetPropertiesSetOperation"]["description"] = "Update sheet visibility and/or tab_color; provide at least one of visibility or tab_color."
     schemas["WorkbookImportOperation"].update(oneOf=[
         {"title":"Reviewed sheets","required":["sheets"],"not":{"anyOf":[{"required":["stage_id"]},{"required":["stage_digest"]}]},
          "example":schemas["WorkbookImportOperation"]["example"]},
@@ -666,6 +668,10 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/NameCatalog"}}}
         elif path.endswith("/merges"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/MergesCatalog"}}}
+        elif path == "/v1/workbooks/{workbook}":
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/WorkbookInfo"}}}
+        elif path.endswith("/clipboard"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/ClipboardResponse"}}}
         elif "/charts" in path:
             response="ChartCatalog" if path.endswith("/charts") else "ChartSuggestion" if path.endswith("/suggest") else "JobReleased" if path.endswith("/release") else "ChartJob"
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/"+response}}}

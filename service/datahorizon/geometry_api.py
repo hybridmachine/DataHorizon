@@ -50,7 +50,8 @@ def install(schemas, actions):
         },
         "description": (
             f"Read state-checked merged ranges on a sheet (at most {MAX_MERGES_PER_SHEET:,} per sheet and "
-            f"{MAX_MERGES_PER_WORKBOOK:,} per workbook). Supply r1/c1/r2/c2 to filter to ranges overlapping a viewport."
+            f"{MAX_MERGES_PER_WORKBOOK:,} per workbook). Supply all four of r1, c1, r2 and c2 together to "
+            "filter to ranges overlapping a viewport; partial coordinates reject with INVALID_ARGUMENT."
         ),
         "example": {"expected_state": "copy-from-workbook-info", "sheet": "Sheet1"},
     }
@@ -60,9 +61,61 @@ def install(schemas, actions):
         "properties": {
             "state": {"type": "string"},
             "sheet": {"type": "string", "description": "Stable sheet UUID"},
-            "ranges": {"type": "array", "items": {"$ref": "#/components/schemas/MergeRange"}},
+            "ranges": {
+                "type": "array",
+                "maxItems": MAX_MERGES_PER_SHEET,
+                "items": {"$ref": "#/components/schemas/MergeRange"},
+            },
         },
         "example": {"state": "copy-from-workbook-info", "sheet": "sheet-uuid", "ranges": [[10, 1, 11, 2]]},
+    }
+    schemas["SheetSummary"] = {
+        "type": "object",
+        "required": ["id", "name", "hidden", "tab_color"],
+        "properties": {
+            "id": {"type": "string", "format": "uuid"},
+            "name": {"type": "string"},
+            "hidden": {"type": "boolean"},
+            "tab_color": tab_color,
+        },
+    }
+    schemas["WorkbookInfo"] = {
+        "type": "object",
+        "required": ["id", "path", "state", "readonly", "sheets", "storage", "calculation", "format_version"],
+        "properties": {
+            "id": {"type": "string"},
+            "workbook_id": {"type": "string", "format": "uuid"},
+            "path": {"type": "string"},
+            "state": {"type": "string"},
+            "readonly": {"type": "boolean"},
+            "sheets": {"type": "array", "items": {"$ref": "#/components/schemas/SheetSummary"}},
+            "tables": {"type": "array", "items": {"type": "object"}},
+            "queries": {"type": "array", "items": {"type": "object"}},
+            "repair": {"type": "boolean"},
+            "relational_issues": {"type": "array", "items": {"type": "object"}},
+            "undo": {"type": "string", "nullable": True},
+            "redo": {"type": "string", "nullable": True},
+            "storage": {"type": "string"},
+            "calculation": {"type": "string"},
+            "calculation_status": {"$ref": "#/components/schemas/CalculationStatus"},
+            "format_version": {"type": "integer"},
+        },
+    }
+    schemas["ClipboardResponse"] = {
+        "type": "object",
+        "required": ["cells", "state", "sheet", "range", "calculation_generation", "merges"],
+        "properties": {
+            "cells": {"type": "array", "items": {"$ref": "#/components/schemas/ClipboardCell"}},
+            "state": {"type": "string"},
+            "sheet": {"type": "string"},
+            "range": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer"}},
+            "calculation_generation": {"type": "integer", "minimum": 0},
+            "merges": {
+                "type": "array",
+                "items": {"$ref": "#/components/schemas/RelativeMergeRange"},
+                "description": "Relative 0-based merged ranges wholly contained in the copied rectangle; always [] for projected rows reads",
+            },
+        },
     }
     schemas["DiscardSample"] = {
         "type": "object",
@@ -133,6 +186,7 @@ def install(schemas, actions):
     )
 
     schemas["Receipt"]["properties"].update(
+        sheet={"type": "string", "description": "Sheet UUID modified by sheet_properties_set"},
         merged_range={"$ref": "#/components/schemas/MergeRange"},
         discarded_count={"type": "integer", "minimum": 0},
         removed_ranges={"type": "array", "items": {"$ref": "#/components/schemas/MergeRange"}},

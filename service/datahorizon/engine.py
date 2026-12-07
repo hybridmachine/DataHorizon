@@ -2116,10 +2116,14 @@ class Workbook(CellReader):
                     }
                     if native:
                         response.update(self.native_catalog())
-                    if include_merges and "rows" not in args:
-                        from . import geometry
-                        response["merges"] = geometry.relative_merges_in(self.db, sid, r1, c1, r2, c2)
+                    if include_merges:
+                        if "rows" in args:
+                            response["merges"] = []
+                        else:
+                            from . import geometry
+                            response["merges"] = geometry.relative_merges_in(self.db, sid, r1, c1, r2, c2)
                     response_bytes = len(encoded(response).encode())
+                    require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     for row, col, source, kind, style in self.range_cells(sid, rows, c1, c2, read_deadline):
                         require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
@@ -2254,10 +2258,14 @@ class Workbook(CellReader):
                         "calculation_generation": self.calculation_generation(),
                     }
                     if native: response.update(self.native_catalog())
-                    if include_merges and "rows" not in args:
-                        from . import geometry
-                        response["merges"] = geometry.relative_merges_in(self.db, sheet, r1, c1, r2, c2)
+                    if include_merges:
+                        if "rows" in args:
+                            response["merges"] = []
+                        else:
+                            from . import geometry
+                            response["merges"] = geometry.relative_merges_in(self.db, sheet, r1, c1, r2, c2)
                     response_bytes = len(encoded(response).encode())
+                    require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     worker_idle_now = (
                         self.worker is not None
                         and not self.distrusted
