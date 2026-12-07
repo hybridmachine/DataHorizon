@@ -612,6 +612,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
     selected=integer(request.get("sheet_index",1),1,MAX_SHEET_INDEX,"sheet_index")
     selected_mode=mode(request)
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
+    require(request.get("date_mode","native") in ("native","serial"),"INVALID_ARGUMENT","Choose native or serial date_mode")
     import_geometry=sheet_names is not None
     report=["Only the selected sheet's stored cells are imported; absent cells do not clear the destination.",
             "Other sheets are omitted. Worksheet and workbook features that are not imported, and unsupported styles, are listed below; no external resources are fetched.",

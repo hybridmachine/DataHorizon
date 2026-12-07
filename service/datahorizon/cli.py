@@ -230,7 +230,7 @@ def import_spreadsheet(client, book, args):
     """Prepare, show the report, confirm and apply. The prepared job is cancelled and released unless the import commits."""
     check_report_path(args.report_json, args.overwrite, native_workbook=args.file, import_source=args.source)
     summary = client.prepare_spreadsheet_file(args.source, mode=args.mode, local=args.local, timezone_policy=args.timezone_policy,
-                                              progress=show_progress("Preparing"))
+                                              date_mode=args.date_mode, progress=show_progress("Preparing"))
     job, receipt = summary["stage_id"], None
     try:
         print(report_text(summary), flush=True)
@@ -370,6 +370,10 @@ def main():
     set_sstyles_cmd.add_argument('--sheet',default='Sheet1')
     set_sstyles_cmd.add_argument('--style-json',help='JSON style object (reads stdin when omitted)')
     set_sstyles_cmd.add_argument('--replace',action='store_true',help='Replace existing default styles on target ranges instead of patching')
+    fpreview_cmd=commands.add_parser('format-preview',help='Validate and preview an Excel custom number format code on a sample value (no workbook opened)')
+    fpreview_cmd.add_argument('--code',required=True,help='Excel number format code')
+    fpreview_cmd.add_argument('--value',default=None,help='Sample value (parsed as number/bool/text unless --kind is given)')
+    fpreview_cmd.add_argument('--kind',choices=['number','text','boolean','date','time','datetime','blank'],help='Explicit value kind')
     macro=commands.add_parser('macro',help='Invoke one approved atomic macro; JSON scalar arguments on stdin')
     macro.add_argument('module');macro.add_argument('name');macro.add_argument('--fingerprint',required=True);macro.add_argument('--operation-id')
     query=commands.add_parser('query',help='Read-only SQL jobs; run reads JSON stdin and returns the complete frozen result. Later actions require a workbook kept open on --url.')
@@ -439,6 +443,7 @@ def main():
     spreadsheet_import.add_argument('--report-json',help='Also write the full conversion report as JSON to this path')
     spreadsheet_import.add_argument('--yes',action='store_true',help='Import without asking for confirmation')
     spreadsheet_import.add_argument('--timezone-policy',choices=['reject','utc'],default='reject')
+    spreadsheet_import.add_argument('--date-mode',choices=['native','serial'],default=None,help='XLSX serial date import mode: native (default) or serial')
     spreadsheet_import.add_argument('--overwrite',action='store_true',help='Replace an existing --report-json file')
     spreadsheet_export=commands.add_parser('export-spreadsheet',help='Export the whole workbook (formulas) as .xlsx/.ods, streamed to DESTINATION')
     spreadsheet_export.add_argument('destination');spreadsheet_export.add_argument('--overwrite',action='store_true',help='Replace an existing destination and --report-json file');spreadsheet_export.add_argument('--report-json')
@@ -517,6 +522,32 @@ def main():
                 result=client.inspect_native(args.file)
                 output=json.dumps(result,allow_nan=False)
                 releasing=True
+            elif args.command == "format-preview":
+                raw = args.value
+                kind = args.kind
+                if kind == "blank" or raw is None:
+                    val = None
+                elif kind == "boolean":
+                    low = raw.strip().lower()
+                    if low not in ("true", "false"):
+                        raise ValueError("boolean --value must be true or false")
+                    val = low == "true"
+                elif kind in ("text", "date", "time", "datetime"):
+                    val = raw
+                elif kind == "number":
+                    val = float(raw)
+                else:
+                    low = raw.strip().lower()
+                    if low in ("true", "false"):
+                        val = low == "true"
+                    else:
+                        try:
+                            val = float(raw)
+                        except ValueError:
+                            val = raw
+                result = client.preview_number_format(args.code, val, value_kind=kind)
+                output = json.dumps(result, allow_nan=False)
+                releasing = True
             else:
                 ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:

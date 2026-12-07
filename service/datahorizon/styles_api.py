@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""OpenAPI contract for native format v11 cell styles and per-sheet RLE row/column default styles."""
+"""OpenAPI contract and stateless preview handler for native format v11–v12 cell styles and sheet_styles."""
+import math
+import re
+
 from .borders import ALL_BORDER_SIDES, BORDER_STYLES
+from .format_codes import FormatCodeError, format_cell_display, parse_format_code
 from .styles import (
     ALL_ALIGNS,
+    ALL_FORMATS,
     GRADIENT_TYPES,
     MAX_GRADIENT_STOPS,
     MAX_INDENT,
+    MAX_NUMBER_FORMAT_LENGTH,
     MAX_PALETTE_STYLES,
     MAX_SET_RANGES,
     MAX_STYLE_RANGES,
@@ -14,6 +20,89 @@ from .styles import (
     VALIGNS,
     VERT_ALIGNS,
 )
+from .temporal import Temporal
+
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_PREVIEW_VALUE_KINDS = ("number", "text", "boolean", "date", "time", "datetime", "blank")
+
+
+def preview_number_format(body):
+    """Validate and preview an Excel format code against one sample value; no workbook required."""
+    from .engine import EngineError, require
+
+    require(isinstance(body, dict), "INVALID_ARGUMENT", "Format preview request must be a JSON object")
+    extra = set(body) - {"code", "value", "value_kind"}
+    require(not extra, "INVALID_ARGUMENT", f"Unsupported format preview field(s): {', '.join(sorted(extra))}")
+    code = body.get("code")
+    require(
+        isinstance(code, str) and 1 <= len(code) <= MAX_NUMBER_FORMAT_LENGTH and _CTRL_CHAR_RE.search(code) is None,
+        "INVALID_STYLE",
+        f"code must be 1–{MAX_NUMBER_FORMAT_LENGTH} characters without control characters",
+    )
+    raw_value = body.get("value")
+    value_kind = body.get("value_kind")
+    if value_kind is not None:
+        require(
+            value_kind in _PREVIEW_VALUE_KINDS,
+            "INVALID_ARGUMENT",
+            f"value_kind must be one of {', '.join(_PREVIEW_VALUE_KINDS)}",
+        )
+        if value_kind == "blank":
+            require(raw_value is None or raw_value == "", "INVALID_ARGUMENT", "blank value_kind requires null or empty value")
+            val = None
+        elif value_kind == "boolean":
+            require(type(raw_value) is bool, "INVALID_ARGUMENT", "boolean value_kind requires a boolean value")
+            val = raw_value
+        elif value_kind == "text":
+            require(isinstance(raw_value, str), "INVALID_ARGUMENT", "text value_kind requires a string value")
+            val = raw_value
+        elif value_kind == "number":
+            if type(raw_value) in (int, float):
+                val = float(raw_value)
+            elif isinstance(raw_value, str):
+                try:
+                    val = float(raw_value.strip())
+                except ValueError as error:
+                    raise EngineError("INVALID_ARGUMENT", "number value_kind requires a finite numeric value") from error
+            else:
+                raise EngineError("INVALID_ARGUMENT", "number value_kind requires a finite numeric value")
+            require(math.isfinite(val), "INVALID_ARGUMENT", "number value_kind requires a finite numeric value")
+        else:
+            require(isinstance(raw_value, str), "INVALID_ARGUMENT", f"{value_kind} value_kind requires an ISO string value")
+            try:
+                val = Temporal(raw_value, value_kind)
+            except ValueError as error:
+                raise EngineError("INVALID_ARGUMENT", str(error)) from error
+    else:
+        if raw_value is None or type(raw_value) is bool or isinstance(raw_value, str):
+            val = raw_value
+        elif type(raw_value) in (int, float):
+            require(math.isfinite(float(raw_value)), "INVALID_ARGUMENT", "Numeric preview value must be finite")
+            val = float(raw_value)
+        else:
+            raise EngineError("INVALID_ARGUMENT", "Preview value must be a JSON scalar or null")
+
+    try:
+        parsed = parse_format_code(code)
+        valid = True
+        kind = parsed.kind
+        locale_ignored = bool(parsed.has_locale_tag or parsed.has_dbnum)
+        error_msg = None
+    except FormatCodeError as error:
+        valid = False
+        kind = "uninterpreted"
+        locale_ignored = False
+        error_msg = str(error)
+
+    display_text, text_color = format_cell_display(val, code)
+    return {
+        "valid": valid,
+        "display": display_text,
+        "text_color": text_color,
+        "kind": kind,
+        "locale_ignored": locale_ignored,
+        "error": error_msg,
+    }
 
 
 def install(schemas, actions):
@@ -76,8 +165,19 @@ def install(schemas, actions):
         "description": "Pattern fill (18 Excel patterns), linear/path gradient fill (2–16 stops), or none; mutually exclusive with background",
     }
 
-    # Extend the Style schema with all v11 properties.
+    # Extend the Style schema with all v11–v12 properties.
     style_props = schemas["Style"]["properties"]
+    style_props["format"] = {
+        "type": "string",
+        "enum": list(ALL_FORMATS),
+        "description": "Named format alias or 'custom' (requires number_format, native format v12)",
+    }
+    style_props["number_format"] = {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_NUMBER_FORMAT_LENGTH,
+        "description": "Verbatim Excel custom number format code (required iff format is 'custom'; mutually exclusive with decimals, grouping, and currency)",
+    }
     style_props["font_size"] = {
         "type": "number",
         "minimum": 1,
@@ -190,6 +290,54 @@ def install(schemas, actions):
             "style": {"format": "fixed2", "bold": True},
         },
     )
+
+    schemas["FormatPreviewRequest"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["code"],
+        "properties": {
+            "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_NUMBER_FORMAT_LENGTH,
+                "description": "Excel number format code to validate and render",
+            },
+            "value": {
+                "nullable": True,
+                "description": "Sample scalar value (number, string, boolean, ISO temporal string, or null)",
+            },
+            "value_kind": {
+                "type": "string",
+                "enum": list(_PREVIEW_VALUE_KINDS),
+                "description": "Optional explicit value kind (required to treat ISO strings as date/time/datetime)",
+            },
+        },
+        "example": {"code": "#,##0.00;[Red]-#,##0.00", "value": -1234.5, "value_kind": "number"},
+    }
+    schemas["FormatPreviewResponse"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["valid", "display", "text_color", "kind", "locale_ignored", "error"],
+        "properties": {
+            "valid": {"type": "boolean"},
+            "display": {"type": "string"},
+            "text_color": nullable_hex_color,
+            "kind": {
+                "type": "string",
+                "enum": ["general", "number", "date", "time", "datetime", "elapsed", "text", "uninterpreted"],
+            },
+            "locale_ignored": {"type": "boolean"},
+            "error": {"type": "string", "nullable": True},
+        },
+        "example": {
+            "valid": True,
+            "display": "-1,234.50",
+            "text_color": "#ff0000",
+            "kind": "number",
+            "locale_ignored": False,
+            "error": None,
+        },
+    }
 
     schemas["Receipt"]["properties"].update(
         axis={"type": "string", "enum": ["row", "column"]},

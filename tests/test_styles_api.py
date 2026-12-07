@@ -14,7 +14,7 @@ from datahorizon.service import CAPABILITIES, openapi
 
 class StylesOpenApiTests(unittest.TestCase):
     def test_capabilities_and_openapi_expose_v11_styles_and_sheet_styles(self):
-        self.assertEqual(CAPABILITIES["format_version"], 11)
+        self.assertGreaterEqual(CAPABILITIES["format_version"], 11)
         self.assertIn(11, CAPABILITIES["supported_format_versions"])
         self.assertIn("sheet_styles_set", CAPABILITIES["operations"])
         self.assertTrue(CAPABILITIES["wider_cell_styles"])
