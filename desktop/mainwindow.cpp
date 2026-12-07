@@ -17,6 +17,7 @@
 #include "tracenavigation.h"
 #include "formatcellsdialog.h"
 #include "cellborders.h"
+#include "cellpaint.h"
 #include "formatpainter.h"
 #include <QListWidget>
 #include <cmath>
@@ -224,11 +225,19 @@ public:
         QStyledItemDelegate::setEditorData(editor,index);
     }
     void paint(QPainter *painter,const QStyleOptionViewItem &option,const QModelIndex &index) const override {
-        QStyledItemDelegate::paint(painter,option,index);
+        const auto style = index.data(SheetModel::EffectiveStyleRole).toJsonObject();
+        if (CellPaint::needsCustomCellPaint(style)) {
+            QStyleOptionViewItem opt = option;
+            initStyleOption(&opt, index);
+            const auto *view = qobject_cast<const QTableView *>(option.widget ? option.widget : parent());
+            CellPaint::paintCellContent(painter, opt, index,
+                qobject_cast<const SheetModel *>(index.model()), style, view);
+        } else {
+            QStyledItemDelegate::paint(painter, option, index);
+        }
         if(referenceColors){int inset=3;for(const auto &color:referenceColors(index.row(),index.column())){painter->save();painter->setClipRect(option.rect);painter->setBrush(Qt::NoBrush);painter->setPen(QPen(color,1.5));painter->drawRect(option.rect.adjusted(inset,inset,-inset,-inset));painter->restore();inset+=3;}}
         if(paintLivePoint)paintLivePoint(painter,option.rect,index.row(),index.column());
-        const auto item=index.data(SheetModel::CellRole).toJsonObject();
-        paintCellBorders(painter,option.rect,item["style"].toObject(),QApplication::palette().color(QPalette::Text));
+        paintCellBorders(painter,option.rect,style,QApplication::palette().color(QPalette::Text));
     }
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
         if (canEdit && !canEdit()) return nullptr;
@@ -261,7 +270,7 @@ public:
 protected:
     void initStyleOption(QStyleOptionViewItem *option,const QModelIndex &index) const override {
         QStyledItemDelegate::initStyleOption(option,index);
-        option->features.setFlag(QStyleOptionViewItem::WrapText,index.data(SheetModel::CellRole).toJsonObject()["style"].toObject()["wrap"].toBool());
+        option->features.setFlag(QStyleOptionViewItem::WrapText,index.data(SheetModel::EffectiveStyleRole).toJsonObject()["wrap"].toBool());
     }
     bool eventFilter(QObject *object, QEvent *event) override {
         if(event->type()==QEvent::FocusOut)if(auto *line=dynamic_cast<FormulaLineEdit *>(object)){
@@ -878,9 +887,16 @@ void MainWindow::buildUi() {
     m_chartPickCancel=new QAction(this);m_chartPickCancel->setObjectName("cancelChartPickAction");m_chartPickCancel->setShortcut(QKeySequence(Qt::Key_Escape));m_chartPickCancel->setShortcutContext(Qt::WidgetWithChildrenShortcut);m_chartPickCancel->setEnabled(false);addAction(m_chartPickCancel);connect(m_chartPickCancel,&QAction::triggered,this,[this]{endChartPick(false);});
     add(formatMenu,tr("Format Cells…"),QKeySequence("Ctrl+1"),[this]{showFormatCells();})->setObjectName("formatCellsAction");
     auto *enterTemporalAction = add(edit,tr("Enter date/time…"),{},[this]{enterTemporal();});enterTemporalAction->setObjectName("enterTemporalAction");enterTemporalAction->setIcon(UiIcons::icon(QStringLiteral("calendar")));
-    auto *boldAction = add(formatMenu, tr("Bold"), QKeySequence::Bold, [this] { format({{"bold", !m_model->cell(m_grid->currentIndex())["style"].toObject()["bold"].toBool()}}); }, true);
-    auto *italicAction = add(formatMenu, tr("Italic"), QKeySequence::Italic, [this] { format({{"italic", !m_model->cell(m_grid->currentIndex())["style"].toObject()["italic"].toBool()}}); });
-    auto *wrapAction = add(formatMenu, tr("Wrap text"), {}, [this] { format({{"wrap", !m_model->cell(m_grid->currentIndex())["style"].toObject()["wrap"].toBool()}}); });wrapAction->setObjectName("wrapTextAction");wrapAction->setIcon(UiIcons::icon(QStringLiteral("wrap")));
+    auto *boldAction = add(formatMenu, tr("Bold"), QKeySequence::Bold, [this] { format({{"bold", !m_model->effectiveStyle(m_grid->currentIndex())["bold"].toBool()}}); }, true);
+    auto *italicAction = add(formatMenu, tr("Italic"), QKeySequence::Italic, [this] { format({{"italic", !m_model->effectiveStyle(m_grid->currentIndex())["italic"].toBool()}}); });
+    auto *underlineAction = add(formatMenu, tr("Underline"), QKeySequence::Underline, [this] {
+        const auto ul = m_model->effectiveStyle(m_grid->currentIndex())["underline"].toString();
+        format({{"underline", ul.isEmpty() || ul == "none" ? "single" : "none"}});
+    });
+    underlineAction->setObjectName("underlineAction");
+    auto *strikeAction = add(formatMenu, tr("Strikethrough"), {}, [this] { format({{"strike", !m_model->effectiveStyle(m_grid->currentIndex())["strike"].toBool()}}); });
+    strikeAction->setObjectName("strikeAction");
+    auto *wrapAction = add(formatMenu, tr("Wrap text"), {}, [this] { format({{"wrap", !m_model->effectiveStyle(m_grid->currentIndex())["wrap"].toBool()}}); });wrapAction->setObjectName("wrapTextAction");wrapAction->setIcon(UiIcons::icon(QStringLiteral("wrap")));
     auto *allBordersAction = add(formatMenu, tr("All cell borders"), {}, [this] { format({{"border","box"}}); });allBordersAction->setObjectName("allBordersAction");allBordersAction->setIcon(UiIcons::icon(QStringLiteral("borders")));
     add(formatMenu, tr("Clear cell borders"), {}, [this] { format({{"border","none"}}); })->setObjectName("clearBordersAction");
     auto *clearFormatsAction = add(formatMenu,tr("Clear formatting"),{},[this]{clearCells("formats");});clearFormatsAction->setObjectName("clearFormatsAction");clearFormatsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
@@ -906,8 +922,25 @@ void MainWindow::buildUi() {
         else if (align == QLatin1String("center")) alignCenterAction = action;
         else if (align == QLatin1String("right")) alignRightAction = action;
     }
+    for (const auto &pair : QList<QPair<QString, QString>>{{"top", tr("Align top")}, {"middle", tr("Align middle")}, {"bottom", tr("Align bottom")}}) {
+        auto *action = add(formatMenu, pair.second, {}, [this, v = pair.first] { format({{"valign", v}}); });
+        action->setObjectName(QStringLiteral("valign") + pair.first.at(0).toUpper() + pair.first.mid(1) + QStringLiteral("Action"));
+    }
     auto *fillColorAction = add(formatMenu, tr("Cell background…"), {}, [this] {
         if (m_busy) return;
+        QString axis; QJsonArray axisRanges;
+        if (selectedWholeAxis(&axis, &axisRanges)) {
+            auto target = targetContext();
+            auto color = QColorDialog::getColor(Qt::white, this);
+            if (!color.isValid() || !matchesTarget(target)) return;
+            target["action"] = "sheet_styles_set";
+            target["axis"] = axis;
+            target["ranges"] = axisRanges;
+            target["style"] = QJsonObject{{"background", color.name().toLower()}};
+            target["label"] = axis == "row" ? tr("Format rows") : tr("Format columns");
+            submit(target);
+            return;
+        }
         auto target=selectedRange(); if (target.isEmpty()) return;
         target=targetContext(target);
         auto color = QColorDialog::getColor(Qt::white, this);
@@ -1790,6 +1823,8 @@ void MainWindow::buildUi() {
     bandActions.byKey.insert(QStringLiteral("painter"), m_painterAction);
     bandActions.byKey.insert(QStringLiteral("bold"), boldAction);
     bandActions.byKey.insert(QStringLiteral("italic"), italicAction);
+    bandActions.byKey.insert(QStringLiteral("underline"), underlineAction);
+    bandActions.byKey.insert(QStringLiteral("strike"), strikeAction);
     bandActions.byKey.insert(QStringLiteral("borders"), allBordersAction);
     bandActions.byKey.insert(QStringLiteral("fillColor"), fillColorAction);
     bandActions.byKey.insert(QStringLiteral("alignLeft"), alignLeftAction);
@@ -6060,6 +6095,48 @@ QJsonObject MainWindow::selectedRange() const {
     return range;
 }
 
+bool MainWindow::selectedWholeAxis(QString *axis, QJsonArray *ranges, QString *label) const {
+    if (m_model->projected() || !m_grid || !m_grid->selectionModel()) return false;
+    const auto selection = m_grid->selectionModel()->selection();
+    if (selection.isEmpty()) return false;
+    const int totalRows = m_model->rowCount();
+    const int totalCols = m_model->columnCount();
+    if (totalRows <= 0 || totalCols <= 0) return false;
+    bool allWholeRows = true;
+    bool allWholeCols = true;
+    for (const auto &r : selection) {
+        if (r.left() != 0 || r.right() != totalCols - 1) allWholeRows = false;
+        if (r.top() != 0 || r.bottom() != totalRows - 1) allWholeCols = false;
+    }
+    if (allWholeRows == allWholeCols) return false; // neither, or entire sheet
+    QJsonArray out;
+    QStringList parts;
+    if (allWholeRows) {
+        for (const auto &r : selection) {
+            out.append(QJsonArray{r.top() + 1, r.bottom() + 1});
+            parts.append(r.top() == r.bottom()
+                ? QString::number(r.top() + 1)
+                : QString("%1:%2").arg(r.top() + 1).arg(r.bottom() + 1));
+        }
+        if (axis) *axis = QStringLiteral("row");
+        if (ranges) *ranges = out;
+        if (label) *label = (selection.size() == 1 && selection.first().top() == selection.first().bottom())
+            ? tr("Row %1").arg(parts.first()) : tr("Rows %1").arg(parts.join(QStringLiteral(", ")));
+        return true;
+    }
+    for (const auto &r : selection) {
+        out.append(QJsonArray{r.left() + 1, r.right() + 1});
+        parts.append(r.left() == r.right()
+            ? SheetModel::columnName(r.left() + 1)
+            : QString("%1:%2").arg(SheetModel::columnName(r.left() + 1), SheetModel::columnName(r.right() + 1)));
+    }
+    if (axis) *axis = QStringLiteral("column");
+    if (ranges) *ranges = out;
+    if (label) *label = (selection.size() == 1 && selection.first().left() == selection.first().right())
+        ? tr("Column %1").arg(parts.first()) : tr("Columns %1").arg(parts.join(QStringLiteral(", ")));
+    return true;
+}
+
 QString MainWindow::selectionProblem(QJsonObject *result) const {
     *result={};
     if (m_model->projected()) return "Clear the list view before range operations. Single-cell edits target the original source row.";
@@ -6086,6 +6163,20 @@ void MainWindow::clearCells(const QString &mode) {
     if(m_busy || m_unknown || m_info.isEmpty()) return;
     if(m_info["readonly"].toBool()) {issue("Workbook is read-only. Clearing is unavailable.");return;}
     if(!QStringList{"contents","formats","all"}.contains(mode)) {issue("Unknown clear action.");return;}
+    if(mode=="formats") {
+        QString axis; QJsonArray axisRanges;
+        if (selectedWholeAxis(&axis, &axisRanges)) {
+            auto command = targetContext();
+            command["action"] = "sheet_styles_set";
+            command["axis"] = axis;
+            command["ranges"] = axisRanges;
+            command["style"] = QJsonObject{};
+            command["replace_style"] = true;
+            command["label"] = axis == "row" ? tr("Clear row formatting") : tr("Clear column formatting");
+            submit(command);
+            return;
+        }
+    }
     const auto range=selectedRange(); if(range.isEmpty()) return;
     auto command=targetContext(range); QJsonArray cells;
     for(int row=range["r1"].toInt();row<=range["r2"].toInt();++row)
@@ -6433,13 +6524,42 @@ void MainWindow::showFormatCells() {
     if(m_busy || m_unknown || m_info.isEmpty())return;
     if(m_info["readonly"].toBool()){issue("Workbook is read-only. Formatting is unavailable.");return;}
     if(m_address->isModified()){issue("Finish or cancel address entry before formatting.");return;}
-    auto range=selectedRange();if(range.isEmpty())return;const auto target=targetContext(range);const auto selection=m_grid->selectionModel()->selection();const auto current=QPersistentModelIndex(m_grid->currentIndex());const auto service=m_client->url();
+    QString axis, axisLabel; QJsonArray axisRanges;
+    const bool wholeAxis = selectedWholeAxis(&axis, &axisRanges, &axisLabel);
+    QJsonObject range;
+    if (!wholeAxis) {
+        range = selectedRange();
+        if (range.isEmpty()) return;
+    }
+    const auto target = targetContext(range);
+    const auto selection = m_grid->selectionModel()->selection();
+    const auto current = QPersistentModelIndex(m_grid->currentIndex());
+    const auto service = m_client->url();
     captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target))return;
-    const auto first=SheetModel::columnName(range["c1"].toInt())+QString::number(range["r1"].toInt()),last=SheetModel::columnName(range["c2"].toInt())+QString::number(range["r2"].toInt());FormatCellsDialog dialog(first+(first==last?QString():":"+last),this);
+    const QString scopeLabel = wholeAxis
+        ? axisLabel
+        : [&] {
+            const auto first=SheetModel::columnName(range["c1"].toInt())+QString::number(range["r1"].toInt());
+            const auto last=SheetModel::columnName(range["c2"].toInt())+QString::number(range["r2"].toInt());
+            return first + (first == last ? QString() : ":" + last);
+        }();
+    FormatCellsDialog dialog(scopeLabel, this);
     if(dialog.exec()!=QDialog::Accepted)return;
     bool editor=false;auto views=m_frozenTop->views();views.append(m_grid);for(auto *view:views)if(auto *delegate=dynamic_cast<CellDelegate *>(view->itemDelegate()))editor|=delegate->hasEditor();
     if(m_busy || m_unknown || service!=m_client->url() || !matchesTarget(target) || m_grid->currentIndex()!=current || m_grid->selectionModel()->selection()!=selection || m_source->isModified() || m_address->isModified() || editor){issue("Formatting target changed. Review the selection and open Format Cells again.");return;}
-    const auto style=dialog.patch();if(style.isEmpty() && !dialog.replaceStyle())return;format(style,target,dialog.replaceStyle());
+    const auto style=dialog.patch();if(style.isEmpty() && !dialog.replaceStyle())return;
+    if (wholeAxis) {
+        auto command = target;
+        command["action"] = "sheet_styles_set";
+        command["axis"] = axis;
+        command["ranges"] = axisRanges;
+        command["style"] = style;
+        command["replace_style"] = dialog.replaceStyle();
+        command["label"] = axis == "row" ? tr("Format rows") : tr("Format columns");
+        submit(command);
+        return;
+    }
+    format(style,target,dialog.replaceStyle());
 }
 
 void MainWindow::adjustDecimals(int change) {
@@ -6453,6 +6573,18 @@ void MainWindow::adjustDecimals(int change) {
 void MainWindow::format(const QJsonObject &style, QJsonObject target, bool replaceStyle) {
     if (m_busy) return;
     if (target.isEmpty()) {
+        QString axis; QJsonArray axisRanges;
+        if (selectedWholeAxis(&axis, &axisRanges)) {
+            auto command = targetContext();
+            command["action"] = "sheet_styles_set";
+            command["axis"] = axis;
+            command["ranges"] = axisRanges;
+            command["style"] = style;
+            command["replace_style"] = replaceStyle;
+            command["label"] = axis == "row" ? tr("Format rows") : tr("Format columns");
+            submit(command);
+            return;
+        }
         target=selectedRange(); if (target.isEmpty()) return;
         target=targetContext(target);
     }

@@ -384,6 +384,7 @@ private:
     void clearRecoveredDraft();
     void captureGridDraft(bool needsReview = true);
     QJsonObject selectedRange() const;
+    bool selectedWholeAxis(QString *axis, QJsonArray *ranges, QString *label = nullptr) const;
     QJsonObject targetContext(QJsonObject arguments = {}) const;
     bool matchesTarget(const QJsonObject &target) const;
     QString base() const;

@@ -44,6 +44,8 @@ add_library(datahorizon_desktop STATIC
     desktop/restclient.cpp desktop/restclient.h desktop/servicepaths.cpp desktop/servicepaths.h
     desktop/sheetmodel.cpp desktop/sheetmodel.h desktop/viewportcalculations.h
     desktop/sheetgeometry.cpp desktop/sheetgeometry.h
+    desktop/sheetstyles.cpp desktop/sheetstyles.h
+    desktop/cellpaint.cpp desktop/cellpaint.h
     desktop/mainwindow.cpp desktop/mainwindow.h desktop/frozentoprow.h desktop/conversionreportview.h desktop/englishplurals.h)
 target_sources(datahorizon_desktop PRIVATE desktop/relationalworkbench.cpp desktop/relationalworkbench.h)
 target_sources(datahorizon_desktop PRIVATE desktop/tablerecordeditor.cpp desktop/recordinputdialog.h)
@@ -235,6 +237,10 @@ if(BUILD_TESTING)
     target_link_libraries(geometry_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME geometry_desktop COMMAND geometry_desktop_tests -o geometry-desktop-tests.txt,txt)
     set_tests_properties(geometry_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-geometry-desktop.ini" TIMEOUT 300)
+    add_executable(styles_desktop_tests tests/test_styles_desktop.cpp)
+    target_link_libraries(styles_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    add_test(NAME styles_desktop COMMAND styles_desktop_tests -o styles-desktop-tests.txt,txt)
+    set_tests_properties(styles_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-styles-desktop.ini" TIMEOUT 300)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

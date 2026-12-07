@@ -593,6 +593,10 @@ void CommandBand::buildPages()
                 {QStringLiteral("italic"), QString(), tr("Italic")},
             });
             addSecondaryPair(g, p, {
+                {QStringLiteral("underline"), QString(), tr("Underline")},
+                {QStringLiteral("strike"), QString(), tr("Strike")},
+            });
+            addSecondaryPair(g, p, {
                 {QStringLiteral("borders"), QStringLiteral("borders"), tr("Borders")},
                 {QStringLiteral("fillColor"), QStringLiteral("fill_color"), tr("Fill Color")},
             });
