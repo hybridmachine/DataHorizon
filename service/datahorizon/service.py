@@ -1393,8 +1393,11 @@ class Service(ThreadingHTTPServer):
                 want_values = body.get("mode", "formulas") == "values"
                 is_ods = suffix[1] == "ods"
                 if whole:
+                    xlsx_formulas_only = not want_values and not is_ods
                     snapshot = book.read_workbook(
                         require_values=want_values,
+                        include_spills=not xlsx_formulas_only,
+                        fallback_seconds=0.05 if xlsx_formulas_only else 2.0,
                         cancel_event=cancel,
                     )
                 else:

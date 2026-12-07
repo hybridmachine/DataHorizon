@@ -21,6 +21,8 @@ if str(ROOT / "service") not in sys.path:
     sys.path.insert(0, str(ROOT / "service"))
 
 from datahorizon.client import LocalService
+from datahorizon.engine import MAX_CELLS
+from datahorizon.formula import split_ref
 from datahorizon.formula_admission import status as classify_formula
 from datahorizon.formulas import VOLATILE_FUNCTIONS
 from datahorizon.formulas.parser import Parser
@@ -176,6 +178,9 @@ def extract_xlsx_cached_formulas(path: Path) -> dict:
                             cached_kind = "text"
                             idx = int(raw)
                             cached_value = shared_strings[idx] if 0 <= idx < len(shared_strings) else raw
+                        elif cell_type == "d":
+                            cached_kind = "date_iso"
+                            cached_value = raw.strip()
                         else:
                             cached_kind = "number"
                             num = float(raw)
@@ -193,21 +198,38 @@ def extract_xlsx_cached_formulas(path: Path) -> dict:
         return {"date1904": date1904, "sheets": [name for name, _ in worksheets], "formulas": formulas}
 
 
-def _uses_volatile(source: str) -> bool:
+def _formula_ast_info(source: str, default_sheet: str) -> tuple[bool, list[tuple[str, int, int, int, int]]]:
+    """Return ``(direct_volatile, referenced_rects)`` for ``source``."""
     if not source.startswith("="):
-        return False
+        return False, []
     try:
         tree = Parser(source[1:]).parse()
     except Exception:
-        return False
+        return False, []
+    volatile = False
+    rects: list[tuple[str, int, int, int, int]] = []
     pending = [tree]
     while pending:
         node = pending.pop()
         kind = node[0]
         if kind == "call":
             if node[1].upper() in VOLATILE_FUNCTIONS:
-                return True
+                volatile = True
             pending.extend(node[2])
+        elif kind == "ref":
+            try:
+                s, r, c = split_ref(node[1])
+                rects.append((s or default_sheet, r, c, r, c))
+            except Exception:
+                pass
+        elif kind == "range" and node[2][0] == "ref" and node[3][0] == "ref":
+            try:
+                s1, r1, c1 = split_ref(node[2][1])
+                s2, r2, c2 = split_ref(node[3][1])
+                target = s1 or s2 or default_sheet
+                rects.append((target, min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2)))
+            except Exception:
+                pending.extend(node[2:])
         elif kind == "binary":
             pending.extend(node[2:])
         elif kind == "unary":
@@ -224,7 +246,80 @@ def _uses_volatile(source: str) -> bool:
         elif kind == "call_expr":
             pending.append(node[1])
             pending.extend(node[2])
-    return False
+    return volatile, rects
+
+
+def _transitive_volatiles(formula_sources: dict[tuple[str, int, int], str]) -> set[tuple[str, int, int]]:
+    """Compute direct volatile formulas and all formula cells transitively depending on them."""
+    vol: set[tuple[str, int, int]] = set()
+    refs: dict[tuple[str, int, int], list[tuple[str, int, int, int, int]]] = {}
+    for key, source in formula_sources.items():
+        is_vol, rects = _formula_ast_info(source, key[0])
+        if is_vol:
+            vol.add(key)
+        if rects:
+            refs[key] = rects
+    if not vol:
+        return vol
+    changed = True
+    while changed:
+        changed = False
+        for key, rects in refs.items():
+            if key in vol:
+                continue
+            for v_sheet, vr, vc in vol:
+                if any(s.lower() == v_sheet.lower() and r1 <= vr <= r2 and c1 <= vc <= c2 for s, r1, c1, r2, c2 in rects):
+                    vol.add(key)
+                    changed = True
+                    break
+    return vol
+
+
+def _read_formula_cells(book, sheet_name: str, items: list[dict]) -> dict[tuple[int, int], dict]:
+    """Read all coordinates in ``items`` using bounded <= MAX_CELLS tile requests."""
+    if not items:
+        return {}
+    r1 = min(i["row"] for i in items)
+    r2 = max(i["row"] for i in items)
+    c1 = min(i["col"] for i in items)
+    c2 = max(i["col"] for i in items)
+    if (r2 - r1 + 1) * (c2 - c1 + 1) <= MAX_CELLS:
+        resp = book.read(sheet_name, r1, c1, r2, c2, calculation="fresh")
+        return {(c["row"], c["col"]): c for c in resp["cells"]}
+
+    by_row: dict[int, list[int]] = {}
+    for item in items:
+        by_row.setdefault(item["row"], []).append(item["col"])
+    sorted_rows = sorted(by_row)
+    result: dict[tuple[int, int], dict] = {}
+    idx = 0
+    while idx < len(sorted_rows):
+        row_start = sorted_rows[idx]
+        row_end = row_start
+        col_min = min(by_row[row_start])
+        col_max = max(by_row[row_start])
+        idx += 1
+        while idx < len(sorted_rows):
+            cand_row = sorted_rows[idx]
+            cand_c1 = min(col_min, min(by_row[cand_row]))
+            cand_c2 = max(col_max, max(by_row[cand_row]))
+            if (cand_row - row_start + 1) * (cand_c2 - cand_c1 + 1) <= MAX_CELLS:
+                row_end = cand_row
+                col_min, col_max = cand_c1, cand_c2
+                idx += 1
+            else:
+                break
+        if (row_end - row_start + 1) * (col_max - col_min + 1) <= MAX_CELLS:
+            resp = book.read(sheet_name, row_start, col_min, row_end, col_max, calculation="fresh")
+            for c in resp["cells"]:
+                result[(c["row"], c["col"])] = c
+        else:
+            # Single row wider than MAX_CELLS: read each formula cell individually.
+            for col in sorted(set(by_row[row_start])):
+                resp = book.read(sheet_name, row_start, col, row_start, col, calculation="fresh")
+                for c in resp["cells"]:
+                    result[(c["row"], c["col"])] = c
+    return result
 
 
 def _temporal_to_excel_serial(kind: str, iso_value: str, date1904: bool) -> float | None:
@@ -272,6 +367,15 @@ def _values_match(
         if actual_val is None and cached_value == "":
             return True
         return isinstance(actual_val, str) and actual_val == cached_value
+    if cached_kind == "date_iso":
+        if actual_kind in ("date", "time", "datetime") and isinstance(actual_val, str):
+            return actual_val == cached_value or actual_val.startswith(cached_value) or cached_value.startswith(actual_val)
+        if isinstance(actual_val, (int, float)) and not isinstance(actual_val, bool):
+            iso_kind = "datetime" if "T" in cached_value else ("time" if ":" in cached_value else "date")
+            serial = _temporal_to_excel_serial(iso_kind, cached_value, date1904)
+            if serial is not None:
+                return math.isclose(float(actual_val), serial, rel_tol=rel_tol, abs_tol=abs_tol)
+        return False
     if cached_kind == "number":
         if isinstance(actual_val, (int, float)) and not isinstance(actual_val, bool):
             return math.isclose(float(actual_val), float(cached_value), rel_tol=rel_tol, abs_tol=abs_tol)
@@ -322,6 +426,12 @@ def compare_workbook(
         summary = client.prepare_spreadsheet_file(xlsx_path, mode="formulas", local=True)
         with client.open(dhwb_path, create=True) as book:
             if not summary.get("can_import"):
+                job_id = summary.get("job_id")
+                if job_id:
+                    try:
+                        client.request(f"/v1/jobs/{job_id}/release", {})
+                    except Exception:
+                        pass
                 return {
                     "file": str(xlsx_path),
                     "producer": provenance_entry.get("producer") if provenance_entry else "unknown",
@@ -342,15 +452,24 @@ def compare_workbook(
             for item in extracted["formulas"]:
                 by_sheet.setdefault(item["sheet"], []).append(item)
 
+            actual_by_sheet: dict[str, dict[tuple[int, int], dict]] = {}
+            formula_sources: dict[tuple[str, int, int], str] = {}
             for sheet_name, items in by_sheet.items():
                 if sheet_name not in sheet_names:
                     continue
-                r1 = min(i["row"] for i in items)
-                r2 = max(i["row"] for i in items)
-                c1 = min(i["col"] for i in items)
-                c2 = max(i["col"] for i in items)
-                resp = book.read(sheet_name, r1, c1, r2, c2, calculation="fresh")
-                actual_by_pos = {(c["row"], c["col"]): c for c in resp["cells"]}
+                actual_by_pos = _read_formula_cells(book, sheet_name, items)
+                actual_by_sheet[sheet_name] = actual_by_pos
+                for item in items:
+                    cell = actual_by_pos.get((item["row"], item["col"]))
+                    if cell and isinstance(cell.get("source"), str):
+                        formula_sources[(sheet_name, item["row"], item["col"])] = cell["source"]
+
+            volatile_keys = _transitive_volatiles(formula_sources)
+
+            for sheet_name, items in by_sheet.items():
+                if sheet_name not in sheet_names:
+                    continue
+                actual_by_pos = actual_by_sheet[sheet_name]
 
                 for item in items:
                     if not item["has_cache"]:
@@ -391,7 +510,7 @@ def compare_workbook(
                         })
                         continue
 
-                    if _uses_volatile(source):
+                    if (sheet_name, item["row"], item["col"]) in volatile_keys:
                         counts["volatile_skipped"] += 1
                         skipped_details.append({
                             "sheet": sheet_name,

@@ -78,6 +78,11 @@ class ExcelCachedValueParityHarnessTests(unittest.TestCase):
             '<c r="G1"><f>TODAY()</f><v>45823</v></c>'
             '<c r="H1"><f>A1+1</f><v>999</v></c>'
             '<c r="I1"><f>A1+2</f></c>'
+            '<c r="J1" t="d"><f>DATE(2025,6,15)</f><v>2025-06-15</v></c>'
+            '<c r="K1"><f>G1+1</f><v>45824</v></c>'
+            "</row>"
+            '<row r="500">'
+            '<c r="Z500"><f>A1+5</f><v>15</v></c>'
             "</row>"
             "</sheetData></worksheet>"
         )
@@ -85,16 +90,16 @@ class ExcelCachedValueParityHarnessTests(unittest.TestCase):
             xlsx_path = Path(tmp) / "synthetic.xlsx"
             _write_minimal_xlsx(xlsx_path, sheet_xml)
             extracted = extract_xlsx_cached_formulas(xlsx_path)
-            self.assertEqual(len(extracted["formulas"]), 8)
+            self.assertEqual(len(extracted["formulas"]), 11)
 
             with LocalService() as client:
                 report = compare_workbook(client, xlsx_path)
 
             counts = report["counts"]
-            self.assertEqual(counts["total_formulas"], 8)
-            self.assertEqual(counts["matched"], 5, report)
+            self.assertEqual(counts["total_formulas"], 11)
+            self.assertEqual(counts["matched"], 7, report)
             self.assertEqual(counts["mismatched"], 1, report)
-            self.assertEqual(counts["volatile_skipped"], 1, report)
+            self.assertEqual(counts["volatile_skipped"], 2, report)
             self.assertEqual(counts["missing_cache"], 1, report)
             self.assertEqual(report["mismatches"][0]["cell"], "H1")
             self.assertEqual(report["mismatches"][0]["cached_value"], 999)

@@ -48,7 +48,9 @@ whose inputs are themselves storable are written (up to `STORED_FORMULA_LIMIT`
 evaluate deterministically into the bounded session-local overlay without
 leaving cells permanently pending). Volatile functions (`CELL`, `INDIRECT`,
 `NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`, `SHEETS`,
-`TODAY`), dynamic-precedent functions (`INDIRECT`, `OFFSET`), 3D sheet ranges,
+`TODAY`), dynamic-precedent functions (`INDIRECT`, `OFFSET`, and the `D*`
+database functions `DAVERAGE`, `DCOUNT`, `DCOUNTA`, `DGET`, `DMAX`, `DMIN`,
+`DPRODUCT`, `DSTDEV`, `DSTDEVP`, `DSUM`, `DVAR`, `DVARP`), 3D sheet ranges,
 dynamic-array/spill results (`#SPILL!`, `@`/`#`, `LAMBDA`), unparseable
 formulas, non-deterministic caller time-budget errors, and anything reading
 them stay session-local and are never persisted to `dh_calc_results`. Current

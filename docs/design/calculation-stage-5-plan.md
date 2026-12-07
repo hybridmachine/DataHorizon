@@ -48,11 +48,15 @@ qualification, aligns the native-format and compatibility contracts with Stages
      without rechecking `cancel_event` after `validate()`. Cancellation now
      signals off `book.lock` immediately and aborts before `check_integrity`.
    - **Bounded XLSX formulas temporal display styles
-     (`service/datahorizon/service.py`):** Removed `skip_evaluation=True` on
-     bounded whole-workbook XLSX `formulas` export (`require_values=False`
-     already uses non-blocking `StoredValueReader`), restoring temporal display
+     (`service/datahorizon/service.py`, `service/datahorizon/engine.py`, `service/datahorizon/calculation_wait.py`):**
+     Replaced dead `skip_evaluation=True` on bounded whole-workbook XLSX
+     `formulas` export with `include_spills=False` and a bounded 50 ms
+     non-blocking fallback cap (`fallback_seconds=0.05`, clamping
+     `StoredValueReader._get_fallback` to the remaining deadline and turning
+     fallback time-budget expiry into `pending`), restoring temporal display
      styles for unformatted date formulas while never blocking with
-     `409 CALCULATION_PENDING`.
+     `409 CALCULATION_PENDING` or charging discarded spilled cells against the
+     4 MiB `READ_LIMIT`.
 
 3. **Full-stack direct-SQLite freshness suite
    (`tests/test_calculation_stage5_direct_edit.py`, 9 tests):**
@@ -103,7 +107,7 @@ Evidence files:
 
 | Workload / metric | Stage 5 measured | Target / budget |
 | --- | ---: | ---: |
-| 1M-cell / 100k-formula v9 file overhead (`73.24 -> 80.99 MB`) | `+7.39 MiB` (`+10.58%`) | ≤ 25% |
+| 1M-cell / 100k-formula v9 file overhead (`69.84 -> 77.23 MiB`) | `+7.39 MiB` (`+10.58%`) | ≤ 25% |
 | 1M-cell warm open & verification (median of 3) | `2.92 s` (`3/3` verified) | ≤ 5.0 s |
 | Edit ack, 100k affected formulas (idle / worker active) | `4.0 ms` / `2.0 ms` | ≤ 100 ms |
 | 100k chained total — first visible current / whole-chain completion | `0.34 s` / `18.36 s` | — |

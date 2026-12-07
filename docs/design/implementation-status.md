@@ -33,9 +33,12 @@ Stage 5 closes out Increment 10 ([stored results and scaled recalculation design
   - **Cancel-while-opening deadlock (`calculation_jobs.py`, `engine.py`):**
     Signaled `cancel_event` off `book.lock` in `CalculationJobs.access` and
     checked `cancel_event` before `check_integrity` in `Workbook.__init__`.
-  - **Bounded XLSX temporal display (`service.py`):** Removed
-    `skip_evaluation=True` on bounded whole-workbook XLSX `formulas` export so
-    unformatted date formulas retain temporal display styles without blocking.
+  - **Bounded XLSX temporal display (`service.py`, `engine.py`,
+    `calculation_wait.py`):** Replaced `skip_evaluation=True` on bounded
+    whole-workbook XLSX `formulas` export with `include_spills=False` and a
+    50 ms capped fallback (`fallback_seconds=0.05`, converting fallback timeout
+    into `pending`), preserving temporal display styles without blocking or
+    charging discarded spilled cells against the 4 MiB `READ_LIMIT`.
 - **Qualification suites & drivers added:**
   - `tests/test_calculation_stage5_direct_edit.py` (9 full-stack `LocalService`
     + `CalculationWorker` direct-SQLite freshness tests, closed & open,

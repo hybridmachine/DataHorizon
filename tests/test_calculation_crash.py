@@ -137,7 +137,7 @@ def _run_child(point: str, path: Path) -> None:
             Workbook(path)
 
     elif point in ("service_worker_publish", "service_worker_resume_publish", "service_concurrent_export"):
-        with tempfile.TemporaryDirectory(prefix="dh-crash-svc-") as svc_tmp:
+        with tempfile.TemporaryDirectory(prefix="dh-crash-svc-", dir=path.parent) as svc_tmp:
             service = Service(staging_root=Path(svc_tmp) / "staging")
             thread = threading.Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()
@@ -145,14 +145,19 @@ def _run_child(point: str, path: Path) -> None:
             real_publish = CalculationWorker.publish
             kill_after = int(os.environ.get("DH_KILL_AFTER_BATCHES", "1"))
             published = {"count": 0}
-            export_started = threading.Event()
+            export_entered = threading.Event()
+            real_read_wb = Workbook.read_workbook
+
+            def track_export(book_self, *args, **kwargs):
+                export_entered.set()
+                return real_read_wb(book_self, *args, **kwargs)
 
             def kill_on_publish(worker_self, state, batch, digests):
                 ok = real_publish(worker_self, state, batch, digests)
                 if ok and batch:
                     published["count"] += 1
                     if point == "service_concurrent_export":
-                        export_started.wait(timeout=2.0)
+                        export_entered.wait(timeout=2.0)
                     if published["count"] >= kill_after:
                         os.kill(os.getpid(), sigkill)
                 return ok
@@ -160,6 +165,7 @@ def _run_child(point: str, path: Path) -> None:
             with (
                 patch.object(calculation_worker, "BATCH_RESULTS", 32),
                 patch.object(CalculationWorker, "publish", kill_on_publish),
+                patch.object(Workbook, "read_workbook", track_export),
             ):
                 book = client.open(path)
                 if point == "service_worker_publish":
@@ -168,7 +174,6 @@ def _run_child(point: str, path: Path) -> None:
                     book.set(1, 1, os.environ.get("DH_NEW_A1", "55"))
 
                     def run_export():
-                        export_started.set()
                         try:
                             book.export_spreadsheet("xlsx", scope="workbook", mode="values")
                         except Exception:
@@ -181,7 +186,7 @@ def _run_child(point: str, path: Path) -> None:
                     time.sleep(0.05)
 
     elif point == "service_open_verify":
-        with tempfile.TemporaryDirectory(prefix="dh-crash-svc-") as svc_tmp:
+        with tempfile.TemporaryDirectory(prefix="dh-crash-svc-", dir=path.parent) as svc_tmp:
             service = Service(staging_root=Path(svc_tmp) / "staging")
             thread = threading.Thread(target=service.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
             thread.start()

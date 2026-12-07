@@ -84,11 +84,20 @@ def _check_cancel(cancel_event):
 class StoredValueReader:
     """Calculator-compatible reader serving verified stored and session results inside a pinned snapshot."""
 
-    def __init__(self, book, *, deadline: float, fallback_seconds: float | None = None, allow_pending_error: bool = True):
+    def __init__(
+        self,
+        book,
+        *,
+        deadline: float,
+        fallback_seconds: float | None = None,
+        allow_pending_error: bool = True,
+        include_spills: bool = True,
+    ):
         self.book = book
         self.deadline = deadline
         self.fallback_seconds = fallback_seconds
         self.allow_pending_error = allow_pending_error
+        self.include_spills = include_spills
         self._fallback = None
         self._spills_hydrated: set[str] = set()
         self.spilled_cells: dict[tuple, tuple] = {}
@@ -105,16 +114,13 @@ class StoredValueReader:
 
     def _get_fallback(self):
         if self._fallback is None:
-            secs = (
-                self.fallback_seconds
-                if self.fallback_seconds is not None
-                else max(0.0, self.deadline - time.monotonic())
-            )
+            remaining = max(0.0, self.deadline - time.monotonic())
+            secs = min(self.fallback_seconds, remaining) if self.fallback_seconds is not None else remaining
             self._fallback = self.book.calculator(seconds=secs)
         return self._fallback
 
     def ensure_spills(self, sheet: str):
-        if sheet in self._spills_hydrated:
+        if not self.include_spills or sheet in self._spills_hydrated:
             return
         self._spills_hydrated.add(sheet)
         if self._use_stored:
