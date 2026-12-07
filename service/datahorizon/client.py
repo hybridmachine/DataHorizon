@@ -688,6 +688,14 @@ class WorkbookClient:
     def set_presentation(self,payload,sheet='Sheet1',*,operation_id=None):
         return self.set_metadata('presentation','view',payload,sheet,operation_id=operation_id)
 
+    def sheet_styles(self,sheet='Sheet1'):
+        self._ensure_open()
+        return self.client.request(self.base+'/sheet-styles',dict(sheet=sheet,expected_state=self.state))
+
+    def set_sheet_styles(self,axis,ranges,style=None,sheet='Sheet1',*,replace_style=False,operation_id=None):
+        self._ensure_open()
+        return self.apply('sheet_styles_set',sheet,operation_id,axis=axis,ranges=ranges,style=style or {},replace_style=replace_style)
+
     def calculation(self,job_id,action=None):
         self._ensure_open()
         if action not in (None,'cancel','release'):raise ValueError('Unknown calculation action')
