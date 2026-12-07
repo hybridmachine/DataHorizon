@@ -2,7 +2,7 @@
 """Invariant numeric display and the deliberately small portable format grammar."""
 from decimal import Context, Decimal, localcontext
 import re
-from .format_codes import safe_classify_format_code
+from .format_codes import FormatCodeError, parse_format_code, safe_classify_format_code
 from .temporal import Temporal, from_serial
 
 TEMPORAL_FORMATS = {"date_iso":"yyyy-mm-dd", "date_mdy":"mm/dd/yyyy", "date_dmy":"dd/mm/yyyy",
@@ -96,14 +96,18 @@ def exact_named_number_style(code):
 
 
 def style_is_text_format(style):
-    """True when ``style`` formats inputs as plain text (either named 'text' or custom text code like '@')."""
+    """True when ``style`` formats inputs as plain text (named 'text' or single-section custom text code like '@')."""
     if not style:
         return False
     fmt = style.get("format")
     if fmt == "text":
         return True
     if fmt == "custom":
-        return safe_classify_format_code(style.get("number_format", "")) == "text"
+        try:
+            parsed = parse_format_code(style.get("number_format", ""))
+        except FormatCodeError:
+            return False
+        return len(parsed.sections) == 1 and parsed.sections[0].mode == "text"
     return False
 
 

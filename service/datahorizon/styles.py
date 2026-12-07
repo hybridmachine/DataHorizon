@@ -374,6 +374,9 @@ def patch_style(base, patch, *, replace=False, preserve_resets=False):
             merged.pop(key, None)
     elif "format" in patch:
         merged.pop("number_format", None)
+    elif merged.get("format") == "custom" and ({"decimals", "grouping", "currency"} & set(patch)):
+        merged.pop("format", None)
+        merged.pop("number_format", None)
 
     merged.update(patch)
     return normalize_style(merged, strip_defaults=not preserve_resets)

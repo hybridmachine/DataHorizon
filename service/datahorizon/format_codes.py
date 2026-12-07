@@ -832,20 +832,27 @@ def _render_literal_tokens(
     return "".join(parts)
 
 
+_MAX_TEXT_OUTPUT = 65_536
+
+
 def _render_text_section(section: ParsedSection, text: str, *, repeat_space: bool = False) -> str:
     parts: list[str] = []
+    total_len = 0
     for tok in section.tokens:
-        if tok.kind == "at":
-            parts.append(text)
+        if tok.kind == "at" or tok.kind == "general":
+            chunk = text
         elif tok.kind == "literal":
-            parts.append(tok.value)
+            chunk = tok.value
         elif tok.kind == "space":
-            parts.append(" ")
-        elif tok.kind == "general":
-            parts.append(text)
-        elif tok.kind == "repeat":
-            if repeat_space and tok.value == " ":
-                parts.append(" ")
+            chunk = " "
+        elif tok.kind == "repeat" and repeat_space and tok.value == " ":
+            chunk = " "
+        else:
+            continue
+        total_len += len(chunk)
+        if total_len > _MAX_TEXT_OUTPUT:
+            raise FormatRangeError("Formatted text exceeds maximum length")
+        parts.append(chunk)
     return "".join(parts)
 
 
@@ -1523,10 +1530,10 @@ def _render_elapsed_section(section: ParsedSection, value: Any, *, repeat_space:
         serial = to_serial(value)
     else:
         serial = float(value)
-        if not math.isfinite(serial):
-            raise FormatRangeError("Non-finite elapsed time serial")
-        if serial < 0:
-            raise FormatValueError("Negative elapsed time cannot be formatted without a negative section")
+    if not math.isfinite(serial):
+        raise FormatRangeError("Non-finite elapsed time serial")
+    if serial < 0:
+        raise FormatValueError("Negative elapsed time cannot be formatted without a negative section")
 
     try:
         dec_serial = Decimal(str(serial))
@@ -1843,23 +1850,28 @@ def format_cell_display(value: Any, code: str) -> tuple[str, str | None]:
     except FormatCodeError:
         return _general_fallback_display(value), None
 
-    # Pre-1900 native ISO Temporal values cannot convert to 1900 Excel serials,
+    # Pre-1900 native ISO Temporal values cannot convert to non-negative 1900 Excel serials,
     # but can still render cleanly through non-elapsed calendar/clock sections.
-    if isinstance(value, Temporal) and not parsed.has_conditions:
-        sec0 = parsed.sections[0]
-        if sec0.mode == "datetime" and not sec0.has_elapsed:
-            try:
-                text = _render_datetime_section(sec0, value, repeat_space=True)
-                return text, resolve_section_color(sec0.color)
-            except (FormatValueError, FormatRangeError):
-                return "####", resolve_section_color(sec0.color)
+    if isinstance(value, Temporal) and not parsed.has_conditions and value.kind in ("date", "datetime"):
+        if to_serial(value) < 0:
+            sec0 = parsed.sections[0]
+            if sec0.mode == "datetime" and not sec0.has_elapsed:
+                try:
+                    text = _render_datetime_section(sec0, value, repeat_space=True)
+                    return text, resolve_section_color(sec0.color)
+                except (FormatValueError, FormatRangeError):
+                    return "####", resolve_section_color(sec0.color)
 
     try:
         res = format_value(value, code, cell_display=True)
         return res.text, resolve_section_color(res.color)
     except (FormatValueError, FormatRangeError):
         color = None
-        if type(value) in (int, float) and math.isfinite(float(value)):
+        if isinstance(value, Temporal):
+            sec, _, _ = _select_numeric_section(parsed, to_serial(value))
+            if sec is not None:
+                color = resolve_section_color(sec.color)
+        elif type(value) in (int, float) and math.isfinite(float(value)):
             sec, _, _ = _select_numeric_section(parsed, float(value))
             if sec is not None:
                 color = resolve_section_color(sec.color)

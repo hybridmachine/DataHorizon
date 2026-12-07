@@ -25,6 +25,7 @@ from datahorizon.formats import exact_named_number_style, number_format_code, st
 from datahorizon.recovery import inspect_native
 from datahorizon.styles import (
     MAX_NUMBER_FORMAT_LENGTH,
+    merge_effective_style,
     normalize_style,
     patch_style,
     style_needs_v12,
@@ -354,6 +355,65 @@ class NumberFormatEngineTests(unittest.TestCase):
         inspected = inspect_native(self.path)
         self.assertFalse(inspected["inputs"]["inputs_valid"])
         self.assertEqual(inspected["inputs"]["issues"][0]["code"], "INVALID_STYLE")
+
+    def test_pr4a_review_regressions(self):
+        # 1. patch_style / merge_effective_style: decimals/grouping/currency patch overrides custom format cleanly.
+        merged = patch_style({"format": "custom", "number_format": "$#,##0.00"}, {"decimals": 3})
+        self.assertEqual(merged, {"decimals": 3})
+        eff = merge_effective_style({"format": "custom", "number_format": "$#,##0.00"}, {}, {"decimals": 3})
+        self.assertEqual(eff, {"decimals": 3})
+
+        # 2. style_is_text_format must NOT treat multi-section General;General;General;@ or ;;;@ as text entry.
+        self.assertFalse(style_is_text_format({"format": "custom", "number_format": "General;General;General;@"}))
+        self.assertFalse(style_is_text_format({"format": "custom", "number_format": ";;;@"}))
+        self.assertTrue(style_is_text_format({"format": "custom", "number_format": '"ID-"@'}))
+
+        # 3. 00:00:00 Temporal flows through zero section; pre-1900 elapsed renders #### with section color.
+        txt, col = format_cell_display(Temporal("00:00:00", "time"), 'hh:mm:ss;hh:mm:ss;[Blue]"Midnight"')
+        self.assertEqual((txt, col), ("Midnight", "#0000ff"))
+        txt_e, col_e = format_cell_display(Temporal("1850-05-15T12:30:00", "datetime"), "[Red][h]:mm:ss")
+        self.assertEqual((txt_e, col_e), ("####", "#ff0000"))
+
+        # 4. @ amplification is bounded (no multi-megabyte allocation).
+        txt_amp, _ = format_cell_display("A" * 1000, "@" * 200)
+        self.assertEqual(txt_amp, "####")
+
+        # 5. Cell-level v12 gate on < v12 workbooks (Workbook open & inspect_native) + replace_all(display) guard.
+        book = Workbook(self.path, create=True)
+        try:
+            self._mutate(
+                book,
+                "op-cell-v12",
+                action="edit",
+                sheet="Sheet1",
+                cells=[{"row": 1, "col": 1, "source": "00123", "kind": "text", "style": {"format": "custom", "number_format": '"ID-"@'}}],
+            )
+            # replace_all(field="display") rejects formatted text displays instead of corrupting source.
+            with self.assertRaises(EngineError) as err:
+                self._mutate(
+                    book,
+                    "op-rep-disp",
+                    action="replace_all",
+                    sheet="Sheet1",
+                    r1=1,
+                    c1=1,
+                    r2=1,
+                    c2=1,
+                    needle="123",
+                    replacement="999",
+                    field="display",
+                )
+            self.assertEqual(err.exception.body["code"], "DISPLAY_REPLACEMENT_UNSUPPORTED")
+        finally:
+            book.close()
+
+        # Cell-only v12 file downgraded to v11 (no sheet_styles) must reject on open!
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("UPDATE dh_meta SET format_version=11")
+            conn.commit()
+        with self.assertRaises(EngineError) as ctx:
+            Workbook(self.path)
+        self.assertEqual(ctx.exception.body["code"], "INVALID_FORMAT")
 
 
 if __name__ == "__main__":

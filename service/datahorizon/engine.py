@@ -1144,25 +1144,47 @@ class Workbook(CellReader):
             # Inspect stored cells once. Three independent scans of the native
             # WITHOUT ROWID table repeatedly fetched long-text overflow pages
             # even when no temporal inputs or invalid rows were present.
-            rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained') THEN source END,kind,
-                typeof(row)='integer' AND typeof(col)='integer'
-                    AND row BETWEEN 1 AND ? AND col BETWEEN 1 AND ? AS coordinates_valid,
-                sheet_id IN (SELECT id FROM sheets) AS sheet_valid
-                FROM cells
-                WHERE kind IN ('date','time','datetime','unmaintained')
-                    OR typeof(row)<>'integer' OR typeof(col)<>'integer'
-                    OR row NOT BETWEEN 1 AND ? OR col NOT BETWEEN 1 AND ?
-                    OR sheet_id NOT IN (SELECT id FROM sheets)""",
-                (MAX_ROWS,MAX_COLS,MAX_ROWS,MAX_COLS))
-            for source,kind,coordinates_valid,sheet_valid in rows:
+            if meta[0][0] < 12:
+                rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained') THEN source END,kind,
+                    CASE WHEN style<>'{}' AND (instr(style,'number_format')>0 OR instr(style,'custom')>0) THEN style END,
+                    typeof(row)='integer' AND typeof(col)='integer'
+                        AND row BETWEEN 1 AND ? AND col BETWEEN 1 AND ? AS coordinates_valid,
+                    sheet_id IN (SELECT id FROM sheets) AS sheet_valid
+                    FROM cells
+                    WHERE kind IN ('date','time','datetime','unmaintained')
+                        OR (style<>'{}' AND (instr(style,'number_format')>0 OR instr(style,'custom')>0))
+                        OR typeof(row)<>'integer' OR typeof(col)<>'integer'
+                        OR row NOT BETWEEN 1 AND ? OR col NOT BETWEEN 1 AND ?
+                        OR sheet_id NOT IN (SELECT id FROM sheets)""",
+                    (MAX_ROWS,MAX_COLS,MAX_ROWS,MAX_COLS))
+            else:
+                rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained') THEN source END,kind,NULL,
+                    typeof(row)='integer' AND typeof(col)='integer'
+                        AND row BETWEEN 1 AND ? AND col BETWEEN 1 AND ? AS coordinates_valid,
+                    sheet_id IN (SELECT id FROM sheets) AS sheet_valid
+                    FROM cells
+                    WHERE kind IN ('date','time','datetime','unmaintained')
+                        OR typeof(row)<>'integer' OR typeof(col)<>'integer'
+                        OR row NOT BETWEEN 1 AND ? OR col NOT BETWEEN 1 AND ?
+                        OR sheet_id NOT IN (SELECT id FROM sheets)""",
+                    (MAX_ROWS,MAX_COLS,MAX_ROWS,MAX_COLS))
+            for source,kind,cell_style,coordinates_valid,sheet_valid in rows:
                 require(time.monotonic()<=deadline,"TIMEOUT","Workbook validation exceeded its time budget")
                 require(coordinates_valid,"INVALID_FORMAT","Native cells require integer coordinates within the supported grid",409)
                 require(sheet_valid,"INVALID_FORMAT","Native workbook contains orphaned cell references",409)
                 if kind=="unmaintained":
                     require(meta[0][0]>=7,"INVALID_FORMAT","Unmaintained formulas require native format 7",409)
-                else:
+                    typed({"source":source,"kind":kind,"style":{}})
+                elif kind in ("date","time","datetime"):
                     require(meta[0][0]>=2,"FORMAT_VERSION","Temporal inputs require native format 2",409)
-                typed({"source":source,"kind":kind,"style":{}})
+                    typed({"source":source,"kind":kind,"style":{}})
+                if cell_style is not None:
+                    try:
+                        parsed_style=json.loads(cell_style)
+                    except (TypeError,ValueError) as error:
+                        raise EngineError("INVALID_FORMAT","Invalid cell style JSON",409) from error
+                    if isinstance(parsed_style,dict) and style_needs_v12(parsed_style):
+                        require(meta[0][0]>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
             if meta[0][0]>=3:
                 require(db.execute("PRAGMA foreign_key_check(dh_objects)").fetchone() is None,
                         "INVALID_FORMAT","Native metadata contains orphaned sheet references",409)
@@ -3371,6 +3393,7 @@ class Workbook(CellReader):
                     geometry.check_cell_targets(self.db, sheet, [(m["row"], m["col"]) for m in matches])
                     needle = request["needle"]
                     needle_bytes, replacement_bytes = len(needle.encode()), len(replacement.encode())
+                    replace_style_idx = sheet_styles_index(self.db, sheet) if request.get("field") == "display" else None
                     for match in matches:
                         item = self.raw(sheet, match["row"], match["col"])
                         source = match["text"] if request.get("field") == "display" else item["source"]
@@ -3383,7 +3406,10 @@ class Workbook(CellReader):
                         if replaced == source:
                             continue
                         if request.get("field") == "display":
-                            require(typed(item)["kind"] == "text", "DISPLAY_REPLACEMENT_UNSUPPORTED", "Only text displays can be replaced without conversion. Search stored input for numbers, booleans or formulas")
+                            item_typed = typed(item)
+                            require(item_typed["kind"] == "text", "DISPLAY_REPLACEMENT_UNSUPPORTED", "Only text displays can be replaced without conversion. Search stored input for numbers, booleans or formulas")
+                            eff_style = replace_style_idx.effective(match["row"], match["col"], item_typed["style"])[0] if replace_style_idx is not None else item_typed["style"]
+                            require(display(item_typed["value"], eff_style) == item_typed["value"], "DISPLAY_REPLACEMENT_UNSUPPORTED", "Formatted text displays cannot be replaced without altering their source; search stored input instead")
                             if item["kind"] == "auto" and item["source"].startswith("'"):
                                 replaced = "'"+replaced
                             else:
@@ -4050,6 +4076,7 @@ class Workbook(CellReader):
                                   formulas_as_values=0,excluded_rows=len(available[first-1:last])-len(selected),excluded_columns=right-left+1-len(columns))
                     rowmap={row:index for index,row in enumerate(selected)};colmap={col:index for index,col in enumerate(columns)}
                     size=len(encoded(result).encode())
+                    list_style_idx=sheet_styles_index(self.db,sid)
                     seen_stored={}
                     for row,col,source,kind,style in self.range_cells(sid,selected,left,right,read_deadline):
                         if col not in colmap:continue
@@ -4063,7 +4090,8 @@ class Workbook(CellReader):
                         scalar_kind=value.kind if isinstance(value,Temporal) else "null" if value is None else "boolean" if type(value) is bool else "number" if type(value) in (int,float) else "text"
                         scalar_source="NULL" if value is None else "TRUE" if value is True else "FALSE" if value is False else str(value)
                         if item["kind"]=="blank":scalar_kind,scalar_source="auto",""
-                        cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":value,"style":item["style"],"display":display(value,item["style"]),"calculation":"current"}
+                        eff_style=list_style_idx.effective(row,col,item["style"])[0]
+                        cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":value,"style":item["style"],"display":display(value,eff_style),"calculation":"current"}
                         if isinstance(value,Temporal):cell["value_kind"]=value.kind
                         size+=len(encoded(cell).encode())
                         require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
@@ -4077,9 +4105,10 @@ class Workbook(CellReader):
                             if isinstance(sp_val,FormulaError):
                                 raise sp_val
                             sp_style=seen_stored.get((sp_row,sp_col)) or {}
+                            sp_eff=list_style_idx.effective(sp_row,sp_col,sp_style)[0]
                             scalar_kind=sp_val.kind if isinstance(sp_val,Temporal) else "null" if sp_val is None else "boolean" if type(sp_val) is bool else "number" if type(sp_val) in (int,float) else "text"
                             scalar_source="NULL" if sp_val is None else "TRUE" if sp_val is True else "FALSE" if sp_val is False else str(sp_val)
-                            cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":sp_val,"style":sp_style,"display":display(sp_val,sp_style),"calculation":"current"}
+                            cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":sp_val,"style":sp_style,"display":display(sp_val,sp_eff),"calculation":"current"}
                             if isinstance(sp_val,Temporal):cell["value_kind"]=sp_val.kind
                             size+=len(encoded(cell).encode())
                             require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")

@@ -16,6 +16,7 @@ import uuid
 
 from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
 from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline
+from .styles import sheet_styles_index
 from .formula import FormulaError
 from .temporal import Temporal,temporal_key,utc_clock
 from .csv_import import preview_csv,ENCODINGS,COLUMN_TYPES
@@ -333,6 +334,7 @@ class OperationJobs:
                 with sql_deadline(source.db,deadline,cancel_event=cancel):
                     if field=='display':
                         calc.ensure_spills(meta['sheet'])
+                    find_style_idx=sheet_styles_index(source.db,meta['sheet']) if field=='display' else None
                     spilled_iter=[]
                     if field=='display' and calc.spilled_cells:
                         spilled_iter=[((sp_row,sp_col),sp_val) for (sp_sheet,sp_row,sp_col),(_,sp_val) in sorted(calc.spilled_cells.items())
@@ -343,7 +345,8 @@ class OperationJobs:
                         while sp_idx<len(spilled_iter) and (limit_coord is None or spilled_iter[sp_idx][0]<limit_coord):
                             (srow,scol),sval=spilled_iter[sp_idx];sp_idx+=1
                             self.checkpoint(cancel,deadline);processed+=1
-                            stext=sval.code if isinstance(sval,FormulaError) else display(sval,{})
+                            sp_eff=find_style_idx.effective(srow,scol,{})[0] if find_style_idx is not None else {}
+                            stext=sval.code if isinstance(sval,FormulaError) else display(sval,sp_eff)
                             if options['needle'] in stext:add(dict(row=srow,col=scol,text=stext[:256]))
                             if processed%256==0:
                                 meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
@@ -358,7 +361,9 @@ class OperationJobs:
                         require(len(raw.encode())<=65536,'READ_LIMIT','Find source exceeds 64 KiB')
                         if field=='source':text=raw
                         else:
-                            try:text=display(calc.cell(meta['sheet'],row,col),json.loads(style))
+                            try:
+                                cell_eff=find_style_idx.effective(row,col,json.loads(style))[0] if find_style_idx is not None else json.loads(style)
+                                text=display(calc.cell(meta['sheet'],row,col),cell_eff)
                             except FormulaError as error:text=error.code
                         if options['needle'] in text:add(dict(row=row,col=col,text=text[:256]))
                         if processed%256==0:
