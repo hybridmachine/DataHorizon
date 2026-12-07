@@ -35,6 +35,103 @@ NAMED_COLORS: dict[str, str] = {
     "yellow": "Yellow",
 }
 
+# Standard Excel 8 named format-section colors mapped to 1-based Color1..Color8 indices.
+_NAMED_COLOR_INDEX: dict[str, int] = {
+    "Black": 1,
+    "White": 2,
+    "Red": 3,
+    "Green": 4,
+    "Blue": 5,
+    "Yellow": 6,
+    "Magenta": 7,
+    "Cyan": 8,
+}
+
+# ECMA-376 Part 1 §18.8.30 built-in numFmtId catalog (0–49, plus CJK locale fallbacks).
+BUILTIN_NUM_FMTS: dict[int, str] = {
+    0: "General",
+    1: "0",
+    2: "0.00",
+    3: "#,##0",
+    4: "#,##0.00",
+    5: "$#,##0;($#,##0)",
+    6: "$#,##0;[Red]($#,##0)",
+    7: "$#,##0.00;($#,##0.00)",
+    8: "$#,##0.00;[Red]($#,##0.00)",
+    9: "0%",
+    10: "0.00%",
+    11: "0.00E+00",
+    12: "# ?/?",
+    13: "# ??/??",
+    14: "mm-dd-yy",
+    15: "d-mmm-yy",
+    16: "d-mmm",
+    17: "mmm-yy",
+    18: "h:mm AM/PM",
+    19: "h:mm:ss AM/PM",
+    20: "h:mm",
+    21: "h:mm:ss",
+    22: "m/d/yy h:mm",
+    # CJK locale-dependent built-ins (27–36, 50–58): invariant date/time fallback patterns.
+    27: "yyyy-mm-dd",
+    28: "yyyy-mm-dd",
+    29: "yyyy-mm-dd",
+    30: "m/d/yy",
+    31: "yyyy-mm-dd",
+    32: "h:mm",
+    33: "h:mm:ss",
+    34: "h:mm AM/PM",
+    35: "h:mm:ss AM/PM",
+    36: "yyyy-mm-dd",
+    37: "#,##0 ;(#,##0)",
+    38: "#,##0 ;[Red](#,##0)",
+    39: "#,##0.00;(#,##0.00)",
+    40: "#,##0.00;[Red](#,##0.00)",
+    41: '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)',
+    42: '_($* #,##0_);_($* (#,##0);_($* "-"_);_(@_)',
+    43: '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)',
+    44: '_($* #,##0.00_);_($* (#,##0.00);_($* "-"??_);_(@_)',
+    45: "mm:ss",
+    46: "[h]:mm:ss",
+    47: "mmss.0",
+    48: "##0.0E+0",
+    49: "@",
+    50: "yyyy-mm-dd",
+    51: "yyyy-mm-dd",
+    52: "yyyy-mm",
+    53: "m-d",
+    54: "yyyy-mm-dd",
+    55: "h:mm AM/PM",
+    56: "h:mm:ss AM/PM",
+    57: "yyyy-mm-dd",
+    58: "m-d",
+}
+
+LOCALE_DEPENDENT_BUILTIN_IDS: frozenset[int] = frozenset(range(27, 37)) | frozenset(range(50, 59))
+
+# Canonical reverse map (excludes locale-dependent CJK IDs so export always picks standard IDs).
+BUILTIN_CODE_TO_ID: dict[str, int] = {
+    code: num_id
+    for num_id, code in BUILTIN_NUM_FMTS.items()
+    if num_id not in LOCALE_DEPENDENT_BUILTIN_IDS
+}
+
+
+def resolve_section_color(color_name: str | None) -> str | None:
+    """Resolve a format-section color name ('Red', 'Color1'..'Color56') to lowercase '#rrggbb'."""
+    if not color_name:
+        return None
+    idx = _NAMED_COLOR_INDEX.get(color_name)
+    if idx is None and color_name.startswith("Color"):
+        try:
+            idx = int(color_name[5:])
+        except ValueError:
+            return None
+    if idx is None or not (1 <= idx <= 56):
+        return None
+    from .xlsx_colors import INDEXED_PALETTE
+    return INDEXED_PALETTE[idx + 7].lower()
+
 MONTH_SHORT: tuple[str, ...] = (
     "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -149,6 +246,8 @@ class ParsedSection:
     has_ampm: bool = False
     has_seconds: bool = False
     subsec_digits: int = 0
+    has_locale_tag: bool = False
+    has_dbnum: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,6 +258,8 @@ class ParsedFormat:
     sections: tuple[ParsedSection, ...]
     kind: str  # "general" | "number" | "date" | "time" | "datetime" | "elapsed" | "text"
     has_conditions: bool
+    has_locale_tag: bool = False
+    has_dbnum: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -236,10 +337,12 @@ def _parse_bracket(body: str) -> tuple[str, Any]:
         # Currency / locale tag: [$<currency>-<locale>] or [$<currency>] or [$-<locale>]
         rest = body[1:]
         if "-" in rest:
-            currency, _locale = rest.split("-", 1)
+            currency, locale_code = rest.split("-", 1)
+            has_locale = bool(locale_code.strip())
         else:
             currency = rest
-        return ("currency", currency)
+            has_locale = False
+        return ("currency", (currency, has_locale))
 
     cond_match = _CONDITION_RE.fullmatch(body.strip())
     if cond_match:
@@ -255,16 +358,18 @@ def _parse_bracket(body: str) -> tuple[str, Any]:
         return (f"elapsed_{unit}", len(body))
 
     if _DBNUM_RE.fullmatch(body):
-        return ("ignore", None)
+        return ("dbnum", None)
 
     raise FormatCodeError(f"Unsupported bracket token [{body}] in format code")
 
 
-def _tokenize_section(raw: str) -> tuple[list[Token], str | None, Condition | None]:
-    """Tokenize one section into raw tokens plus optional color and condition."""
+def _tokenize_section(raw: str) -> tuple[list[Token], str | None, Condition | None, bool, bool]:
+    """Tokenize one section into raw tokens plus optional color, condition, locale & dbnum flags."""
     tokens: list[Token] = []
     color: str | None = None
     condition: Condition | None = None
+    has_locale_tag = False
+    has_dbnum = False
 
     i = 0
     n = len(raw)
@@ -316,8 +421,13 @@ def _tokenize_section(raw: str) -> tuple[list[Token], str | None, Condition | No
                     raise FormatCodeError("Multiple condition tokens in one format section")
                 condition = bval
             elif bkind == "currency":
-                if bval:
-                    tokens.append(Token("literal", bval))
+                cur_text, cur_has_locale = bval
+                if cur_has_locale:
+                    has_locale_tag = True
+                if cur_text:
+                    tokens.append(Token("literal", cur_text))
+            elif bkind == "dbnum":
+                has_dbnum = True
             elif bkind.startswith("elapsed_"):
                 tokens.append(Token(bkind, raw[i + 1 : end], bval))
             # "ignore" emits no token
@@ -412,7 +522,7 @@ def _tokenize_section(raw: str) -> tuple[list[Token], str | None, Condition | No
 
         raise FormatCodeError(f"Unexpected character {ch!r} in format code")
 
-    return tokens, color, condition
+    return tokens, color, condition, has_locale_tag, has_dbnum
 
 
 def _disambiguate_datetime_tokens(tokens: list[Token]) -> list[Token]:
@@ -497,7 +607,7 @@ def _is_fraction_section(tokens: list[Token]) -> bool:
 
 
 def _parse_section(raw: str) -> ParsedSection:
-    raw_tokens, color, condition = _tokenize_section(raw)
+    raw_tokens, color, condition, has_locale_tag, has_dbnum = _tokenize_section(raw)
     tokens = _disambiguate_datetime_tokens(raw_tokens)
 
     has_general = any(tok.kind == "general" for tok in tokens)
@@ -597,6 +707,8 @@ def _parse_section(raw: str) -> ParsedSection:
         has_ampm=has_ampm,
         has_seconds=has_seconds,
         subsec_digits=subsec_digits,
+        has_locale_tag=has_locale_tag,
+        has_dbnum=has_dbnum,
     )
 
 
@@ -632,7 +744,7 @@ def _validate_fraction(tokens: list[Token]) -> None:
             raise FormatCodeError("Fixed fraction denominator must be positive")
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=4096)
 def parse_format_code(code: str) -> ParsedFormat:
     """Parse an Excel format code string into a reusable ``ParsedFormat``."""
     if not isinstance(code, str):
@@ -666,12 +778,22 @@ def parse_format_code(code: str) -> ParsedFormat:
         sections=sections,
         kind=overall_kind,
         has_conditions=bool(cond_indices),
+        has_locale_tag=any(sec.has_locale_tag for sec in sections),
+        has_dbnum=any(sec.has_dbnum for sec in sections),
     )
 
 
 def classify_format_code(code: str) -> str:
     """Classify a format code as general/number/date/time/datetime/elapsed/text."""
     return parse_format_code(code).kind
+
+
+def safe_classify_format_code(code: str) -> str:
+    """Classify a format code, returning 'uninterpreted' when the code cannot be parsed."""
+    try:
+        return parse_format_code(code).kind
+    except FormatCodeError:
+        return "uninterpreted"
 
 
 # ---------------------------------------------------------------------------
@@ -688,7 +810,12 @@ def _format_general_number(value: float) -> str:
     return formatted
 
 
-def _render_literal_tokens(tokens: tuple[Token, ...], *, repeat_char: bool = False) -> str:
+def _render_literal_tokens(
+    tokens: tuple[Token, ...],
+    *,
+    repeat_char: bool = False,
+    repeat_space: bool = False,
+) -> str:
     parts: list[str] = []
     for tok in tokens:
         if tok.kind == "literal":
@@ -700,10 +827,12 @@ def _render_literal_tokens(tokens: tuple[Token, ...], *, repeat_char: bool = Fal
         elif tok.kind == "repeat":
             if repeat_char:
                 parts.append(tok.value)
+            elif repeat_space and tok.value == " ":
+                parts.append(" ")
     return "".join(parts)
 
 
-def _render_text_section(section: ParsedSection, text: str) -> str:
+def _render_text_section(section: ParsedSection, text: str, *, repeat_space: bool = False) -> str:
     parts: list[str] = []
     for tok in section.tokens:
         if tok.kind == "at":
@@ -715,11 +844,18 @@ def _render_text_section(section: ParsedSection, text: str) -> str:
         elif tok.kind == "general":
             parts.append(text)
         elif tok.kind == "repeat":
-            pass
+            if repeat_space and tok.value == " ":
+                parts.append(" ")
     return "".join(parts)
 
 
-def _render_general_section(section: ParsedSection, value: float, negative_sign: bool) -> str:
+def _render_general_section(
+    section: ParsedSection,
+    value: float,
+    negative_sign: bool,
+    *,
+    repeat_space: bool = False,
+) -> str:
     num_str = _format_general_number(abs(value))
     parts: list[str] = []
     for tok in section.tokens:
@@ -730,7 +866,8 @@ def _render_general_section(section: ParsedSection, value: float, negative_sign:
         elif tok.kind == "space":
             parts.append(" ")
         elif tok.kind == "repeat":
-            pass
+            if repeat_space and tok.value == " ":
+                parts.append(" ")
     body = "".join(parts)
     return ("-" + body) if negative_sign else body
 
@@ -789,12 +926,14 @@ def _fill_integer_tokens(
     int_tokens: list[Token],
     int_digits: str,
     grouping: bool,
+    *,
+    repeat_space: bool = False,
 ) -> str:
     """Render the integer part of a numeric format, supporting `#`, `0`, `?`, grouping, and embedded literals."""
     slot_indices = [i for i, t in enumerate(int_tokens) if t.kind == "digit"]
     num_slots = len(slot_indices)
     if num_slots == 0:
-        return _render_literal_tokens(tuple(int_tokens))
+        return _render_literal_tokens(tuple(int_tokens), repeat_space=repeat_space)
 
     # Effective digits: "0" is suppressed unless a `0` placeholder exists.
     digits = "" if int_digits == "0" else int_digits
@@ -834,8 +973,8 @@ def _fill_integer_tokens(
             for i in range(slot_indices[0], slot_indices[-1] + 1)
         )
         if not has_embedded_literals:
-            prefix = _render_literal_tokens(tuple(int_tokens[: slot_indices[0]]))
-            suffix = _render_literal_tokens(tuple(int_tokens[slot_indices[-1] + 1 :]))
+            prefix = _render_literal_tokens(tuple(int_tokens[: slot_indices[0]]), repeat_space=repeat_space)
+            suffix = _render_literal_tokens(tuple(int_tokens[slot_indices[-1] + 1 :]), repeat_space=repeat_space)
             raw_slots = "".join(slot_out)
             leading_spaces = len(raw_slots) - len(raw_slots.lstrip(" "))
             digit_body = raw_slots[leading_spaces:]
@@ -868,16 +1007,22 @@ def _fill_integer_tokens(
         elif tok.kind == "percent":
             parts.append("%")
         elif tok.kind == "repeat":
-            pass
+            if repeat_space and tok.value == " ":
+                parts.append(" ")
     return "".join(parts)
 
 
-def _fill_fractional_tokens(frac_tokens: list[Token], frac_digits: str) -> str:
+def _fill_fractional_tokens(
+    frac_tokens: list[Token],
+    frac_digits: str,
+    *,
+    repeat_space: bool = False,
+) -> str:
     """Render the fractional part right of `.`, preserving `#`, `0`, `?`, and literals."""
     slot_indices = [i for i, t in enumerate(frac_tokens) if t.kind == "digit"]
     num_slots = len(slot_indices)
     if num_slots == 0:
-        return _render_literal_tokens(tuple(frac_tokens))
+        return _render_literal_tokens(tuple(frac_tokens), repeat_space=repeat_space)
 
     last_nonzero = -1
     for i in range(len(frac_digits) - 1, -1, -1):
@@ -912,11 +1057,18 @@ def _fill_fractional_tokens(frac_tokens: list[Token], frac_digits: str) -> str:
         elif tok.kind == "percent":
             parts.append("%")
         elif tok.kind == "repeat":
-            pass
+            if repeat_space and tok.value == " ":
+                parts.append(" ")
     return "".join(parts)
 
 
-def _render_number_section(section: ParsedSection, value: float, negative_sign: bool) -> str:
+def _render_number_section(
+    section: ParsedSection,
+    value: float,
+    negative_sign: bool,
+    *,
+    repeat_space: bool = False,
+) -> str:
     tokens = list(section.tokens)
     pct_count = sum(1 for t in tokens if t.kind == "percent")
 
@@ -971,9 +1123,9 @@ def _render_number_section(section: ParsedSection, value: float, negative_sign: 
     else:
         int_digits, frac_digits = fixed_str, ""
 
-    int_text = _fill_integer_tokens(int_tokens, int_digits, grouping)
+    int_text = _fill_integer_tokens(int_tokens, int_digits, grouping, repeat_space=repeat_space)
     if has_decimal:
-        frac_text = _fill_fractional_tokens(frac_tokens, frac_digits)
+        frac_text = _fill_fractional_tokens(frac_tokens, frac_digits, repeat_space=repeat_space)
         body = int_text + "." + frac_text
     else:
         body = int_text
@@ -981,7 +1133,13 @@ def _render_number_section(section: ParsedSection, value: float, negative_sign: 
     return ("-" + body) if negative_sign else body
 
 
-def _render_scientific_section(section: ParsedSection, value: float, negative_sign: bool) -> str:
+def _render_scientific_section(
+    section: ParsedSection,
+    value: float,
+    negative_sign: bool,
+    *,
+    repeat_space: bool = False,
+) -> str:
     tokens = list(section.tokens)
     exp_idx = next(i for i, t in enumerate(tokens) if t.kind == "exp")
     exp_tok = tokens[exp_idx]
@@ -1063,9 +1221,9 @@ def _render_scientific_section(section: ParsedSection, value: float, negative_si
     else:
         int_digits, frac_digits = fixed_str, ""
 
-    int_text = _fill_integer_tokens(int_tokens, int_digits, grouping)
+    int_text = _fill_integer_tokens(int_tokens, int_digits, grouping, repeat_space=repeat_space)
     if has_decimal:
-        mantissa_text = int_text + "." + _fill_fractional_tokens(frac_tokens, frac_digits)
+        mantissa_text = int_text + "." + _fill_fractional_tokens(frac_tokens, frac_digits, repeat_space=repeat_space)
     else:
         mantissa_text = int_text
 
@@ -1077,12 +1235,18 @@ def _render_scientific_section(section: ParsedSection, value: float, negative_si
         exp_sign = "+" if exp_show_plus else ""
         exp_abs = exponent
 
-    exp_text = _fill_integer_tokens(exp_clean, str(exp_abs), grouping=False)
+    exp_text = _fill_integer_tokens(exp_clean, str(exp_abs), grouping=False, repeat_space=repeat_space)
     body = f"{mantissa_text}{exp_letter}{exp_sign}{exp_text}"
     return ("-" + body) if negative_sign else body
 
 
-def _render_fraction_section(section: ParsedSection, value: float, negative_sign: bool) -> str:
+def _render_fraction_section(
+    section: ParsedSection,
+    value: float,
+    negative_sign: bool,
+    *,
+    repeat_space: bool = False,
+) -> str:
     tokens = list(section.tokens)
     slash_idx = next(i for i, t in enumerate(tokens) if t.kind == "slash")
     before_slash = tokens[:slash_idx]
@@ -1187,13 +1351,13 @@ def _render_fraction_section(section: ParsedSection, value: float, negative_sign
         raise FormatRangeError(f"Fraction formatting exceeded supported range: {error}") from error
 
     # Render integer part (if mixed)
-    sep_text = _render_literal_tokens(tuple(sep_tokens))
-    den_pre_text = _render_literal_tokens(tuple(den_prefix))
-    den_suf_text = _render_literal_tokens(tuple(den_suffix))
+    sep_text = _render_literal_tokens(tuple(sep_tokens), repeat_space=repeat_space)
+    den_pre_text = _render_literal_tokens(tuple(den_prefix), repeat_space=repeat_space)
+    den_suf_text = _render_literal_tokens(tuple(den_suffix), repeat_space=repeat_space)
 
     if has_int_part:
         assert whole is not None
-        int_text = _fill_integer_tokens(int_tokens, str(whole), int_grouping)
+        int_text = _fill_integer_tokens(int_tokens, str(whole), int_grouping, repeat_space=repeat_space)
         if num == 0 and "0" not in num_phs and "0" not in den_phs:
             has_q = "?" in num_phs or "?" in den_phs
             if has_q:
@@ -1261,12 +1425,12 @@ def _format_denominator(den: int, fixed_den: int | None, den_phs: list[str]) -> 
     return den_str + (" " * min(pad_len, trailing_q))
 
 
-def _render_datetime_section(section: ParsedSection, value: Any) -> str:
+def _render_datetime_section(section: ParsedSection, value: Any, *, repeat_space: bool = False) -> str:
     """Render date, time, datetime, or elapsed time from a numeric serial or Temporal."""
     subsec_digits = section.subsec_digits
 
     if section.has_elapsed:
-        return _render_elapsed_section(section, value)
+        return _render_elapsed_section(section, value, repeat_space=repeat_space)
 
     # Non-elapsed calendar / clock rendering
     if isinstance(value, Temporal):
@@ -1348,10 +1512,11 @@ def _render_datetime_section(section: ParsedSection, value: Any) -> str:
         minute=minute,
         second=second,
         subsec_str=subsec_str,
+        repeat_space=repeat_space,
     )
 
 
-def _render_elapsed_section(section: ParsedSection, value: Any) -> str:
+def _render_elapsed_section(section: ParsedSection, value: Any, *, repeat_space: bool = False) -> str:
     """Render elapsed time (`[h]`, `[m]`, `[s]`) from a numeric serial or Temporal."""
     subsec_digits = section.subsec_digits
     if isinstance(value, Temporal):
@@ -1408,6 +1573,7 @@ def _render_elapsed_section(section: ParsedSection, value: Any) -> str:
         elapsed_h=elapsed_h,
         elapsed_m=elapsed_m,
         elapsed_s=elapsed_s,
+        repeat_space=repeat_space,
     )
 
 
@@ -1422,6 +1588,7 @@ def _emit_datetime_tokens(
     elapsed_h: int = 0,
     elapsed_m: int = 0,
     elapsed_s: int = 0,
+    repeat_space: bool = False,
 ) -> str:
     is_pm = hour >= 12
     display_hour = (hour % 12 or 12) if section.has_ampm else hour
@@ -1434,7 +1601,8 @@ def _emit_datetime_tokens(
         elif k == "space":
             parts.append(" ")
         elif k == "repeat":
-            pass
+            if repeat_space and tok.value == " ":
+                parts.append(" ")
         elif k == "year":
             if tok.width <= 2:
                 parts.append(f"{day_date.year % 100:02d}")
@@ -1543,6 +1711,8 @@ def _render_section_numeric(
     num_value: float,
     use_abs: bool,
     prepend_minus: bool,
+    *,
+    repeat_space: bool = False,
 ) -> FormatResult:
     effective_num = abs(num_value) if use_abs else num_value
     effective_raw = effective_num if (use_abs or not isinstance(raw_value, Temporal)) else raw_value
@@ -1551,34 +1721,34 @@ def _render_section_numeric(
         return FormatResult(text="", color=section.color, kind=section.kind)
     if section.mode == "literal":
         return FormatResult(
-            text=_render_literal_tokens(section.tokens),
+            text=_render_literal_tokens(section.tokens, repeat_space=repeat_space),
             color=section.color,
             kind=section.kind,
         )
     if section.mode == "general":
-        text = _render_general_section(section, effective_num, prepend_minus)
+        text = _render_general_section(section, effective_num, prepend_minus, repeat_space=repeat_space)
         return FormatResult(text=text, color=section.color, kind="general")
     if section.mode == "text":
         # 1-section `@` format applied to a number formats it via General and inserts at `@`.
-        text = _render_text_section(section, _format_general_number(num_value))
+        text = _render_text_section(section, _format_general_number(num_value), repeat_space=repeat_space)
         return FormatResult(text=text, color=section.color, kind="text")
     if section.mode == "datetime":
-        text = _render_datetime_section(section, effective_raw)
+        text = _render_datetime_section(section, effective_raw, repeat_space=repeat_space)
         return FormatResult(text=text, color=section.color, kind=section.kind)
     if section.mode == "number":
-        text = _render_number_section(section, effective_num, prepend_minus)
+        text = _render_number_section(section, effective_num, prepend_minus, repeat_space=repeat_space)
         return FormatResult(text=text, color=section.color, kind="number")
     if section.mode == "scientific":
-        text = _render_scientific_section(section, effective_num, prepend_minus)
+        text = _render_scientific_section(section, effective_num, prepend_minus, repeat_space=repeat_space)
         return FormatResult(text=text, color=section.color, kind="number")
     if section.mode == "fraction":
-        text = _render_fraction_section(section, effective_num, prepend_minus)
+        text = _render_fraction_section(section, effective_num, prepend_minus, repeat_space=repeat_space)
         return FormatResult(text=text, color=section.color, kind="number")
 
     raise FormatCodeError(f"Unsupported format section mode: {section.mode!r}")
 
 
-def format_value(value: Any, code: str) -> FormatResult:
+def format_value(value: Any, code: str, *, cell_display: bool = False) -> FormatResult:
     """Format a scalar value (number, Temporal, bool, str, or None) using an Excel format code."""
     parsed = parse_format_code(code)
 
@@ -1590,7 +1760,7 @@ def format_value(value: Any, code: str) -> FormatResult:
     if value is None:
         if parsed.kind == "text":
             sec = parsed.sections[3] if len(parsed.sections) == 4 else parsed.sections[0]
-            return FormatResult(text=_render_text_section(sec, ""), color=sec.color, kind="text")
+            return FormatResult(text=_render_text_section(sec, "", repeat_space=cell_display), color=sec.color, kind="text")
         if parsed.code == "" or (len(parsed.sections) == 1 and parsed.sections[0].mode == "general"):
             return FormatResult(text="", color=parsed.sections[0].color, kind="general")
         # Treat blank as numeric zero for explicit numeric/date formats
@@ -1603,16 +1773,16 @@ def format_value(value: Any, code: str) -> FormatResult:
             if sec.mode == "empty":
                 return FormatResult(text="", color=sec.color, kind="text")
             if sec.mode == "text" or sec.has_at:
-                return FormatResult(text=_render_text_section(sec, value), color=sec.color, kind="text")
+                return FormatResult(text=_render_text_section(sec, value, repeat_space=cell_display), color=sec.color, kind="text")
             if sec.mode == "literal":
-                return FormatResult(text=_render_literal_tokens(sec.tokens), color=sec.color, kind="text")
+                return FormatResult(text=_render_literal_tokens(sec.tokens, repeat_space=cell_display), color=sec.color, kind="text")
             if sec.mode == "general":
-                return FormatResult(text=_render_text_section(sec, value), color=sec.color, kind="text")
+                return FormatResult(text=_render_text_section(sec, value, repeat_space=cell_display), color=sec.color, kind="text")
             return FormatResult(text=value, color=sec.color, kind="text")
         # 1 to 3 sections: if section 0 has `@` (text section), apply it; otherwise pass text through.
         sec0 = parsed.sections[0]
         if sec0.has_at:
-            return FormatResult(text=_render_text_section(sec0, value), color=sec0.color, kind="text")
+            return FormatResult(text=_render_text_section(sec0, value, repeat_space=cell_display), color=sec0.color, kind="text")
         if parsed.code == "":
             return FormatResult(text="", color=None, kind="general")
         return FormatResult(text=value, color=None, kind="text")
@@ -1628,7 +1798,7 @@ def format_value(value: Any, code: str) -> FormatResult:
         sec, use_abs, prepend_minus = _select_numeric_section(parsed, num_value)
         if sec is None:
             return FormatResult(text=_format_general_number(num_value), color=None, kind="general")
-        return _render_section_numeric(sec, value, num_value, use_abs, prepend_minus)
+        return _render_section_numeric(sec, value, num_value, use_abs, prepend_minus, repeat_space=cell_display)
 
     # Numeric (int / float)
     if type(value) in (int, float):
@@ -1640,6 +1810,57 @@ def format_value(value: Any, code: str) -> FormatResult:
         sec, use_abs, prepend_minus = _select_numeric_section(parsed, num_value)
         if sec is None:
             return FormatResult(text=_format_general_number(num_value), color=None, kind="general")
-        return _render_section_numeric(sec, num_value, num_value, use_abs, prepend_minus)
+        return _render_section_numeric(sec, num_value, num_value, use_abs, prepend_minus, repeat_space=cell_display)
 
     raise FormatValueError(f"Unsupported value type for formatting: {type(value).__name__}")
+
+
+def _general_fallback_display(value: Any) -> str:
+    if value is None:
+        return ""
+    if type(value) is bool:
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, Temporal):
+        return str(value)
+    if type(value) in (int, float):
+        fval = float(value)
+        return _format_general_number(fval) if math.isfinite(fval) else str(value)
+    return str(value)
+
+
+def format_cell_display(value: Any, code: str) -> tuple[str, str | None]:
+    """Safe cell-display entry point returning ``(display_text, section_color_hex_or_none)``.
+
+    Never raises on uninterpreted format codes (falls back to General) or out-of-range
+    date/time serials (returns ``'####'``). Preserves blank cells as empty string.
+    """
+    if value is None:
+        return "", None
+    if type(value) is bool:
+        return ("TRUE" if value else "FALSE"), None
+    try:
+        parsed = parse_format_code(code)
+    except FormatCodeError:
+        return _general_fallback_display(value), None
+
+    # Pre-1900 native ISO Temporal values cannot convert to 1900 Excel serials,
+    # but can still render cleanly through non-elapsed calendar/clock sections.
+    if isinstance(value, Temporal) and not parsed.has_conditions:
+        sec0 = parsed.sections[0]
+        if sec0.mode == "datetime" and not sec0.has_elapsed:
+            try:
+                text = _render_datetime_section(sec0, value, repeat_space=True)
+                return text, resolve_section_color(sec0.color)
+            except (FormatValueError, FormatRangeError):
+                return "####", resolve_section_color(sec0.color)
+
+    try:
+        res = format_value(value, code, cell_display=True)
+        return res.text, resolve_section_color(res.color)
+    except (FormatValueError, FormatRangeError):
+        color = None
+        if type(value) in (int, float) and math.isfinite(float(value)):
+            sec, _, _ = _select_numeric_section(parsed, float(value))
+            if sec is not None:
+                color = resolve_section_color(sec.color)
+        return "####", color

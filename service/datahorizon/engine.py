@@ -23,14 +23,17 @@ import weakref
 
 from .formula import Calculator, FormulaError, MAX_COLS, MAX_ROWS, Unmaintainable, address, has_sheet_reference, split_ref, translate, move_references, transform_structure, rename_sheet_references, delete_sheet_references
 from .hooks import HookFailure, invoke, supports_structure
-from .formats import numeric_display, numeric_spec, temporal_display, TEMPORAL_FORMATS
+from .formats import numeric_display, numeric_spec, style_is_text_format, temporal_display, TEMPORAL_FORMATS
+from .format_codes import format_cell_display
 from .borders import SIDES, BORDER_STYLES
 from .styles import (
     SHEET_STYLES_ID,
     SHEET_STYLES_NAMESPACE,
     patch_style,
     sheet_styles_index,
+    sheet_styles_needs_v12,
     style_needs_v11,
+    style_needs_v12,
     validate_sheet_styles,
     validate_style,
 )
@@ -471,7 +474,7 @@ def edited(item, edit, *, preserve_inputs=False, copied=False, default_style=Non
     eff_style = item["style"] if not default_style else patch_style(default_style, item["style"], replace=False)
     # Text format affects subsequent entry, never retypes an existing
     # number/formula merely because its presentation changed.
-    if not preserve_inputs and "source" in edit and item["source"] != "" and item["kind"] == "auto" and eff_style.get("format") == "text":
+    if not preserve_inputs and "source" in edit and item["source"] != "" and item["kind"] == "auto" and style_is_text_format(eff_style):
         item["kind"] = "text"
     elif not preserve_inputs and "source" in edit and item["kind"] == "auto" and isinstance(item["source"], str) and item["source"].startswith("="):
         item["kind"] = "formula"
@@ -479,8 +482,8 @@ def edited(item, edit, *, preserve_inputs=False, copied=False, default_style=Non
         parsed = parse_percent(item["source"])
         if parsed is not None:
             item["source"], places = parsed
-            explicit_number_format = "style" in edit and any(key in edit["style"] for key in ("format", "decimals", "grouping", "currency"))
-            if not explicit_number_format and numeric_spec(eff_style) is None and eff_style.get("format") not in ("text", *TEMPORAL_FORMATS):
+            explicit_number_format = "style" in edit and any(key in edit["style"] for key in ("format", "number_format", "decimals", "grouping", "currency"))
+            if not explicit_number_format and numeric_spec(eff_style) is None and eff_style.get("format") not in ("text", "custom", *TEMPORAL_FORMATS):
                 base_style = {key: value for key, value in item["style"].items() if key not in ("grouping", "currency")}
                 item["style"] = {**base_style, "format": "percent", "decimals": places}
     return item
@@ -495,16 +498,37 @@ def stored_edit(edit):
     return None if item is None or item == BLANK_INPUT else item
 
 
-def display(value, style):
+def display_with_style(value, style):
+    """Return ``(display_text, section_color_hex_or_none)`` for a cell value and effective style."""
     if value is None:
-        return ""
+        return "", None
     if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value,Temporal) or (type(value) in (int,float) and style.get("format") in TEMPORAL_FORMATS):
-        return temporal_display(value,style)
+        return ("TRUE" if value else "FALSE"), None
+    if style and style.get("format") == "custom":
+        return format_cell_display(value, style.get("number_format", "General"))
+    if isinstance(value, Temporal) or (type(value) in (int, float) and style.get("format") in TEMPORAL_FORMATS):
+        return temporal_display(value, style), None
     if isinstance(value, (float, int)):
-        return numeric_display(value, style)
-    return str(value)
+        return numeric_display(value, style), None
+    return str(value), None
+
+
+def display(value, style):
+    return display_with_style(value, style)[0]
+
+
+def _apply_display(entry, value, eff_style, has_default):
+    """Populate display, value, value_kind, and effective_style (including section text_color)."""
+    text, section_color = display_with_style(value, eff_style)
+    if section_color is not None:
+        eff_out = dict(eff_style)
+        eff_out["text_color"] = section_color
+        entry["effective_style"] = eff_out
+    elif has_default:
+        entry["effective_style"] = eff_style
+    entry.update(value=value, display=text, calculation="current")
+    if isinstance(value, Temporal):
+        entry["value_kind"] = value.kind
 
 
 def interchange_text(value):
@@ -873,6 +897,14 @@ class Workbook(CellReader):
         if version < 11:
             self.db.execute("UPDATE dh_meta SET format_version=11")
 
+    def ensure_v12(self):
+        """Transactionally upgrade a writable workbook to native format 12 (custom number formats)."""
+        version = self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        if version < 11:
+            self.ensure_v11()
+        if version < 12:
+            self.db.execute("UPDATE dh_meta SET format_version=12")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1036,7 +1068,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1082,6 +1114,8 @@ class Workbook(CellReader):
                         require(meta[0][0]>=11,"INVALID_FORMAT","Sheet default styles require native format 11",409)
                         require(identifier==SHEET_STYLES_ID,"INVALID_FORMAT","Invalid sheet styles identity",409)
                         validate_sheet_styles(value)
+                        if sheet_styles_needs_v12(value):
+                            require(meta[0][0]>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
                     else:
                         require(namespace=="records","INVALID_FORMAT","Unknown native metadata")
                         from .records import validate as validate_records
@@ -2133,9 +2167,7 @@ class Workbook(CellReader):
                             result["effective_style"] = eff_style
                         try:
                             value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
-                            result.update(value=value, display=display(value, eff_style), calculation="current")
-                            if isinstance(value, Temporal):
-                                result["value_kind"] = value.kind
+                            _apply_display(result, value, eff_style, has_default)
                         except FormulaError as error:
                             result.update(value=None, display=error.code, error=str(error), calculation="error")
                         if preview:
@@ -2186,9 +2218,7 @@ class Workbook(CellReader):
                             if isinstance(sp_val, FormulaError):
                                 sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
                             else:
-                                sp_entry.update(value=sp_val, display=display(sp_val, sp_eff_style), calculation="current")
-                                if isinstance(sp_val, Temporal):
-                                    sp_entry["value_kind"] = sp_val.kind
+                                _apply_display(sp_entry, sp_val, sp_eff_style, sp_has_default)
                             if preview:
                                 if isinstance(sp_entry["value"], str):
                                     sp_entry.update(value=None, value_omitted=True)
@@ -2302,8 +2332,7 @@ class Workbook(CellReader):
                                 if found:
                                     if isinstance(value, FormulaError):
                                         raise value
-                                    result.update(value=value, display=display(value, eff_style), calculation="current")
-                                    if isinstance(value, Temporal): result["value_kind"] = value.kind
+                                    _apply_display(result, value, eff_style, has_default)
                                 elif is_cached or time.monotonic() >= wait_deadline or not worker_idle_now:
                                     had_pending = True
                                     result.update(value=None, display='…', calculation='pending')
@@ -2314,12 +2343,10 @@ class Workbook(CellReader):
                                         calc.ensure_spills(sheet)
                                         used_calc = True
                                     value = calc.cell(sheet, row, col)
-                                    result.update(value=value, display=display(value, eff_style), calculation="current")
-                                    if isinstance(value, Temporal): result["value_kind"] = value.kind
+                                    _apply_display(result, value, eff_style, has_default)
                             else:
                                 value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
-                                result.update(value=value, display=display(value, eff_style), calculation="current")
-                                if isinstance(value,Temporal): result["value_kind"] = value.kind
+                                _apply_display(result, value, eff_style, has_default)
                         except FormulaError as error:
                             if not is_cached and self.worker is not None and getattr(error, "timeout", False):
                                 had_pending = True
@@ -2378,9 +2405,7 @@ class Workbook(CellReader):
                             if isinstance(sp_val, FormulaError):
                                 sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
                             else:
-                                sp_entry.update(value=sp_val, display=display(sp_val, sp_eff_style), calculation="current")
-                                if isinstance(sp_val, Temporal):
-                                    sp_entry["value_kind"] = sp_val.kind
+                                _apply_display(sp_entry, sp_val, sp_eff_style, sp_has_default)
                             if preview:
                                 if isinstance(sp_entry["value"], str):
                                     sp_entry.update(value=None, value_omitted=True)
@@ -2883,7 +2908,9 @@ class Workbook(CellReader):
         if unmaintained:
             from .relational import ensure_version
             ensure_version(self,7)
-        if stage.has_v11_styles():
+        if stage.has_v12_styles():
+            self.ensure_v12()
+        elif stage.has_v11_styles():
             self.ensure_v11()
         self.bulk_loaded=loaded
         return loaded
@@ -2898,7 +2925,9 @@ class Workbook(CellReader):
             elif item["kind"] == "unmaintained" and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 7:
                 from .relational import ensure_version
                 ensure_version(self,7)
-            if style_needs_v11(item["style"]):
+            if style_needs_v12(item["style"]):
+                self.ensure_v12()
+            elif style_needs_v11(item["style"]):
                 self.ensure_v11()
             if item == BLANK_INPUT:
                 item = None
@@ -3380,9 +3409,10 @@ class Workbook(CellReader):
                             from .metadata import presentation_needs_v10
                             _,ns,sid,ident=key
                             require(geometry.stored_object(self,ns,sid,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            need_v12=ns==SHEET_STYLES_NAMESPACE and sheet_styles_needs_v12(wanted)
                             need_v11=ns==SHEET_STYLES_NAMESPACE and wanted is not None
                             need_v10=ns in (geometry.MERGE_NAMESPACE,geometry.SHEET_PROPS_NAMESPACE) or (ns=='presentation' and presentation_needs_v10(wanted))
-                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11)
+                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
                         else:
@@ -4071,6 +4101,7 @@ class Workbook(CellReader):
             calc = self.calculator(seconds=min(2,max(0,deadline-time.monotonic())), transactional=transactional)
         matches, match_bytes = [], 0
         with sql_deadline(self.db,deadline,cancel_event=cancel_event):
+            style_idx = sheet_styles_index(self.db, sheet) if field == "display" else None
             if field == "display":
                 calc.ensure_spills(sheet)
             seen_coords = set() if (field == "display" and calc.spilled_cells) else None
@@ -4081,7 +4112,8 @@ class Workbook(CellReader):
                 text = source
                 if field == "display":
                     try:
-                        text = display(calc.cell(sheet, row, col), json.loads(style))
+                        eff_style, _ = style_idx.effective(row, col, json.loads(style))
+                        text = display(calc.cell(sheet, row, col), eff_style)
                     except FormulaError as error:
                         text = error.code
                 if needle in text:
@@ -4094,7 +4126,8 @@ class Workbook(CellReader):
                     if sp_sheet != sheet or not (r1 <= sp_row <= r2 and c1 <= sp_col <= c2) or (sp_row, sp_col) in seen_coords:
                         continue
                     require(time.monotonic() <= deadline, "TIMEOUT", "Search exceeded its time budget")
-                    text = sp_val.code if isinstance(sp_val, FormulaError) else display(sp_val, {})
+                    sp_eff_style, _ = style_idx.effective(sp_row, sp_col, {})
+                    text = sp_val.code if isinstance(sp_val, FormulaError) else display(sp_val, sp_eff_style)
                     if needle in text:
                         match_bytes += len(text.encode())
                         require(match_bytes <= 8*1024*1024, "LIMIT", "Matched source/display data exceeds 8 MiB; narrow the search scope")

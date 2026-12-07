@@ -173,13 +173,15 @@ def stored_object(book, namespace, sheet_id, identifier):
     return None if row is None else json.loads(row[0])
 
 
-def store_object(book, namespace, sheet_id, identifier, payload, *, require_v10=True, require_v11=False):
+def store_object(book, namespace, sheet_id, identifier, payload, *, require_v10=True, require_v11=False, require_v12=False):
     """Write or delete one dh_objects row inside a transaction, recording Undo/Redo in book.changes."""
     before = stored_object(book, namespace, sheet_id, identifier)
     if before == payload:
         return False
     if payload is not None:
-        if require_v11:
+        if require_v12:
+            book.ensure_v12()
+        elif require_v11:
             book.ensure_v11()
         elif require_v10:
             book.ensure_v10()

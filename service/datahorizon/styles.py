@@ -17,6 +17,7 @@ from .borders import (
 from .formats import TEMPORAL_FORMATS
 
 FORMAT_VERSION = 11
+V12_FORMAT_VERSION = 12
 SHEET_STYLES_NAMESPACE = "sheet_styles"
 SHEET_STYLES_ID = "defaults"
 
@@ -28,6 +29,7 @@ MAX_SHEET_STYLES_BYTES = 512 * 1024
 MAX_SET_RANGES = 1_024
 MAX_GRADIENT_STOPS = 16
 MAX_INDENT = 250
+MAX_NUMBER_FORMAT_LENGTH = 512
 
 ACTIONS = ("sheet_styles_set",)
 
@@ -76,11 +78,16 @@ V11_STYLE_KEYS = frozenset({
     *(f"border_{side}" for side in DIAGONAL_SIDES),
     *(f"border_{side}_color" for side in ALL_BORDER_SIDES),
 })
-ALL_STYLE_KEYS = V1_STYLE_KEYS | V11_STYLE_KEYS
+V12_STYLE_KEYS = frozenset({"number_format"})
+ALL_STYLE_KEYS = V1_STYLE_KEYS | V11_STYLE_KEYS | V12_STYLE_KEYS
+
+NAMED_FORMATS = ("general", "text", "fixed2", "percent2", "number", "percent", "currency", *TEMPORAL_FORMATS)
+ALL_FORMATS = (*NAMED_FORMATS, "custom")
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _FONT_FAMILY_RE = re.compile(r"^[^\x00-\x1f\x7f,\\\"']+$")
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _BORDER_EDGE_KEYS = frozenset(f"border_{side}" for side in ALL_BORDER_SIDES)
 _BORDER_COLOR_KEYS = frozenset({"border_color", *(f"border_{side}_color" for side in ALL_BORDER_SIDES)})
 _CARDINAL_BORDER_KEYS = frozenset(f"border_{side}" for side in SIDES)
@@ -163,13 +170,17 @@ def _validate_fill(fill):
 
 
 def validate_style(style):
-    """Validate a v1–v11 native cell style dict."""
+    """Validate a v1–v12 native cell style dict."""
     _require(isinstance(style, dict), "INVALID_STYLE", "Style must be an object")
     _require(not (set(style) - ALL_STYLE_KEYS), "UNSUPPORTED_STYLE", "Unsupported style property")
     for key, value in style.items():
         if key == "format":
-            _require(value in ("general", "text", "fixed2", "percent2", "number", "percent", "currency", *TEMPORAL_FORMATS),
+            _require(value in ALL_FORMATS,
                      "UNSUPPORTED_STYLE", "Unsupported number format")
+        elif key == "number_format":
+            _require(isinstance(value, str) and 1 <= len(value) <= MAX_NUMBER_FORMAT_LENGTH
+                     and _CTRL_CHAR_RE.search(value) is None,
+                     "INVALID_STYLE", f"number_format must be 1–{MAX_NUMBER_FORMAT_LENGTH} characters without control characters")
         elif key == "font_family":
             _require(isinstance(value, str) and 1 <= len(value) <= 64 and value == value.strip()
                      and _FONT_FAMILY_RE.fullmatch(value) is not None,
@@ -214,7 +225,29 @@ def validate_style(style):
              "INVALID_STYLE", "background and fill are mutually exclusive")
     _require(not (style.get("vertical_text") is True and style.get("rotation", 0) != 0),
              "INVALID_STYLE", "vertical_text and non-zero rotation are mutually exclusive")
+    if style.get("format") == "custom":
+        _require("number_format" in style,
+                 "INVALID_STYLE", "format 'custom' requires a non-empty number_format string")
+        _require(not ({"decimals", "grouping", "currency"} & set(style)),
+                 "INVALID_STYLE", "format 'custom' cannot be combined with decimals, grouping, or currency")
+    else:
+        _require("number_format" not in style,
+                 "INVALID_STYLE", "number_format is only allowed when format is 'custom'")
     return style
+
+
+def style_needs_v12(style):
+    """True if ``style`` uses native format v12 custom number formats."""
+    if not style:
+        return False
+    return style.get("format") == "custom" or "number_format" in style
+
+
+def sheet_styles_needs_v12(payload):
+    """True if any palette style inside a sheet_styles payload requires native format v12."""
+    if not payload:
+        return False
+    return any(style_needs_v12(entry) for entry in payload.get("styles", ()))
 
 
 def style_needs_v11(style):
@@ -335,6 +368,12 @@ def patch_style(base, patch, *, replace=False, preserve_resets=False):
         merged.pop("rotation", None)
     if "rotation" in patch and patch["rotation"] != 0:
         merged.pop("vertical_text", None)
+    # Custom number format vs named numeric format mutual exclusion.
+    if patch.get("format") == "custom":
+        for key in ("decimals", "grouping", "currency"):
+            merged.pop(key, None)
+    elif "format" in patch:
+        merged.pop("number_format", None)
 
     merged.update(patch)
     return normalize_style(merged, strip_defaults=not preserve_resets)
@@ -720,6 +759,7 @@ def mutate(book, request):
         updated,
         require_v10=False,
         require_v11=(updated is not None),
+        require_v12=sheet_styles_needs_v12(updated),
     )
     return {
         "sheet": sid,
@@ -747,6 +787,7 @@ def adjust_structure(book, target, axis, start, count, delete):
         updated,
         require_v10=False,
         require_v11=(updated is not None),
+        require_v12=sheet_styles_needs_v12(updated),
     )
     return True
 
@@ -765,4 +806,5 @@ def copy_sheet(book, target, new_id):
         copy.deepcopy(current),
         require_v10=False,
         require_v11=True,
+        require_v12=sheet_styles_needs_v12(current),
     )

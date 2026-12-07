@@ -2,6 +2,7 @@
 """Invariant numeric display and the deliberately small portable format grammar."""
 from decimal import Context, Decimal, localcontext
 import re
+from .format_codes import safe_classify_format_code
 from .temporal import Temporal, from_serial
 
 TEMPORAL_FORMATS = {"date_iso":"yyyy-mm-dd", "date_mdy":"mm/dd/yyyy", "date_dmy":"dd/mm/yyyy",
@@ -56,11 +57,67 @@ def numeric_display(value,style):
 
 
 def number_format_code(style):
+    if style.get("format") == "custom":
+        return style.get("number_format", "General")
     if style.get("format") in TEMPORAL_FORMATS:return TEMPORAL_FORMATS[style["format"]]
     spec=numeric_spec(style)
     if spec is None: return "@" if style.get("format")=="text" else "General"
     mode,places,grouped,currency=spec
     return ("#,##0" if grouped else "0")+("."+"0"*places if places else "")+("%" if mode=="percent" else '" '+currency+'"' if currency else "")
+
+
+def exact_named_number_style(code):
+    """Map exact canonical format codes to existing named aliases, returning None for everything else."""
+    if not isinstance(code, str):
+        return None
+    if code == "@":
+        return {"format": "text"}
+    if code.lower() == "general":
+        return {}
+    folded = code.lower()
+    for mode, pattern in TEMPORAL_FORMATS.items():
+        if folded == pattern:
+            return {"format": mode}
+    match = re.fullmatch(r'(#,##)?0(?:\.(0{1,15}))?(%|" [A-Z]{3}")?', code)
+    if not match:
+        return None
+    places = len(match[2] or "")
+    suffix = match[3] or ""
+    currency = suffix[2:-1] if suffix.startswith('" ') else None
+    mode = "currency" if currency else "percent" if suffix == "%" else "number"
+    if places == 2 and not match[1] and not currency:
+        return {"format": "percent2" if suffix == "%" else "fixed2"}
+    return {
+        "format": mode,
+        "decimals": places,
+        **({"grouping": True} if match[1] else {}),
+        **({"currency": currency} if currency else {}),
+    }
+
+
+def style_is_text_format(style):
+    """True when ``style`` formats inputs as plain text (either named 'text' or custom text code like '@')."""
+    if not style:
+        return False
+    fmt = style.get("format")
+    if fmt == "text":
+        return True
+    if fmt == "custom":
+        return safe_classify_format_code(style.get("number_format", "")) == "text"
+    return False
+
+
+def style_temporal_kind(style):
+    """Return 'date', 'time', or 'datetime' if ``style`` represents a calendar/clock format (never 'elapsed')."""
+    if not style:
+        return None
+    fmt = style.get("format")
+    if fmt in TEMPORAL_FORMATS:
+        return "time" if fmt == "time24" else "datetime" if fmt == "datetime_iso" else "date"
+    if fmt == "custom":
+        kind = safe_classify_format_code(style.get("number_format", ""))
+        return kind if kind in ("date", "time", "datetime") else None
+    return None
 
 
 def simple_number_style(code):
