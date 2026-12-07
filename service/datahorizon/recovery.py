@@ -5,6 +5,7 @@ import sqlite3
 import time
 
 from .engine import EngineError, Workbook, require, sql_deadline, typed
+from .styles import style_needs_v12
 from .formula import FormulaError
 from .formula_admission import status as formula_status
 from .formula_refs import scan
@@ -39,6 +40,7 @@ def inspect_inputs(book):
             book.refresh(deadline=deadline)
             result["state"]=book.state()
             with sql_deadline(book.db,deadline):
+                format_version=book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
                 # Stored formulas name sheets by identity; either spelling is a sheet of this workbook.
                 sheet_names=[value for row in book.db.execute("SELECT id,name FROM sheets") for value in row]
                 rows=book.db.execute("SELECT s.name,c.row,c.col,c.source,c.kind,c.style FROM cells c JOIN sheets s ON s.id=c.sheet_id ORDER BY c.sheet_id,c.row,c.col LIMIT ?",(INSPECTION_CELLS+1,))
@@ -54,6 +56,8 @@ def inspect_inputs(book):
                     try:
                         require(isinstance(style,str) and len(style.encode())<=65536,"INVALID_STYLE","Style JSON must be text no larger than 64 KiB")
                         value=typed({"source":source,"kind":kind,"style":json.loads(style)})
+                        if style_needs_v12(value["style"]):
+                            require(format_version>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
                         if value["kind"]=="unmaintained": counted("unmaintained_formulas",location)
                         elif value["kind"]=="formula" and (problem:=formula_status(source,sheet_names)) is not None:
                             if scan(source) is None: raise FormulaError("Formula source cannot be read: "+(problem[1] or problem[0]))

@@ -87,6 +87,13 @@ class StageReader:
                 return True
         return False
 
+    def has_v12_styles(self):
+        from .styles import style_needs_v12
+        for (payload,) in self.db.execute("SELECT payload FROM styles"):
+            if style_needs_v12(json.loads(payload)):
+                return True
+        return False
+
     def iter_cells(self, sheet_position, batch=10_000):
         """Yield lists of (row, col, source, kind, style_json) for one sheet in row-major order."""
         require(type(batch) is int and batch >= 1, "INVALID_ARGUMENT", "Batch size must be a positive integer")

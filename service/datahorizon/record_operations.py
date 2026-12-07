@@ -5,6 +5,7 @@ import json
 import time
 from .calculation_wait import wait_and_pin
 from .engine import EVALUATED,copied_formula,require,integer,encoded,typed,display,EngineError,sql_deadline
+from .styles import sheet_styles_index
 from . import records
 from .formula import Parser,ADDRESS,split_ref,address,FormulaError
 from .temporal import Temporal,KINDS
@@ -70,6 +71,7 @@ def copy(book,request,*,cancel_event=None):
             mode=request.get('mode','all');require(mode in ('all','values','formats'),'INVALID_ARGUMENT','Unsupported record copy mode')
             if mode!='formats':
                 calc.ensure_spills(result['sheet'])
+            rec_style_idx=sheet_styles_index(book.db,result['sheet']) if mode!='formats' else None
             matrix=[];size=len(encoded(result).encode())
             for row in rows:
                 line=[]
@@ -85,13 +87,15 @@ def copy(book,request,*,cancel_event=None):
                                 require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
                                 cell.update(value=None,display=sp_val.code,calculation='error')
                             else:
-                                cell.update(value=sp_val,display=display(sp_val,{}),calculation='current')
+                                sp_eff=rec_style_idx.effective(row,col,{})[0] if rec_style_idx is not None else {}
+                                cell.update(value=sp_val,display=display(sp_val,sp_eff),calculation='current')
                                 if isinstance(sp_val,Temporal):cell['value_kind']=sp_val.kind
                         else:
                             cell={}
                     else:
                         item=typed(raw);cell=dict(row=row,col=col,source=raw['source'],input_kind=raw['kind'],kind=item['kind'],style=item['style'])
                         if mode!='formats':
+                            eff_style=rec_style_idx.effective(row,col,item['style'])[0] if rec_style_idx is not None else item['style']
                             if item['kind'] in ('blank','null') and spilled is not None:
                                 _,ar,ac=spilled[0];sp_val=spilled[1]
                                 cell.update(source='',input_kind='spilled',kind='spilled',spill_origin=address(ar,ac))
@@ -99,12 +103,12 @@ def copy(book,request,*,cancel_event=None):
                                     require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
                                     cell.update(value=None,display=sp_val.code,calculation='error')
                                 else:
-                                    cell.update(value=sp_val,display=display(sp_val,item['style']),calculation='current')
+                                    cell.update(value=sp_val,display=display(sp_val,eff_style),calculation='current')
                                     if isinstance(sp_val,Temporal):cell['value_kind']=sp_val.kind
                             else:
                                 try:
                                     value=calc.cell(result['sheet'],row,col) if item['kind'] in EVALUATED else item['value']
-                                    cell.update(value=value,display=display(value,item['style']),calculation='current')
+                                    cell.update(value=value,display=display(value,eff_style),calculation='current')
                                     if isinstance(value,Temporal):cell['value_kind']=value.kind
                                 except FormulaError as error:
                                     require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')

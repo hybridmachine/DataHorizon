@@ -1096,6 +1096,7 @@ def apply_sheet_geometries(workbook, identities, geometries):
     """Persist imported sheet geometries and sheet_styles to dh_objects inside workbook's open transaction."""
     if not geometries or not any(geometries):
         return
+    needs_v12 = False
     needs_v11 = False
     needs_v10 = False
     needs_v3 = False
@@ -1105,6 +1106,8 @@ def apply_sheet_geometries(workbook, identities, geometries):
             continue
         if geom.get("sheet_styles"):
             needs_v11 = True
+            if styles_mod.sheet_styles_needs_v12(geom["sheet_styles"]):
+                needs_v12 = True
         if geom.get("merges"):
             needs_v10 = True
             added_merges += len(geom["merges"])
@@ -1117,7 +1120,9 @@ def apply_sheet_geometries(workbook, identities, geometries):
             else:
                 needs_v3 = True
 
-    if needs_v11:
+    if needs_v12:
+        workbook.ensure_v12()
+    elif needs_v11:
         workbook.ensure_v11()
     elif needs_v10:
         workbook.ensure_v10()
