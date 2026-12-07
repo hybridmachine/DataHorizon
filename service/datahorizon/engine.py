@@ -89,6 +89,40 @@ def _is_static_1d_range(node) -> bool:
     return False
 
 
+def _node_may_spill(node) -> bool:
+    kind = node[0]
+    if kind in ("literal", "error", "missing", "ref", "name"):
+        return False
+    if kind in ("range", "union", "intersect", "array", "call_expr"):
+        return True
+    if kind == "unary":
+        return node[1] == "#" or _node_may_spill(node[2])
+    if kind == "binary":
+        return _node_may_spill(node[2]) or _node_may_spill(node[3])
+    if kind == "call":
+        name, args = node[1], node[2]
+        if name == "XLOOKUP":
+            if (
+                len(args) >= 3
+                and not _node_may_spill(args[0])
+                and _is_static_1d_range(args[1])
+                and _is_static_1d_range(args[2])
+                and all(not _node_may_spill(a) for a in args[3:])
+            ):
+                return False
+            return True
+        if name == "REGEXEXTRACT":
+            return not (len(args) == 2 and all(not _node_may_spill(a) for a in args))
+        if name == "INDEX":
+            if len(args) in (2, 3):
+                idx_args = args[1:]
+                if all(a[0] == "literal" and type(a[1]) in (int, float) and a[1] >= 1 for a in idx_args):
+                    return False
+            return True
+        return any(_node_may_spill(a) for a in args)
+    return True
+
+
 def _source_may_spill(source: str) -> bool:
     if not isinstance(source, str) or not source.startswith("="):
         return False
@@ -96,25 +130,15 @@ def _source_may_spill(source: str) -> bool:
         return False
     if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
         return True
-    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls so
-    # large streamed lookup sheets (e.g. 20,000-row XLOOKUP) do not eagerly evaluate.
+    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls
+    # (including inside scalar expressions like XLOOKUP(...)+1) so large streamed
+    # lookup sheets do not eagerly evaluate.
     from .formulas.parser import Parser
     try:
         tree = Parser(source[1:]).parse()
     except FormulaError:
         return False
-    if tree[0] == "call":
-        name, args = tree[1], tree[2]
-        if name == "XLOOKUP" and len(args) >= 3 and _is_static_1d_range(args[2]):
-            if len(args) < 4 or args[3][0] in ("literal", "ref", "missing"):
-                return False
-        elif name == "REGEXEXTRACT" and len(args) == 2:
-            return False
-        elif name == "INDEX" and len(args) in (2, 3):
-            idx_args = args[1:]
-            if all(a[0] == "literal" and type(a[1]) in (int, float) and a[1] >= 1 for a in idx_args):
-                return False
-    return True
+    return _node_may_spill(tree)
 
 
 def _is_spill_candidate_item(item) -> bool:
@@ -689,6 +713,7 @@ class Workbook(CellReader):
                     else:
                         self._spill_candidates = {}
                         self._spill_candidates_loaded = False
+                    require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
                     check_integrity(self.db,self._opening_deadline)
                     meta_row = self.db.execute("SELECT workbook_id,format_version FROM dh_meta").fetchone()
                     self.id, format_version = meta_row[0], meta_row[1]

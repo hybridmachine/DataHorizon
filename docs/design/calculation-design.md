@@ -1,6 +1,6 @@
 # Stored results and scaled recalculation: design
 
-Draft 0.1 | November 18, 2026 | Status: approved by the owner on November 18, 2026, with the four decisions in section 14 accepted as written. Stage 1 (measurement) is built on branch `claude/calculation-stage-1`: [plan](calculation-stage-1-plan.md), [result](calculation-experiment.md). Stage 1 is isolated test code. Stage 2 (evaluation in place with an explicit stack beyond a depth, and streamed ranges) is built on branch `claude/calculation-stage-2`: [plan](calculation-stage-2-plan.md), [result](calculation-stage-2.md); the 128-cell and 10,000-cell limits are gone. Stage 3 (native format v9 store, input content digests, open/refresh verification, calculation version, interval-tree dependents index, pending roots with sliced deletion, and store filling from reads and calculation jobs) is built on stacked branches `claude/calculation-stage-3-store`, `claude/calculation-stage-3-freshness` and `claude/calculation-stage-3-serving`: [plan](calculation-stage-3-plan.md), [result](calculation-stage-3.md); background recalculation and the new read contract (stages 4 and 5) are not built. Paragraphs marked **Measured** record what stages 1, 2 and 3 fixed.
+Draft 0.1 | November 18, 2026 | Status: approved by the owner on November 18, 2026, with the four decisions in section 14 accepted as written. Stages 1 through 5 are implemented and qualified on the reference macOS host: Stage 1 ([plan](calculation-stage-1-plan.md), [result](calculation-experiment.md)), Stage 2 ([plan](calculation-stage-2-plan.md), [result](calculation-stage-2.md)), Stage 3 ([plan](calculation-stage-3-plan.md), [result](calculation-stage-3.md)), Stage 4 ([plan](calculation-stage-4-plan.md), [evidence](evidence/calculation-stage-4-final.json)), and Stage 5 ([plan & results](calculation-stage-5-plan.md), [capacity](evidence/calculation-stage-5-capacity.json), [verification](evidence/calculation-stage-5-verification.txt)). Agreement with an owner-provided real Excel-saved corpus, Windows/Linux runs, cold OS-cache runs, and physical GUI/VoiceOver acceptance remain explicitly open. Paragraphs marked **Measured** record what stages 1–5 fixed.
 
 This is the design note that [increment 10 of the Excel fidelity programme](excel-fidelity-plan.md#increment-10-stored-results-and-scaled-recalculation)
 requires before the increment is planned. It is a design to plan from, not a
@@ -554,6 +554,27 @@ against concurrent snapshot jobs). Sliced invalidation uses
 calculation job (`0.386 s`), `=SUM(Sheet1!A1:A100000)` serves in `0.126 ms` on
 repeat default reads and `0.307 ms` after reopen. File growth on 100,003 stored
 formulas is `+7.92 MiB` (`+11.34%`).
+
+**Measured** (stage 5, [plan & results](calculation-stage-5-plan.md),
+[capacity evidence](evidence/calculation-stage-5-capacity.json),
+[REST benchmark](evidence/calculation-stage-5-benchmark.json)): end-to-end
+through real `LocalService` on Apple M1 (warm OS cache), the 1,000,003-cell /
+100,003-formula fixture (`+7.39 MiB` / `+10.58%` v9 growth) opens and verifies
+in `2.92 s` median (`3/3` verified, ≤ `5.0 s` budget), acknowledges edits
+affecting 100,000 formulas in `4.0 ms` (idle) / `2.0 ms` (worker active,
+≤ `100 ms` budget), reaches first visible current value in `0.34 s` and
+whole-chain completion in `18.36 s` (`131.38 MiB` median service RSS),
+recovers from `SIGKILL` with a visible-tail read at row 100,000 in `26.81 s`
+(`242.59 MiB` peak RSS, `0` stale cells), preserves unaffected blocks across a
+closed direct-SQLite edit at row 100,000 (`3.32 s` reopen, `1.71 s` affected
+recalc), completes a 100k confirmed `rows_insert` + full recalculation in
+`17.37 s` + `23.61 s` (`92.05 MiB` RSS), evaluates the separate 2,000-row
+expanding-prefix `SUM` in `13.83 s`, and handles `150,000` linked formulas
+above the `140,000` index cap with `0` stuck pending cells (`131.23 MiB` RSS).
+Across 100 REST samples, formula chains (16–129) take `0.54–0.56 ms` median
+(`0.81–1.00 ms` p95 vs `150 ms` target), warm viewport `1.78 ms` median
+(`2.30 ms` p95), and edit ack `1.72 ms` median (`4.46 ms` p95) at `97.69 MiB`
+peak service RSS.
 
 Two services opening one file is unsupported, as today: each one's result
 writes would look like external edits to the other.

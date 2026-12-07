@@ -95,8 +95,17 @@ class CalculationJobs:
             return {**response,**{k:v for k,v in self.metadata[job_id].items() if k!='fingerprint'},'calculation':'pending'}
 
     def access(self,job_id,action=None):
+        if action=='cancel':
+            # Set cancel_event before touching book.lock so a snapshot open holding book.lock can abort immediately.
+            response=self.jobs.access(job_id,'cancel')
+            if response['status']=='running':
+                metadata=self.metadata.get(job_id)
+                if metadata is not None:
+                    response.update({k:v for k,v in metadata.items() if k!='fingerprint'})
+                    response['calculation']='pending'
+                return response
         with self.book.lock:
-            self.book.refresh();response=self.jobs.access(job_id,action);metadata=self.metadata[job_id]
+            self.book.refresh();response=self.jobs.access(job_id,None if action=='cancel' else action);metadata=self.metadata[job_id]
             if action=='release':self.metadata.pop(job_id,None);return response
             current=metadata['state']==self.book.state() and metadata['generation']==self.generations[metadata['stream_id']]
             changed=response['status']=='failed' and response.get('error',{}).get('code')=='STALE_STATE'

@@ -1395,7 +1395,6 @@ class Service(ThreadingHTTPServer):
                 if whole:
                     snapshot = book.read_workbook(
                         require_values=want_values,
-                        skip_evaluation=(not want_values and not is_ods),
                         cancel_event=cancel,
                     )
                 else:

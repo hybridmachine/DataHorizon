@@ -1,0 +1,79 @@
+Calculation Stage 5 — Verification Ledger
+=========================================
+Date: 2026-12-06 (UTC 2026-12-07)
+Branch: calculation-stage-5-qualification (from main 2a3addf)
+Host: Apple M1, macOS 26.6.2 (arm64), Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+OS cache state: warm / uncontrolled
+
+1. Capacity, SIGKILL, Direct-Edit, Structural, Prefix-SUM & Overflow Qualification
+----------------------------------------------------------------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/qualify_calculation.py --output docs/design/evidence/calculation-stage-5-capacity.json
+Result: PASS (exit 0)
+Evidence: docs/design/evidence/calculation-stage-5-capacity.json
+Highlights:
+  - 1,000,003 cells / 100,003 formulas (+10.58% v9 growth, +7.39 MiB)
+  - Warm open median: 2.92 s (3/3 verified; <= 5.0 s budget)
+  - Edit ack median (idle / active): 4.0 ms / 2.0 ms (<= 100 ms budget)
+  - First visible current / whole-chain completion: 0.34 s / 18.36 s (131.38 MiB median RSS)
+  - 100k SIGKILL visible-tail recovery: 26.81 s, 102 surviving -> 4,799,784, 0 stale, 242.59 MiB peak RSS
+  - 100k closed direct-SQLite edit (row 100,000): reopen 3.32 s, affected recalc 1.71 s, 20/20 sampled unaffected cells immediately current, 104.11 MiB RSS
+  - 100k confirmed rows_insert + recalc: insert 17.37 s, recalc 23.61 s, 92.05 MiB RSS
+  - 2,000-row expanding-prefix SUM: edit 3.0 ms, first 0.052 s, full 13.83 s, 49.11 MiB RSS
+  - 150,000-formula overflow (>140,000 cap): index_cap_reached=true, 0 stuck pending, edit 4.0 ms, 131.23 MiB RSS
+
+2. REST Latency Benchmark (100 samples)
+---------------------------------------
+Command:
+  PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/benchmark.py --samples 100 --output docs/design/evidence/calculation-stage-5-benchmark.json
+Result: PASS (exit 0)
+Evidence: docs/design/evidence/calculation-stage-5-benchmark.json
+Highlights:
+  - Formula chains 16-129: 0.535-0.558 ms median / 0.809-1.002 ms p95 (target <= 150 ms)
+  - edit_and_fresh_read: 8.522 ms median / 17.333 ms p95
+  - Warm viewport: 1.780 ms median / 2.302 ms p95
+  - Edit acknowledgement: 1.716 ms median / 4.455 ms p95
+  - Service peak RSS: 97.69 MiB (102,432,768 bytes)
+
+3. Excel Cached-Value Parity Harness
+------------------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/calculation_excel_parity.py --output docs/design/evidence/calculation-excel-parity.json
+Result: PASS (exit 0)
+Evidence: docs/design/evidence/calculation-excel-parity.json
+Summary: 21 workbooks, 35 formulas total, 9 matched, 0 mismatched, 7 unevaluable skipped,
+         0 volatile skipped, 19 missing cache (openpyxl). excel_saved_corpus_present=false.
+
+4. Full Service Test Suite
+--------------------------
+Command:
+  rm -rf /tmp/dh-s5-service-final && mkdir -p /tmp/dh-s5-service-final && \
+  NO_PROXY=127.0.0.1,localhost TMPDIR=/tmp/dh-s5-service-final PYTHONPATH=service:tests \
+    /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest discover -s tests
+Result: Ran 2561 tests in 674.932s — OK (skipped=28)
+
+5. All CTest Qt Desktop Suites
+------------------------------
+Command:
+  NO_PROXY=127.0.0.1,localhost PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" \
+    ctest --test-dir build \
+    -R "^(development_bundle_signature|chart_svg_probe_smoke|calculation_desktop|modern_ui|function_helper|python_workspace|desktop|chart_authoring)$" \
+    -j 2 --output-on-failure
+Result: 100% tests passed out of 8 (Total Test time real = 512.58 sec)
+  - development_bundle_signature: Passed (0.51 s)
+  - chart_svg_probe_smoke:        Passed (0.03 s)
+  - calculation_desktop:          Passed (6.18 s)
+  - modern_ui:                    Passed (1.13 s)
+  - function_helper:              Passed (2.06 s)
+  - python_workspace:             Passed (75.18 s)
+  - desktop:                      Passed (512.57 s)
+  - chart_authoring:              Passed (306.22 s)
+
+Not verified in this run (explicitly open):
+  - Real Excel-saved workbook corpus (not yet supplied; harness ready)
+  - Windows and Linux platforms
+  - Cold OS file-cache opening measurements
+  - Physical mouse/keyboard and VoiceOver acceptance

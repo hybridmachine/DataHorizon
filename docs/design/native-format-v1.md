@@ -40,13 +40,21 @@ secondary index:
 | `5` | Temporal `date` | Canonical ISO `TEXT` (`YYYY-MM-DD`) | `NULL` |
 | `6` | Temporal `time` | Canonical ISO `TEXT` (`HH:MM:SS[.ffffff]`) | `NULL` |
 | `7` | Temporal `datetime` | Canonical ISO `TEXT` (`YYYY-MM-DDTHH:MM:SS[.ffffff]`) | `NULL` |
-| `8` | Cell error (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`) | Error code `TEXT` | Human-readable error message `TEXT` |
+| `8` | Storable error (`#REF!`, `#DIV/0!`, `#VALUE!`, `#NAME?`, `#NUM!`, `#N/A`, `#NULL!`, `#CYCLE!`, and deterministic `#LIMIT!`) | Error code `TEXT` | Human-readable error message `TEXT` |
 
-Only values and cell errors from non-volatile, parseable formulas whose inputs
-are themselves storable are written. `#LIMIT!`, `#CYCLE!`, volatile formulas
-(`NOW`, `TODAY`), unparseable formulas, and anything reading them are never
-stored. Writing derived tables changes neither `revision`, the state token nor
-Undo, records no operation receipt and runs no hook.
+Only values and storable errors from non-volatile, parseable, scalar formulas
+whose inputs are themselves storable are written (up to `STORED_FORMULA_LIMIT`
+= `140,000` linked formulas in the in-memory dependents index; further formulas
+evaluate deterministically into the bounded session-local overlay without
+leaving cells permanently pending). Volatile functions (`CELL`, `INDIRECT`,
+`NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`, `SHEETS`,
+`TODAY`), dynamic-precedent functions (`INDIRECT`, `OFFSET`), 3D sheet ranges,
+dynamic-array/spill results (`#SPILL!`, `@`/`#`, `LAMBDA`), unparseable
+formulas, non-deterministic caller time-budget errors, and anything reading
+them stay session-local and are never persisted to `dh_calc_results`. Current
+evaluator `CALCULATION_VERSION` is `8`. Writing derived tables changes neither
+`revision`, the state token nor Undo, records no operation receipt and runs no
+hook.
 
 **Direct-access policy for v9 derived tables:** a direct SQLite reader may read
 `dh_calc_results`, with the caveat that a stored result can be stale (it

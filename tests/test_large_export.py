@@ -49,7 +49,7 @@ except ImportError:
 XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 UNTOKENIZABLE = '=A5 ` 1'
-IFS = '=IFS(A2>1,"big",TRUE,"small")'
+UNSUPPORTED_FUTURE = '=DETECTLANGUAGE("hello")'
 
 
 class Strings:
@@ -224,13 +224,13 @@ class LargeExportTests(unittest.TestCase):
                 proceed.set()
 
     def fixture_book(self):
-        """Text, numbers, an unevaluable IFS, a cross-sheet formula, a styled cell and an empty sheet."""
+        """Text, numbers, an unevaluable _xlfn function, a cross-sheet formula, a styled cell and an empty sheet."""
         self.operate({'action': 'sheet_add', 'name': 'Data'})
         self.operate({'action': 'sheet_add', 'name': 'Empty'})
         self.edit([{'row': 1, 'col': 1, 'source': '5'}, {'row': 2, 'col': 1, 'source': 'second'}], 'Data')
         self.edit([{'row': 1, 'col': 1, 'source': 'hello <&> "world"'},
                    {'row': 2, 'col': 1, 'source': '42'},
-                   {'row': 1, 'col': 2, 'source': IFS},
+                   {'row': 1, 'col': 2, 'source': UNSUPPORTED_FUTURE},
                    {'row': 2, 'col': 2, 'source': '=Data!A1*2'},
                    {'row': 3, 'col': 2, 'source': '=SUM(A2,Data!A1)'},
                    {'row': 1, 'col': 3, 'source': '7', 'style': {'bold': True, 'background': '#ff0000', 'align': 'center'}},
@@ -257,7 +257,7 @@ class LargeExportTests(unittest.TestCase):
             self.assertNotIn('xl/sharedStrings.xml', archive.namelist())
             sheet1 = archive.read('xl/worksheets/sheet1.xml')
             workbook = archive.read('xl/workbook.xml')
-        self.assertIn(b'_xlfn.IFS(', sheet1)
+        self.assertIn(b'_xlfn.DETECTLANGUAGE(', sheet1)
         self.assertNotIn(b'<v>', sheet1.split(b'</c>')[1], 'formulas carry no cached value')
         self.assertIn(b'fullCalcOnLoad="1"', workbook)
         target, summary = self.reimport(data, 'again')
@@ -275,7 +275,7 @@ class LargeExportTests(unittest.TestCase):
         sheet = loaded['Sheet1']
         self.assertEqual(sheet['A1'].value, 'hello <&> "world"')
         self.assertEqual(sheet['A2'].value, 42)
-        self.assertEqual(sheet['B1'].value, '='+'_xlfn.'+IFS[1:])
+        self.assertEqual(sheet['B1'].value, '='+'_xlfn.'+UNSUPPORTED_FUTURE[1:])
         self.assertEqual(sheet['B2'].value, '=Data!A1*2')
         self.assertTrue(sheet['C1'].font.b)
         self.assertEqual(loaded['Empty'].max_row, 1)
@@ -581,12 +581,12 @@ class LargeExportTests(unittest.TestCase):
 
     def test_unmaintained_and_unevaluable_formulas_export_with_their_report(self):
         self.edit([{'row': 5, 'col': 1, 'source': '5'}, {'row': 1, 'col': 2, 'source': UNTOKENIZABLE},
-                   {'row': 1, 'col': 3, 'source': IFS}])
+                   {'row': 1, 'col': 3, 'source': UNSUPPORTED_FUTURE}])
         state = self.info()['state']
         receipt = self.operate({'action': 'move', 'sheet': 'Sheet1', 'r1': 5, 'c1': 1, 'r2': 5, 'c2': 1, 'row': 6, 'col': 1, 'cut_state': state})
         self.assertEqual(receipt['unmaintained'], [{'sheet': 'Sheet1', 'cell': 'B1'}])
         result = self.export()
-        # The IFS formula is written, and counted as one DataHorizon cannot evaluate.
+        # The DETECTLANGUAGE formula is written, and counted as one DataHorizon cannot evaluate.
         self.assertEqual(result['report_entries'], [
             {'category': 'formula.unsupported_function', 'severity': 'unevaluable', 'detail': EXPORT_UNEVALUABLE_DETAIL,
              'count': 1, 'samples': [{'sheet': 'Sheet1', 'cell': 'C1'}]},
@@ -602,7 +602,7 @@ class LargeExportTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(self.downloaded('export'))) as archive:
             root = ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
         formulas = {c.get('r'): c.findtext(MAIN+'f') for c in root.iter(MAIN+'c') if c.find(MAIN+'f') is not None}
-        self.assertEqual(formulas, {'B1': UNTOKENIZABLE[1:], 'C1': '_xlfn.'+IFS[1:]})
+        self.assertEqual(formulas, {'B1': UNTOKENIZABLE[1:], 'C1': '_xlfn.'+UNSUPPORTED_FUTURE[1:]})
 
     def test_capabilities_and_openapi_example_execute(self):
         capabilities = self.call('/v1/capabilities', method='GET')
