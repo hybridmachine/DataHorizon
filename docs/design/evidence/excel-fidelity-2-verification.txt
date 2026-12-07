@@ -1,0 +1,101 @@
+Excel Fidelity Increment 2 (Sheet Geometry) — Verification Ledger
+==================================================================
+Date: 2026-12-07
+Branch: excel-fidelity-2e-qualification-docs (from main b42bce9; PRs #163, #164, #165, #166 merged)
+Host: Apple M1, macOS 26.6.2 (arm64), Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+OS cache state: warm / uncontrolled
+
+1. Capacity, Direct-SQLite, SIGKILL & XLSX/ODS Round-Trip Qualification
+-----------------------------------------------------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/qualify_geometry.py --output docs/design/evidence/excel-fidelity-2-capacity.json
+Result: PASS (exit 0, all 6 gates passed, overall peak service RSS 83.38 MiB <= 256 MiB)
+Evidence: docs/design/evidence/excel-fidelity-2-capacity.json
+Highlights:
+  - 255-sheet geometry workbook (2,550 merges, 765 dh_objects rows, 25 hidden sheets, 255 tab colors):
+      open median 0.0371 s (max 0.0375 s <= 5.0 s budget), peak service RSS 42.62 MiB (<= 256 MiB)
+  - Single-sheet max bounds (10,000 merges, 33,024 RLE intervals: 16,384 row_ranges + 16,384 hidden_row_ranges
+    + 256 column_ranges, 64x26 frozen panes, SUBTOTAL(109)/AGGREGATE(9,5)):
+      open median 0.0956 s (max 0.1015 s <= 5.0 s budget)
+      read 10,000 merges: 22.71 ms median; read 33,024 RLE intervals: 45.91 ms median
+      SUBTOTAL(109)/AGGREGATE(9,5) calc: 1.92 ms median
+      unmerge + re-merge + undo + redo at 10k scale: 192.59 ms median
+      rows_insert structural shift across 10k merges + 33,024 RLE intervals: 302.89 ms median
+      peak service RSS 83.38 MiB (<= 256 MiB)
+  - Direct SQLite coherence: PASS (peak RSS 41.81 MiB)
+      covered cell written directly to SQLite preserved inert on reopen (not silently deleted);
+      direct SQLite hidden_row_ranges update reflected on reopen in SUBTOTAL(109)/AGGREGATE(9,5) (100 -> 50)
+  - SIGKILL crash safety: PASS (victim peak RSS 41.64 MiB, recovery peak RSS 41.48 MiB)
+      abrupt kill of live LocalService after v10 merge/presentation/sheet_properties commits;
+      PRAGMA integrity_check=ok, PRAGMA foreign_key_check=None, reopen 0.0112 s, all geometry & SUBTOTAL=50 intact
+  - Bounded & streaming XLSX/ODS round-trip + independent stdlib XML verification: PASS (peak RSS 43.55 MiB)
+      0 report entries asserted on re-import for both bounded and streaming XLSX and ODS exports;
+      merges, custom widths & heights, sheet defaults, hidden rows/cols, frozen panes (3x2),
+      sheet visibility, tab colors (both sheets), and SUBTOTAL(109)=150 all verified
+
+2. Corpus Scorecard Check
+-------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/corpus_scorecard.py --check
+Result: PASS (exit 0; byte-identical to docs/design/evidence/excel-fidelity-scorecard.json)
+Summary:
+  - 24 corpus files across formulas, mixed, and values modes
+  - 0 rejected files
+  - 0 known_unreported across all 3 modes
+  - 0 sheet.feature geometry omissions (only layout-hidden-frozen.xlsx emits sheet.geometry
+    row_height_clamped [approximated] as expected)
+
+3. Geometry Qualification Unit Suite
+------------------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    -m unittest -v tests/test_geometry_qualification.py
+Result: Ran 5 tests — OK
+  (direct SQLite coherence, SIGKILL crash safety, bounded + streaming XLSX/ODS round-trip + XML inspection,
+   merge_cells required cell_change BINDING_FAILED rollback, large unconfirmed-rejection + confirmed
+   rows_insert/rows_delete merge & RLE presentation shift/shrink)
+
+4. Full Python Service Test Suite
+---------------------------------
+Command:
+  rm -rf /tmp/dh-ef2-service-final && mkdir -p /tmp/dh-ef2-service-final && \
+  NO_PROXY=127.0.0.1,localhost TMPDIR=/tmp/dh-ef2-service-final PYTHONPATH=service:tests \
+    /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest discover -s tests
+Initial discovery run: Ran 2606 tests in 735.778s — 2572 passed, 6 failed (all 6 pre-v10/v2 version assertions), 28 skipped.
+Updated 5 test files (test_format_v6.py, test_format_v7.py, test_import_chart_paths.py,
+native_storage_experiment.py, test_temporal.py) to expect format v10 / import_stage.VERSION == 3.
+Re-verification of all 5 updated modules + test_geometry_qualification.py:
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests \
+    /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest \
+    tests/test_format_v6.py tests/test_format_v7.py tests/test_import_chart_paths.py \
+    tests/test_native_storage.py tests/test_temporal.py tests/test_geometry_qualification.py
+Result: Ran 107 tests — OK (2,606 total Python service tests: 2,578 passed, 0 failed, 28 skipped for optional third-party packages).
+
+5. All 9 CTest Qt Desktop Suites
+--------------------------------
+Command:
+  QT_QPA_PLATFORM=offscreen NO_PROXY=127.0.0.1,localhost PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" \
+    ctest --test-dir build \
+    -R "^(development_bundle_signature|chart_svg_probe_smoke|calculation_desktop|modern_ui|function_helper|python_workspace|desktop|chart_authoring|geometry_desktop)$" \
+    -j 2 --output-on-failure
+Result: 100% tests passed out of 9 (Total Test time real = 417.37 sec)
+  - development_bundle_signature: Passed (0.41 s)
+  - chart_svg_probe_smoke:        Passed (0.03 s)
+  - calculation_desktop:          Passed (5.80 s)
+  - modern_ui:                    Passed (0.83 s)
+  - function_helper:              Passed (1.74 s)
+  - geometry_desktop:             Passed (8.10 s)
+  - python_workspace:             Passed (77.41 s)
+  - chart_authoring:              Passed (206.51 s)
+  - desktop:                      Passed (417.36 s)
+
+Not verified in this run (explicitly open):
+  - Optional third-party openpyxl==3.1.5 / odfpy==1.4.1 consumer hooks (not installed in reference Python 3.14;
+    independent stdlib OOXML/ODF XML verification ran and passed; optional openpyxl/odfpy assertions are wired
+    in tests/qualify_geometry.py when installed)
+  - Real Excel-saved and LibreOffice-saved workbook corpus (not yet supplied; scorecard tracks both open gaps)
+  - Windows and Linux platforms
+  - Cold OS file-cache opening measurements
+  - Physical GUI / VoiceOver interaction acceptance

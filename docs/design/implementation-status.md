@@ -4,6 +4,74 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 2 (Sheet Geometry, Native Format v10) — December 7, 2026
+
+Increment 2 ([plan & approved rulings](excel-fidelity-increment-2-plan.md),
+[native format v10 spec](native-format-v1.md#sheet-geometry-format-v10),
+[capacity & crash evidence](evidence/excel-fidelity-2-capacity.json),
+[corpus scorecard](evidence/excel-fidelity-scorecard.json),
+[verification ledger](evidence/excel-fidelity-2-verification.txt)) landed across
+five stacked pull requests (`#163` engine & `SUBTOTAL` hook, `#164` REST/OpenAPI/SDK/CLI,
+`#165` XLSX/ODS interchange & color resolver, `#166` Qt desktop spans/presentation/tab UX,
+and PR 2E qualification & docs):
+
+- **Native format v10 geometry engine & `SUBTOTAL`/`AGGREGATE` wiring (PR `#163`):**
+  Zero-DDL `dh_objects` extensions (`merges`/`ranges`, `sheet_properties`/`sheet`,
+  extended RLE `presentation`/`view` with `default_row_height`, `default_column_width`,
+  `row_ranges`, `column_ranges`, `hidden_row_ranges`, `hidden_column_ranges`, and
+  raised `64×26` frozen panes), workbook-wide `dh_objects` limit raised to `2,048`
+  at v10, transactional `v1–v9 → v10` auto-upgrade (never downgraded on Undo),
+  merge-aware `edit`/`format`/`paste`/`cut`/`fill`/`sort` and bounded + large
+  structural transforms (`MERGE_OVERLAP`, `MERGE_DISCARD_REQUIRED`,
+  `MERGED_CELL_COVERED`, `MERGE_PARTIAL`, `MERGE_IN_SORT`, `MERGE_SPLIT`,
+  `LAST_VISIBLE_SHEET`), and `is_row_hidden(include_manual_hidden)` wired into
+  `SUBTOTAL` (101–111) and `AGGREGATE` (options 1, 3, 5, 7) with session-local
+  evaluation and `CALCULATION_VERSION = 9`.
+- **REST, OpenAPI, Python SDK & Managed CLI (PR `#164`):**
+  Added `POST /v1/workbooks/{id}/merges`, `merge_cells`/`unmerge_cells`/
+  `sheet_properties_set` operations, `hidden`/`tab_color` fields on workbook
+  `sheets` metadata, OpenAPI schemas, Python SDK methods, and CLI subcommands.
+- **XLSX & ODS geometry interchange + reusable OOXML color resolver (PR `#165`):**
+  Added `service/datahorizon/xlsx_colors.py` (ECMA-376 theme + tint + indexed +
+  RGB resolution reusable by Increment 3), `geometry_interchange.py`, ImportStage v3,
+  and full bounded + streaming XLSX/ODS round-tripping for merges, widths, heights,
+  defaults, hidden rows/cols, frozen panes, sheet visibility, and tab colors.
+- **Qt desktop spans, native-first presentation & sheet tab UX (PR `#166`):**
+  Added `desktop/sheetgeometry.{h,cpp}` ($O(\log M)$ merge index and $O(\log K)$
+  RLE presentation model), `QTableView::setSpan` synchronization across body and
+  `FrozenPanes` (`64×26`), Merge & Center / Merge / Unmerge UX with
+  `MERGE_DISCARD_REQUIRED` confirmation (for both merge and paste), covered-cell
+  edit redirection and navigation, native-first `dh_objects(presentation, view)`
+  sync with coalesced commits and read-only/`< v3` `QSettings` fallback,
+  `SheetTabColorOverlay` tab color painting, Hide/Unhide sheet dialogs, and an
+  $O(1)$ `_cell_change_count` fix in `Workbook.put()` (bringing 10,000-cell edits
+  from >5 s timeout down to 0.44 s).
+- **Qualification, capacity benchmarks & docs (PR 2E):**
+  Added `tests/qualify_geometry.py` and `tests/test_geometry_qualification.py`,
+  verified `corpus_scorecard.py --check` (`0` `known_unreported`, `0` geometry
+  omissions across all 24 corpus files), and updated native format, compatibility,
+  spec coverage, and parity-gap docs.
+
+Measured end-to-end through `LocalService` on Apple M1 (macOS 26.6.2, Python
+3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache):
+- **255-sheet geometry workbook (`2,550` merges, `765` `dh_objects`, 25 hidden sheets, 255 tab colors):**
+  open `0.0371 s` median (`0.0375 s` max ≤ `5.0 s`), peak service RSS `42.62 MiB` (≤ `256 MiB`).
+- **Single-sheet max bounds (`10,000` merges + `33,024` RLE intervals: `16,384` `row_ranges`, `16,384` `hidden_row_ranges`, `256` `column_ranges` + `64×26` frozen panes):**
+  open `0.0956 s` median (`0.1015 s` max ≤ `5.0 s`), read merges `22.71 ms`, read presentation `45.91 ms`,
+  `SUBTOTAL(109)`/`AGGREGATE(9,5)` calc `1.92 ms`, unmerge/re-merge/undo/redo `192.59 ms`,
+  `rows_insert` shift `302.89 ms`, peak service RSS `83.38 MiB` (≤ `256 MiB`).
+- **Direct SQLite coherence, `SIGKILL` crash safety, and bounded + streaming XLSX/ODS round-trip:**
+  all passed (`0` report entries on XLSX and ODS re-import; custom widths/heights/defaults/merges/frozen/hidden/tab colors/SUBTOTAL verified; independent stdlib OOXML/ODF XML verified; `SIGKILL` victim RSS `41.64 MiB`, recovery RSS `41.48 MiB`, `PRAGMA integrity_check == ok`).
+
+Qualification: **full Python service suite `2,606` total tests (`2,578` passed, `0` failed, `28`
+skipped)**; **all `9/9` Qt desktop CTest suites passed** (`417.37 s`, including
+`geometry_desktop`, `desktop`, `chart_authoring`, `python_workspace`,
+`calculation_desktop`, `modern_ui`, `function_helper`, `chart_svg_probe_smoke`,
+`development_bundle_signature`). Open gates remain optional third-party
+`openpyxl`/`odfpy` consumer runs in an environment with `requirements-fidelity.txt`,
+owner-provided real Excel/LibreOffice workbooks, Windows/Linux runs, cold OS-cache
+runs, and physical GUI/VoiceOver acceptance.
+
 ## Calculation stage 5 (full qualification, bug fixes & cleanup) — December 6, 2026
 
 Stage 5 closes out Increment 10 ([stored results and scaled recalculation design](calculation-design.md),

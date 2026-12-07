@@ -1,4 +1,49 @@
-# Development native formats v1 through v9
+# Development native formats v1 through v10
+
+## Sheet geometry format v10
+
+v10 reuses v9's exact SQLite DDL (zero schema change, no triggers, virtual
+tables, or SQLite callbacks) and extends `dh_objects(namespace, id, sheet_id,
+payload)` to store sheet geometry natively. A writable workbook below v10
+upgrades transactionally on first write of any v10 geometry feature (creating
+any earlier missing tables, including v9 `dh_calc_*` tables, and setting
+`format_version = 10`); no operation lowers `format_version`, including Undo.
+At `format_version >= 10`, the workbook-wide `dh_objects` row limit rises from
+`256` to `2,048` while keeping the `16 MiB` total payload budget and `5 s`
+opening validation budget.
+
+Three `dh_objects` namespaces carry v10 geometry (all deleted automatically on
+sheet drop via `ON DELETE CASCADE` from `sheets(id)`):
+
+- **`namespace = 'merges'`, `id = 'ranges'`:** `{"ranges": [[r1, c1, r2, c2], ...]}`
+  with 1-based inclusive coordinates spanning at least 2 cells, strictly sorted
+  by `(r1, c1, r2, c2)` and pairwise disjoint (validated in $O(M \log M)$
+  sweep-line on open, refresh, and write). Bounds: `10,000` merges per sheet,
+  `65,536` per workbook, `512 KiB` per payload. Omitted/deleted when a sheet
+  has zero merges.
+- **`namespace = 'sheet_properties'`, `id = 'sheet'`:** `{"visibility": "visible" | "hidden", "tab_color": "#RRGGBB" | null}`
+  where `tab_color` is uppercase 6-hex RGB or `null`. Omitted/deleted when
+  `visibility == "visible"` and `tab_color is None`. Workbooks must keep at
+  least one visible sheet (`LAST_VISIBLE_SHEET`).
+- **`namespace = 'presentation'`, `id = 'view'` (extended from v3):** keeps
+  100% compatibility with v3–v9 payloads (0-based section indices) and adds
+  optional v10 fields: `default_row_height` (`18..1000` px),
+  `default_column_width` (`30..2000` px), `row_ranges` (`[[r1, r2, px], ...]`),
+  `column_ranges` (`[[c1, c2, px], ...]`), `hidden_row_ranges` (`[[r1, r2], ...]`),
+  `hidden_column_ranges` (`[[c1, c2], ...]`) (each up to `16,384` sorted,
+  non-overlapping intervals, `512 KiB` payload budget), and raised
+  `frozen_rows` / `frozen_columns` bounds (`0..64` / `0..26`). Overlapping
+  indices between legacy v3 keys and v10 `*_ranges` keys reject with
+  `INVALID_METADATA`.
+
+**Direct-access policy for v10 geometry:** an external SQLite writer may edit
+`cells` or `dh_objects` directly without DataHorizon callbacks. Values written
+directly into covered (non-anchor) cells of a merged range are not repaired or
+deleted on open/refresh; managed viewport display shows the anchor cell while
+direct-edited covered cells remain inert until unmerged or cleared by a managed
+operation. Direct SQLite edits to `dh_objects(presentation, view)` hidden rows
+take effect on reopen/refresh for `SUBTOTAL` (101–111) and `AGGREGATE`
+(options 1, 3, 5, 7), which stay session-local (`CALCULATION_VERSION = 9`).
 
 ## Calculation store format v9
 
@@ -52,9 +97,10 @@ leaving cells permanently pending). Volatile functions (`CELL`, `INDIRECT`,
 database functions `DAVERAGE`, `DCOUNT`, `DCOUNTA`, `DGET`, `DMAX`, `DMIN`,
 `DPRODUCT`, `DSTDEV`, `DSTDEVP`, `DSUM`, `DVAR`, `DVARP`), 3D sheet ranges,
 dynamic-array/spill results (`#SPILL!`, `@`/`#`, `LAMBDA`), unparseable
-formulas, non-deterministic caller time-budget errors, and anything reading
+formulas, non-deterministic caller time-budget errors, hidden-row-sensitive
+`SUBTOTAL` / `AGGREGATE` calls, and anything reading
 them stay session-local and are never persisted to `dh_calc_results`. Current
-evaluator `CALCULATION_VERSION` is `8`. Writing derived tables changes neither
+evaluator `CALCULATION_VERSION` is `9`. Writing derived tables changes neither
 `revision`, the state token nor Undo, records no operation receipt and runs no
 hook.
 

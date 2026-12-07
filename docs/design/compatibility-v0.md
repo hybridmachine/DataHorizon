@@ -215,12 +215,13 @@ This tier supersedes the earlier baseline limitations in this section as follows
   `service/datahorizon/format_codes.py` backing `TEXT`/`DOLLAR`/`FIXED`
   (reusable by Excel Fidelity Increment 4) and XXE-safe pure-Python XPath 1.0
   (`formulas/xpath1.py`) backing `FILTERXML`.
-- **v9 calculation store, freshness & interchange:** `CALCULATION_VERSION = 8`
+- **v9/v10 calculation store, freshness & interchange:** `CALCULATION_VERSION = 9`
   (SHA-256 function-set pin verified in `tests/test_calculation_freshness.py`).
   Volatile (`CELL`, `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`,
   `RANDBETWEEN`, `SHEET`, `SHEETS`, `TODAY`), dynamic-precedent (`INDIRECT`,
-  `OFFSET`), 3D-ref, `@`/`#`, and dynamic-array/spill/`LAMBDA` results stay
-  unstorable and evaluate on read without changing native format v9. All 162
+  `OFFSET`), 3D-ref, `@`/`#`, dynamic-array/spill/`LAMBDA`, and hidden-row-
+  sensitive `SUBTOTAL`/`AGGREGATE` results stay unstorable/session-local and
+  evaluate against current sheet state (invalidating on hidden-row changes). All 162
   implemented `_xlfn.`/`_xlfn._xlws.` functions and 27 `COM.MICROSOFT.*`
   OpenFormula mappings are registry-driven and verified.
 - **Documented parity caveats:** Invariant English/UTF-8 parsing and formatting
@@ -229,8 +230,9 @@ This tier supersedes the earlier baseline limitations in this section as follows
   (`TODAY`/`NOW`), deterministic `CELL` info types (`address`/`col`/`row`/
   `contents`/`type`), unconditional Unicode fullwidth/halfwidth `ASC`/`DBCS`,
   Python stdlib `re` for `REGEX*`, pure-Python Holt-Winters AAA for
-  `FORECAST.ETS*`, and cross-increment hooks for hidden-row `SUBTOTAL`/
-  `AGGREGATE` (Increments 2/8a) and clickable `HYPERLINK` (Increment 5).
+  `FORECAST.ETS*`, manually hidden rows wired into `SUBTOTAL` (`101–111`) and
+  `AGGREGATE` (options `1, 3, 5, 7`) in Increment 2 (AutoFilter exclusion
+  deferred to Increment 8a), and clickable `HYPERLINK` deferred to Increment 5.
 
 ## Import and export
 
@@ -329,19 +331,24 @@ Text wrapping is a stored boolean style. The GUI measures loaded visible preview
 text within 64 rows × 16 columns and caps automatic row height at 260 pixels;
 full text remains available in the source editor.
 
-Row/column sizing is stored in local desktop preferences per path/workbook/sheet,
-not native workbook metadata. Fit measures only loaded visible previews; see
+Row/column sizing, sheet defaults, hidden rows/columns, and frozen panes
+persist **native-first** in `dh_objects(presentation, view)` (format v10, with
+local desktop `QSettings` fallback for read-only and `< v3` files). Fit
+measures only loaded visible previews; see
 [the sizing limits](everyday-next-five.md#row-and-column-sizing).
 
-Hide/unhide is a local source-coordinate preference, with marked gaps and Show
-all controls. GUI range operations intersecting hidden sections are blocked;
-CSV import requires unhidden sections. Managed API coordinates are unchanged.
+Hide/unhide marks gaps with Show all controls and updates native `presentation`
+hidden ranges (driving `SUBTOTAL` 101–111 and `AGGREGATE` options 1, 3, 5, 7).
+GUI range operations intersecting hidden sections are blocked; CSV import
+requires unhidden sections. Managed API coordinates are unchanged.
 
-Freeze top row supports one editable source row with shared cached values,
-synchronized columns and local persistence. It is suspended in projected lists
-or while row 1 is hidden. Cross-pane source-rectangle selection and Freeze first column (with an editable
-intersection) are implemented. Multiple frozen rows/columns are bounded to 16/8
-and available from the active cell; see [pane semantics](editing-lists-next-ten.md#freeze-selected-panes).
+Freeze panes support editable frozen rows and columns with shared cached values,
+merged-cell spans (`QTableView::setSpan`), synchronized headers, and native
+persistence. Multiple frozen rows/columns are bounded to **64 rows × 26 columns**
+at native format v10 (`16 × 8` on `< v10`); see
+[Increment 2 plan](excel-fidelity-increment-2-plan.md). Merged cells, sheet tab
+colors, and hidden sheets (`LAST_VISIBLE_SHEET` invariant) are native v10
+features authored across Desktop, REST, CLI, SDK, and XLSX/ODS interchange.
 
 ### XLSX and ODS input tier
 
@@ -449,8 +456,9 @@ end of their sheet.
 | `cell.*` | A cell value converted or skipped: `error_value`, `invalid_value`, `missing_cache`, `number_out_of_range`, `text_too_long`, `unsupported_type`, `date_conversion` |
 | `formula.*` | A formula kept unevaluable, replaced by its cache or skipped: `unsupported_function`, `name`, `missing_sheet`, `external_reference`, `unsupported_reference`, `syntax`, `unsupported_syntax`, `array`, `data_table`, `untranslatable`, `unmaintained` (export), `cache_omitted` and `display_not_evaluated` (large export) |
 | `style.*` | Formatting outside the native style tier: `number_format`, `font`, `fill`, `border`, `alignment`, `named_style` |
-| `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`merged_cells`, `column_widths`, `row_heights`, `hidden_rows_columns`, `frozen_panes`, `conditional_formatting`, `data_validation`, `hyperlinks`, `comments`, `excel_tables`, `auto_filter`, `sheet_protection`, `page_setup`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
-| `workbook.feature` | A workbook feature or package part not imported: `defined_names`, `external_references`, `hidden_sheets`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `rich_text` and others |
+| `sheet.geometry` | A sheet-geometry conversion, clamp, or skipped invalid/over-cap item during import: `row_height_clamped`, `column_width_clamped`, `frozen_panes_clamped`, `very_hidden_sheet`, `all_sheets_hidden`, `invalid_merge_range`, `overlapping_merge_range`, `merges_limit_exceeded`, `size_ranges_limit_exceeded`, `hidden_ranges_limit_exceeded` |
+| `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks`, `comments`, `excel_tables`, `auto_filter`, `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
+| `workbook.feature` | A workbook feature or package part not imported: `defined_names`, `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `rich_text` and others |
 | `chart.*` | A chart converted or skipped on import: `chart.converted` and `chart.skipped`, see [Charts](#charts) |
 | `report.truncated` | Further distinct entries beyond 200, counted but not itemized |
 
