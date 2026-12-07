@@ -134,7 +134,7 @@ private slots:
 
     void fillPatternsAndGradientsRender() {
         const QStringList patterns{
-            "solid", "dark_gray", "medium_gray", "light_gray", "gray_125", "gray_0625",
+            "solid", "dark_gray", "medium_gray", "light_gray", "gray125", "gray0625",
             "dark_horizontal", "dark_vertical", "dark_down", "dark_up", "dark_grid", "dark_trellis",
             "light_horizontal", "light_vertical", "light_down", "light_up", "light_grid", "light_trellis"
         };

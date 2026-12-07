@@ -38,11 +38,11 @@ QPixmap buildPatternTile(const QString &pattern, const QColor &fg, const QColor 
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
                 if ((x % 2 == 0) && (y % 2 == 0)) p.drawPoint(x, y);
-    } else if (pattern == QLatin1String("gray_125")) {
+    } else if (pattern == QLatin1String("gray125")) {
         for (int y = 0; y < 8; y += 2)
             for (int x = (y % 4 == 0 ? 0 : 2); x < 8; x += 4)
                 p.drawPoint(x, y);
-    } else if (pattern == QLatin1String("gray_0625")) {
+    } else if (pattern == QLatin1String("gray0625")) {
         p.drawPoint(0, 0);
         p.drawPoint(4, 4);
     } else if (pattern == QLatin1String("dark_horizontal")) {

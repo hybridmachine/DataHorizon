@@ -102,7 +102,7 @@ def _survey(archive, budget, checkpoint):
     collector, workbook = _StyleCollector(), OdsWorkbookFeatures()
     layout = collector.layout
     if "styles.xml" in archive.namelist():
-        root = xlsx_stream._read_whole(archive, "styles.xml", budget)
+        root = xlsx_stream._read_whole(archive, "styles.xml", budget, max_elements=1_000_000)
         for item in root.iter():
             if item.tag in STYLE_DEFINITION_TAGS: collector.add(item)
     names, tags, elements, cache = [], [], 0, False

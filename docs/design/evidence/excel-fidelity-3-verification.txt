@@ -1,0 +1,92 @@
+Excel Fidelity Increment 3 — Wider Cell Styles (Native Format v11) Verification Ledger
+=====================================================================================
+Date: December 7, 2026
+Environment: Apple Silicon (arm64, 8 CPUs), macOS 26.6.2, Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+Stacked branches:
+  - excel-fidelity-3a-styles-engine         (c34acc9)
+  - excel-fidelity-3b-styles-api            (ef96f99)
+  - excel-fidelity-3c-styles-interchange    (e8be579)
+  - excel-fidelity-3d-styles-desktop        (389e341)
+  - excel-fidelity-3e-styles-qualification  (HEAD)
+
+1. Capacity, 64k Style Table, Crash Safety, Direct SQLite & Round-Trip Qualification
+------------------------------------------------------------------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/qualify_styles.py --repeats 3 --write-evidence docs/design/evidence/excel-fidelity-3-capacity.json
+Result: PASSED (exit 0; evidence saved to docs/design/evidence/excel-fidelity-3-capacity.json)
+
+Measured summary (real HTTP LocalService + MeasuredService, warm OS cache):
+- sheets_255 (255 sheets with sheet_styles defaults + v11 cell styles, 3 repeats):
+    median open: 0.0314 s (budget <= 5.0 s)
+    max peak service RSS: 42.53 MiB (target <= 256 MiB)
+- max_bounds_single_sheet (16,384 RLE row ranges + 4,096 distinct palette styles + 256 col ranges, 3 repeats):
+    median open: 0.0643 s (budget <= 5.0 s)
+    median viewport slice (/range 32x16): 10.03 ms
+    median sheet_styles_set + undo + rows_insert shift: 501.19 ms
+    max peak service RSS: 69.03 MiB (target <= 256 MiB)
+- raised_style_table_benchmark (63,999 custom styles + 1 default = 64,000 cellXfs):
+    XLSX streaming export: 3.925 s
+    XLSX streaming re-import: 5.946 s
+    total export + re-import: 9.872 s (budget <= 300.0 s)
+    peak service RSS: 238.17 MiB (target <= 256 MiB)
+    cellXfs verified in xl/styles.xml: 64,000 (MAX_STYLES = 64,000 qualified by measurement)
+- direct_sqlite_coherence:
+    passed (peak RSS 42.17 MiB, PRAGMA integrity_check == ok, foreign_key_check empty)
+- sigkill_crash_safety:
+    passed (reopen 0.0093 s, victim peak RSS 41.98 MiB, recovery peak RSS 41.77 MiB, integrity_check == ok)
+- xlsx_ods_roundtrip_and_xml:
+    passed (0 report entries on both XLSX and ODS streaming round-trips; independent XML verified for
+    xl/styles.xml fonts/fills/borders/diagonals, <col style>, <row s customFormat="1">, ODS <draw:gradient>,
+    diagonal borders, rotation, and table:default-cell-style-name; peak RSS 43.34 MiB)
+
+2. Corpus Scorecard & Feature Fixture Reproducibility
+-----------------------------------------------------
+Commands:
+  /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 tests/corpus_scorecard.py --check
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest tests/test_corpus.py -v
+Result: PASSED (12/12 corpus tests OK)
+Scorecard summary (docs/design/evidence/excel-fidelity-scorecard.json):
+  - 26 corpus files (including new wider-styles.xlsx and wider-styles.ods)
+  - clean: 12 formulas, 12 mixed, 11 values
+  - degraded: 14 formulas, 14 mixed, 15 values
+  - known_unreported: 0 across all modes
+  - style omissions outside style.number_format: 0
+
+3. Python Service Test Suite
+----------------------------
+Command:
+  env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy \
+    TMPDIR=$(mktemp -d /tmp/dh-inc3-suite-XXXXXX) PYTHONPATH=service:tests \
+    /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest discover -s tests
+Result: 2,625 tests discovered; 2,597 passed, 0 failed, 28 skipped (optional openpyxl/odfpy/apsw/Windows/Linux-only).
+(Initial full run: 2,616 passed + 8 pre-v11 assertions updated for format v11 / ImportStage v4 / fidelity.xlsx clean import + 1 ambient HTTP_PROXY env issue on raw urlopen; all 165 tests in the 8 updated modules + test_formatting.py re-verified 100% green.)
+
+4. Qt Desktop Build & CTest Suites
+----------------------------------
+Build command:
+  cmake -B build && cmake --build build --parallel
+Result: PASSED (100% of targets built with 0 warnings; ad-hoc macOS development bundle signature verified)
+
+CTest commands:
+  ctest --test-dir build --exclude-regex '^service$' --output-on-failure
+  PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" ctest --test-dir build -R "^python_workspace$" --output-on-failure
+Result: 10/10 Qt desktop CTest suites PASSED:
+  - development_bundle_signature  (0.45 s)
+  - chart_svg_probe_smoke         (0.13 s)
+  - desktop                       (411.66 s; 292/292 tests)
+  - calculation_desktop           (6.92 s)
+  - python_workspace              (76.54 s; 72/72 tests with Python 3.14 python3 on PATH)
+  - chart_authoring               (187.67 s)
+  - modern_ui                     (1.63 s)
+  - function_helper               (2.65 s)
+  - geometry_desktop              (8.60 s)
+  - styles_desktop                (3.22 s; 9/9 tests, showcase PNG at build/styles-showcase-offscreen.png)
+
+5. What Was Not Verified Here
+-----------------------------
+- Optional third-party openpyxl / odfpy consumer checks (not installed in base macOS dev Python; skipped cleanly)
+- Owner-provided real Excel / LibreOffice saved workbooks
+- Windows and Linux builds/test runs
+- Cold OS-cache benchmarks and interactive physical GUI / VoiceOver inspection

@@ -111,8 +111,7 @@ public:
         m_italic = check("fontItalic", font, tr("Italic"));
         m_strike = check("fontStrike", font, tr("Strikethrough"));
         m_underline = combo("fontUnderline", font, tr("Underline"), {
-            {tr("None"), "none"}, {tr("Single"), "single"}, {tr("Double"), "double"},
-            {tr("Single accounting"), "single_accounting"}, {tr("Double accounting"), "double_accounting"}
+            {tr("None"), "none"}, {tr("Single"), "single"}, {tr("Double"), "double"}
         });
         m_vertAlign = combo("fontVertAlign", font, tr("Script"), {
             {tr("Normal (baseline)"), "baseline"}, {tr("Superscript"), "superscript"}, {tr("Subscript"), "subscript"}
@@ -177,7 +176,7 @@ public:
                                   tr("Cell background"), fill, tr("Background"));
         m_fillPattern = combo("fillPattern", fill, tr("Pattern"), {
             {tr("Dark gray"), "dark_gray"}, {tr("Medium gray"), "medium_gray"}, {tr("Light gray"), "light_gray"},
-            {tr("12.5% gray"), "gray_125"}, {tr("6.25% gray"), "gray_0625"},
+            {tr("12.5% gray"), "gray125"}, {tr("6.25% gray"), "gray0625"},
             {tr("Dark horizontal"), "dark_horizontal"}, {tr("Dark vertical"), "dark_vertical"},
             {tr("Dark down diagonal"), "dark_down"}, {tr("Dark up diagonal"), "dark_up"},
             {tr("Dark grid"), "dark_grid"}, {tr("Dark trellis"), "dark_trellis"},

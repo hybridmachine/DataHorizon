@@ -827,12 +827,31 @@ currency-symbol styles with unscaled numeric values. Arbitrary symbols, locale
 layouts and accounting patterns remain reported outside this tier. See
 [explicit currency labels](editing-formatting-next-ten.md#explicit-currency-labels).
 
-Explicit portable font families, integer 6–72pt sizes and RGB text colors map to
-XLSX fonts and ODS text properties, including ODS named font-face references.
-Fonts are not embedded; target fallback/layout can differ. Theme/tinted colors,
-fractional sizes and advanced typography remain reported as outside this tier.
+Explicit portable font families, `1..409` pt sizes in `0.5`-pt half-point increments,
+bold/italic, underline (`single`/`double`; Excel accounting variants mapped with
+an approximation report), strikethrough, superscript/subscript (`vert_align`), and
+RGB text colors (including resolved OOXML theme + tint, indexed palette, and
+`cellStyleXfs` inheritance) map to XLSX fonts and ODS text properties, including
+ODS named font-face references. Fonts are not embedded; target fallback/layout
+can differ.
 
-Individual thin/medium/thick/dashed/dotted border edges map to XLSX styles and
-bounded ODS per-edge width/pattern attributes. Border colors explicitly map to
-native palette/export black. Diagonal edges, other patterns and widths remain
-reported outside this tier; adjacent-cell conflict/layout can differ by target.
+Solid fills (`background`), all 18 Excel pattern fills, and linear/path gradient
+fills (2–16 stops) round-trip through XLSX (`patternFill`/`gradientFill`) and ODS
+(`<draw:gradient>` for 2-stop linear/radial gradients; multi-stop gradients and
+Excel hatch patterns are explicitly reported on ODS export).
+
+All 14 ECMA-376 border line styles (`hair`, `thin`, `medium`, `thick`, `double`,
+`dashed`, `dotted`, `medium_dashed`, `dash_dot`, `medium_dash_dot`, `dash_dot_dot`,
+`medium_dash_dot_dot`, `slant_dash_dot`), per-edge colors (with omitted default
+color exporting `<color auto="1"/>` in XLSX), and independent diagonal borders
+(`diagonal_down`, `diagonal_up`) map to XLSX and ODS (with ODS dash-dot
+approximations and XLSX mixed dual-diagonal approximation explicitly reported).
+
+Vertical alignment (`top`/`middle`/`bottom`/`justify`/`distributed`), extended
+horizontal alignment (`justify`/`fill`/`distributed`/`center_across`), indent
+(`0..250`), text rotation (`-90..90`°), stacked vertical text (`vertical_text`),
+shrink-to-fit, and per-sheet RLE row/column default styles (`sheet_styles` via
+`<col style>` / `<row s customFormat="1">` in XLSX and `table:default-cell-style-name`
+in ODS) round-trip cleanly with deduplicated XLSX stylesheet tables up to the
+measured `64,000` `cellXfs` export ceiling (`65,536` import table cap). Reading
+order (RTL) remains reported as outside this tier.

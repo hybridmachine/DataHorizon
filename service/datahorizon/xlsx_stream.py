@@ -225,9 +225,9 @@ def _admit_whole(archive, name, budget):
         raise EngineError("INVALID_SPREADSHEET", f"Invalid or missing XML part: {name}") from error
 
 
-def _read_whole(archive, name, budget):
+def _read_whole(archive, name, budget, *, max_elements=100000):
     _admit_whole(archive, name, budget)
-    return read_xml(archive, name)
+    return read_xml(archive, name, max_elements=max_elements)
 
 
 class _SpooledStrings:

@@ -99,7 +99,7 @@ def package(request):
         raise EngineError("INVALID_SPREADSHEET","Invalid spreadsheet ZIP/base64 data") from error
 
 
-def read_xml(archive,path):
+def read_xml(archive,path,*,max_elements=100000):
     try:
         data=archive.read(path)
         # Deliberately support UTF-8 XML only; never permit declarations/entities.
@@ -113,7 +113,7 @@ def read_xml(archive,path):
                 depth+=1 if event=="start" else -1
                 if event=="start":
                     count+=1
-                    require(count<=100000 and depth<=64,"LIMIT","XML structure exceeds the supported bounds")
+                    require(count<=max_elements and depth<=64,"LIMIT","XML structure exceeds the supported bounds")
                     if root is None: root=item
         parser.close()
         return root

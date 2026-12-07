@@ -626,3 +626,34 @@ no relational temporal companion. Reports list actual native-only object names.
 Qt reuses QSaveFile publication and checks native aliases after final review;
 the SDK/CLI use atomic protected client publication with a final state/alias
 check and explicit overwrite. Native inputs and definitions remain intact.
+
+## Wider cell styles (format v11)
+
+Excel Fidelity Increment 3 introduces native format version `11` with **zero DDL changes**, reusing `cells.style` (additive JSON keys) and `dh_objects(namespace, id, sheet_id, payload)` with namespace `'sheet_styles'` and id `'defaults'`. Workbooks at v1–v10 auto-upgrade transactionally to v11 on the first managed write of a v11 cell style property or `sheet_styles` object; Undo never downgrades `format_version`. The v10 `dh_objects` budgets (`2,048` rows and `16 MiB` aggregate payload) are retained.
+
+### Extended `cells.style` keys (v11)
+
+Existing v1–v10 keys remain valid and unchanged in meaning. Additive keys and widened domains:
+
+- **Font (`font_size`, `underline`, `strike`, `vert_align`):** `font_size` widens from integer `6..72` to `1..409` pt in `0.5`-pt half-point increments (whole values stored as integers; `< 6`, `> 72`, or `.5` values gate v11). `underline` is `"none" | "single" | "double"`; `strike` is boolean; `vert_align` is `"baseline" | "superscript" | "subscript"`.
+- **Alignment (`align`, `valign`, `indent`, `rotation`, `vertical_text`, `shrink_to_fit`):** `align` adds `"justify"`, `"fill"`, `"distributed"`, and `"center_across"` alongside `"left"`, `"center"`, and `"right"`. `valign` is `"top" | "middle" | "bottom" | "justify" | "distributed"`. `indent` is an integer in `0..250`; `rotation` is an integer in `-90..90` (mutually exclusive with `vertical_text: true`); `shrink_to_fit` is boolean.
+- **Borders (`border_<side>`, `border_color`, `border_<side>_color`):** All 14 ECMA-376 `ST_BorderStyle` values (`none`, `hair`, `thin`, `medium`, `thick`, `double`, `dashed`, `dotted`, `medium_dashed`, `dash_dot`, `medium_dash_dot`, `dash_dot_dot`, `medium_dash_dot_dot`, `slant_dash_dot`) are valid on cardinal sides (`left`, `right`, `top`, `bottom`) and independent diagonal sides (`diagonal_down`, `diagonal_up`). Explicit `#rrggbb` colors are stored on `border_color` (shorthand default) and `border_<side>_color`; automatic/default color is omitted.
+- **Fills (`background`, `fill`):** `background` (`#rrggbb`) remains the canonical solid-fill shorthand and is mutually exclusive with `fill`. Structured `fill` holds either `{"type": "pattern", "pattern": <18 Excel patterns>, "fg_color": "#rrggbb" | null, "bg_color": "#rrggbb" | null}` (`solid` canonicalizes to `background`) or `{"type": "gradient", "gradient_type": "linear" | "path", "degree" | "left"|"right"|"top"|"bottom", "stops": [{"position": 0..1, "color": "#rrggbb"}, ...]}` (`2..16` non-decreasing stops).
+
+### Per-sheet row and column default styles (`dh_objects(sheet_styles, defaults)`)
+
+Each sheet with row or column default styles stores one JSON object in `dh_objects` (`namespace = 'sheet_styles'`, `id = 'defaults'`, `sheet_id = <sheet>`):
+
+```json
+{
+  "styles": [{"background": "#f1f5f9", "bold": true}],
+  "row_ranges": [[1, 1, 0], [5, 10, 0]],
+  "column_ranges": [[1, 3, 0]]
+}
+```
+
+- Coordinates are 1-based inclusive (`1..1,048,576` for rows; `1..16,384` for columns).
+- `styles` holds `1..4,096` distinct, non-empty validated style objects referenced by at least one range (unreferenced palette entries are garbage-collected on write).
+- `row_ranges` and `column_ranges` are strictly sorted, non-overlapping, coalesced `[start, end, style_index]` triples (at most `16,384` intervals per axis per sheet; `512 KiB` per object). When both range lists become empty, the `dh_objects` row is removed.
+- Effective styles cascade property-by-property: `column default → row default → cell style`. `sheet_styles_set` updates defaults in $O(\log K)$ without rewriting `cells` rows, firing `on_change` cell hooks, or invalidating stored calculation results. Structural inserts/deletes/duplicates shift or copy `sheet_styles` cleanly across both bounded and large structural paths.
+- See [excel-fidelity-increment-3-plan.md](excel-fidelity-increment-3-plan.md) and [excel-fidelity-3-capacity.json](evidence/excel-fidelity-3-capacity.json) for full contracts and measured bounds.

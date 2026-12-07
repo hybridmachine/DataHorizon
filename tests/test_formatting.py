@@ -100,7 +100,8 @@ class FormattingTests(unittest.TestCase):
         from datahorizon.interchange import S
         xml=f'<styleSheet xmlns="{S}"><fonts><font><name val="Calibri"/><sz val="11.0"/><color rgb="FF123ABC"/></font></fonts><fills><fill/></fills><borders><border/></borders><cellXfs><xf fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>'
         result=preview(styled_fixture('<c r="A1"><v>7</v></c>',xml));self.assertEqual(result['cells'][0]['style'],{'font_family':'Calibri','font_size':11,'text_color':'#123abc'})
-        bad=xml.replace('11.0','11.5').replace('rgb="FF123ABC"','theme="1"');result=preview(styled_fixture('<c r="A1"><v>7</v></c>',bad));self.assertEqual(result['cells'][0]['style'],{'font_family':'Calibri'});self.assertIn('theme',' '.join(result['report']))
+        v11=xml.replace('11.0','11.5').replace('rgb="FF123ABC"','theme="1"');result=preview(styled_fixture('<c r="A1"><v>7</v></c>',v11));self.assertEqual(result['cells'][0]['style'],{'font_family':'Calibri','font_size':11.5,'text_color':'#000000'});self.assertEqual(result['report_entries'],[])
+        bad=xml.replace('11.0','0.25').replace('rgb="FF123ABC"','rgb="NOTACOLOR"');result=preview(styled_fixture('<c r="A1"><v>7</v></c>',bad));self.assertEqual(result['cells'][0]['style'],{'font_family':'Calibri'});self.assertTrue(result['report_entries'])
         from datahorizon.ods import OdsStyles,O,Y,F,q
         import xml.etree.ElementTree as ET
         root=ET.Element(q(O,'document-content'));ET.SubElement(root,q(Y,'font-face'),{q(Y,'name'):'Face','{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}font-family':"'DejaVu Sans'"})

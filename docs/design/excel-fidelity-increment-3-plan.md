@@ -1,6 +1,6 @@
 # Excel Fidelity Increment 3 — Wider Cell Styles: Design & Implementation Plan
 
-**Status:** Approved & In Progress (December 7, 2026; rulings R1–R9 and open items 1–3 approved by owner)
+**Status:** Complete (December 7, 2026; rulings R1–R9 and open items 1–3 approved by owner; PRs 3A–3E implemented and verified on stacked branches)
 **Parent spec:** [excel-fidelity-plan.md](excel-fidelity-plan.md) (§4, §5, §8), [excel-spec-coverage.md](excel-spec-coverage.md)
 **Precondition:** Branch from `main` at or after `d1cc509` (Excel Fidelity Increment 2, PR `#167`).
 
@@ -168,15 +168,14 @@ Existing v1–v10 keys (`format`, `decimals`, `grouping`, `currency`, `font_fami
 
 ## 6. Verification & Exit Criteria
 
-- [ ] **Corpus scorecard:** `corpus_scorecard.py --check` passes with **0 `known_unreported`** and **0 style omissions** across all corpus files outside non-goals (all `style.font`, `style.fill`, `style.border`, `style.alignment`, `style.named_style`, and `row_column_styles` entries eliminated on existing and newly added style corpus workbooks).
-- [ ] **Round-trip fidelity:** XLSX and ODS `import → export → re-import` (bounded + streaming) plus independent stdlib XML verification (and optional `openpyxl`/`odfpy` verification when installed) preserve every v11 style property, resolved theme/indexed/tinted colors, flattened named styles, and row/column default styles.
-- [ ] **Engine invariants:** Bounded and large structural transforms, Undo/Redo, hook non-interference, effective-style cascade, Text-column typed entry, direct-SQLite coherence, and `SIGKILL` crash recovery all pass.
-- [ ] **Measured capacity & limits:**
-  - 255-sheet styled workbook and 16,384-RLE `sheet_styles` single-sheet max-bounds workbook open within `5.0 s` and stay within `256 MiB` peak service RSS.
-  - Raised `MAX_STYLES` export/re-import (up to `64,000` distinct `cellXfs` or measured lower cap) completes within `300 s` and `256 MiB` peak service RSS on the reference Mac.
-  - REST `benchmark.py` budgets show no regression.
-- [ ] **Desktop visual & interaction verification:** All Qt desktop CTest suites (including new `styles_desktop` suite) pass, plus native macOS rendered cell captures verify every v11 visual feature (18 patterns, linear/path gradients, 14 border styles + colors + diagonals, underline/strike/super/subscript, alignments, indent, rotation/stacked, shrink-to-fit, row/column defaults).
-- [ ] **Full test suites:** 0 failures across the entire Python service test suite and all Qt CTest suites.
+- [x] **Corpus scorecard:** `corpus_scorecard.py --check` passed (`12/12` `test_corpus.py` tests OK) with **0 `known_unreported`** and **0 style omissions** across all 26 corpus files (including new `wider-styles.xlsx` and `wider-styles.ods`) outside `style.number_format` ([excel-fidelity-scorecard.json](evidence/excel-fidelity-scorecard.json)).
+- [x] **Round-trip fidelity:** XLSX and ODS `import → export → re-import` (bounded + streaming) plus independent stdlib XML verification preserve every v11 style property, resolved theme/indexed/tinted colors, flattened named styles, and row/column default styles (`0` report entries on XLSX and ODS streaming round-trips).
+- [x] **Engine invariants:** Bounded and large structural transforms, Undo/Redo, hook non-interference (`sheet_styles_set` does not fire `cell_change` hooks), effective-style cascade, Text-column typed entry, direct-SQLite coherence, and `SIGKILL` crash recovery all passed (`tests/test_styles_engine.py`, `tests/test_styles_api.py`, `tests/test_styles_interchange.py`, `tests/test_styles_qualification.py`).
+- [x] **Measured capacity & limits ([excel-fidelity-3-capacity.json](evidence/excel-fidelity-3-capacity.json)):**
+  - 255-sheet styled workbook opened in `0.0314 s` median (`42.53 MiB` peak RSS) and 16,384-RLE / 4,096-palette single-sheet max-bounds workbook opened in `0.0643 s` median (`10.03 ms` viewport slice, `69.03 MiB` peak RSS) — both well within `5.0 s` and `256 MiB`.
+  - Raised `MAX_STYLES = 64,000` (`63,999` custom styles + `1` default = `64,000` `cellXfs`) XLSX streaming export (`3.925 s`) + streaming re-import (`5.946 s`) completed in `9.872 s` total (≤ `300 s`) and `238.17 MiB` peak service RSS (≤ `256 MiB`).
+- [x] **Desktop visual & interaction verification:** All `10/10` Qt desktop CTest suites (including `styles_desktop` with `9/9` tests) passed with 0 compiler warnings, and the rendered visual showcase PNG (`build/styles-showcase-offscreen.png`) verified all v11 features (patterns, linear/path gradients, 14 borders + colors + diagonals, underline/strike/super/subscript, alignments, indent, rotation/stacked, shrink-to-fit, `center_across`, and row/column defaults).
+- [x] **Full test suites:** `2,597` passed, `0` failed, `28` skipped across the full Python service suite (`2,625` total), and `10/10` Qt desktop CTest suites passed ([excel-fidelity-3-verification.txt](evidence/excel-fidelity-3-verification.txt)).
 
 ---
 

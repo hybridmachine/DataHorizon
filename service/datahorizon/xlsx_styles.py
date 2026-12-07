@@ -96,7 +96,7 @@ class XlsxStyles:
                 archive, relationships, ns, styles_root=None, budget=budget
             )
             return
-        root = read_xml(archive, path)
+        root = read_xml(archive, path, max_elements=1_000_000)
         self.root = root
         require(root.tag == f"{{{self.ns.main}}}styleSheet", "INVALID_SPREADSHEET", "Invalid stylesheet")
         for attr, tag in (

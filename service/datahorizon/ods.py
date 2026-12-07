@@ -522,7 +522,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         require(root.tag==q(O,"document-content"),"INVALID_SPREADSHEET","Invalid ODS content")
         sheets=[s for s in root.findall(f'{q(O,"body")}/{q(O,"spreadsheet")}/{q(T,"table")}') if not external_cache_table(s.get(q(T,"name")))]
         require(0<len(sheets) and selected<=len(sheets),"INVALID_SPREADSHEET","Choose an existing ODS sheet")
-        roots=([read_xml(archive,"styles.xml")] if "styles.xml" in archive.namelist() else [])+[root]
+        roots=([read_xml(archive,"styles.xml",max_elements=1_000_000)] if "styles.xml" in archive.namelist() else [])+[root]
         conversions=ConversionReport()
         styles=OdsStyles(roots,conversions)
         from .ods_features import LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures, _repeats, mapped_styles, read_view_settings, report_unreadable_settings, scan_content, scan_table

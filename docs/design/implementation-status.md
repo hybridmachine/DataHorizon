@@ -4,6 +4,70 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 3 (Wider Cell Styles, Native Format v11) — December 7, 2026
+
+Increment 3 ([plan & approved rulings](excel-fidelity-increment-3-plan.md),
+[native format v11 spec](native-format-v1.md#wider-cell-styles-format-v11),
+[capacity & 64k style evidence](evidence/excel-fidelity-3-capacity.json),
+[corpus scorecard](evidence/excel-fidelity-scorecard.json),
+[verification ledger](evidence/excel-fidelity-3-verification.txt)) landed across
+five stacked local branches (`excel-fidelity-3a-styles-engine` through
+`excel-fidelity-3e-styles-qualification`):
+
+- **Native format v11 style engine & `sheet_styles` (PR 3A):**
+  Zero-DDL additive `cells.style` keys and `dh_objects(namespace='sheet_styles', id='defaults')`
+  RLE row/column default styles (`1..4,096` palette styles, `16,384` RLE intervals per axis,
+  `512 KiB` per object). Widened `font_size` to `1..409` pt in `0.5`-pt half-point steps,
+  added `underline`, `strike`, `vert_align`, `valign`, extended `align` (`justify`, `fill`,
+  `distributed`, `center_across`), `indent`, `rotation` (`-90..90`°), `vertical_text`,
+  `shrink_to_fit`, all 14 ECMA-376 border styles + per-edge colors + independent diagonals,
+  and 18 Excel pattern fills + linear/path gradients. Transactional `v1–v10 → v11`
+  auto-upgrade (never downgraded on Undo), `column → row → cell` effective-style cascade,
+  sparse `/range` with `effective_style` and viewport-scoped `sheet_styles`, effective
+  `format="text"` entry on `kind="auto"`, metadata-only `sheet_styles_set` (no per-cell
+  `on_change` hooks), and bounded + large structural transforms.
+- **REST, OpenAPI, Python SDK & Managed CLI (PR 3B):**
+  Added `service/datahorizon/styles_api.py`, `POST /v1/workbooks/{id}/sheet-styles`,
+  `sheet_styles_set` action, updated `CAPABILITIES` (`format_version: 11`,
+  `wider_cell_styles`, `sheet_styles`), Python SDK `sheet_styles()`/`set_sheet_styles()`,
+  and CLI `sheet-styles`/`set-sheet-styles`.
+- **XLSX & ODS wider-style interchange & deduplicated stylesheet (PR 3C):**
+  Wired `xlsx_colors.ColorResolver` into `XlsxStyles` (including theme-only archives
+  without `xl/styles.xml`), flattened `cellStyleXfs` inheritance, added all v11 font/fill/
+  border/alignment/row-column default mappings across bounded and streaming XLSX and ODS
+  paths (`ImportStage` v4), deduplicated `<fonts>`/`<fills>`/`<borders>` on XLSX export,
+  and raised import table caps to `65,536` and export `MAX_STYLES` to `64,000` (with
+  `max_elements=1_000_000` on stylesheet XML reads).
+- **Qt desktop rendering, `SheetStyles` & Format Cells authoring (PR 3D):**
+  Added `desktop/sheetstyles.{h,cpp}` ($O(\log K)$ per-tile RLE default styles on
+  `SheetModel`), `desktop/cellpaint.{h,cpp}`, and upgraded `desktop/cellborders.h`
+  (all 18 patterns, linear/path gradients, all 14 border styles + per-edge colors +
+  diagonals, double underline, strike, super/subscript, `valign`, `indent`, rotation,
+  stacked vertical text, shrink-to-fit, and viewport-window `center_across`). Expanded
+  `FormatCellsDialog` with all v11 controls, added Underline/Strikethrough to the Home
+  Command Band and Format menu, and routed whole-row/whole-column selections directly
+  to `sheet_styles_set`.
+- **Qualification, 64k-style benchmark, corpus fixtures & docs (PR 3E):**
+  Added `tests/qualify_styles.py`, `tests/test_styles_qualification.py`, and reproducible
+  corpus fixtures `wider-styles.xlsx` & `wider-styles.ods`; regenerated
+  `excel-fidelity-scorecard.json` (`12` clean in `formulas`/`mixed`, `0` `known_unreported`,
+  `0` style omissions outside `style.number_format`).
+
+Measured end-to-end through `LocalService` on Apple Silicon (macOS 26.6.2, Python
+3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache):
+- **255-sheet styled workbook:** open `0.0314 s` median (≤ `5.0 s`), peak RSS `42.53 MiB` (≤ `256 MiB`).
+- **Single-sheet max bounds (`16,384` RLE row intervals, `4,096` palette styles, `256` col intervals):**
+  open `0.0643 s` median, viewport slice `10.03 ms`, peak RSS `69.03 MiB` (≤ `256 MiB`).
+- **`64,000` distinct `cellXfs` XLSX streaming export & re-import:** export `3.925 s`,
+  re-import `5.946 s`, total `9.872 s` (≤ `300 s`), peak RSS `238.17 MiB` (≤ `256 MiB`).
+- **Direct SQLite coherence, `SIGKILL` crash safety, and XLSX/ODS streaming round-trip:**
+  all passed (`0` report entries on XLSX and ODS re-import; `PRAGMA integrity_check == ok`).
+
+Qualification: **full Python service suite `2,625` total tests (`2,597` passed, `0` failed,
+`28` skipped)**; **all `10/10` Qt desktop CTest suites passed** (including `styles_desktop`,
+`geometry_desktop`, `desktop`, `chart_authoring`, `python_workspace`, `calculation_desktop`,
+`modern_ui`, `function_helper`, `chart_svg_probe_smoke`, `development_bundle_signature`).
+
 ## Excel Fidelity Increment 2 (Sheet Geometry, Native Format v10) — December 7, 2026
 
 Increment 2 ([plan & approved rulings](excel-fidelity-increment-2-plan.md),
