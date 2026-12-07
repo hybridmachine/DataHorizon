@@ -4,6 +4,69 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 4 (Number-Format Engine, Native Format v12) — December 7, 2026
+
+Increment 4 ([plan & approved rulings](excel-fidelity-increment-4-plan.md),
+[native format v12 spec](native-format-v1.md#custom-number-formats-format-v12),
+[capacity & 64k custom-format evidence](evidence/excel-fidelity-4-capacity.json),
+[corpus scorecard](evidence/excel-fidelity-scorecard.json),
+[verification ledger](evidence/excel-fidelity-4-verification.txt)) landed across
+five stacked local branches (`excel-fidelity-4a-number-format-engine` through
+`excel-fidelity-4e-number-format-qualification`):
+
+- **Number-format engine, Native Format v12 & display pipeline (PR 4A):**
+  Zero-DDL additive `format: "custom"` + `number_format` (`1..512` UTF-8 chars, no C0
+  control chars, mutually exclusive with `decimals`/`grouping`/`currency`) in `cells.style`
+  and `sheet_styles`, transactional `v1–v11 → v12` auto-upgrade (never downgraded on Undo),
+  and full ECMA-376 §18.8.30 built-in catalog (`0–49` + CJK `27–36, 50–58`) in
+  `service/datahorizon/format_codes.py` with LRU-cached parsing, section-color resolution
+  via `xlsx_colors.INDEXED_PALETTE` onto `effective_style.text_color` (overriding explicit
+  `text_color` without mutating stored `style`), cell-display Accounting repeat-space
+  handling (`* ` → space while preserving `TEXT()` formula output), negative/invalid date
+  `####`, uninterpreted-code verbatim preservation (General display), locale/DBNum tag
+  telemetry, Text-format `kind="auto"` entry, and `sheet_styles` display search in `find()`.
+- **REST, OpenAPI, Python SDK & Managed CLI (PR 4B):**
+  Added stateless `POST /v1/format/preview` (`styles_api.py`, `service.py`), updated
+  `CAPABILITIES` (`format_version: 12`, `custom_number_formats`, `max_number_format_length`,
+  `import_date_modes`), OpenAPI `Style` / `FormatPreviewRequest` / `FormatPreviewResponse` /
+  import `date_mode` schemas, Python SDK `preview_number_format()` + `date_mode` on
+  `prepare_spreadsheet*`, and CLI `format-preview` + `--date-mode` on `import-spreadsheet`.
+- **XLSX & ODS number-format interchange + `date_mode` (PR 4C):**
+  Created `service/datahorizon/ods_formats.py` for bidirectional ODF 1.3 `<number:*-style>`,
+  `<style:map>`, and `fo:color` mapping; extended `xlsx_styles.py`, `interchange.py`,
+  `xlsx_stream.py`, and `ods.py` for full built-in `0–49` (direct built-in IDs on export)
+  and custom `numFmtId >= 164` round-trip, uninterpreted verbatim round-trip, locale
+  approximation reporting, and explicit XLSX `date_mode: "native" | "serial"` (default
+  `"native"`, respecting `1900`/`1904` epochs, row/column default date formats, elapsed
+  staying numeric, and `cell.serial_date_converted` / `workbook.date_system` reporting).
+- **Qt desktop Format Cells Number tab, live preview & import `date_mode` (PR 4D):**
+  Expanded Tab 0 of `desktop/formatcellsdialog.h` with `Custom` category, 11 preset
+  templates, custom format input, and debounced live `POST /v1/format/preview` text +
+  section-color preview + syntax/locale inline note; wired `date_mode` selector into the
+  XLSX import review dialog in `desktop/mainwindow.cpp`; added `number_format_desktop`
+  Qt Test suite (`tests/test_number_format_desktop.cpp`).
+- **Qualification, reference table, 64k custom-format benchmark, corpus & docs (PR 4E):**
+  Added `tests/test_number_format_reference.py`, `tests/qualify_number_formats.py`, and
+  `tests/test_number_format_qualification.py`; regenerated `excel-fidelity-scorecard.json`
+  (`13` clean in `formulas`/`mixed`, `0` `known_unreported`, `0` `style.number_format`
+  omissions across all 26 corpus files).
+
+Measured end-to-end through `LocalService` on Apple Silicon (macOS 26.6.2, Python
+3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache):
+- **255-sheet custom-formatted workbook:** open `0.025 s` median (≤ `5.0 s`), peak RSS `42.62 MiB` (≤ `256 MiB`).
+- **Single-sheet max bounds (`16,384` RLE row intervals, `4,096` custom-format palette styles, `256` col intervals):**
+  open `0.091 s` median, viewport slice `22.0 ms`, peak RSS `48.94 MiB` (≤ `256 MiB`).
+- **`63,999` distinct custom `<numFmt>` / `64,000` `cellXfs` XLSX streaming export & re-import:**
+  export `3.845 s`, re-import `13.418 s`, total `17.263 s` (≤ `300 s`), peak RSS `196.53 MiB` (≤ `256 MiB`).
+- **Direct SQLite coherence, `SIGKILL` crash safety, and XLSX/ODS streaming round-trip:**
+  all passed (`0` report entries on own XLSX and ODS re-import; `PRAGMA integrity_check == ok`).
+
+Qualification: **full Python service suite `2,648` total tests (`2,620` passed, `0` failed,
+`28` skipped)**; **all `11/11` Qt desktop CTest suites passed** (including `number_format_desktop`,
+`styles_desktop`, `geometry_desktop`, `desktop`, `chart_authoring`, `python_workspace`,
+`calculation_desktop`, `modern_ui`, `function_helper`, `chart_svg_probe_smoke`,
+`development_bundle_signature`).
+
 ## Excel Fidelity Increment 3 (Wider Cell Styles, Native Format v11) — December 7, 2026
 
 Increment 3 ([plan & approved rulings](excel-fidelity-increment-3-plan.md),

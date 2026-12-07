@@ -1,0 +1,65 @@
+{
+  "budgets": {
+    "format_table_seconds": 300.0,
+    "open_seconds": 5,
+    "service_rss_mib": 256.0
+  },
+  "custom_formats_64k_benchmark": {
+    "cell_xfs": 64000,
+    "distinct_custom_formats": 63999,
+    "export_s": 3.845,
+    "num_fmts": 63999,
+    "passed": true,
+    "peak_rss_mib": 196.53,
+    "reimport_s": 13.418,
+    "total_s": 17.263
+  },
+  "direct_sqlite_and_sigkill": {
+    "direct_peak_rss_mib": 42.23,
+    "direct_sqlite_passed": true,
+    "passed": true,
+    "sigkill_recovery_rss_mib": 41.97,
+    "sigkill_reopen_s": 0.01,
+    "sigkill_victim_rss_mib": null
+  },
+  "format_version": 12,
+  "host": {
+    "machine": "arm64",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10",
+    "rss_supported": true,
+    "sqlite": "3.54.1"
+  },
+  "increment": "Excel Fidelity Increment 4 (Number-Format Engine, Native Format v12)",
+  "max_bounds_single_sheet": {
+    "col_intervals": 256,
+    "file_bytes": 655360,
+    "open_median_s": 0.091,
+    "palette_styles": 4096,
+    "passed": true,
+    "peak_rss_mib": 48.94,
+    "row_intervals": 16384,
+    "viewport_median_ms": 22.0
+  },
+  "sheets_255": {
+    "file_bytes": 270336,
+    "open_max_s": 0.031,
+    "open_median_s": 0.025,
+    "passed": true,
+    "peak_rss_mib": 42.62,
+    "sheets": 255
+  },
+  "timestamp_utc": "2026-12-07T22:38:45.282345+00:00",
+  "xlsx_ods_roundtrip_and_xml": {
+    "ods_report_entries": 0,
+    "passed": true,
+    "peak_rss_mib": 43.23,
+    "xlsx_builtin_ids_verified": [
+      "11",
+      "12",
+      "15",
+      "46"
+    ],
+    "xlsx_serial_report_entries": 0
+  }
+}

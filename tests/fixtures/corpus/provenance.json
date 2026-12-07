@@ -139,9 +139,7 @@
     "saved_on": "2026-11-11",
     "sha256": "e390a38b27f37480e509632663f0910fec20cc61b6346a879fa207ed39cdf676",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "custom_number_formats"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -368,9 +366,7 @@
     "saved_on": "2026-11-11",
     "sha256": "156f5be838f50da0aa738c918109d065905e0e60f7c7586b5642965553e73dff",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
-    "unsupported_features": [
-      "custom_number_formats"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [

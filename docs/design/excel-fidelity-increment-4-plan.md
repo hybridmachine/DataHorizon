@@ -1,6 +1,6 @@
 # Excel Fidelity Increment 4 — Number-Format Engine: Design & Implementation Plan
 
-**Status:** Approved for implementation (December 7, 2026; rulings R1–R9 approved by owner)
+**Status:** Complete (December 7, 2026; rulings R1–R9 implemented and qualified across stacked branches `excel-fidelity-4a-number-format-engine` through `excel-fidelity-4e-number-format-qualification`)
 **Parent spec:** [excel-fidelity-plan.md](excel-fidelity-plan.md) (§4, §5, §9), [excel-spec-coverage.md](excel-spec-coverage.md)
 **Precondition:** Branch from `main` at or after `a1d289d` (Excel Fidelity Increment 3, PR `#168`).
 
@@ -207,16 +207,15 @@ Reviewing [format_codes.py](../../service/datahorizon/format_codes.py), the pars
 
 ## 6. Verification & Exit Criteria
 
-- [ ] **Reference-table accuracy:** Every case in the `(value, code, expected_text, expected_color)` reference table passes, covering ECMA-376 built-ins `0–49`, custom multi-section/conditional/colored codes, fractions, scientific, accounting, dates/times, elapsed `[h]/[m]/[s]`, fractional seconds, locale currency tags, negative-date `####`, and uninterpreted fallback — with zero regressions to existing `TEXT()` formula parity tests.
-- [ ] **Corpus scorecard:** `corpus_scorecard.py --check` passes with **0 `known_unreported`** and **0 `style.number_format` omissions** across all corpus files (including `number-formats.xlsx`, `number-format.ods`, and new Increment 4 fixtures).
-- [ ] **Round-trip fidelity:** Bounded and streaming XLSX and ODS `import → export → re-import` plus independent XML verification preserve built-in and custom number formats, section colors, uninterpreted codes verbatim, and `date_mode="native"` vs `"serial"` semantics.
-- [ ] **Engine invariants:** v12 transactional auto-upgrade (never downgraded on Undo), `patch_style` mutual-exclusion rules, `sheet_styles` RLE row/column custom format defaults, Text-format `kind="auto"` entry, `effective_style.text_color` override without mutating stored `style`, bounded + large structural edits, `find(display)` / CSV / chart display consistency, direct-SQLite validation, and `SIGKILL` crash safety all pass.
-- [ ] **Measured capacity & limits (`docs/design/evidence/excel-fidelity-4-capacity.json`):**
-  - 255-sheet custom-formatted workbook and 16,384-RLE custom-formatted single-sheet workbook open ≤ `5.0 s` median and peak service RSS ≤ `256 MiB`.
-  - 64,000 distinct custom number-format `cellXfs` XLSX streaming export + re-import completes ≤ `300 s` and peak service RSS ≤ `256 MiB`.
-  - Viewport read latency with custom format rendering stays within existing REST benchmark budgets (`tests/benchmark.py`).
-- [ ] **Desktop verification:** `number_format_desktop` and all existing Qt CTest suites pass with 0 compiler warnings, exercising the Format Cells Number tab (categories, presets, custom code, debounced live preview with section color and syntax warning), grid section-color rendering, and XLSX import `date_mode` selection.
-- [ ] **Full test suites:** Entire Python service suite (`unittest`) and all Qt CTest suites pass cleanly on fresh `TMPDIR`, with verification ledger recorded in `docs/design/evidence/excel-fidelity-4-verification.txt`.
+- [x] **Reference-table accuracy:** Every case in the `(value, code, expected_text, expected_color)` reference table (`tests/test_number_format_reference.py`) passes, covering ECMA-376 built-ins `0–49`, all 56 indexed palette colors, custom multi-section/conditional/colored codes, fractions, scientific, accounting, dates/times, elapsed `[h]/[m]/[s]`, fractional seconds, locale currency tags, negative-date `####`, and uninterpreted fallback — with zero regressions to existing `TEXT()` formula parity tests.
+- [x] **Corpus scorecard:** `corpus_scorecard.py` and `tests/test_corpus.py` (`12/12`) pass with **0 `known_unreported`** and **0 `style.number_format` omissions** across all 26 corpus files (`number-format.ods` now `clean`; `number-formats.xlsx` `0` omitted, `1` `cell.serial_date_converted` in default `native` mode).
+- [x] **Round-trip fidelity:** Bounded and streaming XLSX and ODS `import → export → re-import` plus independent XML verification preserve built-in (`0–49` emitted by built-in ID) and custom (`>= 164`) number formats, section colors, uninterpreted codes verbatim, and `date_mode="native"` vs `"serial"` semantics (`tests/test_number_format_interchange.py`, `tests/qualify_number_formats.py`).
+- [x] **Engine invariants:** v12 transactional auto-upgrade (never downgraded on Undo), `patch_style` mutual-exclusion rules, `sheet_styles` RLE row/column custom format defaults, Text-format `kind="auto"` entry, `effective_style.text_color` override without mutating stored `style`, bounded + large structural edits, `find(display)` / CSV / chart display consistency, direct-SQLite validation, and `SIGKILL` crash safety all pass.
+- [x] **Measured capacity & limits ([excel-fidelity-4-capacity.json](evidence/excel-fidelity-4-capacity.json)):**
+  - 255-sheet custom-formatted workbook opens in `0.025 s` median (≤ `5.0 s`), peak RSS `42.62 MiB` (≤ `256 MiB`); max-bounds single-sheet (`16,384` RLE row intervals, `4,096` custom-format palette styles, `256` col intervals) opens in `0.091 s` median, viewport slice `22.0 ms`, peak RSS `48.94 MiB` (≤ `256 MiB`).
+  - `64,000` distinct `cellXfs` / `63,999` custom `<numFmt>` XLSX streaming export (`3.845 s`) + re-import (`13.418 s`) completes in `17.263 s` total (≤ `300 s`), peak service RSS `196.53 MiB` (≤ `256 MiB`).
+- [x] **Desktop verification:** `number_format_desktop` (`3.19 s`) and all `11/11` Qt CTest suites pass with 0 compiler warnings, exercising the Format Cells Number tab (categories, presets, custom code, debounced live preview with section color and syntax warning), grid section-color rendering, and XLSX import `date_mode` selection.
+- [x] **Full test suites:** Entire Python service suite (`2,648` tests: `2,620` passed, `0` failed, `28` skipped) and all `11/11` Qt CTest suites pass cleanly, with verification ledger recorded in [excel-fidelity-4-verification.txt](evidence/excel-fidelity-4-verification.txt).
 
 ---
 

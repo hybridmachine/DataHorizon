@@ -140,7 +140,7 @@ by this check (listed at the end of plan section 14).
 
 | Construct | Clause | Holds | Status | Report entry | Owner |
 | --- | --- | --- | --- | --- | --- |
-| `numFmts` / `numFmt` | §18.8.31, *§18.8.30* | Custom number format codes | twelve fixed formats imported; others reported | `style.number_format` | 4 |
+| `numFmts` / `numFmt` | §18.8.31, *§18.8.30* | Custom and built-in number format codes | **imported/exported** (built-ins `0–49`, custom `>= 164`, multi-section, conditionals, section colors, accounting, fractions, scientific, dates/times, elapsed `[h]/[m]/[s]`; uninterpreted codes `<= 512` chars preserved verbatim & displayed as General; locale/DBNum tags ignore locale & report approximated; explicit `date_mode="native"\|"serial"` for serial date conversion) | `style.number_format` (approximated/omitted only); `cell.serial_date_converted`; `workbook.date_system` | 4 (**implemented**) |
 | `fonts` / `font` | §18.8.23, *§18.8.22* | Font family, size, colour, bold, italic, underline, strike, script | **imported/exported** (family, 1–409 pt in 0.5-pt steps, RGB/theme/indexed colour, bold, italic, single/double underline, strike, superscript/subscript); Excel accounting underlines mapped and reported as approximated | `style.font` (approximated/invalid only) | 3 (**implemented**) |
 | `fills` / `fill` | §18.8.21, *§18.8.20* | Pattern and gradient fills | **imported/exported** (solid RGB, all 18 Excel patterns, linear & path gradients with 2–16 stops, resolved theme/indexed/tinted colours) | `style.fill` (invalid/unsupported only) | 3 (**implemented**) |
 | `borders` / `border` | §18.8.5, *§18.8.4* | Edges, line styles, colours, diagonals | **imported/exported** (all 4 cardinal edges, independent diagonals, all 14 `ST_BorderStyle` styles, per-edge resolved RGB/theme/indexed colours, automatic default colour) | `style.border` (only when mixed dual diagonals approximated on XLSX export) | 3 (**implemented**) |
@@ -191,18 +191,22 @@ by this check (listed at the end of plan section 14).
 
 ## ODS counterparts
 
-The ODS readers import and export all Increment 2 sheet geometry and Increment 3
-wider cell styles natively (spanned/covered merged ranges, column widths, row
-heights, sheet defaults, collapsed/hidden rows and columns, frozen panes from
-`settings.xml`, hidden tables via `table:display="false"`, sheet tab colours via
-`table:tab-color` / `settings.xml` `TabColor`, half-point font sizes, underline,
-strikethrough, super/subscript, vertical alignment, indent, rotation, vertical
-text, shrink-to-fit, per-edge border colors and diagonals, `<draw:gradient>`
-fills, and `table:default-cell-style-name` column/row defaults), reporting
-conversions or clamping under `sheet.geometry`, ODS style approximations
-(hatch patterns, multi-stop gradients, dash-dot border mappings) under `style.*`,
-invalid tab colours as `sheet.feature` `tab_colour`, and unreadable `settings.xml`
-as `workbook.feature` `view_settings_unreadable`. Unsupported ODS features still
+The ODS readers import and export all Increment 2 sheet geometry, Increment 3
+wider cell styles, and Increment 4 number formats natively (spanned/covered
+merged ranges, column widths, row heights, sheet defaults, collapsed/hidden rows
+and columns, frozen panes from `settings.xml`, hidden tables via
+`table:display="false"`, sheet tab colours via `table:tab-color` / `settings.xml`
+`TabColor`, half-point font sizes, underline, strikethrough, super/subscript,
+vertical alignment, indent, rotation, vertical text, shrink-to-fit, per-edge
+border colors and diagonals, `<draw:gradient>` fills,
+`table:default-cell-style-name` column/row defaults, and ODF 1.3
+`<number:*-style>` data styles including `<style:map>` multi-section conditions
+and `fo:color` section colors via `ods_formats.py`), reporting conversions or
+clamping under `sheet.geometry`, ODS style/number-format approximations (hatch
+patterns, multi-stop gradients, dash-dot border mappings, Excel-only repeat/padding
+modifiers, non-Gregorian calendars) under `style.*`, invalid tab colours as
+`sheet.feature` `tab_colour`, and unreadable `settings.xml` as
+`workbook.feature` `view_settings_unreadable`. Unsupported ODS features still
 produce the same omission feature ids: row and column groups (`outline`),
 content validations used by
 the sheet's cells (`data_validation`, counted per validation), annotations

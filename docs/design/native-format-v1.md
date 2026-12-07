@@ -657,3 +657,18 @@ Each sheet with row or column default styles stores one JSON object in `dh_objec
 - `row_ranges` and `column_ranges` are strictly sorted, non-overlapping, coalesced `[start, end, style_index]` triples (at most `16,384` intervals per axis per sheet; `512 KiB` per object). When both range lists become empty, the `dh_objects` row is removed.
 - Effective styles cascade property-by-property: `column default → row default → cell style`. `sheet_styles_set` updates defaults in $O(\log K)$ without rewriting `cells` rows, firing `on_change` cell hooks, or invalidating stored calculation results. Structural inserts/deletes/duplicates shift or copy `sheet_styles` cleanly across both bounded and large structural paths.
 - See [excel-fidelity-increment-3-plan.md](excel-fidelity-increment-3-plan.md) and [excel-fidelity-3-capacity.json](evidence/excel-fidelity-3-capacity.json) for full contracts and measured bounds.
+
+## Custom number formats (format v12)
+
+Excel Fidelity Increment 4 introduces native format version `12` with **zero DDL changes**, adding verbatim Excel number-format codes to `cells.style` and `dh_objects(sheet_styles, defaults)`. Workbooks at v1–v11 auto-upgrade transactionally to v12 on the first managed write containing `format: "custom"` (or a `sheet_styles` palette entry containing `format: "custom"`); Undo never downgrades `format_version`. Workbooks at `< v12` containing `format: "custom"` or `number_format` are rejected as `INVALID_FORMAT` on open/copy/refresh without repair.
+
+### `cells.style` and `sheet_styles` number-format contract (v12)
+
+- Existing 12 named formats (`general`, `text`, `fixed2`, `percent2`, `number`, `percent`, `currency`, `date_iso`, `date_mdy`, `date_dmy`, `time24`, `datetime_iso`) remain valid and unchanged as backward-compatible aliases (no v12 upgrade required).
+- `format: "custom"` requires `number_format`: a non-empty UTF-8 string of `1..512` characters containing no C0 control characters (`U+0000..U+001F`, `U+007F`).
+- `number_format` is invalid unless `format == "custom"` and is mutually exclusive with `decimals`, `grouping`, and `currency`. Patching `format` away from `"custom"` removes `number_format`; patching `format: "custom"` removes `decimals`, `grouping`, and `currency`.
+- Uninterpreted codes (passing length and control-character checks but not parsed by `format_codes`) remain valid to store verbatim so imported codes round-trip unchanged on export while rendering as `General`.
+- Format-section colors (`[Black]`, `[Blue]`, `[Cyan]`, `[Green]`, `[Magenta]`, `[Red]`, `[White]`, `[Yellow]`, `[Color 1]`..`[Color 56]`) resolve via the OOXML indexed palette onto `effective_style.text_color` (overriding explicit cell/row/column `text_color` on `/range` responses without mutating stored `style`).
+- Text-only custom formats (e.g. `@` or `""@`) trigger text-format entry semantics on `kind="auto"` edits just like `format: "text"`.
+- Direct SQLite reads and writes remain callback-free; `PRAGMA integrity_check` and full style validation enforce the v12 contract on open and external refresh.
+- See [excel-fidelity-increment-4-plan.md](excel-fidelity-increment-4-plan.md) and [excel-fidelity-4-capacity.json](evidence/excel-fidelity-4-capacity.json) for full contracts and measured bounds.
