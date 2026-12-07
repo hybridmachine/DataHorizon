@@ -313,6 +313,11 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
     connect(m_model, &SheetModel::editRequested, this, [this](int row, int col, const QString &source, const QString &kind) {
         const auto destination=m_enterRequest; m_enterRequest={};
         if (m_busy || m_unknown) return;
+        if (!m_model->projected()) {
+            const auto anchor = m_sheetGeometry.anchorFor(row, col);
+            row = anchor.first;
+            col = anchor.second;
+        }
         const QJsonObject target{{"workbook",m_info["id"]},{"sheet",m_model->sheet()},{"state",m_info["state"]},
                                  {"row",row},{"col",col},{"input_kind",kind},{"source",source},{"needs_review",false}};
         if (!resolveDraft()) return;
@@ -426,6 +431,8 @@ void MainWindow::showRelational(bool visible) {
     }
     m_model->setSuspended(visible);
     if (!visible && !m_info.isEmpty()) {
+        restoreViewState();
+        applySheetSpans();
         startCalculationStatusPolling({}, true);
     }
     if (!visible) m_relational->suspend();
@@ -907,6 +914,16 @@ void MainWindow::buildUi() {
         if (color.isValid()) format({{"background", color.name()}},target);
     });
     fillColorAction->setIcon(UiIcons::icon(QStringLiteral("fill_color")));
+    formatMenu->addSeparator();
+    m_mergeCenterAction = add(formatMenu, tr("Merge && Center"), {}, [this] { mergeSelection(true); });
+    m_mergeCenterAction->setObjectName("mergeCenterAction");
+    m_mergeCenterAction->setIcon(UiIcons::icon(QStringLiteral("merge_cells")));
+    m_mergeCellsAction = add(formatMenu, tr("Merge cells"), {}, [this] { mergeSelection(false); });
+    m_mergeCellsAction->setObjectName("mergeCellsAction");
+    m_mergeCellsAction->setIcon(UiIcons::icon(QStringLiteral("merge_cells")));
+    m_unmergeCellsAction = add(formatMenu, tr("Unmerge cells"), {}, [this] { unmergeSelection(); });
+    m_unmergeCellsAction->setObjectName("unmergeCellsAction");
+    m_unmergeCellsAction->setIcon(UiIcons::icon(QStringLiteral("unmerge_cells")));
     auto *addSheetAction = add(sheetMenu, tr("Add sheet…"), {}, [this] {
         if (m_busy) return;
         auto command=targetContext({{"action","sheet_add"}});
@@ -929,9 +946,25 @@ void MainWindow::buildUi() {
     })->setObjectName("duplicateSheetAction");
     add(sheetMenu, tr("Move sheet left"), {}, [this] {
         int index=m_tabs->currentIndex(); if(m_busy || index<=0) return;
-        QStringList ids; for(int i=0;i<m_tabs->count();++i) ids.append(m_tabs->tabData(i).toString()); ids.swapItemsAt(index,index-1);
+        const QString currentId=m_tabs->tabData(index).toString();
+        const QString prevVisibleId=m_tabs->tabData(index-1).toString();
+        QStringList ids;
+        for(const auto &v:m_info.value("sheets").toArray()) ids.append(v.toObject().value("id").toString());
+        const int posA=ids.indexOf(currentId), posB=ids.indexOf(prevVisibleId);
+        if(posA<0 || posB<0) return;
+        ids.swapItemsAt(posA,posB);
         submit({{"action","sheet_reorder"},{"order",QJsonArray::fromStringList(ids)}});
     });
+    m_sheetTabColorAction = add(sheetMenu, tr("Tab color…"), {}, [this] { chooseSheetTabColor(); });
+    m_sheetTabColorAction->setObjectName("sheetTabColorAction");
+    m_sheetTabColorAction->setIcon(UiIcons::icon(QStringLiteral("fill_color")));
+    m_clearSheetTabColorAction = add(sheetMenu, tr("Clear tab color"), {}, [this] { clearSheetTabColor(); });
+    m_clearSheetTabColorAction->setObjectName("clearSheetTabColorAction");
+    m_hideSheetAction = add(sheetMenu, tr("Hide sheet"), {}, [this] { hideSheetById(); });
+    m_hideSheetAction->setObjectName("hideSheetAction");
+    m_unhideSheetAction = add(sheetMenu, tr("Unhide sheet…"), {}, [this] { unhideSheetDialog(); });
+    m_unhideSheetAction->setObjectName("unhideSheetAction");
+    m_unhideSheetAction->setIcon(UiIcons::icon(QStringLiteral("eye")));
     add(sheetMenu, tr("Delete sheet…"), {}, [this] {
         if (m_busy || m_info.isEmpty()) return;
         const auto command=targetContext({{"action","sheet_delete"}});
@@ -941,6 +974,10 @@ void MainWindow::buildUi() {
     sheetMenu->addSeparator();
     add(sheetMenu,tr("Row height…"),{},[this]{resizeSections(false);})->setObjectName("rowHeightAction");
     add(sheetMenu,tr("Column width…"),{},[this]{resizeSections(true);})->setObjectName("columnWidthAction");
+    m_defaultRowHeightAction = add(sheetMenu,tr("Default row height…"),{},[this]{setDefaultSectionSizeDialog(false);});
+    m_defaultRowHeightAction->setObjectName("defaultRowHeightAction");
+    m_defaultColumnWidthAction = add(sheetMenu,tr("Default column width…"),{},[this]{setDefaultSectionSizeDialog(true);});
+    m_defaultColumnWidthAction->setObjectName("defaultColumnWidthAction");
     auto *fitColumnsAction = add(sheetMenu,tr("Fit columns to visible text"),{},[this]{fitColumns();});fitColumnsAction->setObjectName("fitColumnsAction");fitColumnsAction->setIcon(UiIcons::icon(QStringLiteral("fit_cols")));
     add(sheetMenu,tr("Reset row and column sizes"),{},[this]{resetDimensions();})->setObjectName("resetDimensionsAction");
     add(sheetMenu,tr("Hide selected rows"),{},[this]{hideSections(false);})->setObjectName("hideRowsAction");
@@ -1103,7 +1140,10 @@ void MainWindow::buildUi() {
         delegate->canEdit=[this]{return !m_source->isModified() && !m_formulaCrossSheet;};
         delegate->enterPressed=[this](const QModelIndex &index,int direction){m_enterRequest=enterDestination(index,direction);};
         delegate->tabPressed=[this](const QModelIndex &index,int direction){
-            if(!m_frozenTop || !(m_frozenTop->active() || m_frozenTop->columnActive()))return false;
+            const bool frozenActive = m_frozenTop && (m_frozenTop->active() || m_frozenTop->columnActive());
+            const bool inMerge = !m_model->projected() && !m_sheetGeometry.isEmpty()
+                && index.isValid() && m_sheetGeometry.mergeContaining(index.row() + 1, index.column() + 1).has_value();
+            if(!frozenActive && !inMerge)return false;
             m_enterRequest=enterDestination(index,direction,true);return true;
         };
         delegate->escapePressed=[this]{
@@ -1178,36 +1218,64 @@ void MainWindow::buildUi() {
     connect(m_model,&QAbstractItemModel::modelAboutToBeReset,this,[this]{
         QScopedValueRollback<bool> applying(m_applyingView,true);
         if(m_charts)m_charts->holdLayout();
+        if(m_frozenTop)m_frozenTop->applySpans({},true);
+        else m_grid->clearSpans();
         m_frozenTop->setFrozen(false);m_frozenTop->setFirstColumnFrozen(false);
         for(int row:m_hiddenViewRows) m_grid->setRowHidden(row,false);
         for(int col:m_hiddenViewColumns) m_grid->setColumnHidden(col,false);
         m_hiddenViewRows.clear(); m_hiddenViewColumns.clear();
-        for(int row:m_wrappedRows) m_grid->setRowHeight(row,26);
+        const int defRow=m_presentation.defaultRowHeight, defCol=m_presentation.defaultColumnWidth;
+        for(int row:m_wrappedRows) m_grid->setRowHeight(row,defRow);
         m_wrappedRows.clear();
-        for(int row:m_sizedRows) m_grid->setRowHeight(row,26);
-        for(int col:m_sizedColumns) m_grid->setColumnWidth(col,110);
+        for(int row:m_sizedRows) m_grid->setRowHeight(row,defRow);
+        for(int col:m_sizedColumns) m_grid->setColumnWidth(col,defCol);
         m_sizedRows.clear(); m_sizedColumns.clear();
     });
     auto *viewSaveTimer=new QTimer(this); viewSaveTimer->setSingleShot(true); viewSaveTimer->setInterval(250);
     connect(viewSaveTimer,&QTimer::timeout,this,&MainWindow::saveViewState);
+    m_presentationCommitTimer=new QTimer(this); m_presentationCommitTimer->setSingleShot(true); m_presentationCommitTimer->setInterval(80);
+    connect(m_presentationCommitTimer,&QTimer::timeout,this,&MainWindow::commitNativePresentation);
+    connect(this,&MainWindow::operationReceipt,this,[this](const QJsonObject &receipt){
+        if(!m_pendingPresentationOp.isEmpty() && receipt["operation_id"].toString()==m_pendingPresentationOp) {
+            const QString outcome=receipt["outcome"].toString();
+            if(outcome=="unknown")return;
+            m_pendingPresentationOp.clear();
+            if(outcome=="committed") {
+                m_lastNativePresentation=m_pendingPresentationPayload;
+                m_hadNativePresentation=true;
+                if(!m_viewKey.isEmpty()) m_nativePresentationKeys.insert(m_viewKey);
+            }
+            m_pendingPresentationPayload={};
+        }
+    });
     auto recordSize=[this,viewSaveTimer](bool columns,int section,int size){
         if(m_applyingView || m_viewKey.isEmpty() || size<=0) return;
-        auto &sizes=columns?m_columnSizes:m_rowSizes;
         const int source=columns?section:m_model->sourceRow(section);
         if(source<0) return;
-        if(!sizes.contains(source) && sizes.size()>=1024) {
+        size=qBound(columns?SheetPresentation::kMinColumnWidth:SheetPresentation::kMinRowHeight,
+                    size,
+                    columns?SheetPresentation::kMaxColumnWidth:SheetPresentation::kMaxRowHeight);
+        const bool ok=columns
+            ? m_presentation.setColumnSize(source,source,size)
+            : m_presentation.setRowSize(source,source,size);
+        if(!ok) {
             QScopedValueRollback<bool> applying(m_applyingView,true);
-            if(m_frozenTop)m_frozenTop->resizeSection(columns,section,columns?110:26);
-            else if(columns)m_grid->setColumnWidth(section,110);else m_grid->setRowHeight(section,26);
-            issue("Only 1,024 custom sizes per axis are supported. Reset sizes before adding more."); return;
+            const int fallback=columns?m_presentation.defaultColumnWidth:m_presentation.defaultRowHeight;
+            if(m_frozenTop)m_frozenTop->resizeSection(columns,section,fallback);
+            else if(columns)m_grid->setColumnWidth(section,fallback);else m_grid->setRowHeight(section,fallback);
+            issue("Too many custom size ranges per axis. Reset sizes before adding more."); return;
         }
-        size=qBound(columns?30:18,size,columns?2000:1000);
-        sizes[source]=size;
+        auto &sizes=columns?m_columnSizes:m_rowSizes;
+        if(size==(columns?m_presentation.defaultColumnWidth:m_presentation.defaultRowHeight)) sizes.remove(source);
+        else sizes[source]=size;
         if(columns) m_sizedColumns.insert(section); else { m_sizedRows.insert(section); m_wrappedRows.remove(section); }
         QScopedValueRollback<bool> applying(m_applyingView,true);
         if(m_frozenTop)m_frozenTop->resizeSection(columns,section,size);
         else if(columns)m_grid->setColumnWidth(section,size);else m_grid->setRowHeight(section,size);
         viewSaveTimer->start();
+        if(QApplication::mouseButtons().testFlag(Qt::LeftButton)) {
+            m_headerResizeDirty=true;
+        }
     };
     connect(m_grid->horizontalHeader(),&QHeaderView::sectionResized,this,[recordSize](int section,int,int size){recordSize(true,section,size);});
     connect(m_grid->verticalHeader(),&QHeaderView::sectionResized,this,[recordSize](int section,int,int size){recordSize(false,section,size);});
@@ -1333,7 +1401,7 @@ void MainWindow::buildUi() {
         if(m_busy || m_unknown || key!=m_viewKey || state!=m_info["state"].toString() || m_model->projected() || m_hiddenRows.contains(0)) {
             updateFrozenRow(); issue("View changed. Review Freeze top row again."); return;
         }
-        m_frozenRows=requested?1:0; updateFrozenRow(); saveViewState();
+        m_frozenRows=requested?1:0; m_presentation.frozenRows=m_frozenRows; updateFrozenRow(); saveViewState(); scheduleNativePresentationCommit();
     });
     m_freezeAction->setCheckable(true); m_freezeAction->setObjectName("freezeTopRowAction"); m_freezeAction->setIcon(UiIcons::icon(QStringLiteral("freeze")));
     m_freezeColumnAction=add(view,tr("Freeze first column"),{},[this]{
@@ -1341,18 +1409,38 @@ void MainWindow::buildUi() {
         if(m_busy || m_unknown || m_info.isEmpty() || m_model->projected() || m_hiddenColumns.contains(0)) {updateFrozenRow();issue("Clear the list view and show column A before changing Freeze first column.");return;}
         captureGridDraft(false);if(!resolveDraft()){updateFrozenRow();return;}
         if(m_busy || m_unknown || !matchesTarget(target) || key!=m_viewKey || m_model->projected() || m_hiddenColumns.contains(0)) {updateFrozenRow();issue("View changed. Review Freeze first column again.");return;}
-        m_frozenColumns=requested?1:0;updateFrozenRow();saveViewState();
+        m_frozenColumns=requested?1:0;m_presentation.frozenColumns=m_frozenColumns;updateFrozenRow();saveViewState();scheduleNativePresentationCommit();
     });
     m_freezeColumnAction->setCheckable(true);m_freezeColumnAction->setObjectName("freezeFirstColumnAction");m_freezeColumnAction->setIcon(UiIcons::icon(QStringLiteral("freeze")));
     m_freezePanesAction=add(view,tr("Freeze panes above and left of active cell"),{},[this]{freezeAtCurrent();});
-    m_freezePanesAction->setObjectName("freezePanesAction");m_freezePanesAction->setIcon(UiIcons::icon(QStringLiteral("freeze")));m_freezePanesAction->setToolTip(tr("Freeze up to 16 rows above and 8 columns left of the active cell."));
+    m_freezePanesAction->setObjectName("freezePanesAction");m_freezePanesAction->setIcon(UiIcons::icon(QStringLiteral("freeze")));m_freezePanesAction->setToolTip(tr("Freeze up to 64 rows above and 26 columns left of the active cell."));
     m_unfreezePanesAction=add(view,tr("Unfreeze panes"),{},[this]{
         if(m_busy || m_unknown || m_info.isEmpty())return;
         const auto target=targetContext();captureGridDraft(false);if(!resolveDraft())return;
         if(m_busy || m_unknown || !matchesTarget(target))return;
-        m_frozenRows=0;m_frozenColumns=0;updateFrozenRow();saveViewState();m_frozenTop->focusCurrent();
+        m_frozenRows=0;m_frozenColumns=0;m_presentation.frozenRows=0;m_presentation.frozenColumns=0;updateFrozenRow();saveViewState();scheduleNativePresentationCommit();m_frozenTop->focusCurrent();
     });m_unfreezePanesAction->setObjectName("unfreezePanesAction");m_unfreezePanesAction->setIcon(UiIcons::icon(QStringLiteral("freeze")));
     m_frozenTop->selectionController()->dataNavigation=[this](const QString &direction,bool extend){navigateData(direction,extend);};
+    m_frozenTop->selectionController()->stepMergeCell=[this](const QModelIndex &from,int dr,int dc)->QModelIndex {
+        if(!from.isValid() || m_model->projected()) return {};
+        const auto next=m_sheetGeometry.stepCell(from.row()+1,from.column()+1,dr,dc,m_model->rowCount(),m_model->columnCount(),&m_presentation);
+        return m_model->index(next.first-1,next.second-1);
+    };
+    m_frozenTop->selectionController()->stepExtendCell=[this](const QModelIndex &from,int dr,int dc)->QModelIndex {
+        if(!from.isValid() || m_model->projected()) return {};
+        const auto next=m_sheetGeometry.stepExtend(from.row()+1,from.column()+1,dr,dc,m_model->rowCount(),m_model->columnCount(),&m_presentation);
+        return m_model->index(next.first-1,next.second-1);
+    };
+    m_frozenTop->selectionController()->anchorMergeCell=[this](const QModelIndex &cell)->QModelIndex {
+        if(!cell.isValid() || m_model->projected() || m_sheetGeometry.isEmpty()) return {};
+        const auto anchor=m_sheetGeometry.anchorFor(cell.row()+1,cell.column()+1);
+        return m_model->index(anchor.first-1,anchor.second-1);
+    };
+    m_frozenTop->selectionController()->expandMergeRect=[this](int &r1,int &c1,int &r2,int &c2) {
+        if(m_model->projected() || m_sheetGeometry.isEmpty()) return;
+        const auto expanded=m_sheetGeometry.expandSelection(r1+1,c1+1,r2+1,c2+1);
+        r1=expanded.r1-1; c1=expanded.c1-1; r2=expanded.r2-1; c2=expanded.c2-1;
+    };
     auto *jumpMenu=view->addMenu(tr("Jump to data boundary"));auto *extendMenu=view->addMenu(tr("Extend to data boundary"));
     for(const auto &direction:QStringList{"up","down","left","right"})for(bool extend:{false,true}) {
         const auto label=direction.left(1).toUpper()+direction.mid(1);
@@ -1369,6 +1457,8 @@ void MainWindow::buildUi() {
     sheetTabLayout->setContentsMargins(0, 0, 4, 0);
     sheetTabLayout->setSpacing(2);
     m_tabs = new QTabBar(sheetTabStrip); m_tabs->setObjectName("sheets"); m_tabs->setAccessibleName(tr("Worksheets")); m_tabs->setExpanding(false);
+    m_tabs->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_tabs, &QWidget::customContextMenuRequested, this, &MainWindow::showSheetTabContextMenu);
     auto *addSheetTabBtn = new QToolButton(sheetTabStrip);
     addSheetTabBtn->setObjectName("addSheetTabButton");
     addSheetTabBtn->setToolTip(tr("Add sheet…"));
@@ -1706,6 +1796,8 @@ void MainWindow::buildUi() {
     bandActions.byKey.insert(QStringLiteral("alignCenter"), alignCenterAction);
     bandActions.byKey.insert(QStringLiteral("alignRight"), alignRightAction);
     bandActions.byKey.insert(QStringLiteral("wrap"), wrapAction);
+    bandActions.byKey.insert(QStringLiteral("mergeCenter"), m_mergeCenterAction);
+    bandActions.byKey.insert(QStringLiteral("unmerge"), m_unmergeCellsAction);
     bandActions.byKey.insert(QStringLiteral("generalFmt"), generalFmtAction);
     bandActions.byKey.insert(QStringLiteral("fixed2"), fixed2Action);
     bandActions.byKey.insert(QStringLiteral("percent2"), percentAction);
@@ -1884,7 +1976,10 @@ void MainWindow::buildUi() {
     // A chart range pick follows the grid's selection on any sheet, and ends
     // when a cell edit starts in the formula bar or in a cell, or focus goes
     // to another text field outside the chart panel.
-    connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{if(chartPickActive() && !m_chartPickReturning)updateChartPick(true);});
+    connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{
+        normalizeMergeSelection();
+        if(chartPickActive() && !m_chartPickReturning)updateChartPick(true);
+    });
     connect(qApp,&QApplication::focusChanged,this,[this](QWidget *old,QWidget *now){
         if (m_functionHelper && m_functionHelper->isVisible()) {
             auto *cellEd = activeCellEditor();
@@ -1935,7 +2030,17 @@ void MainWindow::buildUi() {
         for(auto *view:views)editor=editor || (now!=view->viewport() && view->viewport()->isAncestorOf(now));
         if(editor)cancelChartPick();
     });
-    connect(m_client,&RestClient::configured,this,[this]{finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(true);cancelExternalReferencePick();});
+    connect(m_client,&RestClient::configured,this,[this]{
+        finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(true);cancelExternalReferencePick();
+        ++m_geometryGeneration;
+        if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
+        m_presentationDirty=false;m_headerResizeDirty=false;m_presentationFetchPending=false;
+        m_pendingPresentationOp.clear();m_pendingPresentationPayload={};
+        m_hadNativePresentation=false;m_lastNativePresentation={};m_nativePresentationKeys.clear();
+        m_geometryWorkbook.clear();m_geometrySheet.clear();
+        m_sheetGeometry.clear();applySheetSpans();
+        if(m_mergeDiscardReview)m_mergeDiscardReview->reject();
+    });
     m_toolbar->hide();
     restoreModernUiState();
     updateCommandBandInfo();
@@ -1959,11 +2064,25 @@ void MainWindow::fitVisibleWrappedRows() {
         if(m_grid->columnViewportPosition(col)>m_grid->viewport()->width())break;
         if(!m_grid->isColumnHidden(col) && !columns.contains(col))columns.append(col);
     }
+    const int defRow=m_presentation.defaultRowHeight;
     const auto previous=m_wrappedRows;
-    for(int row:previous)if(!rows.contains(row)){m_frozenTop->resizeSection(false,row,26);m_wrappedRows.remove(row);}
+    for(int row:previous)if(!rows.contains(row)){m_frozenTop->resizeSection(false,row,defRow);m_wrappedRows.remove(row);}
     for(int row:rows) {
-        if(m_rowSizes.contains(m_model->sourceRow(row)))continue;
-        int height=26;bool loaded=false;
+        const int srcRow = m_model->sourceRow(row);
+        if(m_presentation.isRowHidden(srcRow) && !m_grid->isRowHidden(row) && row >= m_frozenTop->frozenRows()) {
+            m_grid->setRowHidden(row, true);
+            m_hiddenViewRows.insert(row);
+            continue;
+        }
+        if(m_presentation.hasCustomRowHeight(srcRow)) {
+            const int customH = m_presentation.rowHeight(srcRow);
+            if(m_grid->rowHeight(row) != customH) {
+                m_frozenTop->resizeSection(false, row, customH);
+                m_sizedRows.insert(row);
+            }
+            continue;
+        }
+        int height=defRow;bool loaded=false;
         for(int col:columns) {
             const auto index=m_model->index(row,col);
             if(!m_model->loaded(index)) continue;
@@ -1974,9 +2093,9 @@ void MainWindow::fitVisibleWrappedRows() {
                                                   m_model->data(index).toString());
             height=qMax(height,qMin(260,bounds.height()+8));
         }
-        if(loaded && (height>26 || m_wrappedRows.contains(row))) {
+        if(loaded && (height>defRow || m_wrappedRows.contains(row))) {
             if(m_grid->rowHeight(row)!=height) m_frozenTop->resizeSection(false,row,height);
-            if(height>26) m_wrappedRows.insert(row); else m_wrappedRows.remove(row);
+            if(height>defRow) m_wrappedRows.insert(row); else m_wrappedRows.remove(row);
         }
     }
 }
@@ -2003,16 +2122,32 @@ QString MainWindow::viewSettingsPath() const {
 void MainWindow::portableView(bool save) {
     if(m_busy || m_unknown || m_info.isEmpty() || (save && m_info["readonly"].toBool()))return;
     const auto target=targetContext();const auto key=m_viewKey;captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target))return;
-    if(save){saveViewState();QSettings settings(viewSettingsPath(),QSettings::IniFormat);const auto payload=QJsonDocument::fromJson(settings.value(key).toByteArray()).object();auto request=target;request["action"]="metadata_set";request["namespace"]="presentation";request["id"]="view";request["payload"]=payload;request["label"]="Save portable view";submit(request);return;}
+    if(save){
+        m_presentationCommitTimer->stop();
+        m_presentationDirty=false;
+        saveViewState();
+        const auto payload=m_presentation.encode();
+        auto request=target;request["action"]="metadata_set";request["namespace"]="presentation";request["id"]="view";request["payload"]=payload;request["label"]="Save portable view";
+        m_pendingPresentationOp=submit(request);
+        if(!m_pendingPresentationOp.isEmpty()) m_pendingPresentationPayload=payload;
+        return;
+    }
     auto request=target;request.remove("workbook");request["expected_state"]=target["expected_state"];
     m_client->request(base()+"/metadata/read",request,[this,target,key](QJsonObject result,QString error){
         if(!error.isEmpty()){issue(error);return;}if(!matchesTarget(target) || m_viewKey!=key || m_source->isModified())return;
         QJsonObject view;bool found=false;for(const auto &value:result["objects"].toArray()){const auto item=value.toObject();if(item["namespace"]=="presentation" && item["id"]=="view"){view=item["payload"].toObject();found=true;}}
         if(!found){issue("No portable view is stored for this sheet.");return;}
-        QScopedValueRollback<bool> applying(m_applyingView,true);
-        for(int row:m_sizedRows)m_grid->setRowHeight(row,26);for(int col:m_sizedColumns)m_grid->setColumnWidth(col,100);
-        for(int row:m_hiddenRows)m_grid->setRowHidden(row,false);for(int col:m_hiddenColumns)m_grid->setColumnHidden(col,false);
-        m_sizedRows.clear();m_sizedColumns.clear();QSettings settings(viewSettingsPath(),QSettings::IniFormat);settings.setValue(key,QJsonDocument(view).toJson(QJsonDocument::Compact));settings.sync();m_viewKey.clear();restoreViewState();m_status->setText(tr("Loaded portable view and named lists • Inputs retained"));
+        m_presentationCommitTimer->stop();
+        m_presentationDirty=false;
+        bool invalidNamed=false;
+        const auto decoded=SheetPresentation::decode(view,&invalidNamed,[](const QString &name,const QJsonObject &raw,QJsonObject &norm){
+            return validListViewName(name) && normalizedListView(raw,norm);
+        });
+        if(invalidNamed) issue("Invalid saved list view preferences were ignored. Workbook data is unchanged.");
+        m_lastNativePresentation=view;
+        m_hadNativePresentation=true;
+        applyPresentationState(decoded,true);
+        m_status->setText(tr("Loaded portable view and named lists • Inputs retained"));
     });
 }
 
@@ -2375,6 +2510,8 @@ void MainWindow::showCommandPalette() {
         QStringLiteral("selectPreviousChartAction"),
         QStringLiteral("rowHeightAction"),
         QStringLiteral("columnWidthAction"),
+        QStringLiteral("defaultRowHeightAction"),
+        QStringLiteral("defaultColumnWidthAction"),
         QStringLiteral("fitColumnsAction"),
         QStringLiteral("resetDimensionsAction"),
         QStringLiteral("hideRowsAction"),
@@ -2529,17 +2666,77 @@ void MainWindow::showCommandPalette() {
     m_commandPalette->openPalette();
 }
 
+void MainWindow::syncPresentationMirrors() {
+    m_rowSizes.clear();
+    int rowCount = 0;
+    for (const SizeRange &r : m_presentation.rowRanges) {
+        for (int idx = r.start; idx <= r.end && rowCount < 16384; ++idx, ++rowCount) {
+            m_rowSizes[idx] = r.size;
+        }
+    }
+    m_columnSizes.clear();
+    for (const SizeRange &r : m_presentation.columnRanges) {
+        for (int idx = r.start; idx <= r.end; ++idx) {
+            m_columnSizes[idx] = r.size;
+        }
+    }
+    m_hiddenRows = m_presentation.expandedHiddenRows(65536);
+    m_hiddenColumns = m_presentation.expandedHiddenColumns(SheetPresentation::kMaxColumns);
+    m_frozenRows = m_presentation.frozenRows;
+    m_frozenColumns = m_presentation.frozenColumns;
+    m_namedViews = m_presentation.namedViews;
+}
+
 void MainWindow::saveViewState() {
     if(m_viewKey.isEmpty()) return;
-    auto encode=[](const QMap<int,int> &sizes){
-        QJsonObject result; for(auto it=sizes.begin();it!=sizes.end();++it) result[QString::number(it.key())]=it.value(); return result;
-    };
+    m_presentation.namedViews = m_namedViews;
+    m_presentation.frozenRows = m_frozenRows;
+    m_presentation.frozenColumns = m_frozenColumns;
     QSettings settings(viewSettingsPath(),QSettings::IniFormat);
-    auto hidden=[](const QSet<int> &values){QJsonArray result; QList<int> sorted=values.values(); std::sort(sorted.begin(),sorted.end()); for(int value:sorted) result.append(value); return result;};
-    settings.setValue(m_viewKey,QJsonDocument(QJsonObject{{"rows",encode(m_rowSizes)},{"columns",encode(m_columnSizes)},
-        {"hidden_rows",hidden(m_hiddenRows)},{"hidden_columns",hidden(m_hiddenColumns)},{"freeze_top_row",m_frozenRows>0},{"freeze_first_column",m_frozenColumns>0},{"frozen_rows",m_frozenRows},{"frozen_columns",m_frozenColumns},{"named_views",m_namedViews}}).toJson(QJsonDocument::Compact));
+    settings.setValue(m_viewKey,QJsonDocument(m_presentation.encode()).toJson(QJsonDocument::Compact));
     settings.sync();
     if(settings.status()!=QSettings::NoError && !m_shuttingDown) issue("Could not save desktop view preferences. Workbook data remains stored.");
+}
+
+void MainWindow::applyPresentationState(const SheetPresentation &presentation, bool syncSettings) {
+    QScopedValueRollback<bool> applying(m_applyingView, true);
+    const int newDefRow = presentation.defaultRowHeight;
+    const int newDefCol = presentation.defaultColumnWidth;
+    if (m_frozenTop) {
+        m_frozenTop->setDefaultSectionSizes(newDefRow, newDefCol);
+    } else {
+        m_grid->verticalHeader()->setDefaultSectionSize(newDefRow);
+        m_grid->horizontalHeader()->setDefaultSectionSize(newDefCol);
+    }
+    for (int row : m_wrappedRows) m_grid->setRowHeight(row, newDefRow);
+    m_wrappedRows.clear();
+    for (int row : m_sizedRows) m_grid->setRowHeight(row, newDefRow);
+    for (int col : m_sizedColumns) m_grid->setColumnWidth(col, newDefCol);
+    m_sizedRows.clear();
+    m_sizedColumns.clear();
+
+    m_presentation = presentation;
+    syncPresentationMirrors();
+    int appliedRows = 0;
+    for (const SizeRange &r : m_presentation.rowRanges) {
+        for (int source = r.start; source <= r.end && appliedRows < 16384; ++source, ++appliedRows) {
+            const int row = m_model->viewRow(source);
+            if (row >= 0 && row < m_model->rowCount()) {
+                m_grid->setRowHeight(row, r.size);
+                m_sizedRows.insert(row);
+            }
+        }
+    }
+    for (const SizeRange &r : m_presentation.columnRanges) {
+        for (int col = r.start; col <= r.end && col < m_model->columnCount(); ++col) {
+            m_grid->setColumnWidth(col, r.size);
+            m_sizedColumns.insert(col);
+        }
+    }
+    applyVisibility();
+    if (syncSettings) {
+        saveViewState();
+    }
 }
 
 void MainWindow::restoreViewState() {
@@ -2547,48 +2744,243 @@ void MainWindow::restoreViewState() {
     const auto identity=m_info["path"].toString()+"/"+m_info["workbook_id"].toString()+"/"+m_model->sheet();
     const auto key="views/v1/"+QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(),QCryptographicHash::Sha256).toHex());
     if(key!=m_viewKey) {
-        saveViewState(); m_viewKey=key; m_rowSizes.clear(); m_columnSizes.clear();m_namedViews={};
-        m_hiddenRows.clear(); m_hiddenColumns.clear();
+        saveViewState();
+        m_presentationCommitTimer->stop();
+        m_presentationDirty=false;
+        m_headerResizeDirty=false;
+        m_hadNativePresentation=false;
+        m_lastNativePresentation={};
+        m_viewKey=key;
         QSettings settings(viewSettingsPath(),QSettings::IniFormat);
         const auto bytes=settings.value(key).toByteArray();
-        const auto state=bytes.size()<=256*1024?QJsonDocument::fromJson(bytes).object():QJsonObject{};
-        auto decode=[](const QJsonObject &values,int maximum,int lower,int upper){
-            QMap<int,int> result;
-            if(values.size()>1024) return result;
-            for(auto it=values.begin();it!=values.end();++it) {
-                bool ok=false; const int section=it.key().toInt(&ok), size=it.value().toInt(-1);
-                if(ok && section>=0 && section<maximum && it.value().isDouble() && it.value().toDouble()==size && size>=lower && size<=upper)
-                    result[section]=size;
-            }
-            return result;
-        };
-        const auto views=state.value("named_views");bool invalid=false;
-        if(!views.isUndefined()) {
-            if(!views.isObject() || views.toObject().size()>16 || QJsonDocument(views.toObject()).toJson(QJsonDocument::Compact).size()>128*1024)invalid=true;
-            else {const auto names=views.toObject();for(auto it=names.begin();it!=names.end();++it){QJsonObject scope;if(validListViewName(it.key()) && it.value().isObject() && normalizedListView(it.value().toObject(),scope))m_namedViews[it.key()]=scope;else invalid=true;}}
-        }
+        const auto state=bytes.size()<=512*1024?QJsonDocument::fromJson(bytes).object():QJsonObject{};
+        bool invalid=false;
+        m_presentation=SheetPresentation::decode(state,&invalid,[](const QString &name,const QJsonObject &raw,QJsonObject &norm){
+            return validListViewName(name) && normalizedListView(raw,norm);
+        });
         if(invalid)issue("Invalid saved list view preferences were ignored. Workbook data is unchanged.");
-        m_rowSizes=decode(state["rows"].toObject(),1048576,18,1000);
-        m_columnSizes=decode(state["columns"].toObject(),16384,30,2000);
-        auto hidden=[](const QJsonArray &values,int maximum){
-            QSet<int> result; if(values.size()>1024) return result;
-            for(const auto &value:values) if(value.isDouble() && value.toDouble()==value.toInt(-1) && value.toInt()>=0 && value.toInt()<maximum) result.insert(value.toInt());
-            return result;
-        };
-        m_hiddenRows=hidden(state["hidden_rows"].toArray(),1048576);
-        m_hiddenColumns=hidden(state["hidden_columns"].toArray(),16384);
-        auto count=[](QJsonValue value,int maximum,int fallback){const int n=value.toInt(-1);return value.isDouble() && value.toDouble()==n && n>=0 && n<=maximum?n:fallback;};
-        m_frozenRows=count(state["frozen_rows"],16,state["freeze_top_row"].toBool()?1:0);
-        m_frozenColumns=count(state["frozen_columns"],8,state["freeze_first_column"].toBool()?1:0);
+        syncPresentationMirrors();
     }
-    for(auto it=m_rowSizes.begin();it!=m_rowSizes.end();++it) {
-        const int row=m_model->viewRow(it.key());
-        if(row>=0 && row<m_model->rowCount()) { m_grid->setRowHeight(row,it.value()); m_sizedRows.insert(row); }
+    if (m_frozenTop) {
+        m_frozenTop->setDefaultSectionSizes(m_presentation.defaultRowHeight, m_presentation.defaultColumnWidth);
+    } else {
+        m_grid->verticalHeader()->setDefaultSectionSize(m_presentation.defaultRowHeight);
+        m_grid->horizontalHeader()->setDefaultSectionSize(m_presentation.defaultColumnWidth);
     }
-    for(auto it=m_columnSizes.begin();it!=m_columnSizes.end();++it) {
-        m_grid->setColumnWidth(it.key(),it.value()); m_sizedColumns.insert(it.key());
+    int appliedRows = 0;
+    for (const SizeRange &r : m_presentation.rowRanges) {
+        for (int source = r.start; source <= r.end && appliedRows < 16384; ++source, ++appliedRows) {
+            const int row = m_model->viewRow(source);
+            if (row >= 0 && row < m_model->rowCount()) {
+                m_grid->setRowHeight(row, r.size);
+                m_sizedRows.insert(row);
+            }
+        }
+    }
+    for (const SizeRange &r : m_presentation.columnRanges) {
+        for (int col = r.start; col <= r.end && col < m_model->columnCount(); ++col) {
+            m_grid->setColumnWidth(col, r.size);
+            m_sizedColumns.insert(col);
+        }
     }
     applyVisibility();
+}
+
+void MainWindow::scheduleNativePresentationCommit() {
+    if (m_shuttingDown || m_applyingView || m_info.isEmpty() || m_info.value("readonly").toBool()
+        || m_model->projected() || !m_listSpec.isEmpty() || m_relationalActive) {
+        return;
+    }
+    if (m_info.value("format_version").toInt(10) < 3) {
+        return;
+    }
+    m_presentationDirty = true;
+    if (m_presentationCommitTimer) {
+        m_presentationCommitTimer->start();
+    }
+}
+
+void MainWindow::commitNativePresentation() {
+    if (!m_presentationDirty) return;
+    if (m_shuttingDown || m_info.isEmpty() || m_info.value("readonly").toBool()
+        || m_model->projected() || !m_listSpec.isEmpty() || m_relationalActive
+        || m_info.value("format_version").toInt(10) < 3) {
+        m_presentationDirty = false;
+        return;
+    }
+    if (m_busy || m_unknown || m_releasing || m_jobClosing || m_largeClosing || m_queryClosing
+        || m_presentationFetchPending || m_source->isModified() || activeCellEditor()
+        || m_painterPending || !m_painterRows.isEmpty()
+        || m_pickingReference || m_externalPicking || chartPickActive()
+        || m_chartSuggesting || !m_pendingChartSelect.isEmpty() || !m_chartToSelect.isEmpty()
+        || !m_chartPlacement.isEmpty() || (m_charts && m_charts->dragInProgress())
+        || QApplication::mouseButtons() != Qt::NoButton) {
+        // Wait until the active edit, pick, chart interaction, or operation finishes, then retry.
+        if (m_presentationCommitTimer && !m_shuttingDown && !m_unknown) {
+            m_presentationCommitTimer->start(120);
+        }
+        return;
+    }
+    m_presentationDirty = false;
+    m_presentation.namedViews = m_namedViews;
+    m_presentation.frozenRows = m_frozenRows;
+    m_presentation.frozenColumns = m_frozenColumns;
+    const QJsonObject payload = m_presentation.encode();
+    if (!m_hadNativePresentation && m_presentation == SheetPresentation{}) {
+        return;
+    }
+    if (m_hadNativePresentation && payload == m_lastNativePresentation) {
+        return;
+    }
+    QJsonObject request = targetContext();
+    request["action"] = "metadata_set";
+    request["namespace"] = "presentation";
+    request["id"] = "view";
+    request["payload"] = payload;
+    request["label"] = "Update sheet view";
+    const QString opId = submit(request);
+    if (!opId.isEmpty()) {
+        m_pendingPresentationOp = opId;
+        m_pendingPresentationPayload = payload;
+    }
+}
+
+void MainWindow::applySheetSpans() {
+    if (!m_grid) return;
+    const bool projected = m_model->projected();
+    if (m_frozenTop) {
+        m_frozenTop->applySpans(m_sheetGeometry.merges(), projected);
+    } else {
+        SheetGeometry::applySpansToView(m_grid, m_sheetGeometry.merges(), projected);
+    }
+}
+
+void MainWindow::fetchSheetGeometry() {
+    const quint64 generation = ++m_geometryGeneration;
+    if (m_info.isEmpty() || m_model->workbook().isEmpty() || m_model->sheet().isEmpty()) {
+        m_geometryWorkbook.clear();
+        m_geometrySheet.clear();
+        m_sheetGeometry.clear();
+        applySheetSpans();
+        return;
+    }
+    const QString workbook = m_model->workbook();
+    const QString sheet = m_model->sheet();
+    if (workbook != m_geometryWorkbook || sheet != m_geometrySheet) {
+        m_geometryWorkbook = workbook;
+        m_geometrySheet = sheet;
+        m_sheetGeometry.clear();
+    }
+    applySheetSpans();
+    const QString state = m_model->state();
+    const QString viewKey = m_viewKey;
+    const QString service = m_client->url();
+    const quint64 clientGen = m_client->generation();
+    const QJsonObject request{{"sheet", sheet}, {"expected_state", state}};
+    m_presentationFetchPending = true;
+
+    m_client->request(base() + "/merges", request,
+        [this, generation, workbook, sheet, state, service, clientGen](QJsonObject result, QString error) {
+            if (generation != m_geometryGeneration || m_client->url() != service
+                || m_client->generation() != clientGen || m_model->workbook() != workbook
+                || m_model->sheet() != sheet || m_model->state() != state) {
+                return;
+            }
+            if (!error.isEmpty()) {
+                if (result["code"] == "STALE_STATE") m_model->externalChange();
+                emit sheetGeometryLoaded();
+                return;
+            }
+            m_sheetGeometry.setMerges(result["ranges"].toArray());
+            applySheetSpans();
+            normalizeMergeSelection();
+            emit sheetGeometryLoaded();
+        });
+
+    m_client->request(base() + "/metadata/read", request,
+        [this, generation, workbook, sheet, state, viewKey, service, clientGen](QJsonObject result, QString error) {
+            if (generation != m_geometryGeneration || m_client->url() != service
+                || m_client->generation() != clientGen || m_model->workbook() != workbook
+                || m_model->sheet() != sheet || m_model->state() != state || m_viewKey != viewKey) {
+                return;
+            }
+            m_presentationFetchPending = false;
+            if (!error.isEmpty()) {
+                if (result["code"] == "STALE_STATE") m_model->externalChange();
+                emit sheetPresentationLoaded();
+                return;
+            }
+            QJsonObject view;
+            bool found = false;
+            for (const auto &value : result["objects"].toArray()) {
+                const auto item = value.toObject();
+                if (item["namespace"] == "presentation" && item["id"] == "view") {
+                    view = item["payload"].toObject();
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                m_hadNativePresentation = true;
+                if (!viewKey.isEmpty()) m_nativePresentationKeys.insert(viewKey);
+                m_lastNativePresentation = view;
+                if (!m_presentationDirty && !m_source->isModified()) {
+                    auto decoded = SheetPresentation::decode(view, nullptr,
+                        [](const QString &name, const QJsonObject &raw, QJsonObject &norm) {
+                            return validListViewName(name) && normalizedListView(raw, norm);
+                        });
+                    if (decoded.namedViews.isEmpty() && !m_namedViews.isEmpty()) {
+                        decoded.namedViews = m_namedViews;
+                    }
+                    if (decoded != m_presentation) {
+                        applyPresentationState(decoded, true);
+                    }
+                }
+            } else if ((m_hadNativePresentation || m_nativePresentationKeys.contains(viewKey))
+                       && !m_presentationDirty && !m_source->isModified()) {
+                // Native presentation was removed (e.g., via Undo of the first view edit on this or another sheet).
+                m_hadNativePresentation = false;
+                m_nativePresentationKeys.remove(viewKey);
+                m_lastNativePresentation = {};
+                SheetPresentation reset;
+                reset.namedViews = m_namedViews;
+                applyPresentationState(reset, true);
+            }
+            emit sheetPresentationLoaded();
+        });
+}
+
+void MainWindow::normalizeMergeSelection() {
+    if (m_normalizingMergeSelection || m_applyingView || m_changingSheet || !m_grid
+        || !m_grid->selectionModel() || m_model->projected() || m_sheetGeometry.isEmpty()) {
+        return;
+    }
+    if (m_frozenTop && m_frozenTop->selectionController()->isSelecting()) {
+        return;
+    }
+    QScopedValueRollback<bool> guard(m_normalizingMergeSelection, true);
+    auto *selModel = m_grid->selectionModel();
+    const auto ranges = selModel->selection();
+    const bool singleCellSelection = ranges.isEmpty()
+        || (ranges.size() == 1 && ranges.first().height() == 1 && ranges.first().width() == 1);
+    const QModelIndex current = m_grid->currentIndex();
+    if (current.isValid() && singleCellSelection) {
+        const auto anchor = m_sheetGeometry.anchorFor(current.row() + 1, current.column() + 1);
+        if (anchor.first - 1 != current.row() || anchor.second - 1 != current.column()) {
+            selModel->setCurrentIndex(m_model->index(anchor.first - 1, anchor.second - 1),
+                                      QItemSelectionModel::NoUpdate);
+        }
+    }
+    if (ranges.size() == 1) {
+        const auto &r = ranges.first();
+        const int r1 = r.top() + 1, c1 = r.left() + 1, r2 = r.bottom() + 1, c2 = r.right() + 1;
+        const MergeRange expanded = m_sheetGeometry.expandSelection(r1, c1, r2, c2);
+        if (expanded.r1 != r1 || expanded.c1 != c1 || expanded.r2 != r2 || expanded.c2 != c2) {
+            selModel->select(QItemSelection(m_model->index(expanded.r1 - 1, expanded.c1 - 1),
+                                            m_model->index(expanded.r2 - 1, expanded.c2 - 1)),
+                             QItemSelectionModel::ClearAndSelect);
+        }
+    }
 }
 
 QPair<int,int> MainWindow::selectedSections(bool columns) {
@@ -2603,28 +2995,60 @@ QPair<int,int> MainWindow::selectedSections(bool columns) {
 
 void MainWindow::resizeSections(bool columns) {
     const auto sections=selectedSections(columns); if(sections.first<0) return;
-    auto sizes=columns?m_columnSizes:m_rowSizes; QList<int> sources;
+    QList<int> sources;
     for(int section=sections.first;section<=sections.second;++section) {
-        const int source=columns?section:m_model->sourceRow(section); sources.append(source); sizes[source]=1;
+        sources.append(columns?section:m_model->sourceRow(section));
     }
-    if(sizes.size()>1024) { issue("This selection exceeds the 1,024 custom sizes per axis. Reset sizes first."); return; }
     // Capture the source identity across the modal event loop.
-    const auto key=m_viewKey; const auto state=m_info["state"];
+    const auto key=m_viewKey; const auto state=m_info.value("state");
     bool ok=false;
     const int size=QInputDialog::getInt(this,columns?tr("Column width"):tr("Row height"),
-        tr("Logical pixels (saved on this computer)"),m_frozenTop->sectionSize(columns,sections.first),
-        columns?30:18,columns?2000:1000,1,&ok);
+        tr("Logical pixels"),m_frozenTop->sectionSize(columns,sections.first),
+        columns?SheetPresentation::kMinColumnWidth:SheetPresentation::kMinRowHeight,
+        columns?SheetPresentation::kMaxColumnWidth:SheetPresentation::kMaxRowHeight,1,&ok);
     if(!ok) return;
-    if(key!=m_viewKey || state!=m_info["state"] || m_busy || m_unknown) { issue("View changed while the size dialog was open. Select the rows or columns again."); return; }
+    if(key!=m_viewKey || state!=m_info.value("state") || m_busy || m_unknown) { issue("View changed while the size dialog was open. Select the rows or columns again."); return; }
     for(int section=sections.first;section<=sections.second;++section)
         if(!columns && m_model->sourceRow(section)!=sources[section-sections.first]) { issue("List order changed. Select the rows again."); return; }
-    for(int section=sections.first;section<=sections.second;++section) {
-        m_frozenTop->resizeSection(columns,section,size);
-        const int source=sources[section-sections.first];
-        if(columns){m_columnSizes[source]=size;m_sizedColumns.insert(section);}
-        else {m_rowSizes[source]=size;m_sizedRows.insert(section);m_wrappedRows.remove(section);}
+    {
+        QScopedValueRollback<bool> applying(m_applyingView,true);
+        for(int section=sections.first;section<=sections.second;++section) {
+            const int source=sources[section-sections.first];
+            if(columns) {
+                if(!m_presentation.setColumnSize(source,source,size)) { issue("Too many custom size ranges per axis. Reset sizes first."); return; }
+                m_frozenTop->resizeSection(true,section,size);
+                m_sizedColumns.insert(section);
+            } else {
+                if(!m_presentation.setRowSize(source,source,size)) { issue("Too many custom size ranges per axis. Reset sizes first."); return; }
+                m_frozenTop->resizeSection(false,section,size);
+                m_sizedRows.insert(section);
+                m_wrappedRows.remove(section);
+            }
+        }
     }
+    syncPresentationMirrors();
     saveViewState();
+    scheduleNativePresentationCommit();
+}
+
+void MainWindow::setDefaultSectionSizeDialog(bool columns) {
+    if(m_busy || m_unknown || m_info.isEmpty()) return;
+    const auto key=m_viewKey; const auto state=m_info.value("state");
+    bool ok=false;
+    const int current=columns?m_presentation.defaultColumnWidth:m_presentation.defaultRowHeight;
+    const int size=QInputDialog::getInt(this,
+        columns?tr("Default column width"):tr("Default row height"),
+        tr("Sheet default logical pixels"),
+        current,
+        columns?SheetPresentation::kMinColumnWidth:SheetPresentation::kMinRowHeight,
+        columns?SheetPresentation::kMaxColumnWidth:SheetPresentation::kMaxRowHeight,1,&ok);
+    if(!ok) return;
+    if(key!=m_viewKey || state!=m_info.value("state") || m_busy || m_unknown) return;
+    SheetPresentation next = m_presentation;
+    if(columns) next.defaultColumnWidth = size;
+    else next.defaultRowHeight = size;
+    applyPresentationState(next, true);
+    scheduleNativePresentationCommit();
 }
 
 void MainWindow::fitColumns() {
@@ -2645,26 +3069,40 @@ void MainWindow::fitColumns() {
         if(!loaded) { issue("Load the selected columns before fitting. Fit samples only visible preview text."); return; }
         widths[col]=qBound(30,width,1000);
     }
-    auto sizes=m_columnSizes; for(auto it=widths.begin();it!=widths.end();++it) sizes[it.key()]=it.value();
-    if(sizes.size()>1024) { issue("Fit exceeds the 1,024 custom widths. Reset sizes first."); return; }
-    for(auto it=widths.begin();it!=widths.end();++it){m_frozenTop->resizeSection(true,it.key(),it.value());m_columnSizes[it.key()]=it.value();m_sizedColumns.insert(it.key());}
+    SheetPresentation next = m_presentation;
+    for(auto it=widths.begin();it!=widths.end();++it) {
+        if(!next.setColumnSize(it.key(),it.key(),it.value())) { issue("Fit exceeds custom width range limit. Reset sizes first."); return; }
+    }
+    m_presentation = next;
+    {
+        QScopedValueRollback<bool> applying(m_applyingView,true);
+        for(auto it=widths.begin();it!=widths.end();++it){m_frozenTop->resizeSection(true,it.key(),it.value());m_sizedColumns.insert(it.key());}
+    }
+    syncPresentationMirrors();
     saveViewState();
+    scheduleNativePresentationCommit();
 }
 
 void MainWindow::resetDimensions() {
     if(m_busy || m_unknown || m_info.isEmpty()) return;
-    QScopedValueRollback<bool> applying(m_applyingView,true);
-    for(int row:m_sizedRows) m_frozenTop->resizeSection(false,row,26);
-    for(int col:m_sizedColumns) m_frozenTop->resizeSection(true,col,110);
-    m_rowSizes.clear(); m_columnSizes.clear(); m_sizedRows.clear(); m_sizedColumns.clear();
+    {
+        QScopedValueRollback<bool> applying(m_applyingView,true);
+        m_presentation.resetSizes();
+        if (m_frozenTop) {
+            m_frozenTop->setDefaultSectionSizes(m_presentation.defaultRowHeight, m_presentation.defaultColumnWidth);
+        }
+        for(int row:m_sizedRows) m_frozenTop->resizeSection(false,row,m_presentation.defaultRowHeight);
+        for(int col:m_sizedColumns) m_frozenTop->resizeSection(true,col,m_presentation.defaultColumnWidth);
+        m_sizedRows.clear(); m_sizedColumns.clear();
+    }
+    syncPresentationMirrors();
     saveViewState(); fitVisibleWrappedRows();
     updateFrozenRow();
+    scheduleNativePresentationCommit();
 }
 
 bool MainWindow::intersectsHidden(int r1,int c1,int r2,int c2) const {
-    for(int row:m_hiddenRows) if(row+1>=r1 && row+1<=r2) return true;
-    for(int col:m_hiddenColumns) if(col+1>=c1 && col+1<=c2) return true;
-    return false;
+    return m_presentation.intersectsHidden(r1, c1, r2, c2);
 }
 
 void MainWindow::ensureVisibleCurrent() {
@@ -2690,16 +3128,19 @@ void MainWindow::applyVisibility() {
     // A projection can exclude every visible source row. Keep one displayed row
     // reachable without changing the stored source-coordinate preferences.
     if(m_model->rowCount()>0 && m_hiddenViewRows.size()==m_model->rowCount()) {
-        const int row=0; m_hiddenRows.remove(m_model->sourceRow(row));
+        const int row=0; const int src=m_model->sourceRow(row);
+        m_hiddenRows.remove(src); m_presentation.unhideRow(src);
         m_grid->setRowHidden(row,false); m_hiddenViewRows.remove(row);
         issue("This list would hide every row. Its first source row was shown.");
     }
     for(int col:m_hiddenColumns) {m_grid->setColumnHidden(col,true); m_hiddenViewColumns.insert(col);}
     m_model->setHiddenSections(m_hiddenRows,m_hiddenColumns);
-    const bool any=!m_hiddenRows.isEmpty() || !m_hiddenColumns.isEmpty();
+    const int hiddenRowTotal=m_presentation.hiddenRowCount();
+    const int hiddenColTotal=m_presentation.hiddenColumnCount();
+    const bool any=hiddenRowTotal>0 || hiddenColTotal>0;
     QStringList sections;
-    if(!m_hiddenRows.isEmpty()) sections.append(m_hiddenRows.size()==1?tr("1 row"):tr("%1 rows").arg(m_hiddenRows.size()));
-    if(!m_hiddenColumns.isEmpty()) sections.append(m_hiddenColumns.size()==1?tr("1 column"):tr("%1 columns").arg(m_hiddenColumns.size()));
+    if(hiddenRowTotal>0) sections.append(hiddenRowTotal==1?tr("1 row"):tr("%1 rows").arg(hiddenRowTotal));
+    if(hiddenColTotal>0) sections.append(hiddenColTotal==1?tr("1 column"):tr("%1 columns").arg(hiddenColTotal));
     m_hiddenButton->setText(tr("Show hidden: %1").arg(sections.join(", ")));
     m_hiddenButton->setAccessibleName(m_hiddenButton->text());
     m_hiddenButton->setToolTip(tr("Show all hidden rows and columns on this sheet.")); m_hiddenButton->setVisible(any);
@@ -2742,9 +3183,9 @@ void MainWindow::freezeAtCurrent() {
     if(m_model->projected()){issue("Clear the list view before freezing panes.");return;}
     const auto cell=m_grid->currentIndex();if(!cell.isValid())return;
     const int rows=cell.row(),columns=cell.column();
-    if(rows>16 || columns>8){issue("Freeze at most 16 rows and 8 columns. Select a cell nearer the top-left.");return;}
-    for(int row:m_hiddenRows)if(row<rows){issue("Show hidden rows in the frozen prefix first.");return;}
-    for(int col:m_hiddenColumns)if(col<columns){issue("Show hidden columns in the frozen prefix first.");return;}
+    if(rows>SheetPresentation::kMaxFrozenRows || columns>SheetPresentation::kMaxFrozenColumns){issue("Freeze at most 64 rows and 26 columns. Select a cell nearer the top-left.");return;}
+    if(m_presentation.hasHiddenRowBefore(rows)){issue("Show hidden rows in the frozen prefix first.");return;}
+    if(m_presentation.hasHiddenColumnBefore(columns)){issue("Show hidden columns in the frozen prefix first.");return;}
     int height=0,width=0;
     for(int row=0;row<rows;++row)height+=m_frozenTop->sectionSize(false,row);
     for(int col=0;col<columns;++col)width+=m_frozenTop->sectionSize(true,col);
@@ -2753,21 +3194,22 @@ void MainWindow::freezeAtCurrent() {
         issue("The frozen prefix would leave too little scrolling space. Resize the window or freeze fewer rows/columns.");return;
     }
     const auto target=targetContext();const auto key=m_viewKey;
-    const auto hiddenRows=m_hiddenRows,hiddenColumns=m_hiddenColumns;const auto rowSizes=m_rowSizes,columnSizes=m_columnSizes;
+    const auto prevPresentation=m_presentation;
     const auto area=m_grid->parentWidget()->size();
     captureGridDraft(false);if(!resolveDraft())return;
     if(m_busy || m_unknown || !matchesTarget(target) || key!=m_viewKey || m_model->projected()
-        || hiddenRows!=m_hiddenRows || hiddenColumns!=m_hiddenColumns || rowSizes!=m_rowSizes || columnSizes!=m_columnSizes || area!=m_grid->parentWidget()->size()) {
+        || prevPresentation!=m_presentation || area!=m_grid->parentWidget()->size()) {
         issue("View changed. Select the freeze position again.");return;
     }
-    m_frozenRows=rows;m_frozenColumns=columns;updateFrozenRow();saveViewState();m_frozenTop->focusCurrent();
+    m_frozenRows=rows;m_frozenColumns=columns;m_presentation.frozenRows=rows;m_presentation.frozenColumns=columns;
+    updateFrozenRow();saveViewState();scheduleNativePresentationCommit();m_frozenTop->focusCurrent();
 }
 
 void MainWindow::updateFrozenRow() {
     QScopedValueRollback<bool> applying(m_applyingView,true);
     bool rows=m_frozenRows>0 && !m_model->projected(),columns=m_frozenColumns>0 && !m_model->projected();
-    for(int row:m_hiddenRows)if(row<m_frozenRows)rows=false;
-    for(int col:m_hiddenColumns)if(col<m_frozenColumns)columns=false;
+    if(m_presentation.hasHiddenRowBefore(m_frozenRows))rows=false;
+    if(m_presentation.hasHiddenColumnBefore(m_frozenColumns))columns=false;
     int height=0,width=0;
     if(rows)for(int row=0;row<m_frozenRows;++row)height+=m_frozenTop->sectionSize(false,row);
     if(columns)for(int col=0;col<m_frozenColumns;++col)width+=m_frozenTop->sectionSize(true,col);
@@ -2780,12 +3222,13 @@ void MainWindow::updateFrozenRow() {
     rows=rows && rowRoom;columns=columns && columnRoom;
     m_frozenTop->setFrozenCounts(rows?m_frozenRows:0,columns?m_frozenColumns:0);
     m_frozenTop->setHiddenRows(m_hiddenViewRows);m_frozenTop->setHiddenColumns(m_hiddenColumns);
+    applySheetSpans();
     if(m_freezePanesAction)m_freezePanesAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected());
     if(m_unfreezePanesAction)m_unfreezePanesAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && (m_frozenRows>0 || m_frozenColumns>0));
     if(m_freezeAction){QSignalBlocker blocker(m_freezeAction);m_freezeAction->setChecked(rows && m_frozenRows==1);
-        m_freezeAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected() && !m_hiddenRows.contains(0));}
+        m_freezeAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected() && !m_presentation.isRowHidden(0));}
     if(m_freezeColumnAction){QSignalBlocker blocker(m_freezeColumnAction);m_freezeColumnAction->setChecked(columns && m_frozenColumns==1);
-        m_freezeColumnAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected() && !m_hiddenColumns.contains(0));}
+        m_freezeColumnAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected() && !m_presentation.isColumnHidden(0));}
 }
 
 void MainWindow::hideSections(bool columns) {
@@ -2795,20 +3238,35 @@ void MainWindow::hideSections(bool columns) {
     for(int section=sections.first;section<=sections.second;++section) sources.insert(columns?section:m_model->sourceRow(section));
     captureGridDraft(false); if(!resolveDraft()) return;
     if(m_busy || m_unknown || key!=m_viewKey || state!=m_info["state"].toString()) {issue("View changed. Select the rows or columns again."); return;}
-    auto hidden=columns?m_hiddenColumns:m_hiddenRows; hidden.unite(sources);
-    if(hidden.size()>1024) {issue("At most 1,024 hidden rows or columns per axis are supported."); return;}
+    SheetPresentation next = m_presentation;
+    for(int source:sources) {
+        const bool ok=columns ? next.hideColumns(source,source) : next.hideRows(source,source);
+        if(!ok) {issue("Too many hidden ranges per axis."); return;}
+    }
     int displayed=0;
-    for(int source:hidden) if(columns || m_model->viewRow(source)>=0) ++displayed;
+    if(columns) {
+        displayed=next.hiddenColumnCount();
+    } else if(!m_model->projected()) {
+        displayed=next.hiddenRowCount();
+    } else {
+        for(int row=0;row<m_model->rowCount();++row) {
+            if(next.isRowHidden(m_model->sourceRow(row))) ++displayed;
+        }
+    }
     if(displayed>=(columns?m_model->columnCount():m_model->rowCount())) {issue("Keep at least one displayed row or column visible."); return;}
-    if(columns) m_hiddenColumns=hidden; else m_hiddenRows=hidden;
-    applyVisibility(); saveViewState();
+    m_presentation = next;
+    syncPresentationMirrors();
+    applyVisibility(); saveViewState(); scheduleNativePresentationCommit();
 }
 
 void MainWindow::showHidden(bool rows,bool columns) {
     if(m_busy || m_unknown || m_info.isEmpty()) return;
-    if(rows) m_hiddenRows.clear();
-    if(columns) m_hiddenColumns.clear();
+    const bool hadChanges=(rows && m_presentation.hasHiddenRows()) || (columns && m_presentation.hasHiddenColumns());
+    if(rows) m_presentation.clearHiddenRows();
+    if(columns) m_presentation.clearHiddenColumns();
+    syncPresentationMirrors();
     applyVisibility(); saveViewState();
+    if(hadChanges) scheduleNativePresentationCommit();
 }
 
 QList<QColor> MainWindow::formulaReferenceColors(int row,int column) const {
@@ -3193,6 +3651,8 @@ void MainWindow::cancelCrossSheetFormula() {
         }
         m_model->bind(m_info["id"].toString(), originSheet, m_info["state"].toString(), m_info["readonly"].toBool());
         restoreViewState();
+        fetchSheetGeometry();
+        updateSheetTabActions();
     }
     if (originRow >= 1 && originCol >= 1) {
         const auto target = m_model->index(originRow - 1, originCol - 1);
@@ -3695,7 +4155,7 @@ QList<QAction *> MainWindow::pickBlockedActions() const {
     // hiding sections, list views, opening other views), and the formula
     // picks, which end Python picking before they start.
     static const QSet<QString> viewOnly{"pickReferenceAction","pickOtherSheetReferenceAction","copyAction","findAction","findNextAction","findPreviousAction","tracePrecedentsAction","traceDependentsAction",
-        "refreshStoredDataAction","reconcileAction","rowHeightAction","columnWidthAction","fitColumnsAction","resetDimensionsAction","hideRowsAction",
+        "refreshStoredDataAction","reconcileAction","rowHeightAction","columnWidthAction","defaultRowHeightAction","defaultColumnWidthAction","fitColumnsAction","resetDimensionsAction","hideRowsAction",
         "hideColumnsAction","showRowsAction","showColumnsAction","listCriteriaAction","applyNamedListViewAction","exportListValuesAction",
         "copyListValuesAction","clearListAction","calculateSelectionAction","relationalWorkbenchAction","nameManagerAction"};
     QList<QAction *> result;
@@ -4241,6 +4701,9 @@ void MainWindow::startService() {
     connect(&m_service, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
         if (m_shuttingDown) return;
         if(m_largeStructureReview)m_largeStructureReview->reject();
+        if(m_mergeDiscardReview)m_mergeDiscardReview->reject();
+        if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
+        m_presentationDirty=false;m_headerResizeDirty=false;m_presentationFetchPending=false;
         m_cancelStructure->hide();
         m_largeStructurePending=false;
         m_workspace->serviceStopped();
@@ -4304,6 +4767,11 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
     m_enterRequest={}; m_enterNavigation={};
     if(!m_info.isEmpty() && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath() && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
         stopCalculationStatusPolling(false);
+        if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
+        ++m_geometryGeneration;m_presentationDirty=false;m_headerResizeDirty=false;m_presentationFetchPending=false;
+        m_hadNativePresentation=false;m_lastNativePresentation={};m_nativePresentationKeys.clear();
+        m_geometryWorkbook.clear();m_geometrySheet.clear();
+        m_sheetGeometry.clear();applySheetSpans();m_viewKey.clear();
         setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
     }
     keepDrafts.dismiss();
@@ -4331,6 +4799,7 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     const int previousColumn=previous.isValid()?previous.column():0;
     if (info.value("id")!=m_info.value("id")) {
         m_released=false;
+        m_nativePresentationKeys.clear();
         m_codeCatalog={};
         m_chartTables={};
         m_chartQueries={};
@@ -4350,18 +4819,31 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     m_tabs->blockSignals(true);
     while (m_tabs->count()) m_tabs->removeTab(0);
     int current = 0;
+    QHash<QString, QColor> tabColors;
     for (const auto &value : info["sheets"].toArray()) {
-        auto sheet = value.toObject(); int index = m_tabs->addTab(sheet["name"].toString()); m_tabs->setTabData(index, sheet["id"].toString());
-        if (sheet["id"].toString() == oldSheet) current = index;
+        const auto sheet = value.toObject();
+        if (sheet["hidden"].toBool()) continue;
+        const QString id = sheet["id"].toString();
+        const int index = m_tabs->addTab(sheet["name"].toString());
+        m_tabs->setTabData(index, id);
+        const QString colorText = sheet["tab_color"].toString();
+        if (!colorText.isEmpty()) {
+            const QColor color(colorText);
+            if (color.isValid()) tabColors.insert(id, color);
+        }
+        if (id == oldSheet) current = index;
     }
+    GridChrome::setSheetTabColors(m_tabs, tabColors);
     m_tabs->setCurrentIndex(current); m_tabs->blockSignals(false);
     if (!oldSheet.isEmpty() && m_tabs->tabData(current).toString()!=oldSheet) m_listSpec={};
     m_model->bind(info["id"].toString(), m_tabs->tabData(current).toString(), info["state"].toString(), info["readonly"].toBool());
     restoreViewState();
+    fetchSheetGeometry();
     m_grid->setCurrentIndex(m_model->index(previousRow,previousColumn));
     m_undo->setText(info["undo"].isString() ? "Undo " + info["undo"].toString() : "Undo");
     m_redo->setText(info["redo"].isString() ? "Redo " + info["redo"].toString() : "Redo");
     setBusy(false, readyStorageStatusText());
+    updateSheetTabActions();
     stopCalculationStatusPolling(false, true);
     setEditingEnabled(m_undo,info["undo"].isString() && !info["readonly"].toBool());
     setEditingEnabled(m_redo,info["redo"].isString() && !info["readonly"].toBool());
@@ -4382,7 +4864,7 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
 }
 
 void MainWindow::refresh(const QString &selectSheet) {
-    if (m_info.isEmpty() || m_unknown || m_refreshing || m_largeStructureReview || m_largeStructurePending) return;
+    if (m_info.isEmpty() || m_unknown || m_refreshing || m_largeStructureReview || m_mergeDiscardReview || m_largeStructurePending) return;
     captureGridDraft(false);
     if (!resolveDraft()) return;
     m_refreshing = true; setBusy(true, "Refreshing stored inputs…");
@@ -4401,19 +4883,27 @@ QString MainWindow::submit(QJsonObject operation) {
     if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action=="undo" || action=="redo")) {
         issue(tr("Return to sheets before applying a sheet operation."));return {};
     }
+    if (action == "undo" || action == "redo") {
+        if (m_presentationCommitTimer) m_presentationCommitTimer->stop();
+        m_presentationDirty = false;
+    }
+    const bool explicitSheetTarget = (action == "sheet_properties_set" && !operation.value("sheet").toString().isEmpty());
     const auto defaults=targetContext();
     for (auto field=defaults.begin(); field!=defaults.end(); ++field)
         if (!operation.contains(field.key())) operation[field.key()]=field.value();
     captureGridDraft(false);
     if (!resolveDraft()) return {};
-    if (!matchesTarget(operation)) {
+    const bool targetOk = explicitSheetTarget
+        ? (operation["workbook"] == m_info["id"] && operation["expected_state"] == m_info["state"])
+        : matchesTarget(operation);
+    if (!targetOk) {
         issue("Reviewed inputs changed. Review the target and state again before submitting."); return {};
     }
     operation.remove("workbook");
     m_pendingId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     emit operationAdmitted(m_pendingId);
     operation["operation_id"] = m_pendingId; operation["expected_state"] = m_info["state"];
-    operation["sheet"] = m_model->sheet();
+    if (!explicitSheetTarget) operation["sheet"] = m_model->sheet();
     setBusy(true, "Submitting • " + m_pendingId);
     const auto operationId=m_pendingId;
     sendOperation(operation);
@@ -4436,6 +4926,12 @@ void MainWindow::sendOperation(const QJsonObject &operation) {
             && result["outcome"]=="rejected" && result["code"]=="LARGE_STRUCTURE_CONFIRMATION_REQUIRED"
             && result["expected_state"]==operation["expected_state"] && result["clears_history"].toBool()) {
             reviewLargeStructure(operation);
+            return;
+        }
+        if (refused && !m_unknown && (action=="merge_cells" || action=="paste") && !operation.value("confirm_discard").toBool()
+            && (result["outcome"]=="rejected" || result["outcome"]=="rolled_back")
+            && result["code"]=="MERGE_DISCARD_REQUIRED") {
+            reviewMergeDiscard(operation, result);
             return;
         }
         if (m_largeStructurePending && !m_unknown && !refused && !(error.isEmpty() && committed)) {
@@ -4488,6 +4984,290 @@ void MainWindow::reviewLargeStructure(QJsonObject operation) {
         sendOperation(operation);
     });
     review->open();
+}
+
+void MainWindow::reviewMergeDiscard(QJsonObject operation, const QJsonObject &receipt) {
+    const int discardCount = receipt["discard_count"].toInt(0);
+    const bool isPaste = operation.value("action").toString() == QLatin1String("paste");
+    QStringList sampleList;
+    const auto samples = receipt["samples"].toArray();
+    for (int i = 0; i < qMin(5, int(samples.size())); ++i) {
+        const auto s = samples[i].toObject();
+        const QString cellRef = s["cell"].toString();
+        const QString preview = s["preview"].toString();
+        sampleList.append(preview.isEmpty() ? cellRef : tr("%1 (“%2”)").arg(cellRef, preview.left(40)));
+    }
+    QString detail;
+    if (isPaste) {
+        detail = discardCount == 1
+            ? tr("Pasting merged cells keeps only each merge’s top-left cell and will discard 1 populated cell.")
+            : tr("Pasting merged cells keeps only each merge’s top-left cell and will discard %1 populated cells.").arg(discardCount);
+    } else {
+        detail = discardCount == 1
+            ? tr("Merging keeps only the top-left cell value and will discard 1 non-anchor cell.")
+            : tr("Merging keeps only the top-left cell value and will discard %1 non-anchor cells.").arg(discardCount);
+    }
+    if (!sampleList.isEmpty()) {
+        detail += tr("\n\nExamples: %1").arg(sampleList.join(QStringLiteral(", ")));
+        if (discardCount > sampleList.size()) {
+            detail += tr(" (+%1 more)").arg(discardCount - sampleList.size());
+        }
+    }
+    detail += isPaste ? tr("\n\nYou can undo this paste afterwards.") : tr("\n\nYou can undo this merge afterwards.");
+    auto *review = new QMessageBox(QMessageBox::Warning,
+                                   isPaste ? tr("Paste merges and discard values?") : tr("Merge cells and discard values?"),
+                                   detail, QMessageBox::Cancel, this);
+    m_mergeDiscardReview = review;
+    review->setObjectName("mergeDiscardReview");
+    review->setOption(QMessageBox::Option::DontUseNativeDialog);
+    review->setAttribute(Qt::WA_DeleteOnClose);
+    review->setTextFormat(Qt::PlainText);
+    auto *confirm = review->addButton(isPaste ? tr("Paste and Discard") : tr("Merge and Discard"), QMessageBox::AcceptRole);
+    confirm->setObjectName("confirmMergeDiscard");
+    review->setDefaultButton(QMessageBox::Cancel);
+    const QJsonObject target = targetContext();
+    const QString originalOpId = operation["operation_id"].toString();
+    const QString opAction = operation.value("action").toString();
+    connect(review, &QMessageBox::finished, this, [this, review, confirm, operation, target, originalOpId, opAction]() mutable {
+        m_mergeDiscardReview = nullptr;
+        if (m_unknown || originalOpId != m_pendingId) return;
+        if (review->clickedButton() != confirm) {
+            const auto message = opAction == QLatin1String("paste") ? tr("Paste cancelled.") : tr("Merge cancelled.");
+            finishOperation(opAction, {{"operation_id", m_pendingId},
+                {"outcome", "rejected"}, {"code", "CANCELLED"}, {"message", message}}, message);
+            return;
+        }
+        if (!matchesTarget(target)) {
+            const auto message = tr("Workbook state changed while reviewing discard. Select the range and try again.");
+            finishOperation(opAction, {{"operation_id", m_pendingId},
+                {"outcome", "rejected"}, {"code", "STALE_STATE"}, {"message", message}}, message);
+            return;
+        }
+        // Finish the rejected unconfirmed operation cleanly, then submit a new
+        // confirmed operation with a fresh operation_id.
+        clearRecoveryRecord();
+        m_pendingId.clear();
+        m_unknown = false;
+        setBusy(false);
+        operation.remove("operation_id");
+        operation["confirm_discard"] = true;
+        operation["workbook"] = target["workbook"];
+        operation["expected_state"] = target["expected_state"];
+        submit(operation);
+    });
+    review->open();
+}
+
+void MainWindow::mergeSelection(bool center) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool()) return;
+    if (m_model->projected()) { issue(tr("Clear the list view before merging cells.")); return; }
+    const auto range = selectedRange();
+    if (range.isEmpty()) return;
+    if (range["r1"].toInt() == range["r2"].toInt() && range["c1"].toInt() == range["c2"].toInt()) {
+        issue(tr("Select at least two cells to merge."));
+        return;
+    }
+    auto command = targetContext(range);
+    command["action"] = "merge_cells";
+    command["center"] = center;
+    command["confirm_discard"] = false;
+    command["label"] = center ? tr("Merge and center") : tr("Merge cells");
+    submit(command);
+}
+
+void MainWindow::unmergeSelection() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool()) return;
+    if (m_model->projected()) { issue(tr("Clear the list view before unmerging cells.")); return; }
+    const auto range = selectedRange();
+    if (range.isEmpty()) return;
+    auto command = targetContext(range);
+    command["action"] = "unmerge_cells";
+    command["label"] = tr("Unmerge cells");
+    submit(command);
+}
+
+int MainWindow::visibleSheetCount() const {
+    int count = 0;
+    for (const auto &v : m_info.value("sheets").toArray()) {
+        if (!v.toObject().value("hidden").toBool()) ++count;
+    }
+    return count;
+}
+
+int MainWindow::hiddenSheetCount() const {
+    int count = 0;
+    for (const auto &v : m_info.value("sheets").toArray()) {
+        if (v.toObject().value("hidden").toBool()) ++count;
+    }
+    return count;
+}
+
+void MainWindow::updateSheetTabActions() {
+    const bool hasBook = !m_info.isEmpty();
+    const bool editable = !m_busy && !m_unknown && hasBook && !m_info.value("readonly").toBool() && !m_relationalActive;
+    const bool canMerge = editable && !m_model->projected();
+    if (m_mergeCenterAction) setEditingEnabled(m_mergeCenterAction, canMerge);
+    if (m_mergeCellsAction) setEditingEnabled(m_mergeCellsAction, canMerge);
+    if (m_unmergeCellsAction) setEditingEnabled(m_unmergeCellsAction, canMerge);
+    if (m_sheetTabColorAction) setEditingEnabled(m_sheetTabColorAction, editable);
+    QString currentColor;
+    const QString activeSheet = m_model ? m_model->sheet() : QString();
+    if (hasBook) {
+        for (const auto &v : m_info.value("sheets").toArray()) {
+            const auto obj = v.toObject();
+            if (obj.value("id").toString() == activeSheet) {
+                currentColor = obj.value("tab_color").toString();
+                break;
+            }
+        }
+    }
+    if (m_clearSheetTabColorAction) setEditingEnabled(m_clearSheetTabColorAction, editable && !currentColor.isEmpty());
+    if (m_hideSheetAction) setEditingEnabled(m_hideSheetAction, editable && visibleSheetCount() > 1);
+    if (m_unhideSheetAction) setEditingEnabled(m_unhideSheetAction, editable && hiddenSheetCount() > 0);
+}
+
+void MainWindow::chooseSheetTabColor(const QString &sheetId) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool()) return;
+    const QString targetId = sheetId.isEmpty() ? m_model->sheet() : sheetId;
+    if (targetId.isEmpty()) return;
+    QColor initial(QStringLiteral("#0D9488"));
+    for (const auto &v : m_info.value("sheets").toArray()) {
+        const auto obj = v.toObject();
+        if (obj.value("id").toString() == targetId) {
+            const QColor c(obj.value("tab_color").toString());
+            if (c.isValid()) initial = c;
+            break;
+        }
+    }
+    const auto target = targetContext();
+    const QString service = m_client->url();
+    const QColor chosen = QColorDialog::getColor(initial, this, tr("Sheet tab color"), QColorDialog::DontUseNativeDialog);
+    if (!chosen.isValid()) return;
+    if (m_busy || m_unknown || service != m_client->url()
+        || target["workbook"] != m_info.value("id") || target["expected_state"] != m_info.value("state")) {
+        issue(tr("Workbook changed while choosing tab color."));
+        return;
+    }
+    submit({{"action", "sheet_properties_set"},
+            {"sheet", targetId},
+            {"tab_color", chosen.name(QColor::HexRgb).toUpper()},
+            {"label", tr("Set sheet tab color")}});
+}
+
+void MainWindow::clearSheetTabColor(const QString &sheetId) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool()) return;
+    const QString targetId = sheetId.isEmpty() ? m_model->sheet() : sheetId;
+    if (targetId.isEmpty()) return;
+    submit({{"action", "sheet_properties_set"},
+            {"sheet", targetId},
+            {"tab_color", QJsonValue::Null},
+            {"label", tr("Clear sheet tab color")}});
+}
+
+void MainWindow::hideSheetById(const QString &sheetId) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool()) return;
+    if (visibleSheetCount() <= 1) {
+        issue(tr("Cannot hide the last visible sheet."));
+        return;
+    }
+    const QString targetId = sheetId.isEmpty() ? m_model->sheet() : sheetId;
+    if (targetId.isEmpty()) return;
+    submit({{"action", "sheet_properties_set"},
+            {"sheet", targetId},
+            {"visibility", "hidden"},
+            {"label", tr("Hide sheet")}});
+}
+
+void MainWindow::unhideSheetDialog() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool()) return;
+    QList<QPair<QString, QString>> hiddenSheets;
+    for (const auto &v : m_info.value("sheets").toArray()) {
+        const auto obj = v.toObject();
+        if (obj.value("hidden").toBool()) {
+            hiddenSheets.append({obj.value("id").toString(), obj.value("name").toString()});
+        }
+    }
+    if (hiddenSheets.isEmpty()) {
+        issue(tr("There are no hidden sheets in this workbook."));
+        return;
+    }
+    const auto target = targetContext();
+    const QString service = m_client->url();
+    QDialog dialog(this);
+    dialog.setObjectName("unhideSheetDialog");
+    dialog.setWindowTitle(tr("Unhide sheet"));
+    connect(m_client, &RestClient::configured, &dialog, &QDialog::reject);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *prompt = new QLabel(tr("Choose a hidden sheet to show:"), &dialog);
+    layout->addWidget(prompt);
+    auto *list = new QListWidget(&dialog);
+    list->setObjectName("hiddenSheetsList");
+    for (const auto &pair : hiddenSheets) {
+        auto *item = new QListWidgetItem(pair.second, list);
+        item->setData(Qt::UserRole, pair.first);
+    }
+    list->setCurrentRow(0);
+    layout->addWidget(list);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(list, &QListWidget::itemDoubleClicked, &dialog, &QDialog::accept);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) return;
+    auto *selected = list->currentItem();
+    if (!selected) return;
+    if (m_busy || m_unknown || service != m_client->url()
+        || target["workbook"] != m_info.value("id") || target["expected_state"] != m_info.value("state")) {
+        issue(tr("Workbook changed while selecting sheet to unhide."));
+        return;
+    }
+    const QString chosenId = selected->data(Qt::UserRole).toString();
+    const QString chosenName = selected->text();
+    const QString workbookId = m_info.value("id").toString();
+    const QString opId = submit({{"action", "sheet_properties_set"},
+                                 {"sheet", chosenId},
+                                 {"visibility", "visible"},
+                                 {"label", tr("Unhide sheet")}});
+    if (!opId.isEmpty()) {
+        m_selectSheetName = chosenName;
+        m_selectSheetWorkbook = workbookId;
+    }
+}
+
+void MainWindow::showSheetTabContextMenu(const QPoint &pos) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_relationalActive
+        || m_externalPicking || chartPickActive() || m_pickingReference
+        || m_formulaCrossSheet || m_painterPending || !m_painterRows.isEmpty()) {
+        return;
+    }
+    const int tabIndex = m_tabs->tabAt(pos);
+    const QString sheetId = (tabIndex >= 0) ? m_tabs->tabData(tabIndex).toString() : m_model->sheet();
+    const bool editable = !m_info.value("readonly").toBool();
+    QString currentColor;
+    for (const auto &v : m_info.value("sheets").toArray()) {
+        const auto obj = v.toObject();
+        if (obj.value("id").toString() == sheetId) {
+            currentColor = obj.value("tab_color").toString();
+            break;
+        }
+    }
+    QMenu menu(this);
+    menu.setObjectName("sheetTabContextMenu");
+    if (tabIndex >= 0 && editable) {
+        auto *colorAct = menu.addAction(UiIcons::icon(QStringLiteral("fill_color")), tr("Tab color…"));
+        connect(colorAct, &QAction::triggered, this, [this, sheetId] { chooseSheetTabColor(sheetId); });
+        auto *clearColorAct = menu.addAction(tr("Clear tab color"));
+        clearColorAct->setEnabled(!currentColor.isEmpty());
+        connect(clearColorAct, &QAction::triggered, this, [this, sheetId] { clearSheetTabColor(sheetId); });
+        menu.addSeparator();
+        auto *hideAct = menu.addAction(tr("Hide sheet"));
+        hideAct->setEnabled(visibleSheetCount() > 1);
+        connect(hideAct, &QAction::triggered, this, [this, sheetId] { hideSheetById(sheetId); });
+    }
+    auto *unhideAct = menu.addAction(UiIcons::icon(QStringLiteral("eye")), tr("Unhide sheet…"));
+    unhideAct->setEnabled(editable && hiddenSheetCount() > 0);
+    connect(unhideAct, &QAction::triggered, this, &MainWindow::unhideSheetDialog);
+    menu.exec(m_tabs->mapToGlobal(pos));
 }
 
 void MainWindow::showLargeStructureProgress(const QString &phase) {
@@ -4858,7 +5638,7 @@ void MainWindow::restartService() {
 }
 
 void MainWindow::setBusy(bool busy, const QString &message) {
-    busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_largeStructurePending;
+    busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_mergeDiscardReview || m_largeStructurePending;
     if(busy){finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(false);cancelExternalReferencePick();cancelFormatPainter();cancelChartPick();}
     m_busy = busy || m_releasing;
     if(m_busy){clearFindResults();++m_navigationGeneration;m_navigationExtending=false;}
@@ -4906,6 +5686,7 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     if (!message.isEmpty()) m_status->setText(m_releasing ? "Closing workbook…" : message);
     updateCommandBandInfo();
     updateStatusPillTone();
+    updateSheetTabActions();
     queueSummary();updateListSummary();updateChartActions();
 }
 
@@ -4962,9 +5743,18 @@ void MainWindow::syncSource() {
 }
 
 QJsonObject MainWindow::enterDestination(const QModelIndex &index, int direction, bool horizontal) const {
+    if (!index.isValid()) return {};
+    if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto nextCell = m_sheetGeometry.stepCell(
+            index.row() + 1, index.column() + 1,
+            horizontal ? 0 : direction, horizontal ? direction : 0,
+            m_model->rowCount(), m_model->columnCount(), &m_presentation);
+        return {{"workbook", m_info.value("id")}, {"sheet", m_model->sheet()},
+                {"row", nextCell.first}, {"col", nextCell.second}};
+    }
     const auto next=m_model->index(index.row()+(horizontal?0:direction),index.column()+(horizontal?direction:0));
-    if (!index.isValid() || !next.isValid()) return {};
-    return {{"workbook",m_info["id"]},{"sheet",m_model->sheet()},
+    if (!next.isValid()) return {};
+    return {{"workbook",m_info.value("id")},{"sheet",m_model->sheet()},
             {"row",m_model->sourceRow(next.row())+1},{"col",next.column()+1}};
 }
 
@@ -5014,9 +5804,15 @@ void MainWindow::submitDraft(bool advance, int direction) {
     }
     clearFormulaPointSession(true);
     m_recoveredDraft=m_draftTarget; m_recoveredDraft["source"]=m_source->text(); m_recoveredDraft["needs_review"]=false;
-    auto cell = QJsonObject{{"row",draft["row"]},{"col",draft["col"]}};
+    int targetRow1 = draft["row"].toInt(), targetCol1 = draft["col"].toInt();
     const bool sameSheet = (draft["sheet"].toString() == m_model->sheet());
-    const auto index=sameSheet ? m_model->index(m_model->viewRow(draft["row"].toInt()-1),draft["col"].toInt()-1) : QModelIndex{};
+    if (sameSheet && !m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto anchor = m_sheetGeometry.anchorFor(targetRow1, targetCol1);
+        targetRow1 = anchor.first;
+        targetCol1 = anchor.second;
+    }
+    auto cell = QJsonObject{{"row",targetRow1},{"col",targetCol1}};
+    const auto index=sameSheet ? m_model->index(m_model->viewRow(targetRow1-1),targetCol1-1) : QModelIndex{};
     const auto original=sameSheet ? m_model->cell(index) : QJsonObject{};
     const auto inputKind=draft["input_kind"].toString("auto");
     const bool sameSource=sameSheet && m_model->sourceReady(index) && source==original["source"].toString();
@@ -5037,6 +5833,8 @@ void MainWindow::submitDraft(bool advance, int direction) {
         }
         m_model->bind(m_info["id"].toString(), originSheet, m_info["state"].toString(), m_info["readonly"].toBool());
         restoreViewState();
+        fetchSheetGeometry();
+        updateSheetTabActions();
     }
     submit({{"action","edit"},{"label","Edit cell"},{"cells",QJsonArray{cell}},
             {"workbook",draft["workbook"]},{"sheet",draft["sheet"]},{"expected_state",draft["state"]}});
@@ -5094,9 +5892,11 @@ void MainWindow::restoreRecoveredDraft() {
     }
     const auto target=m_model->index(m_recoveredDraft["row"].toInt()-1,m_recoveredDraft["col"].toInt()-1);
     if (!target.isValid()) { retainUnavailable(); issue("The recovered draft target is unavailable; the draft remains retained."); return; }
-    if(m_hiddenRows.contains(target.row()) || m_hiddenColumns.contains(target.column())) {
-        m_hiddenRows.remove(target.row()); m_hiddenColumns.remove(target.column());
-        applyVisibility(); saveViewState(); issue("Shown the recovered draft's original row and column for review.");
+    if(m_presentation.isRowHidden(target.row()) || m_presentation.isColumnHidden(target.column())) {
+        m_presentation.unhideRow(target.row()); m_presentation.unhideColumn(target.column());
+        syncPresentationMirrors();
+        applyVisibility(); saveViewState(); scheduleNativePresentationCommit();
+        issue("Shown the recovered draft's original row and column for review.");
     }
     {
         QSignalBlocker blocker(m_grid->selectionModel()); m_grid->setCurrentIndex(target); m_grid->scrollTo(target);
@@ -5147,6 +5947,8 @@ void MainWindow::changeSheet(int index) {
             QScopedValueRollback<bool> switching(m_changingSheet, true);
             m_model->bind(m_info["id"].toString(), targetSheetId, m_info["state"].toString(), m_info["readonly"].toBool());
             restoreViewState();
+            fetchSheetGeometry();
+            updateSheetTabActions();
         }
         {
             QSignalBlocker block(m_grid->selectionModel());
@@ -5186,6 +5988,8 @@ void MainWindow::changeSheet(int index) {
         QScopedValueRollback switching(m_changingSheet,true);
         m_model->bind(m_info["id"].toString(), m_tabs->tabData(index).toString(), m_info["state"].toString(), m_info["readonly"].toBool());
         restoreViewState();
+        fetchSheetGeometry();
+        updateSheetTabActions();
     }
     m_grid->setCurrentIndex(m_model->index(0, 0)); syncSource();
     updateNavigatorSnapshot();
@@ -5286,12 +6090,14 @@ void MainWindow::clearCells(const QString &mode) {
     auto command=targetContext(range); QJsonArray cells;
     for(int row=range["r1"].toInt();row<=range["r2"].toInt();++row)
         for(int col=range["c1"].toInt();col<=range["c2"].toInt();++col) {
+            if(!m_model->projected() && m_sheetGeometry.isCovered(row,col)) continue;
             QJsonObject item{{"row",row},{"col",col}};
             if(mode=="all") item["clear"]=true;
             else if(mode=="formats") {item["style"]=QJsonObject{};item["replace_style"]=true;}
             else item["clear_input"]=true;
             cells.append(item);
         }
+    if(cells.isEmpty()) return;
     command["action"]="edit";command["cells"]=cells;
     command["label"]=mode=="all"?tr("Clear all"):mode=="formats"?tr("Clear formatting"):tr("Clear contents");
     submit(command);
@@ -5425,7 +6231,14 @@ bool MainWindow::formatPainterMouseEvent(QObject *object,QEvent *event) {
     if(!cell.isValid() || m_busy || m_unknown || m_info["readonly"].toBool() || m_model->projected() || !matchesTarget(destination) || origin["workbook"]!=m_info["id"] || origin["expected_state"]!=m_info["state"] || navigation!=m_navigationGeneration || m_source->isModified() || m_address->isModified() || editor){issue("Format painter inputs changed. No formatting applied.");return true;}
     const int r1=qMin(anchor.y(),cell.row()+1),c1=qMin(anchor.x(),cell.column()+1);int r2=qMax(anchor.y(),cell.row()+1),c2=qMax(anchor.x(),cell.column()+1);
     if(r1==r2 && c1==c2){r2+=rows.size()-1;c2+=rows.first().toArray().size()-1;}
-    const auto edits=formatPainterEdits(rows,r1,c1,r2,c2);if(edits.isEmpty() || intersectsHidden(r1,c1,r2,c2)){issue("Choose a visible in-grid destination of at most 10,000 cells, with exact multiples of the copied pattern. No formatting applied.");return true;}
+    const auto rawEdits=formatPainterEdits(rows,r1,c1,r2,c2);if(rawEdits.isEmpty() || intersectsHidden(r1,c1,r2,c2)){issue("Choose a visible in-grid destination of at most 10,000 cells, with exact multiples of the copied pattern. No formatting applied.");return true;}
+    QJsonArray edits;
+    for(const auto &val:rawEdits) {
+        const auto item=val.toObject();
+        if(!m_model->projected() && m_sheetGeometry.isCovered(item["row"].toInt(),item["col"].toInt())) continue;
+        edits.append(item);
+    }
+    if(edits.isEmpty()) return true;
     auto command=destination;command["action"]="edit";command["cells"]=edits;command["label"]="Paint cell formatting";
     if(QJsonDocument(command).toJson(QJsonDocument::Compact).size()>4*1024*1024-4096){issue("Formatting request exceeds the ordinary request budget. Choose a smaller destination.");return true;}
     submit(command);return true;
@@ -5645,8 +6458,11 @@ void MainWindow::format(const QJsonObject &style, QJsonObject target, bool repla
     }
     QJsonArray edits;
     for (int row = target["r1"].toInt(); row <= target["r2"].toInt(); ++row)
-        for (int col = target["c1"].toInt(); col <= target["c2"].toInt(); ++col)
+        for (int col = target["c1"].toInt(); col <= target["c2"].toInt(); ++col) {
+            if (!m_model->projected() && m_sheetGeometry.isCovered(row, col)) continue;
             edits.append(QJsonObject{{"row", row}, {"col", col}, {"style", style}, {"replace_style",replaceStyle}});
+        }
+    if (edits.isEmpty()) return;
     target["action"]="edit"; target["label"]="Format cells"; target["cells"]=edits; submit(target);
 }
 
@@ -5701,6 +6517,9 @@ void MainWindow::copy(bool cut) {
         QJsonObject payload{{"rows", rows}, {"origin_row", range["r1"]}, {"origin_col", range["c1"]},
                             {"r1",range["r1"]},{"c1",range["c1"]},{"r2",range["r2"]},{"c2",range["c2"]},
                             {"cut",cut},{"cut_state",result["state"]},{"source_workbook",sourceWorkbook},{"source_sheet",range["sheet"]}};
+        if (result.contains("merges") && result["merges"].isArray() && !result["merges"].toArray().isEmpty()) {
+            payload["merges"] = result["merges"].toArray();
+        }
         mime->setData("application/x-datahorizon-cells", QJsonDocument(payload).toJson(QJsonDocument::Compact));
         QApplication::clipboard()->setMimeData(mime);
         if(cut) m_status->setText("Cut pending • Source retained until a managed paste commits • References follow moved cells");
@@ -5717,8 +6536,16 @@ QJsonObject MainWindow::listValuesRequest(bool selectionOnly) {
         request["view_r1"]=range.top()+1;request["view_r2"]=range.bottom()+1;request["select_c1"]=range.left()+1;request["select_c2"]=range.right()+1;
     }
     QJsonArray rows,columns;
-    for(int row:m_hiddenRows)if(row+1>=spec["r1"].toInt() && row+1<=spec["r2"].toInt())rows.append(row+1);
-    for(int col:m_hiddenColumns)if(col+1>=spec["c1"].toInt() && col+1<=spec["c2"].toInt())columns.append(col+1);
+    const int specR1=spec["r1"].toInt()-1, specR2=spec["r2"].toInt()-1;
+    const int specC1=spec["c1"].toInt()-1, specC2=spec["c2"].toInt()-1;
+    for(const IndexRange &rng:m_presentation.hiddenRowRanges) {
+        const int s=qMax(rng.start,specR1), e=qMin(rng.end,specR2);
+        for(int row=s;row<=e;++row) rows.append(row+1);
+    }
+    for(const IndexRange &rng:m_presentation.hiddenColumnRanges) {
+        const int s=qMax(rng.start,specC1), e=qMin(rng.end,specC2);
+        for(int col=s;col<=e;++col) columns.append(col+1);
+    }
     request["exclude_rows"]=rows;request["exclude_columns"]=columns;return request;
 }
 
@@ -5773,6 +6600,7 @@ void MainWindow::paste(bool valuesOnly, bool formatsOnly) {
     }
     const int row=command["row"].toInt(),col=command["col"].toInt();
     if(intersectsHidden(row,col,row+rows-1,col+cols-1)) {issue("Show hidden rows and columns in the paste destination first."); return;}
+    if(valuesOnly) command.remove("merges");
     command["mode"] = valuesOnly ? "values" : formatsOnly ? "formats" : "all"; submit(command);
 }
 
@@ -6144,7 +6972,7 @@ void MainWindow::applyList() {
         if(m_info["id"].toString()!=workbook || m_model->sheet()!=sheet || m_client->url()!=service)return;
         if (!error.isEmpty() || result["state"] != m_info["state"]) {
             const bool stale=error.isEmpty();m_listSpec={};
-            m_model->bind(m_info["id"].toString(),sheet,m_info["state"].toString(),m_info["readonly"].toBool());restoreViewState();
+            m_model->bind(m_info["id"].toString(),sheet,m_info["state"].toString(),m_info["readonly"].toBool());restoreViewState();fetchSheetGeometry();
             m_grid->setCurrentIndex(m_model->index(qMax(0,selectedRow),selectedColumn));setBusy(false,"List not applied • Source sheet");
             issue(stale?"List inputs changed. Refreshing source data; review the scope again.":error);
             if(stale)refresh();else emit workbookReady();return;
@@ -6267,7 +7095,12 @@ void MainWindow::navigateTrace(const QJsonObject &target,const QJsonObject &scop
         if(!error.isEmpty() || info["id"]!=scope["workbook"] || info["state"]!=scope["expected_state"] || !validTraceTarget(target,info["sheets"].toArray())){issue(error.isEmpty()?"Trace results expired. Refresh and trace again.":error);return;}
         int tab=-1;for(int i=0;i<m_tabs->count();++i)if(m_tabs->tabData(i).toString()==target["sheet"].toString())tab=i;if(tab<0){issue("Trace target sheet is unavailable. Refresh and trace again.");return;}
         m_tabs->setCurrentIndex(tab);if(m_model->sheet()!=target["sheet"].toString())return;
-        const int row=target["r1"].toInt()-1,col=target["c1"].toInt()-1;const bool rowShown=m_hiddenRows.remove(row),columnShown=m_hiddenColumns.remove(col);if(rowShown || columnShown){applyVisibility();saveViewState();}
+        const int row=target["r1"].toInt()-1,col=target["c1"].toInt()-1;
+        const bool rowShown=m_presentation.isRowHidden(row), columnShown=m_presentation.isColumnHidden(col);
+        if(rowShown || columnShown){
+            m_presentation.unhideRow(row); m_presentation.unhideColumn(col);
+            syncPresentationMirrors(); applyVisibility(); saveViewState(); scheduleNativePresentationCommit();
+        }
         const auto cell=m_model->index(row,col);m_grid->setCurrentIndex(cell);m_grid->selectionModel()->select(cell,QItemSelectionModel::ClearAndSelect);m_grid->scrollTo(cell);m_frozenTop->focusCurrent();m_status->setText(tr("Trace target %1!%2 • Showing the first cell").arg(target["sheet_name"].toString(),target["address"].toString()));
     },false);
 }
@@ -6360,6 +7193,9 @@ void MainWindow::findDialog(bool replace) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+    if (m_presentationCommitTimer) m_presentationCommitTimer->stop();
+    m_presentationDirty = false;
+    m_headerResizeDirty = false;
     if(m_allowJobClose){
         if(!m_workspace->resolveDrafts()){m_allowJobClose=false;event->ignore();return;}
         stopCalculationStatusPolling(false);
@@ -6578,6 +7414,75 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
                 return true;
             }
             m_source->setModified(false); clearRecoveredDraft(); clearFormulaPointSession(true); syncSource(); m_frozenTop->focusCurrent(); return true;
+        }
+    }
+    if(m_headerResizeDirty && (event->type()==QEvent::WindowDeactivate || event->type()==QEvent::UngrabMouse)) {
+        m_headerResizeDirty=false;
+        saveViewState();
+        scheduleNativePresentationCommit();
+    }
+    if(event->type()==QEvent::MouseButtonRelease && m_headerResizeDirty
+        && static_cast<QMouseEvent *>(event)->button()==Qt::LeftButton) {
+        QList<QTableView *> views;
+        if(m_frozenTop) views=m_frozenTop->views();
+        if(m_grid) views.append(m_grid);
+        for(auto *v:views) {
+            if(v && (object==v->horizontalHeader()->viewport() || object==v->verticalHeader()->viewport())) {
+                m_headerResizeDirty=false;
+                saveViewState();
+                scheduleNativePresentationCommit();
+                break;
+            }
+        }
+    }
+    if(object==m_grid && event->type()==QEvent::KeyPress && !m_model->projected() && !m_sheetGeometry.isEmpty()
+        && (!m_frozenTop || (!m_frozenTop->active() && !m_frozenTop->columnActive())) && !activeCellEditor()) {
+        const auto *key=static_cast<QKeyEvent *>(event);
+        if(!(key->modifiers() & ~Qt::ShiftModifier)) {
+            int dr=0, dc=0;
+            const bool tab=(key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab);
+            if(tab) dc=(key->key()==Qt::Key_Backtab || key->modifiers().testFlag(Qt::ShiftModifier))?-1:1;
+            else if(key->key()==Qt::Key_Down) dr=1;
+            else if(key->key()==Qt::Key_Up) dr=-1;
+            else if(key->key()==Qt::Key_Right) dc=1;
+            else if(key->key()==Qt::Key_Left) dc=-1;
+            if(dr!=0 || dc!=0) {
+                const auto cur=m_grid->currentIndex();
+                const bool extend=!tab && key->modifiers().testFlag(Qt::ShiftModifier);
+                if(cur.isValid() && m_sheetGeometry.mergeContaining(cur.row()+1,cur.column()+1).has_value()) {
+                    if(!extend) {
+                        const auto nextCell=m_sheetGeometry.stepCell(cur.row()+1,cur.column()+1,dr,dc,m_model->rowCount(),m_model->columnCount(),&m_presentation);
+                        const auto nextIdx=m_model->index(nextCell.first-1,nextCell.second-1);
+                        if(nextIdx.isValid()) {
+                            m_grid->setCurrentIndex(nextIdx);
+                            m_grid->scrollTo(nextIdx);
+                            return true;
+                        }
+                    } else {
+                        const auto nextCell=m_sheetGeometry.stepExtend(cur.row()+1,cur.column()+1,dr,dc,m_model->rowCount(),m_model->columnCount(),&m_presentation);
+                        const auto nextIdx=m_model->index(nextCell.first-1,nextCell.second-1);
+                        if(nextIdx.isValid() && nextIdx!=cur) {
+                            auto *sel=m_grid->selectionModel();
+                            const auto ranges=sel->selection();
+                            int ar=cur.row(), ac=cur.column();
+                            if(ranges.size()==1) {
+                                const auto &r=ranges.first();
+                                ar=(cur.row()==r.top())?r.bottom():r.top();
+                                ac=(cur.column()==r.left())?r.right():r.left();
+                            }
+                            const MergeRange exp=m_sheetGeometry.expandSelection(
+                                qMin(ar,nextIdx.row())+1, qMin(ac,nextIdx.column())+1,
+                                qMax(ar,nextIdx.row())+1, qMax(ac,nextIdx.column())+1);
+                            QScopedValueRollback<bool> norm(m_normalizingMergeSelection,true);
+                            sel->setCurrentIndex(nextIdx, QItemSelectionModel::NoUpdate);
+                            sel->select(QItemSelection(m_model->index(exp.r1-1,exp.c1-1),m_model->index(exp.r2-1,exp.c2-1)),
+                                        QItemSelectionModel::ClearAndSelect);
+                            m_grid->scrollTo(nextIdx);
+                            return true;
+                        }
+                    }
+                }
+            }
         }
     }
     return QMainWindow::eventFilter(object, event);

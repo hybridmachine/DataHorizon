@@ -43,6 +43,7 @@ include(CTest)
 add_library(datahorizon_desktop STATIC
     desktop/restclient.cpp desktop/restclient.h desktop/servicepaths.cpp desktop/servicepaths.h
     desktop/sheetmodel.cpp desktop/sheetmodel.h desktop/viewportcalculations.h
+    desktop/sheetgeometry.cpp desktop/sheetgeometry.h
     desktop/mainwindow.cpp desktop/mainwindow.h desktop/frozentoprow.h desktop/conversionreportview.h desktop/englishplurals.h)
 target_sources(datahorizon_desktop PRIVATE desktop/relationalworkbench.cpp desktop/relationalworkbench.h)
 target_sources(datahorizon_desktop PRIVATE desktop/tablerecordeditor.cpp desktop/recordinputdialog.h)
@@ -95,6 +96,7 @@ qt_add_resources(datahorizon_desktop modern_ui_icons
         desktop/icons/ui/import_file.svg
         desktop/icons/ui/issues.svg
         desktop/icons/ui/jobs.svg
+        desktop/icons/ui/merge_cells.svg
         desktop/icons/ui/names.svg
         desktop/icons/ui/new_book.svg
         desktop/icons/ui/open_book.svg
@@ -120,6 +122,7 @@ qt_add_resources(datahorizon_desktop modern_ui_icons
         desktop/icons/ui/trace_dep.svg
         desktop/icons/ui/trace_prec.svg
         desktop/icons/ui/undo.svg
+        desktop/icons/ui/unmerge_cells.svg
         desktop/icons/ui/wrap.svg)
 target_link_libraries(datahorizon_desktop PUBLIC Qt6::Widgets Qt6::Network Qt6::Svg)
 target_include_directories(datahorizon_desktop PUBLIC desktop)
@@ -228,6 +231,10 @@ if(BUILD_TESTING)
     target_link_libraries(function_helper_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME function_helper COMMAND function_helper_tests -o function-helper-tests.txt,txt)
     set_tests_properties(function_helper PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-function-helper.ini" TIMEOUT 180)
+    add_executable(geometry_desktop_tests tests/test_geometry_desktop.cpp)
+    target_link_libraries(geometry_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    add_test(NAME geometry_desktop COMMAND geometry_desktop_tests -o geometry-desktop-tests.txt,txt)
+    set_tests_properties(geometry_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-geometry-desktop.ini" TIMEOUT 300)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

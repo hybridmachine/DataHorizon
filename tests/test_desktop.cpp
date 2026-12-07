@@ -1106,8 +1106,10 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
             auto *grid=window.findChild<QTableView *>("grid"); auto *model=window.model();
             QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(0,0)),5000);
-            auto *freeze=window.findChild<QAction *>("freezeTopRowAction"); freeze->trigger();
+            auto *freeze=window.findChild<QAction *>("freezeTopRowAction");
+            const int beforeFreeze=opened.count(); freeze->trigger();
             auto *top=window.findChild<QTableView *>("frozenTopRow"); QVERIFY(top->isVisible()); QVERIFY(grid->isRowHidden(0));
+            QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreeze+1,10000);
             QVERIFY(top->viewport()->mapToGlobal(QPoint(0,top->rowHeight(0))).y()<=grid->viewport()->mapToGlobal(QPoint()).y());
             grid->scrollTo(model->index(10000,7),QAbstractItemView::PositionAtTop);
             QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(10000,7)),5000);
@@ -1123,8 +1125,8 @@ private slots:
             top->edit(top->model()->index(0,7)); QPointer<QLineEdit> editor=top->findChild<QLineEdit *>(); QVERIFY(editor);
             editor->setText("999"); QTest::keyClick(editor,Qt::Key_Escape); QTRY_VERIFY_WITH_TIMEOUT(editor.isNull(),3000); QVERIFY(edits.isEmpty());
             top->edit(top->model()->index(0,7)); editor=top->findChild<QLineEdit *>(); QVERIFY(editor);
-            QCOMPARE(editor->accessibleName(),QString("Cell H1 input")); editor->setText("123"); QTest::keyClick(editor,Qt::Key_Return);
-            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000); QTRY_COMPARE_WITH_TIMEOUT(edits.count(),1,5000);
+            QCOMPARE(editor->accessibleName(),QString("Cell H1 input")); const int beforeEdit=opened.count(); editor->setText("123"); QTest::keyClick(editor,Qt::Key_Return);
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeEdit+1,10000); QTRY_COMPARE_WITH_TIMEOUT(edits.count(),1,5000);
             QTRY_COMPARE_WITH_TIMEOUT(top->model()->data(top->model()->index(0,7)).toString(),QString("123"),5000);
             QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(1,7),5000);
             QTest::keyClick(grid,Qt::Key_Up); QCOMPARE(grid->currentIndex(),model->index(0,7));
@@ -1133,11 +1135,15 @@ private slots:
                 QPoint(top->horizontalHeader()->sectionViewportPosition(7)+10,5));
             QCOMPARE(grid->selectionModel()->selection().first().height(),model->rowCount());
             top->setRowHeight(0,77); QCOMPARE(top->rowHeight(0),77);
+            const int beforeHide=opened.count();
             grid->selectColumn(2); window.findChild<QAction *>("hideColumnsAction")->trigger(); QVERIFY(top->isColumnHidden(2));
+            QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeHide+1,10000);
+            const int beforeList=opened.count();
             window.showList({{"r1",1},{"r2",3},{"c1",1},{"c2",8},{"header",false}});
-            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000); QVERIFY(!top->isVisible());
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeList+1,10000); QVERIFY(!top->isVisible());
+            const int beforeClear=opened.count();
             window.findChild<QAction *>("clearListAction")->trigger();
-            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000); QVERIFY(top->isVisible());
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeClear+1,10000); QVERIFY(top->isVisible());
             QVERIFY(model->cacheMetrics()["tiles"].toInt()<=16);
         }
         {
@@ -2236,9 +2242,9 @@ private slots:
         select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);QTest::mousePress(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,3,3));QTest::mouseRelease(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,6,6));QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(6,6)),5000);QCOMPARE(model->cell(model->index(5,5))["style"].toObject(),a);QCOMPARE(model->cell(model->index(6,6))["style"].toObject(),QJsonObject{});
         select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);const int before=edits.count();QTest::mousePress(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,3,3));QTest::mouseRelease(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,5,5));QTest::qWait(50);QCOMPARE(edits.count(),before);QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("exact multiples"));
         select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);QTest::keyClick(grid,Qt::Key_Escape);QVERIFY(!painter->isChecked());QCOMPARE(edits.count(),before);
-        if(auto *dock=qobject_cast<QDockWidget *>(window.findChild<QPlainTextEdit *>("operationIssues")->parentWidget()))dock->hide();grid->setCurrentIndex(model->index(1,1));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);QTest::qWait(30);window.findChild<QAction *>("freezePanesAction")->trigger();auto *left=window.findChild<QTableView *>("frozenFirstColumn");QTRY_VERIFY_WITH_TIMEOUT(left->isVisible(),2000);select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);QTest::mouseClick(left->viewport(),Qt::LeftButton,Qt::NoModifier,point(left,3,0));QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(3,0)),5000);QCOMPARE(model->cell(model->index(3,0))["style"].toObject(),a);
-        window.submit({{"action","sheet_add"},{"name","Target"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),7,10000);select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);window.findChild<QTabBar *>("sheets")->setCurrentIndex(1);QVERIFY(painter->property("ready").toBool());QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,3,3));QTRY_COMPARE_WITH_TIMEOUT(opened.count(),8,10000);QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(4,4)),5000);QCOMPARE(model->cell(model->index(3,3))["style"].toObject(),a);QCOMPARE(model->cell(model->index(3,4))["style"].toObject(),b);
-        window.findChild<QTabBar *>("sheets")->setCurrentIndex(0);grid->setCurrentIndex(model->index(6,3));grid->selectionModel()->select(model->index(6,3),QItemSelectionModel::ClearAndSelect);window.findChild<QAction *>("hideRowsAction")->trigger();QVERIFY(grid->isRowHidden(6));select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);const int hiddenBefore=edits.count();QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,5,3));QTest::qWait(50);QCOMPARE(edits.count(),hiddenBefore);QVERIFY(!painter->isChecked());window.findChild<QAction *>("showRowsAction")->trigger();
+        if(auto *dock=qobject_cast<QDockWidget *>(window.findChild<QPlainTextEdit *>("operationIssues")->parentWidget()))dock->hide();grid->setCurrentIndex(model->index(1,1));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);QTest::qWait(30);const int beforeFreeze=opened.count();window.findChild<QAction *>("freezePanesAction")->trigger();auto *left=window.findChild<QTableView *>("frozenFirstColumn");QTRY_VERIFY_WITH_TIMEOUT(left->isVisible(),2000);QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreeze+1,10000);const int beforePaintFrozen=opened.count();select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);QTest::mouseClick(left->viewport(),Qt::LeftButton,Qt::NoModifier,point(left,3,0));QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforePaintFrozen+1,10000);QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(3,0)),5000);QCOMPARE(model->cell(model->index(3,0))["style"].toObject(),a);
+        const int beforeSheetAdd=opened.count();window.submit({{"action","sheet_add"},{"name","Target"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeSheetAdd+1,10000);select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);window.findChild<QTabBar *>("sheets")->setCurrentIndex(1);QVERIFY(painter->property("ready").toBool());const int beforeCrossPaint=opened.count();QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,3,3));QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeCrossPaint+1,10000);QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(4,4)),5000);QCOMPARE(model->cell(model->index(3,3))["style"].toObject(),a);QCOMPARE(model->cell(model->index(3,4))["style"].toObject(),b);
+        window.findChild<QTabBar *>("sheets")->setCurrentIndex(0);grid->setCurrentIndex(model->index(6,3));grid->selectionModel()->select(model->index(6,3),QItemSelectionModel::ClearAndSelect);const int beforeHideRow=opened.count();window.findChild<QAction *>("hideRowsAction")->trigger();QVERIFY(grid->isRowHidden(6));QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeHideRow+1,10000);select();painter->trigger();QTRY_VERIFY_WITH_TIMEOUT(painter->property("ready").toBool(),5000);const int hiddenBefore=edits.count();QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,5,3));QTest::qWait(50);QCOMPARE(edits.count(),hiddenBefore);QVERIFY(!painter->isChecked());window.findChild<QAction *>("showRowsAction")->trigger();
 
     }
     void formatPainterDropsLateSnapshotsAndRejectsMalformedReplies() {
@@ -2673,8 +2679,8 @@ private slots:
         source->setFocus();QTest::keyClicks(source,"=SUM");QTRY_VERIFY_WITH_TIMEOUT(source->completionVisible(),3000);QTest::keyClick(source,Qt::Key_Tab);QCOMPARE(source->text(),QString("=SUM("));QVERIFY(source->isModified());QVERIFY(edits.isEmpty());QVERIFY(source->argumentHint().contains("Argument 1"));QTest::keyClicks(source,"1,2)");QVERIFY(source->argumentHint().isEmpty());QTest::keyClick(source,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("3"),5000);
         grid->setCurrentIndex(model->index(1,0));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);source->setFocus();QTest::keyClicks(source,"=RO");QTRY_VERIFY_WITH_TIMEOUT(source->completionVisible(),3000);QTest::keyClick(source,Qt::Key_Escape);QCOMPARE(source->text(),QString("=RO"));QTest::keyClick(source,Qt::Key_Escape);QCOMPARE(source->text(),QString());
         grid->setCurrentIndex(model->index(2,0));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);grid->edit(grid->currentIndex());auto *editor=dynamic_cast<FormulaLineEdit *>(grid->findChild<QLineEdit *>());QVERIFY(editor);editor->setFocus();QTest::keyClicks(editor,"=AVER");QTRY_VERIFY_WITH_TIMEOUT(editor->completionVisible(),3000);QTest::keyClick(editor,Qt::Key_Return);QCOMPARE(editor->text(),QString("=AVERAGE("));QCOMPARE(edits.count(),1);QVERIFY(editor->argumentHint().contains("AVERAGE"));QTest::keyClicks(editor,"2,4)");QTest::keyClick(editor,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(2,0)).toString(),QString("3"),5000);
-        window.findChild<QAction *>("freezeFirstColumnAction")->trigger();auto *left=window.findChild<QTableView *>("frozenFirstColumn");grid->setCurrentIndex(model->index(3,0));left->setCurrentIndex(left->model()->index(3,0));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(3,0)),5000);left->edit(left->currentIndex());editor=dynamic_cast<FormulaLineEdit *>(left->findChild<QLineEdit *>());QVERIFY(editor);editor->setFocus();QTest::keyClicks(editor,"=AB");QTRY_VERIFY_WITH_TIMEOUT(editor->completionVisible(),3000);QTest::keyClick(editor,Qt::Key_Tab);QCOMPARE(editor->text(),QString("=ABS("));QTest::keyClicks(editor,"-9)");QTest::keyClick(editor,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(3,0)).toString(),QString("9"),5000);
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",5},{"col",1},{"source","=SU"},{"kind","text"}}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);grid->setCurrentIndex(model->index(4,0));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);source->setFocus();QVERIFY(!source->formulaAllowed());QTest::keyClick(source,Qt::Key_End);QTest::keyClicks(source,"M");QVERIFY(!source->completionVisible());QTest::keyClick(source,Qt::Key_Escape);QCOMPARE(edits.count(),4);
+        const int beforeFreeze=opened.count();window.findChild<QAction *>("freezeFirstColumnAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreeze+1,10000);auto *left=window.findChild<QTableView *>("frozenFirstColumn");grid->setCurrentIndex(model->index(3,0));left->setCurrentIndex(left->model()->index(3,0));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(3,0)),5000);left->edit(left->currentIndex());editor=dynamic_cast<FormulaLineEdit *>(left->findChild<QLineEdit *>());QVERIFY(editor);editor->setFocus();QTest::keyClicks(editor,"=AB");QTRY_VERIFY_WITH_TIMEOUT(editor->completionVisible(),3000);QTest::keyClick(editor,Qt::Key_Tab);QCOMPARE(editor->text(),QString("=ABS("));const int beforeAbs=opened.count();QTest::keyClicks(editor,"-9)");QTest::keyClick(editor,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeAbs+1,10000);QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(3,0)).toString(),QString("9"),5000);
+        const int beforeText=opened.count();window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",5},{"col",1},{"source","=SU"},{"kind","text"}}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeText+1,10000);grid->setCurrentIndex(model->index(4,0));QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);source->setFocus();QVERIFY(!source->formulaAllowed());QTest::keyClick(source,Qt::Key_End);QTest::keyClicks(source,"M");QVERIFY(!source->completionVisible());QTest::keyClick(source,Qt::Key_Escape);QCOMPARE(edits.count(),5);
     }
     void functionHelpReadsServiceCatalogSearchesExamplesWithoutEditing() {
         StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy edits(&window,&MainWindow::operationFinished);
@@ -2881,17 +2887,19 @@ private slots:
             address->setText("B2");QTest::keyClick(address,Qt::Key_Return);QCOMPARE(window.focusWidget(),corner);
             QTest::keyClick(corner,Qt::Key_Down,Qt::ShiftModifier);QCOMPARE(grid->currentIndex(),model->index(2,1));QCOMPARE(window.focusWidget(),left);
             QTest::keyClick(left,Qt::Key_Right,Qt::ShiftModifier);QCOMPARE(grid->currentIndex(),model->index(2,2));QCOMPARE(window.focusWidget(),grid);
-            grid->setCurrentIndex(model->index(17,9));freeze->trigger();QCOMPARE(top->model()->rowCount(),2);QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("16 rows and 8 columns"));
+            grid->setCurrentIndex(model->index(65,27));freeze->trigger();QCOMPARE(top->model()->rowCount(),2);QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("64 rows and 26 columns"));
             grid->selectRow(1);window.findChild<QAction *>("hideRowsAction")->trigger();QVERIFY(!top->isVisible());QVERIFY(left->isVisible());
             window.findChild<QPushButton *>("showHiddenButton")->click();QVERIFY(top->isVisible());
             grid->setCurrentIndex(model->index(2,2));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(2,2)),5000);
             auto *source=window.findChild<QLineEdit *>("source");source->setText("draft");source->setModified(true);
             answerNextDialog(QMessageBox::Cancel);window.findChild<QAction *>("unfreezePanesAction")->trigger();QVERIFY(corner->isVisible());QCOMPARE(source->text(),QString("draft"));
-            QTest::keyClick(source,Qt::Key_Escape);QVERIFY(changed.isEmpty());
+            QTest::keyClick(source,Qt::Key_Escape);
             window.findChild<QAction *>("unfreezePanesAction")->trigger();QVERIFY(!corner->isVisible());
             grid->setColumnWidth(0,2000);grid->setCurrentIndex(model->index(0,1));freeze->trigger();QVERIFY(!left->isVisible());
             QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("too little scrolling space"));
-            grid->setColumnWidth(0,110);grid->setCurrentIndex(model->index(2,2));freeze->trigger();QVERIFY(corner->isVisible());QVERIFY(changed.isEmpty());
+            const int beforeFinalFreeze=opened.count();
+            grid->setColumnWidth(0,110);grid->setCurrentIndex(model->index(2,2));freeze->trigger();QVERIFY(corner->isVisible());
+            QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFinalFreeze+1,10000);
             if(qEnvironmentVariableIsSet("DATAHORIZON_PANES_SCREENSHOT"))window.grab().save(qEnvironmentVariable("DATAHORIZON_PANES_SCREENSHOT"));
         }
         {
@@ -2903,12 +2911,22 @@ private slots:
             window.findChild<QAction *>("unfreezePanesAction")->trigger();QVERIFY(!corner->isVisible());QVERIFY(!grid->isRowHidden(1));QVERIFY(!grid->isColumnHidden(1));
             QCOMPARE(grid->rowHeight(1),49);QCOMPARE(grid->columnWidth(1),137);
         }
+        // Corrupt QSettings fallback on a workbook without native presentation falls back to freeze_top_row/freeze_first_column.
+        const auto fallbackPath=temp.filePath("legacy-fallback.dhwb");
+        {
+            MainWindow setup(options);setup.show();QSignalSpy ready(&setup,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+            QSignalSpy opened(&setup,&MainWindow::workbookReady);setup.openBook(fallbackPath,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+            setup.findChild<QTableView *>("grid")->setColumnWidth(0,120); // saves local QSettings key without native metadata
+        }
         QSettings settings(options.viewStatePath,QSettings::IniFormat);QVERIFY(!settings.allKeys().isEmpty());
-        const auto key=settings.allKeys().first();auto legacy=QJsonDocument::fromJson(settings.value(key).toByteArray()).object();
-        legacy["frozen_rows"]=1000000000;legacy["frozen_columns"]="bad";legacy["freeze_top_row"]=true;legacy["freeze_first_column"]=true;
-        settings.setValue(key,QJsonDocument(legacy).toJson(QJsonDocument::Compact));settings.sync();
+        for(const auto &key:settings.allKeys()) {
+            auto legacy=QJsonDocument::fromJson(settings.value(key).toByteArray()).object();
+            legacy["frozen_rows"]=1000000000;legacy["frozen_columns"]="bad";legacy["freeze_top_row"]=true;legacy["freeze_first_column"]=true;
+            settings.setValue(key,QJsonDocument(legacy).toJson(QJsonDocument::Compact));
+        }
+        settings.sync();
         MainWindow legacyWindow(options);legacyWindow.show();QSignalSpy ready(&legacyWindow,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
-        QSignalSpy opened(&legacyWindow,&MainWindow::workbookReady);legacyWindow.openBook(path,false,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        QSignalSpy opened(&legacyWindow,&MainWindow::workbookReady);legacyWindow.openBook(fallbackPath,false,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         auto *corner=legacyWindow.findChild<QTableView *>("frozenCorner");QVERIFY(corner->isVisible());QCOMPARE(corner->model()->rowCount(),1);QCOMPARE(corner->model()->columnCount(),1);
     }
     void frozenFirstColumnWrapUsesBoundedSharedRowMeasurement() {
@@ -2930,9 +2948,11 @@ private slots:
             MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
             QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(path,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
             auto *grid=window.findChild<QTableView *>("grid");auto *model=window.model();
+            const int beforeFreezeCol=opened.count();
             window.findChild<QAction *>("freezeFirstColumnAction")->trigger();
             auto *left=window.findChild<QTableView *>("frozenFirstColumn"),*top=window.findChild<QTableView *>("frozenTopRow"),*corner=window.findChild<QTableView *>("frozenCorner");
             QVERIFY(left->isVisible());QVERIFY(grid->isColumnHidden(0));QVERIFY(!grid->verticalHeader()->isVisible());
+            QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreezeCol+1,10000);
             grid->scrollTo(model->index(10000,40),QAbstractItemView::PositionAtTop);QTest::qWait(50);
             grid->setRowHeight(10000,63);QCOMPARE(left->rowHeight(10000),63);
             QCOMPARE(left->viewport()->mapToGlobal(left->visualRect(left->model()->index(10000,0)).topLeft()).y(),grid->viewport()->mapToGlobal(grid->visualRect(model->index(10000,40)).topLeft()).y());
@@ -2940,15 +2960,20 @@ private slots:
             QCOMPARE(grid->currentIndex(),model->index(10000,0));QCOMPARE(grid->horizontalScrollBar()->value(),horizontal);
             QTest::keyClick(left,Qt::Key_Right,Qt::ShiftModifier);QCOMPARE(grid->selectionModel()->selection().first().width(),2);
             left->setColumnWidth(0,150);QCOMPARE(left->columnWidth(0),150);
+            const int beforeColWidth=opened.count();
             grid->selectColumn(0);QTimer::singleShot(20,[]{if(auto *dialog=qobject_cast<QInputDialog *>(QApplication::activeModalWidget())){dialog->setIntValue(151);dialog->accept();}});
             window.findChild<QAction *>("columnWidthAction")->trigger();QCOMPARE(left->columnWidth(0),151);
+            QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeColWidth+1,10000);
             auto *address=window.findChild<QLineEdit *>("address");address->setText("A1");QTest::keyClick(address,Qt::Key_Return);QCOMPARE(window.focusWidget(),left);
+            const int beforeFreezeTop=opened.count();
             window.findChild<QAction *>("freezeTopRowAction")->trigger();QVERIFY(top->isVisible());QVERIFY(corner->isVisible());
+            QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreezeTop+1,10000);
             address->setText("A1:C3");QTest::keyClick(address,Qt::Key_Return);QCOMPARE(window.focusWidget(),corner);
             QCOMPARE(grid->selectionModel()->selection().first().width(),3);QCOMPARE(grid->selectionModel()->selection().first().height(),3);
             QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(0,0)),5000);
             corner->edit(corner->model()->index(0,0));auto *editor=corner->findChild<QLineEdit *>();QVERIFY(editor);
-            editor->setText("=3+4");QTest::keyClick(editor,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+            const int beforeFormula=opened.count();
+            editor->setText("=3+4");QTest::keyClick(editor,Qt::Key_Return);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeFormula+1,10000);
             QTRY_COMPARE_WITH_TIMEOUT(left->model()->data(left->model()->index(1,0)).toString(),QString(),5000);
             QTRY_COMPARE_WITH_TIMEOUT(corner->model()->data(corner->model()->index(0,0)).toString(),QString("7"),5000);
             QCOMPARE(grid->currentIndex(),model->index(1,0));QCOMPARE(window.focusWidget(),left);
@@ -2961,13 +2986,16 @@ private slots:
             auto *source=window.findChild<QLineEdit *>("source");QCOMPARE(source->text(),QString("draft"));QVERIFY(source->isModified());
             QTest::keyClick(source,Qt::Key_Escape);QCOMPARE(window.focusWidget(),corner);
             corner->edit(corner->model()->index(0,0));editor=corner->findChild<QLineEdit *>();QVERIFY(editor);editor->setText("=4+4");
-            window.findChild<QAction *>("saveAction")->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+            const int beforeSave=opened.count();
+            window.findChild<QAction *>("saveAction")->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeSave+1,10000);
             QTRY_COMPARE_WITH_TIMEOUT(corner->model()->data(corner->model()->index(0,0)).toString(),QString("8"),5000);
             grid->selectColumn(0);window.findChild<QAction *>("hideColumnsAction")->trigger();QVERIFY(!left->isVisible());QVERIFY(!corner->isVisible());
             window.findChild<QPushButton *>("showHiddenButton")->click();QVERIFY(left->isVisible());QVERIFY(corner->isVisible());
-            window.showList({{"r1",1},{"r2",3},{"c1",1},{"c2",2},{"header",false}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
+            const int beforeList=opened.count();
+            window.showList({{"r1",1},{"r2",3},{"c1",1},{"c2",2},{"header",false}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeList+1,10000);
             QVERIFY(!left->isVisible());QVERIFY(!corner->isVisible());
-            window.findChild<QAction *>("clearListAction")->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);QVERIFY(left->isVisible());
+            const int beforeClearList=opened.count();
+            window.findChild<QAction *>("clearListAction")->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeClearList+1,10000);QVERIFY(left->isVisible());
             QVERIFY(model->cacheMetrics()["tiles"].toInt()<=16);
             if(qEnvironmentVariableIsSet("DATAHORIZON_COLUMN_SCREENSHOT"))window.grab().save(qEnvironmentVariable("DATAHORIZON_COLUMN_SCREENSHOT"));
         }

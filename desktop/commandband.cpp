@@ -607,6 +607,10 @@ void CommandBand::buildPages()
                 {QStringLiteral("alignRight"), QString(), tr("Align Right")},
                 {QStringLiteral("wrap"), QStringLiteral("wrap"), tr("Wrap")},
             });
+            addSecondaryPair(g, p, {
+                {QStringLiteral("mergeCenter"), QStringLiteral("merge_cells"), tr("Merge & Center")},
+                {QStringLiteral("unmerge"), QStringLiteral("unmerge_cells"), tr("Unmerge")},
+            });
         }
         {
             auto &g = addGroup(p, content, layout, true);

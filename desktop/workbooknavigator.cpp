@@ -327,18 +327,30 @@ void WorkbookNavigator::setSnapshot(const Snapshot &snapshot)
         if (id.isEmpty()) {
             id = name;
         }
+        const bool isHidden = obj.value(QStringLiteral("hidden")).toBool(false);
         auto *item = new QTreeWidgetItem();
-        item->setText(0, name);
+        item->setText(0, isHidden ? tr("%1 (hidden)").arg(name) : name);
         item->setIcon(0, sheetIcon);
-        item->setToolTip(0, tr("Sheet: %1").arg(name));
-        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-        item->setData(0, KindRole, QStringLiteral("sheet"));
+        item->setToolTip(0, isHidden
+            ? tr("Hidden sheet: %1 (use Sheet ▸ Unhide sheet… to show)").arg(name)
+            : tr("Sheet: %1").arg(name));
+        if (isHidden) {
+            QFont hiddenFont = item->font(0);
+            hiddenFont.setItalic(true);
+            item->setFont(0, hiddenFont);
+            item->setForeground(0, metadataBrush);
+            item->setFlags(Qt::ItemIsEnabled);
+        } else {
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        }
+        item->setData(0, KindRole, isHidden ? QStringLiteral("hidden_sheet") : QStringLiteral("sheet"));
         item->setData(0, IdRole, id);
         item->setData(0, StateKeyRole, QStringLiteral("sheet:%1").arg(id));
-        item->setData(0, Qt::AccessibleTextRole, tr("Sheet %1").arg(name));
+        item->setData(0, Qt::AccessibleTextRole,
+                      isHidden ? tr("Hidden sheet %1").arg(name) : tr("Sheet %1").arg(name));
         sheetsSection->addChild(item);
 
-        if (targetKind == QLatin1String("sheet") && !targetId.isEmpty() && id == targetId) {
+        if (!isHidden && targetKind == QLatin1String("sheet") && !targetId.isEmpty() && id == targetId) {
             activeItem = item;
         }
     }

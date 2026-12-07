@@ -3,6 +3,7 @@
 
 #include "restclient.h"
 #include "sheetmodel.h"
+#include "sheetgeometry.h"
 #include <QMainWindow>
 #include "formulasyntax.h"
 #include "formulapoint.h"
@@ -90,6 +91,8 @@ public:
     void showList(QJsonObject scope);
     static bool isRecoveryPath(QString path);
     SheetModel *model() const { return m_model; }
+    const SheetGeometry &sheetGeometry() const { return m_sheetGeometry; }
+    const SheetPresentation &sheetPresentation() const { return m_presentation; }
     // The workbook's names as last read for the current handle, sorted by
     // case-insensitive identifier. Empty until the first read lands.
     QJsonArray names() const { return m_names; }
@@ -135,6 +138,8 @@ signals:
     void operationAdmitted(QString operationId);
     void operationReceipt(QJsonObject receipt);
     void namesChanged();
+    void sheetGeometryLoaded();
+    void sheetPresentationLoaded();
 protected:
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *object, QEvent *event) override;
@@ -240,6 +245,7 @@ private:
     void sendOperation(const QJsonObject &operation);
     void finishOperation(const QString &action, const QJsonObject &result, QString error);
     void reviewLargeStructure(QJsonObject operation);
+    void reviewMergeDiscard(QJsonObject operation, const QJsonObject &receipt);
     void showLargeStructureProgress(const QString &phase);
     void pollLargeStructure(const QString &operationId, int attempts = 3);
     void reconcile();
@@ -308,8 +314,26 @@ private:
     void syncSource();
     void fitVisibleWrappedRows();
     void resizeSections(bool columns);
+    void setDefaultSectionSizeDialog(bool columns);
     void fitColumns();
     void resetDimensions();
+    void mergeSelection(bool center);
+    void unmergeSelection();
+    void fetchSheetGeometry();
+    void applySheetSpans();
+    void applyPresentationState(const SheetPresentation &presentation, bool syncSettings);
+    void syncPresentationMirrors();
+    void scheduleNativePresentationCommit();
+    void commitNativePresentation();
+    void updateSheetTabActions();
+    void chooseSheetTabColor(const QString &sheetId = {});
+    void clearSheetTabColor(const QString &sheetId = {});
+    void hideSheetById(const QString &sheetId = {});
+    void unhideSheetDialog();
+    void showSheetTabContextMenu(const QPoint &pos);
+    int visibleSheetCount() const;
+    int hiddenSheetCount() const;
+    void normalizeMergeSelection();
     QPair<int,int> selectedSections(bool columns);
     QString viewSettingsPath() const;
     void saveViewState();
@@ -452,6 +476,7 @@ private:
     QString m_ruleNoticeHandle;
     QString m_pendingId;
     QMessageBox *m_largeStructureReview = nullptr;
+    QPointer<QMessageBox> m_mergeDiscardReview;
     QPushButton *m_cancelStructure = nullptr;
     bool m_largeStructurePending = false;
     // A sheet name to select when the next workbook info arrives (an import's
@@ -464,11 +489,29 @@ private:
     bool m_releasing = false, m_released = false;
     bool m_shuttingDown = false;
     QSet<int> m_wrappedRows;
+    SheetGeometry m_sheetGeometry;
+    SheetPresentation m_presentation;
+    QString m_geometryWorkbook, m_geometrySheet;
+    quint64 m_geometryGeneration = 0;
+    QTimer *m_presentationCommitTimer = nullptr;
+    QJsonObject m_lastNativePresentation;
+    QJsonObject m_pendingPresentationPayload;
+    QString m_pendingPresentationOp;
+    QSet<QString> m_nativePresentationKeys;
+    bool m_hadNativePresentation = false;
+    bool m_presentationFetchPending = false;
+    bool m_presentationDirty = false;
+    bool m_headerResizeDirty = false;
+    bool m_normalizingMergeSelection = false;
     QMap<int,int> m_rowSizes, m_columnSizes;
     QSet<int> m_sizedRows, m_sizedColumns;
     QString m_viewKey;
     bool m_applyingView = false;
     QSet<int> m_hiddenRows, m_hiddenColumns, m_hiddenViewRows, m_hiddenViewColumns;
+    QAction *m_mergeCenterAction = nullptr, *m_mergeCellsAction = nullptr, *m_unmergeCellsAction = nullptr;
+    QAction *m_sheetTabColorAction = nullptr, *m_clearSheetTabColorAction = nullptr;
+    QAction *m_hideSheetAction = nullptr, *m_unhideSheetAction = nullptr;
+    QAction *m_defaultRowHeightAction = nullptr, *m_defaultColumnWidthAction = nullptr;
     QPushButton *m_hiddenButton = nullptr;
     FrozenPanes *m_frozenTop = nullptr;
     ChartLayer *m_charts = nullptr;

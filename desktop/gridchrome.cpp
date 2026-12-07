@@ -601,6 +601,79 @@ private:
     bool m_painting = false;
 };
 
+class SheetTabColorOverlay : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit SheetTabColorOverlay(QTabBar *tabs)
+        : QObject(tabs)
+        , m_tabs(tabs)
+    {
+        if (m_tabs) {
+            m_tabs->installEventFilter(this);
+        }
+    }
+
+    void setColors(const QHash<QString, QColor> &colors)
+    {
+        m_colors = colors;
+        if (m_tabs) {
+            m_tabs->update();
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (object == m_tabs && event && event->type() == QEvent::Paint && !m_painting) {
+            QScopedValueRollback<bool> guard(m_painting, true);
+            QCoreApplication::sendEvent(object, event);
+            paintAccents();
+            return true;
+        }
+        return QObject::eventFilter(object, event);
+    }
+
+private:
+    void paintAccents()
+    {
+        if (!m_tabs || m_colors.isEmpty()) {
+            return;
+        }
+        QPainter painter(m_tabs);
+        if (!painter.isActive()) {
+            return;
+        }
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        const int current = m_tabs->currentIndex();
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            const QString sheetId = m_tabs->tabData(i).toString();
+            const QColor color = m_colors.value(sheetId);
+            if (!color.isValid()) {
+                continue;
+            }
+            const QRect rect = m_tabs->tabRect(i);
+            if (!rect.isValid()) {
+                continue;
+            }
+            const int barHeight = (i == current) ? 3 : 2;
+            const QRect strip(rect.left() + 2, rect.bottom() - barHeight + 1,
+                              qMax(0, rect.width() - 4), barHeight);
+            painter.fillRect(strip, color);
+            if (i != current) {
+                QColor wash = color;
+                wash.setAlpha(24);
+                painter.fillRect(rect.adjusted(1, 1, -1, -barHeight), wash);
+            }
+        }
+    }
+
+    QPointer<QTabBar> m_tabs;
+    QHash<QString, QColor> m_colors;
+    bool m_painting = false;
+};
+
 } // namespace GridChromeDetail
 
 namespace GridChrome {
@@ -743,6 +816,20 @@ void styleSheetTabBar(QTabBar *tabs, QToolButton *addButton)
         addButton->setProperty("dhSheetAddButton", true);
         addButton->setStyleSheet(GridChromeDetail::sheetAddButtonStyleSheet());
     }
+}
+
+void setSheetTabColors(QTabBar *tabs, const QHash<QString, QColor> &colorsBySheetId)
+{
+    if (!tabs) {
+        return;
+    }
+    auto *overlay = tabs->findChild<GridChromeDetail::SheetTabColorOverlay *>(
+        QStringLiteral("dhSheetTabColorOverlay"), Qt::FindDirectChildrenOnly);
+    if (!overlay) {
+        overlay = new GridChromeDetail::SheetTabColorOverlay(tabs);
+        overlay->setObjectName(QStringLiteral("dhSheetTabColorOverlay"));
+    }
+    overlay->setColors(colorsBySheetId);
 }
 
 void setPillTone(QLabel *label, PillTone tone)
