@@ -123,6 +123,20 @@ def _is_spill_candidate_item(item) -> bool:
     if item.get("kind") not in ("formula", "auto"):
         return False
     return _source_may_spill(item.get("source"))
+
+
+def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
+    """Scan stored formula cells that may produce dynamic array spills."""
+    candidates: dict[str, dict[tuple[int, int], bool]] = {}
+    for sheet_id, row, col, source in db.execute(
+        "SELECT sheet_id,row,col,source FROM cells "
+        "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
+        "AND (instr(source,'(')>0 OR instr(source,'{')>0 OR instr(source,'#')>0)"
+    ):
+        if not _source_may_spill(source):
+            continue
+        candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
+    return candidates
 SCHEMA = """
 CREATE TABLE dh_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
  format_version INTEGER NOT NULL, workbook_id TEXT NOT NULL, revision INTEGER NOT NULL);
@@ -1795,16 +1809,7 @@ class Workbook(CellReader):
             self._spill_candidates = {}
             self._spill_candidates_loaded = True
             return
-        candidates: dict[str, dict[tuple[int, int], bool]] = {}
-        for sheet_id, row, col, source in self.db.execute(
-            "SELECT sheet_id,row,col,source FROM cells "
-            "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
-            "AND (instr(source,'(')>0 OR instr(source,'{')>0 OR instr(source,'#')>0)"
-        ):
-            if not _source_may_spill(source):
-                continue
-            candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
-        self._spill_candidates = candidates
+        self._spill_candidates = scan_spill_candidates(self.db)
         self._spill_candidates_loaded = True
 
     def _sheet_spill_candidates(self, sheet, *, transactional=False):

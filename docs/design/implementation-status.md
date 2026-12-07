@@ -4,6 +4,77 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Calculation stage 4 (Parts 1–4 complete: incremental scheduler, stored read contract, consumers & desktop refresh) — December 6, 2026
+
+All four parts of [calculation stage 4](calculation-stage-4-plan.md) are
+implemented across stacked pull requests (`#158` priority scheduler & session
+overlay, `#159` stored calculation read contract / status / wait, `#160`
+wait-before-pin consumers & `409 CALCULATION_PENDING`, and PR 4D Qt desktop
+generation-based refresh; [final evidence](evidence/calculation-stage-4-final.json)):
+
+- **Priority scheduler & session overlay (PR `#158`):** Three-tier preemptive
+  worker queue (fresh waiters → visible ranges most-recent-first → background
+  sheet scan), session-local overlay (`SessionCalculationStore`) for volatiles,
+  dynamic array spills, and session-clock dependents with UTC clock advancement
+  on open/commit/recalculate, deterministic >140,000-formula overflow without
+  permanent pending states, and transactional hook evaluation against
+  uncommitted edits. Initial worker spill-candidate discovery runs off
+  `book.lock` on a preemptible read-only SQLite connection.
+- **Stored calculation read contract (PR `#159`):** Public workbook metadata
+  reports `"calculation": "stored"` alongside `calculation_status` (`mode`,
+  `generation`, `verifying`, `pending_count`, `limit_count`, `indexed_formulas`,
+  `index_cap_reached`, `clock`). `/range` returns `calculation_generation`:
+  cached reads return immediately and register visible ranges; fresh reads wait
+  off-lock up to 2 s and return unfinished cells as `pending`. Added
+  `GET /v1/workbooks/{id}/calculation/status` and
+  `POST /v1/workbooks/{id}/calculation/wait` across REST, OpenAPI, Python SDK,
+  and Managed CLI.
+- **Value & snapshot consumers (PR `#160`):** Shared wait-before-pin
+  coordinator (`service/datahorizon/calculation_wait.py`) migrates lists,
+  `find(display)`, selection summary, record operations, charts, calculation
+  jobs, operation jobs, and CSV/XLSX/ODS values exports onto the stored
+  calculation contract, returning structured `409 CALCULATION_PENDING` with
+  `calculation_status` on deadline while never substituting empty/obsolete
+  values and preserving `expected_state` and formula-mode semantics.
+- **Qt desktop generation-based refresh (PR 4D):** `SheetModel` uses cached
+  reads and in-place generation-based tile refresh (evicting stale off-screen
+  tiles on generation advance and retiring automatic per-tile
+  `ViewportCalculations` jobs while preserving explicit `"Recalculate selection
+  in background"`). `MainWindow` polls `/calculation/status` while
+  verifying/pending, displays `"Verifying stored results…"` and
+  `"Calculating… %n cell(s)"`, refreshes `selectionSummary` on completion, and
+  discards late replies across workbook, sheet, projection, and service
+  switches.
+
+Measured on Apple M1 (macOS 26.6.2, Python 3.14.10, SQLite 3.54.1, Qt 6.12.0,
+warm OS cache, medians of 3):
+- **100,000-row chained total (1,000,003 cells, 100,003 formulas, 77.2 MiB):**
+  open `2.90 s` (2/3 verified inside 5 s budget; 1/3 hit `5.03 s` under load
+  `3.39` and fell back cleanly), edit acknowledgement `4.06 ms` / `1.74 ms`
+  with worker active (vs `75.68 ms` Stage 3 baseline and `100 ms` budget),
+  first visible current value `0.37 s` (vs `0.94 s` Nov 29), whole-chain
+  completion `16.98 s`, `SIGKILL` recovery `19.67 s` (`102` surviving results
+  recovering exact `4,799,784`), peak RSS `138.7 MiB` (vs `256 MiB` target).
+- **Expanding-prefix `SUM` (2,000 rows, 4,003 formulas, measured separately):**
+  open `0.064 s` (3/3 verified), edit acknowledgement `2.60 ms`, first visible
+  current value `0.042 s`, whole-column completion `14.21 s`, peak RSS
+  `53.4 MiB`.
+- **Existing REST budgets (`tests/benchmark.py --samples 100`):** formula
+  chains (16–129) `2.29–2.54 ms` median / `5.08–5.95 ms` p95 (vs `150 ms`
+  target), `edit_and_fresh_read` `26.17 ms` median / `34.82 ms` p95, warm
+  viewport `5.85 ms` median / `14.34 ms` p95, edit acknowledgement `5.49 ms`
+  median / `13.46 ms` p95, peak service RSS `97.9 MiB`.
+
+Qualification: all 7 Stage 4 service calculation suites (`corpus`, `crash`,
+`differential`, `worker`, `scheduler`, `api`, `consumers`) and all Stage 4 Qt
+desktop suites (`calculation_desktop` 3/3 repeats, `desktop`, `chart_authoring`,
+`modern_ui`, `function_helper`, `chart_svg_probe_smoke`,
+`development_bundle_signature`, plus 71/72 `python_workspace` with Python 3.14
+on `PATH`, excluding 1 pre-existing PR `#155` `"Odd"` name collision on `main`)
+passed. Stage 5 (full capacity, crash and direct-edit qualification),
+Windows/Linux/cold-cache runs, and agreement with the owner-provided Excel
+cached-value corpus remain open.
+
 ## Excel function parity (495 / 532 functions, Phases 0–6) — December 5, 2026
 
 Phases 0 through 6 of the [Excel function parity plan](excel-function-parity-plan.md)
@@ -74,11 +145,11 @@ worker. Direct SQLite changes observed at refresh invalidate results through
 the existing digest checks. Calculation writes preserve revision, history and
 operation receipts.
 
-This milestone uses stage 3's storable formula set and index cap. Each wake
-starts discovery at the first sheet. Fresh/visible-range prioritization,
-session-clock semantics, status and wait across clients, snapshot-consumer
-coordination and generation-driven Qt refresh are subsequent stage 4 work.
-The public read contract is still `evaluated_on_read`.
+This first milestone used stage 3's storable formula set and index cap.
+Subsequent stage 4 work (Parts 2–4, completed December 6, 2026 above) delivered
+fresh/visible-range prioritization, session-clock semantics, status and wait
+across clients, snapshot-consumer coordination, generation-driven Qt refresh,
+and the `"calculation": "stored"` public read contract.
 
 ## Calculation stage 3 (native v9 calculation store, freshness and serving) — November 24, 2026
 

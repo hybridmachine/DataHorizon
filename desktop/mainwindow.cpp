@@ -33,6 +33,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDockWidget>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -343,6 +344,9 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
         }
     });
     connect(m_model, &SheetModel::tileLoaded, this, &MainWindow::syncSource);
+    connect(m_model, &SheetModel::pendingTilesObserved, this, [this] {
+        startCalculationStatusPolling({}, true);
+    });
     if (!m_options.initialWorkbook.isEmpty()) {
         m_options.automaticWorkbook=false;
         connect(this,&MainWindow::serviceReady,this,[this]{openBook(m_options.initialWorkbook);},Qt::SingleShotConnection);
@@ -353,6 +357,7 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
 MainWindow::~MainWindow() {
     saveViewState();
     m_shuttingDown = true;
+    stopCalculationStatusPolling(false);
     // A panel field losing focus as the widgets go must not reach the window,
     // nor the chart dock hiding, focus moving or the grid's selection
     // changing as they go.
@@ -400,6 +405,7 @@ void MainWindow::showRelational(bool visible) {
     }
     if (visible && !m_relationalActive) {
         m_toolbarWasVisible = m_toolbar && !m_toolbar->isHidden();
+        stopCalculationStatusPolling(true);
     }
     m_relationalActive = visible;
     m_objectStack->setCurrentIndex(visible ? 1 : 0);
@@ -419,6 +425,9 @@ void MainWindow::showRelational(bool visible) {
         }
     }
     m_model->setSuspended(visible);
+    if (!visible && !m_info.isEmpty()) {
+        startCalculationStatusPolling({}, true);
+    }
     if (!visible) m_relational->suspend();
     for (auto *menu : m_sheetMenus) menu->setEnabled(!visible);
     for (auto *action : m_sheetFileActions) setEditingEnabled(action, !visible);
@@ -1453,11 +1462,14 @@ void MainWindow::buildUi() {
     statusBar()->addPermanentWidget(m_summary,1);
     m_summaryTimer=new QTimer(this);m_summaryTimer->setSingleShot(true);m_summaryTimer->setInterval(250);
     connect(m_summaryTimer,&QTimer::timeout,this,&MainWindow::requestSummary);
+    m_calcStatusTimer=new QTimer(this);m_calcStatusTimer->setSingleShot(true);m_calcStatusTimer->setInterval(100);
+    connect(m_calcStatusTimer,&QTimer::timeout,this,&MainWindow::pollCalculationStatus);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::queueSummary);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateAddress);
     connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::queueSummary);
     connect(m_client,&RestClient::configured,this,[this]{
         ++m_summaryFlight;m_summaryInFlight=false;m_summaryKey={};queueSummary();
+        stopCalculationStatusPolling(false, true);
     });
     m_hiddenButton=new QPushButton(this); m_hiddenButton->setObjectName("showHiddenButton");
     m_hiddenButton->hide(); statusBar()->addPermanentWidget(m_hiddenButton);
@@ -2112,13 +2124,179 @@ void MainWindow::updateStatusPillTone() {
                || text.contains(QLatin1String("Recovered draft"))
                || text.contains(QLatin1String("Draft target unavailable"))) {
         GridChrome::setPillTone(m_status, GridChrome::PillTone::Warning);
-    } else if (m_busy || m_model->projected() || text.contains(QLatin1String("Background snapshot"))) {
+    } else if (m_busy || m_model->projected() || m_calcPending || m_calcVerifying
+               || text.contains(QLatin1String("Background snapshot"))
+               || text.contains(QLatin1String("Calculating…"))
+               || text.contains(QLatin1String("Verifying stored results"))) {
         GridChrome::setPillTone(m_status, GridChrome::PillTone::Info);
     } else if (hasBook) {
         GridChrome::setPillTone(m_status, GridChrome::PillTone::Ok);
     } else {
         GridChrome::setPillTone(m_status, GridChrome::PillTone::Neutral);
     }
+}
+
+QString MainWindow::readyStorageStatusText() const {
+    return m_info["readonly"].toBool()
+        ? tr("Read-only • Visible formulas calculate in background")
+        : tr("Stored automatically • Visible formulas calculate in background");
+}
+
+bool MainWindow::canShowCalculationStatus() const {
+    if (!m_status || m_info.isEmpty() || m_busy || m_unknown || m_refreshFailed
+        || m_externalPicking || m_releasing || m_shuttingDown || m_relationalActive) return false;
+    if (m_model && m_model->projected()) return false;
+    if (m_pickingReference || m_formulaCrossSheet || chartPickActive()
+        || m_painterPending || !m_painterRows.isEmpty()) return false;
+    if (!m_bindingRejection.isEmpty() || !m_recoveredDraft.isEmpty()) return false;
+    const QString current = m_status->text();
+    if (m_calcStatusActive) return current == m_calcStatusText;
+    return current == readyStorageStatusText();
+}
+
+void MainWindow::stopCalculationStatusPolling(bool restoreStatus, bool resetSession) {
+    ++m_calcPollSerial;
+    if (m_calcStatusTimer) m_calcStatusTimer->stop();
+    m_calcStatusInFlight = false;
+    m_calcPollCount = 0;
+    m_calcPending = false;
+    m_calcVerifying = false;
+    if (resetSession) {
+        m_calcLastGeneration = 0;
+        m_calcErrorCount = 0;
+        m_calcSettledAttempted = false;
+        m_calcSettledGen = 0;
+        m_calcSettledState.clear();
+    }
+    if (restoreStatus && m_calcStatusActive && canShowCalculationStatus()) {
+        m_status->setText(readyStorageStatusText());
+    }
+    m_calcStatusActive = false;
+    m_calcStatusText.clear();
+    updateStatusPillTone();
+}
+
+void MainWindow::startCalculationStatusPolling(const QJsonObject &initialStatus, bool forcePoll) {
+    if (m_shuttingDown || m_releasing || m_unknown || m_refreshFailed || m_relationalActive || m_info.isEmpty()) return;
+    if (!initialStatus.isEmpty()) {
+        applyCalculationStatus(initialStatus, m_info.value("state").toString(), true);
+        return;
+    }
+    if (!forcePoll) return;
+    if (m_calcSettledAttempted && m_calcSettledState == m_info.value("state").toString()
+        && m_calcSettledGen == m_calcLastGeneration && !m_calcPending && !m_calcVerifying) return;
+    if (m_calcErrorCount >= 20) return;
+    if (m_calcStatusInFlight || (m_calcStatusTimer && m_calcStatusTimer->isActive())) return;
+    if (!m_calcPending && !m_calcVerifying) m_calcPollCount = 0;
+    if (m_calcStatusTimer) {
+        m_calcStatusTimer->setInterval(100);
+        m_calcStatusTimer->start();
+    }
+}
+
+void MainWindow::pollCalculationStatus() {
+    if (m_shuttingDown || m_releasing || m_unknown || m_refreshFailed || m_relationalActive
+        || m_info.isEmpty() || m_calcStatusInFlight) return;
+    if (m_busy) {
+        if ((m_calcPending || m_calcVerifying) && m_calcStatusTimer) {
+            m_calcStatusTimer->setInterval(250);
+            m_calcStatusTimer->start();
+        }
+        return;
+    }
+    const auto serial = m_calcPollSerial;
+    const auto workbook = m_info.value("id").toString();
+    const auto state = m_info.value("state").toString();
+    const auto service = m_client->url();
+    m_calcStatusInFlight = true;
+    ++m_calcPollCount;
+    QPointer<MainWindow> self = this;
+    m_client->request(base() + "/calculation/status", {}, [self, serial, workbook, state, service](QJsonObject reply, QString error) {
+        if (!self || serial != self->m_calcPollSerial || service != self->m_client->url()
+            || workbook != self->m_info.value("id").toString()
+            || self->m_shuttingDown || self->m_releasing || self->m_unknown
+            || self->m_refreshFailed || self->m_relationalActive) return;
+        self->m_calcStatusInFlight = false;
+        if (!error.isEmpty()) {
+            ++self->m_calcErrorCount;
+            if (self->m_model->hasPendingVisibleTiles() && self->m_calcErrorCount < 20 && self->m_calcStatusTimer) {
+                self->m_calcStatusTimer->setInterval(250);
+                self->m_calcStatusTimer->start();
+            } else {
+                self->stopCalculationStatusPolling(true);
+            }
+            return;
+        }
+        self->m_calcErrorCount = 0;
+        const auto replyState = reply.value("state").toString();
+        if (!replyState.isEmpty() && replyState != state) {
+            self->stopCalculationStatusPolling(false);
+            if (replyState != self->m_info.value("state").toString()) {
+                emit self->m_model->externalChange();
+            }
+            return;
+        }
+        self->applyCalculationStatus(reply.value("calculation_status").toObject(), replyState, false);
+    }, false);
+}
+
+void MainWindow::applyCalculationStatus(const QJsonObject &status, const QString &state, bool initial) {
+    if (m_shuttingDown || m_releasing || m_unknown || m_refreshFailed || m_relationalActive || m_info.isEmpty()) return;
+    const QString currentState = m_info.value("state").toString();
+    if (!state.isEmpty() && state != currentState) return;
+    const quint64 generation = status.value("generation").toVariant().toULongLong();
+    const bool verifying = status.value("verifying").toBool();
+    const int pendingCount = qMax(0, status.value("pending_count").toInt());
+    bool generationAdvanced = false;
+    if (initial) {
+        m_calcLastGeneration = generation;
+    } else if (generation > m_calcLastGeneration) {
+        m_calcLastGeneration = generation;
+        generationAdvanced = true;
+    }
+    const bool canShowStatus = canShowCalculationStatus();
+    if (verifying || pendingCount > 0) {
+        m_calcSettledAttempted = false;
+        m_calcVerifying = verifying;
+        m_calcPending = pendingCount > 0;
+        if (canShowStatus) {
+            m_calcStatusActive = true;
+            m_calcStatusText = verifying
+                ? tr("Verifying stored results…")
+                : tr("Calculating… %n cell(s)", nullptr, pendingCount);
+            m_status->setText(m_calcStatusText);
+            updateStatusPillTone();
+        }
+        if (!initial) {
+            m_model->refreshPendingVisibleTiles(generation, false);
+        }
+        if (!m_calcStatusInFlight && m_calcStatusTimer) {
+            m_calcStatusTimer->setInterval(m_calcPollCount < 5 ? 100 : 250);
+            m_calcStatusTimer->start();
+        }
+        return;
+    }
+    const bool hadPending = m_calcPending || m_calcVerifying || m_model->hasPendingVisibleTiles() || generationAdvanced;
+    m_calcVerifying = false;
+    m_calcPending = false;
+    if (m_calcStatusTimer) m_calcStatusTimer->stop();
+    const bool alreadySettled = m_calcSettledAttempted && m_calcSettledState == currentState && m_calcSettledGen == generation;
+    if (hadPending && !initial && !alreadySettled) {
+        m_calcSettledAttempted = true;
+        m_calcSettledState = currentState;
+        m_calcSettledGen = generation;
+        m_model->refreshPendingVisibleTiles(generation, true);
+        m_summaryKey = {};
+        queueSummary();
+    } else if (!initial && generation > 0) {
+        m_model->refreshPendingVisibleTiles(generation, false);
+    }
+    if (m_calcStatusActive && canShowStatus) {
+        m_status->setText(readyStorageStatusText());
+    }
+    m_calcStatusActive = false;
+    m_calcStatusText.clear();
+    updateStatusPillTone();
 }
 
 void MainWindow::updateNavigatorSnapshot() {
@@ -4125,6 +4303,7 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
     }
     m_enterRequest={}; m_enterNavigation={};
     if(!m_info.isEmpty() && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath() && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
+        stopCalculationStatusPolling(false);
         setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
     }
     keepDrafts.dismiss();
@@ -4182,7 +4361,8 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     m_grid->setCurrentIndex(m_model->index(previousRow,previousColumn));
     m_undo->setText(info["undo"].isString() ? "Undo " + info["undo"].toString() : "Undo");
     m_redo->setText(info["redo"].isString() ? "Redo " + info["redo"].toString() : "Redo");
-    setBusy(false, info["readonly"].toBool() ? "Read-only • Visible formulas calculate in background" : "Stored automatically • Visible formulas calculate in background");
+    setBusy(false, readyStorageStatusText());
+    stopCalculationStatusPolling(false, true);
     setEditingEnabled(m_undo,info["undo"].isString() && !info["readonly"].toBool());
     setEditingEnabled(m_redo,info["redo"].isString() && !info["readonly"].toBool());
     setWindowTitle(QFileInfo(info["path"].toString()).fileName() + " — DataHorizon development preview");
@@ -4196,6 +4376,7 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
         const bool open=m_relationalAfterWrite==info["id"].toString();m_relationalAfterWrite.clear();
         if(open && !m_relationalActive)showRelational(true);
     }
+    startCalculationStatusPolling(info.value("calculation_status").toObject(), false);
     if (!m_listSpec.isEmpty()) applyList(); else { applyEnterNavigation(); emit workbookReady(); }
     if (m_saveMode) QTimer::singleShot(0,this,[this]{save(m_saveMode==2);});
 }
@@ -4390,7 +4571,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
                 issue(tr("The workbook changed after review. Run the structural command again to review the current workbook."));
             if (result["code"] == "STALE_STATE" || restoreDraft) refresh();
         } else {
-            m_unknown = true; setBusy(true, "Outcome unknown • Reconcile before editing");
+            m_unknown = true; stopCalculationStatusPolling(false); setBusy(true, "Outcome unknown • Reconcile before editing");
             preserveUnknownOperation();
             issue("Operation " + m_pendingId + ": " + error); reconcile();
         }
@@ -5155,7 +5336,7 @@ void MainWindow::beginChartPick(const QString &field) {
     if(m_chartPanel->pickField()!=field)return;
     m_chartPickField=field;m_chartPickChart=chartId;m_chartPickWorkbook=m_info["id"].toString();
     m_chartPickSheet=carriedSheet.isEmpty()?chart.value("sheet_id").toString(m_model->sheet()):carriedSheet;
-    m_chartPickStatus=m_status->text();
+    m_chartPickStatus = m_calcStatusActive ? readyStorageStatusText() : m_status->text();
     updateChartPassThrough();
     // As for a Python pick, every command that could change the workbook is
     // off until the pick ends; Insert Chart and Select Next/Previous Chart too.
@@ -5394,8 +5575,9 @@ void MainWindow::calculateSelection() {
         if(service==m_client->url() && generation==m_calculationGeneration)m_model->setBackgroundEnabled(true);
         if(service!=m_client->url() || generation!=m_calculationGeneration || !matchesTarget(target))return;
         if(!error.isEmpty()){issue(error);return;}const auto status=result["status"].toString();
-        if(status=="completed"){const auto snapshot=result["result"].toObject();int errors=0;for(const auto &cell:snapshot["cells"].toArray())errors+=cell.toObject()["calculation"]=="error";m_status->setText(tr("Background snapshot: %1 cells, %2 formula errors • UTC %3").arg(snapshot["cells"].toArray().size()).arg(errors).arg(result["clock"].toString()));}
-        else m_status->setText(tr("Background calculation: %1").arg(status));
+        if(status=="completed"){m_calcStatusActive=false;m_calcStatusText.clear();const auto snapshot=result["result"].toObject();int errors=0;for(const auto &cell:snapshot["cells"].toArray())errors+=cell.toObject()["calculation"]=="error";m_status->setText(tr("Background snapshot: %1 cells, %2 formula errors • UTC %3").arg(snapshot["cells"].toArray().size()).arg(errors).arg(result["clock"].toString()));}
+        else {m_calcStatusActive=false;m_calcStatusText.clear();m_status->setText(tr("Background calculation: %1").arg(status));}
+        updateStatusPillTone();
     };
     const auto jobs=base()+"/calculation/jobs";
     connect(timer,&QTimer::timeout,this,[this,timer,resource,jobs,request,finish,admission]{timer->stop();if(admission->admitted)m_client->request(resource,{},finish,false);else{admission->posting=true;m_client->request(jobs,request,finish);}});
@@ -6180,6 +6362,7 @@ void MainWindow::findDialog(bool replace) {
 void MainWindow::closeEvent(QCloseEvent *event) {
     if(m_allowJobClose){
         if(!m_workspace->resolveDrafts()){m_allowJobClose=false;event->ignore();return;}
+        stopCalculationStatusPolling(false);
         m_workspace->commitDiscard();m_workspace->close();m_shuttingDown=true;event->accept();return;
     }
     if(m_queryClosing){event->ignore();return;}
@@ -6196,6 +6379,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         const auto answer=QMessageBox::warning(this,tr("Cancel job and close?"),tr("Request cancellation of job %1, inspect its outcome, then release this window's workbook handle? Committed batches remain stored.\nWorkbook: %2").arg(m_activeOperationJob,m_info["path"].toString()),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel);
         if(answer!=QMessageBox::Yes)return;
         const auto workbook=m_info;const auto job=m_activeOperationJob;const auto session=m_client->generation();
+        stopCalculationStatusPolling(false);
         m_jobClosing=true;m_releasing=true;setBusy(true,"Cancelling job and confirming handle release…");
         auto *closer=new JobCloser(m_client,base(),job,m_activeJobStatus,[this,workbook,job,session](QJsonObject status,QString error){
             m_jobClosing=false;m_releasing=false;
@@ -6221,6 +6405,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
                 .arg(m_info["path"].toString(),m_pendingId,m_recoveryRecord),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel);
         if (answer==QMessageBox::Yes) {
             if(!m_workspace->resolveDrafts()){event->ignore();return;}
+            stopCalculationStatusPolling(false);
             m_workspace->commitDiscard(); m_workspace->close(); m_shuttingDown=true; event->accept(); return;
         }
         event->ignore(); return;
@@ -6233,6 +6418,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         // Cancel does, then close. The wait is bounded like other releases.
         event->ignore();
         if (m_largeClosing) return;
+        stopCalculationStatusPolling(false);
         m_largeClosing=true;
         auto pending=std::make_shared<int>(int(bool(m_largeImport))+int(bool(m_largeExport)));
         // Deferred: the cleanup can finish synchronously inside this closeEvent,
@@ -6261,6 +6447,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     if (!m_options.url.isEmpty() && !m_info.isEmpty() && !m_released) {
         const auto workbook=m_info["id"].toString(), service=m_client->url();
+        stopCalculationStatusPolling(false);
         m_releasing=true; setBusy(true,"Closing workbook…"); event->ignore();
         m_client->request(base()+"/close",{},[this,workbook,service](QJsonObject,QString){
             if (!m_releasing) { m_workspace->keepDrafts(); return; }
@@ -6270,6 +6457,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         });
         return;
     }
+    stopCalculationStatusPolling(false);
     m_workspace->commitDiscard();
     m_workspace->close();
     m_shuttingDown = true;

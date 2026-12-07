@@ -7,12 +7,22 @@
 #include <QTimer>
 #include <QPointer>
 
-SheetModel::SheetModel(RestClient *client, QObject *parent, int rows, int cols) : QAbstractTableModel(parent), m_client(client), m_rows(rows), m_cols(cols) {
+SheetModel::SheetModel(RestClient *client, QObject *parent, int rows, int cols)
+    : QAbstractTableModel(parent), m_client(client), m_rows(rows), m_cols(cols) {
     setObjectName("sheetModel");
-    m_background=new ViewportCalculations(client,this,[this](const ViewportCalculations::Work &work){
-        return work.generation==m_generation && work.workbook==m_workbook && work.request["expected_state"].toString()==m_state && needsCalculation(work.key);
-    },[this](const ViewportCalculations::Work &work,QJsonObject snapshot,QString error){calculated(work,snapshot,error);});
+    if (m_client) {
+        connect(m_client, &RestClient::configured, this, [this] {
+            ++m_generation;
+            m_serverGeneration = 0;
+            m_completedGeneration = 0;
+            m_refreshWhileDisabled = false;
+            m_loading.clear();
+            m_staleRefresh.clear();
+            m_sourceLoading.clear();
+        });
+    }
 }
+
 int SheetModel::rowCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : m_projected ? int(m_projection.size()) : m_rows; }
 int SheetModel::columnCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : m_cols; }
 quint64 SheetModel::tileKey(int row, int col) { return (quint64(row) << 32) | quint32(col); }
@@ -141,11 +151,14 @@ bool SheetModel::setData(const QModelIndex &index, const QVariant &value, int ro
 }
 
 void SheetModel::bind(const QString &workbook, const QString &sheet, const QString &state, bool readonly) {
-    m_background->invalidate();
-    m_background->setEnabled(!m_suspended);
+    m_backgroundEnabled = !m_suspended;
+    m_serverGeneration = 0;
+    m_completedGeneration = 0;
+    m_refreshWhileDisabled = false;
     beginResetModel();
-    ++m_generation; m_cache.clear(); m_loading.clear();
+    ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
     m_sources.clear(); m_sourceLoading.clear();
+    m_visibleTiles.clear();
     m_projected = false; m_projection.clear();
     m_workbook = workbook; m_sheet = sheet; m_state = state; m_readonly = readonly;
     endResetModel();
@@ -154,127 +167,245 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
 void SheetModel::setBusy(bool value) { m_busy = value; }
 
 void SheetModel::setSuspended(bool suspended){
-    if(m_suspended==suspended)return;m_suspended=suspended;m_background->invalidate();m_background->setEnabled(!suspended);
-    beginResetModel();++m_generation;m_cache.clear();m_loading.clear();m_sources.clear();m_sourceLoading.clear();endResetModel();
+    if(m_suspended==suspended)return;
+    m_suspended=suspended;
+    m_backgroundEnabled = !suspended;
+    m_serverGeneration = 0;
+    m_completedGeneration = 0;
+    m_refreshWhileDisabled = false;
+    beginResetModel();
+    ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
+    m_sources.clear(); m_sourceLoading.clear();
+    m_visibleTiles.clear();
+    endResetModel();
 }
 
 void SheetModel::setProjection(const QList<int> &rows) {
-    m_background->invalidate();
-    beginResetModel(); ++m_generation; m_cache.clear(); m_loading.clear(); m_sources.clear(); m_sourceLoading.clear(); m_projected = true; m_projection = rows; endResetModel();
+    m_serverGeneration = 0;
+    m_completedGeneration = 0;
+    m_refreshWhileDisabled = false;
+    beginResetModel();
+    ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
+    m_sources.clear(); m_sourceLoading.clear();
+    m_visibleTiles.clear();
+    m_projected = true; m_projection = rows;
+    endResetModel();
 }
 
-void SheetModel::fetch(int tileRow, int tileCol) const {
+void SheetModel::drainStaleRefresh() const {
+    if (!m_backgroundEnabled || m_suspended || m_workbook.isEmpty()) return;
+    while (m_loading.size() < 4 && !m_staleRefresh.isEmpty()) {
+        quint64 nextKey = 0;
+        bool found = false;
+        for (auto it = m_staleRefresh.begin(); it != m_staleRefresh.end(); ) {
+            const quint64 candidate = *it;
+            if (!m_visibleTiles.isEmpty() && !m_visibleTiles.contains(candidate)) {
+                it = m_staleRefresh.erase(it);
+                continue;
+            }
+            if (m_loading.contains(candidate)) {
+                ++it;
+                continue;
+            }
+            nextKey = candidate;
+            m_staleRefresh.erase(it);
+            found = true;
+            break;
+        }
+        if (!found) break;
+        fetch(int(nextKey >> 32), int(quint32(nextKey)), true);
+    }
+}
+
+void SheetModel::evictOffscreenStaleTiles(quint64 serverGeneration) {
+    if (m_visibleTiles.isEmpty()) return;
+    const auto keys = m_cache.keys();
+    for (quint64 key : keys) {
+        if (m_visibleTiles.contains(key)) continue;
+        if (const auto *tile = m_cache.object(key)) {
+            if (tile->hasPending || (serverGeneration > 0 && tile->calcGeneration < serverGeneration)) {
+                m_cache.remove(key);
+            }
+        }
+    }
+}
+
+void SheetModel::fetch(int tileRow, int tileCol, bool isRefresh) const {
     auto key = tileKey(tileRow, tileCol);
-    if (m_suspended || m_workbook.isEmpty() || m_loading.contains(key) || m_loading.size() >= 4) return;
+    if (m_suspended || m_workbook.isEmpty() || !m_client) return;
+    if (m_loading.contains(key)) {
+        if (isRefresh) m_staleRefresh.insert(key);
+        return;
+    }
+    if (m_loading.size() >= 4) {
+        if (isRefresh) m_staleRefresh.insert(key);
+        return;
+    }
+    m_staleRefresh.remove(key);
     m_loading.insert(key);
     QPointer<SheetModel> self = const_cast<SheetModel *>(this);
     const int generation = m_generation;
-    QTimer::singleShot(0, self, [self, key, tileRow, tileCol, generation] {
-        if (!self || generation != self->m_generation) return;
+    const QString workbook = m_workbook;
+    const QString sheet = m_sheet;
+    const QString state = m_state;
+    const quint64 clientGeneration = m_client->generation();
+    QTimer::singleShot(0, self, [self, key, tileRow, tileCol, generation, workbook, sheet, state, clientGeneration, isRefresh] {
+        if (!self || generation != self->m_generation || workbook != self->m_workbook || sheet != self->m_sheet
+            || !self->m_client || clientGeneration != self->m_client->generation()) {
+            if (self && generation == self->m_generation) {
+                self->m_loading.remove(key);
+                self->m_staleRefresh.remove(key);
+                self->drainStaleRefresh();
+            }
+            return;
+        }
         QJsonObject body{{"sheet", self->m_sheet}, {"r1", tileRow*32+1}, {"c1", tileCol*16+1},
                          {"r2", qMin(tileRow*32+32, 1048576)}, {"c2", qMin(tileCol*16+16, 16384)}, {"preview",true},{"calculation","cached"}};
         if (self->m_projected) {
             QJsonArray rows;
             for (int row=tileRow*32; row<qMin(tileRow*32+32, int(self->m_projection.size())); ++row) rows.append(self->m_projection[row]+1);
-            if (rows.isEmpty()) { self->m_loading.remove(key); return; }
+            if (rows.isEmpty()) {
+                self->m_loading.remove(key);
+                self->m_staleRefresh.remove(key);
+                self->drainStaleRefresh();
+                return;
+            }
             body["rows"] = rows;
         }
         self->m_client->request("/v1/workbooks/" + self->m_workbook + "/range", body,
-            [self, generation, key, tileRow, tileCol](QJsonObject result, QString error) {
-            if (!self || generation != self->m_generation) return;
+            [self, generation, key, tileRow, tileCol, workbook, sheet, state, clientGeneration, isRefresh](QJsonObject result, QString error) {
+            if (!self) return;
+            if (generation != self->m_generation || workbook != self->m_workbook || sheet != self->m_sheet
+                || !self->m_client || clientGeneration != self->m_client->generation()) {
+                if (generation == self->m_generation) {
+                    self->m_loading.remove(key);
+                    self->m_staleRefresh.remove(key);
+                    self->drainStaleRefresh();
+                }
+                return;
+            }
             self->m_loading.remove(key);
-            if (!error.isEmpty()) { emit self->issue(error); return; }
-            if (result.value("state").toString() != self->m_state) { emit self->externalChange(); return; }
+            if (!error.isEmpty()) {
+                self->m_staleRefresh.remove(key);
+                emit self->issue(error);
+                self->drainStaleRefresh();
+                return;
+            }
+            if (result.value("state").toString() != state || result.value("state").toString() != self->m_state) {
+                self->m_staleRefresh.remove(key);
+                emit self->externalChange();
+                return;
+            }
+            const quint64 previousCalcGeneration = self->m_cache.contains(key) ? self->m_cache.object(key)->calcGeneration : 0;
             auto *tile = new Tile;
+            tile->calcGeneration = result.value("calculation_generation").toVariant().toULongLong();
             for (const auto &value : result.value("cells").toArray()) {
                 auto cell = value.toObject();
                 const int sourceRow = cell.value("row").toInt()-1;
                 const int row = self->m_projected ? int(self->m_projection.indexOf(sourceRow)) : sourceRow;
+                if (row < 0) continue;
+                if (cell.value("calculation").toString() == QLatin1String("pending")) tile->hasPending = true;
                 tile->cells.insert((row%32)*16 + (cell.value("col").toInt()-1)%16, cell);
             }
+            const bool hasPending = tile->hasPending;
+            const quint64 tileCalcGeneration = tile->calcGeneration;
             // Bound both tile count and estimated memory, including JSON overhead.
             // Charge at least 1/16 of the tile budget so QCache enforces both
             // bounds using its LRU order. Arbitrary key removal can repeatedly
             // evict another visible tile and prevent a viewport from settling.
             const auto cost = qMax(14*1024*1024/16, int(QJsonDocument(result).toJson(QJsonDocument::Compact).size()*3));
             self->m_cache.insert(key, tile, cost);
-            self->queueCalculation(key);
             if (self->m_projected) {
                 if (self->rowCount()) emit self->dataChanged(self->index(0, tileCol*16), self->index(self->rowCount()-1, qMin(tileCol*16+15, self->m_cols-1)));
             } else {
                 emit self->dataChanged(self->index(tileRow*32, tileCol*16), self->index(qMin(tileRow*32+31, self->m_rows-1), qMin(tileCol*16+15, self->m_cols-1)));
             }
             emit self->tileLoaded();
+            if (hasPending) emit self->pendingTilesObserved();
+            // If this tile landed with an older calculation generation than the
+            // server has already reported, queue one catch-up refresh (bounded
+            // so a server returning a non-advancing generation cannot loop).
+            const bool visible = self->m_visibleTiles.isEmpty() || self->m_visibleTiles.contains(key);
+            if (visible && self->m_backgroundEnabled && tileCalcGeneration < self->m_serverGeneration
+                && (!isRefresh || tileCalcGeneration > previousCalcGeneration)
+                && (hasPending || self->m_completedGeneration >= self->m_serverGeneration)) {
+                self->m_staleRefresh.insert(key);
+            }
+            self->drainStaleRefresh();
         });
     });
 }
 
-bool SheetModel::needsCalculation(quint64 key) const {
-    const auto *tile=m_cache.object(key);if(!tile)return false;
-    for(const auto &cell:tile->cells)if(cell["calculation"]=="pending")return true;
-    return false;
-}
-
-void SheetModel::queueCalculation(quint64 key) const {
-    if(!needsCalculation(key))return;
-    const int row=int(key>>32),col=int(quint32(key));
-    QJsonObject request{{"sheet",m_sheet},{"expected_state",m_state},{"r1",row*32+1},{"r2",qMin(row*32+32,m_rows)},
-                        {"c1",col*16+1},{"c2",qMin(col*16+16,m_cols)}};
-    if(m_projected) {
-        QJsonArray rows;
-        for(int i=row*32;i<qMin(row*32+32,rowCount());++i)rows.append(sourceRow(i)+1);
-        if(rows.isEmpty())return;request["rows"]=rows;
-    }
-    m_background->enqueue({key,m_generation,m_workbook,request});
-}
-
 void SheetModel::setVisibleRanges(const QList<QRect> &ranges) {
+    if (rowCount() <= 0 || columnCount() <= 0) {
+        m_visibleTiles.clear();
+        return;
+    }
     QSet<quint64> keys;
     for(const auto &range:ranges) {
         for(int row=qMax(0,range.top())/32;row<=qMin(rowCount()-1,range.bottom())/32 && keys.size()<64;++row)
             for(int col=qMax(0,range.left())/16;col<=qMin(columnCount()-1,range.right())/16 && keys.size()<64;++col)keys.insert(tileKey(row,col));
     }
-    m_background->retain(keys);
-    for(auto key:keys)queueCalculation(key);
+    m_visibleTiles = keys;
+    if (hasPendingVisibleTiles()) emit pendingTilesObserved();
 }
 
 void SheetModel::setBackgroundEnabled(bool enabled) {
-    enabled=enabled && !m_suspended;
-    m_background->setEnabled(enabled);
-    if(enabled)for(auto key:m_cache.keys())queueCalculation(key);
+    const bool wasEnabled = m_backgroundEnabled;
+    m_backgroundEnabled = enabled && !m_suspended;
+    if (!wasEnabled && m_backgroundEnabled) {
+        const bool catchUp = m_refreshWhileDisabled;
+        m_refreshWhileDisabled = false;
+        if (catchUp && m_serverGeneration > 0) {
+            refreshPendingVisibleTiles(m_serverGeneration, m_completedGeneration >= m_serverGeneration);
+        }
+        drainStaleRefresh();
+        if (hasPendingVisibleTiles()) emit pendingTilesObserved();
+    }
 }
 
-void SheetModel::calculated(const ViewportCalculations::Work &work,const QJsonObject &snapshot,const QString &failure) {
-    if(work.generation!=m_generation || work.workbook!=m_workbook || !needsCalculation(work.key))return;
-    if(snapshot["state_changed"].toBool()){emit externalChange();return;}
-    const auto *old=m_cache.object(work.key);auto *updated=new Tile(*old);
-    auto error=failure;QHash<int,QJsonObject> results;
-    if(error.isEmpty()) {
-        for(const auto &value:snapshot["cells"].toArray()) {
-            const auto cell=value.toObject();const int row=viewRow(cell["row"].toInt()-1),col=cell["col"].toInt()-1;
-            if(row<0 || row/32!=int(work.key>>32) || col<0 || col/16!=int(quint32(work.key))){error="Background calculation returned cells outside its viewport tile.";break;}
-            results.insert((row%32)*16+col%16,cell);
-        }
-        for(auto i=updated->cells.cbegin();error.isEmpty() && i!=updated->cells.cend();++i)if(i.value()["calculation"]=="pending") {
-            const auto result=results.value(i.key());
-            if(result.isEmpty() || result["source"]!=i.value()["source"] || !QStringList{"current","error"}.contains(result["calculation"].toString()))
-                error="Incomplete background calculation result; refresh to retry.";
-        }
-    }
-    for(auto i=updated->cells.begin();i!=updated->cells.end();++i)if(i.value()["calculation"]=="pending") {
-        if(!error.isEmpty()){i.value()["calculation"]="failed";i.value()["display"]=tr("Unavailable");i.value()["error"]=error;}
-        else {
-            const auto result=results.value(i.key());
-            for(const auto &field:QStringList{"value","display","calculation","error","value_kind","value_omitted"}) {
-                if(result.contains(field))i.value()[field]=result[field];else i.value().remove(field);
+bool SheetModel::hasPendingVisibleTiles() const {
+    if (!m_visibleTiles.isEmpty()) {
+        for (quint64 key : m_visibleTiles) {
+            if (const auto *tile = m_cache.object(key)) {
+                if (tile->hasPending) return true;
             }
         }
+        return false;
     }
-    QJsonArray cells;for(const auto &cell:updated->cells)cells.append(cell);
-    const int cost=qMax(14*1024*1024/16,int(QJsonDocument(cells).toJson(QJsonDocument::Compact).size()*3));
-    m_cache.insert(work.key,updated,cost);
-    const int row=int(work.key>>32)*32,col=int(quint32(work.key))*16;
-    emit dataChanged(index(row,col),index(qMin(row+31,rowCount()-1),qMin(col+15,columnCount()-1)));
-    if(!error.isEmpty())emit issue(error);
-    emit tileLoaded();
+    const auto keys = m_cache.keys();
+    for (quint64 key : keys) {
+        if (const auto *tile = m_cache.object(key)) {
+            if (tile->hasPending) return true;
+        }
+    }
+    return false;
+}
+
+void SheetModel::refreshPendingVisibleTiles(quint64 serverGeneration, bool force) {
+    if (serverGeneration > m_serverGeneration) m_serverGeneration = serverGeneration;
+    if (force && serverGeneration > m_completedGeneration) m_completedGeneration = serverGeneration;
+    if (m_suspended || m_workbook.isEmpty()) return;
+    if (!m_backgroundEnabled) {
+        m_refreshWhileDisabled = true;
+        return;
+    }
+    evictOffscreenStaleTiles(serverGeneration);
+    auto maybeRefresh = [this, serverGeneration, force](quint64 key) {
+        const auto *tile = m_cache.object(key);
+        if (!tile) {
+            if (force && m_loading.contains(key)) m_staleRefresh.insert(key);
+            return;
+        }
+        const bool generationAdvanced = serverGeneration > tile->calcGeneration;
+        if ((tile->hasPending && (force || generationAdvanced)) || (generationAdvanced && force)) {
+            fetch(int(key >> 32), int(quint32(key)), true);
+        }
+    };
+    if (!m_visibleTiles.isEmpty()) {
+        for (quint64 key : m_visibleTiles) maybeRefresh(key);
+        return;
+    }
+    const auto keys = m_cache.keys();
+    for (quint64 key : keys) maybeRefresh(key);
 }

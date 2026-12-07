@@ -1,0 +1,225 @@
+{
+  "recorded_at_utc": "2026-12-07T01:45:26+00:00",
+  "recorded_date": "2026-12-06",
+  "milestone": "Calculation Stage 4 (Parts 1-4)",
+  "pull_requests": {
+    "part_1_worker": "merged prior (Nov 29, 2026)",
+    "part_2_scheduler": "#158",
+    "part_3a_read_contract": "#159",
+    "part_3b_consumers": "#160",
+    "part_4_desktop_refresh": "branch calculation-stage-4d-desktop-refresh (PR 4D)"
+  },
+  "base_commit_main": "946ba19",
+  "host": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "architecture": "arm64",
+    "cpu": "Apple M1",
+    "cpu_count": 8,
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
+    "qt": "6.12.0",
+    "power": "AC Power",
+    "os_cache_state": "warm/uncontrolled"
+  },
+  "commands": {
+    "stage4_service_suites": "PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest test_calculation_corpus test_calculation_crash test_calculation_differential test_calculation_worker test_calculation_scheduler test_calculation_api test_calculation_consumers",
+    "rest_benchmark": "PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 tests/benchmark.py --samples 100",
+    "worker_and_prefix_benchmark": "PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 scratch/stage4_bench.py (100k chained running total x3 + SIGKILL recovery + 2k expanding-prefix SUM x3)",
+    "qt_ctest_suites": "PATH=\"/opt/homebrew/opt/python@3.14/libexec/bin:$PATH\" ctest --test-dir build -R \"^(development_bundle_signature|chart_svg_probe_smoke|calculation_desktop|modern_ui|function_helper|python_workspace|desktop|chart_authoring)$\" -j 2 --output-on-failure"
+  },
+  "stage3_reference_baselines": {
+    "open_1m_fixture_s": 2.152,
+    "open_budget_s": 5.0,
+    "edit_ack_100k_affected_ms": 75.68,
+    "edit_ack_budget_ms": 100.0,
+    "service_peak_rss_target_mib": 256.0,
+    "stage4_part1_nov29_first_row_s": 0.94,
+    "stage4_part1_nov29_last_row_s_median": 16.05
+  },
+  "chained_100k_acceptance_workload": {
+    "fixture": {
+      "rows": 100000,
+      "cells": 1000003,
+      "prefix_rows": 0,
+      "formula_count": 100003,
+      "bytes": 80986112
+    },
+    "summary": {
+      "repeats": 3,
+      "open_verified_passes": 2,
+      "open_s_median": 2.8998,
+      "open_s_samples": [5.0272, 2.8998, 2.8946],
+      "edit1_ack_ms_median": 4.064,
+      "edit2_ack_ms_median": 1.743,
+      "first_visible_current_s_median": 0.3696,
+      "whole_chain_completion_s_median": 16.9787,
+      "median_publish_ms_median": 2.272,
+      "max_batch": 103,
+      "parent_peak_rss_mib_median": 138.66
+    },
+    "samples": [
+      {
+        "rows": 100000,
+        "start_load": [3.394, 3.005, 3.631],
+        "open_s": 5.0272,
+        "open_verified": false,
+        "edit_ack_ms": [4.973, 1.743],
+        "first_visible_current_s": 0.3691,
+        "whole_chain_completion_s": 17.2616,
+        "store_skips": 4,
+        "max_batch": 103,
+        "publish_batches": 1957,
+        "median_publish_ms": 2.422,
+        "max_publish_ms": 25.219,
+        "parent_peak_bytes": 138084352
+      },
+      {
+        "rows": 100000,
+        "start_load": [3.109, 2.986, 3.586],
+        "open_s": 2.8998,
+        "open_verified": true,
+        "edit_ack_ms": [4.064, 3.003],
+        "first_visible_current_s": 0.3873,
+        "whole_chain_completion_s": 16.9787,
+        "store_skips": 2,
+        "max_batch": 103,
+        "publish_batches": 1957,
+        "median_publish_ms": 2.272,
+        "max_publish_ms": 6.374,
+        "parent_peak_bytes": 145768448
+      },
+      {
+        "rows": 100000,
+        "start_load": [2.594, 2.862, 3.511],
+        "open_s": 2.8946,
+        "open_verified": true,
+        "edit_ack_ms": [2.553, 1.725],
+        "first_visible_current_s": 0.3696,
+        "whole_chain_completion_s": 16.5747,
+        "store_skips": 3,
+        "max_batch": 103,
+        "publish_batches": 1957,
+        "median_publish_ms": 2.204,
+        "max_publish_ms": 107.172,
+        "parent_peak_bytes": 145391616
+      }
+    ],
+    "restart_recovery": {
+      "rows": 100000,
+      "results_surviving_kill": 102,
+      "last_row_value": 4799784,
+      "open_to_last_row_s": 19.6723
+    }
+  },
+  "expanding_prefix_sum_2k_workload": {
+    "fixture": {
+      "rows": 2000,
+      "prefix_rows": 2000,
+      "formula_count": 4003,
+      "bytes": 1957888,
+      "note": "Measured separately from chained running total per Stage 4 plan because =SUM($A$1:A{row}) scans ~2,001,000 cells across 2,000 rows."
+    },
+    "summary": {
+      "repeats": 3,
+      "open_verified_passes": 3,
+      "open_s_median": 0.0643,
+      "edit_ack_ms_median": 2.601,
+      "first_visible_current_s_median": 0.0423,
+      "whole_prefix_completion_s_median": 14.2073,
+      "all_formulas_idle_s_median": 14.235,
+      "parent_peak_rss_mib_median": 53.36
+    },
+    "samples": [
+      {
+        "rows": 2000,
+        "prefix_rows": 2000,
+        "start_load": [3.344, 3.07, 3.542],
+        "open_s": 0.0643,
+        "open_verified": true,
+        "edit_ack_ms": 3.033,
+        "first_visible_current_s": 0.0316,
+        "whole_prefix_completion_s": 13.5959,
+        "all_formulas_idle_s": 13.6299,
+        "parent_peak_bytes": 55640064
+      },
+      {
+        "rows": 2000,
+        "prefix_rows": 2000,
+        "start_load": [3.114, 3.033, 3.521],
+        "open_s": 0.0662,
+        "open_verified": true,
+        "edit_ack_ms": 1.991,
+        "first_visible_current_s": 0.0457,
+        "whole_prefix_completion_s": 14.2073,
+        "all_formulas_idle_s": 14.235,
+        "parent_peak_bytes": 56033280
+      },
+      {
+        "rows": 2000,
+        "prefix_rows": 2000,
+        "start_load": [2.854, 2.98, 3.493],
+        "open_s": 0.0636,
+        "open_verified": true,
+        "edit_ack_ms": 2.601,
+        "first_visible_current_s": 0.0423,
+        "whole_prefix_completion_s": 14.2716,
+        "all_formulas_idle_s": 14.3046,
+        "parent_peak_bytes": 55951360
+      }
+    ]
+  },
+  "rest_benchmark_100_samples": {
+    "recorded_at_utc": "2026-12-07T01:27:55.593621+00:00",
+    "dataset": {
+      "storage_fixture_cells": 390001,
+      "database_bytes": 340557824
+    },
+    "formula_chains": {
+      "16": {"median_ms": 2.288, "p95_ms": 5.293, "p95_target_ms": 150},
+      "64": {"median_ms": 2.544, "p95_ms": 5.954, "p95_target_ms": 150},
+      "128": {"median_ms": 2.493, "p95_ms": 5.199, "p95_target_ms": 150},
+      "129": {"median_ms": 2.447, "p95_ms": 5.079, "p95_target_ms": 150},
+      "edit_and_fresh_read": {"median_ms": 26.173, "p95_ms": 34.823}
+    },
+    "first_read_viewport": {"median_ms": 6.112, "p95_ms": 6.112},
+    "warm_viewport": {"median_ms": 5.845, "p95_ms": 14.335},
+    "distant_viewport": {"median_ms": 5.153, "p95_ms": 13.923},
+    "edit_acknowledgement": {"median_ms": 5.491, "p95_ms": 13.457},
+    "dense_viewport": {"median_ms": 35.986, "p95_ms": 41.953},
+    "large_disk_viewport": {"median_ms": 9.411, "p95_ms": 24.181},
+    "driver_peak_rss_bytes": 37650432,
+    "service_peak_rss_bytes": 102645760,
+    "service_peak_rss_mib": 97.89
+  },
+  "qualification": {
+    "service_calculation_suites": {
+      "test_calculation_corpus": "passed (178-case characterization corpus)",
+      "test_calculation_crash": "passed (4 SIGKILL crash-recovery boundaries)",
+      "test_calculation_differential": "passed (20 seeds x 60 random steps + DELETE_SLICE=1 + STORE_WRITE_SECONDS=0)",
+      "test_calculation_worker": "passed (16/16)",
+      "test_calculation_scheduler": "passed (12/12)",
+      "test_calculation_api": "passed (13/13)",
+      "test_calculation_consumers": "passed (7/7)"
+    },
+    "qt_desktop_suites": {
+      "calculation_desktop": "passed 3/3 repeats (6 tests: running total auto-resolve with 0 automatic tile jobs & explicit selection job = 1, status bar verifying/calculating/pluralization/in-place refresh/selectionSummary/workbook-switch generation reset, zero-progress no-spin & cancelled closeEvent, cross-tile SEQUENCE(50) & TODAY(), rapid scroll/sheet/projection churn & close, off-screen stale tile eviction)",
+      "desktop": "passed (all desktop tests including updated generation-refresh and in-flight rebind/reconfigure discard tests)",
+      "chart_authoring": "passed",
+      "modern_ui": "passed",
+      "function_helper": "passed",
+      "chart_svg_probe_smoke": "passed",
+      "development_bundle_signature": "passed",
+      "python_workspace": "71/72 passed with Python 3.14 on PATH; 1 pre-existing failure on main in workbookTextIsShownLiterally saving workbook name 'Odd' (collides with ODD() added by Excel Function Parity PR #155)"
+    }
+  },
+  "performance_fix_during_benchmarking": {
+    "issue": "Initial 100k-row benchmark observed 977-1322 ms first-edit acknowledgement when worker called book._reload_spill_candidates() (full cells scan) while holding book.lock.",
+    "fix": "Moved CalculationWorker initial spill-candidate scan off book.lock onto a read-only SQLite connection with checkpoint() preemption (_load_spill_candidates_off_lock in service/datahorizon/calculation_worker.py via engine.scan_spill_candidates).",
+    "result": "First edit acknowledgement dropped to 2.55-4.97 ms (median 4.06 ms); second edit 1.73-3.00 ms (median 1.74 ms)."
+  },
+  "missed_budgets_and_limitations": [
+    "1 of 3 million-cell open runs under elevated host load (loadavg 3.39) hit the 5.0 s open verification deadline (5.027 s, open_verified=false) and fell back cleanly to re-populating stored results; the other 2 runs verified in 2.895 s and 2.900 s (median 2.900 s).",
+    "Pre-existing unrelated failures on main (unchanged by Stage 4): 2 cases in tests/test_export_unevaluable.py and 1 case in tests/test_python_workspace.cpp (workbookTextIsShownLiterally naming a workbook name 'Odd' after ODD() was added in PR #155).",
+    "Unverified platforms and environments: Windows, Linux, cold OS-cache runs, physical GUI/VoiceOver acceptance, and agreement with owner-provided Excel-saved cached-value corpus (deferred to Stage 5)."
+  ]
+}
