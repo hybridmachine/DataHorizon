@@ -39,15 +39,13 @@ class XlsxStyleTests(unittest.TestCase):
         self.assertEqual(reviewed["cells"][2]["source"],"")
         self.assertTrue(all(cell["replace_style"] for cell in reviewed["cells"]))
 
-    def test_unsupported_format_theme_fill_and_partial_border_are_reported_and_invalid_indices_block(self):
+    def test_v11_theme_fill_double_border_rotation_and_invalid_indices(self):
         styles=f'''<styleSheet xmlns="{S}"><fonts><font/></fonts><fills><fill><patternFill patternType="solid"><fgColor theme="5"/></patternFill></fill></fills>
         <borders><border><bottom style="double"/></border></borders><cellXfs><xf numFmtId="14" fontId="0" fillId="0" borderId="0"><alignment horizontal="justify" textRotation="90"/></xf></cellXfs></styleSheet>'''
         result=preview(styled_fixture('<c r="A1"><v>45200</v></c>',styles))
         self.assertTrue(result["can_import"])
-        self.assertEqual(result["cells"][0]["style"],{"format":"date_iso"})
+        self.assertEqual(result["cells"][0]["style"],{"format":"date_iso","background":"#c0504d","border_bottom":"double","align":"justify","rotation":90})
         self.assertEqual(result["cells"][0]["kind"],"date")
-        report=" ".join(result["report"])
-        for word in ("serials","theme","Partial","alignment","rotation"): self.assertIn(word,report)
         # A cell style index past the end of cellXfs is read as unstyled and reported; one that is not a number rejects.
         result=preview(styled_fixture('<c r="A1" s="99"><v>7</v></c>',styles))
         self.assertEqual(result["cells"][0]["source"],"7")
@@ -55,15 +53,14 @@ class XlsxStyleTests(unittest.TestCase):
         with self.assertRaises(EngineError) as failure: preview(styled_fixture('<c r="A1" s="x"><v>7</v></c>',styles))
         self.assertEqual(failure.exception.body["code"],"INVALID_SPREADSHEET")
 
-    def test_rgb_alpha_case_is_ignored_for_cell_fills_and_tint_is_reported(self):
+    def test_rgb_alpha_case_tint_and_diagonal_border_import(self):
         for rgb in ("0012ab34","ff12AB34","7f12ab34"):
-            styles=f'<styleSheet xmlns="{S}"><fonts><font/></fonts><fills><fill><patternFill patternType="solid"><fgColor rgb="{rgb}"/></patternFill></fill></fills><borders><border><diagonal style="thin"/></border></borders><cellXfs><xf fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>'
+            styles=f'<styleSheet xmlns="{S}"><fonts><font/></fonts><fills><fill><patternFill patternType="solid"><fgColor rgb="{rgb}"/></patternFill></fill></fills><borders><border diagonalDown="1"><diagonal style="thin"/></border></borders><cellXfs><xf fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>'
             result=preview(styled_fixture('<c r="A1"><v>7</v></c>',styles))
-            self.assertEqual(result["cells"][0]["style"],{"background":"#12ab34"})
-            self.assertIn("Diagonal"," ".join(result["report"]))
+            self.assertEqual(result["cells"][0]["style"],{"background":"#12ab34","border_diagonal_down":"thin"})
             tinted=preview(styled_fixture('<c r="A1"><v>7</v></c>',styles.replace('rgb="'+rgb+'"','rgb="'+rgb+'" tint="0.5"')))
-            self.assertNotIn("background",tinted["cells"][0]["style"])
-            self.assertIn("tinted"," ".join(tinted["report"]))
+            self.assertIn("background",tinted["cells"][0]["style"])
+            self.assertNotEqual(tinted["cells"][0]["style"]["background"],"#12ab34")
 
     def test_import_replaces_default_style_preserves_input_and_undo_restores_prior_style(self):
         with tempfile.TemporaryDirectory() as temp,LocalService() as client,client.open(Path(temp)/"style.dhwb",create=True) as book:

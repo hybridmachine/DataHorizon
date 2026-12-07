@@ -136,6 +136,7 @@ def install(schemas, actions):
                 },
             },
             "presentation": {"type": "object", "description": "Validated v3/v10 presentation payload"},
+            "sheet_styles": {"type": "object", "description": "Validated v11 palette-deduplicated RLE row/column default styles"},
         },
     }
     schemas["DiscardSample"] = {

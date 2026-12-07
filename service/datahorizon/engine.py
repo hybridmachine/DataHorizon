@@ -2883,6 +2883,8 @@ class Workbook(CellReader):
         if unmaintained:
             from .relational import ensure_version
             ensure_version(self,7)
+        if stage.has_v11_styles():
+            self.ensure_v11()
         self.bulk_loaded=loaded
         return loaded
 

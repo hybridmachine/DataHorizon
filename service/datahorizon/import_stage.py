@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 3  # 3: per-sheet geometry (merges, presentation, sheet_properties)
+VERSION = 4  # 4: v11 cell styles and per-sheet row/column default styles in sheet_geometry
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -79,6 +79,13 @@ class StageReader:
     def has_temporal(self):
         marks = ",".join("?"*len(TEMPORAL_KINDS))
         return self.db.execute(f"SELECT 1 FROM cells WHERE kind IN ({marks}) LIMIT 1", tuple(TEMPORAL_KINDS)).fetchone() is not None
+
+    def has_v11_styles(self):
+        from .styles import style_needs_v11
+        for (payload,) in self.db.execute("SELECT payload FROM styles"):
+            if style_needs_v11(json.loads(payload)):
+                return True
+        return False
 
     def iter_cells(self, sheet_position, batch=10_000):
         """Yield lists of (row, col, source, kind, style_json) for one sheet in row-major order."""

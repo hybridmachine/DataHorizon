@@ -219,7 +219,7 @@ class OdsCellDegradeTests(unittest.TestCase):
         self.assertEqual(result["totals"]["omitted"], 6)
 
     def test_style_losses_are_reported_once_per_cell_using_the_style(self):
-        styles = ('<style:style style:name="J" style:family="table-cell"><style:paragraph-properties fo:text-align="justify"/></style:style>')
+        styles = ('<style:style style:name="J" style:family="table-cell"><style:paragraph-properties fo:text-align="bogus"/></style:style>')
         styled = '<table:table-cell table:style-name="J" office:value-type="float" office:value="1"/>'
         result = preview(row(styled, styled, number(2)), styles=styles)
         (found,) = [e for e in result["report_entries"] if e["category"] == "style.alignment"]

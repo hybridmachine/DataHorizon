@@ -640,7 +640,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         if sheet_names is None: conversions.merge(wide)
         part=worksheet_path(mapping,sheets[selected-1],ns)
         sheet_features=SheetFeatures(ns,relationship_summary(archive,part,ByteBudget(MAX_EXPANDED)),import_geometry=import_geometry)
-        styles=XlsxStyles(archive,styles_path(archive,relationships,ns),conversions,ns)
+        styles=XlsxStyles(archive,styles_path(archive,relationships,ns),conversions,ns,relationships=relationships)
         edits,issues=[],[]
         shift=(integer(request.get("row",1),1,1048576,"row")-1,integer(request.get("col",1),1,16384,"col")-1)
         sheet_label=sheets[selected-1].get("name","")
@@ -673,8 +673,8 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             from .xlsx_colors import ColorResolver
             raw_states=[s.get("state","visible") for s,k in zip(book.sheets,book.kinds) if k is None]
             visibilities=resolve_workbook_visibilities(names,raw_states,wide if position==0 else ConversionReport())
-            colors=ColorResolver.from_archive(archive,relationships,ns,styles_root=styles.root)
-            collector=XlsxSheetGeometryCollector(sheet_label,colors,conversions,merge_budget=merge_budget,visibility=visibilities[position])
+            colors=styles.colors
+            collector=XlsxSheetGeometryCollector(sheet_label,colors,conversions,merge_budget=merge_budget,visibility=visibilities[position],styles=styles)
             feed_xlsx_tree(root,ns,collector)
             sheet_features.tab_colour_resolved=collector.tab_color_resolved
             geom=collector.finish()
@@ -833,19 +833,19 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     left_out+=len(kept)-len(written)
     report=export_report(head,snapshot,selected_mode=="formulas" and any(uses_future_prefix(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                          chart_lines(len(written),left_out))
-    from .xlsx_styles import export_styles
+    from .xlsx_styles import StyleTable, stylesheet
     from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
-    styles,style_ids=export_styles([c for s in snapshots for c in s["cells"] if not (selected_mode=="formulas" and c.get("kind")=="spilled")])
+    style_table=StyleTable(report=conversions)
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     hidden_sheets=[(g.get("properties") or {}).get("visibility")=="hidden" for g in geometries] if whole else None
     worksheets=[]
     estimated_row_bytes=0
     for index,(sheet,geom) in enumerate(zip(snapshots,geometries),1):
         root=ET.Element("worksheet",xmlns=S,**({"xmlns:r":R} if index in drawings else {}))
-        for prefix_el in xlsx_sheet_prefix_elements(geom):
+        for prefix_el in xlsx_sheet_prefix_elements(geom,style_table=style_table):
             root.append(prefix_el)
         data=node(root,"sheetData")
-        meta_iter=iter(xlsx_iter_row_meta(geom.get("presentation")))
+        meta_iter=iter(xlsx_iter_row_meta(geom.get("presentation"),geom.get("sheet_styles")))
         next_meta=next(meta_iter,None)
         current=None
         row=None
@@ -857,25 +857,27 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
                 while next_meta is not None and next_meta[0]<r:
                     estimated_row_bytes+=28
                     require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
-                    node(data,"row",**xlsx_row_attrs(*next_meta))
+                    node(data,"row",**xlsx_row_attrs(*next_meta,style_table=style_table))
                     next_meta=next(meta_iter,None)
                 if next_meta is not None and next_meta[0]==r:
-                    row_attrs=xlsx_row_attrs(*next_meta)
+                    row_attrs=xlsx_row_attrs(*next_meta,style_table=style_table)
                     next_meta=next(meta_iter,None)
                 else:
                     row_attrs={"r":str(r)}
                 current=r; row=node(data,"row",**row_attrs)
-            row.append(export_cell(cell,style_ids[encoded(cell.get("style",{}))],sheet=sheet["name"],mode=selected_mode,report=conversions,
+            cell_style=cell.get("effective_style",cell.get("style",{})) if not whole else cell.get("style",{})
+            row.append(export_cell(cell,style_table.index(cell_style),sheet=sheet["name"],mode=selected_mode,report=conversions,
                                    whole=whole,bounds=sheet.get("range"),names=names))
         while next_meta is not None:
             estimated_row_bytes+=28
             require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
-            node(data,"row",**xlsx_row_attrs(*next_meta))
+            node(data,"row",**xlsx_row_attrs(*next_meta,style_table=style_table))
             next_meta=next(meta_iter,None)
         merge_el=xlsx_merge_cells_element(geom.get("merges"))
         if merge_el is not None: root.append(merge_el)
         if index in drawings: node(root,"drawing",**{"r:id":drawings[index]})
         worksheets.append(root)
+    styles=stylesheet(style_table.styles,report=conversions)
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         # The chart parts count against the expanded size with every other part.

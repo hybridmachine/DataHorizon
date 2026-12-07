@@ -13,7 +13,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 
-from . import geometry, metadata
+from . import geometry, metadata, styles as styles_mod
 from .engine import EngineError, encoded, require
 from .formula import FormulaError, MAX_COLS, MAX_ROWS, address, coordinates
 
@@ -326,13 +326,66 @@ def resolve_workbook_visibilities(names, raw_states, report):
 # XLSX geometry collector (shared by tree & streaming readers)
 # ---------------------------------------------------------------------------
 
-class XlsxSheetGeometryCollector:
-    """Collects merges, sizes, defaults, hidden rows/cols, frozen panes, and tab color for one XLSX sheet."""
+class _RleStyleCollector:
+    """Streams (start1, end1, style_dict) 1-based inclusive intervals with bounded palette & range caps."""
 
-    def __init__(self, sheet_name, colors, report, *, merge_budget=None, visibility="visible"):
+    def __init__(self, range_limit=styles_mod.MAX_STYLE_RANGES, palette_limit=styles_mod.MAX_PALETTE_STYLES):
+        self._builder = _RleSizeBuilder(limit=range_limit)
+        self._palette = []
+        self._by_key = {}
+        self._palette_limit = palette_limit
+        self.overflow = 0
+
+    def add(self, start1, end1, style_dict):
+        if not style_dict or end1 < start1:
+            return
+        key = encoded(style_dict)
+        idx = self._by_key.get(key)
+        if idx is None:
+            if len(self._palette) >= self._palette_limit:
+                self.overflow += 1
+                return
+            idx = len(self._palette)
+            self._by_key[key] = idx
+            self._palette.append(style_dict)
+        self._builder.add(start1, end1, idx)
+
+    def finish(self):
+        self.overflow += self._builder.overflow
+        return [(s, e, self._palette[idx]) for s, e, idx in self._builder.finish()]
+
+
+def _build_imported_sheet_styles(row_collector, col_collector, sheet_name, report):
+    rows = row_collector.finish()
+    cols = col_collector.finish()
+    overflow = row_collector.overflow + col_collector.overflow
+    payload = None
+    if rows or cols:
+        while rows or cols:
+            try:
+                payload = styles_mod._compact_sheet_styles(rows, cols)
+                break
+            except EngineError:
+                overflow += 1
+                if len(rows) >= len(cols) and rows:
+                    rows.pop()
+                elif cols:
+                    cols.pop()
+                else:
+                    break
+    if overflow:
+        report.add(GEOMETRY_CATEGORY, "omitted", "sheet_styles_limit_exceeded", sheet=sheet_name, count=overflow)
+    return payload
+
+
+class XlsxSheetGeometryCollector:
+    """Collects merges, sizes, defaults, hidden rows/cols, frozen panes, tab color, and row/col default styles for one XLSX sheet."""
+
+    def __init__(self, sheet_name, colors, report, *, merge_budget=None, visibility="visible", styles=None):
         self.sheet_name = sheet_name
         self.colors = colors
         self.report = report
+        self.styles = styles
         self.merge_budget = merge_budget if merge_budget is not None else MergeBudget()
         self.visibility = visibility
         self.tab_color_hex = None
@@ -347,6 +400,8 @@ class XlsxSheetGeometryCollector:
         self._row_heights = _RleSizeBuilder()
         self._hidden_rows = _RleHiddenBuilder()
         self._hidden_cols = _RleHiddenBuilder()
+        self._row_styles = _RleStyleCollector()
+        self._col_styles = _RleStyleCollector()
         self._frozen_rows = 0
         self._frozen_cols = 0
         self._frozen_clamped = False
@@ -427,6 +482,11 @@ class XlsxSheetGeometryCollector:
                     self._col_specs.append((start0, end0, width, is_custom))
                 elif width == 0 and not hidden:
                     self._col_specs.append((start0, end0, 0.0, is_custom))
+        col_style_idx = item.get("style")
+        if self.styles is not None and col_style_idx not in (None, "", "0"):
+            st = self.styles.style(col_style_idx, sheet=self.sheet_name)
+            if st:
+                self._col_styles.add(first, last, st)
 
     def row(self, item):
         raw_r = item.get("r")
@@ -451,6 +511,12 @@ class XlsxSheetGeometryCollector:
                     if clamped:
                         self._row_height_clamped += 1
                     self._row_heights.add(r0, r0, px)
+        if self.styles is not None and item.get("customFormat") in _TRUE:
+            row_style_idx = item.get("s")
+            if row_style_idx not in (None, "", "0"):
+                st = self.styles.style(row_style_idx, sheet=self.sheet_name)
+                if st:
+                    self._row_styles.add(r1, r1, st)
 
     def merge_cell(self, item):
         ref = item.get("ref")
@@ -561,6 +627,9 @@ class XlsxSheetGeometryCollector:
         if hidden_overflow:
             self.report.add(GEOMETRY_CATEGORY, "omitted", "hidden_ranges_limit_exceeded",
                             sheet=self.sheet_name, count=hidden_overflow)
+        sheet_styles = _build_imported_sheet_styles(self._row_styles, self._col_styles, self.sheet_name, self.report)
+        if sheet_styles is not None:
+            packed["sheet_styles"] = sheet_styles
         return packed
 
 
@@ -617,12 +686,13 @@ def _walk_xlsx_end(item, ancestors, ns, collector):
 # ---------------------------------------------------------------------------
 
 class OdsSheetGeometryCollector:
-    """Collects merges, sizes, defaults, hidden rows/cols, frozen panes, visibility, and tab color for one ODS sheet."""
+    """Collects merges, sizes, defaults, hidden rows/cols, frozen panes, visibility, tab color, and row/col styles for one ODS sheet."""
 
-    def __init__(self, sheet_name, layout, pane_info, report, *, merge_budget=None, visibility="visible", tab_color=None):
+    def __init__(self, sheet_name, layout, pane_info, report, *, merge_budget=None, visibility="visible", tab_color=None, cell_styles=None):
         self.sheet_name = sheet_name
         self.layout = layout
         self.report = report
+        self.cell_styles = cell_styles
         self.merge_budget = merge_budget if merge_budget is not None else MergeBudget()
         self.visibility = visibility
         self.tab_color_hex = tab_color
@@ -633,6 +703,8 @@ class OdsSheetGeometryCollector:
         self._row_heights = _RleSizeBuilder()
         self._hidden_rows = _RleHiddenBuilder()
         self._hidden_cols = _RleHiddenBuilder()
+        self._row_styles = _RleStyleCollector()
+        self._col_styles = _RleStyleCollector()
         self._row_height_clamped = 0
         self._col_width_clamped = 0
         self._frozen_rows = 0
@@ -650,7 +722,7 @@ class OdsSheetGeometryCollector:
         self._overlap_merges = 0
         self._limit_merges = 0
 
-    def column(self, style_name, visibility, repeats):
+    def column(self, style_name, visibility, repeats, default_cell_style=None):
         if self._col_pos >= MAX_COLS or repeats <= 0:
             self._col_pos += max(0, repeats)
             return
@@ -664,8 +736,12 @@ class OdsSheetGeometryCollector:
             span = end0 - start0 + 1
             self._col_width_shares[width_str] = self._col_width_shares.get(width_str, 0) + span
             self._col_runs.append((start0, end0, width_str))
+        if self.cell_styles is not None and default_cell_style not in (None, "", "Default"):
+            st = self.cell_styles.style(default_cell_style, sheet=self.sheet_name)
+            if st:
+                self._col_styles.add(start0 + 1, end0 + 1, st)
 
-    def row(self, start_row1, repeats, style_name, visibility):
+    def row(self, start_row1, repeats, style_name, visibility, default_cell_style=None):
         if start_row1 > MAX_ROWS or repeats <= 0:
             return
         start0 = start_row1 - 1
@@ -679,6 +755,10 @@ class OdsSheetGeometryCollector:
                 if clamped:
                     self._row_height_clamped += 1
                 self._row_heights.add(start0, end0, px)
+        if self.cell_styles is not None and default_cell_style not in (None, "", "Default"):
+            st = self.cell_styles.style(default_cell_style, sheet=self.sheet_name)
+            if st:
+                self._row_styles.add(start0 + 1, end0 + 1, st)
 
     def merge(self, r1, c1, row_span, col_span):
         if row_span <= 1 and col_span <= 1:
@@ -827,6 +907,9 @@ class OdsSheetGeometryCollector:
         if hidden_overflow:
             self.report.add(GEOMETRY_CATEGORY, "omitted", "hidden_ranges_limit_exceeded",
                             sheet=self.sheet_name, count=hidden_overflow)
+        sheet_styles = _build_imported_sheet_styles(self._row_styles, self._col_styles, self.sheet_name, self.report)
+        if sheet_styles is not None:
+            packed["sheet_styles"] = sheet_styles
         return packed
 
 
@@ -945,6 +1028,10 @@ def read_sheet_geometry(db, sheet_id):
         pres = json.loads(row[0])
         if isinstance(pres, dict) and pres:
             result["presentation"] = pres
+    if ver_row[0] >= styles_mod.FORMAT_VERSION:
+        ss = styles_mod.load_sheet_styles(db, sheet_id)
+        if ss is not None:
+            result["sheet_styles"] = ss
     return result
 
 
@@ -953,7 +1040,7 @@ def validate_import_geometry(raw):
     if raw is None:
         return {}
     require(isinstance(raw, dict), "INVALID_ARGUMENT", "Sheet geometry must be an object")
-    unknown = set(raw) - {"merges", "properties", "presentation"}
+    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles"}
     require(not unknown, "INVALID_ARGUMENT", f"Unsupported sheet geometry field(s): {', '.join(sorted(unknown))}")
     cleaned = {}
     if "merges" in raw and raw["merges"] is not None:
@@ -982,19 +1069,31 @@ def validate_import_geometry(raw):
             cleaned["presentation"] = metadata.validate(
                 "presentation", "view", raw["presentation"], format_version=geometry.FORMAT_VERSION
             )
+    if "sheet_styles" in raw and raw["sheet_styles"] is not None:
+        require(isinstance(raw["sheet_styles"], dict), "INVALID_ARGUMENT", "Sheet styles must be an object")
+        if raw["sheet_styles"]:
+            try:
+                cleaned["sheet_styles"] = styles_mod.validate_sheet_styles(raw["sheet_styles"])
+            except EngineError as error:
+                if error.body.get("code") == "INVALID_FORMAT":
+                    raise EngineError("INVALID_ARGUMENT", error.body["message"], 400) from error
+                raise
     return cleaned
 
 
 def apply_sheet_geometries(workbook, identities, geometries):
-    """Persist imported sheet geometries to dh_objects inside workbook's open transaction."""
+    """Persist imported sheet geometries and sheet_styles to dh_objects inside workbook's open transaction."""
     if not geometries or not any(geometries):
         return
+    needs_v11 = False
     needs_v10 = False
     needs_v3 = False
     added_merges = 0
     for geom in geometries:
         if not geom:
             continue
+        if geom.get("sheet_styles"):
+            needs_v11 = True
         if geom.get("merges"):
             needs_v10 = True
             added_merges += len(geom["merges"])
@@ -1007,7 +1106,9 @@ def apply_sheet_geometries(workbook, identities, geometries):
             else:
                 needs_v3 = True
 
-    if needs_v10:
+    if needs_v11:
+        workbook.ensure_v11()
+    elif needs_v10:
         workbook.ensure_v10()
     elif needs_v3:
         workbook.ensure_metadata()
@@ -1056,6 +1157,14 @@ def apply_sheet_geometries(workbook, identities, geometries):
                 "ON CONFLICT(namespace,sheet_id,id) DO UPDATE SET payload=excluded.payload",
                 (sheet_id, payload),
             )
+        if geom.get("sheet_styles"):
+            ss = styles_mod.validate_sheet_styles(geom["sheet_styles"])
+            payload = encoded(ss)
+            workbook.db.execute(
+                "INSERT INTO dh_objects(namespace,id,sheet_id,payload) VALUES(?,?,?,?) "
+                "ON CONFLICT(namespace,sheet_id,id) DO UPDATE SET payload=excluded.payload",
+                (styles_mod.SHEET_STYLES_NAMESPACE, styles_mod.SHEET_STYLES_ID, sheet_id, payload),
+            )
     # Enforce R8 last-visible-sheet invariant after applying all imported visibilities.
     geometry.validate_visible_sheets(workbook.db, code="LAST_VISIBLE_SHEET", status=400)
     # Enforce workbook-wide dh_objects bounds.
@@ -1074,15 +1183,17 @@ def _normalized_hidden_intervals(pres, axis):
     return metadata.compress_hidden_intervals(metadata.hidden_intervals(pres, axis))
 
 
-def xlsx_col_entries(pres):
-    """Merge column_ranges + hidden_column_ranges into sorted disjoint (c1, c2, width_px_or_None, hidden_bool) (1-based)."""
-    if not pres:
+def xlsx_col_entries(pres, sheet_styles=None):
+    """Merge column_ranges + hidden_column_ranges + sheet_styles column_ranges into sorted disjoint
+    (c1, c2, width_px_or_None, is_custom_width, hidden_bool, col_style_or_None) (1-based)."""
+    sizes = _normalized_size_intervals(pres, "col") if pres else []
+    hiddens = _normalized_hidden_intervals(pres, "col") if pres else []
+    c_styles = []
+    if sheet_styles and sheet_styles.get("column_ranges"):
+        palette = sheet_styles["styles"]
+        c_styles = [(s - 1, e - 1, palette[i]) for s, e, i in sheet_styles["column_ranges"]]
+    if not sizes and not hiddens and not c_styles:
         return []
-    sizes = _normalized_size_intervals(pres, "col")
-    hiddens = _normalized_hidden_intervals(pres, "col")
-    if not sizes and not hiddens:
-        return []
-    # Collect interval boundary points (0-based half-open [s, e+1))
     points = set()
     for s, e, _ in sizes:
         points.add(s)
@@ -1090,10 +1201,14 @@ def xlsx_col_entries(pres):
     for s, e in hiddens:
         points.add(s)
         points.add(e + 1)
+    for s, e, _ in c_styles:
+        points.add(s)
+        points.add(e + 1)
     cuts = sorted(points)
     size_starts = [s for s, _, _ in sizes]
     hid_starts = [s for s, _ in hiddens]
-    default_col_px = pres.get("default_column_width")
+    st_starts = [s for s, _, _ in c_styles]
+    default_col_px = pres.get("default_column_width") if pres else None
     entries = []
     for i in range(len(cuts) - 1):
         seg_s, seg_e = cuts[i], cuts[i + 1] - 1
@@ -1105,18 +1220,21 @@ def xlsx_col_entries(pres):
         hi = bisect.bisect_right(hid_starts, seg_s) - 1
         if hi >= 0 and hiddens[hi][0] <= seg_s <= hiddens[hi][1]:
             hid = True
-        if px is None and not hid:
+        col_st = None
+        ci = bisect.bisect_right(st_starts, seg_s) - 1
+        if ci >= 0 and c_styles[ci][0] <= seg_s <= c_styles[ci][1]:
+            col_st = c_styles[ci][2]
+        if px is None and not hid and col_st is None:
             continue
-        # OOXML requires <col> to carry width when hidden even if no custom width was set.
-        if px is None and hid:
+        if px is None:
             px_for_width = default_col_px if default_col_px is not None else None
-            entries.append((seg_s + 1, seg_e + 1, px_for_width, False, True))
+            entries.append((seg_s + 1, seg_e + 1, px_for_width, False, hid, col_st))
         else:
-            entries.append((seg_s + 1, seg_e + 1, px, True, hid))
+            entries.append((seg_s + 1, seg_e + 1, px, True, hid, col_st))
     return entries
 
 
-def xlsx_sheet_prefix_elements(geom):
+def xlsx_sheet_prefix_elements(geom, *, style_table=None):
     """Return ordered list of ElementTree children preceding <sheetData> in an XLSX <worksheet>."""
     if not geom:
         return []
@@ -1155,74 +1273,73 @@ def xlsx_sheet_prefix_elements(geom):
             fmt_attrs["defaultRowHeight"] = "15"
         elements.append(ET.Element("sheetFormatPr", **fmt_attrs))
 
-    cols = xlsx_col_entries(pres)
+    cols = xlsx_col_entries(pres, geom.get("sheet_styles"))
     if cols:
         cols_elem = ET.Element("cols")
-        for c1, c2, px, is_custom, hidden in cols:
+        for c1, c2, px, is_custom, hidden, col_st in cols:
             attrs = {"min": str(c1), "max": str(c2)}
             if px is not None:
                 attrs["width"] = f"{px_to_xlsx_width(px):g}"
             else:
-                # Required by OOXML schema when hidden="1" without custom width
                 attrs["width"] = f"{px_to_xlsx_width(110):g}"
             if is_custom:
                 attrs["customWidth"] = "1"
             if hidden:
                 attrs["hidden"] = "1"
+            if col_st is not None and style_table is not None:
+                attrs["style"] = str(style_table.index(col_st))
             ET.SubElement(cols_elem, "col", **attrs)
         elements.append(cols_elem)
     return elements
 
 
-def xlsx_sheet_prefix_xml(geom):
+def xlsx_sheet_prefix_xml(geom, *, style_table=None):
     """Serialize XLSX prefix elements before <sheetData> as XML text."""
-    return "".join(ET.tostring(el, encoding="unicode") for el in xlsx_sheet_prefix_elements(geom))
+    return "".join(ET.tostring(el, encoding="unicode") for el in xlsx_sheet_prefix_elements(geom, style_table=style_table))
 
 
-def xlsx_iter_row_meta(pres):
-    """Yield (row1, height_px_or_None, hidden_bool) in ascending 1-based row order for styled/hidden rows."""
-    if not pres:
+def xlsx_iter_row_meta(pres, sheet_styles=None):
+    """Yield (row1, height_px_or_None, hidden_bool, row_style_or_None) in ascending 1-based row order."""
+    sizes = _normalized_size_intervals(pres, "row") if pres else []
+    hiddens = _normalized_hidden_intervals(pres, "row") if pres else []
+    r_styles = []
+    if sheet_styles and sheet_styles.get("row_ranges"):
+        palette = sheet_styles["styles"]
+        r_styles = [(s - 1, e - 1, palette[i]) for s, e, i in sheet_styles["row_ranges"]]
+    if not sizes and not hiddens and not r_styles:
         return
-    sizes = _normalized_size_intervals(pres, "row")
-    hiddens = _normalized_hidden_intervals(pres, "row")
-    if not sizes and not hiddens:
-        return
-    si = hi = 0
+    si = hi = ri = 0
     cur_s = sizes[0][0] if sizes else None
     cur_h = hiddens[0][0] if hiddens else None
-    while cur_s is not None or cur_h is not None:
-        if cur_s is not None and (cur_h is None or cur_s < cur_h):
-            row0 = cur_s
+    cur_r = r_styles[0][0] if r_styles else None
+    while cur_s is not None or cur_h is not None or cur_r is not None:
+        cands = [v for v in (cur_s, cur_h, cur_r) if v is not None]
+        row0 = min(cands)
+        px = None
+        hidden = False
+        row_st = None
+        if cur_s == row0:
             px = sizes[si][2]
-            hidden = False
             cur_s = cur_s + 1 if cur_s < sizes[si][1] else None
             if cur_s is None:
                 si += 1
                 cur_s = sizes[si][0] if si < len(sizes) else None
-        elif cur_h is not None and (cur_s is None or cur_h < cur_s):
-            row0 = cur_h
-            px = None
+        if cur_h == row0:
             hidden = True
             cur_h = cur_h + 1 if cur_h < hiddens[hi][1] else None
             if cur_h is None:
                 hi += 1
                 cur_h = hiddens[hi][0] if hi < len(hiddens) else None
-        else:
-            row0 = cur_s
-            px = sizes[si][2]
-            hidden = True
-            cur_s = cur_s + 1 if cur_s < sizes[si][1] else None
-            if cur_s is None:
-                si += 1
-                cur_s = sizes[si][0] if si < len(sizes) else None
-            cur_h = cur_h + 1 if cur_h < hiddens[hi][1] else None
-            if cur_h is None:
-                hi += 1
-                cur_h = hiddens[hi][0] if hi < len(hiddens) else None
-        yield row0 + 1, px, hidden
+        if cur_r == row0:
+            row_st = r_styles[ri][2]
+            cur_r = cur_r + 1 if cur_r < r_styles[ri][1] else None
+            if cur_r is None:
+                ri += 1
+                cur_r = r_styles[ri][0] if ri < len(r_styles) else None
+        yield row0 + 1, px, hidden, row_st
 
 
-def xlsx_row_attrs(row1, height_px, hidden):
+def xlsx_row_attrs(row1, height_px, hidden, row_style=None, *, style_table=None):
     """Return XML attributes dict for an XLSX <row> element."""
     attrs = {"r": str(row1)}
     if height_px is not None:
@@ -1230,11 +1347,14 @@ def xlsx_row_attrs(row1, height_px, hidden):
         attrs["customHeight"] = "1"
     if hidden:
         attrs["hidden"] = "1"
+    if row_style is not None and style_table is not None:
+        attrs["s"] = str(style_table.index(row_style))
+        attrs["customFormat"] = "1"
     return attrs
 
 
-def xlsx_row_open_tag(row1, height_px, hidden, *, empty=False):
-    attrs = xlsx_row_attrs(row1, height_px, hidden)
+def xlsx_row_open_tag(row1, height_px, hidden, row_style=None, *, style_table=None, empty=False):
+    attrs = xlsx_row_attrs(row1, height_px, hidden, row_style, style_table=style_table)
     parts = " ".join(f'{k}="{v}"' for k, v in attrs.items())
     return f"<row {parts} />" if empty else f"<row {parts}>"
 
@@ -1358,18 +1478,20 @@ class OdsLayoutStyles:
         return name
 
 
-def ods_column_elements(layout_styles, pres):
-    """Build ordered <table:table-column> elements covering custom widths, default width, and hidden columns."""
+def ods_column_elements(layout_styles, pres, *, sheet_styles=None, cell_styles=None, report=None):
+    """Build ordered <table:table-column> elements covering custom widths, default width, hidden columns, and default styles."""
     from .ods import T, q
-    if not pres:
-        return []
-    def_col = pres.get("default_column_width")
-    sizes = _normalized_size_intervals(pres, "col")
-    hiddens = _normalized_hidden_intervals(pres, "col")
-    if def_col is None and not sizes and not hiddens:
+    def_col = pres.get("default_column_width") if pres else None
+    sizes = _normalized_size_intervals(pres, "col") if pres else []
+    hiddens = _normalized_hidden_intervals(pres, "col") if pres else []
+    c_styles = []
+    if sheet_styles and sheet_styles.get("column_ranges"):
+        palette = sheet_styles["styles"]
+        c_styles = [(s - 1, e - 1, palette[i]) for s, e, i in sheet_styles["column_ranges"]]
+    if def_col is None and not sizes and not hiddens and not c_styles:
         return []
     max_col0 = MAX_COLS - 1 if def_col is not None else max(
-        [e for _, e, _ in sizes] + [e for _, e in hiddens]
+        [e for _, e, _ in sizes] + [e for _, e in hiddens] + [e for _, e, _ in c_styles]
     )
     points = {0, max_col0 + 1}
     for s, e, _ in sizes:
@@ -1378,9 +1500,13 @@ def ods_column_elements(layout_styles, pres):
     for s, e in hiddens:
         points.add(s)
         points.add(e + 1)
+    for s, e, _ in c_styles:
+        points.add(s)
+        points.add(e + 1)
     cuts = sorted(p for p in points if p <= max_col0 + 1)
     size_starts = [s for s, _, _ in sizes]
     hid_starts = [s for s, _ in hiddens]
+    st_starts = [s for s, _, _ in c_styles]
     elements = []
     for i in range(len(cuts) - 1):
         seg_s, seg_e = cuts[i], cuts[i + 1] - 1
@@ -1393,32 +1519,36 @@ def ods_column_elements(layout_styles, pres):
         hi = bisect.bisect_right(hid_starts, seg_s) - 1
         if hi >= 0 and hiddens[hi][0] <= seg_s <= hiddens[hi][1]:
             hid = True
+        col_st = None
+        ci = bisect.bisect_right(st_starts, seg_s) - 1
+        if ci >= 0 and c_styles[ci][0] <= seg_s <= c_styles[ci][1]:
+            col_st = c_styles[ci][2]
         attrs = {}
         if px is not None:
             attrs[q(T, "style-name")] = layout_styles.col_style(px)
         if hid:
             attrs[q(T, "visibility")] = "collapse"
+        if col_st is not None and cell_styles is not None:
+            attrs[q(T, "default-cell-style-name")] = cell_styles.name(col_st, report=report)
         if span > 1:
             attrs[q(T, "number-columns-repeated")] = str(span)
         elements.append(ET.Element(q(T, "table-column"), attrs))
     return elements
 
 
-def ods_row_meta_segments(pres):
-    """Build sorted disjoint 1-based row segments (r1, r2, height_px_or_None, hidden_bool) for ODS row emission.
-
-    If default_row_height is set, segments cover the full grid 1..MAX_ROWS so default_row_height
-    round-trips cleanly as a single trailing repeated <table:table-row>.
-    """
-    if not pres:
-        return []
-    def_row = pres.get("default_row_height")
-    sizes = _normalized_size_intervals(pres, "row")
-    hiddens = _normalized_hidden_intervals(pres, "row")
-    if def_row is None and not sizes and not hiddens:
+def ods_row_meta_segments(pres, sheet_styles=None):
+    """Build sorted disjoint 1-based row segments (r1, r2, height_px_or_None, hidden_bool, row_style_or_None) for ODS row emission."""
+    def_row = pres.get("default_row_height") if pres else None
+    sizes = _normalized_size_intervals(pres, "row") if pres else []
+    hiddens = _normalized_hidden_intervals(pres, "row") if pres else []
+    r_styles = []
+    if sheet_styles and sheet_styles.get("row_ranges"):
+        palette = sheet_styles["styles"]
+        r_styles = [(s - 1, e - 1, palette[i]) for s, e, i in sheet_styles["row_ranges"]]
+    if def_row is None and not sizes and not hiddens and not r_styles:
         return []
     max_row0 = MAX_ROWS - 1 if def_row is not None else max(
-        [e for _, e, _ in sizes] + [e for _, e in hiddens]
+        [e for _, e, _ in sizes] + [e for _, e in hiddens] + [e for _, e, _ in r_styles]
     )
     points = {0, max_row0 + 1}
     for s, e, _ in sizes:
@@ -1427,9 +1557,13 @@ def ods_row_meta_segments(pres):
     for s, e in hiddens:
         points.add(s)
         points.add(e + 1)
+    for s, e, _ in r_styles:
+        points.add(s)
+        points.add(e + 1)
     cuts = sorted(p for p in points if p <= max_row0 + 1)
     size_starts = [s for s, _, _ in sizes]
     hid_starts = [s for s, _ in hiddens]
+    st_starts = [s for s, _, _ in r_styles]
     segments = []
     for i in range(len(cuts) - 1):
         seg_s, seg_e = cuts[i], cuts[i + 1] - 1
@@ -1441,9 +1575,13 @@ def ods_row_meta_segments(pres):
         hi = bisect.bisect_right(hid_starts, seg_s) - 1
         if hi >= 0 and hiddens[hi][0] <= seg_s <= hiddens[hi][1]:
             hid = True
-        if px is None and not hid:
+        row_st = None
+        ri = bisect.bisect_right(st_starts, seg_s) - 1
+        if ri >= 0 and r_styles[ri][0] <= seg_s <= r_styles[ri][1]:
+            row_st = r_styles[ri][2]
+        if px is None and not hid and row_st is None:
             continue
-        segments.append((seg_s + 1, seg_e + 1, px, hid))
+        segments.append((seg_s + 1, seg_e + 1, px, hid, row_st))
     return segments
 
 
@@ -1500,10 +1638,10 @@ class OdsMergeTracker:
 
 
 class OdsRowMetaHelper:
-    """Lookup and gap-splitting helper over ods_row_meta_segments(pres)."""
+    """Lookup and gap-splitting helper over ods_row_meta_segments(pres, sheet_styles)."""
 
-    def __init__(self, pres):
-        self.segments = ods_row_meta_segments(pres)
+    def __init__(self, pres, sheet_styles=None):
+        self.segments = ods_row_meta_segments(pres, sheet_styles)
         self._starts = [s[0] for s in self.segments]
         self._max_row = self.segments[-1][1] if self.segments else 0
 
@@ -1512,23 +1650,23 @@ class OdsRowMetaHelper:
         return self._max_row
 
     def at(self, row):
-        """Return (height_px_or_None, hidden_bool) for 1-based `row`."""
+        """Return (height_px_or_None, hidden_bool, row_style_or_None) for 1-based `row`."""
         if not self.segments:
-            return None, False
+            return None, False, None
         idx = bisect.bisect_right(self._starts, row) - 1
         if idx >= 0:
-            r1, r2, px, hid = self.segments[idx]
+            r1, r2, px, hid, st = self.segments[idx]
             if r1 <= row <= r2:
-                return px, hid
-        return None, False
+                return px, hid, st
+        return None, False, None
 
     def gap_runs(self, start_row, end_row, *, include_plain=True):
-        """Yield (count, height_px_or_None, hidden_bool) covering [start_row..end_row] inclusive."""
+        """Yield (count, height_px_or_None, hidden_bool, row_style_or_None) covering [start_row..end_row] inclusive."""
         if end_row < start_row:
             return
         if not self.segments:
             if include_plain:
-                yield (end_row - start_row + 1, None, False)
+                yield (end_row - start_row + 1, None, False, None)
             return
         cur = start_row
         idx = max(0, bisect.bisect_right(self._starts, start_row) - 1)
@@ -1538,21 +1676,21 @@ class OdsRowMetaHelper:
                 idx += 1
             if idx >= n or self.segments[idx][0] > end_row:
                 if include_plain:
-                    yield (end_row - cur + 1, None, False)
+                    yield (end_row - cur + 1, None, False, None)
                 break
-            r1, r2, px, hid = self.segments[idx]
+            r1, r2, px, hid, st = self.segments[idx]
             if r1 > cur:
                 if include_plain:
-                    yield (r1 - cur, None, False)
+                    yield (r1 - cur, None, False, None)
                 cur = r1
             seg_end = min(r2, end_row)
-            yield (seg_end - cur + 1, px, hid)
+            yield (seg_end - cur + 1, px, hid, st)
             cur = seg_end + 1
             if seg_end == r2:
                 idx += 1
 
 
-def ods_row_attrs(layout_styles, height_px, hidden, repeat_count=1):
+def ods_row_attrs(layout_styles, height_px, hidden, repeat_count=1, *, row_style=None, cell_styles=None, report=None):
     """Build XML attributes dict for a <table:table-row>."""
     from .ods import T, q
     attrs = {}
@@ -1560,6 +1698,8 @@ def ods_row_attrs(layout_styles, height_px, hidden, repeat_count=1):
         attrs[q(T, "style-name")] = layout_styles.row_style(height_px)
     if hidden:
         attrs[q(T, "visibility")] = "collapse"
+    if row_style is not None and cell_styles is not None:
+        attrs[q(T, "default-cell-style-name")] = cell_styles.name(row_style, report=report)
     if repeat_count > 1:
         attrs[q(T, "number-rows-repeated")] = str(repeat_count)
     return attrs

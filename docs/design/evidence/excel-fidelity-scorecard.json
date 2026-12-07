@@ -1007,146 +1007,68 @@
     },
     "tests/fixtures/corpus/theme-colours.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.fill",
-            "count": 2,
-            "detail": "Non-solid, tinted, indexed or theme fills are omitted.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.font",
-            "count": 3,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.named_style",
-            "count": 1,
-            "detail": "Named style inheritance is omitted; direct cell formatting is mapped.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 6,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.fill",
-            "count": 2,
-            "detail": "Non-solid, tinted, indexed or theme fills are omitted.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.font",
-            "count": 3,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.named_style",
-            "count": 1,
-            "detail": "Named style inheritance is omitted; direct cell formatting is mapped.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 6,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "style.fill",
-            "count": 2,
-            "detail": "Non-solid, tinted, indexed or theme fills are omitted.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.font",
-            "count": 3,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.named_style",
-            "count": 1,
-            "detail": "Named style inheritance is omitted; direct cell formatting is mapped.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 6,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/fidelity.ods": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 16,
-            "detail": "ODS border colors map to the native default color.",
-            "severity": "approximated"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 49,
         "totals": {
-          "approximated": 16,
+          "approximated": 0,
           "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 16,
-            "detail": "ODS border colors map to the native default color.",
-            "severity": "approximated"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 49,
         "totals": {
-          "approximated": 16,
+          "approximated": 0,
           "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 16,
-            "detail": "ODS border colors map to the native default color.",
-            "severity": "approximated"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 49,
         "totals": {
-          "approximated": 16,
+          "approximated": 0,
           "converted": 0,
           "omitted": 0,
           "unevaluable": 0
@@ -1155,50 +1077,24 @@
     },
     "tests/fixtures/fidelity.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 16,
-            "detail": "Border colors map to the native default color.",
-            "severity": "approximated"
-          },
-          {
-            "category": "style.font",
-            "count": 33,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 49,
         "totals": {
-          "approximated": 16,
+          "approximated": 0,
           "converted": 0,
-          "omitted": 33,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 16,
-            "detail": "Border colors map to the native default color.",
-            "severity": "approximated"
-          },
-          {
-            "category": "style.font",
-            "count": 33,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 49,
         "totals": {
-          "approximated": 16,
+          "approximated": 0,
           "converted": 0,
-          "omitted": 33,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
@@ -1209,12 +1105,6 @@
             "count": 17,
             "detail": "",
             "severity": "omitted"
-          },
-          {
-            "category": "style.font",
-            "count": 32,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
           }
         ],
         "status": "degraded",
@@ -1222,61 +1112,40 @@
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 49,
+          "omitted": 17,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/inputs.ods": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 1,
-            "detail": "ODS border colors map to the native default color.",
-            "severity": "approximated"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
-          "approximated": 1,
+          "approximated": 0,
           "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 1,
-            "detail": "ODS border colors map to the native default color.",
-            "severity": "approximated"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
-          "approximated": 1,
+          "approximated": 0,
           "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 1,
-            "detail": "ODS border colors map to the native default color.",
-            "severity": "approximated"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
-          "approximated": 1,
+          "approximated": 0,
           "converted": 0,
           "omitted": 0,
           "unevaluable": 0
@@ -1285,50 +1154,24 @@
     },
     "tests/fixtures/inputs.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 1,
-            "detail": "Border colors map to the native default color.",
-            "severity": "approximated"
-          },
-          {
-            "category": "style.font",
-            "count": 2,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
-          "approximated": 1,
+          "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.border",
-            "count": 1,
-            "detail": "Border colors map to the native default color.",
-            "severity": "approximated"
-          },
-          {
-            "category": "style.font",
-            "count": 2,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
-          "approximated": 1,
+          "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
@@ -1339,12 +1182,6 @@
             "count": 1,
             "detail": "",
             "severity": "omitted"
-          },
-          {
-            "category": "style.font",
-            "count": 2,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
           }
         ],
         "status": "degraded",
@@ -1352,63 +1189,42 @@
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 3,
+          "omitted": 1,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/markup.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.font",
-            "count": 1,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 1,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.font",
-            "count": 1,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 1,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "style.font",
-            "count": 1,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 1,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -1421,12 +1237,6 @@
             "count": 1,
             "detail": "INFO",
             "severity": "unevaluable"
-          },
-          {
-            "category": "style.font",
-            "count": 2,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
           }
         ],
         "status": "degraded",
@@ -1434,7 +1244,7 @@
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 1
         }
       },
@@ -1445,12 +1255,6 @@
             "count": 1,
             "detail": "INFO",
             "severity": "unevaluable"
-          },
-          {
-            "category": "style.font",
-            "count": 2,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
           }
         ],
         "status": "degraded",
@@ -1458,7 +1262,7 @@
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 1
         }
       },
@@ -1469,12 +1273,6 @@
             "count": 1,
             "detail": "",
             "severity": "omitted"
-          },
-          {
-            "category": "style.font",
-            "count": 1,
-            "detail": "Unsupported text_color (including theme/tinted colors or fractional/out-of-range sizes) is omitted.",
-            "severity": "omitted"
           }
         ],
         "status": "degraded",
@@ -1482,7 +1280,7 @@
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 1,
           "unevaluable": 0
         }
       }
@@ -1501,10 +1299,6 @@
         "formula.unsupported_reference": 1,
         "sheet.feature": 6,
         "sheet.geometry": 1,
-        "style.border": 4,
-        "style.fill": 1,
-        "style.font": 5,
-        "style.named_style": 1,
         "style.number_format": 5,
         "workbook.feature": 3
       },
@@ -1519,10 +1313,6 @@
         "formula.unsupported_reference": 1,
         "sheet.feature": 6,
         "sheet.geometry": 1,
-        "style.border": 4,
-        "style.fill": 1,
-        "style.font": 5,
-        "style.named_style": 1,
         "style.number_format": 5,
         "workbook.feature": 3
       },
@@ -1531,10 +1321,6 @@
         "cell.missing_cache": 3,
         "sheet.feature": 6,
         "sheet.geometry": 1,
-        "style.border": 2,
-        "style.fill": 1,
-        "style.font": 5,
-        "style.named_style": 1,
         "style.number_format": 5,
         "workbook.feature": 3
       }
@@ -1556,16 +1342,16 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 4,
-        "degraded": 20
+        "clean": 10,
+        "degraded": 14
       },
       "mixed": {
-        "clean": 4,
-        "degraded": 20
+        "clean": 10,
+        "degraded": 14
       },
       "values": {
-        "clean": 5,
-        "degraded": 19
+        "clean": 9,
+        "degraded": 15
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."
