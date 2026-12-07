@@ -122,6 +122,8 @@ ROUTES = {
     "/v1/workbooks/{workbook}/operation-jobs/{job}/cancel":("post","Cooperatively cancel; preserve committed receipts"),
     "/v1/workbooks/{workbook}/operation-jobs/{job}/release":("post","Delete terminal sidecar staging; preserve native receipts"),
 
+    "/v1/workbooks/{workbook}/calculation/status":("get","Read stored calculation status, generation, and pending counts"),
+    "/v1/workbooks/{workbook}/calculation/wait":("post","Prioritize and wait up to a bounded timeout for calculation to finish"),
     "/v1/workbooks/{workbook}/calculation/jobs":("post","Start a bounded read-only background calculation"),
     "/v1/workbooks/{workbook}/calculation/jobs/{job}":("get","Read pending/current/error/stale calculation state"),
     "/v1/workbooks/{workbook}/calculation/jobs/{job}/cancel":("post","Cancel or discard a calculation snapshot"),
@@ -193,7 +195,7 @@ def openapi():
             "create":{"type":"boolean","default":False},"readonly":{"type":"boolean","default":False},"repair":{"type":"boolean","default":False,"description":"Restricted relationship-orphan inspection/repair handle; ordinary mutations are rejected"}},
             "example":{"path":"/tmp/example.dhwb","create":True}},
         "RangeRequest": {"type":"object","properties":{
-            "calculation":{"type":"string","enum":["fresh","cached"],"default":"fresh","description":"Cached mode returns pending for formulas without verified nonvolatile results."},
+            "calculation":{"type":"string","enum":["fresh","cached"],"default":"fresh","description":"Stored calculation read mode. 'fresh' prioritizes requested cells on the calculation worker, waits off-lock up to 2 seconds, and returns calculation:'pending' for cells still computing. 'cached' returns immediately and registers the visible range when pending cells are seen."},
             "preview":{"type":"boolean","default":False,"description":"Bounded display/input previews; omitted input/value fields are explicitly flagged and cannot be pasted as full data"},
             "sheet":sheet,**rectangle,
             "rows":{"type":"array","minItems":1,"maxItems":256,"items":row,"description":"Optional explicit source rows for projections; replaces r1/r2"}},
@@ -601,6 +603,31 @@ def openapi():
             "inputs_valid":{"type":"boolean","description":"True when inspection completed with no issue; unevaluable and unmaintained formulas do not make it false"},
             "state":{"type":"string"},"max_cells":{"type":"integer"},"max_bytes":{"type":"integer"},"formula_check":{"type":"string"}}}},
         "description":"A read-only inspection of a native file: integrity, catalog and a bounded check of stored inputs. Nothing is evaluated, repaired or run."}
+    schemas["CalculationStatus"]={"type":"object","required":["mode","generation","verifying","pending_count","limit_count","indexed_formulas","index_cap_reached","clock"],"properties":{
+        "mode":{"type":"string","enum":["stored"]},
+        "generation":{"type":"integer","minimum":0},
+        "verifying":{"type":"boolean"},
+        "pending_count":{"type":"integer","minimum":0},
+        "limit_count":{"type":"integer","minimum":0},
+        "indexed_formulas":{"type":"integer","minimum":0},
+        "index_cap_reached":{"type":"boolean"},
+        "clock":{"type":"string","description":"Session UTC clock in ISO-8601 format without timezone offset (YYYY-MM-DDTHH:MM:SS[.ffffff])"}}}
+    schemas["CalculationStatusResponse"]={"type":"object","required":["state","calculation_status"],"properties":{
+        "state":{"type":"string"},
+        "calculation_status":{"$ref":"#/components/schemas/CalculationStatus"}}}
+    schemas["CalculationWaitRequest"]={"type":"object","additionalProperties":False,"properties":{
+        "timeout_seconds":{"type":"number","minimum":0,"maximum":30,"default":2.0},
+        "expected_state":{"type":"string","minLength":1},
+        "sheet":sheet,**rectangle,
+        "rows":{"type":"array","minItems":1,"maxItems":256,"items":row},
+        "recalculate":{"type":"boolean","default":False}},
+        "description":"Prioritize and wait off-lock up to timeout_seconds (0-30, default 2) for the target range or whole workbook to finish calculating.",
+        "example":{"timeout_seconds":2.0}}
+    schemas["CalculationWaitResponse"]={"type":"object","required":["completed","state","calculation_status"],"properties":{
+        "completed":{"type":"boolean"},
+        "state":{"type":"string"},
+        "calculation_status":{"$ref":"#/components/schemas/CalculationStatus"}}}
+    schemas["Error"]["properties"]["calculation_status"]={"$ref":"#/components/schemas/CalculationStatus","description":"CALCULATION_PENDING only: current stored calculation status"}
     schemas["Error"]["properties"]["cells"]={"type":"array","maxItems":100,"items":{"type":"string"},"description":"CALCULATION_ERROR of a values export only: the first blocking cells, as Sheet!A1 (whole workbook) or A1 (selection)"}
     schemas["Error"]["properties"]["blocked_count"]={"type":"integer","minimum":1,"description":"CALCULATION_ERROR of a values export only: every cell without a current, error-free value"}
     schemas["Error"]["properties"]["conflicts"]={"type":"array","items":{"type":"string"},"description":"SHEET_NAME_CONFLICT only: imported sheet names that already exist"}
@@ -619,7 +646,7 @@ def openapi():
                      "security": [{"localToken": []}]}
         if method == "post":
             name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
-                "code":"CodeReadRequest","names":"NamesReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest"}[path.rsplit("/",1)[-1]]
+                "code":"CodeReadRequest","names":"NamesReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
             if '/queries/' in path and path.endswith('/read'):schema={'$ref':'#/components/schemas/QueryReadRequest'}
@@ -643,6 +670,10 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/Navigation"}}}
         elif path.endswith("/summary"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/Summary"}}}
+        elif path.endswith("/calculation/status"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/CalculationStatusResponse"}}}
+        elif path.endswith("/calculation/wait"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/CalculationWaitResponse"}}}
         elif path.endswith("/operations"):
             operation["description"] = (
                 "An oversized unconfirmed structural edit returns LARGE_STRUCTURE_CONFIRMATION_REQUIRED before hooks or a durable receipt. "
@@ -752,6 +783,9 @@ class Service(ThreadingHTTPServer):
         self._path_locks, self._opening = {}, set()
         self._reserved_handles = 0
         self._stopping = False
+        self._inflight_cond = threading.Condition(self.registry_lock)
+        self._book_inflight = {}
+        self._book_cancel = {}
         from .query_storage import cleanup_terminated
         cleanup_terminated()
         # Staging directories of services that stopped without their orderly shutdown (killed, or on Windows terminated).
@@ -822,6 +856,11 @@ class Service(ThreadingHTTPServer):
             operations = list(self.active_operations.values())
             workers = [entry["thread"] for entry in self._structure_workers.values()]
             books = set(self.workbooks.values())
+            for book in books:
+                self._book_cancel.setdefault(book, threading.Event()).set()
+        for book in books:
+            if book.worker is not None:
+                book.worker.notify_progress()
         for event in operations:
             event.set()
         for worker in workers:
@@ -830,11 +869,43 @@ class Service(ThreadingHTTPServer):
         self.staging.close()
         for book in books:
             with self._path_access(book.path):
+                self._drain_concurrent_access(book)
                 with book.lock:
                     book.close()
                 with self.registry_lock:
                     self.workbooks = {handle:engine for handle,engine in self.workbooks.items() if engine is not book}
                     self._forget_structure_results(book)
+
+    @contextmanager
+    def _concurrent_book_access(self, handle, book):
+        with self.registry_lock:
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            require(self.workbooks.get(handle) is book, "NOT_FOUND", "Workbook handle was released", 404)
+            cancel = self._book_cancel.setdefault(book, threading.Event())
+            require(not cancel.is_set(), "NOT_FOUND", "Workbook handle was released", 404)
+            self._book_inflight[book] = self._book_inflight.get(book, 0) + 1
+        try:
+            yield cancel
+        finally:
+            with self.registry_lock:
+                remaining = self._book_inflight.get(book, 1) - 1
+                if remaining <= 0:
+                    self._book_inflight.pop(book, None)
+                    self._inflight_cond.notify_all()
+                else:
+                    self._book_inflight[book] = remaining
+
+    def _drain_concurrent_access(self, book):
+        with self.registry_lock:
+            cancel = self._book_cancel.setdefault(book, threading.Event())
+            cancel.set()
+            worker = book.worker
+        if worker is not None:
+            worker.notify_progress()
+        with self.registry_lock:
+            while self._book_inflight.get(book, 0) > 0:
+                self._inflight_cond.wait(timeout=0.05)
+            self._book_cancel.pop(book, None)
 
     @contextmanager
     def _path_access(self, path):
@@ -1223,10 +1294,76 @@ class Service(ThreadingHTTPServer):
                 closed = self._close_during_structure(book, parts[2])
                 if closed is not None:
                     return closed
+        if (
+            (method == "GET" and suffix == ["calculation", "status"])
+            or (method == "POST" and suffix in (["calculation", "wait"], ["range"], ["clipboard"], ["charts", "suggest"]))
+        ):
+            with self._concurrent_book_access(parts[2], book) as cancel:
+                return self._dispatch_concurrent_book(method, book, suffix, body, cancel)
         with self._path_access(book.path):
             with self.registry_lock:
                 require(self.workbooks.get(parts[2]) is book,"NOT_FOUND","Workbook handle was released",404)
             return self._dispatch_book(method,parts[2],book,suffix,body)
+
+    def _dispatch_concurrent_book(self, method, book, suffix, body, cancel):
+        def _check_cancelled():
+            if cancel.is_set():
+                if self._stopping:
+                    raise EngineError("SERVICE_STOPPING", "Service is stopping", 503)
+                raise EngineError("NOT_FOUND", "Workbook handle was released", 404)
+
+        if method == "GET" and suffix == ["calculation", "status"]:
+            with book.lock:
+                status = book.calculation_status()
+                state = book.state()
+            return {"state": state, "calculation_status": status}
+        if method == "POST" and suffix == ["calculation", "wait"]:
+            allowed = {"timeout_seconds", "expected_state", "sheet", "r1", "c1", "r2", "c2", "rows", "recalculate"}
+            unknown = sorted(set(body) - allowed)
+            require(not unknown, "INVALID_ARGUMENT", f"Unknown calculation wait field(s): {', '.join(unknown)}")
+            result = book.wait_for_calculation(
+                timeout=body.get("timeout_seconds", 2.0),
+                sheet=body.get("sheet"),
+                r1=body.get("r1"),
+                c1=body.get("c1"),
+                r2=body.get("r2"),
+                c2=body.get("c2"),
+                rows=body.get("rows"),
+                expected_state=body.get("expected_state"),
+                recalculate=body.get("recalculate", False),
+                cancel_event=cancel,
+            )
+            _check_cancelled()
+            return result
+        if method == "POST" and suffix == ["range"]:
+            try:
+                result = book.read(body.get("sheet", "Sheet1"), body, cancel_event=cancel)
+            except EngineError as err:
+                if err.body.get("code") == "CANCELLED" and cancel.is_set():
+                    _check_cancelled()
+                raise
+            _check_cancelled()
+            return result
+        if method == "POST" and suffix == ["clipboard"]:
+            try:
+                result = book.read(body.get("sheet", "Sheet1"), {**body, "preview": False}, limit=MAX_CELLS, cancel_event=cancel)
+            except EngineError as err:
+                if err.body.get("code") == "CANCELLED" and cancel.is_set():
+                    _check_cancelled()
+                raise
+            _check_cancelled()
+            return result
+        if method == "POST" and suffix == ["charts", "suggest"]:
+            from .chart_resolve import suggest
+            try:
+                result = suggest(book, body, cancel_event=cancel)
+            except EngineError as err:
+                if err.body.get("code") == "CANCELLED" and cancel.is_set():
+                    _check_cancelled()
+                raise
+            _check_cancelled()
+            return result
+        raise EngineError("NOT_FOUND", "Unknown route", 404)
 
     @staticmethod
     def _file_identity(path):
@@ -1480,6 +1617,26 @@ class Service(ThreadingHTTPServer):
         if method=='POST' and suffix==['metadata','read']:
             from .metadata import read
             return read(book,body.get('sheet','Sheet1'),body)
+        if method=='GET' and suffix==['calculation','status']:
+            with book.lock:
+                status=book.calculation_status()
+                state=book.state()
+            return {'state':state,'calculation_status':status}
+        if method=='POST' and suffix==['calculation','wait']:
+            allowed={'timeout_seconds','expected_state','sheet','r1','c1','r2','c2','rows','recalculate'}
+            unknown=sorted(set(body)-allowed)
+            require(not unknown,'INVALID_ARGUMENT',f"Unknown calculation wait field(s): {', '.join(unknown)}")
+            return book.wait_for_calculation(
+                timeout=body.get('timeout_seconds',2.0),
+                sheet=body.get('sheet'),
+                r1=body.get('r1'),
+                c1=body.get('c1'),
+                r2=body.get('r2'),
+                c2=body.get('c2'),
+                rows=body.get('rows'),
+                expected_state=body.get('expected_state'),
+                recalculate=body.get('recalculate',False),
+            )
         if method=='POST' and suffix==['calculation','jobs']:
             return book.calculation_jobs().start(body)
         if len(suffix) in (3,4) and suffix[:2]==['calculation','jobs']:
@@ -1492,13 +1649,12 @@ class Service(ThreadingHTTPServer):
                 if closed is not None:
                     return closed
                 last = sum(engine is book for engine in self.workbooks.values())==1
-                if not last:
-                    self.workbooks.pop(handle)
+                self.workbooks.pop(handle)
             if last:
+                self._drain_concurrent_access(book)
                 with book.lock:
                     book.close()
                 with self.registry_lock:
-                    self.workbooks.pop(handle)
                     self._forget_structure_results(book)
             return {"closed":True}
         if method == "GET" and not suffix:
@@ -1511,8 +1667,7 @@ class Service(ThreadingHTTPServer):
             return read_charts(book,body)
         if method == "POST" and suffix == ["charts","suggest"]:
             from .chart_resolve import suggest
-            with book.lock:
-                book.refresh();return suggest(book,body)
+            return suggest(book,body)
         if method == "POST" and suffix == ["charts","jobs"]:
             return book.chart_jobs().start(body)
         if len(suffix) in (3,4) and suffix[:2] == ["charts","jobs"]:

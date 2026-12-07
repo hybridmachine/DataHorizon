@@ -163,7 +163,7 @@ class Calculator:
         """Raise #LIMIT! past the deadline or when the formula being evaluated has read too many cells; callers that
         do work charge it to self.count first (cell reads, text_work); other calls only watch the deadline."""
         if time.monotonic() > self.deadline:
-            raise FormulaError("#LIMIT!", "Calculation budget exceeded", storable=False)
+            raise FormulaError("#LIMIT!", "Calculation budget exceeded", storable=False, timeout=True)
         limit = _cell_limit()
         if self.count > limit:
             raise FormulaError("#LIMIT!", f"Formula reads more than {limit:,} cells")

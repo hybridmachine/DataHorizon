@@ -519,6 +519,7 @@ class CalculationWorker:
     def prioritize_fresh(self, rect: tuple) -> None:
         """Enqueue a Tier-1 fresh waiter rectangle and preempt lower-priority work."""
         with self._sched_lock:
+            self._idle_state = None
             if rect not in self._fresh_queue:
                 self._fresh_queue.append(rect)
             self._priority_event.set()
@@ -528,6 +529,7 @@ class CalculationWorker:
     def set_visible_range(self, rect: tuple) -> None:
         """Register a Tier-2 visible rectangle (most-recent-first) and preempt background scanning."""
         with self._sched_lock:
+            self._idle_state = None
             try:
                 self._visible_ranges.remove(rect)
             except ValueError:
@@ -973,4 +975,6 @@ class CalculationWorker:
                 else:
                     logging.getLogger(__name__).exception("Background calculation failed")
             except (engine.EngineError, sqlite3.Error, OSError, ValueError):
+                if self.stopped.is_set():
+                    return
                 logging.getLogger(__name__).exception("Background calculation failed")

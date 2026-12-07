@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 from http.client import HTTPException
 from collections import deque
 import os
@@ -382,6 +383,48 @@ class WorkbookClient:
     def read_styles(self,sheet="Sheet1",r1=1,c1=1,r2=1,c2=1):
         self._ensure_open()
         return self.client.request(self.base+"/styles",dict(sheet=sheet,r1=r1,c1=c1,r2=r2,c2=c2,expected_state=self.state))
+
+    def calculation_status(self):
+        self._ensure_open()
+        return self.client.request(self.base + "/calculation/status")
+
+    def wait_for_calculation(
+        self,
+        *,
+        timeout=2.0,
+        sheet=None,
+        r1=None,
+        c1=None,
+        r2=None,
+        c2=None,
+        rows=None,
+        expected_state=None,
+        recalculate=False,
+    ):
+        self._ensure_open()
+        body = {"timeout_seconds": timeout}
+        if sheet is not None:
+            body["sheet"] = sheet
+        if r1 is not None:
+            body["r1"] = r1
+        if c1 is not None:
+            body["c1"] = c1
+        if r2 is not None:
+            body["r2"] = r2
+        if c2 is not None:
+            body["c2"] = c2
+        if rows is not None:
+            body["rows"] = rows
+        if expected_state is not None:
+            body["expected_state"] = expected_state
+        if recalculate is not False:
+            body["recalculate"] = recalculate
+        http_timeout = (
+            max(REQUEST_SECONDS, min(max(float(timeout), 0.0), 30.0) + 5)
+            if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and math.isfinite(timeout)
+            else REQUEST_SECONDS
+        )
+        return self.client.request(self.base + "/calculation/wait", body, timeout=http_timeout)
 
     def calculate(self,sheet='Sheet1',job_id=None,**scope):
         self._ensure_open()

@@ -1170,7 +1170,8 @@ class Workbook(CellReader):
                     "repair":self.repair,"relational_issues":self.relational_issues,
                     "sheets": [{"id": s, "name": n} for s, n in self.db.execute("SELECT id,name FROM sheets ORDER BY position,id")],
                     "undo": self.undo[-1][0] if self.undo else None, "redo": self.redo[-1][0] if self.redo else None,
-                    "storage": "stored", "calculation": "evaluated_on_read", "format_version": self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]}
+                    "storage": "stored", "calculation": "stored", "calculation_status": self.calculation_status(_refresh=False),
+                    "format_version": self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]}
 
     def ready(self, *, settle=True):
         if self.store is None:
@@ -1295,11 +1296,11 @@ class Workbook(CellReader):
                 self.worker.wake()
             return self.calculation_status()
 
-    def calculation_status(self) -> dict:
+    def calculation_status(self, *, _refresh: bool = True) -> dict:
         """Return calculation status counters without scanning cells on steady-state polls."""
         with self.lock:
-            if not self.db.in_transaction:
-                self.refresh()
+            if _refresh and not self.db.in_transaction:
+                self.refresh(settle=False)
             if self._total_formulas is None:
                 self._total_formulas = int(
                     self.db.execute(
@@ -1349,7 +1350,7 @@ class Workbook(CellReader):
                 if self.session.has_pending_clock():
                     pending_count = max(pending_count, len(self.session.pending_clock_keys()))
             return {
-                "mode": "evaluated_on_read",
+                "mode": "stored",
                 "generation": store_gen + self.session.generation,
                 "verifying": False,
                 "pending_count": pending_count,
@@ -1358,6 +1359,269 @@ class Workbook(CellReader):
                 "index_cap_reached": bool(index_cap_reached),
                 "clock": self.session.current_clock().isoformat(),
             }
+
+    @staticmethod
+    def _row_run_rects(sheet_id: str, rows, c1: int, c2: int, cap: int | None = None) -> list[tuple]:
+        runs = []
+        for row in rows:
+            if runs and row == runs[-1][1] + 1:
+                runs[-1][1] = row
+            else:
+                runs.append([row, row])
+        if cap is not None:
+            runs = runs[:cap]
+        return [(sheet_id, rs, c1, re_row, c2) for rs, re_row in runs]
+
+    def _rects_resolved_locked(self, target_rects: list[tuple]) -> bool:
+        """True if every formula (and spill candidate) affecting target_rects has a verified result."""
+        if self.store is None or self.distrusted:
+            return False
+        if self._needs_mark or (self.store.roots() and self.index is None):
+            self.ready(settle=False)
+        schema = self.store.schema
+        # Check spill candidates on any targeted sheet first so spilled targets see current spills.
+        if not self._spill_candidates_loaded:
+            self._reload_spill_candidates()
+        seen_sheets = set()
+        for sid, r1, c1, r2, c2 in target_rects:
+            if sid not in seen_sheets:
+                seen_sheets.add(sid)
+                for sr, sc in self._sheet_spill_candidates(sid, transactional=False):
+                    skey = (sid, sr, sc)
+                    if skey in self.unserved:
+                        return False
+                    if not self.store.result(skey)[0] and not self.session.result(skey)[0]:
+                        return False
+            if self.unserved:
+                for us, ur, uc in self.unserved:
+                    if us == sid and r1 <= ur <= r2 and c1 <= uc <= c2:
+                        return False
+            cursor = self.db.execute(
+                "SELECT row,col FROM cells AS c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+                "AND (kind='formula' OR (kind='auto' AND substr(source,1,1)='=')) "
+                f"AND NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
+                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+                "AND r.row=c.row AND r.col=c.col)",
+                (sid, r1, r2, c1, c2, sid),
+            )
+            for r, c in cursor:
+                if not self.session.result((sid, r, c))[0]:
+                    return False
+        return True
+
+    def _prioritize_target_rects_locked(self, target_rects: list[tuple]) -> None:
+        if self.worker is None:
+            return
+        if not self._spill_candidates_loaded:
+            self._reload_spill_candidates()
+        seen_sheets = set()
+        for sid, *_ in target_rects:
+            if sid in seen_sheets:
+                continue
+            seen_sheets.add(sid)
+            for sr, sc in self._sheet_spill_candidates(sid, transactional=False):
+                skey = (sid, sr, sc)
+                if (
+                    self.store is None
+                    or self.distrusted
+                    or skey in self.unserved
+                    or (not self.store.result(skey)[0] and not self.session.result(skey)[0])
+                ):
+                    self.worker.prioritize_fresh((sid, sr, sc, sr, sc))
+        for rect in target_rects:
+            self.worker.prioritize_fresh(rect)
+
+    def wait_for_calculation(
+        self,
+        *,
+        timeout: float = 2.0,
+        sheet: str | None = None,
+        r1: int | None = None,
+        c1: int | None = None,
+        r2: int | None = None,
+        c2: int | None = None,
+        rows: list[int] | None = None,
+        expected_state: str | None = None,
+        recalculate: bool = False,
+        cancel_event=None,
+    ) -> dict:
+        """Prioritize and wait off-lock until target cells (or the whole workbook) finish calculating."""
+        require(
+            type(timeout) in (int, float) and math.isfinite(timeout) and 0 <= timeout <= 30,
+            "INVALID_ARGUMENT",
+            "timeout_seconds must be a finite number from 0 to 30",
+        )
+        require(type(recalculate) is bool, "INVALID_ARGUMENT", "recalculate must be boolean")
+        if expected_state is not None:
+            require(isinstance(expected_state, str) and bool(expected_state), "INVALID_ARGUMENT", "expected_state must be non-empty text")
+
+        has_coords = any(v is not None for v in (r1, c1, r2, c2, rows))
+        target_rects = None
+        if rows is not None:
+            require(isinstance(rows, list) and 0 < len(rows) <= 256, "LIMIT", "Provide 1-256 source rows")
+            for row in rows:
+                integer(row, 1, MAX_ROWS, "source row")
+            col1 = integer(1 if c1 is None else c1, 1, MAX_COLS, "c1")
+            col2 = integer(col1 if c2 is None else c2, col1, MAX_COLS, "c2")
+            require(col2 >= col1 and len(rows) * (col2 - col1 + 1) <= 4096, "LIMIT", "Wait scope exceeds 4096 cells")
+            parsed_rows = sorted(set(rows))
+        elif has_coords:
+            rect_args = {k: v for k, v in (("r1", r1), ("c1", c1), ("r2", r2), ("c2", c2)) if v is not None}
+            pr1, pc1, pr2, pc2 = rectangle(rect_args, 4096)
+
+        deadline = time.monotonic() + float(timeout)
+        with self.lock:
+            self.refresh(deadline=max(deadline, time.monotonic() + 2))
+            if expected_state is not None:
+                require(self.state() == expected_state, "STALE_STATE", "Workbook changed. Refresh before waiting on calculation", 409)
+            if sheet is not None or has_coords:
+                sid = self.sheet("Sheet1" if sheet is None else sheet)
+                if rows is not None:
+                    target_rects = self._row_run_rects(sid, parsed_rows, col1, col2)
+                elif has_coords:
+                    target_rects = [(sid, pr1, pc1, pr2, pc2)]
+                else:
+                    target_rects = [(sid, 1, 1, MAX_ROWS, MAX_COLS)]
+            if recalculate:
+                self.session.advance_clock(force_all_clock=True)
+                if self.worker is not None:
+                    self.worker.wake()
+            if self.worker is not None:
+                if has_coords and target_rects is not None:
+                    if not self._rects_resolved_locked(target_rects):
+                        self._prioritize_target_rects_locked(target_rects)
+                elif self.calculation_status(_refresh=False)["pending_count"] > 0:
+                    self.worker.wake()
+
+        def _scope_completed_locked(status):
+            if target_rects is None:
+                return status["pending_count"] == 0
+            if not has_coords:
+                return status["pending_count"] == 0 or (
+                    not status["index_cap_reached"] and self._rects_resolved_locked(target_rects)
+                )
+            return self._rects_resolved_locked(target_rects)
+
+        if self.worker is not None:
+            stale_moved = False
+
+            def _is_ready():
+                nonlocal stale_moved
+                with self.lock:
+                    self.refresh(deadline=max(deadline, time.monotonic() + 2))
+                    if expected_state is not None and self.state() != expected_state:
+                        stale_moved = True
+                        return True
+                    if target_rects is None:
+                        return self.calculation_status(_refresh=False)["pending_count"] == 0
+                    if not has_coords:
+                        st = self.calculation_status(_refresh=False)
+                        if st["pending_count"] == 0 or (
+                            not st["index_cap_reached"] and self._rects_resolved_locked(target_rects)
+                        ):
+                            return True
+                        return self.worker.is_idle_for((self.state(), self.version))
+                    if self._rects_resolved_locked(target_rects):
+                        return True
+                    return self.worker.is_idle_for((self.state(), self.version))
+
+            self.worker.wait_until(_is_ready, deadline, cancel_event=cancel_event)
+            if cancel_event is not None and cancel_event.is_set():
+                return {"completed": False, "state": expected_state or "", "calculation_status": {}}
+            with self.lock:
+                self.refresh(deadline=max(deadline, time.monotonic() + 2))
+                if stale_moved or (expected_state is not None and self.state() != expected_state):
+                    raise EngineError("STALE_STATE", "Workbook changed while waiting on calculation", 409)
+                status = self.calculation_status(_refresh=False)
+                completed = _scope_completed_locked(status)
+                return {"completed": completed, "state": self.state(), "calculation_status": status}
+
+        # Synchronous fallback when no background worker thread is attached.
+        with self.lock:
+            self.refresh(deadline=max(deadline, time.monotonic() + 2))
+            if expected_state is not None:
+                require(self.state() == expected_state, "STALE_STATE", "Workbook changed. Refresh before waiting on calculation", 409)
+            status = self.calculation_status(_refresh=False)
+            if _scope_completed_locked(status):
+                return {"completed": True, "state": self.state(), "calculation_status": status}
+            if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                return {"completed": False, "state": self.state(), "calculation_status": status}
+            sheets_to_eval = (
+                target_rects
+                if target_rects is not None
+                else [(row[0], 1, 1, MAX_ROWS, MAX_COLS) for row in self.db.execute("SELECT id FROM sheets ORDER BY position,id")]
+            )
+            timed_out = False
+            calc = None
+            self.db.execute("BEGIN")
+            try:
+                with sql_deadline(self.db, deadline, cancel_event=cancel_event):
+                    remaining = max(0.0, deadline - time.monotonic())
+                    if self.store is not None and not self.distrusted:
+                        self.ready(settle=False)
+                        calc = StoreCalculator(self, remaining, clock=self.session.current_clock(), use_session=True)
+                    else:
+                        calc = self.calculator(seconds=remaining, clock=self.session.current_clock())
+                    # Evaluate pending clock keys first so recalculate=True updates volatile clock values.
+                    for csid, cr, cc in self.session.pending_clock_keys():
+                        if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                            timed_out = True
+                            break
+                        try:
+                            calc.cell(csid, cr, cc)
+                        except FormulaError as err:
+                            if getattr(err, "timeout", False):
+                                timed_out = True
+                                break
+                    if not timed_out:
+                        for sid, rr1, cc1, rr2, cc2 in sheets_to_eval:
+                            if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                                timed_out = True
+                                break
+                            calc.ensure_spills(sid)
+                            coords = self.db.execute(
+                                "SELECT row,col FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+                                "AND (kind='formula' OR (kind='auto' AND substr(source,1,1)='=')) ORDER BY row,col",
+                                (sid, rr1, rr2, cc1, cc2),
+                            ).fetchall()
+                            for r, c in coords:
+                                if time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                                    timed_out = True
+                                    break
+                                try:
+                                    calc.cell(sid, r, c)
+                                except FormulaError as err:
+                                    if getattr(err, "timeout", False):
+                                        timed_out = True
+                                        break
+                            if timed_out:
+                                break
+            except EngineError as err:
+                if err.body.get("code") in ("TIMEOUT", "CANCELLED"):
+                    timed_out = True
+                else:
+                    raise
+            finally:
+                self.db.execute("ROLLBACK")
+                if calc is not None:
+                    batch = list(getattr(calc, "batch", ()))
+                    if batch:
+                        for offset in range(0, len(batch), 128):
+                            self.flush_results(batch=batch[offset:offset + 128])
+                    sess_batch = list(getattr(calc, "session_batch", ()))
+                    spills = getattr(calc, "spills", None)
+                    spilled_cells = getattr(calc, "spilled_cells", None)
+                    failed_spills = getattr(calc, "failed_spills", None)
+                    if sess_batch or spills or spilled_cells or failed_spills:
+                        self.flush_session_results(
+                            sess_batch,
+                            spills=spills,
+                            spilled_cells=spilled_cells,
+                            failed_spills=failed_spills,
+                        )
+            status = self.calculation_status(_refresh=False)
+            completed = (not timed_out) and _scope_completed_locked(status)
+            return {"completed": completed, "state": self.state(), "calculation_status": status}
 
     def _admit_results(self, items):
         # Results arrive in dependency order. A reader of an omitted formula
@@ -1527,6 +1791,10 @@ class Workbook(CellReader):
         return True
 
     def _reload_spill_candidates(self):
+        if self._total_formulas == 0:
+            self._spill_candidates = {}
+            self._spill_candidates_loaded = True
+            return
         candidates: dict[str, dict[tuple[int, int], bool]] = {}
         for sheet_id, row, col, source in self.db.execute(
             "SELECT sheet_id,row,col,source FROM cells "
@@ -1677,7 +1945,7 @@ class Workbook(CellReader):
                 "SELECT row,col,source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col BETWEEN ? AND ? ORDER BY col",
                 (sheet,row,c1,c2))
 
-    def read(self, sheet, args, *, limit=4096, native=False):
+    def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None):
         require(args.get('calculation','fresh') in ('fresh','cached'),'INVALID_ARGUMENT','calculation must be fresh or cached')
         preview=args.get("preview",False)
         require(type(preview) is bool, "INVALID_ARGUMENT", "preview must be boolean")
@@ -1694,30 +1962,74 @@ class Workbook(CellReader):
         else:
             r1, c1, r2, c2 = rectangle(args, limit)
             rows = range(r1,r2+1)
+
+        is_cached = args.get('calculation', 'fresh') == 'cached'
+        effective_cancel = cancel_event if cancel_event is not None else self._read_cancel_event
+        wait_deadline = time.monotonic() + 2
+
+        # Stored calculation fresh read: prioritize requested cells on the worker and wait off-lock up to 2 s.
+        if not is_cached and self.worker is not None:
+            with self.lock:
+                self.refresh(deadline=wait_deadline)
+                target_sid = self.sheet(sheet)
+                target_rects = (
+                    self._row_run_rects(target_sid, rows, c1, c2)
+                    if "rows" in args
+                    else [(target_sid, r1, c1, r2, c2)]
+                )
+                need_wait = not self._rects_resolved_locked(target_rects)
+                if need_wait:
+                    self._prioritize_target_rects_locked(target_rects)
+            if need_wait:
+                def _fresh_ready():
+                    with self.lock:
+                        self.refresh(deadline=max(wait_deadline, time.monotonic() + 2))
+                        if self._rects_resolved_locked(target_rects):
+                            return True
+                        return self.worker.is_idle_for((self.state(), self.version))
+                self.worker.wait_until(_fresh_ready, wait_deadline, cancel_event=effective_cancel)
+                if effective_cancel is not None and effective_cancel.is_set():
+                    raise EngineError("CANCELLED", "Read cancelled", 409)
+
         with self.lock:
-            deadline = time.monotonic()+2
+            deadline = max(wait_deadline, time.monotonic() + 2)
             self.refresh(deadline=deadline)
             self.db.execute("BEGIN")
             ok = False
             try:
                 # Refresh again after establishing the read snapshot.
                 self.refresh(deadline=deadline)
-                with sql_deadline(self.db,deadline,cancel_event=self._read_cancel_event):
-                    sheet, calc = self.sheet(sheet), self.calculator()
-                    is_cached = args.get('calculation', 'fresh') == 'cached'
+                with sql_deadline(self.db,deadline,cancel_event=effective_cancel):
+                    sheet = self.sheet(sheet)
+                    remaining_calc = max(0.0, wait_deadline - time.monotonic())
+                    calc = self.calculator(seconds=remaining_calc if not is_cached else 0.25)
                     had_pending = False
-                    if not is_cached:
+                    used_calc = False
+                    if not is_cached and self.worker is None:
                         calc.ensure_spills(sheet)
+                        used_calc = True
                     cells = []
-                    response = {"cells":cells, "state":self.state(), "sheet":sheet, "range":[r1,c1,r2,c2]}
+                    response = {
+                        "cells": cells,
+                        "state": self.state(),
+                        "sheet": sheet,
+                        "range": [r1, c1, r2, c2],
+                        "calculation_generation": self.calculation_generation(),
+                    }
                     if native: response.update(self.native_catalog())
                     response_bytes = len(encoded(response).encode())
+                    worker_idle_now = (
+                        self.worker is not None
+                        and not self.distrusted
+                        and (effective_cancel is None or not effective_cancel.is_set())
+                        and self.worker.is_idle_for((self.state(), self.version))
+                    )
                     for row, col, source, kind, style in self.range_cells(sheet,rows,c1,c2,deadline):
                         require(time.monotonic()<=deadline,"TIMEOUT","Read exceeded its time budget")
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
                         try:
-                            if item['kind'] == 'formula' and is_cached:
+                            if item['kind'] == 'formula' and (is_cached or self.worker is not None):
                                 key = (sheet, row, col)
                                 if self.store is not None and not self.distrusted and key not in self.unserved:
                                     found, value = self.store.result(key)
@@ -1725,12 +2037,21 @@ class Workbook(CellReader):
                                         found, value = self.session.result(key)
                                 else:
                                     found, value = False, None
-                                if not found:
+                                if found:
+                                    if isinstance(value, FormulaError):
+                                        raise value
+                                    result.update(value=value, display=display(value, item["style"]), calculation="current")
+                                    if isinstance(value, Temporal): result["value_kind"] = value.kind
+                                elif is_cached or time.monotonic() >= wait_deadline or not worker_idle_now:
                                     had_pending = True
                                     result.update(value=None, display='…', calculation='pending')
-                                elif isinstance(value, FormulaError):
-                                    raise value
                                 else:
+                                    # Worker is idle for this exact (state, version) yet left this cell missing
+                                    # (e.g. direct-SQLite INVALID_INPUT or 8 MiB cumulative cache #LIMIT!).
+                                    if not used_calc:
+                                        calc.ensure_spills(sheet)
+                                        used_calc = True
+                                    value = calc.cell(sheet, row, col)
                                     result.update(value=value, display=display(value, item["style"]), calculation="current")
                                     if isinstance(value, Temporal): result["value_kind"] = value.kind
                             else:
@@ -1738,7 +2059,11 @@ class Workbook(CellReader):
                                 result.update(value=value, display=display(value, item["style"]), calculation="current")
                                 if isinstance(value,Temporal): result["value_kind"] = value.kind
                         except FormulaError as error:
-                            result.update(value=None, display=error.code, error=str(error), calculation="error")
+                            if not is_cached and self.worker is not None and getattr(error, "timeout", False):
+                                had_pending = True
+                                result.update(value=None, display='…', calculation='pending')
+                            else:
+                                result.update(value=None, display=error.code, error=str(error), calculation="error")
                         if preview:
                             if len(source)>128:
                                 result.update(source=source[:128], source_omitted=True)
@@ -1751,11 +2076,11 @@ class Workbook(CellReader):
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
                     allowed_rows = set(rows) if "rows" in args else None
-                    spilled_map = (
-                        self.session.spilled_in(sheet, r1, c1, r2, c2, allowed_rows=allowed_rows)
-                        if is_cached and not self.distrusted
-                        else calc.spilled_cells
-                    )
+                    spilled_map = {}
+                    if not self.distrusted and (is_cached or self.worker is not None):
+                        spilled_map.update(self.session.spilled_in(sheet, r1, c1, r2, c2, allowed_rows=allowed_rows))
+                    if used_calc and calc.spilled_cells:
+                        spilled_map.update(calc.spilled_cells)
                     if spilled_map:
                         existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
                         added_spills = False
@@ -1813,14 +2138,8 @@ class Workbook(CellReader):
                     # Register visible range only when this cached read actually encountered pending cells.
                     if is_cached and had_pending and self.worker is not None:
                         if "rows" in args:
-                            runs = []
-                            for row in rows:
-                                if runs and row == runs[-1][1] + 1:
-                                    runs[-1][1] = row
-                                else:
-                                    runs.append([row, row])
-                            for rs, re_row in runs[:16]:
-                                self.worker.set_visible_range((sheet, rs, c1, re_row, c2))
+                            for rect in self._row_run_rects(sheet, rows, c1, c2, cap=16):
+                                self.worker.set_visible_range(rect)
                         else:
                             self.worker.set_visible_range((sheet, r1, c1, r2, c2))
                     # The stored charts are attached after the cells are sized: they never count against the read's limit.

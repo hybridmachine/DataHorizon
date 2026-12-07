@@ -56,6 +56,7 @@ class CalculationJobs:
                     snapshot.calculator=lambda seconds=.25,**kwargs:calc
                     checkpoint(0,'Reading snapshot')
                     result=snapshot.read(payload.get('sheet','Sheet1'),{**payload,'preview':payload.get('preview',False),'calculation':'fresh'},limit=MAX_CELLS)
+                    result.pop('calculation_generation',None)
                     result.update(state=state,generation=generation,clock=clock.isoformat(),calculation='error' if any(c['calculation']=='error' for c in result['cells']) else 'current')
                     batch=list(calc.batch)
                 if batch and not checkpoint.cancel_event.is_set():
