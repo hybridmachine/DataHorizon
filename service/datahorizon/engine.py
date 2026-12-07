@@ -1491,7 +1491,7 @@ class Workbook(CellReader):
                     if not self._rects_resolved_locked(target_rects):
                         self._prioritize_target_rects_locked(target_rects)
                 elif self.calculation_status(_refresh=False)["pending_count"] > 0:
-                    self.worker.wake()
+                    self.worker.ensure_running()
 
         def _scope_completed_locked(status):
             if target_rects is None:
@@ -1945,7 +1945,7 @@ class Workbook(CellReader):
                 "SELECT row,col,source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col BETWEEN ? AND ? ORDER BY col",
                 (sheet,row,c1,c2))
 
-    def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None):
+    def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None, require_current=False):
         require(args.get('calculation','fresh') in ('fresh','cached'),'INVALID_ARGUMENT','calculation must be fresh or cached')
         preview=args.get("preview",False)
         require(type(preview) is bool, "INVALID_ARGUMENT", "preview must be boolean")
@@ -1965,6 +1965,113 @@ class Workbook(CellReader):
 
         is_cached = args.get('calculation', 'fresh') == 'cached'
         effective_cancel = cancel_event if cancel_event is not None else self._read_cancel_event
+        if require_current:
+            from .calculation_wait import wait_and_pin
+
+            deadline = time.monotonic() + 2
+            scope = lambda b: (
+                b._row_run_rects(b.sheet(sheet), rows, c1, c2)
+                if "rows" in args
+                else [(b.sheet(sheet), r1, c1, r2, c2)]
+            )
+            with wait_and_pin(self, scope, deadline=deadline, cancel_event=effective_cancel) as calc:
+                read_deadline = max(deadline, time.monotonic() + 2)
+                with sql_deadline(self.db, read_deadline, cancel_event=effective_cancel):
+                    sid = self.sheet(sheet)
+                    calc.ensure_spills(sid)
+                    cells = []
+                    response = {
+                        "cells": cells,
+                        "state": self.state(),
+                        "sheet": sid,
+                        "range": [r1, c1, r2, c2],
+                        "calculation_generation": self.calculation_generation(),
+                    }
+                    if native:
+                        response.update(self.native_catalog())
+                    response_bytes = len(encoded(response).encode())
+                    for row, col, source, kind, style in self.range_cells(sid, rows, c1, c2, read_deadline):
+                        require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
+                        item = typed({"source": source, "kind": kind, "style": json.loads(style)})
+                        result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        try:
+                            value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
+                            result.update(value=value, display=display(value, item["style"]), calculation="current")
+                            if isinstance(value, Temporal):
+                                result["value_kind"] = value.kind
+                        except FormulaError as error:
+                            result.update(value=None, display=error.code, error=str(error), calculation="error")
+                        if preview:
+                            if len(source) > 128:
+                                result.update(source=source[:128], source_omitted=True)
+                            if isinstance(result["value"], str):
+                                result.update(value=None, value_omitted=True)
+                            for field in ("display", "error"):
+                                if field in result and len(result[field]) > 128:
+                                    result[field] = result[field][:128] + "…"
+                        response_bytes += len(encoded(result).encode()) + int(bool(cells))
+                        require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                        cells.append(result)
+                    allowed_rows = set(rows) if "rows" in args else None
+                    spilled_map = dict(calc.spilled_cells)
+                    if spilled_map:
+                        existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
+                        added_spills = False
+                        for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(spilled_map.items()):
+                            if sp_sheet != sid or not (c1 <= sp_col <= c2):
+                                continue
+                            if allowed_rows is not None:
+                                if sp_row not in allowed_rows:
+                                    continue
+                            elif not (r1 <= sp_row <= r2):
+                                continue
+                            require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
+                            _, ar, ac = origin_key
+                            existing_idx = existing_by_coord.get((sp_row, sp_col))
+                            if existing_idx is not None:
+                                if cells[existing_idx]["kind"] not in ("blank", "null"):
+                                    continue
+                                sp_style = cells[existing_idx]["style"]
+                            else:
+                                sp_style = {}
+                            sp_entry = {
+                                "row": sp_row,
+                                "col": sp_col,
+                                "source": "",
+                                "input_kind": "spilled",
+                                "kind": "spilled",
+                                "style": sp_style,
+                                "spill_origin": address(ar, ac),
+                            }
+                            if isinstance(sp_val, FormulaError):
+                                sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
+                            else:
+                                sp_entry.update(value=sp_val, display=display(sp_val, sp_style), calculation="current")
+                                if isinstance(sp_val, Temporal):
+                                    sp_entry["value_kind"] = sp_val.kind
+                            if preview:
+                                if isinstance(sp_entry["value"], str):
+                                    sp_entry.update(value=None, value_omitted=True)
+                                for field in ("display", "error"):
+                                    if field in sp_entry and len(sp_entry[field]) > 128:
+                                        sp_entry[field] = sp_entry[field][:128] + "…"
+                            if existing_idx is not None:
+                                old_size = len(encoded(cells[existing_idx]).encode())
+                                new_size = len(encoded(sp_entry).encode())
+                                response_bytes += new_size - old_size
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells[existing_idx] = sp_entry
+                            else:
+                                response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells.append(sp_entry)
+                                added_spills = True
+                        if added_spills:
+                            cells.sort(key=lambda c: (c["row"], c["col"]))
+                    if native:
+                        response.update(self.native_catalog(charts=True, chart_sheet=sid))
+                    return response
+
         wait_deadline = time.monotonic() + 2
 
         # Stored calculation fresh read: prioritize requested cells on the worker and wait off-lock up to 2 s.
@@ -2218,76 +2325,72 @@ class Workbook(CellReader):
                     return {"state":self.state(),"sheet":identity,"row":target if vertical else row,"col":col if vertical else target,"basis":"stored_inputs"}
             finally:self.db.execute("ROLLBACK")
 
-    def summary(self, sheet, args):
+    def summary(self, sheet, args, *, cancel_event=None):
         """Stored selection, one read snapshot, no hooks/history/cache writes."""
+        from .calculation_wait import wait_and_pin
+
         require("rows" not in args,"INVALID_ARGUMENT","Summary requires one rectangle, not projected rows")
         r1,c1,r2,c2=rectangle(args)
-        with self.lock:
-            deadline=time.monotonic()+2
-            self.refresh(deadline=deadline)
-            self.db.execute("BEGIN")
-            ok = False
-            try:
-                self.refresh(deadline=deadline)
-                with sql_deadline(self.db,deadline):
-                    sheet=self.sheet(sheet);calc=self.calculator(seconds=max(0,deadline-time.monotonic()))
-                    calc.ensure_spills(sheet)
-                    count=numeric_count=error_count=source_bytes=0
-                    total=0.0;numeric_error=None;errors=[]
-                    seen_coords=set()
-                    for row,col,source,kind,style in self.range_cells(sheet,range(r1,r2+1),c1,c2,deadline):
-                        require(time.monotonic()<=deadline,"TIMEOUT","Summary exceeded its time budget")
-                        source_bytes+=len(source.encode())+len(style.encode())
-                        require(source_bytes<=4*1024*1024,"READ_LIMIT","Summary inputs exceed 4 MiB; select a smaller rectangle")
-                        item=typed({"source":source,"kind":kind,"style":json.loads(style)})
-                        if item["kind"] in ("blank","null") and (sheet,row,col) in calc.spilled_cells:
+        deadline=time.monotonic()+2
+        with wait_and_pin(
+            self,
+            lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+            deadline=deadline,
+            cancel_event=cancel_event,
+        ) as calc:
+            read_deadline = max(deadline, time.monotonic() + 2)
+            with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
+                sid=self.sheet(sheet)
+                calc.ensure_spills(sid)
+                count=numeric_count=error_count=source_bytes=0
+                total=0.0;numeric_error=None;errors=[]
+                seen_coords=set()
+                for row,col,source,kind,style in self.range_cells(sid,range(r1,r2+1),c1,c2,read_deadline):
+                    require(time.monotonic()<=read_deadline,"TIMEOUT","Summary exceeded its time budget")
+                    source_bytes+=len(source.encode())+len(style.encode())
+                    require(source_bytes<=4*1024*1024,"READ_LIMIT","Summary inputs exceed 4 MiB; select a smaller rectangle")
+                    item=typed({"source":source,"kind":kind,"style":json.loads(style)})
+                    if item["kind"] in ("blank","null") and (sid,row,col) in calc.spilled_cells:
+                        continue
+                    seen_coords.add((row,col))
+                    try:
+                        value=calc.cell(sid,row,col) if item["kind"] in EVALUATED else item["value"]
+                    except FormulaError as error:
+                        count+=1;error_count+=1
+                        if len(errors)<100:errors.append({"row":row,"col":col,"code":error.code})
+                        continue
+                    if value is not None:count+=1
+                    if type(value) in (int,float):
+                        numeric_count+=1
+                        if numeric_error is None:
+                            total+=value
+                            if not math.isfinite(total):numeric_error="#NUM!"
+                if calc.spilled_cells:
+                    added_spilled_errors=False
+                    for (sp_sheet,sp_row,sp_col),(_,sp_val) in sorted(calc.spilled_cells.items()):
+                        if sp_sheet!=sid or not (r1<=sp_row<=r2 and c1<=sp_col<=c2) or (sp_row,sp_col) in seen_coords:
                             continue
-                        seen_coords.add((row,col))
-                        try:
-                            value=calc.cell(sheet,row,col) if item["kind"] in EVALUATED else item["value"]
-                        except FormulaError as error:
+                        require(time.monotonic()<=read_deadline,"TIMEOUT","Summary exceeded its time budget")
+                        if isinstance(sp_val,FormulaError):
                             count+=1;error_count+=1
-                            if len(errors)<100:errors.append({"row":row,"col":col,"code":error.code})
+                            errors.append({"row":sp_row,"col":sp_col,"code":sp_val.code})
+                            added_spilled_errors=True
                             continue
-                        if value is not None:count+=1
-                        if type(value) in (int,float):
+                        if sp_val is not None:count+=1
+                        if type(sp_val) in (int,float):
                             numeric_count+=1
                             if numeric_error is None:
-                                total+=value
+                                total+=sp_val
                                 if not math.isfinite(total):numeric_error="#NUM!"
-                    if calc.spilled_cells:
-                        added_spilled_errors=False
-                        for (sp_sheet,sp_row,sp_col),(_,sp_val) in sorted(calc.spilled_cells.items()):
-                            if sp_sheet!=sheet or not (r1<=sp_row<=r2 and c1<=sp_col<=c2) or (sp_row,sp_col) in seen_coords:
-                                continue
-                            require(time.monotonic()<=deadline,"TIMEOUT","Summary exceeded its time budget")
-                            if isinstance(sp_val,FormulaError):
-                                count+=1;error_count+=1
-                                errors.append({"row":sp_row,"col":sp_col,"code":sp_val.code})
-                                added_spilled_errors=True
-                                continue
-                            if sp_val is not None:count+=1
-                            if type(sp_val) in (int,float):
-                                numeric_count+=1
-                                if numeric_error is None:
-                                    total+=sp_val
-                                    if not math.isfinite(total):numeric_error="#NUM!"
-                        if added_spilled_errors:
-                            errors.sort(key=lambda e:(e["row"],e["col"]))
-                            errors=errors[:100]
-                    available=not error_count and numeric_error is None
-                    ok = True
-                    return {"state":self.state(),"sheet":sheet,"range":[r1,c1,r2,c2],
-                            "selected_cells":(r2-r1+1)*(c2-c1+1),"count":count,"numeric_count":numeric_count,
-                            "sum":total if available else None,
-                            "average":total/numeric_count if available and numeric_count else None,
-                            "error_count":error_count,"errors":errors,"errors_truncated":error_count>len(errors),"numeric_error":numeric_error}
-            finally:
-                self.db.execute("ROLLBACK")
-                if ok:
-                    self.flush_results()
-                else:
-                    self._calculators.clear()
+                    if added_spilled_errors:
+                        errors.sort(key=lambda e:(e["row"],e["col"]))
+                        errors=errors[:100]
+                available=not error_count and numeric_error is None
+                return {"state":self.state(),"sheet":sid,"range":[r1,c1,r2,c2],
+                        "selected_cells":(r2-r1+1)*(c2-c1+1),"count":count,"numeric_count":numeric_count,
+                        "sum":total if available else None,
+                        "average":total/numeric_count if available and numeric_count else None,
+                        "error_count":error_count,"errors":errors,"errors_truncated":error_count>len(errors),"numeric_error":numeric_error}
 
     def native_catalog(self, *, omissions=False, charts=False, db=None, chart_sheet=None):
         """Names and binding labels (and optionally other native objects and charts) in the current read snapshot, for export reports.
@@ -2306,91 +2409,109 @@ class Workbook(CellReader):
             result.update(chart_entries=collect(db,chart_sheet),chart_sheets=dict(db.execute("SELECT id,name FROM sheets")))
         return result
 
-    def read_workbook(self):
+    def read_workbook(self, *, require_values=False, skip_evaluation=False, cancel_event=None):
         """One bounded read transaction, including every sheet and formula dependency."""
+        from .calculation_wait import StoredValueReader, wait_and_pin
         from .interchange import validate_sheet_names
+
+        def _collect(calc, read_deadline):
+            with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
+                catalog = list(self.db.execute("SELECT id,name FROM sheets ORDER BY position,id LIMIT 65"))
+                validate_sheet_names([name for _, name in catalog])
+                rows = self.db.execute("SELECT sheet_id,row,col,source,kind,style FROM cells ORDER BY sheet_id,row,col LIMIT ?", (MAX_CELLS + 1,))
+                result = {"state": self.state(), "sheets": [{"name": name, "cells": []} for _, name in catalog]}
+                result.update(self.native_catalog(omissions=True))
+                targets = {key: result["sheets"][index]["cells"] for index, (key, _) in enumerate(catalog)}
+                size = 0
+                if not skip_evaluation:
+                    for sheet_id, _ in catalog:
+                        calc.ensure_spills(sheet_id)
+                for count, (sheet, row, col, source, kind, style) in enumerate(rows, 1):
+                    require(count <= MAX_CELLS, "LIMIT", "Workbook export exceeds 10,000 stored cells")
+                    require(time.monotonic() <= read_deadline, "TIMEOUT", "Workbook export exceeded its time budget")
+                    item = typed({"source": source, "kind": kind, "style": json.loads(style)})
+                    cell = {"row": row, "col": col, "source": source, "kind": item["kind"], "style": item["style"]}
+                    if skip_evaluation and item["kind"] in EVALUATED:
+                        cell.update(value=None, calculation="pending")
+                    else:
+                        try:
+                            value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
+                            cell.update(value=value, calculation="current")
+                            if isinstance(value, Temporal):
+                                cell["value_kind"] = value.kind
+                        except FormulaError as error:
+                            cell.update(value=None, calculation="error", error=str(error))
+                    if item["kind"] == "formula":
+                        # As in WorkbookStream: a source no transform can read keeps the identity as stored.
+                        for identity, name in catalog:
+                            if identity in cell["source"]:
+                                try:
+                                    cell["source"] = rename_sheet_references(cell["source"], identity, name)
+                                except FormulaError:
+                                    pass
+                    size += len(encoded(cell).encode())
+                    require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                    targets[sheet].append(cell)
+                if calc.spilled_cells:
+                    existing_by_sheet = {sid: {(c["row"], c["col"]): idx for idx, c in enumerate(cells_list)} for sid, cells_list in targets.items()}
+                    dirty_sheets = set()
+                    for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(calc.spilled_cells.items()):
+                        if sp_sheet not in targets:
+                            continue
+                        require(time.monotonic() <= read_deadline, "TIMEOUT", "Workbook export exceeded its time budget")
+                        _, ar, ac = origin_key
+                        sheet_cells = targets[sp_sheet]
+                        existing_idx = existing_by_sheet[sp_sheet].get((sp_row, sp_col))
+                        if existing_idx is not None:
+                            if sheet_cells[existing_idx]["kind"] not in ("blank", "null"):
+                                continue
+                            sp_style = sheet_cells[existing_idx]["style"]
+                        else:
+                            sp_style = {}
+                        sp_entry = {
+                            "row": sp_row,
+                            "col": sp_col,
+                            "source": "",
+                            "kind": "spilled",
+                            "style": sp_style,
+                            "spill_origin": address(ar, ac),
+                        }
+                        if isinstance(sp_val, FormulaError):
+                            sp_entry.update(value=None, calculation="error", error=str(sp_val))
+                        else:
+                            sp_entry.update(value=sp_val, calculation="current")
+                            if isinstance(sp_val, Temporal):
+                                sp_entry["value_kind"] = sp_val.kind
+                        if existing_idx is not None:
+                            size += len(encoded(sp_entry).encode()) - len(encoded(sheet_cells[existing_idx]).encode())
+                            require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                            sheet_cells[existing_idx] = sp_entry
+                        else:
+                            size += len(encoded(sp_entry).encode())
+                            require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                            sheet_cells.append(sp_entry)
+                            dirty_sheets.add(sp_sheet)
+                    for sp_sheet in dirty_sheets:
+                        targets[sp_sheet].sort(key=lambda c: (c["row"], c["col"]))
+                # As in read: the stored charts are attached after the cells are sized.
+                result.update(self.native_catalog(charts=True))
+                return result
+
+        deadline = time.monotonic() + 5
+        if require_values:
+            with wait_and_pin(self, None, deadline=deadline, cancel_event=cancel_event) as calc:
+                return _collect(calc, max(deadline, time.monotonic() + 5))
+
         with self.lock:
-            deadline=time.monotonic()+5
             self.refresh(deadline=deadline)
             self.db.execute("BEGIN")
             ok = False
             try:
                 self.refresh(deadline=deadline)
-                with sql_deadline(self.db,deadline):
-                    catalog=list(self.db.execute("SELECT id,name FROM sheets ORDER BY position,id LIMIT 65"))
-                    validate_sheet_names([name for _,name in catalog])
-                    rows=self.db.execute("SELECT sheet_id,row,col,source,kind,style FROM cells ORDER BY sheet_id,row,col LIMIT ?",(MAX_CELLS+1,))
-                    result={"state":self.state(),"sheets":[{"name":name,"cells":[]} for _,name in catalog]}
-                    result.update(self.native_catalog(omissions=True))
-                    targets={key:result["sheets"][index]["cells"] for index,(key,_) in enumerate(catalog)}
-                    calc=self.calculator(seconds=2); size=0
-                    for sheet_id,_ in catalog:
-                        calc.ensure_spills(sheet_id)
-                    for count,(sheet,row,col,source,kind,style) in enumerate(rows,1):
-                        require(count<=MAX_CELLS,"LIMIT","Workbook export exceeds 10,000 stored cells")
-                        require(time.monotonic()<=deadline,"TIMEOUT","Workbook export exceeded its time budget")
-                        item=typed({"source":source,"kind":kind,"style":json.loads(style)})
-                        cell={"row":row,"col":col,"source":source,"kind":item["kind"],"style":item["style"]}
-                        try:
-                            value=calc.cell(sheet,row,col) if item["kind"] in EVALUATED else item["value"]
-                            cell.update(value=value,calculation="current")
-                            if isinstance(value,Temporal):cell["value_kind"]=value.kind
-                        except FormulaError as error:
-                            cell.update(value=None,calculation="error",error=str(error))
-                        if item["kind"]=="formula":
-                            # As in WorkbookStream: a source no transform can read keeps the identity as stored.
-                            for identity,name in catalog:
-                                if identity in cell["source"]:
-                                    try: cell["source"]=rename_sheet_references(cell["source"],identity,name)
-                                    except FormulaError: pass
-                        size+=len(encoded(cell).encode())
-                        require(size<=4*1024*1024,"READ_LIMIT","Workbook snapshot exceeds 4 MiB")
-                        targets[sheet].append(cell)
-                    if calc.spilled_cells:
-                        existing_by_sheet={sid:{(c["row"],c["col"]):idx for idx,c in enumerate(cells_list)} for sid,cells_list in targets.items()}
-                        dirty_sheets=set()
-                        for (sp_sheet,sp_row,sp_col),(origin_key,sp_val) in sorted(calc.spilled_cells.items()):
-                            if sp_sheet not in targets:
-                                continue
-                            require(time.monotonic()<=deadline,"TIMEOUT","Workbook export exceeded its time budget")
-                            _,ar,ac=origin_key
-                            sheet_cells=targets[sp_sheet]
-                            existing_idx=existing_by_sheet[sp_sheet].get((sp_row,sp_col))
-                            if existing_idx is not None:
-                                if sheet_cells[existing_idx]["kind"] not in ("blank","null"):
-                                    continue
-                                sp_style=sheet_cells[existing_idx]["style"]
-                            else:
-                                sp_style={}
-                            sp_entry={
-                                "row":sp_row,
-                                "col":sp_col,
-                                "source":"",
-                                "kind":"spilled",
-                                "style":sp_style,
-                                "spill_origin":address(ar,ac),
-                            }
-                            if isinstance(sp_val,FormulaError):
-                                sp_entry.update(value=None,calculation="error",error=str(sp_val))
-                            else:
-                                sp_entry.update(value=sp_val,calculation="current")
-                                if isinstance(sp_val,Temporal):
-                                    sp_entry["value_kind"]=sp_val.kind
-                            if existing_idx is not None:
-                                size+=len(encoded(sp_entry).encode())-len(encoded(sheet_cells[existing_idx]).encode())
-                                require(size<=4*1024*1024,"READ_LIMIT","Workbook snapshot exceeds 4 MiB")
-                                sheet_cells[existing_idx]=sp_entry
-                            else:
-                                size+=len(encoded(sp_entry).encode())
-                                require(size<=4*1024*1024,"READ_LIMIT","Workbook snapshot exceeds 4 MiB")
-                                sheet_cells.append(sp_entry)
-                                dirty_sheets.add(sp_sheet)
-                        for sp_sheet in dirty_sheets:
-                            targets[sp_sheet].sort(key=lambda c:(c["row"],c["col"]))
-                    # As in read: the stored charts are attached after the cells are sized.
-                    result.update(self.native_catalog(charts=True))
-                    ok = True
-                    return result
+                calc = StoredValueReader(self, deadline=deadline, fallback_seconds=2, allow_pending_error=False)
+                result = _collect(calc, deadline)
+                ok = True
+                return result
             finally:
                 self.db.execute("ROLLBACK")
                 if ok:
@@ -3580,30 +3701,29 @@ class Workbook(CellReader):
         return {"rows": rows, "matching": count, "total": max(0, r2-first+1), "state": self.state(),
                 "scope": [r1, c1, r2, c2], "semantics": "presentation_only; edits target original row coordinates"}
 
-    def list_view(self, sheet, args):
+    def list_view(self, sheet, args, *, cancel_event=None):
         """An explicit list is a presentation projection over stable source rows."""
-        with self.lock:
-            deadline=time.monotonic()+2
-            self.refresh(deadline=deadline)
-            self.db.execute("BEGIN")
-            ok = False
-            try:
-                self.refresh(deadline=deadline)
-                with sql_deadline(self.db,deadline):
-                    result = self._list_rows(self.sheet(sheet),args,self.calculator(seconds=2),deadline)
-                    ok = True
-                    return result
-            except FormulaError as error:
-                raise EngineError("CALCULATION_ERROR", f"List evaluation blocked: {error}") from error
-            finally:
-                self.db.execute("ROLLBACK")
-                if ok:
-                    self.flush_results()
-                else:
-                    self._calculators.clear()
+        from .calculation_wait import wait_and_pin
 
-    def list_values(self, sheet, args):
+        r1, c1, r2, c2 = rectangle(args)
+        deadline = time.monotonic() + 2
+        try:
+            with wait_and_pin(
+                self,
+                lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+                deadline=deadline,
+                cancel_event=cancel_event,
+            ) as calc:
+                read_deadline = max(deadline, time.monotonic() + 2)
+                with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
+                    return self._list_rows(self.sheet(sheet), args, calc, read_deadline)
+        except FormulaError as error:
+            raise EngineError("CALCULATION_ERROR", f"List evaluation blocked: {error}") from error
+
+    def list_values(self, sheet, args, *, cancel_event=None):
         """Evaluate criteria and read displayed values in the same input snapshot."""
+        from .calculation_wait import wait_and_pin
+
         r1,c1,r2,c2=rectangle(args)
         expected=args.get("expected_state")
         require(isinstance(expected,str) and bool(expected),"INVALID_ARGUMENT","List values require expected_state")
@@ -3614,30 +3734,40 @@ class Workbook(CellReader):
             excluded.append({integer(item,lower,upper,name) for item in items})
         left=integer(args.get("select_c1",c1),c1,c2,"select_c1")
         right=integer(args.get("select_c2",c2),left,c2,"select_c2")
-        with self.lock:
-            deadline=time.monotonic()+2
-            self.refresh(deadline=deadline);self.db.execute("BEGIN")
-            ok = False
-            try:
-                self.refresh(deadline=deadline)
-                require(self.state()==expected,"STALE_STATE","List inputs changed; refresh and review again",409)
-                with sql_deadline(self.db,deadline):
-                    sheet=self.sheet(sheet);calc=self.calculator(seconds=2)
-                    result=self._list_rows(sheet,args,calc,deadline)
+        deadline=time.monotonic()+2
+        try:
+            with wait_and_pin(
+                self,
+                lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+                deadline=deadline,
+                expected_state=expected,
+                cancel_event=cancel_event,
+                stale_message="List inputs changed; refresh and review again",
+            ) as calc:
+                read_deadline = max(deadline, time.monotonic() + 2)
+                with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
+                    sid=self.sheet(sheet)
+                    calc.ensure_spills(sid)
+                    result=self._list_rows(sid,args,calc,read_deadline)
                     available=result.pop("rows")
                     first=integer(args.get("view_r1",1),1,max(1,len(available)),"view_r1")
                     last=integer(args.get("view_r2",len(available)),first if available else 0,len(available) if available else 0,"view_r2")
                     selected=[row for row in available[first-1:last] if row not in excluded[0]]
                     columns=[col for col in range(left,right+1) if col not in excluded[1]]
                     matrix=[[{} for col in columns] for row in selected]
-                    result.update(sheet=sheet,rows=matrix,source_rows=selected,source_columns=columns,
+                    result.update(sheet=sid,rows=matrix,source_rows=selected,source_columns=columns,
                                   formulas_as_values=0,excluded_rows=len(available[first-1:last])-len(selected),excluded_columns=right-left+1-len(columns))
                     rowmap={row:index for index,row in enumerate(selected)};colmap={col:index for index,col in enumerate(columns)}
                     size=len(encoded(result).encode())
-                    for row,col,source,kind,style in self.range_cells(sheet,selected,left,right,deadline):
+                    seen_stored={}
+                    for row,col,source,kind,style in self.range_cells(sid,selected,left,right,read_deadline):
                         if col not in colmap:continue
                         item=typed({"source":source,"kind":kind,"style":json.loads(style)})
-                        value=calc.cell(sheet,row,col) if item["kind"] in EVALUATED else item["value"]
+                        if item["kind"] in ("blank","null") and (sid,row,col) in calc.spilled_cells:
+                            seen_stored[(row,col)]=item["style"]
+                            continue
+                        seen_stored[(row,col)]=None
+                        value=calc.cell(sid,row,col) if item["kind"] in EVALUATED else item["value"]
                         result["formulas_as_values"]+=int(item["kind"]=="formula")
                         scalar_kind=value.kind if isinstance(value,Temporal) else "null" if value is None else "boolean" if type(value) is bool else "number" if type(value) in (int,float) else "text"
                         scalar_source="NULL" if value is None else "TRUE" if value is True else "FALSE" if value is False else str(value)
@@ -3647,29 +3777,46 @@ class Workbook(CellReader):
                         size+=len(encoded(cell).encode())
                         require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
                         matrix[rowmap[row]][colmap[col]]=cell
-                    require(time.monotonic()<=deadline,"TIMEOUT","List values exceeded their time budget")
+                    if calc.spilled_cells:
+                        for (sp_sheet,sp_row,sp_col),(_,sp_val) in sorted(calc.spilled_cells.items()):
+                            if sp_sheet!=sid or sp_row not in rowmap or sp_col not in colmap:
+                                continue
+                            if (sp_row,sp_col) in seen_stored and seen_stored[(sp_row,sp_col)] is None:
+                                continue
+                            if isinstance(sp_val,FormulaError):
+                                raise sp_val
+                            sp_style=seen_stored.get((sp_row,sp_col)) or {}
+                            scalar_kind=sp_val.kind if isinstance(sp_val,Temporal) else "null" if sp_val is None else "boolean" if type(sp_val) is bool else "number" if type(sp_val) in (int,float) else "text"
+                            scalar_source="NULL" if sp_val is None else "TRUE" if sp_val is True else "FALSE" if sp_val is False else str(sp_val)
+                            cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":sp_val,"style":sp_style,"display":display(sp_val,sp_style),"calculation":"current"}
+                            if isinstance(sp_val,Temporal):cell["value_kind"]=sp_val.kind
+                            size+=len(encoded(cell).encode())
+                            require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
+                            matrix[rowmap[sp_row]][colmap[sp_col]]=cell
+                            result["formulas_as_values"]+=1
+                    require(time.monotonic()<=read_deadline,"TIMEOUT","List values exceeded their time budget")
                     require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB")
-                    ok = True
                     return result
-            except FormulaError as error:
-                raise EngineError("CALCULATION_ERROR",f"List values blocked: {error}") from error
-            finally:
-                self.db.execute("ROLLBACK")
-                if ok:
-                    self.flush_results()
-                else:
-                    self._calculators.clear()
+        except FormulaError as error:
+            raise EngineError("CALCULATION_ERROR",f"List values blocked: {error}") from error
 
-    def matches(self, sheet, args, *, deadline=None, transactional=False):
+    def matches(self, sheet, args, *, deadline=None, transactional=False, calc=None, cancel_event=None):
         r1, c1, r2, c2 = rectangle(args)
         needle, field = args.get("needle"), args.get("field", "source")
         require(isinstance(needle, str) and bool(needle), "INVALID_ARGUMENT", "Find text must be nonempty")
         require(field in ("source", "display"), "INVALID_ARGUMENT", "Search field must be source or display")
         deadline = time.monotonic()+2 if deadline is None else deadline
-        calc, matches, match_bytes = self.calculator(seconds=min(2,max(0,deadline-time.monotonic())), transactional=transactional), [], 0
-        with sql_deadline(self.db,deadline):
+        if calc is None:
+            calc = self.calculator(seconds=min(2,max(0,deadline-time.monotonic())), transactional=transactional)
+        matches, match_bytes = [], 0
+        with sql_deadline(self.db,deadline,cancel_event=cancel_event):
+            if field == "display":
+                calc.ensure_spills(sheet)
+            seen_coords = set() if (field == "display" and calc.spilled_cells) else None
             for row, col, source, kind, style in self.range_cells(sheet,range(r1,r2+1),c1,c2,deadline):
                 require(time.monotonic()<=deadline,"TIMEOUT","Search exceeded its time budget")
+                if seen_coords is not None:
+                    seen_coords.add((row, col))
                 text = source
                 if field == "display":
                     try:
@@ -3680,26 +3827,62 @@ class Workbook(CellReader):
                     match_bytes += len(text.encode())
                     require(match_bytes <= 8*1024*1024, "LIMIT", "Matched source/display data exceeds 8 MiB; narrow the search scope")
                     matches.append({"row": row, "col": col, "address": address(row, col), "text": text})
+            if seen_coords is not None:
+                added_spilled = False
+                for (sp_sheet, sp_row, sp_col), (_, sp_val) in sorted(calc.spilled_cells.items()):
+                    if sp_sheet != sheet or not (r1 <= sp_row <= r2 and c1 <= sp_col <= c2) or (sp_row, sp_col) in seen_coords:
+                        continue
+                    require(time.monotonic() <= deadline, "TIMEOUT", "Search exceeded its time budget")
+                    text = sp_val.code if isinstance(sp_val, FormulaError) else display(sp_val, {})
+                    if needle in text:
+                        match_bytes += len(text.encode())
+                        require(match_bytes <= 8*1024*1024, "LIMIT", "Matched source/display data exceeds 8 MiB; narrow the search scope")
+                        matches.append({"row": sp_row, "col": sp_col, "address": address(sp_row, sp_col), "text": text})
+                        added_spilled = True
+                if added_spilled:
+                    matches.sort(key=lambda m: (m["row"], m["col"]))
         return matches
 
     def trace(self, sheet, args):
         from .tracing import trace
         return trace(self,sheet,args)
 
-    def find(self, sheet, args):
+    def find(self, sheet, args, *, cancel_event=None):
         offset=integer(args.get("offset",0),0,MAX_CELLS,"offset")
         limit=integer(args.get("limit",500),1,500,"limit")
         expected=args.get("expected_state")
         require(expected is None or isinstance(expected,str) and bool(expected),"INVALID_ARGUMENT","expected_state must be nonempty text")
         require(not offset or expected is not None,"INVALID_ARGUMENT","Later Find pages require expected_state")
+        r1, c1, r2, c2 = rectangle(args)
+        needle, field = args.get("needle"), args.get("field", "source")
+        require(isinstance(needle, str) and bool(needle), "INVALID_ARGUMENT", "Find text must be nonempty")
+        require(field in ("source", "display"), "INVALID_ARGUMENT", "Search field must be source or display")
+        deadline=time.monotonic()+2
+        if field == "display":
+            from .calculation_wait import wait_and_pin
+
+            with wait_and_pin(
+                self,
+                lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+                deadline=deadline,
+                expected_state=expected,
+                cancel_event=cancel_event,
+                stale_message="Find inputs changed; refresh and search again",
+            ) as calc:
+                read_deadline = max(deadline, time.monotonic() + 2)
+                matches = self.matches(self.sheet(sheet), args, deadline=read_deadline, calc=calc, cancel_event=cancel_event)
+                page = [{**match, "text": match["text"][:256]} for match in matches[offset:offset + limit]]
+                require(time.monotonic() <= read_deadline, "TIMEOUT", "Search exceeded its time budget")
+                more = offset + len(page) < len(matches)
+                return {"matches": page, "count": len(matches), "state": self.state(), "offset": offset, "limit": limit,
+                        "has_more": more, "next_offset": offset + len(page) if more else None, "truncated": len(matches) > len(page)}
         with self.lock:
-            deadline=time.monotonic()+2
             self.refresh(deadline=deadline);self.db.execute("BEGIN")
             ok = False
             try:
                 self.refresh(deadline=deadline)
                 require(expected is None or expected==self.state(),"STALE_STATE","Find inputs changed; refresh and search again",409)
-                matches=self.matches(self.sheet(sheet),args,deadline=deadline)
+                matches=self.matches(self.sheet(sheet),args,deadline=deadline,cancel_event=cancel_event)
                 page=[{**match,"text":match["text"][:256]} for match in matches[offset:offset+limit]]
                 require(time.monotonic()<=deadline,"TIMEOUT","Search exceeded its time budget")
                 more=offset+len(page)<len(matches)
@@ -3737,45 +3920,46 @@ class Workbook(CellReader):
                 target.close()
             return {"path": str(destination), "outcome": "committed"}
 
-    def csv_export(self, sheet, args):
+    def csv_export(self, sheet, args, *, cancel_event=None):
+        from .calculation_wait import wait_and_pin
+
         r1, c1, r2, c2 = rectangle(args)
-        with self.lock:
-            self.refresh()
-            self.db.execute("BEGIN")
-            ok = False
-            try:
-                self.refresh()
-                sheet, calc = self.sheet(sheet), self.calculator(seconds=2)
-                output = io.StringIO(newline="")
-                result = {"csv":"", "state":self.state(),
-                          "report":["Values only; formulas, styles, code and native metadata are omitted.",
-                                    "Blank, NULL and empty text all become empty CSV fields."]}
-                output_bytes = len(encoded(result).encode())
-                temporal_entries=[]
-                for row in range(r1, r2+1):
-                    # Values export uses canonical text, independent of number format.
-                    row_output = io.StringIO(newline="")
-                    values=[calc.cell(sheet,row,col) for col in range(c1,c2+1)]
-                    temporal_entries.extend({"row":row-r1+1,"col":col+1,"kind":value.kind} for col,value in enumerate(values) if isinstance(value,Temporal))
-                    csv.writer(row_output).writerow([interchange_text(value) for value in values])
-                    text = row_output.getvalue()
-                    output_bytes += len(encoded(text).encode())-2  # Exclude each string's enclosing quotes.
-                    require(output_bytes <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
-                    output.write(text)
-                result["csv"] = output.getvalue()
-                from .interchange import native_only_report
-                result["report"].extend(native_only_report(self.native_catalog()))
-                if temporal_entries:
-                    result["temporal_schema"]=temporal_schema(result["csv"],temporal_entries)
-                    result["report"].append("ISO date/time values require the companion temporal_schema to restore native kinds automatically; CSV alone is untyped.")
-                require(len(encoded(result).encode()) <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
-                ok = True
-                return result
-            except FormulaError as error:
-                raise EngineError("CALCULATION_ERROR", f"Export blocked: {error}") from error
-            finally:
-                self.db.execute("ROLLBACK")
-                if ok:
-                    self.flush_results()
-                else:
-                    self._calculators.clear()
+        deadline = time.monotonic() + 2
+        try:
+            with wait_and_pin(
+                self,
+                lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+                deadline=deadline,
+                cancel_event=cancel_event,
+            ) as calc:
+                read_deadline = max(deadline, time.monotonic() + 2)
+                with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
+                    sid = self.sheet(sheet)
+                    calc.ensure_spills(sid)
+                    output = io.StringIO(newline="")
+                    result = {"csv":"", "state":self.state(),
+                              "report":["Values only; formulas, styles, code and native metadata are omitted.",
+                                        "Blank, NULL and empty text all become empty CSV fields."]}
+                    output_bytes = len(encoded(result).encode())
+                    temporal_entries=[]
+                    for row in range(r1, r2+1):
+                        require(time.monotonic() <= read_deadline, "TIMEOUT", "CSV export exceeded its time budget")
+                        # Values export uses canonical text, independent of number format.
+                        row_output = io.StringIO(newline="")
+                        values=[calc.cell(sid,row,col) for col in range(c1,c2+1)]
+                        temporal_entries.extend({"row":row-r1+1,"col":col+1,"kind":value.kind} for col,value in enumerate(values) if isinstance(value,Temporal))
+                        csv.writer(row_output).writerow([interchange_text(value) for value in values])
+                        text = row_output.getvalue()
+                        output_bytes += len(encoded(text).encode())-2  # Exclude each string's enclosing quotes.
+                        require(output_bytes <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
+                        output.write(text)
+                    result["csv"] = output.getvalue()
+                    from .interchange import native_only_report
+                    result["report"].extend(native_only_report(self.native_catalog()))
+                    if temporal_entries:
+                        result["temporal_schema"]=temporal_schema(result["csv"],temporal_entries)
+                        result["report"].append("ISO date/time values require the companion temporal_schema to restore native kinds automatically; CSV alone is untyped.")
+                    require(len(encoded(result).encode()) <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
+                    return result
+        except FormulaError as error:
+            raise EngineError("CALCULATION_ERROR", f"Export blocked: {error}") from error

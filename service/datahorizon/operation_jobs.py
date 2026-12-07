@@ -14,7 +14,9 @@ import threading
 import time
 import uuid
 
+from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
 from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline
+from .formula import FormulaError
 from .temporal import Temporal,temporal_key,utc_clock
 from .csv_import import preview_csv,ENCODINGS,COLUMN_TYPES
 from .conversion import PROFILES
@@ -287,18 +289,33 @@ class OperationJobs:
 
     def read_job(self,identifier,cancel):
         with self.journal(identifier) as (_,meta):options=meta['options']
+        r1,c1,r2,c2=rectangle(options,100000);keys=options.get('sort',[])
+        require(isinstance(keys,list) and len(keys)<=8,'INVALID_ARGUMENT','At most eight sort keys')
+        for key in keys:
+            require(isinstance(key,dict),'INVALID_ARGUMENT','Sort keys must be objects');integer(key.get('col'),c1,c2,'sort column');boolean(key.get('descending',False),'descending')
+        if meta['action']=='find':
+            field=options.get('field','source');require(field in ('source','display'),'INVALID_JOB','Find field must be source/display')
+        else:
+            field='display'
+        needs_values=(meta['action']=='list') or (field=='display')
         destination=self.root/(identifier+'.snapshot-'+uuid.uuid4().hex+'.dhwb')
-        with self.book.lock:
-            self.checkpoint(cancel,time.monotonic()+60)
-            self.book.refresh();require(self.book.state()==meta['expected_state'],'STALE_STATE','Read inputs changed before snapshot',409);self.book.snapshot(destination,cancel_event=cancel)
-            self.book.refresh();require(self.book.state()==meta['expected_state'],'STALE_STATE','Read inputs changed during snapshot',409)
         deadline=time.monotonic()+60;matches=processed=size=0;clock=datetime.fromisoformat(meta['clock'])
-        with closing(Workbook(destination,readonly=True,store=False)) as source,self.journal(identifier) as (db,meta):
+
+        def _run_read(source,db,meta,*,session_snap=None,unserved_snap=frozenset(),use_main_store=False,worker_idle=False):
+            nonlocal size,matches,processed
             with db:db.execute('DELETE FROM results')
-            r1,c1,r2,c2=rectangle(options,100000);keys=options.get('sort',[])
-            require(isinstance(keys,list) and len(keys)<=8,'INVALID_ARGUMENT','At most eight sort keys')
-            for key in keys:
-                require(isinstance(key,dict),'INVALID_ARGUMENT','Sort keys must be objects');integer(key.get('col'),c1,c2,'sort column');boolean(key.get('descending',False),'descending')
+            def make_calc():
+                if use_main_store:
+                    return SnapshotStoredCalculator(
+                        source,
+                        pinned_state=source.state(),
+                        session_snap=session_snap,
+                        unserved_snap=unserved_snap,
+                        use_main_store=True,
+                        fallback_factory=lambda:source.calculator(seconds=2,clock=clock,transactional=True),
+                        worker_idle=worker_idle,
+                    )
+                return source.calculator(seconds=2,clock=clock,transactional=True)
             def add(payload,values=()):
                 nonlocal size,matches
                 text=encoded(payload);size+=len(text.encode());require(size<=64*1024*1024,'LIMIT','Read spool exceeds 64 MiB')
@@ -312,21 +329,51 @@ class OperationJobs:
                     columns.extend(pair)
                 columns.extend([None]*(16-len(columns)));db.execute('INSERT INTO results VALUES('+','.join('?' for _ in range(18))+')',(matches,text,*columns));matches+=1
             if meta['action']=='find':
-                field=options.get('field','source');require(field in ('source','display'),'INVALID_JOB','Find field must be source/display')
-                calc=source.calculator(seconds=2,clock=clock,transactional=True)
+                calc=make_calc()
                 with sql_deadline(source.db,deadline,cancel_event=cancel):
+                    if field=='display':
+                        calc.ensure_spills(meta['sheet'])
+                    spilled_iter=[]
+                    if field=='display' and calc.spilled_cells:
+                        spilled_iter=[((sp_row,sp_col),sp_val) for (sp_sheet,sp_row,sp_col),(_,sp_val) in sorted(calc.spilled_cells.items())
+                                      if sp_sheet==meta['sheet'] and r1<=sp_row<=r2 and c1<=sp_col<=c2]
+                    sp_idx=0
+                    def _emit_spills_before(limit_coord):
+                        nonlocal sp_idx,processed
+                        while sp_idx<len(spilled_iter) and (limit_coord is None or spilled_iter[sp_idx][0]<limit_coord):
+                            (srow,scol),sval=spilled_iter[sp_idx];sp_idx+=1
+                            self.checkpoint(cancel,deadline);processed+=1
+                            stext=sval.code if isinstance(sval,FormulaError) else display(sval,{})
+                            if options['needle'] in stext:add(dict(row=srow,col=scol,text=stext[:256]))
+                            if processed%256==0:
+                                meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
                     for row,col,raw,kind,style in source.range_cells(meta['sheet'],range(r1,r2+1),c1,c2,deadline):
+                        _emit_spills_before((row,col))
+                        if sp_idx<len(spilled_iter) and spilled_iter[sp_idx][0]==(row,col):
+                            sp_idx+=1
                         self.checkpoint(cancel,deadline);processed+=1
-                        if processed%256==0:calc=source.calculator(seconds=2,clock=clock,transactional=True)
+                        if processed%256==0:
+                            if use_main_store:calc.reset_fallback()
+                            else:calc=make_calc()
                         require(len(raw.encode())<=65536,'READ_LIMIT','Find source exceeds 64 KiB')
-                        text=raw if field=='source' else display(calc.cell(meta['sheet'],row,col),json.loads(style))
+                        if field=='source':text=raw
+                        else:
+                            try:text=display(calc.cell(meta['sheet'],row,col),json.loads(style))
+                            except FormulaError as error:text=error.code
                         if options['needle'] in text:add(dict(row=row,col=col,text=text[:256]))
                         if processed%256==0:
                             meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
+                    _emit_spills_before(None)
             else:
                 first=r1+int(options.get('header',False));stride=max(1,1000//(c2-c1+1))
+                shared_calc=make_calc() if use_main_store else None
                 for start in range(first,r2+1,stride):
-                    self.checkpoint(cancel,deadline);calc=source.calculator(seconds=2,clock=clock,transactional=True)
+                    self.checkpoint(cancel,deadline)
+                    if shared_calc is not None:
+                        shared_calc.reset_fallback()
+                        calc=shared_calc
+                    else:
+                        calc=make_calc()
                     scope={**options,'r1':start,'r2':min(start+stride-1,r2),'header':False,'sort':[]}
                     with sql_deadline(source.db,deadline,cancel_event=cancel):
                         result=source._list_rows(meta['sheet'],scope,calc,deadline)
@@ -337,6 +384,25 @@ class OperationJobs:
                 with sql_deadline(db,deadline,cancel_event=cancel):db.execute('CREATE INDEX IF NOT EXISTS result_order ON results('+order+',seq)')
             meta.update(status='completed',phase='Frozen read snapshot ready',processed=processed,matches=matches,order=(order+',' if order else '')+'seq');self.checkpoint(cancel,deadline)
             with db:self.save(db,meta)
+
+        if needs_values:
+            with wait_before_readonly_snapshot(
+                self.book,
+                [(meta['sheet'],r1,c1,r2,c2)],
+                deadline=deadline,
+                expected_state=meta['expected_state'],
+                cancel_event=cancel,
+                stale_message='Read inputs changed before snapshot',
+                copy_to=destination,
+            ) as (source,session_snap,unserved_snap,use_main_store,_,worker_idle),self.journal(identifier) as (db,meta):
+                _run_read(source,db,meta,session_snap=session_snap,unserved_snap=unserved_snap,use_main_store=use_main_store,worker_idle=worker_idle)
+        else:
+            with self.book.lock:
+                self.checkpoint(cancel,deadline)
+                self.book.refresh();require(self.book.state()==meta['expected_state'],'STALE_STATE','Read inputs changed before snapshot',409);self.book.snapshot(destination,cancel_event=cancel)
+                self.book.refresh();require(self.book.state()==meta['expected_state'],'STALE_STATE','Read inputs changed during snapshot',409)
+            with closing(Workbook(destination,readonly=True,store=False)) as source,self.journal(identifier) as (db,meta):
+                _run_read(source,db,meta)
 
     def cancel(self,identifier,request=None):
         with self.lock:

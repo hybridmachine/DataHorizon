@@ -5,10 +5,9 @@ A job reads its chart from a private read-only snapshot, so it never writes the
 workbook. A completed job whose starting state is no longer the workbook's
 state is reported as ``stale`` and its result is withheld.
 """
-from contextlib import closing
-
 from . import chart_render, chart_resolve, chart_sources, charts
-from .engine import EngineError, Workbook, require
+from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
+from .engine import EngineError, require
 from .jobs import PreparationJobs
 from .temporal import utc_clock
 
@@ -58,6 +57,21 @@ class ChartJobs:
             # never waits on that lock to reach the query manager.
             queries = self.book.query_jobs()
 
+            def _chart_range_rects(book_arg):
+                _, stored = charts.find(book_arg, chart_id)
+                if charts.validate_stored(stored) is not None or charts.limit_error(stored["spec"]) is not None:
+                    return []
+                existing = {row[0] for row in book_arg.db.execute("SELECT id FROM sheets")}
+                rects = []
+                for src in charts._sources(stored["spec"]):
+                    if charts.is_broken(src):
+                        return []
+                    if charts.source_kind(src) == "range":
+                        if src["sheet_id"] not in existing:
+                            return []
+                        rects.append((src["sheet_id"], src["row1"], src["col1"], src["row2"], src["col2"]))
+                return rects
+
             def compute(payload, checkpoint):
                 def run_query(query_id):
                     # Runs on the live workbook, which must still be at the state the job started at,
@@ -66,16 +80,22 @@ class ChartJobs:
                         query_id, state=state, cancel_event=checkpoint.cancel_event, seconds=QUERY_SECONDS,
                         max_rows=chart_sources.QUERY_ROWS, deadline=checkpoint.deadline)
 
-                with closing(Workbook(self.book.path, readonly=True, cancel_event=checkpoint.cancel_event, store=False)) as snapshot:
+                checkpoint(0, "Waiting for calculation")
+                with wait_before_readonly_snapshot(
+                    self.book,
+                    _chart_range_rects,
+                    deadline=checkpoint.deadline,
+                    expected_state=state,
+                    cancel_event=checkpoint.cancel_event,
+                    stale_message="Refresh before resolving the chart",
+                ) as (snapshot, session_snap, unserved_snap, use_main_store, _, worker_idle):
                     base = snapshot.calculator
                     shared = []
 
                     # One calculator for the whole job: the snapshot is read-only and each read is
                     # state-checked, so its cache stays valid and a formula chain that crosses a
                     # slice reuses the cells already calculated.
-                    def calculator(seconds=.25, **kwargs):
-                        if shared:
-                            return shared[0]
+                    def make_fallback():
                         calc = base(seconds=2, clock=clock, transactional=True)
 
                         # Not the calculator's own check: its time budget would turn a large source
@@ -87,15 +107,34 @@ class ChartJobs:
                             checkpoint(calc.count, "Calculating")
 
                         calc.check = checked
+                        return calc
+
+                    pinned_snapshot_state = snapshot.state()
+
+                    def calculator(seconds=.25, **kwargs):
+                        if shared:
+                            return shared[0]
+                        calc = SnapshotStoredCalculator(
+                            snapshot,
+                            pinned_state=pinned_snapshot_state,
+                            session_snap=session_snap,
+                            unserved_snap=unserved_snap,
+                            use_main_store=use_main_store,
+                            fallback_factory=make_fallback,
+                            worker_idle=worker_idle,
+                        )
                         shared.append(calc)
                         return calc
 
                     snapshot.calculator = calculator
                     checkpoint(0, "Reading snapshot")
+                    snapshot.refresh()
+                    if snapshot.state() != pinned_snapshot_state:
+                        raise EngineError("STALE_STATE", "Refresh before resolving the chart", 409)
                     _, stored = charts.find(snapshot, chart_id)
                     # A snapshot has its own epoch. Its reads are checked against its own state;
                     # access() withholds the result when the workbook has moved on from `state`.
-                    result = chart_resolve.resolve(snapshot, stored, snapshot.state(), checkpoint, run_query)
+                    result = chart_resolve.resolve(snapshot, stored, pinned_snapshot_state, checkpoint, run_query)
                     result["state"] = state
                 if size is not None:
                     checkpoint(result["counts"]["points"], "Rendering")

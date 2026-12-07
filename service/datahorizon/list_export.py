@@ -8,10 +8,10 @@ from .ods import ods_export
 from .csv_types import temporal_schema
 
 
-def export_list(book,format,request):
+def export_list(book,format,request,*,cancel_event=None):
     require(format in ('csv','xlsx','ods'),'INVALID_ARGUMENT','Unsupported list export format')
     require(request.get('mode','values')=='values','INVALID_ARGUMENT','List export supports calculated values only')
-    values=book.list_values(request.get('sheet','Sheet1'),request)
+    values=book.list_values(request.get('sheet','Sheet1'),request,cancel_event=cancel_event)
     rows,columns=values['rows'],values['source_columns']
     require(bool(rows) and bool(columns),'NO_RESULTS','No visible list values to export')
     report=[f"Visible list values in displayed order, compressed to A1: {len(rows)} rows × {len(columns)} columns.",

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Read-only background calculations with input-state and generation guards."""
-from contextlib import closing
 import hashlib
 import re
 from .calculation_results import CollectingCalculator
-from .engine import EngineError,Workbook,encoded,require,rectangle,stored_item,typed,MAX_CELLS
+from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
+from .engine import EngineError,encoded,require,rectangle,stored_item,typed,MAX_CELLS
 from .formula import FormulaError
 from .jobs import PreparationJobs
 from .temporal import utc_clock
@@ -27,7 +27,7 @@ class CalculationJobs:
             return self.book.flush_results(batch=batch)
 
     def start(self,request):
-        rectangle(request,MAX_CELLS)
+        r1,c1,r2,c2=rectangle(request,MAX_CELLS)
         stream=request.get('stream_id','default')
         require(isinstance(stream,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',stream),'INVALID_ARGUMENT','Calculation stream_id needs 1–64 ASCII letters/digits/_/-')
         with self.book.lock:
@@ -40,25 +40,49 @@ class CalculationJobs:
                 return self.access(job_id)
             retained={item['stream_id'] for item in self.metadata.values()}
             self.generations={key:value for key,value in self.generations.items() if key in retained or key==stream}
-            previous=self.generations.get(stream,0);generation=previous+1;self.generations[stream]=generation;clock=utc_clock()
+            previous=self.generations.get(stream,0);generation=previous+1;self.generations[stream]=generation
+            clock=self.book.session.current_clock() if self.book.worker is not None else utc_clock()
             def calculate(payload,checkpoint):
                 batch=[]
-                with closing(Workbook(self.book.path,readonly=True,cancel_event=checkpoint.cancel_event,store=False)) as snapshot:
-                    def resolve(name):
-                        try:
-                            return snapshot.sheet(name)
-                        except EngineError as error:
-                            raise FormulaError('#REF!','Referenced sheet does not exist') from error
-                    calc=CollectingCalculator(lambda s,r,c:typed(snapshot.raw(s,r,c)),resolve,seconds=2,clock=clock,scan=snapshot.scan,decode=stored_item,sheet_order=snapshot.sheet_order)
-                    check=calc.check
-                    def checked():checkpoint(calc.count,'Calculating');check()
-                    calc.check=checked
+                sheet_name=payload.get('sheet','Sheet1')
+                with wait_before_readonly_snapshot(
+                    self.book,
+                    lambda b:[(b.sheet(sheet_name),r1,c1,r2,c2)],
+                    deadline=checkpoint.deadline,
+                    expected_state=state,
+                    cancel_event=checkpoint.cancel_event,
+                    stale_message='Refresh before calculating',
+                ) as (snapshot,session_snap,unserved_snap,use_main_store,_,worker_idle):
+                    def make_collecting():
+                        def resolve(name):
+                            try:
+                                return snapshot.sheet(name)
+                            except EngineError as error:
+                                raise FormulaError('#REF!','Referenced sheet does not exist') from error
+                        c=CollectingCalculator(lambda s,r,c:typed(snapshot.raw(s,r,c)),resolve,seconds=2,clock=clock,scan=snapshot.scan,decode=stored_item,sheet_order=snapshot.sheet_order)
+                        check=c.check
+                        def checked():checkpoint(c.count,'Calculating');check()
+                        c.check=checked
+                        return c
+                    if use_main_store:
+                        calc=SnapshotStoredCalculator(
+                            snapshot,
+                            pinned_state=snapshot.state(),
+                            session_snap=session_snap,
+                            unserved_snap=unserved_snap,
+                            use_main_store=True,
+                            fallback_factory=make_collecting,
+                            worker_idle=worker_idle,
+                        )
+                    else:
+                        calc=make_collecting()
                     snapshot.calculator=lambda seconds=.25,**kwargs:calc
                     checkpoint(0,'Reading snapshot')
-                    result=snapshot.read(payload.get('sheet','Sheet1'),{**payload,'preview':payload.get('preview',False),'calculation':'fresh'},limit=MAX_CELLS)
+                    result=snapshot.read(sheet_name,{**payload,'preview':payload.get('preview',False),'calculation':'fresh'},limit=MAX_CELLS)
                     result.pop('calculation_generation',None)
                     result.update(state=state,generation=generation,clock=clock.isoformat(),calculation='error' if any(c['calculation']=='error' for c in result['cells']) else 'current')
-                    batch=list(calc.batch)
+                    if not use_main_store:
+                        batch=list(calc.batch)
                 if batch and not checkpoint.cancel_event.is_set():
                     # Storing is best effort: the job's result never depends on it.
                     try:self.offer(state,batch)
@@ -75,7 +99,8 @@ class CalculationJobs:
             self.book.refresh();response=self.jobs.access(job_id,action);metadata=self.metadata[job_id]
             if action=='release':self.metadata.pop(job_id,None);return response
             current=metadata['state']==self.book.state() and metadata['generation']==self.generations[metadata['stream_id']]
-            if not current and response['status']=='completed':
+            changed=response['status']=='failed' and response.get('error',{}).get('code')=='STALE_STATE'
+            if not current and (response['status']=='completed' or changed):
                 response.pop('result',None);response['status']='stale'
             response.update({k:v for k,v in metadata.items() if k!='fingerprint'})
             response['calculation']=response['result']['calculation'] if response['status']=='completed' else 'pending' if response['status']=='running' else response['status']
