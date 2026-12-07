@@ -3,32 +3,43 @@
 from contextlib import contextmanager
 import json
 import time
-from .engine import EVALUATED,copied_formula,require,integer,encoded,typed,display,EngineError
+from .calculation_wait import wait_and_pin
+from .engine import EVALUATED,copied_formula,require,integer,encoded,typed,display,EngineError,sql_deadline
 from . import records
 from .formula import Parser,ADDRESS,split_ref,address,FormulaError
 from .temporal import Temporal,KINDS
 
 
+def _declared_scope(book,request):
+    sheet=book.sheet(request.get('sheet','Sheet1'));identifier=request.get('id')
+    payload=next((p for s,i,p in records.objects(book) if (s,i)==(sheet,identifier)),None)
+    require(payload is not None,'LIST_NOT_FOUND','Declared list is unavailable',404)
+    spec=payload['spec']
+    return [(sheet,spec['r1'],spec['c1'],spec['r2'],spec['c2'])]
+
+
 @contextmanager
-def snapshot(book,request):
-    with book.lock:
-        book.refresh();book.db.execute('BEGIN')
-        ok=False
-        try:
-            book.refresh();require(request.get('expected_state')==book.state(),'STALE_STATE','Review current record targets',409);yield
-            ok=True
-        finally:
-            book.db.execute('ROLLBACK')
-            if ok:book.flush_results()
-            else:book._calculators.clear()
+def snapshot(book,request,*,cancel_event=None):
+    deadline=time.monotonic()+2
+    with wait_and_pin(
+        book,
+        lambda b:_declared_scope(b,request),
+        deadline=deadline,
+        expected_state=request.get('expected_state'),
+        cancel_event=cancel_event,
+        stale_message='Review current record targets',
+    ) as calc:
+        yield calc,max(deadline,time.monotonic()+2)
 
 
-def projection(book,request):
+def projection(book,request,*,calc=None,deadline=None):
     sheet=book.sheet(request.get('sheet','Sheet1'));identifier=request.get('id')
     payload=next((p for s,i,p in records.objects(book) if (s,i)==(sheet,identifier)),None)
     require(payload is not None,'LIST_NOT_FOUND','Declared list is unavailable',404)
     spec={**payload['spec'],**{key:request[key] for key in ('sort','filters') if key in request}}
-    result=book._list_rows(sheet,spec,book.calculator(seconds=2),time.monotonic()+2)
+    calc=book.calculator(seconds=2) if calc is None else calc
+    deadline=time.monotonic()+2 if deadline is None else deadline
+    result=book._list_rows(sheet,spec,calc,deadline)
     excluded=request.get('exclude_rows',[]);require(isinstance(excluded,list) and len(excluded)<=1024,'LIMIT','At most 1,024 excluded rows')
     for row in excluded:integer(row,1,1048576,'excluded row')
     selected=set(result['rows'])-set(excluded);lookup={item['row']:item for item in payload['rows']}
@@ -37,9 +48,10 @@ def projection(book,request):
     return result
 
 
-def review(book,request):
-    with snapshot(book,request):
-        result=projection(book,request);require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Record review exceeds 4 MiB');return result
+def review(book,request,*,cancel_event=None):
+    with snapshot(book,request,cancel_event=cancel_event) as (calc,deadline):
+        with sql_deadline(book.db,deadline,cancel_event=cancel_event):
+            result=projection(book,request,calc=calc,deadline=deadline);require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Record review exceeds 4 MiB');return result
 
 
 def columns(spec,request):
@@ -49,33 +61,58 @@ def columns(spec,request):
     return result
 
 
-def copy(book,request):
-    with snapshot(book,request):
-        result=projection(book,request);require(result['verified'],'UNVERIFIED_RECORDS','Reconcile declared records before copying',409)
-        cols=columns(result['spec'],request);rows=[item['row'] for item in result['records']]
-        if request.get('include_header',False) and result['spec']['header']:rows.insert(0,result['spec']['r1'])
-        mode=request.get('mode','all');require(mode in ('all','values','formats'),'INVALID_ARGUMENT','Unsupported record copy mode')
-        matrix=[];calc=book.calculator(seconds=2);size=len(encoded(result).encode());deadline=time.monotonic()+2
-        for row in rows:
-            line=[]
-            for col in cols:
-                require(time.monotonic()<=deadline,'TIMEOUT','Record copy exceeded its budget')
-                raw=book.raw(result['sheet'],row,col)
-                if raw is None:cell={}
-                else:
-                    item=typed(raw);cell=dict(row=row,col=col,source=raw['source'],input_kind=raw['kind'],kind=item['kind'],style=item['style'])
-                    if mode!='formats':
-                        try:
-                            value=calc.cell(result['sheet'],row,col) if item['kind'] in EVALUATED else item['value']
-                            cell.update(value=value,display=display(value,item['style']),calculation='current')
-                            if isinstance(value,Temporal):cell['value_kind']=value.kind
-                        except FormulaError as error:
-                            require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
-                            cell.update(value=None,display=error.code,calculation='error')
-                size+=len(encoded(cell).encode());require(size<=4*1024*1024,'READ_LIMIT','Record copy exceeds 4 MiB');line.append(cell)
-            matrix.append(line)
-        result.update(rows=matrix,source_rows=rows,source_columns=cols)
-        require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Record snapshot exceeds 4 MiB');return result
+def copy(book,request,*,cancel_event=None):
+    with snapshot(book,request,cancel_event=cancel_event) as (calc,deadline):
+        with sql_deadline(book.db,deadline,cancel_event=cancel_event):
+            result=projection(book,request,calc=calc,deadline=deadline);require(result['verified'],'UNVERIFIED_RECORDS','Reconcile declared records before copying',409)
+            cols=columns(result['spec'],request);rows=[item['row'] for item in result['records']]
+            if request.get('include_header',False) and result['spec']['header']:rows.insert(0,result['spec']['r1'])
+            mode=request.get('mode','all');require(mode in ('all','values','formats'),'INVALID_ARGUMENT','Unsupported record copy mode')
+            if mode!='formats':
+                calc.ensure_spills(result['sheet'])
+            matrix=[];size=len(encoded(result).encode())
+            for row in rows:
+                line=[]
+                for col in cols:
+                    require(time.monotonic()<=deadline,'TIMEOUT','Record copy exceeded its budget')
+                    raw=book.raw(result['sheet'],row,col)
+                    spilled=calc.spilled_cells.get((result['sheet'],row,col)) if mode!='formats' else None
+                    if raw is None:
+                        if spilled is not None:
+                            _,ar,ac=spilled[0];sp_val=spilled[1]
+                            cell=dict(row=row,col=col,source='',input_kind='spilled',kind='spilled',style={},spill_origin=address(ar,ac))
+                            if isinstance(sp_val,FormulaError):
+                                require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
+                                cell.update(value=None,display=sp_val.code,calculation='error')
+                            else:
+                                cell.update(value=sp_val,display=display(sp_val,{}),calculation='current')
+                                if isinstance(sp_val,Temporal):cell['value_kind']=sp_val.kind
+                        else:
+                            cell={}
+                    else:
+                        item=typed(raw);cell=dict(row=row,col=col,source=raw['source'],input_kind=raw['kind'],kind=item['kind'],style=item['style'])
+                        if mode!='formats':
+                            if item['kind'] in ('blank','null') and spilled is not None:
+                                _,ar,ac=spilled[0];sp_val=spilled[1]
+                                cell.update(source='',input_kind='spilled',kind='spilled',spill_origin=address(ar,ac))
+                                if isinstance(sp_val,FormulaError):
+                                    require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
+                                    cell.update(value=None,display=sp_val.code,calculation='error')
+                                else:
+                                    cell.update(value=sp_val,display=display(sp_val,item['style']),calculation='current')
+                                    if isinstance(sp_val,Temporal):cell['value_kind']=sp_val.kind
+                            else:
+                                try:
+                                    value=calc.cell(result['sheet'],row,col) if item['kind'] in EVALUATED else item['value']
+                                    cell.update(value=value,display=display(value,item['style']),calculation='current')
+                                    if isinstance(value,Temporal):cell['value_kind']=value.kind
+                                except FormulaError as error:
+                                    require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
+                                    cell.update(value=None,display=error.code,calculation='error')
+                    size+=len(encoded(cell).encode());require(size<=4*1024*1024,'READ_LIMIT','Record copy exceeds 4 MiB');line.append(cell)
+                matrix.append(line)
+            result.update(rows=matrix,source_rows=rows,source_columns=cols)
+            require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Record snapshot exceeds 4 MiB');return result
 
 
 def edit(book,request):
@@ -147,12 +184,12 @@ def projected_formula(source,sheet,rows,cols,sheet_id=None):
     except FormulaError as error:raise EngineError('UNSUPPORTED_FORMULA',str(error)) from error
 
 
-def export(book,format,request):
+def export(book,format,request,*,cancel_event=None):
     from .interchange import xlsx_export
     from .ods import ods_export
     require(format in ('xlsx','ods'),'INVALID_ARGUMENT','Record formula export supports XLSX/ODS')
     mode=request.get('mode','formulas');require(mode in ('formulas','values'),'INVALID_ARGUMENT','Choose formulas or values')
-    result=copy(book,{**request,'mode':'all','include_header':request.get('include_header',True)})
+    result=copy(book,{**request,'mode':'all','include_header':request.get('include_header',True)},cancel_event=cancel_event)
     rowmap={row:i for i,row in enumerate(result['source_rows'],1)};colmap={col:i for i,col in enumerate(result['source_columns'],1)}
     sheet=result['sheet_name'];cells=[]
     for r,line in enumerate(result['rows'],1):

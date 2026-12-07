@@ -498,6 +498,7 @@ class CalculationWorker:
         self._scan_sheet_idx = 0
         self._scan_cursor = (0, 0)
         self._idle_state = None
+        self._working = False
         self._cap_skipped = False
         self._last_publish_partial = False
         self.thread = threading.Thread(target=self.run, name="DataHorizon recalculation", daemon=True)
@@ -514,6 +515,15 @@ class CalculationWorker:
             self._cap_skipped = False
             self.requested.set()
             self._progress_seq += 1
+            self._progress_cond.notify_all()
+
+    def ensure_running(self):
+        """Wake the worker if idle/sleeping without aborting an active pass or resetting scan cursor."""
+        with self._sched_lock:
+            if self._working:
+                return
+            self._idle_state = None
+            self.requested.set()
             self._progress_cond.notify_all()
 
     def prioritize_fresh(self, rect: tuple) -> None:
@@ -962,6 +972,8 @@ class CalculationWorker:
             self.requested.clear()
             if self.stopped.is_set():
                 return
+            with self._sched_lock:
+                self._working = True
             try:
                 self.calculate()
             except _Restart:
@@ -978,3 +990,6 @@ class CalculationWorker:
                 if self.stopped.is_set():
                     return
                 logging.getLogger(__name__).exception("Background calculation failed")
+            finally:
+                with self._sched_lock:
+                    self._working = False

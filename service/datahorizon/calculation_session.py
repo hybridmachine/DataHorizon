@@ -483,6 +483,17 @@ class SessionCalculationStore:
                 failed_spills.update(sheet_map)
             return results, kinds, dict(self._clock_recheck), self.clock, spills, failed_spills
 
+    def snapshot_for_consumer(self) -> tuple[dict, dict]:
+        """Atomic copy of (resolved_results, {sheet_id: spilled_cells_map}) for read-only snapshot jobs."""
+        with self._lock:
+            blocked = self._blocked_set_locked()
+            results = {key: value for key, value in self._results.items() if key not in blocked}
+            for key, value in self._overflow.items():
+                if key not in results:
+                    results[key] = value
+            spilled_by_sheet = {sid: dict(cells) for sid, cells in self._spilled_by_sheet.items()}
+            return results, spilled_by_sheet
+
     def counts(self) -> tuple[int, int]:
         """Return (resolved_count, limit_error_count) across session + overflow entries."""
         with self._lock:

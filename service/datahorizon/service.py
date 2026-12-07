@@ -1296,7 +1296,27 @@ class Service(ThreadingHTTPServer):
                     return closed
         if (
             (method == "GET" and suffix == ["calculation", "status"])
-            or (method == "POST" and suffix in (["calculation", "wait"], ["range"], ["clipboard"], ["charts", "suggest"]))
+            or (
+                method == "POST"
+                and (
+                    suffix in (
+                        ["calculation", "wait"],
+                        ["range"],
+                        ["clipboard"],
+                        ["charts", "suggest"],
+                        ["summary"],
+                        ["list"],
+                        ["list", "values"],
+                        ["find"],
+                        ["export", "csv"],
+                        ["export", "xlsx"],
+                        ["export", "ods"],
+                        ["records", "read"],
+                        ["records", "copy"],
+                    )
+                    or (len(suffix) == 3 and suffix[:2] in (["list", "export"], ["records", "export"]))
+                )
+            )
         ):
             with self._concurrent_book_access(parts[2], book) as cancel:
                 return self._dispatch_concurrent_book(method, book, suffix, body, cancel)
@@ -1312,6 +1332,16 @@ class Service(ThreadingHTTPServer):
                     raise EngineError("SERVICE_STOPPING", "Service is stopping", 503)
                 raise EngineError("NOT_FOUND", "Workbook handle was released", 404)
 
+        def _run_cancellable(fn):
+            try:
+                result = fn()
+            except EngineError as err:
+                if err.body.get("code") == "CANCELLED" and cancel.is_set():
+                    _check_cancelled()
+                raise
+            _check_cancelled()
+            return result
+
         if method == "GET" and suffix == ["calculation", "status"]:
             with book.lock:
                 status = book.calculation_status()
@@ -1321,48 +1351,77 @@ class Service(ThreadingHTTPServer):
             allowed = {"timeout_seconds", "expected_state", "sheet", "r1", "c1", "r2", "c2", "rows", "recalculate"}
             unknown = sorted(set(body) - allowed)
             require(not unknown, "INVALID_ARGUMENT", f"Unknown calculation wait field(s): {', '.join(unknown)}")
-            result = book.wait_for_calculation(
-                timeout=body.get("timeout_seconds", 2.0),
-                sheet=body.get("sheet"),
-                r1=body.get("r1"),
-                c1=body.get("c1"),
-                r2=body.get("r2"),
-                c2=body.get("c2"),
-                rows=body.get("rows"),
-                expected_state=body.get("expected_state"),
-                recalculate=body.get("recalculate", False),
-                cancel_event=cancel,
+            return _run_cancellable(
+                lambda: book.wait_for_calculation(
+                    timeout=body.get("timeout_seconds", 2.0),
+                    sheet=body.get("sheet"),
+                    r1=body.get("r1"),
+                    c1=body.get("c1"),
+                    r2=body.get("r2"),
+                    c2=body.get("c2"),
+                    rows=body.get("rows"),
+                    expected_state=body.get("expected_state"),
+                    recalculate=body.get("recalculate", False),
+                    cancel_event=cancel,
+                )
             )
-            _check_cancelled()
-            return result
         if method == "POST" and suffix == ["range"]:
-            try:
-                result = book.read(body.get("sheet", "Sheet1"), body, cancel_event=cancel)
-            except EngineError as err:
-                if err.body.get("code") == "CANCELLED" and cancel.is_set():
-                    _check_cancelled()
-                raise
-            _check_cancelled()
-            return result
+            return _run_cancellable(lambda: book.read(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
         if method == "POST" and suffix == ["clipboard"]:
-            try:
-                result = book.read(body.get("sheet", "Sheet1"), {**body, "preview": False}, limit=MAX_CELLS, cancel_event=cancel)
-            except EngineError as err:
-                if err.body.get("code") == "CANCELLED" and cancel.is_set():
-                    _check_cancelled()
-                raise
-            _check_cancelled()
-            return result
+            return _run_cancellable(
+                lambda: book.read(body.get("sheet", "Sheet1"), {**body, "preview": False}, limit=MAX_CELLS, cancel_event=cancel)
+            )
         if method == "POST" and suffix == ["charts", "suggest"]:
             from .chart_resolve import suggest
-            try:
-                result = suggest(book, body, cancel_event=cancel)
-            except EngineError as err:
-                if err.body.get("code") == "CANCELLED" and cancel.is_set():
-                    _check_cancelled()
-                raise
-            _check_cancelled()
-            return result
+            return _run_cancellable(lambda: suggest(book, body, cancel_event=cancel))
+        if method == "POST" and suffix == ["summary"]:
+            return _run_cancellable(lambda: book.summary(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
+        if method == "POST" and suffix == ["list"]:
+            return _run_cancellable(lambda: book.list_view(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
+        if method == "POST" and suffix == ["list", "values"]:
+            return _run_cancellable(lambda: book.list_values(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
+        if method == "POST" and len(suffix) == 3 and suffix[:2] == ["list", "export"]:
+            return _run_cancellable(lambda: export_list(book, suffix[2], body, cancel_event=cancel))
+        if method == "POST" and suffix == ["find"]:
+            return _run_cancellable(lambda: book.find(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
+        if method == "POST" and suffix == ["export", "csv"]:
+            return _run_cancellable(lambda: book.csv_export(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
+        if method == "POST" and suffix in (["export", "xlsx"], ["export", "ods"]):
+            def _do_export():
+                require("rows" not in body, "INVALID_ARGUMENT", "Spreadsheet export requires a contiguous rectangle")
+                whole = preparation_scope(body) == "workbook"
+                want_values = body.get("mode", "formulas") == "values"
+                is_ods = suffix[1] == "ods"
+                if whole:
+                    snapshot = book.read_workbook(
+                        require_values=want_values,
+                        skip_evaluation=(not want_values and not is_ods),
+                        cancel_event=cancel,
+                    )
+                else:
+                    need_current = want_values or (is_ods and body.get("mode", "formulas") == "formulas")
+                    read_args = {**body, "preview": False}
+                    if not need_current:
+                        read_args["calculation"] = "cached"
+                    snapshot = book.read(
+                        body.get("sheet", "Sheet1"),
+                        read_args,
+                        limit=MAX_CELLS,
+                        native=True,
+                        cancel_event=cancel,
+                        require_current=need_current,
+                    )
+                return (xlsx_export if suffix[1] == "xlsx" else ods_export)(snapshot, body)
+            return _run_cancellable(_do_export)
+        if method == "POST" and suffix == ["records", "read"]:
+            from .records import read
+            return _run_cancellable(lambda: read(book, body, cancel_event=cancel))
+        if method == "POST" and suffix == ["records", "copy"]:
+            from .record_operations import copy
+            return _run_cancellable(lambda: copy(book, body, cancel_event=cancel))
+        if method == "POST" and len(suffix) == 3 and suffix[:2] == ["records", "export"]:
+            from .record_operations import export
+            return _run_cancellable(lambda: export(book, suffix[2], body, cancel_event=cancel))
         raise EngineError("NOT_FOUND", "Unknown route", 404)
 
     @staticmethod

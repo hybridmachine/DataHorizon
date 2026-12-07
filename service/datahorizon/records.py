@@ -95,6 +95,6 @@ def finish(book,request,context):
     require(sum((p['spec']['r2']-p['spec']['r1']+1)*(p['spec']['c2']-p['spec']['c1']+1) for _,_,p in objects(book))<=10000,'LIMIT','Declared list scopes exceed 10,000 cells')
 
 
-def read(book,request):
+def read(book,request,*,cancel_event=None):
     from .record_operations import review
-    return review(book,request)
+    return review(book,request,cancel_event=cancel_event)
