@@ -15,7 +15,7 @@ from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed
 from .formula import SUPPORTED_FUNCTIONS, FormulaError, Parser, address, coordinates, split_ref, translate
 from .formulas.refs import parse_ref_endpoint
 from .temporal import Temporal, from_serial, export_temporal_styles, import_temporal
-from .formats import TEMPORAL_FORMATS
+from .formats import TEMPORAL_FORMATS, style_temporal_kind
 from .conversion_report import ConversionReport
 from .formula_admission import status as formula_status
 from .xlsx_future_functions import PREFIX as FUTURE_PREFIX, strip_prefix
@@ -423,9 +423,11 @@ class XlsxCellContext:
     report: ConversionReport
     shared_formulas: object = None
     timezone_policy: str = "reject"
+    date_mode: str = "native"
     shift: tuple = (0, 0)
     ns: Namespaces = TRANSITIONAL
     seen: set | None = field(default_factory=set)  # None: duplicate coordinates are detected downstream
+    default_style_lookup: object = None
 
 
 class CellPositions:
@@ -545,18 +547,36 @@ def convert_xlsx_cell(cell,*,context):
             item={"source":item["source"],"kind":"text"}
             noted.append(("cell.number_out_of_range","converted",""))
     style=context.styles.style(cell.get("s","0"),sheet=sheet,cell=location)
-    if item["kind"]=="number" and style.get("format") in TEMPORAL_FORMATS:
-        temporal_mode=style["format"]
-        try:
-            temporal=from_serial(float(item["source"]),"time" if temporal_mode=="time24" else "datetime" if temporal_mode=="datetime_iso" else "date",context.date_system)
-            # A date display can conceal a non-midnight clock; retain it.
-            if temporal_mode.startswith("date_"):
-                complete=from_serial(float(item["source"]),"datetime",context.date_system)
-                if complete.parsed().time().isoformat()!="00:00:00":temporal=complete
-        except (ValueError,OverflowError):
-            style={k:v for k,v in style.items() if k!="format"}
-            noted.append(("cell.date_conversion","approximated","date format dropped; the number is kept"))
-        else: item.update(source=str(temporal),kind=temporal.kind)
+    eff_fmt_style = style
+    if "format" not in style and context.default_style_lookup is not None:
+        default_st = context.default_style_lookup(row - context.shift[0], col - context.shift[1])
+        if default_st and "format" in default_st:
+            eff_fmt_style = default_st
+    temporal_kind = style_temporal_kind(eff_fmt_style)
+    if item["kind"]=="number" and temporal_kind is not None:
+        if context.date_mode == "native":
+            try:
+                temporal=from_serial(float(item["source"]),temporal_kind,context.date_system)
+                # A date display can conceal a non-midnight clock; retain it.
+                if temporal_kind=="date":
+                    complete=from_serial(float(item["source"]),"datetime",context.date_system)
+                    if complete.parsed().time().isoformat()!="00:00:00":temporal=complete
+            except (ValueError,OverflowError):
+                style={k:v for k,v in style.items() if k not in ("format","number_format")}
+                noted.append(("cell.date_conversion","approximated","date format dropped; the number is kept"))
+            else:
+                item.update(source=str(temporal),kind=temporal.kind)
+                noted.append((
+                    "cell.serial_date_converted",
+                    "converted",
+                    f"Excel date/time serials converted to native ISO dates ({context.date_system} epoch)",
+                ))
+        elif context.date_system == "1904":
+            noted.append((
+                "workbook.date_system",
+                "approximated",
+                "Workbook uses the 1904 date system; serial-mode date numbers display under the 1900 epoch.",
+            ))
     item.update(style=style,replace_style=True)
     typed(item)
     for category,severity,detail in noted: report.add(category,severity,detail,sheet=sheet,cell=location)
@@ -654,9 +674,48 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         require(len(stored)<=MAX_CELLS,"LIMIT","Import exceeds 10,000 stored cells")
         # Shared-formula structure is package structure: a broken group rejects the file.
         shared_formulas=SharedFormulas(stored,ns) if selected_mode!="values" else None
+        # Resolve lightweight row/col default style lookup for serial date classification.
+        col_defaults = []
+        row_defaults = {}
+        if styles.xfs:
+            for col_el in root.findall(f"{{{ns.main}}}cols/{{{ns.main}}}col"):
+                c_style_attr = col_el.get("style")
+                if c_style_attr is None or not c_style_attr.isdigit():
+                    continue
+                try:
+                    cmin, cmax = int(col_el.get("min", "0")), int(col_el.get("max", "0"))
+                except ValueError:
+                    continue
+                if 1 <= cmin <= cmax and int(c_style_attr) < len(styles.xfs):
+                    st = styles.style(c_style_attr, sheet=sheet_label)
+                    if st and "format" in st:
+                        col_defaults.append((cmin, cmax, st))
+            for row_el in root.findall(f"{{{ns.main}}}sheetData/{{{ns.main}}}row"):
+                r_style_attr = row_el.get("s")
+                if row_el.get("customFormat") in ("1", "true") and r_style_attr is not None and r_style_attr.isdigit():
+                    try:
+                        rnum = int(row_el.get("r", "0"))
+                    except ValueError:
+                        continue
+                    if rnum >= 1 and int(r_style_attr) < len(styles.xfs):
+                        st = styles.style(r_style_attr, sheet=sheet_label)
+                        if st and "format" in st:
+                            row_defaults[rnum] = st
+
+        def _default_style_for(r_idx, c_idx):
+            rst = row_defaults.get(r_idx)
+            if rst is not None:
+                return rst
+            for cmin, cmax, cst in col_defaults:
+                if cmin <= c_idx <= cmax:
+                    return cst
+            return None
+
         context=XlsxCellContext(mode=selected_mode,shared_strings=shared,styles=styles,date_system=system,
                                 sheet_names=sheet_names,sheet=sheet_label,report=conversions,
-                                shared_formulas=shared_formulas,timezone_policy=request.get("timezone_policy","reject"),shift=shift,ns=ns)
+                                shared_formulas=shared_formulas,timezone_policy=request.get("timezone_policy","reject"),
+                                date_mode=request.get("date_mode","native"),shift=shift,ns=ns,
+                                default_style_lookup=_default_style_for if (row_defaults or col_defaults) else None)
         for cell in stored:
             count+=1; checkpoint(count,"Reading cells")
             require(count<=MAX_CELLS,"LIMIT","Import exceeds 10,000 stored cells")
