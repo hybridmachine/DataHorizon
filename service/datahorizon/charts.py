@@ -523,8 +523,8 @@ def store(book, sheet_id, chart_id, payload):
                         "DO UPDATE SET payload=excluded.payload", (chart_id, sheet_id, text))
         count = book.db.execute("SELECT count(*) FROM dh_objects WHERE namespace='chart'").fetchone()[0]
         require(count <= LIMIT_CHARTS, "LIMIT_CHARTS", f"A workbook holds at most {LIMIT_CHARTS} charts")
-    require(book.db.execute("SELECT count(*)<=256 AND coalesce(sum(length(payload)),0)<=16777216 FROM dh_objects").fetchone()[0],
-            "LIMIT", "Native metadata exceeds its budget")
+    from . import geometry
+    geometry.check_objects_budget(book.db)
     original = book.changes[key][0] if key in book.changes else before
     book.changes[key] = [original, copy.deepcopy(payload)]
 

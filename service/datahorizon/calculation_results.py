@@ -8,6 +8,7 @@ from .formulas.refs import split_sheet_prefix
 from .formulas.registry import has_dynamic_precedents, is_volatile
 
 CLOCK_VOLATILES = frozenset({"NOW", "TODAY"})
+VISIBILITY_DEPENDENT = frozenset({"SUBTOTAL", "AGGREGATE"})
 STORABLE_ERRORS = (CELL_ERRORS - {"#SPILL!"}) | {"#CYCLE!", "#LIMIT!"}
 
 
@@ -92,6 +93,7 @@ class CollectingCalculator(Calculator):
         sheet_order=None,
         rng=None,
         prepare_spills=None,
+        is_row_hidden=None,
     ):
         self._base_read = read
         self._formulas: set[tuple] = set()
@@ -111,6 +113,7 @@ class CollectingCalculator(Calculator):
             sheet_order=sheet_order,
             rng=rng,
             prepare_spills=prepare_spills,
+            is_row_hidden=is_row_hidden,
         )
 
     def _input(self, sheet, row, col):
@@ -157,7 +160,7 @@ class CollectingCalculator(Calculator):
                         pending.extend(node[2:])
                 elif kind == "call":
                     fn_name = node[1].upper()
-                    if has_dynamic_precedents(fn_name):
+                    if has_dynamic_precedents(fn_name) or fn_name in VISIBILITY_DEPENDENT:
                         hard_volatile = True
                     elif is_volatile(fn_name):
                         if fn_name in CLOCK_VOLATILES:
@@ -298,6 +301,7 @@ class StoreCalculator(CollectingCalculator):
 
         sheet_order = getattr(book, "sheet_order", None)
         prepare_spills = getattr(book, "_prepare_sheet_spills", None)
+        is_row_hidden = getattr(book, "is_row_hidden", None)
         super().__init__(
             read,
             resolve,
@@ -307,6 +311,7 @@ class StoreCalculator(CollectingCalculator):
             decode=stored_item,
             sheet_order=sheet_order,
             prepare_spills=prepare_spills,
+            is_row_hidden=is_row_hidden,
         )
 
     def _hydrate_session_spill(self, key):
@@ -404,6 +409,7 @@ class TransactionalStoreCalculator(Calculator):
             decode=stored_item,
             sheet_order=book.sheet_order,
             prepare_spills=prepare,
+            is_row_hidden=getattr(book, "is_row_hidden", None),
         )
 
     def _record_spill(self, key, rect):

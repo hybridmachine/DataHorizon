@@ -58,13 +58,18 @@ class Plan:
         return "sheet_id=?", (self.target,)
 
     def check_grid(self, db):
-        if self.axis and not self.delete:
-            maximum = MAX_ROWS if self.axis == "row" else MAX_COLS
-            overflow = db.execute(
-                f"SELECT 1 FROM cells WHERE sheet_id=? AND {self.axis}>=? AND {self.axis}>? LIMIT 1",
-                (self.target, self.start, maximum - self.count),
-            ).fetchone()
-            require(overflow is None, "GRID_OVERFLOW", "Insertion would discard stored cells beyond the grid edge")
+        from . import geometry
+        if self.axis:
+            if not self.delete:
+                maximum = MAX_ROWS if self.axis == "row" else MAX_COLS
+                overflow = db.execute(
+                    f"SELECT 1 FROM cells WHERE sheet_id=? AND {self.axis}>=? AND {self.axis}>? LIMIT 1",
+                    (self.target, self.start, maximum - self.count),
+                ).fetchone()
+                require(overflow is None, "GRID_OVERFLOW", "Insertion would discard stored cells beyond the grid edge")
+            geometry.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
+        elif self.delete:
+            geometry.check_sheet_delete(db, self.target)
 
     def destination(self, key, new_id):
         sheet, row, col = key
@@ -399,12 +404,12 @@ class StagedEdit:
         edit = self.edit
         candidates = set(self.authored_before)
         for key in self.authored_before:
-            if key[0] not in ("table", "chart"):
+            if key[0] not in ("table", "chart", "dh_object"):
                 destination = edit.destination(key, self.new_id)
                 if destination is not None:
                     candidates.add(destination)
         for key in candidates:
-            if key[0] in ("table", "chart"):
+            if key[0] in ("table", "chart", "dh_object"):
                 continue
             old, new = self.stage_pair(key)
             if old is None and new is None:
@@ -455,7 +460,7 @@ class StagedEdit:
         book = self.book
         with sql_deadline(self.db, book.deadline, cancel_event=book.cancel_event):
             for key, pair in book.changes.items():
-                if key[0] in ("table", "chart"):
+                if key[0] in ("table", "chart", "dh_object"):
                     continue
                 book.check_operation()
                 old, new = self.stage_pair(key)
@@ -468,8 +473,9 @@ class StagedEdit:
 
 
 def axis_metadata(book, target, axis, start, count, delete):
-    from . import bindings, charts, names
+    from . import bindings, charts, geometry, names
     args = book, target, axis, start, count, delete
+    geometry.adjust_structure(*args)
     broken_names = names.adjust_structure(*args)
     broken_bindings = sorted(bindings.adjust_structure(*args) + bindings.scoped_to_names(book, broken_names))
     broken_charts, over_limit_charts = charts.adjust_structure(*args)
@@ -491,10 +497,10 @@ def delete_metadata(book, target):
 
 def copy_metadata(book, target, new_id):
     if book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] >= 3:
+        from . import geometry
         book.db.execute(
             "INSERT INTO dh_objects SELECT namespace,id,?,payload FROM dh_objects"
             " WHERE sheet_id=? AND namespace IN ('presentation','list')", (new_id, target),
         )
-        require(book.db.execute(
-            "SELECT count(*)<=256 AND coalesce(sum(length(payload)),0)<=16777216 FROM dh_objects"
-        ).fetchone()[0], "LIMIT", "Native metadata exceeds its budget")
+        geometry.copy_sheet(book, target, new_id)
+        geometry.check_objects_budget(book.db)

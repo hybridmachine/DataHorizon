@@ -190,6 +190,7 @@ class SessionCalculationStore:
         self._blocked_cache = None
         self._clear_spills_locked()
         self._clear_overflow_locked()
+        self.generation += 1
 
     def invalidate_keys(self, keys) -> set[tuple]:
         """Invalidate session entries directly in ``keys`` or transitively depending on them."""

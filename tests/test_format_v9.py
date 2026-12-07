@@ -135,8 +135,9 @@ class FormatV9Tests(unittest.TestCase):
     def test_capabilities(self):
         with LocalService() as client:
             caps = client.request("/v1/capabilities")
-            self.assertEqual(caps["format_version"], 9)
+            self.assertEqual(caps["format_version"], 10)
             self.assertIn(9, caps["supported_format_versions"])
+            self.assertIn(10, caps["supported_format_versions"])
             self.assertEqual(caps["new_file_format_version"], 9)
 
     def test_older_levels_still_open(self):
@@ -156,7 +157,7 @@ class FormatV9Tests(unittest.TestCase):
         book = Workbook(self.path, create=True)
         book.close()
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute("UPDATE dh_meta SET format_version=10")
+            db.execute("UPDATE dh_meta SET format_version=11")
             db.commit()
         with self.assertRaises(EngineError) as raised:
             Workbook(self.path)

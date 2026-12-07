@@ -41,7 +41,8 @@ def capture(book):
 def store(book,sheet,identifier,payload):
     validate(payload);require(len(encoded(payload).encode())<=1024*1024,'LIMIT','Record declaration exceeds 1 MiB')
     book.ensure_metadata();book.db.execute("INSERT INTO dh_objects VALUES('records',?,?,?) ON CONFLICT(namespace,sheet_id,id) DO UPDATE SET payload=excluded.payload",(identifier,sheet,encoded(payload)))
-    require(book.db.execute('SELECT count(*)<=256 AND coalesce(sum(length(payload)),0)<=16777216 FROM dh_objects').fetchone()[0],'LIMIT','Native metadata exceeds its budget')
+    from . import geometry
+    geometry.check_objects_budget(book.db)
 
 
 def mutate(book,request):
