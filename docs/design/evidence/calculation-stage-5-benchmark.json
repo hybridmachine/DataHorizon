@@ -1,0 +1,86 @@
+{
+  "recorded_at_utc": "2026-12-07T03:27:39.554238+00:00",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "architecture": "arm64",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "cpu_count": 8,
+  "transport": "authenticated loopback REST",
+  "formula_chains": {
+    "16": {
+      "samples": 100,
+      "median_ms": 0.535,
+      "p95_ms": 0.977,
+      "expected": 16,
+      "p95_target_ms": 150
+    },
+    "64": {
+      "samples": 100,
+      "median_ms": 0.558,
+      "p95_ms": 0.944,
+      "expected": 64,
+      "p95_target_ms": 150
+    },
+    "128": {
+      "samples": 100,
+      "median_ms": 0.557,
+      "p95_ms": 0.809,
+      "expected": 128,
+      "p95_target_ms": 150
+    },
+    "129": {
+      "samples": 100,
+      "median_ms": 0.545,
+      "p95_ms": 1.002,
+      "expected": 129,
+      "p95_target_ms": 150
+    },
+    "edit_and_fresh_read": {
+      "samples": 100,
+      "median_ms": 8.522,
+      "p95_ms": 17.333
+    }
+  },
+  "limitations": [
+    "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+    "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+  ],
+  "dataset": {
+    "storage_fixture_cells": 390001,
+    "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+  },
+  "first_read_viewport": {
+    "samples": 1,
+    "median_ms": 1.897,
+    "p95_ms": 1.897
+  },
+  "os_cache_state": "uncontrolled",
+  "warm_viewport": {
+    "samples": 100,
+    "median_ms": 1.78,
+    "p95_ms": 2.302
+  },
+  "distant_viewport": {
+    "samples": 100,
+    "median_ms": 1.703,
+    "p95_ms": 2.691
+  },
+  "edit_acknowledgement": {
+    "samples": 100,
+    "median_ms": 1.716,
+    "p95_ms": 4.455
+  },
+  "dense_viewport": {
+    "samples": 100,
+    "median_ms": 10.314,
+    "p95_ms": 12.003
+  },
+  "large_disk_viewport": {
+    "samples": 100,
+    "median_ms": 3.023,
+    "p95_ms": 4.503
+  },
+  "database_bytes": 340959232,
+  "driver_peak_rss_bytes": 41009152,
+  "service_peak_rss_bytes": 102432768
+}

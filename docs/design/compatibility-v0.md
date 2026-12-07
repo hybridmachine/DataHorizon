@@ -154,19 +154,26 @@ is #LIMIT!, including runtime recursion exhaustion. Numeric overflow remains
 #NUM!. Errors retain editable source and never become an invented value.
 An export with any selected formula error is blocked. Evaluation budgets include
 AST work and the stored cells a formula reads (at most 4,194,304 per formula) as
-well as the read's time budget. A dependency chain has no fixed depth, but a
-chain or range that cannot finish in its time shows `#LIMIT!`
-([measured](calculation-stage-2.md)). At native format v9, ordinary reads and
-finished calculation jobs persist storable values and cell errors (excluding
-volatile `NOW`/`TODAY`, unparseable formulas, `#LIMIT!`, `#CYCLE!` and their
-readers, up to 140,000 linked formulas in memory) beside 64-row sum-mode input
-digests verified on open and refresh ([stage 3](calculation-stage-3.md)).
-Managed transactional hook reads do not read or write the store. The GUI uses
-cached preview inputs plus automatic bounded read-only
-[viewport calculations](viewport-calculation.md); state, sheet, model and stream
-generation checks prevent older results from overwriting a newer input state,
-and completed tile jobs populate the store so reopening displays stored tiles
-immediately.
+well as the read's time budget. A dependency chain has no fixed depth
+([stage 2](calculation-stage-2.md)). At native format v9, managed workbooks run
+in stored calculation mode (`"calculation": "stored"`): an in-process
+background worker prioritizes fresh waiters, visible ranges (most-recent-first),
+and background sheet scans while preserving ancestor continuation stacks across
+batches so deep chains evaluate linearly even when read from the tail. Storable
+values and errors (including `#CYCLE!` and deterministic `#LIMIT!`, up to
+`140,000` linked formulas in memory, with deterministic session-LRU overflow
+above the cap) persist beside 64-row sum-mode input digests verified on open and
+refresh ([stage 3](calculation-stage-3.md), [stage 4](calculation-stage-4-plan.md),
+[stage 5](calculation-stage-5-plan.md)). Volatile functions, dynamic-precedent
+refs, 3D refs, and dynamic-array/spill/`LAMBDA` results stay session-local with
+UTC clock advancement at open, commit, and explicit recalculate. Transactional
+hooks reuse verified stored results for untouched formulas while evaluating
+uncommitted edits on demand. Value and snapshot consumers wait before pinning
+and return `409 CALCULATION_PENDING` on deadline rather than substituting stale
+or empty values. The Qt desktop reads cached tiles and refreshes visible tiles
+in place as `calculation_generation` advances, polling `/calculation/status`
+while verifying or pending (automatic per-tile viewport calculation jobs are
+retired; explicit selection recalculation remains).
 
 ### Excel function parity update (December 5, 2026)
 

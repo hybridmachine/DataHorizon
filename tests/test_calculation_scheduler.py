@@ -551,6 +551,98 @@ class CalculationSchedulerTests(unittest.TestCase):
         self.assertEqual(resp["cells"][1]["value"], 15)
         self.assertTrue(book.worker.is_idle_for(state_pair))
 
+    def test_deep_chain_priority_visible_read_avoids_quadratic_rewalk(self):
+        """Regression: scrolling to the tail of a deep chain drains its ancestor stack linearly across batches."""
+        rows = 4000
+        book = self._new_book("deep_tail.dhwb")
+        path = book.path
+        sheet = book.sheet("Sheet1")
+        book.db.execute("BEGIN")
+        book.db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,1,1,'1','number')", (sheet,))
+        book.db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,1,2,'=A1','formula')", (sheet,))
+        book.db.executemany(
+            "INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,2,?,'formula')",
+            ((sheet, r, f"=B{r - 1}+1") for r in range(2, rows + 1)),
+        )
+        # Also put a row-1 cell depending on the tail to cover background-scan continuation.
+        book.db.execute(
+            "INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,1,3,?,'formula')",
+            (sheet, f"=B{rows}+10"),
+        )
+        book.db.execute("COMMIT")
+        book.close()
+
+        reopened = Workbook(path)
+        self.addCleanup(reopened.close)
+        reopened.start_calculation_worker()
+        # Register Tier-2 visible range at the tail of the uncalculated chain.
+        t0 = time.monotonic()
+        reopened.read("Sheet1", dict(r1=rows - 5, r2=rows, c1=2, c2=2, calculation="cached"))
+        wait_idle(reopened, timeout=15.0)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 10.0, f"Deep-chain tail recalculation took too long: {elapsed:.2f}s")
+        tail = reopened.read("Sheet1", dict(r1=rows, r2=rows, c1=2, c2=2, calculation="fresh"))["cells"][0]
+        self.assertEqual((tail["calculation"], tail["value"]), ("current", rows))
+        top = reopened.read("Sheet1", dict(r1=1, r2=1, c1=3, c2=3, calculation="fresh"))["cells"][0]
+        self.assertEqual((top["calculation"], top["value"]), ("current", rows + 10))
+
+    def test_background_scan_deep_chain_continuation_without_visible_read(self):
+        """Regression: background evaluate_page drains ancestor stacks linearly with no visible read."""
+        rows = 4000
+        book = self._new_book("bg_deep_tail.dhwb")
+        path = book.path
+        sheet = book.sheet("Sheet1")
+        book.db.execute("BEGIN")
+        book.db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,1,1,?,'formula')", (sheet, f"=B{rows}+10"))
+        book.db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,1,2,'1','number')", (sheet,))
+        book.db.executemany(
+            "INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,2,?,'formula')",
+            ((sheet, r, f"=B{r - 1}+1") for r in range(2, rows + 1)),
+        )
+        book.db.execute("COMMIT")
+        book.close()
+
+        reopened = Workbook(path)
+        self.addCleanup(reopened.close)
+        t0 = time.monotonic()
+        reopened.start_calculation_worker()
+        # No visible read: pure Tier-3 background page scan starting at A1 (=B4000+10).
+        wait_idle(reopened, timeout=15.0)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 10.0, f"Background-scan deep chain took too long: {elapsed:.2f}s")
+        top = reopened.read("Sheet1", dict(r1=1, r2=1, c1=1, c2=1, calculation="fresh"))["cells"][0]
+        self.assertEqual((top["calculation"], top["value"]), ("current", rows + 10))
+
+    def test_source_may_spill_distinguishes_scalar_and_spilling_lookup_wrappers(self):
+        """Regression: _source_may_spill keeps 1x1 XLOOKUP / 2-arg 2D INDEX spills and skips scalar wrappers."""
+        from datahorizon.engine import _source_may_spill
+
+        # Must remain spill candidates (false-negative regressions).
+        self.assertTrue(_source_may_spill('=XLOOKUP("a", A1, B1:D1)'))
+        self.assertTrue(_source_may_spill('=XLOOKUP("a", A1:A1, B1:B3)'))
+        self.assertTrue(_source_may_spill('=IF(TRUE, INDEX(A1:C3, 2))'))
+        self.assertTrue(_source_may_spill('=INDEX(XLOOKUP("a", A1:A2, B1:C2) + XLOOKUP("a", D1:E1, F1:G2), 1)'))
+
+        # Must NOT be spill candidates (false-positive regressions).
+        self.assertFalse(_source_may_spill('=XLOOKUP("x", B1:B1, A1:A1)+1'))
+        self.assertFalse(_source_may_spill('=SUM(A1:A10) + XLOOKUP("a", B1:B10, C1:C10)'))
+        self.assertFalse(_source_may_spill('=INDEX(A1:A10, 1) + AVERAGE(B1:B10)'))
+        self.assertFalse(_source_may_spill('=INDEX(A1:C10, 2, 3) * 2'))
+
+        # End-to-end runtime check: 1x1 XLOOKUP into multi-cell 1D return must spill on read.
+        book = self._new_book("xlookup_spill.dhwb")
+        mutate(book, cells=[
+            dict(row=1, col=1, source="a"),
+            dict(row=1, col=2, source="10"),
+            dict(row=1, col=3, source="20"),
+            dict(row=1, col=4, source="30"),
+            dict(row=2, col=1, source='=XLOOKUP("a", A1, B1:D1)'),
+        ])
+        book.start_calculation_worker()
+        wait_idle(book)
+        row2 = {c["col"]: c["value"] for c in book.read("Sheet1", dict(r1=2, r2=2, c1=1, c2=3, calculation="fresh"))["cells"]}
+        self.assertEqual(row2, {1: 10, 2: 20, 3: 30})
+
 
 if __name__ == "__main__":
     unittest.main()

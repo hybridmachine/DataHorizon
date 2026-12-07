@@ -4,6 +4,84 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Calculation stage 5 (full qualification, bug fixes & cleanup) — December 6, 2026
+
+Stage 5 closes out Increment 10 ([stored results and scaled recalculation design](calculation-design.md),
+[stage 5 plan & results](calculation-stage-5-plan.md),
+[capacity evidence](evidence/calculation-stage-5-capacity.json),
+[REST benchmark](evidence/calculation-stage-5-benchmark.json),
+[Excel cached-value parity](evidence/calculation-excel-parity.json),
+[verification ledger](evidence/calculation-stage-5-verification.txt)) on branch
+`calculation-stage-5-qualification`:
+
+- **Main-branch hygiene (PR `#155` regressions resolved):** Added lexical-scope
+  tracking (`LET`/`LAMBDA` bindings and eta-reduced built-ins) to
+  `interchange.local_formula` so unbound defined names are again rejected on
+  strict selection export; updated `tests/test_export_unevaluable.py` (disjoint
+  intersection `=A2:A3 4:4`), `tests/test_python_workspace.cpp` (`"OddLabel"`),
+  and `tests/test_large_export.py` (`DETECTLANGUAGE` as permanently unsupported
+  `_xlfn.` fixture).
+- **Production defects caught and fixed during Stage 5 qualification:**
+  - **Linear deep-chain continuation (`calculation_worker.py`):** Preserved
+    `self.following` across `_BatchFull` boundaries via `_drain_continuation`
+    for both priority rectangles and background pages, eliminating an
+    $O(N^2 / 128)$ re-walk when scrolling to the tail of a 100,000-row chain
+    (regression in `test_calculation_scheduler.py` passes in `0.55 s`).
+  - **Scalar lookup spill filtering (`engine.py`):** Replaced top-level-only
+    `_source_may_spill` check with recursive `_node_may_spill` so scalar
+    wrappers like `=XLOOKUP(...)+1` are not misclassified as spill candidates.
+  - **Cancel-while-opening deadlock (`calculation_jobs.py`, `engine.py`):**
+    Signaled `cancel_event` off `book.lock` in `CalculationJobs.access` and
+    checked `cancel_event` before `check_integrity` in `Workbook.__init__`.
+  - **Bounded XLSX temporal display (`service.py`, `engine.py`,
+    `calculation_wait.py`):** Replaced `skip_evaluation=True` on bounded
+    whole-workbook XLSX `formulas` export with `include_spills=False` and a
+    50 ms capped fallback (`fallback_seconds=0.05`, converting fallback timeout
+    into `pending`), preserving temporal display styles without blocking or
+    charging discarded spilled cells against the 4 MiB `READ_LIMIT`.
+- **Qualification suites & drivers added:**
+  - `tests/test_calculation_stage5_direct_edit.py` (9 full-stack `LocalService`
+    + `CalculationWorker` direct-SQLite freshness tests, closed & open,
+    including unaffected-block preservation, zero-precedent edits, sheet rename
+    into `#REF!`, fallback deadline safety, read-only private store, and no
+    handler replay).
+  - `tests/test_calculation_crash.py` (expanded from 4 to 8 `SIGKILL` tests,
+    adding real HTTP `Service` + `CalculationWorker` kills during publication,
+    open verification, concurrent values export, and consecutive double-crash).
+  - `tests/qualify_calculation.py` (reproducible `MeasuredService` driver
+    covering 6 full-scale workloads) and `tests/calculation_excel_parity.py` /
+    `tests/test_calculation_excel_parity.py` (stdlib-only XLSX cached-value
+    parity harness: `9/9` evaluable cached formulas matched across 21 committed
+    fixtures, `0` mismatches, `7` unevaluable skipped).
+
+Measured end-to-end through `LocalService` on Apple M1 (macOS 26.6.2, Python
+3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache):
+- **1M-cell / 100k chained total (`+7.39 MiB` / `+10.58%` v9 growth):** warm
+  open `2.92 s` median (`3/3` verified, ≤ `5.0 s`), edit ack `4.0 ms` (idle) /
+  `2.0 ms` (worker active, ≤ `100 ms`), first visible `0.34 s`, whole chain
+  `18.36 s`, peak service RSS `131.38 MiB` median (`133.81 MiB` max ≤ `256 MiB`).
+- **1M-cell `SIGKILL` visible-tail recovery:** `26.81 s` (`102` surviving ->
+  `4,799,784`, `0` stale current cells, `242.59 MiB` peak RSS).
+- **1M-cell closed direct-SQLite edit (row 100,000):** reopen `3.32 s`,
+  `20/20` sampled unaffected cells immediately current, affected recalc
+  `1.71 s` (`104.11 MiB` RSS).
+- **1M-cell confirmed `rows_insert` + recalc:** insert `17.37 s`, recalc
+  `23.61 s` (`92.05 MiB` RSS); **2,000-row expanding-prefix `SUM`:** `13.83 s`
+  (`49.11 MiB` RSS); **150,000-formula overflow (>140k cap):** `0` stuck
+  pending, edit ack `4.0 ms` (`131.23 MiB` RSS).
+- **REST `benchmark.py --samples 100`:** formula chains `0.54–0.56 ms` median /
+  `0.81–1.00 ms` p95 (≤ `150 ms` target), `edit_and_fresh_read` `8.52 ms`
+  median / `17.33 ms` p95, warm viewport `1.78 ms` median / `2.30 ms` p95, edit
+  ack `1.72 ms` median / `4.46 ms` p95, peak service RSS `97.69 MiB`.
+
+Qualification: **full service suite `2,561` tests passed, `0` failed, `28`
+skipped** (`674.9 s`, fresh `TMPDIR`); **all `8/8` Qt desktop CTest suites
+passed** (`512.6 s`, including `python_workspace` `72/72`, `calculation_desktop`,
+`desktop`, `chart_authoring`, `modern_ui`, `function_helper`,
+`chart_svg_probe_smoke`, `development_bundle_signature`). Open gates remain
+owner-provided real Excel-saved workbooks (harness ready), Windows/Linux runs,
+cold OS-cache runs, and physical GUI/VoiceOver acceptance.
+
 ## Calculation stage 4 (Parts 1–4 complete: incremental scheduler, stored read contract, consumers & desktop refresh) — December 6, 2026
 
 All four parts of [calculation stage 4](calculation-stage-4-plan.md) are

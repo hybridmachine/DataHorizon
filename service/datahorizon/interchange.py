@@ -234,14 +234,38 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
             "UNSUPPORTED_FORMULA","Formula contains characters unavailable in spreadsheet XML")
     allowed_sheets={fold_name(n) for n in sheet_names} if sheet_names is not None else None
     try:
-        pending=[Parser(source[1:]).parse()]
+        pending=[(Parser(source[1:]).parse(), frozenset(), False)]
         while pending:
-            item=pending.pop()
+            item, env, in_call_arg=pending.pop()
             if item[0]=="call":
-                require(allow_unsupported_functions or item[1] in SUPPORTED_FUNCTIONS,"UNSUPPORTED_FORMULA",f"Unsupported function: {item[1]}")
-                pending.extend(item[2])
+                fn_name, args = item[1], item[2]
+                require(allow_unsupported_functions or fn_name in env or fn_name in SUPPORTED_FUNCTIONS,"UNSUPPORTED_FORMULA",f"Unsupported function: {fn_name}")
+                if fn_name=="LET" and fn_name not in env and len(args)>=3 and len(args)%2==1:
+                    cur_env=env
+                    to_visit=[]
+                    for idx in range(0, len(args)-1, 2):
+                        name_node, val_node = args[idx], args[idx+1]
+                        if name_node[0]!="name":
+                            to_visit.append((name_node, cur_env, False))
+                        to_visit.append((val_node, cur_env, True))
+                        if name_node[0]=="name":
+                            cur_env=cur_env|{name_node[1].upper()}
+                    to_visit.append((args[-1], cur_env, in_call_arg))
+                    pending.extend(reversed(to_visit))
+                elif fn_name=="LAMBDA" and fn_name not in env and len(args)>=1:
+                    param_names=set()
+                    to_visit=[]
+                    for param in args[:-1]:
+                        if param[0]=="name":
+                            param_names.add(param[1].upper())
+                        else:
+                            to_visit.append((param, env, False))
+                    to_visit.append((args[-1], env|frozenset(param_names), False))
+                    pending.extend(reversed(to_visit))
+                else:
+                    pending.extend((arg, env, True) for arg in reversed(args))
             elif item[0]=="binary":
-                pending.extend(item[2:])
+                pending.extend((child, env, False) for child in item[2:])
             elif item[0]=="range":
                 if item[2][0]==item[3][0]=="ref":
                     l1,l2,lkind,_,_=parse_ref_endpoint(item[2][1])
@@ -254,14 +278,14 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
                         require(l1 is None or (allowed_sheets is not None and fold_name(l1) in allowed_sheets),
                                 "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
                     else:
-                        pending.extend(item[2:])
+                        pending.extend((child, env, False) for child in item[2:])
                 else:
                     require(bounds is None,"UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
-                    pending.extend(item[2:])
+                    pending.extend((child, env, False) for child in item[2:])
             elif item[0]=="unary":
                 if item[1]=="#":
                     require(bounds is None,"UNSUPPORTED_FORMULA","Spill references are unavailable in selection export; export the whole workbook or choose values")
-                pending.append(item[2])
+                pending.append((item[2], env, False))
             elif item[0]=="ref":
                 name,s2,rkind,row,col=parse_ref_endpoint(item[1])
                 require(rkind=="cell","UNSUPPORTED_FORMULA","Expected an A1 address")
@@ -272,16 +296,20 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
                     r1,c1,r2,c2=bounds
                     require(r1<=row<=r2 and c1<=col<=c2,"UNSUPPORTED_FORMULA","Formula references cells outside the exported selection; expand it or choose values")
             elif item[0]=="union":
-                pending.extend(item[2])
+                pending.extend((child, env, False) for child in item[2])
             elif item[0]=="intersect":
-                pending.extend(item[2:])
+                pending.extend((child, env, False) for child in item[2:])
             elif item[0]=="array":
                 for row_items in item[1]:
-                    pending.extend(row_items)
+                    pending.extend((child, env, False) for child in row_items)
             elif item[0]=="call_expr":
-                pending.append(item[1])
-                pending.extend(item[2])
-            elif item[0] not in ("literal","error","missing","name"):
+                pending.append((item[1], env, False))
+                pending.extend((arg, env, True) for arg in item[2])
+            elif item[0]=="name":
+                upper=item[1].upper()
+                require(upper in env or (in_call_arg and upper in SUPPORTED_FUNCTIONS),
+                        "UNSUPPORTED_FORMULA",f"Unsupported defined name: {item[1]}")
+            elif item[0] not in ("literal","error","missing"):
                 raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside this export tier: {item[0]}")
     except FormulaError as error:
         raise EngineError("UNSUPPORTED_FORMULA",str(error)) from error

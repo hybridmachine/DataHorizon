@@ -34,11 +34,12 @@ class CalculationJobs:
             self.book.refresh();state=self.book.state()
             require(request.get('expected_state')==state,'STALE_STATE','Refresh before calculating',409)
             fingerprint=hashlib.sha256(encoded(request).encode()).hexdigest();job_id=request.get('job_id')
-            self.metadata={key:value for key,value in self.metadata.items() if key in self.jobs.entries}
-            if isinstance(job_id,str) and job_id in self.metadata:
-                require(self.metadata[job_id]['fingerprint']==fingerprint,'JOB_CONFLICT','Calculation ID has different inputs',409)
-                return self.access(job_id)
-            retained={item['stream_id'] for item in self.metadata.values()}
+            with self.jobs.lock:
+                self.metadata={key:value for key,value in self.metadata.items() if key in self.jobs.entries}
+                if isinstance(job_id,str) and job_id in self.metadata:
+                    require(self.metadata[job_id]['fingerprint']==fingerprint,'JOB_CONFLICT','Calculation ID has different inputs',409)
+                    return self.access(job_id)
+                retained={item['stream_id'] for item in self.metadata.values()}
             self.generations={key:value for key,value in self.generations.items() if key in retained or key==stream}
             previous=self.generations.get(stream,0);generation=previous+1;self.generations[stream]=generation
             clock=self.book.session.current_clock() if self.book.worker is not None else utc_clock()
@@ -88,16 +89,38 @@ class CalculationJobs:
                     try:self.offer(state,batch)
                     except Exception:pass
                 return result
-            try:
-                response=self.jobs.start(request,calculate,'calculation')
-            except Exception:self.generations[stream]=previous;raise
-            self.metadata[job_id]=dict(state=state,generation=generation,stream_id=stream,clock=clock.isoformat(),fingerprint=fingerprint)
-            return {**response,**{k:v for k,v in self.metadata[job_id].items() if k!='fingerprint'},'calculation':'pending'}
+            with self.jobs.lock:
+                try:
+                    response=self.jobs.start(request,calculate,'calculation')
+                except Exception:self.generations[stream]=previous;raise
+                meta=dict(state=state,generation=generation,stream_id=stream,clock=clock.isoformat(),fingerprint=fingerprint)
+                self.metadata[job_id]=meta
+            return {**response,**{k:v for k,v in meta.items() if k!='fingerprint'},'calculation':'pending'}
 
     def access(self,job_id,action=None):
+        if action=='cancel':
+            # Signal cancellation under jobs.lock before touching book.lock so a snapshot open holding book.lock aborts immediately.
+            with self.jobs.lock:
+                response=self.jobs.access(job_id,'cancel')
+                metadata=dict(self.metadata[job_id])
+            if response['status']!='completed':
+                response.update({k:v for k,v in metadata.items() if k!='fingerprint'})
+                response['calculation']='pending' if response['status']=='running' else response['status']
+                return response
+            with self.book.lock:
+                self.book.refresh()
+                current=metadata['state']==self.book.state() and metadata['generation']==self.generations[metadata['stream_id']]
+                if not current:
+                    response.pop('result',None);response['status']='stale'
+                response.update({k:v for k,v in metadata.items() if k!='fingerprint'})
+                response['calculation']=response['result']['calculation'] if response['status']=='completed' else response['status']
+                return response
         with self.book.lock:
-            self.book.refresh();response=self.jobs.access(job_id,action);metadata=self.metadata[job_id]
-            if action=='release':self.metadata.pop(job_id,None);return response
+            self.book.refresh()
+            with self.jobs.lock:
+                response=self.jobs.access(job_id,action)
+                if action=='release':self.metadata.pop(job_id,None);return response
+                metadata=dict(self.metadata[job_id])
             current=metadata['state']==self.book.state() and metadata['generation']==self.generations[metadata['stream_id']]
             changed=response['status']=='failed' and response.get('error',{}).get('code')=='STALE_STATE'
             if not current and (response['status']=='completed' or changed):

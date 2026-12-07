@@ -76,17 +76,88 @@ _SPILL_CANDIDATE_RE = re.compile(
 )
 
 
-def _is_static_1d_range(node) -> bool:
+_SCALAR_RANGE_FUNCTIONS = frozenset({
+    "SUM", "AVERAGE", "AVERAGEA", "COUNT", "COUNTA", "COUNTBLANK",
+    "MIN", "MINA", "MAX", "MAXA", "MEDIAN", "MODE", "MODE.SNGL",
+    "PRODUCT", "SUMPRODUCT", "SUMSQ", "GEOMEAN", "HARMEAN", "DEVSQ",
+    "AVEDEV", "VAR", "VARA", "VAR.S", "VAR.P", "VARP", "VARPA",
+    "STDEV", "STDEVA", "STDEV.S", "STDEV.P", "STDEVP", "STDEVPA",
+    "SUMIF", "COUNTIF", "AVERAGEIF", "SUMIFS", "COUNTIFS", "AVERAGEIFS",
+    "MAXIFS", "MINIFS", "VLOOKUP", "HLOOKUP", "MATCH", "XMATCH",
+    "TEXTJOIN", "CONCAT", "CONCATENATE", "AND", "OR", "XOR",
+    "NPV", "IRR", "MIRR", "XIRR", "XNPV", "CORREL", "COVAR",
+    "COVARIANCE.P", "COVARIANCE.S", "PEARSON", "RSQ", "SLOPE", "INTERCEPT",
+    "STEYX", "SKEW", "SKEW.P", "KURT", "PERCENTILE", "PERCENTILE.INC",
+    "PERCENTILE.EXC", "QUARTILE", "QUARTILE.INC", "QUARTILE.EXC",
+    "LARGE", "SMALL", "RANK", "RANK.EQ", "RANK.AVG", "SUBTOTAL", "AGGREGATE",
+    "ROWS", "COLUMNS", "AREAS",
+})
+
+
+def _static_range_shape(node) -> tuple[int, int] | None:
     if node[0] == "ref":
-        return True
+        try:
+            split_ref(node[1])
+            return (1, 1)
+        except FormulaError:
+            return None
     if node[0] == "range" and node[2][0] == "ref" and node[3][0] == "ref":
         try:
             _, r1, c1 = split_ref(node[2][1])
             _, r2, c2 = split_ref(node[3][1])
-            return r1 == r2 or c1 == c2
+            return (abs(r2 - r1) + 1, abs(c2 - c1) + 1)
         except FormulaError:
-            return False
-    return False
+            return None
+    return None
+
+
+def _is_static_1d_range(node) -> bool:
+    shape = _static_range_shape(node)
+    return shape is not None and min(shape) == 1
+
+
+def _node_may_spill(node) -> bool:
+    kind = node[0]
+    if kind in ("literal", "error", "missing", "ref", "name"):
+        return False
+    if kind in ("range", "union", "intersect", "array", "call_expr"):
+        return True
+    if kind == "unary":
+        return node[1] == "#" or _node_may_spill(node[2])
+    if kind == "binary":
+        return _node_may_spill(node[2]) or _node_may_spill(node[3])
+    if kind == "call":
+        name, args = node[1], node[2]
+        if name == "XLOOKUP":
+            if len(args) >= 3:
+                l_shape = _static_range_shape(args[1])
+                r_shape = _static_range_shape(args[2])
+                if (
+                    l_shape is not None
+                    and r_shape is not None
+                    and min(l_shape) == 1
+                    and min(r_shape) == 1
+                    and not (l_shape == (1, 1) and r_shape != (1, 1))
+                    and not _node_may_spill(args[0])
+                    and all(not _node_may_spill(a) for a in args[3:])
+                ):
+                    return False
+            return True
+        if name == "REGEXEXTRACT":
+            return not (len(args) == 2 and all(not _node_may_spill(a) for a in args))
+        if name == "INDEX":
+            if len(args) == 2:
+                if _is_static_1d_range(args[0]) and args[1][0] == "literal" and type(args[1][1]) in (int, float) and args[1][1] >= 1:
+                    return False
+            elif len(args) == 3:
+                if all(a[0] == "literal" and type(a[1]) in (int, float) and a[1] >= 1 for a in args[1:]):
+                    return False
+            return True
+        if name in _SCALAR_RANGE_FUNCTIONS:
+            # Non-array-lifting range aggregates/lookups consume range args without spilling.
+            return any(_node_may_spill(a) for a in args if a[0] not in ("range", "union", "intersect"))
+        return any(_node_may_spill(a) for a in args)
+    return True
 
 
 def _source_may_spill(source: str) -> bool:
@@ -96,25 +167,15 @@ def _source_may_spill(source: str) -> bool:
         return False
     if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
         return True
-    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls so
-    # large streamed lookup sheets (e.g. 20,000-row XLOOKUP) do not eagerly evaluate.
+    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls
+    # (including inside scalar expressions like XLOOKUP(...)+1) so large streamed
+    # lookup sheets do not eagerly evaluate.
     from .formulas.parser import Parser
     try:
         tree = Parser(source[1:]).parse()
     except FormulaError:
         return False
-    if tree[0] == "call":
-        name, args = tree[1], tree[2]
-        if name == "XLOOKUP" and len(args) >= 3 and _is_static_1d_range(args[2]):
-            if len(args) < 4 or args[3][0] in ("literal", "ref", "missing"):
-                return False
-        elif name == "REGEXEXTRACT" and len(args) == 2:
-            return False
-        elif name == "INDEX" and len(args) in (2, 3):
-            idx_args = args[1:]
-            if all(a[0] == "literal" and type(a[1]) in (int, float) and a[1] >= 1 for a in idx_args):
-                return False
-    return True
+    return _node_may_spill(tree)
 
 
 def _is_spill_candidate_item(item) -> bool:
@@ -689,6 +750,7 @@ class Workbook(CellReader):
                     else:
                         self._spill_candidates = {}
                         self._spill_candidates_loaded = False
+                    require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
                     check_integrity(self.db,self._opening_deadline)
                     meta_row = self.db.execute("SELECT workbook_id,format_version FROM dh_meta").fetchone()
                     self.id, format_version = meta_row[0], meta_row[1]
@@ -2414,7 +2476,7 @@ class Workbook(CellReader):
             result.update(chart_entries=collect(db,chart_sheet),chart_sheets=dict(db.execute("SELECT id,name FROM sheets")))
         return result
 
-    def read_workbook(self, *, require_values=False, skip_evaluation=False, cancel_event=None):
+    def read_workbook(self, *, require_values=False, include_spills=True, fallback_seconds=2.0, cancel_event=None):
         """One bounded read transaction, including every sheet and formula dependency."""
         from .calculation_wait import StoredValueReader, wait_and_pin
         from .interchange import validate_sheet_names
@@ -2428,7 +2490,7 @@ class Workbook(CellReader):
                 result.update(self.native_catalog(omissions=True))
                 targets = {key: result["sheets"][index]["cells"] for index, (key, _) in enumerate(catalog)}
                 size = 0
-                if not skip_evaluation:
+                if include_spills:
                     for sheet_id, _ in catalog:
                         calc.ensure_spills(sheet_id)
                 for count, (sheet, row, col, source, kind, style) in enumerate(rows, 1):
@@ -2436,15 +2498,15 @@ class Workbook(CellReader):
                     require(time.monotonic() <= read_deadline, "TIMEOUT", "Workbook export exceeded its time budget")
                     item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                     cell = {"row": row, "col": col, "source": source, "kind": item["kind"], "style": item["style"]}
-                    if skip_evaluation and item["kind"] in EVALUATED:
-                        cell.update(value=None, calculation="pending")
-                    else:
-                        try:
-                            value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
-                            cell.update(value=value, calculation="current")
-                            if isinstance(value, Temporal):
-                                cell["value_kind"] = value.kind
-                        except FormulaError as error:
+                    try:
+                        value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
+                        cell.update(value=value, calculation="current")
+                        if isinstance(value, Temporal):
+                            cell["value_kind"] = value.kind
+                    except FormulaError as error:
+                        if not require_values and not getattr(error, "storable", True) and error.code == "#LIMIT!":
+                            cell.update(value=None, calculation="pending")
+                        else:
                             cell.update(value=None, calculation="error", error=str(error))
                     if item["kind"] == "formula":
                         # As in WorkbookStream: a source no transform can read keeps the identity as stored.
@@ -2457,7 +2519,7 @@ class Workbook(CellReader):
                     size += len(encoded(cell).encode())
                     require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
                     targets[sheet].append(cell)
-                if calc.spilled_cells:
+                if include_spills and calc.spilled_cells:
                     existing_by_sheet = {sid: {(c["row"], c["col"]): idx for idx, c in enumerate(cells_list)} for sid, cells_list in targets.items()}
                     dirty_sheets = set()
                     for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(calc.spilled_cells.items()):
@@ -2513,7 +2575,13 @@ class Workbook(CellReader):
             ok = False
             try:
                 self.refresh(deadline=deadline)
-                calc = StoredValueReader(self, deadline=deadline, fallback_seconds=2, allow_pending_error=False)
+                calc = StoredValueReader(
+                    self,
+                    deadline=deadline,
+                    fallback_seconds=fallback_seconds,
+                    allow_pending_error=False,
+                    include_spills=include_spills,
+                )
                 result = _collect(calc, deadline)
                 ok = True
                 return result

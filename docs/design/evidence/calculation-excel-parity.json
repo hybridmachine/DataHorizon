@@ -1,0 +1,382 @@
+{
+  "recorded_at_utc": "2026-12-07T04:57:40.007470+00:00",
+  "host": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10",
+    "sqlite": "3.54.1"
+  },
+  "excel_saved_corpus_present": false,
+  "excel_saved_criterion_status": "open_pending_owner_excel_corpus",
+  "totals": {
+    "workbooks": 21,
+    "total_formulas": 35,
+    "matched": 9,
+    "mismatched": 0,
+    "unevaluable_skipped": 7,
+    "volatile_skipped": 0,
+    "missing_cache": 19
+  },
+  "workbooks": [
+    {
+      "file": "tests/fixtures/charts-one-sheet.xlsx",
+      "producer": "unknown",
+      "hand_built": null,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/charts-two-sheets.xlsx",
+      "producer": "unknown",
+      "hand_built": null,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/fidelity.xlsx",
+      "producer": "openpyxl",
+      "hand_built": false,
+      "counts": {
+        "total_formulas": 17,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 17
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/inputs.xlsx",
+      "producer": "openpyxl",
+      "hand_built": false,
+      "counts": {
+        "total_formulas": 1,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 1
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/markup.xlsx",
+      "producer": "openpyxl",
+      "hand_built": false,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/unsupported.xlsx",
+      "producer": "openpyxl",
+      "hand_built": false,
+      "counts": {
+        "total_formulas": 1,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 1
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/array-data-table.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 3,
+        "matched": 1,
+        "mismatched": 0,
+        "unevaluable_skipped": 2,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": [
+        {
+          "sheet": "Arrays",
+          "cell": "C1",
+          "reason": "formula.array",
+          "source": "=A1:A3*B1:B3"
+        },
+        {
+          "sheet": "Arrays",
+          "cell": "B8",
+          "reason": "formula.dataTable",
+          "source": "2"
+        }
+      ]
+    },
+    {
+      "file": "tests/fixtures/corpus/chart-sheet.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 1,
+        "matched": 1,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/conditional-formatting.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/data-validation.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/defined-names.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 2,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 2,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": [
+        {
+          "sheet": "Names",
+          "cell": "B3",
+          "reason": "formula.name:Net",
+          "source": "=Net*TaxRate"
+        },
+        {
+          "sheet": "Names",
+          "cell": "B4",
+          "reason": "formula.name:LocalOffset",
+          "source": "=LocalOffset+1"
+        }
+      ]
+    },
+    {
+      "file": "tests/fixtures/corpus/error-cells.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 2,
+        "matched": 2,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/excel-table.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 1,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 1,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": [
+        {
+          "sheet": "Tables",
+          "cell": "D2",
+          "reason": "formula.syntax",
+          "source": "=SUM(Sales[Amount])"
+        }
+      ]
+    },
+    {
+      "file": "tests/fixtures/corpus/external-3d-references.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 2,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 2,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": [
+        {
+          "sheet": "First",
+          "cell": "A3",
+          "reason": "formula.unsupported_reference:First:Last!A1",
+          "source": "=SUM(First:Last!A1)"
+        },
+        {
+          "sheet": "First",
+          "cell": "A4",
+          "reason": "formula.external_reference",
+          "source": "=[1]Budget!$A$1"
+        }
+      ]
+    },
+    {
+      "file": "tests/fixtures/corpus/hyperlink-comment.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/layout-hidden-frozen.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/merged-cells.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 1,
+        "matched": 1,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/number-formats.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/shared-formulas.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 3,
+        "matched": 3,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/strict-namespace.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 1,
+        "matched": 1,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/corpus/theme-colours.xlsx",
+      "producer": "DataHorizon test generator (standard library)",
+      "hand_built": true,
+      "counts": {
+        "total_formulas": 0,
+        "matched": 0,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
+      },
+      "mismatches": [],
+      "skipped": []
+    }
+  ]
+}

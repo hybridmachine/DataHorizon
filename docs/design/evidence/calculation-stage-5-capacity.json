@@ -1,0 +1,158 @@
+{
+  "recorded_at_utc": "2026-12-07T03:26:59.282677+00:00",
+  "milestone": "Calculation Stage 5 (Full Qualification)",
+  "host": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
+    "end_load": [
+      3.16,
+      3.609,
+      3.886
+    ],
+    "os_cache_state": "warm/uncontrolled"
+  },
+  "fixture": {
+    "rows": 100000,
+    "cells": 1000003,
+    "formula_count": 100003,
+    "before_store_bytes": 73236480,
+    "after_store_bytes": 80986112,
+    "v9_growth_bytes": 7749632,
+    "v9_growth_pct": 10.58,
+    "seed_s": 7.054
+  },
+  "budgets": {
+    "open_budget_s": 5,
+    "open_within_budget": true,
+    "edit_ack_budget_ms": 100.0,
+    "edit1_within_budget": true,
+    "edit2_within_budget": true,
+    "service_rss_budget_mib": 256.0,
+    "max_service_rss_mib": 242.59,
+    "all_rss_within_budget": true
+  },
+  "chained_acceptance": {
+    "summary": {
+      "repeats": 3,
+      "open_verified_passes": 3,
+      "open_s_median": 2.92,
+      "warm_cached_viewport_ms_median": 724.0,
+      "edit1_ack_ms_median": 4.0,
+      "edit2_ack_ms_median": 2.0,
+      "first_visible_current_s_median": 0.3396,
+      "whole_chain_completion_s_median": 18.3638,
+      "service_peak_rss_mib_median": 131.38,
+      "service_peak_rss_mib_max": 133.81
+    },
+    "samples": [
+      {
+        "repeat": 1,
+        "start_load": [
+          5.209,
+          4.375,
+          4.193
+        ],
+        "open_s": 3.153,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 724.0,
+        "edit1_ack_ms": 4.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3259,
+        "whole_chain_completion_s": 19.5292,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 137756672,
+        "service_lifetime_peak_rss_mib": 131.38
+      },
+      {
+        "repeat": 2,
+        "start_load": [
+          4.293,
+          4.231,
+          4.145
+        ],
+        "open_s": 2.92,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 772.0,
+        "edit1_ack_ms": 4.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3396,
+        "whole_chain_completion_s": 18.3638,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 136855552,
+        "service_lifetime_peak_rss_mib": 130.52
+      },
+      {
+        "repeat": 3,
+        "start_load": [
+          3.805,
+          4.132,
+          4.112
+        ],
+        "open_s": 2.876,
+        "open_verified": true,
+        "warm_cached_viewport_ms": 688.0,
+        "edit1_ack_ms": 4.0,
+        "edit2_ack_ms": 2.0,
+        "first_visible_current_s": 0.3412,
+        "whole_chain_completion_s": 18.0481,
+        "expected_final_j": 4799795,
+        "service_lifetime_peak_rss_bytes": 140312576,
+        "service_lifetime_peak_rss_mib": 133.81
+      }
+    ]
+  },
+  "sigkill_recovery": {
+    "rows": 100000,
+    "results_surviving_kill": 102,
+    "last_row_already_done_before_reopen": false,
+    "reopen_s": 2.804,
+    "open_to_complete_s": 26.8051,
+    "last_row_value": 4799784,
+    "victim_peak_rss_bytes": null,
+    "recovery_peak_rss_bytes": 254377984,
+    "recovery_peak_rss_mib": 242.59
+  },
+  "direct_edit_closed": {
+    "rows": 100000,
+    "edited_row": 100000,
+    "reopen_s": 3.323,
+    "wait_affected_s": 1.706,
+    "unaffected_cells_verified_current": 20,
+    "expected_final_j": 4799825,
+    "service_lifetime_peak_rss_bytes": 109166592,
+    "service_lifetime_peak_rss_mib": 104.11
+  },
+  "structural_recalc": {
+    "rows": 100000,
+    "rows_insert_s": 17.365,
+    "recalc_completion_s": 23.609,
+    "expected_final_j": 4799775,
+    "service_lifetime_peak_rss_bytes": 96518144,
+    "service_lifetime_peak_rss_mib": 92.05
+  },
+  "expanding_prefix_sum": {
+    "rows": 2000,
+    "formula_count": 4003,
+    "file_bytes": 1957888,
+    "open_s": 0.07,
+    "edit_ack_ms": 3.0,
+    "first_visible_current_s": 0.0524,
+    "whole_column_completion_s": 13.8345,
+    "service_lifetime_peak_rss_bytes": 51494912,
+    "service_lifetime_peak_rss_mib": 49.11
+  },
+  "overflow_above_cap": {
+    "formulas": 150000,
+    "stored_formula_limit": 140000,
+    "index_cap_reached": true,
+    "indexed_formulas": 140000,
+    "open_s": 0.421,
+    "initial_wait_s": 23.43,
+    "edit_ack_ms": 4.0,
+    "post_edit_wait_s": 28.952,
+    "service_lifetime_peak_rss_bytes": 137609216,
+    "service_lifetime_peak_rss_mib": 131.23
+  }
+}

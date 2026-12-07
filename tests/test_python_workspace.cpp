@@ -1070,11 +1070,11 @@ private slots:
         QCOMPARE(workspaceMessage(workspace),QString("No match for <b>x</b>."));
         for(const auto *name:{"workspaceStatus","workspaceApproval","workspaceConflict","moduleEmptyHint"})QCOMPARE(workspace->findChild<QLabel *>(name)->textFormat(),Qt::PlainText);
         // The Name Manager shows a reference on that sheet literally.
-        QVERIFY(saveName(window,"Odd","'<b>x'!A1"));
-        auto *manager=openNameManager(window);QVERIFY(manager);chooseName(manager,"Odd");
+        QVERIFY(saveName(window,"OddLabel","'<b>x'!A1"));
+        auto *manager=openNameManager(window);QVERIFY(manager);chooseName(manager,"OddLabel");
         const auto reference=manager->findChild<QLineEdit *>("nameManagerReference")->text();QVERIFY2(reference.contains("<b>x"),qPrintable(reference));
         QCOMPARE(manager->findChild<QLabel *>("namesMessage")->textFormat(),Qt::PlainText);
-        QTextDocument tip;tip.setHtml(nameItem(manager,"Odd")->toolTip());QCOMPARE(tip.toPlainText(),reference);
+        QTextDocument tip;tip.setHtml(nameItem(manager,"OddLabel")->toolTip());QCOMPARE(tip.toPlainText(),reference);
     }
 
     void changesSinceApprovalFollowTheFingerprint() {

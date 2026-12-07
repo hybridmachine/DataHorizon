@@ -32,6 +32,10 @@ class _Preempt(Exception):
 class _BatchFull(Exception):
     """Publish completed precedents and resume at the current formula."""
 
+    def __init__(self, following=None):
+        super().__init__()
+        self.following = list(following) if following else []
+
 
 class _SessionSnapshot:
     """Read-only view of resolved session entries and spills for one optimistic worker pass."""
@@ -206,6 +210,10 @@ class _Calculator(StoreCalculator):
         self.checkpoint()
         super().check()
 
+    def _check_batch_full(self):
+        if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
+            raise _BatchFull(self.following)
+
     def remember(self, key, result):
         prev_batch = len(self.batch)
         prev_session = len(self.session_batch)
@@ -226,19 +234,16 @@ class _Calculator(StoreCalculator):
             else:
                 self.session_batch.append((key, result, (), "overflow"))
                 self.staged_session[key] = (result, "overflow")
-            if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
-                raise _BatchFull
+            self._check_batch_full()
             return
         super().remember(key, result)
         if len(self.batch) > prev_batch:
             self.staged[key] = result
-            if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
-                raise _BatchFull
+            self._check_batch_full()
         elif len(self.session_batch) > prev_session:
             _, val, _, kind = self.session_batch[-1]
             self.staged_session[key] = (val, kind)
-            if len(self.batch) + len(self.session_batch) >= BATCH_RESULTS:
-                raise _BatchFull
+            self._check_batch_full()
 
 
 def _prepare_digests(reader, batch, checkpoint):
@@ -272,7 +277,7 @@ def _evaluate_keys(
 ):
     """Evaluate a sequence of (sheet, row, col) formula coordinates up to BATCH_RESULTS.
 
-    Returns ``(completed_all, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap)``.
+    Returns ``(completed_all, last_coord, stop_idx, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following)``.
     """
     batch, staged = [], {}
     session_batch, staged_session = [], {}
@@ -282,7 +287,7 @@ def _evaluate_keys(
     session_resolved = session_resolved or {}
     force_keys = force_keys or set()
 
-    for key in coords:
+    for idx, key in enumerate(coords):
         checkpoint()
         sheet, row, col = key
         if key not in staged and key not in staged_session and (key in force_keys or key not in session_resolved):
@@ -301,16 +306,17 @@ def _evaluate_keys(
             )
             try:
                 calc.cell(sheet, row, col)
-            except _BatchFull:
+            except _BatchFull as full:
                 if calc.spills:
                     spills.update(calc.spills)
                 if calc.spilled_cells:
                     spilled_cells.update(calc.spilled_cells)
                 if calc.failed_spills:
                     failed_spills.update(calc.failed_spills)
-                if key in staged or key in staged_session:
+                resolved_current = key in staged or key in staged_session
+                if resolved_current:
                     last_coord = (row, col)
-                return False, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap
+                return False, last_coord, idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, full.following
             except FormulaError as err:
                 if not getattr(err, "storable", True) and err.code == "#LIMIT!":
                     skipped_cap = True
@@ -324,7 +330,56 @@ def _evaluate_keys(
             if calc.failed_spills:
                 failed_spills.update(calc.failed_spills)
         last_coord = (row, col)
-    return True, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap
+    return True, last_coord, len(coords), True, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, []
+
+
+def _drain_continuation(
+    db,
+    reader,
+    continuation,
+    checkpoint,
+    indexed_only,
+    *,
+    overflow_mode=False,
+    clock=None,
+    session_resolved=None,
+):
+    """Evaluate up to BATCH_RESULTS unresolved ancestor keys popped bottom-up from ``continuation``.
+
+    Returns ``(result_tuple_or_None, skipped_cap)``. When ``chunk`` makes zero publishable progress,
+    clears ``continuation`` and returns ``(None, skipped_cap)`` so callers immediately fall through
+    to their SQL scan rather than abandoning remaining targets in the rectangle or page.
+    """
+    session_resolved = session_resolved or {}
+    chunk = []
+    while continuation and len(chunk) < BATCH_RESULTS:
+        checkpoint()
+        key = continuation.pop()
+        if key not in session_resolved and not reader.store.result(key)[0]:
+            chunk.append(key)
+    if not chunk:
+        return None, False
+    done, _, stop_idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, sub_following = _evaluate_keys(
+        db,
+        reader,
+        chunk,
+        checkpoint,
+        indexed_only,
+        overflow_mode=overflow_mode,
+        clock=clock,
+        session_resolved=session_resolved,
+    )
+    if not done:
+        if stop_idx + 1 < len(chunk):
+            continuation.extend(reversed(chunk[stop_idx + 1:]))
+        if not resolved_current and (not sub_following or sub_following[0] != chunk[stop_idx]):
+            continuation.append(chunk[stop_idx])
+        if sub_following:
+            continuation.extend(sub_following)
+    if not batch and not session_batch and not spills and not spilled_cells and not failed_spills:
+        continuation.clear()
+        return None, skipped_cap
+    return (batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap), skipped_cap
 
 
 def evaluate_page(
@@ -338,6 +393,7 @@ def evaluate_page(
     session_snapshot=None,
     spill_candidates=None,
     clock=None,
+    continuation=None,
 ):
     """Optimistic reads on a separate connection. No transaction spans a publication."""
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
@@ -350,6 +406,23 @@ def evaluate_page(
         db.set_progress_handler(interrupt, 2048)
         try:
             reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
+            session_resolved = session_snapshot._results if session_snapshot is not None else {}
+            cont_skipped_cap = False
+            if continuation:
+                drained, cont_skipped_cap = _drain_continuation(
+                    db,
+                    reader,
+                    continuation,
+                    checkpoint,
+                    indexed_only,
+                    overflow_mode=False,
+                    clock=clock,
+                    session_resolved=session_resolved,
+                )
+                if drained is not None:
+                    batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = drained
+                    digests = _prepare_digests(reader, batch, checkpoint) if batch else []
+                    return cursor, batch, digests, session_batch, spills, spilled_cells, failed_spills, skipped_cap
             schema = reader.store.schema
             cells = db.execute(
                 "SELECT row,col,CASE WHEN kind='formula' OR (kind='auto' AND substr(source,1,1)='=') "
@@ -359,10 +432,9 @@ def evaluate_page(
                 "FROM cells AS c WHERE sheet_id=? AND (row,col)>(?,?) ORDER BY row,col LIMIT ?",
                 (sheet, sheet, *cursor, PAGE_CELLS),
             ).fetchall()
-            session_resolved = session_snapshot._results if session_snapshot is not None else {}
             missing_coords = [(sheet, row, col) for row, col, missing in cells if missing]
             if missing_coords:
-                done, last_coord, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = _evaluate_keys(
+                done, last_coord, _, _, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following = _evaluate_keys(
                     db,
                     reader,
                     missing_coords,
@@ -372,12 +444,15 @@ def evaluate_page(
                     clock=clock,
                     session_resolved=session_resolved,
                 )
+                skipped_cap = skipped_cap or cont_skipped_cap
+                if not done and continuation is not None and following:
+                    continuation.extend(following)
                 if done:
                     cursor = None if len(cells) < PAGE_CELLS else (cells[-1][0], cells[-1][1])
                 elif last_coord is not None:
                     cursor = last_coord
             else:
-                batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = [], [], {}, {}, {}, False
+                batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = [], [], {}, {}, {}, cont_skipped_cap
                 cursor = None if len(cells) < PAGE_CELLS else (cells[-1][0], cells[-1][1])
             digests = _prepare_digests(reader, batch, checkpoint) if batch else []
             return cursor, batch, digests, session_batch, spills, spilled_cells, failed_spills, skipped_cap
@@ -397,6 +472,7 @@ def evaluate_rectangle(
     session_snapshot=None,
     spill_candidates=None,
     clock=None,
+    continuation=None,
 ):
     """Evaluate missing formula cells in one priority rectangle (sheet, r1, c1, r2, c2)."""
     sheet, r1, c1, r2, c2 = rect
@@ -410,6 +486,22 @@ def evaluate_rectangle(
         db.set_progress_handler(interrupt, 2048)
         try:
             reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
+            session_resolved = session_snapshot._results if session_snapshot is not None else {}
+            if continuation:
+                drained, _ = _drain_continuation(
+                    db,
+                    reader,
+                    continuation,
+                    checkpoint,
+                    indexed_only,
+                    overflow_mode=indexed_only,
+                    clock=clock,
+                    session_resolved=session_resolved,
+                )
+                if drained is not None:
+                    batch, session_batch, spills, spilled_cells, failed_spills, _ = drained
+                    digests = _prepare_digests(reader, batch, checkpoint) if batch else []
+                    return False, batch, digests, session_batch, spills, spilled_cells, failed_spills
             schema = reader.store.schema
             rows = db.execute(
                 "SELECT row,col FROM cells AS c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
@@ -419,11 +511,10 @@ def evaluate_rectangle(
                 "AND r.row=c.row AND r.col=c.col) ORDER BY row,col",
                 (sheet, r1, r2, c1, c2, sheet),
             ).fetchall()
-            session_resolved = session_snapshot._results if session_snapshot is not None else {}
             coords = [(sheet, r, c) for r, c in rows if (sheet, r, c) not in session_resolved]
             if not coords:
                 return True, [], [], [], {}, {}, {}
-            done, _, batch, session_batch, spills, spilled_cells, failed_spills, _ = _evaluate_keys(
+            done, _, _, _, batch, session_batch, spills, spilled_cells, failed_spills, _, following = _evaluate_keys(
                 db,
                 reader,
                 coords,
@@ -433,6 +524,8 @@ def evaluate_rectangle(
                 clock=clock,
                 session_resolved=session_resolved,
             )
+            if not done and continuation is not None and following:
+                continuation.extend(following)
             digests = _prepare_digests(reader, batch, checkpoint) if batch else []
             return done, batch, digests, session_batch, spills, spilled_cells, failed_spills
         except sqlite3.OperationalError as err:
@@ -463,7 +556,7 @@ def evaluate_clock_keys(
         db.set_progress_handler(interrupt, 2048)
         try:
             reader = _Reader(db, private_store, session_snapshot=session_snapshot, spill_candidates=spill_candidates)
-            done, _, batch, session_batch, spills, spilled_cells, failed_spills, _ = _evaluate_keys(
+            done, _, _, _, batch, session_batch, spills, spilled_cells, failed_spills, _, _ = _evaluate_keys(
                 db,
                 reader,
                 keys,
@@ -497,6 +590,7 @@ class CalculationWorker:
         self._scan_sheets: list[str] = []
         self._scan_sheet_idx = 0
         self._scan_cursor = (0, 0)
+        self._scan_continuation: list[tuple] = []
         self._idle_state = None
         self._working = False
         self._cap_skipped = False
@@ -685,6 +779,7 @@ class CalculationWorker:
                     self._scan_state = None
                     self._scan_sheet_idx = 0
                     self._scan_cursor = (0, 0)
+                    self._scan_continuation.clear()
             return changed, bool(invalidated)
 
     def _snapshot_context(self):
@@ -811,6 +906,7 @@ class CalculationWorker:
 
     def _run_priority_rect(self, state, indexed_only, private, rect, session_snap, clock, spill_candidates, *, tier="fresh"):
         cp = self._visible_checkpoint if tier == "visible" else self.checkpoint
+        continuation: list[tuple] = []
         try:
             while True:
                 cp()
@@ -825,6 +921,7 @@ class CalculationWorker:
                         session_snapshot=session_snap,
                         spill_candidates=spill_candidates,
                         clock=clock,
+                        continuation=continuation,
                     )
                 published_any = False
                 batch_full = True
@@ -833,6 +930,7 @@ class CalculationWorker:
                     if not admitted or self._last_publish_partial:
                         indexed_only = True
                         batch_full = False
+                        continuation.clear()
                         with self._sched_lock:
                             self._cap_skipped = True
                     if admitted:
@@ -891,6 +989,7 @@ class CalculationWorker:
                 self._scan_sheets = list(sheets)
                 self._scan_sheet_idx = 0
                 self._scan_cursor = (0, 0)
+                self._scan_continuation.clear()
                 self._cap_skipped = False
 
         while True:
@@ -932,6 +1031,8 @@ class CalculationWorker:
                 continue
 
             sheet = scan_sheets[sheet_idx]
+            with self._sched_lock:
+                work_continuation = list(self._scan_continuation)
             with self.workbook_lock():
                 self.check_state(state)
                 session_snap, _, clock, spill_candidates = self._snapshot_context()
@@ -957,9 +1058,10 @@ class CalculationWorker:
                         session_snapshot=session_snap,
                         spill_candidates=spill_candidates,
                         clock=clock,
+                        continuation=work_continuation,
                     )
             except _Preempt:
-                # Yield immediately to Tier-1/Tier-2; cursor stays intact to resume later.
+                # Yield immediately to Tier-1/Tier-2; cursor and continuation stay intact to resume later.
                 continue
 
             if skipped_cap:
@@ -988,13 +1090,19 @@ class CalculationWorker:
                     self._scan_state = state
                     self._scan_sheet_idx = 0
                     self._scan_cursor = (0, 0)
-            elif not retry_page_indexed:
+                    self._scan_continuation.clear()
+            elif retry_page_indexed:
+                with self._sched_lock:
+                    self._scan_continuation.clear()
+            else:
                 with self._sched_lock:
                     if next_cursor is None:
                         self._scan_sheet_idx = sheet_idx + 1
                         self._scan_cursor = (0, 0)
+                        self._scan_continuation.clear()
                     else:
                         self._scan_cursor = next_cursor
+                        self._scan_continuation = work_continuation
 
     def run(self):
         while True:

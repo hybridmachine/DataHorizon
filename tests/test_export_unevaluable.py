@@ -106,14 +106,15 @@ class WholeWorkbookFormulaExportTests(ServiceCase):
 
     def test_ods_writes_an_untranslatable_formula_as_its_value_or_empty(self):
         book = self.client.open(self.temp/"ods.dhwb", create=True)
-        book.apply("edit", cells=[{"row": 1, "col": 1, "source": "=A2:A3 2:2"}, {"row": 2, "col": 1, "source": "=1+1"},
+        book.apply("edit", cells=[{"row": 1, "col": 1, "source": "=A2:A3 4:4"}, {"row": 2, "col": 1, "source": "=1+1"},
                                   {"row": 3, "col": 1, "source": "=Missing!A1"}])
         bounded = book.export_spreadsheet("ods", scope="workbook", mode="formulas")
         large = book.export_spreadsheet_file(self.temp/"ods.ods")
         for result in (bounded, large):
             with self.subTest(route="bounded" if result is bounded else "large"):
                 found = {(e["severity"], e["detail"]): e["count"] for e in result["report_entries"] if e["category"] == UNTRANSLATED_FORMULA}
-                # Neither formula has an error-free current value (the large export evaluates nothing), so both are empty.
+                # Neither formula has an error-free current value (A1 is #NULL! disjoint intersection, A3 is #REF!;
+                # the large export evaluates nothing), so both are empty.
                 self.assertEqual(found, {("omitted", UNTRANSLATED_DETAIL_EMPTY): 2}, result["report_entries"])
 
     def test_ods_bounded_export_keeps_a_current_value_for_an_untranslatable_formula(self):
