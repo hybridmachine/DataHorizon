@@ -70,6 +70,8 @@ CAPABILITIES['operations'].extend(['binding_save','binding_delete'])
 CAPABILITIES.update(event_bindings=True,max_bindings=16,binding_events=['cell_change','table_change'])
 CAPABILITIES['operations'].extend(['chart_create','chart_update','chart_delete'])
 CAPABILITIES.update(charts=True,max_charts=64,chart_spec_version=1,chart_jobs=True,chart_job_seconds=30,max_chart_render_points=10_000,max_chart_source_bytes=4*1024*1024)
+CAPABILITIES['operations'].extend(['merge_cells','unmerge_cells','sheet_properties_set'])
+CAPABILITIES.update(sheet_geometry=True,max_merges_per_sheet=10_000,max_merges_per_workbook=65_536,max_frozen_rows=64,max_frozen_columns=26)
 MAX_UPLOADS, UPLOAD_SECONDS, UPLOAD_CHUNK = 2, 300, 64*1024
 CAPABILITIES.update(uploads=True,max_upload_bytes=LARGE_PACKAGE,max_import_cells=LARGE_CELLS,max_concurrent_uploads=MAX_UPLOADS)
 LARGE_PREPARATION_SECONDS = 300
@@ -90,6 +92,7 @@ CAPABILITIES.update(export_jobs=True,max_export_cells=LARGE_CELLS,export_job_sec
 ROUTES = {
     "/v1/workbooks/{workbook}/code": ("post", "Inspect inert workbook modules and the exact service-local activation key"),
     "/v1/workbooks/{workbook}/names": ("post", "Read the state-checked workbook name catalog"),
+    "/v1/workbooks/{workbook}/merges": ("post", "Read state-checked merged ranges for a sheet, optionally filtered to a rectangle"),
     "/v1/workbooks/{workbook}/charts": ("post", "Read the state-checked chart catalog"),
     "/v1/workbooks/{workbook}/charts/suggest": ("post", "Suggest a chart specification from a range or a table"),
     "/v1/workbooks/{workbook}/charts/jobs": ("post", "Start a cancellable read-only chart resolve or render job"),
@@ -318,6 +321,8 @@ def openapi():
     install_binding_schemas(schemas,actions)
     from .charts_api import install as install_chart_schemas
     install_chart_schemas(schemas,actions)
+    from .geometry_api import install as install_geometry_schemas
+    install_geometry_schemas(schemas,actions)
     for action, (required, properties, example) in actions.items():
         schema_name = "".join(word.title() for word in action.split("_"))+"Operation"
         mapping[action] = "#/components/schemas/"+schema_name
@@ -328,7 +333,9 @@ def openapi():
         schemas[schema_name] = {"type":"object","required":["operation_id","expected_state","action",*required],
             "properties":{**common,"action":{"type":"string","enum":[action]},**properties},
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
-        if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete"):schemas[schema_name]["additionalProperties"]=False
+        if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set"):schemas[schema_name]["additionalProperties"]=False
+    schemas["SheetPropertiesSetOperation"]["anyOf"] = [{"required": ["visibility"]}, {"required": ["tab_color"]}]
+    schemas["SheetPropertiesSetOperation"]["description"] = "Update sheet visibility and/or tab_color; provide at least one of visibility or tab_color."
     schemas["WorkbookImportOperation"].update(oneOf=[
         {"title":"Reviewed sheets","required":["sheets"],"not":{"anyOf":[{"required":["stage_id"]},{"required":["stage_digest"]}]},
          "example":schemas["WorkbookImportOperation"]["example"]},
@@ -646,7 +653,7 @@ def openapi():
                      "security": [{"localToken": []}]}
         if method == "post":
             name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
-                "code":"CodeReadRequest","names":"NamesReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
+                "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
             if '/queries/' in path and path.endswith('/read'):schema={'$ref':'#/components/schemas/QueryReadRequest'}
@@ -659,6 +666,12 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/CodeCatalog"}}}
         elif path.endswith("/names"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/NameCatalog"}}}
+        elif path.endswith("/merges"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/MergesCatalog"}}}
+        elif path == "/v1/workbooks/{workbook}":
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/WorkbookInfo"}}}
+        elif path.endswith("/clipboard"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/ClipboardResponse"}}}
         elif "/charts" in path:
             response="ChartCatalog" if path.endswith("/charts") else "ChartSuggestion" if path.endswith("/suggest") else "JobReleased" if path.endswith("/release") else "ChartJob"
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/"+response}}}
@@ -1369,7 +1382,7 @@ class Service(ThreadingHTTPServer):
             return _run_cancellable(lambda: book.read(body.get("sheet", "Sheet1"), body, cancel_event=cancel))
         if method == "POST" and suffix == ["clipboard"]:
             return _run_cancellable(
-                lambda: book.read(body.get("sheet", "Sheet1"), {**body, "preview": False}, limit=MAX_CELLS, cancel_event=cancel)
+                lambda: book.read(body.get("sheet", "Sheet1"), {**body, "preview": False}, limit=MAX_CELLS, cancel_event=cancel, include_merges=True)
             )
         if method == "POST" and suffix == ["charts", "suggest"]:
             from .chart_resolve import suggest
@@ -1723,6 +1736,9 @@ class Service(ThreadingHTTPServer):
         if method == "POST" and suffix == ["names"]:
             from .names import read as read_names
             return read_names(book,body)
+        if method == "POST" and suffix == ["merges"]:
+            from .geometry import list_merges
+            return list_merges(book,body)
         if method == "POST" and suffix == ["charts"]:
             from .charts import read as read_charts
             return read_charts(book,body)
@@ -1743,7 +1759,7 @@ class Service(ThreadingHTTPServer):
         if method == "POST" and suffix == ["range"]:
             return book.read(body.get("sheet", "Sheet1"), body)
         if method == "POST" and suffix == ["clipboard"]:
-            return book.read(body.get("sheet", "Sheet1"), {**body,"preview":False},limit=MAX_CELLS)
+            return book.read(body.get("sheet", "Sheet1"), {**body,"preview":False},limit=MAX_CELLS,include_merges=True)
         if method == "POST" and len(suffix)==3 and suffix[:2]==["list","export"]:
             return export_list(book,suffix[2],body)
         if method == "POST" and suffix == ["list","values"]:

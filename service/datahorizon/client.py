@@ -350,6 +350,9 @@ class Client:
         return WorkbookClient(self, info)
 
 
+_UNSET = object()
+
+
 class WorkbookClient:
     def __init__(self, client, info):
         self.client, self.info = client, info
@@ -646,8 +649,44 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+'/metadata/read',dict(sheet=sheet,expected_state=self.state))
 
-    def set_metadata(self,namespace,identifier,payload,sheet='Sheet1'):
-        return self.apply('metadata_set',sheet,namespace=namespace,id=identifier,payload=payload)
+    def set_metadata(self,namespace,identifier,payload,sheet='Sheet1',*,operation_id=None):
+        return self.apply('metadata_set',sheet,operation_id,namespace=namespace,id=identifier,payload=payload)
+
+    def merges(self,sheet='Sheet1',*,r1=None,c1=None,r2=None,c2=None):
+        self._ensure_open()
+        body=dict(sheet=sheet,expected_state=self.state)
+        coords=(r1,c1,r2,c2)
+        if any(v is not None for v in coords):
+            if None in coords:
+                raise ValueError('merges filter requires all of r1, c1, r2 and c2')
+            body.update(r1=r1,c1=c1,r2=r2,c2=c2)
+        return self.client.request(self.base+'/merges',body)
+
+    def merge_cells(self,r1,c1,r2,c2,sheet='Sheet1',*,confirm_discard=False,center=False,operation_id=None):
+        return self.apply('merge_cells',sheet,operation_id,r1=r1,c1=c1,r2=r2,c2=c2,confirm_discard=confirm_discard,center=center)
+
+    def unmerge_cells(self,r1,c1,r2,c2,sheet='Sheet1',*,operation_id=None):
+        return self.apply('unmerge_cells',sheet,operation_id,r1=r1,c1=c1,r2=r2,c2=c2)
+
+    def set_sheet_properties(self,sheet,*,visibility=_UNSET,tab_color=_UNSET,operation_id=None):
+        self._ensure_open()
+        fields={}
+        if visibility is not _UNSET:
+            fields['visibility']=visibility
+        if tab_color is not _UNSET:
+            fields['tab_color']=tab_color
+        if not fields:
+            raise ValueError('set_sheet_properties requires visibility and/or tab_color')
+        return self.apply('sheet_properties_set',sheet,operation_id,**fields)
+
+    def get_presentation(self,sheet='Sheet1'):
+        for item in self.metadata(sheet).get('objects',()):
+            if item.get('namespace')=='presentation' and item.get('id')=='view':
+                return dict(item['payload'])
+        return {}
+
+    def set_presentation(self,payload,sheet='Sheet1',*,operation_id=None):
+        return self.set_metadata('presentation','view',payload,sheet,operation_id=operation_id)
 
     def calculation(self,job_id,action=None):
         self._ensure_open()

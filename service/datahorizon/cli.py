@@ -255,6 +255,66 @@ def import_spreadsheet(client, book, args):
                          f"(operation {receipt['operation_id']}, state {receipt['state']})"), receipt
 
 
+def parse_a1_range(text, *, allow_single=False):
+    """Parse an A1:B2 range string (or single A1 cell when allow_single=True) into inclusive 1-based (r1, c1, r2, c2)."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"Expected an A1:B2 range, got {text!r}")
+    if ":" not in text:
+        if not allow_single:
+            raise ValueError(f"Expected an A1:B2 range, got {text!r}")
+        r, c = coordinates(text.strip())
+        return r, c, r, c
+    left, right = text.split(":", 1)
+    r1, c1 = coordinates(left.strip())
+    r2, c2 = coordinates(right.strip())
+    if r2 < r1 or c2 < c1:
+        raise ValueError(f"Range endpoints must be ordered top-left to bottom-right: {text!r}")
+    return r1, c1, r2, c2
+
+
+def _parse_axis_index(token, is_col):
+    """Parse a 1-based ASCII row number or 1-based ASCII column number/letters into a 0-based index."""
+    import re
+    from .formula import MAX_COLS, MAX_ROWS
+    token = token.strip()
+    if is_col and token and token.isascii() and token.isalpha():
+        _, col = coordinates(token.upper() + "1")
+        return col - 1
+    if not re.fullmatch(r"[1-9][0-9]*", token):
+        raise ValueError(f"Invalid {'column' if is_col else 'row'} index: {token!r}")
+    value = int(token)
+    maximum = MAX_COLS if is_col else MAX_ROWS
+    if value > maximum:
+        raise ValueError(f"{'Column' if is_col else 'Row'} index must be between 1 and {maximum:,}: {token!r}")
+    return value - 1
+
+
+def _parse_dimension_spec(text, is_col):
+    """Parse 'ROW:PX' or 'COL:PX' (1-based) into (index_0based, px)."""
+    import re
+    if ":" not in text:
+        raise ValueError(f"Expected {'COL' if is_col else 'ROW'}:PX, got {text!r}")
+    left, right = text.split(":", 1)
+    idx = _parse_axis_index(left, is_col)
+    right = right.strip()
+    if not re.fullmatch(r"[0-9]+", right):
+        raise ValueError(f"Pixel size must be an integer: {text!r}")
+    return idx, int(right)
+
+
+def _parse_hide_span(text, is_col):
+    """Parse 'N' or 'START:END' (1-based inclusive) into 0-based (start0, end0)."""
+    if ":" in text:
+        left, right = text.split(":", 1)
+        start0 = _parse_axis_index(left, is_col)
+        end0 = _parse_axis_index(right, is_col)
+    else:
+        start0 = end0 = _parse_axis_index(text, is_col)
+    if end0 < start0:
+        raise ValueError(f"Hidden range endpoints must be ordered: {text!r}")
+    return start0, end0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", help="Attach to an existing localhost REST service")
@@ -276,6 +336,32 @@ def main():
     charts.add_argument('--width',type=int);charts.add_argument('--height',type=int);charts.add_argument('--svg-out');charts.add_argument('--overwrite',action='store_true',help='Replace an existing --svg-out file')
     bindings=commands.add_parser('bindings',help='Inspect event bindings; save reads JSON event/scope/module/function/fingerprint/required?/binding_id? from stdin; delete takes the binding id and --fingerprint')
     bindings.add_argument('bindings_action',choices=['read','save','delete']);bindings.add_argument('binding_id',nargs='?');bindings.add_argument('--fingerprint')
+    merge_cmd=commands.add_parser('merge',help='Merge a range (A1:C2) on a sheet')
+    merge_cmd.add_argument('range');merge_cmd.add_argument('--sheet',default='Sheet1')
+    merge_cmd.add_argument('--confirm-discard',action='store_true',help='Discard populated non-anchor cells inside the merged range')
+    merge_cmd.add_argument('--center',action='store_true',help='Center-align the anchor cell atomically')
+    unmerge_cmd=commands.add_parser('unmerge',help='Unmerge any merged ranges intersecting a range (A1:C2)')
+    unmerge_cmd.add_argument('range');unmerge_cmd.add_argument('--sheet',default='Sheet1')
+    merges_cmd=commands.add_parser('merges',help='List merged ranges on a sheet (optionally intersecting --range A1:Z50)')
+    merges_cmd.add_argument('--sheet',default='Sheet1');merges_cmd.add_argument('--range')
+    shide_cmd=commands.add_parser('sheet-hide',help='Hide a worksheet (rejects hiding the last visible sheet)')
+    shide_cmd.add_argument('sheet')
+    sunhide_cmd=commands.add_parser('sheet-unhide',help='Unhide a hidden worksheet')
+    sunhide_cmd.add_argument('sheet')
+    scolor_cmd=commands.add_parser('sheet-tab-color',help='Set a worksheet tab color (#RRGGBB) or clear/none to remove')
+    scolor_cmd.add_argument('sheet');scolor_cmd.add_argument('color')
+    sfreeze_cmd=commands.add_parser('sheet-freeze',help='Set frozen rows and/or columns on a sheet (0 to unfreeze)')
+    sfreeze_cmd.add_argument('--sheet',default='Sheet1');sfreeze_cmd.add_argument('--rows',type=int);sfreeze_cmd.add_argument('--columns',type=int)
+    sdim_cmd=commands.add_parser('sheet-dimensions',help='Update sheet default sizes, row heights, column widths, or hidden rows/columns (1-based coordinates)')
+    sdim_cmd.add_argument('--sheet',default='Sheet1')
+    sdim_cmd.add_argument('--default-row-height',type=int);sdim_cmd.add_argument('--default-column-width',type=int)
+    sdim_cmd.add_argument('--row-height',action='append',default=[],help='1-based ROW:PX (repeatable)')
+    sdim_cmd.add_argument('--column-width',action='append',default=[],help='1-based COL:PX, e.g. B:160 or 2:160 (repeatable)')
+    sdim_cmd.add_argument('--hide-rows',action='append',default=[],help='1-based ROW or START:END to hide (repeatable)')
+    sdim_cmd.add_argument('--unhide-rows',action='store_true',help='Clear all hidden rows on the sheet')
+    sdim_cmd.add_argument('--hide-columns',action='append',default=[],help='1-based COL or START:END to hide (repeatable)')
+    sdim_cmd.add_argument('--unhide-columns',action='store_true',help='Clear all hidden columns on the sheet')
+    sdim_cmd.add_argument('--json-stdin',action='store_true',help='Read a complete presentation JSON payload from stdin')
     macro=commands.add_parser('macro',help='Invoke one approved atomic macro; JSON scalar arguments on stdin')
     macro.add_argument('module');macro.add_argument('name');macro.add_argument('--fingerprint',required=True);macro.add_argument('--operation-id')
     query=commands.add_parser('query',help='Read-only SQL jobs; run reads JSON stdin and returns the complete frozen result. Later actions require a workbook kept open on --url.')
@@ -361,6 +447,34 @@ def main():
         if args.command=='query' and ((args.output and not args.export) or (args.export and args.query_action!='run')):raise ValueError('Query file output requires query run --export FORMAT')
         if args.command in ("read", "set"):
             row, col = coordinates(args.address)
+        if args.command == "merge":
+            merge_range = parse_a1_range(args.range, allow_single=False)
+        elif args.command == "unmerge":
+            unmerge_range = parse_a1_range(args.range, allow_single=True)
+        elif args.command == "merges" and args.range:
+            merges_filter_range = parse_a1_range(args.range, allow_single=True)
+        elif args.command == "sheet-freeze":
+            if args.rows is None and args.columns is None:
+                raise ValueError("sheet-freeze requires --rows and/or --columns")
+        elif args.command == "sheet-dimensions":
+            has_dim_flags = any((
+                args.default_row_height is not None,
+                args.default_column_width is not None,
+                bool(args.row_height),
+                bool(args.column_width),
+                bool(args.hide_rows),
+                bool(args.unhide_rows),
+                bool(args.hide_columns),
+                bool(args.unhide_columns),
+            ))
+            if args.json_stdin and has_dim_flags:
+                raise ValueError("sheet-dimensions --json-stdin cannot be combined with dimension or hidden flags")
+            if not args.json_stdin and not has_dim_flags:
+                raise ValueError("sheet-dimensions requires at least one dimension/hidden flag or --json-stdin")
+            parsed_row_heights = [_parse_dimension_spec(spec, False) for spec in args.row_height]
+            parsed_col_widths = [_parse_dimension_spec(spec, True) for spec in args.column_width]
+            parsed_hide_rows = [_parse_hide_span(spec, False) for spec in args.hide_rows]
+            parsed_hide_cols = [_parse_hide_span(spec, True) for spec in args.hide_columns]
         if args.command == "charts" and args.charts_action == "render" and args.svg_out:
             check_output_path("--svg-out", args.svg_out, args.overwrite, native_workbook=args.file)
         if args.command == "import-spreadsheet":
@@ -396,7 +510,7 @@ def main():
                 output=json.dumps(result,allow_nan=False)
                 releasing=True
             else:
-                ro = args.readonly or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command == "merges") or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
@@ -445,6 +559,85 @@ def main():
                         else:
                             if not args.binding_id or not args.fingerprint:raise ValueError('bindings delete requires the binding id and --fingerprint')
                             result=book.delete_binding(args.binding_id,fingerprint=args.fingerprint)
+                    elif args.command=='merge':
+                        r1,c1,r2,c2=merge_range
+                        result=book.merge_cells(r1,c1,r2,c2,args.sheet,confirm_discard=args.confirm_discard,center=args.center)
+                    elif args.command=='unmerge':
+                        r1,c1,r2,c2=unmerge_range
+                        result=book.unmerge_cells(r1,c1,r2,c2,args.sheet)
+                    elif args.command=='merges':
+                        if args.range:
+                            r1,c1,r2,c2=merges_filter_range
+                            result=book.merges(args.sheet,r1=r1,c1=c1,r2=r2,c2=c2)
+                        else:
+                            result=book.merges(args.sheet)
+                    elif args.command=='sheet-hide':
+                        result=book.set_sheet_properties(args.sheet,visibility='hidden')
+                    elif args.command=='sheet-unhide':
+                        result=book.set_sheet_properties(args.sheet,visibility='visible')
+                    elif args.command=='sheet-tab-color':
+                        raw_color=args.color.strip()
+                        color=None if raw_color.lower() in ('clear','none') else raw_color
+                        result=book.set_sheet_properties(args.sheet,tab_color=color)
+                    elif args.command=='sheet-freeze':
+                        pres=book.get_presentation(args.sheet)
+                        if args.rows is not None:
+                            pres['frozen_rows']=args.rows
+                            pres['freeze_top_row']=args.rows>0
+                        if args.columns is not None:
+                            pres['frozen_columns']=args.columns
+                            pres['freeze_first_column']=args.columns>0
+                        result=book.set_presentation(pres,args.sheet)
+                    elif args.command=='sheet-dimensions':
+                        from .metadata import compress_hidden_intervals, compress_size_intervals, hidden_intervals, size_intervals
+                        if args.json_stdin:
+                            pres=json.load(sys.stdin)
+                            if not isinstance(pres,dict):raise ValueError('Presentation JSON must be an object')
+                        else:
+                            pres=book.get_presentation(args.sheet)
+                            if args.default_row_height is not None:pres['default_row_height']=args.default_row_height
+                            if args.default_column_width is not None:pres['default_column_width']=args.default_column_width
+                            if parsed_row_heights:
+                                entries=size_intervals(pres,'row')
+                                overrides={idx:px for idx,px in parsed_row_heights}
+                                merged=[]
+                                for s,e,px in entries:
+                                    cur_s=s
+                                    for idx in sorted(i for i in overrides if s<=i<=e):
+                                        if idx>cur_s:merged.append((cur_s,idx-1,px))
+                                        cur_s=idx+1
+                                    if cur_s<=e:merged.append((cur_s,e,px))
+                                for idx,px in overrides.items():merged.append((idx,idx,px))
+                                pres.pop('rows',None)
+                                pres['row_ranges']=compress_size_intervals(merged)
+                            if parsed_col_widths:
+                                entries=size_intervals(pres,'col')
+                                overrides={idx:px for idx,px in parsed_col_widths}
+                                merged=[]
+                                for s,e,px in entries:
+                                    cur_s=s
+                                    for idx in sorted(i for i in overrides if s<=i<=e):
+                                        if idx>cur_s:merged.append((cur_s,idx-1,px))
+                                        cur_s=idx+1
+                                    if cur_s<=e:merged.append((cur_s,e,px))
+                                for idx,px in overrides.items():merged.append((idx,idx,px))
+                                pres.pop('columns',None)
+                                pres['column_ranges']=compress_size_intervals(merged)
+                            if args.unhide_rows:
+                                pres.pop('hidden_rows',None);pres.pop('hidden_row_ranges',None)
+                            if parsed_hide_rows:
+                                existing_h=list(hidden_intervals(pres,'row'))
+                                existing_h.extend(parsed_hide_rows)
+                                pres.pop('hidden_rows',None)
+                                pres['hidden_row_ranges']=compress_hidden_intervals(existing_h)
+                            if args.unhide_columns:
+                                pres.pop('hidden_columns',None);pres.pop('hidden_column_ranges',None)
+                            if parsed_hide_cols:
+                                existing_h=list(hidden_intervals(pres,'col'))
+                                existing_h.extend(parsed_hide_cols)
+                                pres.pop('hidden_columns',None)
+                                pres['hidden_column_ranges']=compress_hidden_intervals(existing_h)
+                        result=book.set_presentation(pres,args.sheet)
                     elif args.command=='macro':result=book.run_macro(args.module,args.name,fingerprint=args.fingerprint,arguments=json.load(sys.stdin),operation_id=args.operation_id)
                     elif args.command=='tables':result=book.tables()
                     elif args.command=='query':
