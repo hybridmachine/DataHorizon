@@ -83,7 +83,7 @@ class FormattingTests(unittest.TestCase):
 
     def test_fonts_validate_and_persist_through_history_reopen_and_packages(self):
         style={'font_family':'DejaVu Sans','font_size':16,'text_color':'#12ab34','bold':True}
-        for patch in ({'font_size':True},{'font_size':5},{'font_size':73},{'font_size':12.5},{'text_color':'red'},*[{'font_family':s} for s in ('',' Arial','a,b','x\\y','a"b','a\nb','a'*65)]):
+        for patch in ({'font_size':True},{'font_size':0},{'font_size':410},{'font_size':12.25},{'text_color':'red'},*[{'font_family':s} for s in ('',' Arial','a,b','x\\y','a"b','a\nb','a'*65)]):
             with self.assertRaises(EngineError):validate_style(patch)
         snapshot={'state':'s','range':[1,1,1,1],'cells':[{'row':1,'col':1,'source':'00123','kind':'text','value':'00123','calculation':'current','style':style}]}
         for export,preview in ((xlsx_export,xlsx_preview),(ods_export,ods_preview)):
@@ -108,10 +108,10 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(OdsStyles([root]).style('S'),{'font_family':'DejaVu Sans','font_size':16,'text_color':'#12ab34'})
 
     def test_border_edges_partial_patches_presets_history_and_packages(self):
-        from datahorizon.borders import SIDES,BORDER_STYLES,border_edges
-        for bad in ('double','hair',True,None,2):
+        from datahorizon.borders import SIDES,V1_BORDER_STYLES,border_edges
+        for bad in ('triple','wavy',True,None,2):
             with self.assertRaises(EngineError):validate_style({'border_left':bad})
-        styles=[{'border_'+side:line,'font_family':'Arial'} for side in SIDES for line in BORDER_STYLES]
+        styles=[{'border_'+side:line,'font_family':'Arial'} for side in SIDES for line in V1_BORDER_STYLES]
         styles += [{'border':'box','border_left':'none','border_bottom':'dashed'}]
         snapshot={'state':'s','range':[1,1,len(styles),1],'cells':[{'row':r,'col':1,'source':'00123','kind':'text','value':'00123','calculation':'current','style':s} for r,s in enumerate(styles,1)]}
         for export,preview in ((xlsx_export,xlsx_preview),(ods_export,ods_preview)):
@@ -123,5 +123,5 @@ class FormattingTests(unittest.TestCase):
             apply(cells=[{'row':1,'col':1,'style':{'border':'none'}}]);self.assertTrue(all(v=='none' for v in border_edges(book.read('Sheet1',{})['cells'][0]['style']).values()))
             apply('undo');self.assertEqual(book.read('Sheet1',{})['cells'][0]['style']['border_left'],'medium');self.assertEqual(book.read('Sheet1',{})['cells'][0]['source'],'=2+3')
             before=book.state()
-            with self.assertRaises(EngineError):apply(cells=[{'row':1,'col':1,'source':'9'},{'row':1,'col':2,'style':{'border_top':'double'}}])
+            with self.assertRaises(EngineError):apply(cells=[{'row':1,'col':1,'source':'9'},{'row':1,'col':2,'style':{'border_top':'triple'}}])
             self.assertEqual(book.state(),before)

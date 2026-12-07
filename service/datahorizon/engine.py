@@ -25,6 +25,15 @@ from .formula import Calculator, FormulaError, MAX_COLS, MAX_ROWS, Unmaintainabl
 from .hooks import HookFailure, invoke, supports_structure
 from .formats import numeric_display, numeric_spec, temporal_display, TEMPORAL_FORMATS
 from .borders import SIDES, BORDER_STYLES
+from .styles import (
+    SHEET_STYLES_ID,
+    SHEET_STYLES_NAMESPACE,
+    patch_style,
+    sheet_styles_index,
+    style_needs_v11,
+    validate_sheet_styles,
+    validate_style,
+)
 from .temporal import Temporal, utc_clock, temporal_key, KINDS as TEMPORAL_KINDS
 from .csv_types import temporal_schema
 from .calculation_store import BLOCK_ROWS, CalculationStore, TABLES as CALC_TABLES
@@ -334,34 +343,6 @@ def rectangle(args, limit=MAX_CELLS):
     return r1, c1, r2, c2
 
 
-def validate_style(style):
-    require(isinstance(style, dict), "INVALID_STYLE", "Style must be an object")
-    allowed = {"format", "bold", "italic", "align", "background", "wrap", "border", "decimals", "grouping", "currency", "font_family", "font_size", "text_color", *("border_"+side for side in SIDES)}
-    require(not set(style) - allowed, "UNSUPPORTED_STYLE", "Unsupported style property")
-    for key, value in style.items():
-        if key == "format":
-            require(value in ("general", "text", "fixed2", "percent2", "number", "percent", "currency", *TEMPORAL_FORMATS), "UNSUPPORTED_STYLE", "Unsupported number format")
-        elif key == "font_family":
-            require(isinstance(value,str) and 1 <= len(value) <= 64 and value==value.strip() and re.fullmatch(r"[^\x00-\x1f\x7f,\\\"']+",value), "INVALID_STYLE", "Font family must be 1–64 characters without controls, quotes, comma or backslash")
-        elif key == "font_size":
-            require(type(value) is int and 6 <= value <= 72, "INVALID_STYLE", "Font size must be an integer from 6 to 72 points")
-        elif key == "currency":
-            require(isinstance(value,str) and re.fullmatch(r"[A-Z]{3}",value), "INVALID_STYLE", "Currency label must be three uppercase ASCII letters")
-        elif key == "decimals":
-            require(type(value) is int and 0 <= value <= 15, "INVALID_STYLE", "Decimal places must be an integer from 0 to 15")
-        elif key == "align":
-            require(value in ("left", "center", "right"), "INVALID_STYLE", "Invalid alignment")
-        elif key in ("background","text_color"):
-            require(isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value), "INVALID_STYLE", "Expected #RRGGBB")
-        elif key.startswith("border_"):
-            require(value in BORDER_STYLES, "INVALID_STYLE", "Unsupported border edge style")
-        elif key == "border":
-            require(value in ("none", "box"), "INVALID_STYLE", "Border must be none or box")
-        else:
-            require(type(value) is bool, "INVALID_STYLE", f"{key} must be boolean")
-    return style
-
-
 # Workbook.scan seeks row by row for rectangles of up to SEEK_ROWS rows, and for taller ones where sampled rows hold
 # more than SEEK_GAIN stored cells outside the columns asked for: a statement per row costs about as much as
 # stepping over a hundred unwanted cells (measured: about 6 µs a statement, 0.05 µs a cell stepped over).
@@ -467,7 +448,7 @@ def parse_percent(source):
     return scaled, min(len(frac_part), 15)
 
 
-def edited(item, edit, *, preserve_inputs=False, copied=False):
+def edited(item, edit, *, preserve_inputs=False, copied=False, default_style=None):
     """The input a cell edit leaves in a cell currently holding item (None when empty), or None to clear it."""
     for flag in ("clear", "clear_input", "replace_style"):
         boolean(edit.get(flag, False), flag)
@@ -486,12 +467,11 @@ def edited(item, edit, *, preserve_inputs=False, copied=False):
             if "decimals" not in style:
                 current=numeric_spec(item["style"]);style={**style,"decimals":current[1] if current else 2}
             style={**style,"format":"percent" if item["style"].get("format") in ("percent","percent2") else "currency" if item["style"].get("format")=="currency" else "number"}
-        previous=item["style"]
-        if "border" in style: previous={key:value for key,value in previous.items() if key not in {"border_"+side for side in SIDES}}
-        item["style"] = style if edit.get("replace_style") else validate_style({**previous, **style})
+        item["style"] = patch_style(item["style"], style, replace=bool(edit.get("replace_style")))
+    eff_style = item["style"] if not default_style else patch_style(default_style, item["style"], replace=False)
     # Text format affects subsequent entry, never retypes an existing
     # number/formula merely because its presentation changed.
-    if not preserve_inputs and "source" in edit and item["source"] != "" and item["kind"] == "auto" and item["style"].get("format") == "text":
+    if not preserve_inputs and "source" in edit and item["source"] != "" and item["kind"] == "auto" and eff_style.get("format") == "text":
         item["kind"] = "text"
     elif not preserve_inputs and "source" in edit and item["kind"] == "auto" and isinstance(item["source"], str) and item["source"].startswith("="):
         item["kind"] = "formula"
@@ -500,7 +480,7 @@ def edited(item, edit, *, preserve_inputs=False, copied=False):
         if parsed is not None:
             item["source"], places = parsed
             explicit_number_format = "style" in edit and any(key in edit["style"] for key in ("format", "decimals", "grouping", "currency"))
-            if not explicit_number_format and numeric_spec(item["style"]) is None and item["style"].get("format") not in ("text", *TEMPORAL_FORMATS):
+            if not explicit_number_format and numeric_spec(eff_style) is None and eff_style.get("format") not in ("text", *TEMPORAL_FORMATS):
                 base_style = {key: value for key, value in item["style"].items() if key not in ("grouping", "currency")}
                 item["style"] = {**base_style, "format": "percent", "decimals": places}
     return item
@@ -885,6 +865,14 @@ class Workbook(CellReader):
         if version < 10:
             self.db.execute("UPDATE dh_meta SET format_version=10")
 
+    def ensure_v11(self):
+        """Transactionally upgrade a writable workbook to native format 11 (wider cell styles & sheet_styles)."""
+        version = self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        if version < 10:
+            self.ensure_v10()
+        if version < 11:
+            self.db.execute("UPDATE dh_meta SET format_version=11")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1048,7 +1036,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1090,6 +1078,10 @@ class Workbook(CellReader):
                         require(meta[0][0]>=10,"INVALID_FORMAT","Sheet properties require native format 10",409)
                         require(identifier==geometry.SHEET_PROPS_ID,"INVALID_FORMAT","Invalid sheet properties identity",409)
                         geometry.validate_sheet_properties(value)
+                    elif namespace==SHEET_STYLES_NAMESPACE:
+                        require(meta[0][0]>=11,"INVALID_FORMAT","Sheet default styles require native format 11",409)
+                        require(identifier==SHEET_STYLES_ID,"INVALID_FORMAT","Invalid sheet styles identity",409)
+                        validate_sheet_styles(value)
                     else:
                         require(namespace=="records","INVALID_FORMAT","Unknown native metadata")
                         from .records import validate as validate_records
@@ -2125,15 +2117,23 @@ class Workbook(CellReader):
                         else:
                             from . import geometry
                             response["merges"] = geometry.relative_merges_in(self.db, sid, r1, c1, r2, c2)
+                    style_idx = sheet_styles_index(self.db, sid)
+                    if style_idx:
+                        vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
+                        if vp_styles is not None:
+                            response["sheet_styles"] = vp_styles
                     response_bytes = len(encoded(response).encode())
                     require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     for row, col, source, kind, style in self.range_cells(sid, rows, c1, c2, read_deadline):
                         require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
+                        eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        if has_default:
+                            result["effective_style"] = eff_style
                         try:
                             value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
-                            result.update(value=value, display=display(value, item["style"]), calculation="current")
+                            result.update(value=value, display=display(value, eff_style), calculation="current")
                             if isinstance(value, Temporal):
                                 result["value_kind"] = value.kind
                         except FormulaError as error:
@@ -2171,6 +2171,7 @@ class Workbook(CellReader):
                                 sp_style = cells[existing_idx]["style"]
                             else:
                                 sp_style = {}
+                            sp_eff_style, sp_has_default = style_idx.effective(sp_row, sp_col, sp_style)
                             sp_entry = {
                                 "row": sp_row,
                                 "col": sp_col,
@@ -2180,10 +2181,12 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
+                            if sp_has_default:
+                                sp_entry["effective_style"] = sp_eff_style
                             if isinstance(sp_val, FormulaError):
                                 sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
                             else:
-                                sp_entry.update(value=sp_val, display=display(sp_val, sp_style), calculation="current")
+                                sp_entry.update(value=sp_val, display=display(sp_val, sp_eff_style), calculation="current")
                                 if isinstance(sp_val, Temporal):
                                     sp_entry["value_kind"] = sp_val.kind
                             if preview:
@@ -2267,6 +2270,11 @@ class Workbook(CellReader):
                         else:
                             from . import geometry
                             response["merges"] = geometry.relative_merges_in(self.db, sheet, r1, c1, r2, c2)
+                    style_idx = sheet_styles_index(self.db, sheet)
+                    if style_idx:
+                        vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
+                        if vp_styles is not None:
+                            response["sheet_styles"] = vp_styles
                     response_bytes = len(encoded(response).encode())
                     require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     worker_idle_now = (
@@ -2278,7 +2286,10 @@ class Workbook(CellReader):
                     for row, col, source, kind, style in self.range_cells(sheet,rows,c1,c2,deadline):
                         require(time.monotonic()<=deadline,"TIMEOUT","Read exceeded its time budget")
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
+                        eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        if has_default:
+                            result["effective_style"] = eff_style
                         try:
                             if item['kind'] == 'formula' and (is_cached or self.worker is not None):
                                 key = (sheet, row, col)
@@ -2291,7 +2302,7 @@ class Workbook(CellReader):
                                 if found:
                                     if isinstance(value, FormulaError):
                                         raise value
-                                    result.update(value=value, display=display(value, item["style"]), calculation="current")
+                                    result.update(value=value, display=display(value, eff_style), calculation="current")
                                     if isinstance(value, Temporal): result["value_kind"] = value.kind
                                 elif is_cached or time.monotonic() >= wait_deadline or not worker_idle_now:
                                     had_pending = True
@@ -2303,11 +2314,11 @@ class Workbook(CellReader):
                                         calc.ensure_spills(sheet)
                                         used_calc = True
                                     value = calc.cell(sheet, row, col)
-                                    result.update(value=value, display=display(value, item["style"]), calculation="current")
+                                    result.update(value=value, display=display(value, eff_style), calculation="current")
                                     if isinstance(value, Temporal): result["value_kind"] = value.kind
                             else:
                                 value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
-                                result.update(value=value, display=display(value, item["style"]), calculation="current")
+                                result.update(value=value, display=display(value, eff_style), calculation="current")
                                 if isinstance(value,Temporal): result["value_kind"] = value.kind
                         except FormulaError as error:
                             if not is_cached and self.worker is not None and getattr(error, "timeout", False):
@@ -2352,6 +2363,7 @@ class Workbook(CellReader):
                                 sp_style = cells[existing_idx]["style"]
                             else:
                                 sp_style = {}
+                            sp_eff_style, sp_has_default = style_idx.effective(sp_row, sp_col, sp_style)
                             sp_entry = {
                                 "row": sp_row,
                                 "col": sp_col,
@@ -2361,10 +2373,12 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
+                            if sp_has_default:
+                                sp_entry["effective_style"] = sp_eff_style
                             if isinstance(sp_val, FormulaError):
                                 sp_entry.update(value=None, display=sp_val.code, error=str(sp_val), calculation="error")
                             else:
-                                sp_entry.update(value=sp_val, display=display(sp_val, sp_style), calculation="current")
+                                sp_entry.update(value=sp_val, display=display(sp_val, sp_eff_style), calculation="current")
                                 if isinstance(sp_val, Temporal):
                                     sp_entry["value_kind"] = sp_val.kind
                             if preview:
@@ -2416,11 +2430,15 @@ class Workbook(CellReader):
                 sheet=self.sheet(sheet);rows=[];response={"state":self.state(),"sheet":sheet,"range":[r1,c1,r2,c2],"rows":rows}
                 size=len(encoded(response).encode())
                 with sql_deadline(self.db,deadline):
+                    style_idx = sheet_styles_index(self.db, sheet)
                     for row in range(r1,r2+1):
                         require(time.monotonic()<=deadline,"TIMEOUT","Style read exceeded two seconds")
                         # Select only style metadata: large inputs and broken formulas are irrelevant.
                         stored={col:validate_style(json.loads(style)) for col,style in self.db.execute("SELECT col,style FROM cells WHERE sheet_id=? AND row=? AND col BETWEEN ? AND ? ORDER BY col",(sheet,row,c1,c2))}
-                        values=[stored.get(col,{}) for col in range(c1,c2+1)]
+                        if style_idx:
+                            values=[style_idx.effective(row, col, stored.get(col, {}))[0] for col in range(c1,c2+1)]
+                        else:
+                            values=[stored.get(col,{}) for col in range(c1,c2+1)]
                         size+=len(encoded(values).encode())+int(bool(rows));require(size<=4*1024*1024,"READ_LIMIT","Style response exceeds 4 MiB; copy a smaller range")
                         rows.append(values)
                 require(time.monotonic()<=deadline,"TIMEOUT","Style read exceeded two seconds")
@@ -2878,6 +2896,8 @@ class Workbook(CellReader):
             elif item["kind"] == "unmaintained" and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 7:
                 from .relational import ensure_version
                 ensure_version(self,7)
+            if style_needs_v11(item["style"]):
+                self.ensure_v11()
             if item == BLANK_INPUT:
                 item = None
         key = (sheet, row, col)
@@ -2931,8 +2951,10 @@ class Workbook(CellReader):
         if check_merges:
             from . import geometry
             geometry.check_cell_targets(self.db, sheet, coords)
+        style_idx = sheet_styles_index(self.db, sheet)
         for edit, (row, col) in zip(edits, coords):
-            self.put(sheet, row, col, edited(self.raw(sheet, row, col), edit, preserve_inputs=preserve_inputs, copied=copied))
+            default_style = style_idx.effective(row, col, {})[0] if style_idx else None
+            self.put(sheet, row, col, edited(self.raw(sheet, row, col), edit, preserve_inputs=preserve_inputs, copied=copied, default_style=default_style))
 
     def hook_dispatch(self,method,args):
         if method.startswith('table_'):
@@ -3158,6 +3180,9 @@ class Workbook(CellReader):
                     reference_report=mutate_chart(self,request)
                 elif kind in geometry.ACTIONS:
                     reference_report=geometry.mutate(self,request)
+                elif kind == "sheet_styles_set":
+                    from . import styles as sheet_styles_mod
+                    reference_report=sheet_styles_mod.mutate(self,request)
                 elif kind in relational.ACTIONS:
                     reference_report=relational.mutate(self,request)
                 elif kind=='list_edit':
@@ -3353,8 +3378,9 @@ class Workbook(CellReader):
                             from .metadata import presentation_needs_v10
                             _,ns,sid,ident=key
                             require(geometry.stored_object(self,ns,sid,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            need_v11=ns==SHEET_STYLES_NAMESPACE and wanted is not None
                             need_v10=ns in (geometry.MERGE_NAMESPACE,geometry.SHEET_PROPS_NAMESPACE) or (ns=='presentation' and presentation_needs_v10(wanted))
-                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10)
+                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
                         else:
@@ -3543,7 +3569,7 @@ class Workbook(CellReader):
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                 elif self.changes:
                     self.redo.clear()
-                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','metadata_set':'Update view settings','metadata_delete':'Reset view settings'}.get(kind,kind.title()))
+                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings'}.get(kind,kind.title()))
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
