@@ -302,15 +302,36 @@ def merge_containing(ranges, row, col):
     return None
 
 
+def relative_merges_in(db, sheet_id, r1, c1, r2, c2):
+    """Return sorted relative 0-based [dr1, dc1, dr2, dc2] merges wholly contained inside [r1..r2, c1..c2]."""
+    ranges = sheet_merges(db, sheet_id)
+    if not ranges:
+        return []
+    box = (r1, c1, r2, c2)
+    out = []
+    for rng in ranges:
+        if rng[0] > r2:
+            break
+        if _rect_contains(box, rng):
+            out.append([rng[0] - r1, rng[1] - c1, rng[2] - r1, rng[3] - c1])
+    return out
+
+
 def list_merges(book, args):
     """State-checked read of merged ranges for a sheet, optionally filtered to a rectangle."""
+    require(isinstance(args, dict), "INVALID_ARGUMENT", "Merges request must be an object")
+    allowed = {"expected_state", "sheet", "r1", "c1", "r2", "c2"}
+    unknown = sorted(set(args) - allowed)
+    require(not unknown, "INVALID_ARGUMENT", f"Unknown merges read field(s): {', '.join(unknown)}")
+    expected = args.get("expected_state")
+    require(isinstance(expected, str) and bool(expected), "INVALID_ARGUMENT", "Merges read requires expected_state")
     with book.lock:
         book.refresh()
         book.db.execute("BEGIN")
         try:
             book.refresh()
             require(
-                args.get("expected_state") == book.state(),
+                expected == book.state(),
                 "STALE_STATE",
                 "Refresh merged ranges before continuing",
                 409,
@@ -341,7 +362,16 @@ def mutate(book, request):
     raise EngineError("UNSUPPORTED_OPERATION", f"Unknown geometry action: {action}")
 
 
+def _check_request_keys(request, allowed):
+    unknown = sorted(set(request) - allowed)
+    require(not unknown, "INVALID_ARGUMENT", f"Unknown {request.get('action', 'geometry')} field(s): {', '.join(unknown)}")
+
+
 def _merge_cells(book, request):
+    _check_request_keys(
+        request,
+        {"action", "operation_id", "expected_state", "label", "sheet", "r1", "c1", "r2", "c2", "confirm_discard", "center"},
+    )
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
     r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
     require(r2 > r1 or c2 > c1, "INVALID_ARGUMENT", "Merged range must span at least two cells")
@@ -427,6 +457,10 @@ def _merge_cells(book, request):
 
 
 def _unmerge_cells(book, request):
+    _check_request_keys(
+        request,
+        {"action", "operation_id", "expected_state", "label", "sheet", "r1", "c1", "r2", "c2"},
+    )
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
     r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
     existing = sheet_merges(book.db, sheet_id)
@@ -447,6 +481,10 @@ def _unmerge_cells(book, request):
 
 
 def _sheet_properties_set(book, request):
+    _check_request_keys(
+        request,
+        {"action", "operation_id", "expected_state", "label", "sheet", "visibility", "tab_color"},
+    )
     sheet_id = book.sheet(request.get("sheet"))
     has_vis = "visibility" in request
     has_color = "tab_color" in request
