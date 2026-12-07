@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include <QColor>
+#include <QHash>
+#include <QString>
+
 class QLabel;
 class QLineEdit;
 class QObject;
@@ -49,6 +53,10 @@ void styleFormulaBar(QWidget *container,
 // Styles the sheet tab bar (`sheets`) and optional "+" add button in-place
 // with an emerald active indicator while preserving existing objectNames.
 void styleSheetTabBar(QTabBar *tabs, QToolButton *addButton = nullptr);
+
+// Installs per-tab color strip painting on the worksheet tab bar and updates
+// the sheetId -> QColor mapping (invalid colors clear the accent).
+void setSheetTabColors(QTabBar *tabs, const QHash<QString, QColor> &colorsBySheetId);
 
 // Sets the dynamic `dhPillTone` property on an existing status bar QLabel
 // (`status`, `storageStatus`, `selectionSummary`) and repolishes its style

@@ -696,6 +696,7 @@ class Workbook(CellReader):
         self._hidden_rows_changed: bool = False
         self._upgraded_calc: bool = False
         self.changes = {}
+        self._cell_change_count = 0
         self.pending = {}
         self._temp_store_dir = None
         self.verified = False
@@ -2884,12 +2885,13 @@ class Workbook(CellReader):
         self.check_operation()
         if before == item:
             return
-        cell_change_count = sum(1 for k in self.changes if k[0] not in ("table", "chart", "dh_object"))
+        cell_change_count = self._cell_change_count
         require(cell_change_count + len(self.table_field_changes) + (key not in self.changes) <= MAX_CELLS,
                 'LIMIT','Operation including generated edits exceeds 10,000 scalar fields')
         if key not in self.changes:
             require(cell_change_count < MAX_CELLS, "LIMIT", "Operation including Python edits exceeds 10,000 changed cells")
             self.changes[key] = [before, item]
+            self._cell_change_count += 1
         else:
             self.changes[key][1] = item
         self.change_bytes += len(encoded([before, item]).encode())
@@ -3055,6 +3057,7 @@ class Workbook(CellReader):
                 self.bulk_loaded = 0
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
                 self.changes, self.pending = {}, {}
+                self._cell_change_count = 0
                 self.pending_tables={};self.table_record_keys=set();self.table_field_changes=set()
                 self.table_schema_keys=set();self.relational_before={}
                 self.macro_diagnostics=None;self.binding_notices=[]

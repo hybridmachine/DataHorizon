@@ -26,8 +26,13 @@ public:
         connect(body->model(),&QAbstractItemModel::modelReset,this,[this]{m_anchor=QModelIndex();m_dragging=false;sync();});
     }
     std::function<void(const QString &,bool)> dataNavigation;
+    std::function<QModelIndex(const QModelIndex &,int,int)> stepMergeCell;
+    std::function<QModelIndex(const QModelIndex &,int,int)> stepExtendCell;
+    std::function<QModelIndex(const QModelIndex &)> anchorMergeCell;
+    std::function<void(int &,int &,int &,int &)> expandMergeRect;
+    bool isSelecting() const { return m_selecting; }
     void shutdown() {
-        m_enabled=false;m_dragging=false;dataNavigation={};
+        m_enabled=false;m_dragging=false;dataNavigation={};stepMergeCell={};stepExtendCell={};anchorMergeCell={};expandMergeRect={};
         for(auto *view:m_views){view->removeEventFilter(this);view->viewport()->removeEventFilter(this);}
         m_views.clear();
     }
@@ -119,8 +124,22 @@ protected:
             else if(key->key()==Qt::Key_Down)dr=1;else if(key->key()==Qt::Key_Up)dr=-1;
             else if(key->key()==Qt::Key_Right)dc=1;else if(key->key()==Qt::Key_Left)dc=-1;else return false;
             auto cell=m_body->currentIndex();if(!cell.isValid())return false;
-            do {cell=m_body->model()->index(cell.row()+dr,cell.column()+dc);}while(cell.isValid() && !paneFor(cell));
-            if(cell.isValid())select(cell,!tab && key->modifiers().testFlag(Qt::ShiftModifier),paneFor(cell));
+            const bool extend=!tab && key->modifiers().testFlag(Qt::ShiftModifier);
+            QModelIndex next;
+            if(!extend && stepMergeCell) {
+                next=stepMergeCell(cell,dr,dc);
+            } else if(extend && stepExtendCell) {
+                next=stepExtendCell(cell,dr,dc);
+            }
+            if(!next.isValid()) {
+                next=cell;
+                int guard=0;
+                do {
+                    next=m_body->model()->index(next.row()+dr,next.column()+dc);
+                    ++guard;
+                } while(next.isValid() && !paneFor(next) && guard<4096);
+            }
+            if(next.isValid() && next!=cell && paneFor(next))select(next,extend,paneFor(next));
             return true;
         }
         return false;
@@ -134,6 +153,15 @@ private:
         return nullptr;
     }
     bool select(const QModelIndex &cell,bool extend,QTableView *pane) {
+        if(!extend && anchorMergeCell) {
+            const auto anchored=anchorMergeCell(cell);
+            if(anchored.isValid()) {
+                return selectInternal(anchored,false,paneFor(anchored)?paneFor(anchored):pane);
+            }
+        }
+        return selectInternal(cell,extend,pane);
+    }
+    bool selectInternal(const QModelIndex &cell,bool extend,QTableView *pane) {
         if(!cell.isValid())return false;
         const auto previous=m_body->selectionModel()->selection();
         const int vertical=m_body->verticalScrollBar()->value(),horizontal=m_body->horizontalScrollBar()->value();
@@ -142,8 +170,9 @@ private:
         m_body->selectionModel()->setCurrentIndex(cell,QItemSelectionModel::NoUpdate);
         if(m_body->currentIndex()!=cell) {m_body->selectionModel()->select(previous,QItemSelectionModel::ClearAndSelect);m_selecting=false;sync();return false;}
         if(!extend || !m_anchor.isValid())m_anchor=cell;
-        const int r1=qMin(cell.row(),m_anchor.row()),r2=qMax(cell.row(),m_anchor.row());
-        const int c1=qMin(cell.column(),m_anchor.column()),c2=qMax(cell.column(),m_anchor.column());
+        int r1=qMin(cell.row(),m_anchor.row()),r2=qMax(cell.row(),m_anchor.row());
+        int c1=qMin(cell.column(),m_anchor.column()),c2=qMax(cell.column(),m_anchor.column());
+        if(expandMergeRect)expandMergeRect(r1,c1,r2,c2);
         m_body->selectionModel()->select(QItemSelection(m_body->model()->index(r1,c1),m_body->model()->index(r2,c2)),QItemSelectionModel::ClearAndSelect);
         if(pane && pane!=m_body) {
             if(pane->model()->rowCount()<m_body->model()->rowCount())m_body->verticalScrollBar()->setValue(vertical);

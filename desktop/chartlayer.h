@@ -127,6 +127,8 @@ public:
     // Called as a model reset begins: the view shows hidden rows and default
     // sizes until it is restored, so nothing is placed or hidden until then.
     void holdLayout(){m_layoutHeld=true;}
+    // True while a chart press/drag/resize interaction is in progress.
+    bool dragInProgress() const { return !m_drag.overlay.isNull(); }
     ~ChartLayer() override;
     QList<ChartOverlay *> overlays() const;
     // The selected chart's id; empty when none is.

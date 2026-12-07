@@ -2,6 +2,7 @@
 #pragma once
 #include "paneselection.h"
 #include "keyboardgrid.h"
+#include "sheetgeometry.h"
 #include <QAbstractTableModel>
 #include <QAbstractButton>
 #include <QHeaderView>
@@ -106,7 +107,7 @@ public:
     void setFrozen(bool active,int height=26){setFrozenCounts(active?1:0,frozenColumns());setRowHeight(height);}
     void setFirstColumnFrozen(bool active){setFrozenCounts(frozenRows(),active?1:0);}
     void setFrozenCounts(int rows,int columns){
-        rows=qBound(0,rows,16);columns=qBound(0,columns,8);
+        rows=qBound(0,rows,SheetPresentation::kMaxFrozenRows);columns=qBound(0,columns,SheetPresentation::kMaxFrozenColumns);
         if(rows==frozenRows() && columns==frozenColumns()){apply();return;}
         QList<int> heights,widths;
         for(int row=0;row<qMax(1,rows);++row)heights.append(sectionSize(false,row));
@@ -121,13 +122,31 @@ public:
     void setHiddenRows(const QSet<int> &rows){for(int row:m_hiddenRows)m_left->setRowHidden(row,false);m_hiddenRows=rows;apply();}
     void setHiddenColumns(const QSet<int> &columns){for(int col:m_hiddenColumns)m_top->setColumnHidden(col,false);m_hiddenColumns=columns;apply();}
     void resizeSection(bool columns,int section,int size){resize(columns,section,size);}
+    void setDefaultSectionSizes(int rowHeight,int columnWidth){
+        const int rh=qBound(SheetPresentation::kMinRowHeight,rowHeight,SheetPresentation::kMaxRowHeight);
+        const int cw=qBound(SheetPresentation::kMinColumnWidth,columnWidth,SheetPresentation::kMaxColumnWidth);
+        for(auto *view:QList<QTableView *>{m_body,m_top,m_left,m_corner}) {
+            if(!view)continue;
+            QSignalBlocker hBlock(view->horizontalHeader());
+            QSignalBlocker vBlock(view->verticalHeader());
+            view->verticalHeader()->setDefaultSectionSize(rh);
+            view->horizontalHeader()->setDefaultSectionSize(cw);
+        }
+        syncGeometry();
+    }
+    void applySpans(const QList<MergeRange> &merges,bool projected){
+        SheetGeometry::applySpansToView(m_body,merges,projected);
+        SheetGeometry::applySpansToView(m_top,merges,projected);
+        SheetGeometry::applySpansToView(m_left,merges,projected);
+        SheetGeometry::applySpansToView(m_corner,merges,projected);
+    }
     int sectionSize(bool columns,int section)const {
         int size=columns?m_body->columnWidth(section):m_body->rowHeight(section);
         if(size>0)return size;
         for(auto *view:views())if(section<(columns?view->model()->columnCount():view->model()->rowCount())) {
             size=columns?view->columnWidth(section):view->rowHeight(section);if(size>0)return size;
         }
-        return columns?110:26;
+        return columns?m_body->horizontalHeader()->defaultSectionSize():m_body->verticalHeader()->defaultSectionSize();
     }
     void syncSelection(){m_selection.sync();}
     PaneSelection *selectionController(){return &m_selection;}

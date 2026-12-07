@@ -765,7 +765,9 @@ private slots:
     }
     void insertIsRefusedOverHiddenRows() {
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));
+        const int beforeHide=opened.count();
         selectCells(grid,model,2,0,2,0);window.findChild<QAction *>("hideRowsAction")->trigger();QVERIFY(grid->isRowHidden(2));
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeHide+1,10000);
         selectCells(grid,model,0,0,3,1);
         QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
         window.findChild<QAction *>("insertChartAction")->trigger();
@@ -862,8 +864,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlay(id)->geometry(),before,5000);
     }
     void dragIntoAFrozenRowAnchorsThere() {
-        CHART_WINDOW;window.findChild<QAction *>("freezeTopRowAction")->trigger();
+        CHART_WINDOW;const int beforeFreeze=opened.count();window.findChild<QAction *>("freezeTopRowAction")->trigger();
         auto *top=window.findChild<QTableView *>("frozenTopRow");QVERIFY(top);QTRY_VERIFY_WITH_TIMEOUT(top->isVisible(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreeze+1,10000);
         QVERIFY(addChart(window,opened,"Rising",6,3,0,0,320,200));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         const auto id=overlay->chartId();auto *area=overlay->parentWidget();
@@ -1339,8 +1342,9 @@ private slots:
         QCOMPARE(layer->chart(id)["anchor"].toObject(),(QJsonObject{{"row",3},{"col",3}}));QCOMPARE(layer->chart(id)["offset"].toObject(),(QJsonObject{{"x",0},{"y",0}}));
     }
     void dragIntoAFrozenColumnAnchorsThere() {
-        CHART_WINDOW;window.findChild<QAction *>("freezeFirstColumnAction")->trigger();
+        CHART_WINDOW;const int beforeFreeze=opened.count();window.findChild<QAction *>("freezeFirstColumnAction")->trigger();
         auto *left=window.findChild<QTableView *>("frozenFirstColumn");QVERIFY(left);QTRY_VERIFY_WITH_TIMEOUT(left->isVisible(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeFreeze+1,10000);
         QVERIFY(addChart(window,opened,"Leftward",4,4,0,0,240,160));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         const auto id=overlay->chartId();auto *area=overlay->parentWidget();
@@ -1354,7 +1358,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlay(id)->geometry().topLeft(),target,5000);
     }
     void dragPlacesNextToAHiddenRow() {
-        CHART_WINDOW;selectCells(grid,model,4,0,4,0);window.findChild<QAction *>("hideRowsAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(grid->isRowHidden(4),5000);
+        CHART_WINDOW;const int beforeHide=opened.count();selectCells(grid,model,4,0,4,0);window.findChild<QAction *>("hideRowsAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(grid->isRowHidden(4),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count()>=beforeHide+1,10000);
         QVERIFY(addChart(window,opened,"Hopping",10,5,0,0,240,160));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);auto *overlay=layer->overlays().first();QTRY_VERIFY_WITH_TIMEOUT(overlay->isVisible(),5000);
         const auto id=overlay->chartId();auto *area=overlay->parentWidget();
