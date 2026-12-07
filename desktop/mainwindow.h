@@ -78,7 +78,8 @@ public:
     // replace_empty or add_sheets. Cancel at any stage changes nothing and
     // releases what was created on the service.
     void importWorkbookFile(const QString &path, const QString &format, const QString &mode = "mixed",
-                            const QString &target = "replace_empty", const QString &timezonePolicy = "reject");
+                            const QString &target = "replace_empty", const QString &timezonePolicy = "reject",
+                            const QString &dateMode = "native");
     // Whole-workbook formulas export through an export job and a streamed
     // download into the destination's QSaveFile.
     void exportWorkbookFile(const QString &path, const QString &format);
