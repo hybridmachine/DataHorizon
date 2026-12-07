@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """SQLite transaction owner. All managed clients enter through these operations."""
 
+import copy
 import csv
 from contextlib import contextmanager
 from functools import cmp_to_key
@@ -643,6 +644,22 @@ class CellReader:
         except (ValueError, TypeError) as error:
             raise EngineError("INVALID_INPUT", "Invalid externally stored cell metadata") from error
 
+    def is_row_hidden(self, sheet, row, *, include_manual_hidden=False):
+        """Hidden-row visibility hook for SUBTOTAL (101–111) and AGGREGATE (options 1, 3, 5, 7)."""
+        if not include_manual_hidden:
+            return False
+        from .geometry import is_row_manually_hidden, sheet_hidden_row_intervals
+        if getattr(self, "_in_mutation", False):
+            intervals = sheet_hidden_row_intervals(self.db, sheet)
+        else:
+            cache = getattr(self, "_hidden_rows_cache", None)
+            if cache is None:
+                cache = self._hidden_rows_cache = {}
+            intervals = cache.get(sheet)
+            if intervals is None:
+                intervals = cache[sheet] = sheet_hidden_row_intervals(self.db, sheet)
+        return is_row_manually_hidden(intervals, row)
+
 
 def _is_formula_item(item) -> bool:
     if item is None:
@@ -673,6 +690,9 @@ class Workbook(CellReader):
         self._last_flush_partial: bool = False
         self._tx_structural: bool = False
         self._in_mutation: bool = False
+        self._hidden_rows_cache: dict[str, tuple] = {}
+        self._hidden_rows_changed: bool = False
+        self._upgraded_calc: bool = False
         self.changes = {}
         self.pending = {}
         self._temp_store_dir = None
@@ -755,7 +775,7 @@ class Workbook(CellReader):
                     meta_row = self.db.execute("SELECT workbook_id,format_version FROM dh_meta").fetchone()
                     self.id, format_version = meta_row[0], meta_row[1]
                     self.verify_file()
-                if store and format_version == 9:
+                if store and format_version >= 9:
                     main_store = CalculationStore(self.db, "main")
                     version_mismatch = main_store.calculation_version() != CALCULATION_VERSION
                     open_verdict = compare(main_store, self.db, self._opening_deadline)
@@ -765,7 +785,7 @@ class Workbook(CellReader):
             del self._opening_deadline
             _verify_destination(self.path,created_identity)
             if store:
-                if format_version == 9:
+                if format_version >= 9:
                     if not self.readonly:
                         self.store = CalculationStore(self.db, "main")
                         if open_verdict is None:
@@ -852,13 +872,22 @@ class Workbook(CellReader):
         main_store.set_calculation_version(CALCULATION_VERSION)
         if self.store is not None:
             self.store = main_store
+        self._upgraded_calc = True
+
+    def ensure_v10(self):
+        """Transactionally upgrade a writable workbook to native format 10 (creating v9 calc tables if < 9)."""
+        version = self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        if version < 9:
+            self.upgrade_calculation()
+        if version < 10:
+            self.db.execute("UPDATE dh_meta SET format_version=10")
 
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
             (key[0], (key[1] - 1) // BLOCK_ROWS)
             for key in self.changes
-            if key[0] not in ("table", "chart")
+            if key[0] not in ("table", "chart", "dh_object")
         }
 
     def calculation_roots(self, cells):
@@ -1016,7 +1045,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1025,18 +1054,29 @@ class Workbook(CellReader):
             else:
                 require(signature == (EXPECTED_SCHEMA3 if meta[0][0]==3 else EXPECTED_SCHEMA),"FORMAT_VERSION","Native schema/version mismatch",409)
             if meta[0][0]>=3:
+                from . import geometry
                 from .metadata import validate
-                record_count=record_cells=chart_count=0;chart_ids=set()
+                row_limit = geometry.MAX_DH_OBJECTS_V10 if meta[0][0] >= 10 else geometry.MAX_DH_OBJECTS_V3
+                record_count=record_cells=chart_count=merge_count=0;chart_ids=set()
                 for count,(namespace,identifier,payload) in enumerate(db.execute("SELECT namespace,id,substr(payload,1,1048577) FROM dh_objects"),1):
-                    require(count<=256 and time.monotonic()<=deadline,"LIMIT","Native metadata exceeds validation bounds")
+                    require(count<=row_limit and time.monotonic()<=deadline,"LIMIT","Native metadata exceeds validation bounds")
                     value=json.loads(payload)
-                    if namespace in ("presentation","list"):validate(namespace,identifier,value)
+                    if namespace in ("presentation","list"):validate(namespace,identifier,value,format_version=meta[0][0])
                     elif namespace=="chart":
                         require(meta[0][0]>=8,"INVALID_FORMAT","Charts require native format 8",409)
                         from .charts import validate_stored
                         validate_stored(value);require(isinstance(identifier,str) and identifier!="","INVALID_FORMAT","Invalid chart identity",409);chart_count+=1
                         # Managed operations address a chart by ID alone, so an ID must name one chart in the workbook.
                         require(identifier not in chart_ids,"INVALID_FORMAT","Chart identity is stored on more than one sheet",409);chart_ids.add(identifier)
+                    elif namespace==geometry.MERGE_NAMESPACE:
+                        require(meta[0][0]>=10,"INVALID_FORMAT","Merged cells require native format 10",409)
+                        require(identifier==geometry.MERGE_ID,"INVALID_FORMAT","Invalid merged range object identity",409)
+                        validated_merges=geometry.validate_merges(value)
+                        merge_count+=len(validated_merges["ranges"])
+                    elif namespace==geometry.SHEET_PROPS_NAMESPACE:
+                        require(meta[0][0]>=10,"INVALID_FORMAT","Sheet properties require native format 10",409)
+                        require(identifier==geometry.SHEET_PROPS_ID,"INVALID_FORMAT","Invalid sheet properties identity",409)
+                        geometry.validate_sheet_properties(value)
                     else:
                         require(namespace=="records","INVALID_FORMAT","Unknown native metadata")
                         from .records import validate as validate_records
@@ -1045,6 +1085,7 @@ class Workbook(CellReader):
                         name(identifier);record_count+=1;spec=value["spec"];record_cells+=(spec["r2"]-spec["r1"]+1)*(spec["c2"]-spec["c1"]+1)
                 require(record_count<=16 and record_cells<=10000,"LIMIT","Declared record scopes exceed native bounds")
                 require(chart_count<=64,"LIMIT","Stored charts exceed native bounds")
+                require(merge_count<=geometry.MAX_MERGES_PER_WORKBOOK,"LIMIT","Stored merged ranges exceed native bounds")
             require(valid_uuid(meta[0][2]) and (not hasattr(self,"id") or meta[0][2] == self.id),
                     "INVALID_FORMAT","Invalid or changed workbook identity",409)
             positions = set()
@@ -1058,6 +1099,9 @@ class Workbook(CellReader):
                     raise EngineError("INVALID_FORMAT","Invalid native sheet name",409) from error
                 positions.add(position)
             require(bool(positions),"INVALID_FORMAT","Workbook must contain a sheet",409)
+            if meta[0][0] >= 10:
+                from . import geometry
+                geometry.validate_visible_sheets(db)
             # Inspect stored cells once. Three independent scans of the native
             # WITHOUT ROWID table repeatedly fetched long-text overflow pages
             # even when no temporal inputs or invalid rows were present.
@@ -1169,6 +1213,7 @@ class Workbook(CellReader):
             self.validate(deadline=deadline)
             self._spill_candidates = {}
             self._spill_candidates_loaded = False
+            self._hidden_rows_cache = {}
             self.version, self.epoch = current, str(uuid.uuid4())
             self._total_formulas = None
             self._stored_counts = None
@@ -1182,11 +1227,11 @@ class Workbook(CellReader):
             if format_version >= 3:
                 self.unverified_records.update((sheet,identifier) for sheet,identifier in self.db.execute("SELECT sheet_id,id FROM dh_objects WHERE namespace='records'"))
             if self.store is not None:
-                if not self.readonly and self.store.schema != "main" and format_version == 9:
+                if not self.readonly and self.store.schema != "main" and format_version >= 9:
                     self.store = CalculationStore(self.db, "main")
                     if not self.db.in_transaction:
                         self._close_temp_store(detach=True)
-                if format_version == 9:
+                if format_version >= 9:
                     scan_deadline = time.monotonic() + 2 if deadline is None else deadline
                     source_store = CalculationStore(self.db, "main") if self.readonly else self.store
                     verdict = compare(source_store, self.db, scan_deadline)
@@ -1239,12 +1284,17 @@ class Workbook(CellReader):
     def info(self):
         with self.lock:
             self.refresh()
+            from . import geometry
             from .relational import tables
             from .query_views import summaries
+            props = geometry.all_sheet_properties(self.db)
             return {"id": self.id, "path": str(self.path), "state": self.state(), "readonly": self.readonly,
                     "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),
                     "repair":self.repair,"relational_issues":self.relational_issues,
-                    "sheets": [{"id": s, "name": n} for s, n in self.db.execute("SELECT id,name FROM sheets ORDER BY position,id")],
+                    "sheets": [{"id": s, "name": n,
+                                "hidden": props.get(s, {}).get("hidden", False),
+                                "tab_color": props.get(s, {}).get("tab_color", None)}
+                               for s, n in self.db.execute("SELECT id,name FROM sheets ORDER BY position,id")],
                     "undo": self.undo[-1][0] if self.undo else None, "redo": self.redo[-1][0] if self.redo else None,
                     "storage": "stored", "calculation": "stored", "calculation_status": self.calculation_status(_refresh=False),
                     "format_version": self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]}
@@ -1945,9 +1995,9 @@ class Workbook(CellReader):
                 self.ready(settle=False)
                 dirty_cells = []
                 if self._in_mutation:
-                    dirty_cells = [key for key in self.changes if key[0] not in ("table", "chart")]
+                    dirty_cells = [key for key in self.changes if key[0] not in ("table", "chart", "dh_object")]
                     if self.pending:
-                        dirty_cells.extend(key for key in self.pending if key[0] not in ("table", "chart"))
+                        dirty_cells.extend(key for key in self.pending if key[0] not in ("table", "chart", "dh_object"))
                 tx_unserved = set(self.unserved) | set(dirty_cells)
                 if dirty_cells and self.index is not None:
                     tx_rects = [(s, r, c, r, c) for s, r, c in dirty_cells]
@@ -1969,7 +2019,7 @@ class Workbook(CellReader):
                     raise FormulaError("#REF!", "Referenced sheet does not exist") from error
             read=lambda s,r,c: typed(self.raw(s,r,c))
             prepare = lambda c, s: self._prepare_sheet_spills(c, s, transactional=transactional)
-            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare)
+            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,is_row_hidden=self.is_row_hidden)
         self.ready()
         calc = StoreCalculator(self, seconds, clock=clock, use_session=(self.worker is not None))
         self._calculators.append(calc)
@@ -2721,10 +2771,12 @@ class Workbook(CellReader):
             present={kind for kind,_ in objects(self.db)}
             from .charts import objects as chart_objects
             if chart_objects(self):present.add("chart")
+            from . import geometry
+            if geometry.workbook_merge_count(self.db):present.add("merge")
             if present:
                 labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
-                    ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts")) if kind in present]
-                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart"))
+                    ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells")) if kind in present]
+                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge"))
                 listed=labels[0] if len(labels)==1 else ", ".join(labels[:-1])+" or "+labels[-1]
                 raise EngineError("DESTINATION_NOT_EMPTY",f"Whole-workbook import requires a destination without {listed}; create a new workbook")
             require(self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone() is None,"DESTINATION_NOT_EMPTY","Whole-workbook import requires an empty destination; create a new workbook")
@@ -2824,14 +2876,20 @@ class Workbook(CellReader):
         self.put(*key, item)
         self.structural_marks[key] = (origin or key) not in self.structure_touched
 
-    def apply_edit(self, sheet, edits, *, preserve_inputs=False, copied=False):
+    def apply_edit(self, sheet, edits, *, preserve_inputs=False, copied=False, check_merges=True):
         """copied: the edits paste cells read from the workbook, which may carry kind unmaintained."""
         require(isinstance(edits, list) and 0 < len(edits) <= MAX_CELLS, "LIMIT", "Provide 1 to 10,000 edits")
+        coords = []
         for edit in edits:
             require(isinstance(edit, dict), "INVALID_ARGUMENT", "Each cell edit must be an object")
             row, col = edit.get("row"), edit.get("col")
             integer(row, 1, MAX_ROWS, "row")
             integer(col, 1, MAX_COLS, "col")
+            coords.append((row, col))
+        if check_merges:
+            from . import geometry
+            geometry.check_cell_targets(self.db, sheet, coords)
+        for edit, (row, col) in zip(edits, coords):
             self.put(sheet, row, col, edited(self.raw(sheet, row, col), edit, preserve_inputs=preserve_inputs, copied=copied))
 
     def hook_dispatch(self,method,args):
@@ -2988,6 +3046,8 @@ class Workbook(CellReader):
             import_plan = None
             store_before = self.store
             upgraded = False
+            self._upgraded_calc = False
+            self._hidden_rows_changed = False
             self._rehash = True
             emptied_distrust = False
             cell_roots = []
@@ -3013,8 +3073,11 @@ class Workbook(CellReader):
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
-                from . import relational
-                sheet_structural = isinstance(kind, str) and (kind.startswith("sheet_") or kind == "workbook_import" or kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"))
+                from . import geometry, relational
+                sheet_structural = isinstance(kind, str) and kind in (
+                    "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
+                    "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
+                )
                 structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete")
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
@@ -3050,6 +3113,8 @@ class Workbook(CellReader):
                 elif kind in ("chart_create","chart_update","chart_delete"):
                     from .charts import mutate as mutate_chart
                     reference_report=mutate_chart(self,request)
+                elif kind in geometry.ACTIONS:
+                    reference_report=geometry.mutate(self,request)
                 elif kind in relational.ACTIONS:
                     reference_report=relational.mutate(self,request)
                 elif kind=='list_edit':
@@ -3058,15 +3123,15 @@ class Workbook(CellReader):
                 elif kind in ('list_declare','list_reconcile','list_forget'):
                     records.mutate(self,request)
                 elif kind in ('metadata_set','metadata_delete'):
-                    from .metadata import validate,name
+                    from .metadata import validate,name,presentation_needs_v10
                     identity=self.sheet(request.get('sheet','Sheet1'));namespace=request.get('namespace');identifier=name(request.get('id'))
                     require(namespace in ('presentation','list'),'INVALID_METADATA','Unsupported metadata namespace')
-                    if kind=='metadata_set':payload=validate(namespace,identifier,request.get('payload'))
-                    self.ensure_metadata()
                     if kind=='metadata_set':
-                        self.db.execute('INSERT INTO dh_objects VALUES(?,?,?,?) ON CONFLICT(namespace,sheet_id,id) DO UPDATE SET payload=excluded.payload',(namespace,identifier,identity,encoded(payload)))
-                        require(self.db.execute('SELECT count(*)<=256 AND sum(length(payload))<=16777216 FROM dh_objects').fetchone()[0],'LIMIT','Native metadata exceeds 256 objects/16 MiB')
-                    else:self.db.execute('DELETE FROM dh_objects WHERE namespace=? AND sheet_id=? AND id=?',(namespace,identity,identifier))
+                        payload=validate(namespace,identifier,request.get('payload'),format_version=10)
+                        need_v10=namespace=='presentation' and presentation_needs_v10(payload)
+                        geometry.store_object(self,namespace,identity,identifier,payload,require_v10=need_v10)
+                    else:
+                        geometry.store_object(self,namespace,identity,identifier,None,require_v10=False)
                 elif kind == "edit":
                     self.apply_edit(sheet, request.get("cells"))
                     if "charts" in request:
@@ -3085,11 +3150,19 @@ class Workbook(CellReader):
                     mode = request.get("mode", "all")
                     record_projection=boolean(request.get("record_projection",False),"record_projection")
                     require(mode in ("all", "values", "formats"), "INVALID_ARGUMENT", "Unknown paste mode")
+                    paste_width = max((len(row) for row in rows), default=0)
+                    skip_offsets, new_merges = geometry.prepare_paste_merges(
+                        self, sheet, start_row, start_col, len(rows), max(1, paste_width), mode, request.get("merges"),
+                    )
                     edits = []
                     for dr, values in enumerate(rows):
                         for dc, value in enumerate(values):
                             require(isinstance(value, dict), "INVALID_ARGUMENT", "Paste cells must be objects")
                             row, col = start_row + dr, start_col + dc
+                            if (dr, dc) in skip_offsets:
+                                if mode == "all":
+                                    edits.append({"row": row, "col": col, "clear": True})
+                                continue
                             edit = {"row": row, "col": col}
                             require(mode != "all" or not value.get("source_omitted"), "INCOMPLETE_CLIPBOARD", "Use a full clipboard read, not a viewport source preview")
                             require(mode != "values" or not value.get("value_omitted"), "INCOMPLETE_CLIPBOARD", "Use calculated clipboard values, not viewport previews")
@@ -3124,41 +3197,62 @@ class Workbook(CellReader):
                                 edit["style"] = value.get("style", {})
                                 edit["replace_style"] = True
                             edits.append(edit)
-                    self.apply_edit(sheet, edits, preserve_inputs=mode=="all", copied=True)
+                    if edits:
+                        self.apply_edit(sheet, edits, preserve_inputs=mode=="all", copied=True, check_merges=False)
+                    if new_merges:
+                        geometry.apply_new_merges(self, sheet, new_merges)
                 elif kind == "fill":
                     r1, c1, r2, c2 = rectangle(request)
                     source = self.raw(sheet, r1, c1)
                     mode = request.get("mode", "copy")
                     require(mode in ("copy", "series", "down", "right"), "INVALID_ARGUMENT", "Fill mode must be copy, series, down or right")
-                    # Snapshot independent seeds before writing any destination.
-                    seeds = {}
-                    seed_bytes = 0
-                    for row, col in ([(r1,c) for c in range(c1,c2+1)] if mode=="down" else
-                                     [(r,c1) for r in range(r1,r2+1)] if mode=="right" else [(r1,c1)]):
-                        seeds[row,col] = self.raw(sheet,row,col)
-                        seed_bytes += len(encoded(seeds[row,col]).encode())
-                        require(seed_bytes<=4*1024*1024,"LIMIT","Fill seeds exceed 4 MiB; select a smaller range")
-                    if mode == "series":
-                        seed = typed(source)
-                        require(seed and seed["kind"] == "number", "INVALID_ARGUMENT", "Numeric series requires a numeric top-left seed")
-                        step = request.get("step", 1)
-                        require(type(step) in (int,float),"INVALID_ARGUMENT","Series step must be finite")
-                        try:
-                            step=float(step)
-                        except OverflowError as error:
-                            raise EngineError("INVALID_ARGUMENT","Series step must be finite") from error
-                        require(math.isfinite(step), "INVALID_ARGUMENT", "Series step must be finite")
-                    for row in range(r1, r2+1):
-                        for col in range(c1, c2+1):
-                            seed_row,seed_col = (r1,col) if mode=="down" else (row,c1) if mode=="right" else (r1,c1)
-                            raw_seed = seeds[seed_row,seed_col]
-                            item = dict(raw_seed) if raw_seed else None
-                            if mode == "series":
-                                item["source"] = str(seed["value"] + step*((row-r1)*(c2-c1+1)+col-c1))
-                                item["kind"] = "number"
-                            elif item and typed(item)["kind"] == "formula":
-                                item["source"] = copied_formula(item["source"], row-seed_row, col-seed_col)
-                            self.put(sheet, row, col, item)
+                    merge_fill = geometry.plan_fill_merges(self.db, sheet, r1, c1, r2, c2, mode)
+                    if merge_fill is not None:
+                        mh, mw, new_merges = merge_fill
+                        for tr in range(r1, r2 + 1, mh):
+                            for tc in range(c1, c2 + 1, mw):
+                                for r in range(tr, tr + mh):
+                                    for c in range(tc, tc + mw):
+                                        if r == tr and c == tc:
+                                            if tr == r1 and tc == c1:
+                                                continue
+                                            item = copy.deepcopy(source) if source else None
+                                            if item and typed(item)["kind"] == "formula":
+                                                item["source"] = copied_formula(item["source"], tr - r1, tc - c1)
+                                            self.put(sheet, r, c, item)
+                                        else:
+                                            self.put(sheet, r, c, None)
+                        geometry.apply_new_merges(self, sheet, new_merges)
+                    else:
+                        # Snapshot independent seeds before writing any destination.
+                        seeds = {}
+                        seed_bytes = 0
+                        for row, col in ([(r1,c) for c in range(c1,c2+1)] if mode=="down" else
+                                         [(r,c1) for r in range(r1,r2+1)] if mode=="right" else [(r1,c1)]):
+                            seeds[row,col] = self.raw(sheet,row,col)
+                            seed_bytes += len(encoded(seeds[row,col]).encode())
+                            require(seed_bytes<=4*1024*1024,"LIMIT","Fill seeds exceed 4 MiB; select a smaller range")
+                        if mode == "series":
+                            seed = typed(source)
+                            require(seed and seed["kind"] == "number", "INVALID_ARGUMENT", "Numeric series requires a numeric top-left seed")
+                            step = request.get("step", 1)
+                            require(type(step) in (int,float),"INVALID_ARGUMENT","Series step must be finite")
+                            try:
+                                step=float(step)
+                            except OverflowError as error:
+                                raise EngineError("INVALID_ARGUMENT","Series step must be finite") from error
+                            require(math.isfinite(step), "INVALID_ARGUMENT", "Series step must be finite")
+                        for row in range(r1, r2+1):
+                            for col in range(c1, c2+1):
+                                seed_row,seed_col = (r1,col) if mode=="down" else (row,c1) if mode=="right" else (r1,c1)
+                                raw_seed = seeds[seed_row,seed_col]
+                                item = dict(raw_seed) if raw_seed else None
+                                if mode == "series":
+                                    item["source"] = str(seed["value"] + step*((row-r1)*(c2-c1+1)+col-c1))
+                                    item["kind"] = "number"
+                                elif item and typed(item)["kind"] == "formula":
+                                    item["source"] = copied_formula(item["source"], row-seed_row, col-seed_col)
+                                self.put(sheet, row, col, item)
                 elif kind == "move":
                     require(request.get("mode", "all") == "all", "UNSUPPORTED_PASTE_MODE", "Cut supports full paste only; use Copy for special paste")
                     r1, c1, r2, c2 = rectangle(request)
@@ -3171,6 +3265,7 @@ class Workbook(CellReader):
                     replacement = request.get("replacement")
                     require(isinstance(replacement, str), "INVALID_ARGUMENT", "Replacement must be text")
                     matches = self.matches(sheet, request, deadline=self.deadline, transactional=True)
+                    geometry.check_cell_targets(self.db, sheet, [(m["row"], m["col"]) for m in matches])
                     needle = request["needle"]
                     needle_bytes, replacement_bytes = len(needle.encode()), len(replacement.encode())
                     for match in matches:
@@ -3207,6 +3302,14 @@ class Workbook(CellReader):
                             from . import charts
                             require(charts.stored(self,key[1],key[2])==current,'HISTORY_CONFLICT','Undo chart changed',409)
                             charts.store(self,key[1],key[2],wanted)
+                        elif key[0]=='dh_object':
+                            from .metadata import presentation_needs_v10
+                            _,ns,sid,ident=key
+                            require(geometry.stored_object(self,ns,sid,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            need_v10=ns in (geometry.MERGE_NAMESPACE,geometry.SHEET_PROPS_NAMESPACE) or (ns=='presentation' and presentation_needs_v10(wanted))
+                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10)
+                            if ns==geometry.SHEET_PROPS_NAMESPACE:
+                                geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
                             self.put(*key, wanted)
@@ -3236,6 +3339,7 @@ class Workbook(CellReader):
                 elif kind == "sheet_delete":
                     target = self.sheet(request.get("sheet"))
                     require(self.db.execute("SELECT count(*) FROM sheets").fetchone()[0] > 1, "LAST_SHEET", "Cannot delete the last sheet")
+                    geometry.check_sheet_delete(self.db, target)
                     reference_report = self.delete_sheet(target)
                 else:
                     raise EngineError("UNSUPPORTED_OPERATION", f"Operation is not available: {kind}")
@@ -3264,10 +3368,10 @@ class Workbook(CellReader):
                 self.changes = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1] or key in self.table_schema_keys}
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
-                    upgraded = True
+                upgraded = self._upgraded_calc
                 if self._rehash and self.store is not None:
                     if structural or self.table_record_keys:
-                        touched_sheets = {key[0] for key in self.changes if key[0] not in ("table", "chart")}
+                        touched_sheets = {key[0] for key in self.changes if key[0] not in ("table", "chart", "dh_object")}
                         if large:
                             touched_sheets |= {sid for sid, _, _ in self.store.digests()}
                         elif sheet_structural:
@@ -3286,7 +3390,7 @@ class Workbook(CellReader):
                         by_block = {}
                         cell_changes = []
                         for key, (before, after) in self.changes.items():
-                            if key[0] in ("table", "chart"):
+                            if key[0] in ("table", "chart", "dh_object"):
                                 continue
                             cell_changes.append(key)
                             block_key = (key[0], (key[1] - 1) // BLOCK_ROWS)
@@ -3317,7 +3421,7 @@ class Workbook(CellReader):
                             for key in cell_changes:
                                 self.store.delete_formula(key)
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
-                result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in ('table','chart') for key in self.changes)+self.bulk_loaded,
+                result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in ('table','chart','dh_object') for key in self.changes)+self.bulk_loaded,
                           "changed_records":sum(key[0]=='table' for key in self.changes),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
                 result.update(reference_report)
                 if self.binding_notices:result["binding_notices"]=self.binding_notices
@@ -3327,12 +3431,14 @@ class Workbook(CellReader):
                 self.check_operation()
                 self.db.execute("COMMIT")
                 in_transaction = False
+                if self._hidden_rows_changed:
+                    self._hidden_rows_cache = {}
                 if structural or self.bulk_loaded:
                     self._spill_candidates = {}
                     self._spill_candidates_loaded = False
                 elif self._spill_candidates_loaded:
                     for key, (_before, after) in self.changes.items():
-                        if key[0] in ("table", "chart"):
+                        if key[0] in ("table", "chart", "dh_object"):
                             continue
                         sheet_id, r, c = key
                         sheet_map = self._spill_candidates.get(sheet_id)
@@ -3354,7 +3460,7 @@ class Workbook(CellReader):
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
                 else:
-                    committed_cell_keys = [key for key in self.changes if key[0] not in ("table", "chart")]
+                    committed_cell_keys = [key for key in self.changes if key[0] not in ("table", "chart", "dh_object")]
                     if self.bulk_loaded:
                         self._total_formulas = None
                     elif self._total_formulas is not None and committed_cell_keys:
@@ -3370,7 +3476,7 @@ class Workbook(CellReader):
                     }
                     self.session.on_commit(
                         committed_cell_keys,
-                        structural=False,
+                        structural=self._hidden_rows_changed,
                         spill_sheets=committed_spill_sheets,
                         clock=self.operation_clock,
                     )
@@ -3390,7 +3496,7 @@ class Workbook(CellReader):
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                 elif self.changes:
                     self.redo.clear()
-                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart'}.get(kind,kind.title()))
+                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','metadata_set':'Update view settings','metadata_delete':'Reset view settings'}.get(kind,kind.title()))
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
@@ -3480,6 +3586,8 @@ class Workbook(CellReader):
     def move_cells(self, sheet, rectangle, dest_row, dest_col):
         r1,c1,r2,c2=rectangle;dr,dc=dest_row-r1,dest_col-c1
         if dr==0 and dc==0:return {}
+        from . import geometry
+        moving_merges,staying_merges=geometry.check_move_merges(self.db,sheet,rectangle,dest_row,dest_col)
         sources={};source_bytes=0;formulas={};scan_bytes=0;marked=[]
         target_name=self.db.execute("SELECT name FROM sheets WHERE id=?",(sheet,)).fetchone()[0]
         sheet_order=[name for (name,) in self.db.execute("SELECT name FROM sheets ORDER BY position,id")]
@@ -3517,6 +3625,7 @@ class Workbook(CellReader):
             for key,item in formulas.items():self.put(*key,item)
             from .charts import adjust_move
             adjust_move(self,sheet,rectangle,dest_row,dest_col)
+            geometry.apply_move_merges(self,sheet,moving_merges,staying_merges,dr,dc)
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):
@@ -3627,6 +3736,8 @@ class Workbook(CellReader):
         count = integer(request.get("count", 1), 1, maximum-start+1, "count")
         delete = request["action"].endswith("_delete")
         end = start+count-1
+        from . import geometry
+        geometry.preflight_axis_structure(self.db, target, axis, start, count, delete)
         moved, formulas, payload_bytes, warnings, locations, marked = {}, {}, 0, 0, [], []
         with sql_deadline(self.db, self.deadline):
             # Axis is selected internally. Stream sources so long cells cannot
@@ -3719,6 +3830,8 @@ class Workbook(CellReader):
             integer(key.get("col"), c1, c2, "sort column")
             require(type(key.get("descending", False)) is bool, "INVALID_ARGUMENT", "Sort direction must be boolean")
         require(type(args.get("header", False)) is bool, "INVALID_ARGUMENT", "Header must be explicit boolean")
+        from . import geometry
+        geometry.check_list_sort(self.db, sheet, r1, c1, r2, c2, args.get("header", False), keys)
         first = r1 + int(args.get("header", False))
         rows, cache, cache_bytes = [], {}, 0
 

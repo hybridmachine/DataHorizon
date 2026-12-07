@@ -98,6 +98,7 @@ class Calculator:
         sheet_order=None,
         rng=None,
         prepare_spills=None,
+        is_row_hidden=None,
     ):
         # scan(sheet, r1, c1, r2, c2) yields (row, col, stored) for the stored cells of a rectangle in row, then column
         # order; without it a range is read one coordinate at a time. decode(stored) gives the item as read gives it,
@@ -107,6 +108,7 @@ class Calculator:
         self.decode = decode or (lambda stored: stored)
         self.clock = _default_clock() if clock is None else clock
         self.sheet_order = sheet_order
+        self.is_row_hidden = is_row_hidden
         self.rng = rng if rng is not None else random.Random()
         self._prepare_spills = prepare_spills
         self._spills_prepared_sheets: set[str] = set()
