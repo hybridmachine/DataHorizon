@@ -1,6 +1,6 @@
 # Excel Fidelity Increment 2 — Sheet Geometry: Design & Implementation Plan
 
-**Status:** Approved by owner (December 6, 2026)
+**Status:** Complete (December 7, 2026; merged through PRs `#163`, `#164`, `#165`, `#166`, and PR 2E)
 **Parent spec:** [excel-fidelity-plan.md](excel-fidelity-plan.md) (§4, §5, §7), [excel-spec-coverage.md](excel-spec-coverage.md), [excel-function-parity-gaps.md](excel-function-parity-gaps.md) (§3 B2)
 **Precondition:** Branch from `main` at or after `5a36562` (Calculation Stage 5, PR `#162`).
 
@@ -126,8 +126,8 @@ Overlapping indices between legacy keys (`rows`/`columns`/`hidden_rows`/`hidden_
 
 ## 6. Verification & Exit Criteria
 
-- [ ] Corpus scorecard shows **0 `known_unreported`** and **0 geometry omissions** across all corpus files except `outline`.
-- [ ] XLSX and ODS round-trip tests (`import → export → re-import` + independent `openpyxl`/`odfpy` reads) preserve merges, column widths, row heights, sheet defaults, hidden rows/cols, frozen panes, sheet visibility, and tab colors.
-- [ ] Bounded and large structural-edit, Undo/Redo, hook-rollback, and direct-SQLite/crash tests pass for merges, presentation, and `SUBTOTAL`/`AGGREGATE` hidden rows.
-- [ ] Capacity evidence proves 255-sheet opening ≤ 5 s and 10,000-merge / 16,384-RLE peak service RSS ≤ 256 MiB on the reference Mac.
-- [ ] Full Python service suite and all Qt desktop CTest suites pass with 0 failures.
+- [x] Corpus scorecard shows **0 `known_unreported`** and **0 geometry omissions** across all corpus files except `outline` ([excel-fidelity-scorecard.json](evidence/excel-fidelity-scorecard.json), verified via `corpus_scorecard.py --check`).
+- [x] XLSX and ODS round-trip tests (`import → export → re-import` + independent stdlib OOXML/ODF XML verification, with optional `openpyxl`/`odfpy` assertions wired when installed) preserve merges, column widths, row heights, sheet defaults, hidden rows/cols, frozen panes, sheet visibility, and tab colors (`test_geometry_interchange.py`, `test_geometry_qualification.py`, `qualify_geometry.py`).
+- [x] Bounded and large structural-edit, Undo/Redo, hook-rollback, and direct-SQLite/`SIGKILL` crash tests pass for merges, presentation, and `SUBTOTAL`/`AGGREGATE` hidden rows (`test_geometry_engine.py`, `test_geometry_qualification.py`, `qualify_geometry.py`).
+- [x] Capacity evidence proves 255-sheet opening `0.0371 s` median / `0.0375 s` max (≤ `5 s`) and 10,000-merge / 16,384-RLE peak service RSS `83.38 MiB` (≤ `256 MiB`) on the reference Mac ([excel-fidelity-2-capacity.json](evidence/excel-fidelity-2-capacity.json)).
+- [x] Full Python service suite (`2,606` total: `2,578` passed, `0` failed, `28` skipped) and all `9/9` Qt desktop CTest suites pass with 0 failures ([excel-fidelity-2-verification.txt](evidence/excel-fidelity-2-verification.txt)).

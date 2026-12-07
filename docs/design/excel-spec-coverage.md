@@ -40,12 +40,12 @@ by this check (listed at the end of plan section 14).
 
 | Element | Clause | Holds | Status | Report entry | Owner |
 | --- | --- | --- | --- | --- | --- |
-| `sheetPr` | §18.3.1.82 | Tab colour, outline summary positions, fit-to-page flag, code name | reported (tab colour, fit to page); no content otherwise | `sheet.feature` `tab_colour`, `page_setup` | 2 (tab colour); NG print setup |
+| `sheetPr` | §18.3.1.82 | Tab colour, outline summary positions, fit-to-page flag, code name | **tab colour imported/exported** (theme, indexed, tint & RGB via `xlsx_colors.py`); fit-to-page reported (`page_setup`); no content otherwise | `sheet.feature` `page_setup`, `tab_colour` (only if unresolvable/invalid) | 2 (**implemented**, tab colour); NG print setup |
 | `dimension` | §18.3.1.35 | The used range, derived from the cells | no content | — | — |
-| `sheetViews` / `sheetView` / `pane` / `selection` | §18.3.1.88 | Window view: gridlines, zoom, right-to-left, frozen or split panes, selection | reported when a pane or non-default view state is present; selection is no content | `frozen_panes`, `split_panes`, `sheet_view` | 2 (frozen panes); **Call** NG (split panes, zoom, gridlines, right-to-left) |
-| `sheetFormatPr` | §18.3.1.81 | Default row height and column width, zero-height rows | the default column width is used to judge column widths; reported only when the default row height is marked custom or rows are hidden by default | `sheet_format_defaults` | 2 |
-| `cols` / `col` | §18.3.1.17 | Column widths, hidden columns, outline level, column default style | reported per column: a width only when marked custom or more than 0.1 character from the default width (from `sheetFormatPr`, else the most common width) | `column_widths`, `hidden_rows_columns`, `outline`, `row_column_styles` | 2 (sizes, hidden, outline as hidden); 3 (default style) |
-| `sheetData` / `row` | §18.3.1.80, §18.3.1.73 | Rows and cells; row height, hidden, outline level, row default style | cells imported; row attributes reported per row (a height only when marked custom) | `row_heights`, `hidden_rows_columns`, `outline`, `row_column_styles` | 2, 3 |
+| `sheetViews` / `sheetView` / `pane` / `selection` | §18.3.1.88 | Window view: gridlines, zoom, right-to-left, frozen or split panes, selection | **frozen panes imported/exported** (clamped above 64×26); split panes and non-default view state reported; selection is no content | `sheet.geometry` `frozen_panes_clamped` (when >64×26); `sheet.feature` `split_panes`, `sheet_view` | 2 (**implemented**, frozen panes); **Call** NG (split panes, zoom, gridlines, right-to-left) |
+| `sheetFormatPr` | §18.3.1.81 | Default row height and column width, zero-height rows | **default row height & column width imported/exported** onto native `presentation` (zero-height default still reported) | `sheet.geometry` `row_height_clamped` / `column_width_clamped` (when outside bounds); `sheet.feature` `sheet_format_defaults` (only for `zeroHeight`) | 2 (**implemented**) |
+| `cols` / `col` | §18.3.1.17 | Column widths, hidden columns, outline level, column default style | **column widths & hidden columns imported/exported** as RLE `presentation` ranges (collapsed outline columns import as hidden); `outline` and column default style reported | `sheet.geometry` `column_width_clamped`, `size_ranges_limit_exceeded`, `hidden_ranges_limit_exceeded` (when clamped/over cap); `sheet.feature` `outline`, `row_column_styles` | 2 (**implemented**: sizes, hidden, outline as hidden); 3 (default style) |
+| `sheetData` / `row` | §18.3.1.80, §18.3.1.73 | Rows and cells; row height, hidden, outline level, row default style | **cells, custom row heights & hidden rows imported/exported** as RLE `presentation` ranges (collapsed outline rows import as hidden); `outline` and row default style reported | `sheet.geometry` `row_height_clamped`, `size_ranges_limit_exceeded`, `hidden_ranges_limit_exceeded` (when clamped/over cap); `sheet.feature` `outline`, `row_column_styles` | 2 (**implemented**), 3 |
 | `sheetCalcPr` | §18.3.1.79 | Full recalculation on load | no content (DataHorizon recalculates) | — | — |
 | `sheetProtection` | §18.3.1.85 | Sheet protection flags and password hash | reported when protection is on | `sheet_protection` | NG protection |
 | `protectedRanges` | §18.3.1.72 | Ranges editable under protection | reported | `protected_ranges` | NG protection |
@@ -54,7 +54,7 @@ by this check (listed at the end of plan section 14).
 | `sortState` | §18.3.1.92 | The last sort's keys | reported | `sort_state` | **Call** NG (sort is an operation, not stored state) |
 | `dataConsolidate` | §18.3.1.29 | Consolidation settings | reported | `data_consolidation` | **Call** NG (what-if tools) |
 | `customSheetViews` | §18.3.1.27 | Named custom views | reported | `custom_views` | **Call** NG (view state) |
-| `mergeCells` / `mergeCell` | §18.3.1.55 | Merged ranges | reported per range | `merged_cells` | 2 |
+| `mergeCells` / `mergeCell` | §18.3.1.55 | Merged ranges | **imported/exported** natively (`dh_objects(merges, ranges)`); invalid, overlapping, or over-cap ranges reported | `sheet.geometry` `invalid_merge_range`, `overlapping_merge_range`, `merges_limit_exceeded` (only when invalid/over cap) | 2 (**implemented**) |
 | `phoneticPr` | §18.4.3 | Settings for phonetic guides | no content (the guides themselves are reported) | — | — |
 | `conditionalFormatting` / `cfRule` | §18.3.1.18 | Conditional format rules | reported per rule | `conditional_formatting` | 7 |
 | `dataValidations` / `dataValidation` | §18.3.1.33 | Validation rules | reported per rule | `data_validation` | 6 |
@@ -89,7 +89,7 @@ by this check (listed at the end of plan section 14).
 | `workbookPr` | §18.2.28 | 1900/1904 date system, code name, defaults | date system imported; rest no content | — | — |
 | `workbookProtection` | §18.2.29 | Structure, window and revision locks | reported when a lock is on | `workbook_protection` | NG protection |
 | `bookViews` | §18.2.1 | Window positions, active tab | no content (view state) | — | — |
-| `sheets` / `sheet` | §18.2.20 | Sheet names, order, visibility | names and order imported; hidden and very hidden reported, with the sheets as samples | `hidden_sheets` | 2 |
+| `sheets` / `sheet` | §18.2.20 | Sheet names, order, visibility | **names, order & visibility imported/exported** (`visible`/`hidden`); `veryHidden` maps to `hidden` and all-hidden promotes sheet 1 | `sheet.geometry` `very_hidden_sheet`, `all_sheets_hidden` (only when converted) | 2 (**implemented**) |
 | `functionGroups` | §18.2.15 | Macro function categories | reported | `function_groups` | NG VBA and macro sheets |
 | `externalReferences` | §18.2.9 | Links to other workbooks | reported per link; formulas that use them are kept and reported | `external_references`; `formula.external_reference` | NG external links |
 | `definedNames` / `definedName` | §18.2.6 | Workbook and sheet-scoped names, print areas | reported per name; formulas that use names are kept and reported | `defined_names`; `formula.name` | 8a |
@@ -191,28 +191,28 @@ by this check (listed at the end of plan section 14).
 
 ## ODS counterparts
 
-The ODS readers report the same feature ids where OpenDocument has the feature:
-spanned and covered cells (`merged_cells`), column styles whose width differs
-from the sheet's most common width (`column_widths`), row styles with a custom
-height (`row_heights`), collapsed or filtered rows and columns
-(`hidden_rows_columns`), row and column groups (`outline`), column default cell
+The ODS readers import and export all Increment 2 sheet geometry natively
+(spanned/covered merged ranges, column widths, row heights, sheet defaults,
+collapsed/hidden rows and columns, frozen panes from `settings.xml`, hidden
+tables via `table:display="false"`, and sheet tab colours via
+`table:tab-color` / `settings.xml` `TabColor`), reporting conversions or
+clamping under `sheet.geometry`, invalid tab colours as `sheet.feature`
+`tab_colour`, and unreadable `settings.xml` as `workbook.feature`
+`view_settings_unreadable`. Unsupported ODS features still produce the same
+omission feature ids: row and column groups (`outline`), column default cell
 styles other than `Default` (`row_column_styles`), content validations used by
 the sheet's cells (`data_validation`, counted per validation), annotations
 (`comments`), links in cell text (`hyperlinks`), styled spans in cell text
 (`rich_text`), LibreOffice conditional formats or, without them, cell styles
 with `style:map` conditions (`conditional_formatting`), filtered database ranges
 (`auto_filter`), protected tables (`sheet_protection`), print ranges
-(`page_setup`), shapes and frames (`drawings`), scenarios, form controls; and for
-the workbook: named ranges and expressions (`defined_names`), DDE links and
-linked sheets (`external_references`), tables whose style hides them
-(`hidden_sheets`), structure protection (`workbook_protection`), iteration and
+(`page_setup`), shapes and frames (`drawings`), scenarios, form controls, split
+panes (`split_panes`); and for the workbook: named ranges and expressions
+(`defined_names`), DDE links and linked sheets (`external_references`),
+structure protection (`workbook_protection`), iteration and
 precision-as-shown (`calculation_settings`), tracked changes, label ranges,
 consolidation, data pilot tables (`pivot_tables`), embedded objects and Basic
-macros (`macros`). Frozen and split panes are read from `settings.xml`; an
-unreadable `settings.xml` skips that detection and is reported
-(`view_settings_unreadable`). A spanning cell repeated across columns counts once
-per repeat. Not
-detected in ODS: sheet tab colour and page styles (master pages with headers
-and footers), because LibreOffice writes view and page defaults in every file
-and telling a chosen value from its default needs a reference to the producing
-application's defaults; both are listed for the owner in plan section 14.
+macros (`macros`). Not detected in ODS: page styles (master pages with headers
+and footers), because LibreOffice writes page defaults in every file and
+telling a chosen value from its default needs a reference to the producing
+application's defaults (listed for the owner in plan section 14).

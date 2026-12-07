@@ -1,0 +1,202 @@
+{
+  "increment": "excel-fidelity-2",
+  "timestamp_utc": "2026-12-07T18:13:35+00:00",
+  "host": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.10",
+    "sqlite": "3.54.1",
+    "os_cache": "warm/uncontrolled"
+  },
+  "budgets": {
+    "opening_seconds": 5,
+    "service_memory_bytes": 268435456,
+    "service_memory_mib": 256.0
+  },
+  "workloads": {
+    "sheets_255_opening": {
+      "fixture": {
+        "sheets": 255,
+        "hidden_sheets": 25,
+        "merges_total": 2550,
+        "dh_objects_count": 765,
+        "file_bytes": 344064
+      },
+      "repeats": [
+        {
+          "repeat": 1,
+          "start_load": [
+            2.338,
+            2.617,
+            3.064
+          ],
+          "open_s": 0.0375,
+          "read_geometry_ms": 5.91,
+          "service_lifetime_peak_rss_bytes": 44498944,
+          "service_lifetime_peak_rss_mib": 42.44
+        },
+        {
+          "repeat": 2,
+          "start_load": [
+            2.338,
+            2.617,
+            3.064
+          ],
+          "open_s": 0.0371,
+          "read_geometry_ms": 7.03,
+          "service_lifetime_peak_rss_bytes": 44531712,
+          "service_lifetime_peak_rss_mib": 42.47
+        },
+        {
+          "repeat": 3,
+          "start_load": [
+            2.338,
+            2.617,
+            3.064
+          ],
+          "open_s": 0.034,
+          "read_geometry_ms": 4.38,
+          "service_lifetime_peak_rss_bytes": 44695552,
+          "service_lifetime_peak_rss_mib": 42.62
+        }
+      ],
+      "summary": {
+        "open_s_median": 0.0371,
+        "open_s_max": 0.0375,
+        "peak_rss_mib_max": 42.62
+      }
+    },
+    "max_bounds_10k_merges_16k_rle": {
+      "fixture": {
+        "merges_count": 10000,
+        "merges_payload_bytes": 151912,
+        "row_ranges_count": 16384,
+        "hidden_row_ranges_count": 16384,
+        "column_ranges_count": 256,
+        "total_rle_intervals": 33024,
+        "presentation_payload_bytes": 489302,
+        "frozen_rows": 64,
+        "frozen_columns": 26,
+        "file_bytes": 786432
+      },
+      "repeats": [
+        {
+          "repeat": 1,
+          "start_load": [
+            2.311,
+            2.606,
+            3.058
+          ],
+          "open_s": 0.0925,
+          "read_merges_ms": 28.32,
+          "read_presentation_ms": 36.33,
+          "calc_subtotal_ms": 1.87,
+          "unmerge_remerge_undo_ms": 155.47,
+          "rows_insert_shift_ms": 299.42,
+          "service_lifetime_peak_rss_bytes": 86835200,
+          "service_lifetime_peak_rss_mib": 82.81
+        },
+        {
+          "repeat": 2,
+          "start_load": [
+            2.311,
+            2.606,
+            3.058
+          ],
+          "open_s": 0.1015,
+          "read_merges_ms": 14.37,
+          "read_presentation_ms": 63.28,
+          "calc_subtotal_ms": 1.92,
+          "unmerge_remerge_undo_ms": 192.59,
+          "rows_insert_shift_ms": 306.66,
+          "service_lifetime_peak_rss_bytes": 87425024,
+          "service_lifetime_peak_rss_mib": 83.38
+        },
+        {
+          "repeat": 3,
+          "start_load": [
+            2.311,
+            2.606,
+            3.058
+          ],
+          "open_s": 0.0956,
+          "read_merges_ms": 22.71,
+          "read_presentation_ms": 45.91,
+          "calc_subtotal_ms": 2.02,
+          "unmerge_remerge_undo_ms": 208.77,
+          "rows_insert_shift_ms": 302.89,
+          "service_lifetime_peak_rss_bytes": 86802432,
+          "service_lifetime_peak_rss_mib": 82.78
+        }
+      ],
+      "summary": {
+        "open_s_median": 0.0956,
+        "open_s_max": 0.1015,
+        "read_merges_ms_median": 22.71,
+        "read_presentation_ms_median": 45.91,
+        "calc_subtotal_ms_median": 1.92,
+        "unmerge_remerge_undo_ms_median": 192.59,
+        "rows_insert_shift_ms_median": 302.89,
+        "peak_rss_mib_max": 83.38
+      }
+    },
+    "direct_sqlite_geometry_coherence": {
+      "passed": true,
+      "covered_cell_preserved_inert": true,
+      "subtotal_before_direct_hide": 100,
+      "subtotal_after_direct_hide": 50,
+      "aggregate_after_direct_hide": 50,
+      "peak_rss_bytes": 43843584,
+      "peak_rss_mib": 41.81
+    },
+    "sigkill_crash_safety": {
+      "passed": true,
+      "reopen_s": 0.0112,
+      "subtotal_after_recovery": 50,
+      "victim_peak_rss_bytes": 43663360,
+      "victim_peak_rss_mib": 41.64,
+      "recovery_peak_rss_bytes": 43499520,
+      "recovery_peak_rss_mib": 41.48
+    },
+    "roundtrip_xlsx_ods_fidelity": {
+      "passed": true,
+      "formats": {
+        "xlsx": {
+          "xml_verified": true,
+          "openpyxl_verified": false,
+          "merges": [
+            "A1:C1",
+            "D2:E3"
+          ],
+          "report_entries": 0,
+          "reimport_subtotal": 150,
+          "roundtrip_passed": true,
+          "streaming_xml_verified": true,
+          "streaming_roundtrip_passed": true
+        },
+        "ods": {
+          "xml_verified": true,
+          "odfpy_verified": false,
+          "report_entries": 0,
+          "reimport_subtotal": 150,
+          "roundtrip_passed": true,
+          "streaming_xml_verified": true,
+          "streaming_roundtrip_passed": true
+        }
+      },
+      "peak_rss_bytes": 45662208,
+      "peak_rss_mib": 43.55
+    }
+  },
+  "overall_peak_rss_bytes": 87425024,
+  "overall_peak_rss_mib": 83.38,
+  "gates": {
+    "sheets_255_open_within_5s": true,
+    "max_bounds_open_within_5s": true,
+    "peak_service_rss_within_256_mib": true,
+    "direct_sqlite_passed": true,
+    "sigkill_crash_passed": true,
+    "roundtrip_xlsx_ods_passed": true
+  },
+  "passed": true
+}

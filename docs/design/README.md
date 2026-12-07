@@ -106,7 +106,8 @@ applications, and AI agents through REST.
 | [Excel function parity swarm design](excel-function-parity-design.md) | Wave-based, conflict-free agent swarm design for all 442 functions: self-registering `service/datahorizon/formulas/` package contracts, parser/evaluator extensions, disjoint file ownership matrix, edge-case specs, ready-to-use worker briefs, and phase merge gates |
 | [Excel function parity gaps & caveats](excel-function-parity-gaps.md) | Structured owner discussion document for the 37 unmatched ("Cannot Match") Excel functions across 10 groups and 10 caveated/dependency-gated implemented groups |
 | [Excel fidelity increment 1 plan](excel-fidelity-increment-1-plan.md) | Task-level plan for import foundations: degrade instead of block, reference scanner, large staged import/export, clients, corpus and limits |
-| [Excel fidelity increment 2 plan](excel-fidelity-increment-2-plan.md) | Approved design and task-level plan for sheet geometry (native format v10): merged cells, row/column sizes & defaults, hidden rows/cols & `SUBTOTAL`/`AGGREGATE` wiring, frozen panes, sheet visibility & tab colors, XLSX/ODS round-trip, and Qt desktop authoring |
+| [Excel fidelity increment 2 plan](excel-fidelity-increment-2-plan.md) | Completed design and execution plan for sheet geometry (native format v10, PRs `#163`–`#166` & PR 2E): merged cells, row/column sizes & defaults, hidden rows/cols & `SUBTOTAL`/`AGGREGATE` wiring, frozen panes (`64×26`), sheet visibility & tab colors, XLSX/ODS round-trip, and Qt desktop authoring |
+| [Increment 2 verification](evidence/excel-fidelity-2-verification.txt) | Commands and results of the Increment 2 qualification run; capacity, direct-SQLite, `SIGKILL`, and XLSX/ODS round-trip evidence in [excel-fidelity-2-capacity.json](evidence/excel-fidelity-2-capacity.json), corpus in [excel-fidelity-scorecard.json](evidence/excel-fidelity-scorecard.json) |
 | [Large structural edits](excel-fidelity-increment-9-plan.md) | November 17 project review, implementation contract and million-cell qualification for the six operations in Excel fidelity increment 9 |
 | [SpreadsheetML specification coverage](excel-spec-coverage.md) | Every worksheet/workbook element, cell and formula attribute, style construct and related part, with today's status, report entry and owning increment |
 | [Increment 1 verification](evidence/excel-fidelity-1-verification.txt) | Commands, commit and results of the final increment 1 run; capacity in [excel-fidelity-1-capacity.json](evidence/excel-fidelity-1-capacity.json), corpus in [excel-fidelity-scorecard.json](evidence/excel-fidelity-scorecard.json) |
@@ -119,7 +120,7 @@ applications, and AI agents through REST.
 | [Formula editing and coverage](formula-next-ten.md) | Authorized ten tasks after PR #54 |
 | [M3–M5 completion increments](m3-m5-next-ten.md) | Dependency/calculation, structural hooks, portable lists and qualification |
 | [Date and time increments](date-time-next-ten.md) | Native types, UTC clock, arithmetic and CSV/XLSX/ODS date tiers |
-| [Native formats v1–v9](native-format-v1.md) | Actual development schema (including v9 derived calculation store) and callback-free direct SQLite access |
+| [Native formats v1–v10](native-format-v1.md) | Actual development schema (including v9 derived calculation store and v10 sheet geometry in `dh_objects`) and callback-free direct SQLite access |
 | [Compatibility tier 0](compatibility-v0.md) | Implemented formulas, formatting, interchange and editing limits |
 | [Architecture](architecture.md) | Components, execution paths, transactions, external edits, and recovery |
 | [Data model](data-model.md) | Proposed sheets/tables/views model, identity, types, formulas, and native storage |
