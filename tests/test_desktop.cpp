@@ -14,6 +14,7 @@
 #include "queryworkbench.h"
 #include "conversionreportview.h"
 #include "restclient.h"
+#include "viewportcalculations.h"
 #include "chartlayer.h"
 #include <QHeaderView>
 #include <QScrollBar>
@@ -82,6 +83,8 @@ class ViewportCalculationServer : public QTcpServer {
 public:
     struct Job {QJsonObject request;QString status="running";double value=2;bool wrongState=false;};
     QList<Job> jobs;QList<QPointer<QTcpSocket>> admissions;QJsonArray ranges;int cancellations=0,releases=0;bool completeOnCancel=false,holdAdmissions=false,loseAdmissionReply=false;
+    bool rangeResolved=false,rangeError=false,rangeWrongState=false,holdRanges=false;double rangeValue=2;quint64 rangeCalcGeneration=1;QString rangeErrorText="Calculation failed";
+    QList<QPair<QPointer<QTcpSocket>,QJsonObject>> heldRanges;
     ViewportCalculationServer() {
         listen(QHostAddress::LocalHost);
         connect(this,&QTcpServer::newConnection,this,[this]{
@@ -94,8 +97,9 @@ public:
                 const auto path=QString::fromLatin1(bytes.left(bytes.indexOf("\r\n")).split(' ')[1]);
                 const auto body=QJsonDocument::fromJson(bytes.mid(end+4)).object();
                 if(path.endsWith("/range")) {
-                    ranges.append(body);auto cell=input(body);cell["calculation"]="pending";cell["display"]="…";cell["value"]=QJsonValue::Null;
-                    send(socket,{{"state",body.value("expected_state").toString("state")},{"sheet",body["sheet"]},{"cells",QJsonArray{cell}}});return;
+                    ranges.append(body);
+                    if(holdRanges) { heldRanges.append({socket,body}); return; }
+                    sendRange(socket,body);return;
                 }
                 if(path.endsWith("/calculation/jobs")){
                     // Qt 6.8 may retransmit a buffered POST after the peer closes
@@ -114,6 +118,23 @@ public:
         });
     }
     QString url() const {return "http://127.0.0.1:"+QString::number(serverPort());}
+    void sendRange(QTcpSocket *socket,const QJsonObject &body) {
+        if(!socket)return;
+        auto cell=input(body);
+        if(rangeError) {
+            cell["calculation"]="error";cell["display"]="#LIMIT!";cell["value"]=QJsonValue::Null;cell["error"]=rangeErrorText;
+        } else if(rangeResolved) {
+            cell["calculation"]="current";cell["display"]=QString::number(rangeValue);cell["value"]=rangeValue;
+        } else {
+            cell["calculation"]="pending";cell["display"]="…";cell["value"]=QJsonValue::Null;
+        }
+        const QString st=rangeWrongState?QStringLiteral("other"):body.value("expected_state").toString("state");
+        send(socket,{{"state",st},{"sheet",body["sheet"]},{"calculation_generation",qint64(rangeCalcGeneration)},{"cells",QJsonArray{cell}}});
+    }
+    void releaseHeldRanges() {
+        auto pending=std::exchange(heldRanges,{});
+        for(const auto &entry:pending)sendRange(entry.first,entry.second);
+    }
     void complete(int i,double value) {jobs[i].status="completed";jobs[i].value=value;}
     void acknowledge(int i) {if(admissions[i])send(admissions[i],reply(i));}
 private:
@@ -729,15 +750,21 @@ private slots:
         ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
         model.bind("book","sheet","state",true);model.setProjection({9,19});const auto cell=model.index(0,0);
         QCOMPARE(model.data(cell,Qt::AccessibleTextRole).toString(),QString("A10: Loading cell"));
-        QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(cell),3000);
+        QCOMPARE(server.jobs.size(),0);
         QCOMPARE(model.data(cell,Qt::AccessibleTextRole).toString(),QString("A10: Calculating stored formula; input retained"));
-        server.complete(0,2);QTRY_COMPARE_WITH_TIMEOUT(model.data(cell,Qt::AccessibleTextRole).toString(),QString("A10: 2"),3000);
+        server.rangeResolved=true;server.rangeValue=2;server.rangeCalcGeneration=2;
+        model.refreshPendingVisibleTiles(2);
+        QTRY_COMPARE_WITH_TIMEOUT(model.data(cell,Qt::AccessibleTextRole).toString(),QString("A10: 2"),3000);
         QCOMPARE(model.data(cell,Qt::AccessibleDescriptionRole),model.data(cell,Qt::AccessibleTextRole));
     }
     void accessibleCellFailureAndReadDialogRetainInputs() {
-        ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);server.jobs[0].status="failed";
-        QTRY_VERIFY_WITH_TIMEOUT(model.data(model.index(0,0),Qt::AccessibleTextRole).toString().contains("Unavailable"),3000);
+        ViewportCalculationServer server;server.rangeError=true;server.rangeErrorText="Calculation budget exceeded";
+        RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
+        model.bind("book","sheet","state",false);model.data(model.index(0,0));
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(model.index(0,0)),3000);
+        QCOMPARE(server.jobs.size(),0);
+        QVERIFY(model.data(model.index(0,0),Qt::AccessibleTextRole).toString().contains("#LIMIT!"));
         QVERIFY(model.data(model.index(0,0),Qt::AccessibleTextRole).toString().contains("Input retained"));
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
         QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("accessible.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
@@ -790,61 +817,74 @@ private slots:
     }
     void viewportCalculationsPublishCurrentResultsWithoutChangingSources() {
         ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
+        QSignalSpy pending(&model,&SheetModel::pendingTilesObserved);
         model.bind("book","sheet","state",false);const auto cell=model.index(0,0);model.data(cell);
-        QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);QCOMPARE(model.data(cell).toString(),QString("…"));
-        QVERIFY(model.flags(cell).testFlag(Qt::ItemIsEditable));QCOMPARE(server.ranges.first().toObject()["calculation"].toString(),QString("cached"));
-        server.complete(0,2);QTRY_COMPARE_WITH_TIMEOUT(model.data(cell).toString(),QString("2"),3000);
-        QCOMPARE(model.cell(cell)["source"].toString(),QString("=1+1"));QTRY_COMPARE_WITH_TIMEOUT(server.releases,1,3000);
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(cell),3000);
+        QCOMPARE(server.jobs.size(),0);QVERIFY(pending.count()>=1);
+        QCOMPARE(model.data(cell).toString(),QString("…"));
+        QVERIFY(model.flags(cell).testFlag(Qt::ItemIsEditable));
+        QCOMPARE(server.ranges.first().toObject()["calculation"].toString(),QString("cached"));
+        server.rangeResolved=true;server.rangeValue=2;server.rangeCalcGeneration=2;
+        model.refreshPendingVisibleTiles(2);
+        QTRY_COMPARE_WITH_TIMEOUT(model.data(cell).toString(),QString("2"),3000);
+        QCOMPARE(model.cell(cell)["source"].toString(),QString("=1+1"));
+        QCOMPARE(server.jobs.size(),0);
     }
     void viewportCalculationsDiscardCompletionAfterRebind() {
-        ViewportCalculationServer server;server.completeOnCancel=true;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),2,3000);
-        QCOMPARE(server.cancellations,1);QCOMPARE(model.data(model.index(0,0)).toString(),QString("…"));
-        server.complete(1,8);QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("8"),3000);
-    }
-    void viewportCancellationWaitsForTheCapturedAdmission() {
-        ViewportCalculationServer server;server.holdAdmissions=true;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTest::qWait(50);QCOMPARE(server.cancellations,0);
-        server.acknowledge(0);QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),2,3000);QCOMPARE(server.cancellations,1);
-        server.complete(1,8);server.acknowledge(1);QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("8"),3000);
+        ViewportCalculationServer server;server.holdRanges=true;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
+        model.bind("book","sheet","state",false);model.data(model.index(0,0));
+        QTRY_COMPARE_WITH_TIMEOUT(server.heldRanges.size(),1,3000);
+        // Rebind while the first /range reply is still in flight; releasing it with value 99 must be discarded.
+        model.bind("book","sheet2","state",false);
+        server.rangeResolved=true;server.rangeValue=99;server.rangeCalcGeneration=2;
+        server.releaseHeldRanges();
+        QTest::qWait(50);
+        QVERIFY(!model.loaded(model.index(0,0)));
+        server.holdRanges=false;server.rangeResolved=false;server.rangeCalcGeneration=1;
+        model.data(model.index(0,0));
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(model.index(0,0)),3000);
+        QCOMPARE(model.data(model.index(0,0)).toString(),QString("…"));
+        server.rangeResolved=true;server.rangeValue=8;server.rangeCalcGeneration=2;
+        model.refreshPendingVisibleTiles(2);
+        QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("8"),3000);
+        QCOMPARE(server.jobs.size(),0);
     }
     void staleViewportSnapshotRequestsAnExternalRefresh() {
-        ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);QSignalSpy refresh(&model,&SheetModel::externalChange);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);server.jobs[0].status="stale";
-        QTRY_COMPARE_WITH_TIMEOUT(refresh.count(),1,3000);QVERIFY(model.data(model.index(0,0)).toString()!=QString("99"));
-    }
-    void viewportCalculationReconcilesLostStartReplyWithoutCreatingAgain() {
-        ViewportCalculationServer server;server.loseAdmissionReply=true;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);server.complete(0,2);
-        QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("2"),3000);QCOMPARE(server.jobs.size(),1);QTRY_COMPARE_WITH_TIMEOUT(server.releases,1,3000);
-    }
-    void viewportCalculationsCancelTilesThatLeaveVisiblePanes() {
-        ViewportCalculationServer server;server.completeOnCancel=true;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",false);model.setVisibleRanges({QRect(0,0,1,1)});model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);
-        model.setVisibleRanges({QRect(0,64,1,1)});model.data(model.index(64,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),2,3000);
-        QCOMPARE(server.cancellations,1);QVERIFY(model.data(model.index(0,0)).toString()!=QString("99"));
-        server.complete(1,8);QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(64,0)).toString(),QString("8"),3000);
+        ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
+        QSignalSpy refresh(&model,&SheetModel::externalChange);
+        model.bind("book","sheet","state",false);model.data(model.index(0,0));
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(model.index(0,0)),3000);
+        server.rangeWrongState=true;server.rangeResolved=true;server.rangeValue=99;server.rangeCalcGeneration=2;
+        model.refreshPendingVisibleTiles(2);
+        QTRY_COMPARE_WITH_TIMEOUT(refresh.count(),1,3000);
+        QVERIFY(model.data(model.index(0,0)).toString()!=QString("99"));
     }
     void viewportCalculationsKeepProjectedSourceCoordinates() {
         ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",true);model.setProjection({9,19});model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);
-        QCOMPARE(server.jobs[0].request["rows"].toArray(),QJsonArray({10,20}));server.complete(0,2);
-        QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("2"),3000);QCOMPARE(model.sourceRow(0),9);
-    }
-    void viewportCalculationFailureIsVisibleWithoutFreshReadFallback() {
-        ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");SheetModel model(&client,nullptr,128,32);QSignalSpy issues(&model,&SheetModel::issue);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(server.jobs.size(),1,3000);server.jobs[0].status="failed";
-        QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("Unavailable"),3000);QCOMPARE(issues.count(),1);QCOMPARE(server.ranges.size(),1);
-        QCOMPARE(model.cell(model.index(0,0))["source"].toString(),QString("=1+1"));
+        model.bind("book","sheet","state",true);model.setProjection({9,19});model.data(model.index(0,0));
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(model.index(0,0)),3000);
+        QCOMPARE(server.ranges.first().toObject()["rows"].toArray(),QJsonArray({10,20}));
+        server.rangeResolved=true;server.rangeValue=2;server.rangeCalcGeneration=2;
+        model.refreshPendingVisibleTiles(2);
+        QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("2"),3000);
+        QCOMPARE(model.sourceRow(0),9);
+        QCOMPARE(server.jobs.size(),0);
     }
     void viewportCalculationRejectsWrongStateAndServiceReplies() {
-        ViewportCalculationServer oldServer,newServer;RestClient client;client.configure(oldServer.url(),"test");SheetModel model(&client,nullptr,128,32);
-        model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(oldServer.jobs.size(),1,3000);
-        client.configure(newServer.url(),"new");model.bind("book","sheet","state",false);model.data(model.index(0,0));QTRY_COMPARE_WITH_TIMEOUT(newServer.jobs.size(),1,3000);
-        oldServer.complete(0,99);newServer.jobs[0].wrongState=true;newServer.complete(0,2);
-        QTRY_COMPARE_WITH_TIMEOUT(model.data(model.index(0,0)).toString(),QString("Unavailable"),3000);QTRY_COMPARE_WITH_TIMEOUT(newServer.releases,1,3000);
+        ViewportCalculationServer oldServer,newServer;oldServer.holdRanges=true;RestClient client;client.configure(oldServer.url(),"test");SheetModel model(&client,nullptr,128,32);
+        QSignalSpy refresh(&model,&SheetModel::externalChange);
+        model.bind("book","sheet","state",false);model.data(model.index(0,0));
+        QTRY_COMPARE_WITH_TIMEOUT(oldServer.heldRanges.size(),1,3000);
+        // Reconfigure to a new service while oldServer's /range reply is in flight; old reply must be dropped.
+        client.configure(newServer.url(),"new");
+        oldServer.rangeResolved=true;oldServer.rangeValue=77;oldServer.releaseHeldRanges();
+        QTest::qWait(50);
+        QVERIFY(!model.loaded(model.index(0,0)));
+        QCOMPARE(refresh.count(),0);
+        newServer.rangeWrongState=true;
+        model.bind("book","sheet","state",false);model.data(model.index(0,0));
+        QTRY_COMPARE_WITH_TIMEOUT(refresh.count(),1,3000);
+        QCOMPARE(oldServer.jobs.size(),0);QCOMPARE(newServer.jobs.size(),0);
     }
     void viewportCalculationQueueIsBoundedAndPrunedBeforeAdmission() {
         ViewportCalculationServer server;RestClient client;client.configure(server.url(),"test");int publications=0;

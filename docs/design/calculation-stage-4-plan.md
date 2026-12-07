@@ -75,3 +75,36 @@ Use cached reads for visible tiles. While work is pending, show its count in the
 Reuse the [stage 3 measurements](calculation-stage-3.md) for comparison. The reference Mac acknowledged an edit affecting 100,000 formulas in 75.68 ms, with a 100 ms budget. Repeat the measurement with the worker active. Recheck the five-second open budget, viewport latency and the 256 MiB service memory target on the million-cell fixture. Report first visible current value and whole-chain completion separately. The chained total is the acceptance workload. Measure the expanding-prefix `SUM` separately because it scans a different number of cells.
 
 Run the service and CTest suites, the characterization corpus, differential tests and targeted crash tests before handing off. Record commands, fixture, host, timings, missed budgets and any unverified platform. Stage 5 owns full capacity, crash and direct-edit qualification. Agreement with Excel-saved cached values remains open pending the owner-provided corpus.
+
+## Stage 4 completion and final measurements, December 6, 2026
+
+Parts 2 through 4 are implemented across four stacked pull requests (`#158` priority scheduler & session overlay, `#159` stored calculation read contract / status / wait across REST, OpenAPI, SDK, and CLI, `#160` wait-before-pin snapshot & value consumers with `409 CALCULATION_PENDING`, and PR 4D Qt desktop generation-based refresh and final handoff). [Recorded final evidence](evidence/calculation-stage-4-final.json)
+
+### Delivered behavior
+
+- **Part 2 (PR `#158`):** Three-tier worker priority queue (Tier 1 fresh waiters, Tier 2 visible ranges most-recent-first, Tier 3 background sheet scan with preemption), session-local overlay (`SessionCalculationStore`) for volatiles, dynamic spills, and session-clock dependents with UTC clock advancement at open/commit/recalculate, deterministic >140,000 linked-formula overflow (unindexed cells evaluate via the session overlay and never report permanently pending), and transactional hook evaluation against uncommitted edits.
+- **Part 3A (PR `#159`):** Public read contract switched to `"calculation": "stored"` with `calculation_generation` on `/range` and `calculation_status` on workbook info; cached reads return immediately and register visible ranges; fresh reads wait off-lock up to 2 s and return any unfinished cells as `pending`; added `GET /v1/workbooks/{id}/calculation/status` and `POST /v1/workbooks/{id}/calculation/wait` across REST, OpenAPI, Python SDK, and Managed CLI.
+- **Part 3B (PR `#160`):** Shared wait-before-pin coordinator (`calculation_wait.py`) returning structured `409 CALCULATION_PENDING` with `calculation_status` on deadline; migrated lists, `find(display)`, selection summary, record operations, charts, calculation jobs, operation jobs, and CSV/XLSX/ODS values exports onto the stored calculation contract while preserving `expected_state` and formula-mode semantics.
+- **Part 4 (PR 4D):** `SheetModel` uses cached reads and in-place generation-based visible tile refresh (evicting stale off-screen tiles on generation advance and retiring automatic per-tile `ViewportCalculations` jobs while keeping explicit `"Recalculate selection in background"`). `MainWindow` polls `/calculation/status` while pending/verifying, displays `"Verifying stored results…"` and `"Calculating… %n cell(s)"` without clobbering modal/pick/error/list-view/snapshot statuses, refreshes `selectionSummary` on completion, and discards late replies across workbook, sheet, projection, and service switches. During benchmarking, the worker's initial spill-candidate scan was moved off `book.lock` onto a preemptible read-only SQLite connection (`_load_spill_candidates_off_lock`).
+
+### Final measurements (Apple M1, macOS 26.6.2, Python 3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache)
+
+| Workload / metric | Stage 3 / Nov 29 baseline | Stage 4 final (median of 3) | Target |
+| --- | ---: | ---: | ---: |
+| 1M-cell open & verification (100,003 formulas, 77.2 MiB) | 2.15 s / 2.20 s | 2.90 s (2/3 verified; 1/3 5.03 s fallback under load 3.39) | ≤ 5.0 s |
+| Edit ack, 100k affected formulas (worker active) | 75.68 ms | 4.06 ms (edit 1) / 1.74 ms (edit 2) | ≤ 100 ms |
+| 100k chained total — first visible current value | 0.94 s | 0.37 s | — |
+| 100k chained total — whole-chain completion | 16.05 s | 16.98 s | — |
+| 100k chained total — `SIGKILL` recovery (102 surviving -> 4,799,784) | 20.81 s | 19.67 s | — |
+| 100k chained total — peak RSS | 117.1 MiB | 138.7 MiB | ≤ 256 MiB |
+| Expanding-prefix `SUM` (2,000 rows, 4,003 formulas) — edit ack | — | 2.60 ms | ≤ 100 ms |
+| Expanding-prefix `SUM` — first visible / whole-column completion | — | 0.042 s / 14.21 s (peak RSS 53.4 MiB) | — |
+| REST `benchmark.py --samples 100` — formula chains (16–129) p95 | ≤ 1.49 ms | 5.08–5.95 ms (median 2.29–2.54 ms) | ≤ 150 ms |
+| REST `benchmark.py --samples 100` — `edit_and_fresh_read` | — | 26.17 ms median / 34.82 ms p95 | — |
+| REST `benchmark.py --samples 100` — warm viewport / edit ack p95 | 2.12 / 3.22 ms | 14.34 / 13.46 ms (peak RSS 97.9 MiB) | ≤ 256 MiB |
+
+### Qualification and remaining Stage 5 / open items
+
+- **Service calculation qualification:** `test_calculation_corpus` (178 cases), `test_calculation_crash` (4 `SIGKILL` boundaries), `test_calculation_differential` (20 seeds × 60 steps + `DELETE_SLICE=1` + `STORE_WRITE_SECONDS=0`), `test_calculation_worker` (16), `test_calculation_scheduler` (12), `test_calculation_api` (13), and `test_calculation_consumers` (7) all passed.
+- **Qt desktop CTest qualification:** `calculation_desktop` (6 Stage 4 tests, passed 3/3 repeats), `desktop`, `chart_authoring`, `modern_ui`, `function_helper`, `chart_svg_probe_smoke`, and `development_bundle_signature` all passed. `python_workspace` passed 71/72 with Python 3.14 on `PATH` (1 pre-existing failure on `main` in `workbookTextIsShownLiterally` naming a workbook name `"Odd"` after `ODD()` was added by PR `#155`; similarly `tests/test_export_unevaluable.py` has 2 pre-existing PR `#155` failures on `main`).
+- **Unverified / deferred to Stage 5:** Windows, Linux, cold OS-cache runs, physical GUI/VoiceOver acceptance, full Stage 5 capacity/crash/direct-edit qualification, and agreement with the owner-provided Excel-saved cached-value corpus.

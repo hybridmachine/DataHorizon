@@ -6,7 +6,6 @@
 #include <QCache>
 #include <QSet>
 #include <QRect>
-#include "viewportcalculations.h"
 
 class SheetModel : public QAbstractTableModel {
     Q_OBJECT
@@ -36,37 +35,48 @@ public:
         return {{"tiles",int(m_cache.size())},{"tile_charge_bytes",int(m_cache.totalCost())},
                 {"tile_budget_bytes",int(m_cache.maxCost())},{"source_charge_bytes",int(m_sources.totalCost())},
                 {"source_budget_bytes",int(m_sources.maxCost())},{"pending_tiles",int(m_loading.size())},
-                {"queued_calculation_tiles",m_background->queued()},{"active_viewport_calculation",m_background->active()}};
+                {"queued_calculation_tiles",0},{"active_viewport_calculation",false}};
     }
     static QString columnName(int oneBased);
     void setHiddenSections(const QSet<int> &rows,const QSet<int> &columns);
     void setVisibleRanges(const QList<QRect> &ranges);
     void setBackgroundEnabled(bool enabled);
     void setSuspended(bool suspended);
+    bool hasPendingVisibleTiles() const;
+    void refreshPendingVisibleTiles(quint64 serverGeneration, bool force = false);
 signals:
     void editRequested(int row, int col, QString source, QString kind);
     void issue(QString message);
     void externalChange();
     void tileLoaded();
+    void pendingTilesObserved();
 private:
-    struct Tile { QHash<int, QJsonObject> cells; };
-    void fetch(int tileRow, int tileCol) const;
+    struct Tile {
+        QHash<int, QJsonObject> cells;
+        quint64 calcGeneration = 0;
+        bool hasPending = false;
+    };
+    void fetch(int tileRow, int tileCol, bool isRefresh = false) const;
+    void drainStaleRefresh() const;
+    void evictOffscreenStaleTiles(quint64 serverGeneration);
     static quint64 tileKey(int tileRow, int tileCol);
-    bool needsCalculation(quint64 key) const;
-    void queueCalculation(quint64 key) const;
-    void calculated(const ViewportCalculations::Work &work,const QJsonObject &snapshot,const QString &error);
-    ViewportCalculations *m_background;
     RestClient *m_client;
     QString m_workbook, m_sheet, m_state;
     bool m_readonly = true, m_busy = false;
-    bool m_suspended=false;
+    bool m_suspended = false;
+    bool m_backgroundEnabled = true;
     int m_generation = 0;
+    quint64 m_serverGeneration = 0;
+    quint64 m_completedGeneration = 0;
+    bool m_refreshWhileDisabled = false;
     int m_rows, m_cols;
     bool m_projected = false;
     QList<int> m_projection;
     QSet<int> m_hiddenRows, m_hiddenColumns;
+    QSet<quint64> m_visibleTiles;
     mutable QCache<quint64, Tile> m_cache{14*1024*1024};
     mutable QCache<quint64, QString> m_sources{2*1024*1024};
     mutable QSet<quint64> m_sourceLoading;
     mutable QSet<quint64> m_loading;
+    mutable QSet<quint64> m_staleRefresh;
 };

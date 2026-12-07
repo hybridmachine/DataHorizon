@@ -2,8 +2,20 @@
 
 This is a narrow development surface, not Excel compatibility certification.
 Native inputs, styles and (at native format v9) verified non-volatile formula
-results survive reopen; unstored, invalidated, volatile and transactional hook
-formulas are calculated on read. Work remains before a complete everyday preview.
+results survive reopen; managed workbooks run in stored calculation mode
+(`"calculation": "stored"`), where an in-process background worker prioritizes
+fresh waiters and visible ranges, keeps volatile and dynamic-spill results in a
+session-local overlay with UTC clock rules, and serves cells above the 140,000
+linked-formula index cap through the session overlay without stranding them as
+pending. Cached `/range` reads return immediately (marking unfinished formulas
+`pending`), fresh reads wait up to 2 s off-lock before returning any unfinished
+cells as `pending`, `/calculation/status` and `/calculation/wait` expose
+progress across REST, CLI, and SDK, and synchronous/snapshot value consumers
+(lists, `find(display)`, summary, record operations, charts, and values exports)
+wait before pinning and return `409 CALCULATION_PENDING` on deadline rather than
+substituting empty or obsolete values. Transactional hooks evaluate against
+their own uncommitted edits within the operation budget. Work remains before a
+complete everyday preview.
 
 ## Structured table tier
 

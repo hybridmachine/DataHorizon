@@ -207,6 +207,10 @@ if(BUILD_TESTING)
     # These cover the complete process suites, including spawned services and
     # modal-dialog automation. Individual operation deadlines remain unchanged.
     set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-desktop.ini" TIMEOUT 600)
+    add_executable(calculation_desktop_tests tests/test_calculation_desktop.cpp)
+    target_link_libraries(calculation_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    add_test(NAME calculation_desktop COMMAND calculation_desktop_tests -o calculation-desktop-tests.txt,txt)
+    set_tests_properties(calculation_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-calculation-desktop.ini" TIMEOUT 180)
     add_executable(python_workspace_tests tests/test_python_workspace.cpp)
     target_link_libraries(python_workspace_tests PRIVATE datahorizon_desktop Qt6::Test)
     target_compile_definitions(python_workspace_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")

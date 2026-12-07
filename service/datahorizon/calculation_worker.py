@@ -709,19 +709,56 @@ class CalculationWorker:
             self._priority_event.clear()
             return None, None
 
+    def _load_spill_candidates_off_lock(self, state):
+        book = self.book
+        with self.reading:
+            self.checkpoint()
+            with closing(sqlite3.connect(book.path.as_uri() + "?mode=ro", uri=True, timeout=.05)) as db:
+                def interrupt():
+                    try:
+                        self.checkpoint()
+                    except _Restart:
+                        return 1
+                    return 0
+                db.set_progress_handler(interrupt, 2048)
+                try:
+                    candidates = engine.scan_spill_candidates(db)
+                except sqlite3.OperationalError as exc:
+                    if "interrupted" in str(exc).lower():
+                        raise _Restart from exc
+                    raise
+                finally:
+                    db.set_progress_handler(None, 0)
+        with self.workbook_lock():
+            self.check_state(state)
+            if not book._spill_candidates_loaded:
+                book._spill_candidates = candidates
+                book._spill_candidates_loaded = True
+
     def _drain_ready(self):
         book = self.book
         while True:
             self.checkpoint()
+            need_spill_scan = None
             with self.workbook_lock():
                 progress = book.refresh()
                 if not book.distrusted and not book.unserved and not book.store.roots():
                     state = book.state(), book.version
-                    indexed_only = book.index is not None and len(book.index) >= engine.STORED_FORMULA_LIMIT
-                    sheets = [row[0] for row in book.db.execute("SELECT id FROM sheets ORDER BY position,id")]
-                    private = Path(book._temp_store_dir) / "calc.sqlite" if book.store.schema == "dhcalc" else None
-                    session_snap, clock_keys, clock, spill_candidates = self._snapshot_context()
-                    return state, indexed_only, sheets, private, session_snap, clock_keys, clock, spill_candidates
+                    if not book._spill_candidates_loaded:
+                        if book._total_formulas == 0:
+                            book._spill_candidates = {}
+                            book._spill_candidates_loaded = True
+                        else:
+                            need_spill_scan = state
+                    if need_spill_scan is None:
+                        indexed_only = book.index is not None and len(book.index) >= engine.STORED_FORMULA_LIMIT
+                        sheets = [row[0] for row in book.db.execute("SELECT id FROM sheets ORDER BY position,id")]
+                        private = Path(book._temp_store_dir) / "calc.sqlite" if book.store.schema == "dhcalc" else None
+                        session_snap, clock_keys, clock, spill_candidates = self._snapshot_context()
+                        return state, indexed_only, sheets, private, session_snap, clock_keys, clock, spill_candidates
+            if need_spill_scan is not None:
+                self._load_spill_candidates_off_lock(need_spill_scan)
+                continue
             if not progress:
                 self.requested.wait(.01)
 
