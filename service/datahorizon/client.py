@@ -224,7 +224,7 @@ class Client:
     def release_upload(self, upload_id):
         return self.request("/v1/uploads/" + quote(upload_id, safe="") + "/release", {})
 
-    def prepare_spreadsheet_file(self, path, *, format=None, mode="mixed", job_id=None, local=False, timezone_policy="reject", progress=None):
+    def prepare_spreadsheet_file(self, path, *, format=None, mode="mixed", job_id=None, local=False, timezone_policy="reject", date_mode=None, progress=None):
         """Prepare a whole XLSX or ODS workbook file into an import stage and return the completed review summary.
 
         `mode` defaults to "mixed" here, as the desktop preselects it and the CLI defaults to it: formulas DataHorizon
@@ -235,8 +235,15 @@ class Client:
         source = Path(path).expanduser()
         format = format or spreadsheet_format(source)
         if format not in ("xlsx", "ods"): raise ValueError("Unsupported spreadsheet format")
+        if date_mode is not None:
+            if format == "ods" and date_mode != "native":
+                raise ValueError("ODS import supports only date_mode='native'")
+            if date_mode not in ("native", "serial"):
+                raise ValueError("date_mode must be 'native' or 'serial'")
         job = job_id or uuid.uuid4().hex
         request = {"job_id": job, "scope": "workbook", "mode": mode, "timezone_policy": timezone_policy}
+        if date_mode is not None:
+            request["date_mode"] = date_mode
         upload = None
         try:
             if local:
@@ -332,14 +339,24 @@ class Client:
     def convert_value(self,source,kind,locale='invariant',timezone_policy='reject'):
         return self.request('/v1/convert/value',dict(source=source,kind=kind,locale=locale,timezone_policy=timezone_policy))
 
+    def preview_number_format(self, code, value=None, *, value_kind=None):
+        """Validate and preview an Excel custom number format code against a sample value."""
+        payload = {"code": code, "value": value}
+        if value_kind is not None:
+            payload["value_kind"] = value_kind
+        return self.request("/v1/format/preview", payload)
+
     def prepare_csv(self, request, job_id=None):
         return self.request("/v1/import/csv/jobs", {**request,"job_id":job_id or str(uuid.uuid4())})
 
-    def prepare_spreadsheet(self, data, *, format="xlsx", sheet_index=1, mode="formulas", scope="selection", job_id=None, timezone_policy="reject"):
+    def prepare_spreadsheet(self, data, *, format="xlsx", sheet_index=1, mode="formulas", scope="selection", job_id=None, timezone_policy="reject", date_mode=None):
         import base64
         if format not in ("xlsx","ods"): raise ValueError("Unsupported spreadsheet format")
-        return self.request("/v1/import/"+format+"/jobs", {"file_base64":base64.b64encode(data).decode(),
-            "job_id":job_id or str(uuid.uuid4()),"sheet_index":sheet_index,"mode":mode,"scope":scope,"timezone_policy":timezone_policy})
+        body = {"file_base64":base64.b64encode(data).decode(),
+            "job_id":job_id or str(uuid.uuid4()),"sheet_index":sheet_index,"mode":mode,"scope":scope,"timezone_policy":timezone_policy}
+        if date_mode is not None:
+            body["date_mode"] = date_mode
+        return self.request("/v1/import/"+format+"/jobs", body)
 
     def preparation(self, job_id, action=None):
         path = "/v1/jobs/"+quote(job_id,safe="")

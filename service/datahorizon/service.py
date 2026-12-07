@@ -44,7 +44,7 @@ from . import ods_stream
 from .ods_stream import read_workbook as ods_read_workbook, write_workbook as ods_write_workbook
 
 CAPABILITIES = {
-    "api_version": 1, "format_version": 11, "supported_format_versions": [1,2,3,4,5,6,7,8,9,10,11], "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
+    "api_version": 1, "format_version": 12, "supported_format_versions": [1,2,3,4,5,6,7,8,9,10,11,12], "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
     "workbook_modules":True,"atomic_macros":True,"macro_worker_seconds":2,"macro_activation":"operator-approved workbook UUID:code SHA256; set at service start-up, never over HTTP",
     "structured_tables":True,"table_types":["text","integer","number","boolean","date","time","datetime"],
     "readonly_sql":True,"query_jobs":True,"query_result_rows":100000,"query_result_values":1000000,"query_spool_bytes":64*1024*1024,
@@ -73,7 +73,8 @@ CAPABILITIES.update(charts=True,max_charts=64,chart_spec_version=1,chart_jobs=Tr
 CAPABILITIES['operations'].extend(['merge_cells','unmerge_cells','sheet_properties_set'])
 CAPABILITIES.update(sheet_geometry=True,max_merges_per_sheet=10_000,max_merges_per_workbook=65_536,max_frozen_rows=64,max_frozen_columns=26)
 CAPABILITIES['operations'].append('sheet_styles_set')
-CAPABILITIES.update(wider_cell_styles=True,sheet_styles=True,max_sheet_style_ranges=16_384,max_sheet_palette_styles=4_096)
+CAPABILITIES.update(wider_cell_styles=True,sheet_styles=True,max_sheet_style_ranges=16_384,max_sheet_palette_styles=4_096,
+                    custom_number_formats=True,max_number_format_length=512,import_date_modes=["native","serial"])
 MAX_UPLOADS, UPLOAD_SECONDS, UPLOAD_CHUNK = 2, 300, 64*1024
 CAPABILITIES.update(uploads=True,max_upload_bytes=LARGE_PACKAGE,max_import_cells=LARGE_CELLS,max_concurrent_uploads=MAX_UPLOADS)
 LARGE_PREPARATION_SECONDS = 300
@@ -140,6 +141,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/records/export/xlsx":("post","Export a formula-preserving declared-list projection"),
     "/v1/workbooks/{workbook}/records/export/ods":("post","Export a formula-preserving declared-list projection"),
     "/v1/convert/value":("post","Review explicit locale/ISO value conversion without mutation"),
+    "/v1/format/preview":("post","Validate and preview an Excel custom number format code against a sample value; no workbook required"),
     "/v1/functions": ("get", "Implemented formula signatures, rules and worked examples; no workbook required"),
     "/v1/capabilities": ("get", "Preview capabilities"),
     "/v1/open": ("post", "Create or open a server-local native workbook"),
@@ -437,6 +439,8 @@ def openapi():
     schemas['ConversionRequest']={'type':'object','required':['source','kind'],'properties':{'source':{'type':'string','maxLength':65536},'kind':{'type':'string','enum':['number','date','time','datetime','timestamp_utc']},'locale':{'type':'string','enum':['invariant','en_US','de_DE','fr_FR']},'timezone_policy':{'type':'string','enum':['reject','utc']}}}
     schemas['CsvPreviewRequest']['properties']['locale']=schemas['ConversionRequest']['properties']['locale']
     schemas['SpreadsheetPreparation']['properties']['timezone_policy']={'type':'string','enum':['reject','utc'],'default':'reject'}
+    schemas['SpreadsheetPreparation']['properties']['date_mode']={'type':'string','enum':['native','serial'],'default':'native',
+        'description':"XLSX date/time serial import mode: 'native' (default) converts date/time-formatted serials to ISO Temporal values using the workbook's 1900/1904 epoch; 'serial' keeps raw numbers formatted by the code. Elapsed formats always stay numeric. ODS accepts only 'native'."}
     from .job_api import install as install_job_schemas,request_schema as job_request_schema
     install_job_schemas(schemas)
     upload_id={"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}
@@ -447,7 +451,8 @@ def openapi():
         "example":{"upload_id":"example-upload","bytes":len(upload_example),"sha256":hashlib.sha256(upload_example).hexdigest()}}
     large={"job_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"Also names the import stage, so at most 64 characters"},
         "scope":{"type":"string","enum":["workbook"],"description":"Required: a whole workbook is prepared into a stage"},
-        "mode":schemas["SpreadsheetPreparation"]["properties"]["mode"],"timezone_policy":schemas["SpreadsheetPreparation"]["properties"]["timezone_policy"]}
+        "mode":schemas["SpreadsheetPreparation"]["properties"]["mode"],"timezone_policy":schemas["SpreadsheetPreparation"]["properties"]["timezone_policy"],
+        "date_mode":schemas["SpreadsheetPreparation"]["properties"]["date_mode"]}
     staged=(f"Reads the package with the streaming reader into a private import stage (at most {LARGE_CELLS:,} stored cells, {LARGE_SHEETS} sheets, "
             f"{LARGE_PACKAGE//(1024*1024)} MiB packed, {LARGE_EXPANDED//(1024*1024)} MiB expanded) "
             "within 300 seconds. The completed job result is the review summary (scope, stage_id equal to job_id, stage_digest, sheets, stored_cells, report, report_entries, totals, "
@@ -471,10 +476,14 @@ def openapi():
             "a source_path that is not an absolute path to an existing regular file is INVALID_PATH, an oversized file is LIMIT. "
             "A malformed package ends the job failed with INVALID_SPREADSHEET, a limit with LIMIT, a cancel with CANCELLED; the stage is then deleted."}
     # The same staged preparation for ODS, read by the streaming ODS reader.
+    schemas["OdsInlinePreparation"]=copy.deepcopy(schemas["SpreadsheetPreparation"])
+    schemas["OdsInlinePreparation"]["properties"]["date_mode"]={"type":"string","enum":["native"],"default":"native","description":"ODS stores typed ISO dates; only 'native' is accepted."}
     schemas["OdsUploadPreparation"]={**copy.deepcopy(schemas["XlsxUploadPreparation"]),
         "example":{"job_id":"example-ods-upload","upload_id":"example-ods","scope":"workbook","mode":"mixed"}}
+    schemas["OdsUploadPreparation"]["properties"]["date_mode"]={"type":"string","enum":["native"],"default":"native","description":"ODS stores typed ISO dates; only 'native' is accepted."}
     schemas["OdsPathPreparation"]={**copy.deepcopy(schemas["XlsxPathPreparation"]),"example":{"job_id":"example-ods-path","source_path":"/tmp/example.ods","scope":"workbook"}}
-    schemas["OdsPreparationRequest"]={"oneOf":[{"$ref":"#/components/schemas/"+name} for name in ("SpreadsheetPreparation","OdsUploadPreparation","OdsPathPreparation")],
+    schemas["OdsPathPreparation"]["properties"]["date_mode"]={"type":"string","enum":["native"],"default":"native","description":"ODS stores typed ISO dates; only 'native' is accepted."}
+    schemas["OdsPreparationRequest"]={"oneOf":[{"$ref":"#/components/schemas/"+name} for name in ("OdsInlinePreparation","OdsUploadPreparation","OdsPathPreparation")],
         "description":schemas["XlsxPreparationRequest"]["description"]+" The ODS package must start with its uncompressed mimetype entry; "
             "an encrypted package is INVALID_SPREADSHEET. Empty repeated rows and cells cost nothing; a repeat that would store more than "
             f"{LARGE_CELLS:,} cells is LIMIT before any cell is stored. The large-path reader (upload_id or source_path) accepts trailing empty "
@@ -657,7 +666,7 @@ def openapi():
                                    "431":{"description":"HTTP parser rejected oversized headers before dispatch; no operation receipt is implied"}},
                      "security": [{"localToken": []}]}
         if method == "post":
-            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
+            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
                 "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
@@ -684,6 +693,8 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/"+response}}}
         elif path=="/v1/functions":
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/FunctionCatalog"}}}
+        elif path=="/v1/format/preview":
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/FormatPreviewResponse"}}}
         elif path.endswith("/styles"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/Styles"}}}
         elif path.endswith("/navigate"):
@@ -1024,6 +1035,11 @@ class Service(ThreadingHTTPServer):
         into a stage by that format's streaming reader."""
         inputs = [key for key in PACKAGE_INPUTS if key in body]
         require(len(inputs)==1,"INVALID_ARGUMENT","Supply exactly one of file_base64, upload_id or source_path")
+        date_mode = body.get("date_mode", "native")
+        if fmt == "xlsx":
+            require(date_mode in ("native", "serial"), "INVALID_ARGUMENT", "Choose native or serial date_mode")
+        else:
+            require(date_mode == "native", "INVALID_ARGUMENT", "ODS import supports only date_mode='native'")
         if inputs == ["file_base64"]:
             return self.jobs.start(body,xlsx_preview if fmt=="xlsx" else ods_preview,fmt)
         job_id = body.get("job_id")
@@ -1258,6 +1274,9 @@ class Service(ThreadingHTTPServer):
         if method=='POST' and path=='/v1/convert/value':
             from .conversion import convert
             return convert(body)
+        if method=="POST" and path=="/v1/format/preview":
+            from .styles_api import preview_number_format
+            return preview_number_format(body)
         if method=="GET" and path=="/v1/functions":
             return function_catalog()
         if method == "GET" and path == "/v1/capabilities":
