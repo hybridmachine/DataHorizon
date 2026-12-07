@@ -278,7 +278,7 @@ class ImportChartPathTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db, db:
             meta = json.loads(db.execute("SELECT payload FROM meta").fetchone()[0])
             db.execute("UPDATE meta SET payload = ?", (json.dumps({**meta, "version": 1}),))
-        self.assertEqual(import_stage.VERSION, 3)
+        self.assertEqual(import_stage.VERSION, 4)
         with self.assertRaises(EngineError) as raised:
             self.apply(summary)
         self.assertEqual(raised.exception.body["code"], "STALE_PLAN")

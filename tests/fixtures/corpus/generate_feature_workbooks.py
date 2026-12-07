@@ -71,13 +71,14 @@ def book(sheets, *, overrides=None, parts=None, defaults=(), **options):
 
 def styles(*, numfmts="", fonts='<font><sz val="11"/><name val="Calibri"/></font>',
            fills='<fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>',
+           borders='<border><left/><right/><top/><bottom/><diagonal/></border>',
            xfs='<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>', cell_styles="", dxfs="",
            style_xfs='<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'):
     return (f'<styleSheet xmlns="{MAIN}">'
             + (f'<numFmts count="{numfmts.count("<numFmt ")}">{numfmts}</numFmts>' if numfmts else "")
             + f'<fonts count="{fonts.count("<font>")}">{fonts}</fonts>'
             + f'<fills count="{fills.count("<fill>")}">{fills}</fills>'
-            + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+            + f'<borders count="{borders.count("<border")}">{borders}</borders>'
             + f'<cellStyleXfs count="{style_xfs.count("<xf ")}">{style_xfs}</cellStyleXfs>'
             + f'<cellXfs count="{xfs.count("<xf ")}">{xfs}</cellXfs>'
             + (f'<cellStyles count="{cell_styles.count("<cellStyle ")}">{cell_styles}</cellStyles>' if cell_styles else "")
@@ -309,6 +310,82 @@ def ods_validation():
     return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
 
 
+def wider_styles():
+    fonts = (
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><u val="double"/><strike/><sz val="13.5"/><color rgb="FF1D4ED8"/><name val="DejaVu Sans"/></font>'
+        '<font><vertAlign val="superscript"/><sz val="10.5"/><name val="Calibri"/></font>'
+    )
+    fills = (
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        '<fill><patternFill patternType="lightGrid"><fgColor rgb="FF2563EB"/><bgColor rgb="FFEFF6FF"/></patternFill></fill>'
+        '<fill><gradientFill degree="45"><stop position="0"><color rgb="FFDBEAFE"/></stop><stop position="1"><color rgb="FF93C5FD"/></stop></gradientFill></fill>'
+        '<fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>'
+    )
+    borders = (
+        '<border><left/><right/><top/><bottom/><diagonal/></border>'
+        '<border diagonalDown="1"><left style="slantDashDot"><color rgb="FFDC2626"/></left>'
+        '<right style="double"><color rgb="FF16A34A"/></right>'
+        '<top style="hair"/><bottom style="mediumDashDotDot"/>'
+        '<diagonal style="thin"><color rgb="FF7C3AED"/></diagonal></border>'
+    )
+    xfs = (
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1">'
+        '<alignment horizontal="centerContinuous" vertical="center"/></xf>'
+        '<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">'
+        '<alignment vertical="top" indent="2" textRotation="45" shrinkToFit="1"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1">'
+        '<alignment horizontal="center" textRotation="255"/></xf>'
+        '<xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/>'
+    )
+    cols = '<cols><col min="1" max="1" width="18" customWidth="1" style="4"/></cols>'
+    cells = rows(
+        [s("A1", "Increment 3 Banner", 1), s("B1", "", 1)],
+        [s("A2", "Pattern &amp; Borders", 2), s("B2", "STACK", 3)],
+        [s("A3", "Default row")],
+        attributes={3: ' s="4" customFormat="1"'},
+    )
+    return book({"Styles": cells}, sheet_before={"Styles": cols},
+                styles_xml=styles(fonts=fonts, fills=fills, borders=borders, xfs=xfs))
+
+
+def ods_wider_styles():
+    draw_ns = 'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"'
+    styles_ = (
+        '<draw:gradient draw:name="G1" draw:style="linear" draw:angle="450" '
+        'draw:start-color="#dbeafe" draw:end-color="#93c5fd"/>'
+        '<style:style style:name="SGrad" style:family="table-cell">'
+        '<style:table-cell-properties draw:fill="gradient" draw:fill-gradient-name="G1" '
+        'style:vertical-align="middle" style:diagonal-tl-br="0.06pt solid #7c3aed"/>'
+        '<style:text-properties fo:font-size="13.5pt" fo:font-weight="bold" '
+        'style:text-underline-type="double" style:text-underline-style="solid" '
+        'style:text-line-through-style="solid" style:text-position="super 58%"/>'
+        '</style:style>'
+        '<style:style style:name="SRot" style:family="table-cell">'
+        '<style:table-cell-properties style:rotation-angle="45" style:shrink-to-fit="true" '
+        'fo:border-left="0.06pt dashed #dc2626" fo:border-right="0.06pt double #16a34a"/>'
+        '<style:paragraph-properties fo:margin-left="20pt"/>'
+        '</style:style>'
+        '<style:style style:name="SDef" style:family="table-cell">'
+        '<style:table-cell-properties fo:background-color="#f1f5f9"/>'
+        '</style:style>'
+    )
+    rows_ = (
+        '<table:table-column table:default-cell-style-name="SDef"/>'
+        '<table:table-column/>'
+        '<table:table-row>' + ods_text("Gradient Header", ' table:style-name="SGrad"') + ods_text("Rotated", ' table:style-name="SRot"') + '</table:table-row>'
+    )
+    content = (
+        f'<office:document-content {ods_builder.NAMESPACES} {draw_ns}>'
+        f'<office:automatic-styles>{styles_}</office:automatic-styles>'
+        f'<office:body><office:spreadsheet><table:table table:name="Styles">{rows_}</table:table>'
+        f'</office:spreadsheet></office:body></office:document-content>'
+    )
+    return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
+
+
 FILES = {
     "merged-cells.xlsx": merged_cells, "layout-hidden-frozen.xlsx": layout, "number-formats.xlsx": number_formats,
     "conditional-formatting.xlsx": conditional_formatting, "data-validation.xlsx": data_validation,
@@ -316,7 +393,9 @@ FILES = {
     "array-data-table.xlsx": array_and_data_table, "excel-table.xlsx": excel_table, "theme-colours.xlsx": theme_colours,
     "strict-namespace.xlsx": strict_namespace, "shared-formulas.xlsx": shared_formulas, "error-cells.xlsx": error_cells,
     "external-3d-references.xlsx": external_and_3d_references, "chart-sheet.xlsx": chart_sheet,
-    "merged-cells.ods": ods_merged, "number-format.ods": ods_number_format, "data-validation.ods": ods_validation}
+    "wider-styles.xlsx": wider_styles,
+    "merged-cells.ods": ods_merged, "number-format.ods": ods_number_format, "data-validation.ods": ods_validation,
+    "wider-styles.ods": ods_wider_styles}
 
 
 def main(argv=None):

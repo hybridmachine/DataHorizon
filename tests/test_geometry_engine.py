@@ -95,7 +95,7 @@ class FormatV10GateTests(unittest.TestCase):
 
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DELETE FROM dh_objects")
-            db.execute("UPDATE dh_meta SET format_version=11")
+            db.execute("UPDATE dh_meta SET format_version=12")
         with self.assertRaises(EngineError) as err:
             Workbook(self.path)
         self.assertEqual(err.exception.body["code"], "FORMAT_VERSION")

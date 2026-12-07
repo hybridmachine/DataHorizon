@@ -18,7 +18,7 @@ Instead of a tall multi-tier ribbon, DataHorizon uses a compact, task-grouped **
 
 | Tab | Domain Accent | Key Commands |
 | --- | --- | --- |
-| **Home** | Emerald / Neutral | Clipboard (Copy, Cut, Paste Values/Formats), Format Painter, Font, Borders, Alignment & Wrap, Number Formats (`$`, `%`, `.00`), Fill/Clear, Sort & Filter, Find, quick Chart & Python launchers |
+| **Home** | Emerald / Neutral | Clipboard (Copy, Cut, Paste Values/Formats), Format Painter, Font (Bold, Italic, Underline, Strikethrough), Borders & Fill, Alignment, Wrap & Merge/Unmerge, Number Formats (`$`, `%`, `.00`), Fill/Clear, Sort & Filter, Find, quick Chart & Python launchers |
 | **Insert** | Violet / Emerald | Insert Chart (`Alt+F1`), Table from Selection, Insert Rows/Columns, Add Sheet, Define Name, Enter Date/Time |
 | **Formulas** | Emerald | Function Catalog (`fx`), AutoSum, Name Manager, Pick Reference, Trace Precedents/Dependents, Recalculate Selection, Calc Jobs |
 | **Data** | Sapphire | Sort & Filter List, Named List Views, Clear List View, Tables & Queries, Relationships, SQL Workbench, Import/Export (XLSX/ODS/CSV), Refresh Stored Data, Operation Jobs |
@@ -44,7 +44,7 @@ Click the collapse chevron on the right of the Command Band (or press <kbd>⇧�
 
 Docked on the left (toggleable via **View → Workbook Navigator**), the **Workbook Navigator** provides a unified tree of every object inside the active `.dhwb` workbook:
 
-- **Sheets** — click to switch sheets, rename, duplicate, or add new sheets.
+- **Sheets** — click to switch sheets, rename, duplicate, add, hide/unhide, or assign colored sheet tabs.
 - **Tables** — native SQLite structured tables with column counts.
 - **Saved Queries** — parameterized read-only SQL views (opening a saved query shows its definition without auto-executing it).
 - **Python Modules** — stored workbook code modules (always inert until explicitly approved).

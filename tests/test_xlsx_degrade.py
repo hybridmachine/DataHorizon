@@ -303,16 +303,16 @@ class CellDegradeTests(unittest.TestCase):
         self.assertEqual([c["source"] for c in mixed["cells"]], ["1", "2"])
 
     def test_style_losses_are_categorised_per_cell(self):
-        styles = (f'<styleSheet xmlns="{S}"><fonts><font/></fonts><fills><fill><patternFill patternType="solid"><fgColor theme="5"/></patternFill></fill></fills>'
-                  '<borders><border><bottom style="double"/></border></borders><cellXfs><xf numFmtId="0"/>'
-                  '<xf numFmtId="37" fontId="0" fillId="0" borderId="0" xfId="1"><alignment horizontal="justify" textRotation="90"/></xf></cellXfs></styleSheet>')
+        styles = (f'<styleSheet xmlns="{S}"><fonts><font><u val="singleAccounting"/></font></fonts><fills><fill><patternFill patternType="bogusPattern"/></fill></fills>'
+                  '<borders><border><bottom style="wavy"/></border></borders><cellXfs><xf numFmtId="0"/>'
+                  '<xf numFmtId="37" fontId="0" fillId="0" borderId="0" xfId="1"><alignment readingOrder="2"/></xf></cellXfs></styleSheet>')
         data = workbook_bytes({"Sheet1": '<row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row>'}, styles_xml=styles)
         result = xlsx_preview({"file_base64": b64(data)})
         self.assertEqual(result["issues"], [])
         by_category = {}
         for e in result["report_entries"]:
             if e["category"].startswith("style."): by_category.setdefault(e["category"], []).append(e)
-        self.assertEqual(set(by_category), {"style.number_format", "style.named_style", "style.fill", "style.border", "style.alignment"})
+        self.assertEqual(set(by_category), {"style.font", "style.number_format", "style.named_style", "style.fill", "style.border", "style.alignment"})
         for entries in by_category.values():
             for e in entries:
                 self.assertIn(e["severity"], ("omitted", "approximated"))
@@ -322,12 +322,13 @@ class CellDegradeTests(unittest.TestCase):
         self.assertTrue(any("Rich-text runs" in line for line in result["report"]))
 
     def test_border_colour_and_date_display_losses_are_approximations(self):
-        styles = (f'<styleSheet xmlns="{S}"><fonts><font/></fonts><fills><fill/></fills><borders><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>'
-                  '<cellXfs><xf numFmtId="14" borderId="0"/></cellXfs></styleSheet>')
+        styles = (f'<styleSheet xmlns="{S}"><fonts><font><u val="singleAccounting"/></font></fonts><fills><fill/></fills><borders><border><left style="thin"><color theme="99"/></left></border></borders>'
+                  '<cellXfs><xf numFmtId="14" fontId="0" borderId="0"/></cellXfs></styleSheet>')
         data = workbook_bytes({"Sheet1": '<row r="1"><c r="A1" s="0"><v>45200</v></c></row>'}, styles_xml=styles)
         result = xlsx_preview({"file_base64": b64(data)})
         severities = {(e["category"], e["severity"]) for e in result["report_entries"]}
         self.assertIn(("style.border", "approximated"), severities)
+        self.assertIn(("style.font", "approximated"), severities)
         self.assertIn(("style.number_format", "approximated"), severities)
 
     def test_convert_xlsx_cell_returns_the_edit_or_none(self):

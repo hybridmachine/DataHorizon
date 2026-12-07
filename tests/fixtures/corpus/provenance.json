@@ -261,10 +261,7 @@
     "saved_on": "2026-11-11",
     "sha256": "588c3e0a565d408a3b0106e688fef290e399cb571cc46f1c7972c5606ed541c7",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "named_styles",
-      "theme_colours"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -390,5 +387,41 @@
     "unsupported_features": [
       "data_validation"
     ]
+  },
+  {
+    "exercises": [
+      "half-point font size, double underline, strikethrough, superscript",
+      "pattern fill and linear gradient fill",
+      "wider border styles, per-edge colors, and diagonal border",
+      "vertical alignment, indent, rotation, vertical text, shrink-to-fit, center-across",
+      "row and column default styles"
+    ],
+    "file": "tests/fixtures/corpus/wider-styles.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-07",
+    "sha256": "439873eabe256f6fde7f870b01edb7b02a8b8800ac27ff8f4d3cdce3d816ead0",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "half-point font size, double underline, strikethrough, superscript",
+      "ODF draw:gradient fill",
+      "colored borders and diagonal border",
+      "rotation, indent, shrink-to-fit",
+      "column default cell style"
+    ],
+    "file": "tests/fixtures/corpus/wider-styles.ods",
+    "format": "ods",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-07",
+    "sha256": "216520436cb37ad0f56c0bb896d803f2eace42ce99023e8b14f8614654ee05ab",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
+    "unsupported_features": []
   }
 ]

@@ -1,0 +1,179 @@
+{
+  "budgets": {
+    "opening_budget_seconds": 5,
+    "service_memory_target_mib": 256,
+    "style_table_budget_seconds": 300.0
+  },
+  "environment": {
+    "cpu_count": 8,
+    "machine": "arm64",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10"
+  },
+  "format_version": 11,
+  "generated_at": "2026-12-07T20:03:50.974596+00:00",
+  "increment": "excel-fidelity-increment-3-wider-cell-styles",
+  "passed": true,
+  "scenarios": {
+    "direct_sqlite_coherence": {
+      "passed": true,
+      "service_lifetime_peak_rss_bytes": 44220416,
+      "service_lifetime_peak_rss_mib": 42.17
+    },
+    "max_bounds_single_sheet": {
+      "fixture": {
+        "column_ranges_count": 256,
+        "file_bytes": 540672,
+        "palette_styles_count": 4096,
+        "payload_bytes": 401329,
+        "row_ranges_count": 16384
+      },
+      "max_peak_rss_mib": 69.03,
+      "median_open_s": 0.0643,
+      "median_shift_undo_ms": 501.19,
+      "median_viewport_ms": 10.03,
+      "passed": true,
+      "repeats": [
+        {
+          "open_s": 0.0554,
+          "read_catalog_ms": 30.05,
+          "repeat": 1,
+          "service_lifetime_peak_rss_bytes": 71434240,
+          "service_lifetime_peak_rss_mib": 68.12,
+          "shift_undo_ms": 501.19,
+          "start_load": [
+            2.564,
+            2.595,
+            2.632
+          ],
+          "viewport_ms": 11.51
+        },
+        {
+          "open_s": 0.07,
+          "read_catalog_ms": 29.96,
+          "repeat": 2,
+          "service_lifetime_peak_rss_bytes": 72384512,
+          "service_lifetime_peak_rss_mib": 69.03,
+          "shift_undo_ms": 915.91,
+          "start_load": [
+            2.564,
+            2.595,
+            2.632
+          ],
+          "viewport_ms": 10.03
+        },
+        {
+          "open_s": 0.0643,
+          "read_catalog_ms": 29.68,
+          "repeat": 3,
+          "service_lifetime_peak_rss_bytes": 71483392,
+          "service_lifetime_peak_rss_mib": 68.17,
+          "shift_undo_ms": 417.31,
+          "start_load": [
+            2.919,
+            2.667,
+            2.657
+          ],
+          "viewport_ms": 10.02
+        }
+      ]
+    },
+    "raised_style_table_benchmark": {
+      "budget_seconds": 300.0,
+      "build_s": 30.107,
+      "cell_xfs_written": 64000,
+      "export_s": 3.925,
+      "import_s": 5.946,
+      "max_styles_limit": 64000,
+      "memory_target_mib": 256,
+      "passed": true,
+      "service_lifetime_peak_rss_bytes": 249741312,
+      "service_lifetime_peak_rss_mib": 238.17,
+      "start_load": [
+        3.073,
+        2.717,
+        2.674
+      ],
+      "style_count_requested": 63999,
+      "total_s": 9.872,
+      "xlsx_bytes": 680059
+    },
+    "sheets_255": {
+      "fixture": {
+        "dh_objects_count": 255,
+        "file_bytes": 335872,
+        "sheets": 255
+      },
+      "max_peak_rss_mib": 42.53,
+      "median_open_s": 0.0314,
+      "passed": true,
+      "repeats": [
+        {
+          "open_s": 0.0393,
+          "read_styles_ms": 7.8,
+          "repeat": 1,
+          "service_lifetime_peak_rss_bytes": 44482560,
+          "service_lifetime_peak_rss_mib": 42.42,
+          "start_load": [
+            2.564,
+            2.595,
+            2.632
+          ]
+        },
+        {
+          "open_s": 0.0308,
+          "read_styles_ms": 9.6,
+          "repeat": 2,
+          "service_lifetime_peak_rss_bytes": 44597248,
+          "service_lifetime_peak_rss_mib": 42.53,
+          "start_load": [
+            2.564,
+            2.595,
+            2.632
+          ]
+        },
+        {
+          "open_s": 0.0314,
+          "read_styles_ms": 9.4,
+          "repeat": 3,
+          "service_lifetime_peak_rss_bytes": 44417024,
+          "service_lifetime_peak_rss_mib": 42.36,
+          "start_load": [
+            2.564,
+            2.595,
+            2.632
+          ]
+        }
+      ]
+    },
+    "sigkill_crash_safety": {
+      "passed": true,
+      "recovery_peak_rss_bytes": 43794432,
+      "recovery_peak_rss_mib": 41.77,
+      "reopen_s": 0.0093,
+      "victim_peak_rss_bytes": 44023808,
+      "victim_peak_rss_mib": 41.98
+    },
+    "xlsx_ods_roundtrip_and_xml": {
+      "formats": {
+        "ods": {
+          "gradients": 1,
+          "report_entry_count": 0,
+          "streaming_roundtrip_passed": true,
+          "xml_verified": true
+        },
+        "xlsx": {
+          "borders": 3,
+          "fills": 5,
+          "fonts": 4,
+          "report_entry_count": 0,
+          "streaming_roundtrip_passed": true,
+          "xml_verified": true
+        }
+      },
+      "passed": true,
+      "service_lifetime_peak_rss_bytes": 45449216,
+      "service_lifetime_peak_rss_mib": 43.34
+    }
+  }
+}

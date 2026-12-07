@@ -473,9 +473,10 @@ class StagedEdit:
 
 
 def axis_metadata(book, target, axis, start, count, delete):
-    from . import bindings, charts, geometry, names
+    from . import bindings, charts, geometry, names, styles
     args = book, target, axis, start, count, delete
     geometry.adjust_structure(*args)
+    styles.adjust_structure(*args)
     broken_names = names.adjust_structure(*args)
     broken_bindings = sorted(bindings.adjust_structure(*args) + bindings.scoped_to_names(book, broken_names))
     broken_charts, over_limit_charts = charts.adjust_structure(*args)
@@ -497,10 +498,11 @@ def delete_metadata(book, target):
 
 def copy_metadata(book, target, new_id):
     if book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] >= 3:
-        from . import geometry
+        from . import geometry, styles
         book.db.execute(
             "INSERT INTO dh_objects SELECT namespace,id,?,payload FROM dh_objects"
             " WHERE sheet_id=? AND namespace IN ('presentation','list')", (new_id, target),
         )
         geometry.copy_sheet(book, target, new_id)
+        styles.copy_sheet(book, target, new_id)
         geometry.check_objects_budget(book.db)

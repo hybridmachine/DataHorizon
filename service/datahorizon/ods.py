@@ -2,6 +2,7 @@
 """Bounded ODF 1.3 sheet interchange with explicit local formula/style translation."""
 import base64
 import io
+import math
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -11,7 +12,18 @@ from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed, va
 from .formula import Parser, FormulaError, address, split_ref, translate
 from .formulas.refs import parse_ref_endpoint
 from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
-from .borders import SIDES, border_edges, parse_ods_border, ODS_BORDERS
+from .borders import (
+    ALL_BORDER_SIDES,
+    DIAGONAL_SIDES,
+    ODS_BORDERS,
+    SIDES,
+    border_edge_colors,
+    border_edges,
+    diagonal_edges,
+    ods_border_value,
+    parse_ods_border_edge,
+)
+from .styles import SheetStylesIndex, normalize_style
 from .formats import numeric_spec, simple_number_style
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
@@ -26,8 +38,9 @@ F="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
 N="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"
 M="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"
 OF="urn:oasis:names:tc:opendocument:xmlns:of:1.2"
+DRAW_NS="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 MIME="application/vnd.oasis.opendocument.spreadsheet"
-for prefix,uri in (("office",O),("table",T),("text",X),("style",Y),("fo",F),("number",N),("manifest",M)):
+for prefix,uri in (("office",O),("table",T),("text",X),("style",Y),("fo",F),("number",N),("manifest",M),("draw",DRAW_NS)):
     ET.register_namespace(prefix,uri)
 
 
@@ -156,7 +169,8 @@ def ods_text(cell):
 
 DATA_STYLE_TAGS=tuple(q(N,tag) for tag in ("number-style","text-style","date-style","time-style","currency-style","percentage-style","boolean-style"))
 # Every element OdsStyles.add can keep; the streaming reader collects these as whole records.
-STYLE_DEFINITION_TAGS=frozenset((q(Y,"font-face"),q(Y,"style"),*DATA_STYLE_TAGS))
+STYLE_DEFINITION_TAGS=frozenset((q(Y,"font-face"),q(Y,"style"),q(DRAW_NS,"gradient"),*DATA_STYLE_TAGS))
+MAX_ODS_STYLE_TABLES=65_536
 
 UNDEFINED_STYLE="An ODS cell style or parent style that the file does not define is ignored."
 UNDEFINED_NUMBER_STYLE="An ODS number style that the file does not define is ignored; typed values are retained."
@@ -171,23 +185,25 @@ def external_cache_table(name):
 
 class OdsStyles:
     def __init__(self,roots,report=None):
-        self.styles={}; self.formats={};self.fonts={}; self.cache={}; self.recorded={}
+        self.styles={}; self.formats={}; self.fonts={}; self.gradients={}; self.cache={}; self.recorded={}
         self.report=report if report is not None else ConversionReport()
         self._where=(None,None); self._count=1; self._current=[]
         for root in roots:
             for item in root.iter(): self.add(item)
-        require(len(self.styles)<=4096 and len(self.formats)<=4096 and len(self.fonts)<=4096,"LIMIT","ODS styles exceed 4,096 entries")
+        require(len(self.styles)<=MAX_ODS_STYLE_TABLES and len(self.formats)<=MAX_ODS_STYLE_TABLES and len(self.fonts)<=MAX_ODS_STYLE_TABLES and len(self.gradients)<=MAX_ODS_STYLE_TABLES,
+                "LIMIT",f"ODS styles exceed {MAX_ODS_STYLE_TABLES:,} entries")
 
     def add(self,item):
-        """Keep one font face, cell style or data style definition; return whether `item` is one (a later one of the same name replaces it)."""
+        """Keep one font face, cell style, gradient, or data style definition; return whether `item` is one."""
         if item.tag==q(Y,"font-face"):self.fonts[item.get(q(Y,"name"))]=item.get("{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}font-family","")
         elif item.tag==q(Y,"style") and item.get(q(Y,"family"))=="table-cell": self.styles[item.get(q(Y,"name"))]=item
+        elif item.tag==q(DRAW_NS,"gradient"): self.gradients[item.get(q(DRAW_NS,"name"))]=item
         elif item.tag in DATA_STYLE_TAGS: self.formats[item.get(q(Y,"name"))]=item
         else: return False
         return True
 
     def definitions(self):
-        return len(self.styles)+len(self.formats)+len(self.fonts)
+        return len(self.styles)+len(self.formats)+len(self.fonts)+len(self.gradients)
 
     def loss(self,category,detail,severity="omitted"):
         """Record one style loss for the cell being resolved (and for later cells sharing the style)."""
@@ -248,39 +264,145 @@ class OdsStyles:
             if prop.tag==q(Y,"text-properties"):
                 if prop.get(q(F,"font-weight"))=="bold": result["bold"]=True
                 if prop.get(q(F,"font-style"))=="italic": result["italic"]=True
+                ul_style=prop.get(q(Y,"text-underline-style"))
+                if ul_style and ul_style!="none":
+                    result["underline"]="double" if prop.get(q(Y,"text-underline-type"))=="double" else "single"
+                lt_style=prop.get(q(Y,"text-line-through-style"))
+                if lt_style and lt_style!="none":
+                    result["strike"]=True
+                text_pos=prop.get(q(Y,"text-position"))
+                if text_pos:
+                    low_pos=text_pos.strip().lower()
+                    if low_pos.startswith("super"): result["vert_align"]="superscript"
+                    elif low_pos.startswith("sub"): result["vert_align"]="subscript"
                 family=prop.get(q(F,"font-family"))
                 if prop.get(q(Y,"font-name")) is not None:family=self.fonts.get(prop.get(q(Y,"font-name")),"")
                 if family and len(family)>=2 and family[0]==family[-1] and family[0] in "\"'":family=family[1:-1]
                 size=prop.get(q(F,"font-size"));color=prop.get(q(F,"color"))
                 for key,value in (("font_family",family),("font_size",size),("text_color",color)):
                     if value is None:continue
-                    if key=="font_size":value=int(float(value[:-2])) if re.fullmatch(r"[0-9]{1,3}(?:\.0{1,8})?pt",value) else None
+                    if key=="font_size":
+                        m=re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)pt",value.strip())
+                        if m:
+                            try:
+                                fval=float(m[1])
+                                if math.isfinite(fval) and 1.0<=fval<=409.0:
+                                    value=int(round(fval)) if abs(fval-round(fval))<1e-6 else round(fval*2.0)/2.0
+                                else:
+                                    value=None
+                            except (ValueError,OverflowError):
+                                value=None
+                        else:
+                            value=None
                     try:validate_style({key:value})
-                    except EngineError:self.loss("style.font",f"Unsupported ODS {key} is omitted; only a single portable family, integer 6–72pt and RGB color map.")
+                    except EngineError:self.loss("style.font",f"Unsupported ODS {key} is omitted; only a single portable family, 1–409pt in 0.5pt steps and RGB color map.")
                     else:result[key]=value.lower() if key=="text_color" else value
             elif prop.tag==q(Y,"paragraph-properties"):
                 align=prop.get(q(F,"text-align"))
-                if align in ("left","center","right","start","end"): result["align"]={"start":"left","end":"right"}.get(align,align)
-                elif align: self.loss("style.alignment","Unsupported ODS alignment is omitted.")
+                if align in ("left","center","right","start","end","justify"):
+                    result["align"]={"start":"left","end":"right"}.get(align,align)
+                elif align:
+                    self.loss("style.alignment","Unsupported ODS alignment is omitted.")
+                margin=prop.get(q(F,"margin-left"))
+                if margin:
+                    m=re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(pt|in|cm|mm)",margin.strip())
+                    if m:
+                        try:
+                            v,u=float(m[1]),m[2]
+                            pt=v if u=="pt" else v*72.0 if u=="in" else v*(72.0/2.54) if u=="cm" else v*(72.0/25.4)
+                            if math.isfinite(pt) and 0.0<=pt<=2505.0:
+                                iv=int(round(pt/10.0))
+                                if 1<=iv<=250: result["indent"]=iv
+                        except (ValueError,OverflowError):
+                            pass
             elif prop.tag==q(Y,"table-cell-properties"):
-                color=prop.get(q(F,"background-color"))
-                if color and re.fullmatch(r"#[0-9a-fA-F]{6}",color): result["background"]=color.lower()
-                elif color not in (None,"transparent"): self.loss("style.fill","Unsupported ODS fill is omitted.")
+                draw_fill=prop.get(q(DRAW_NS,"fill"))
+                if draw_fill=="gradient":
+                    gname=prop.get(q(DRAW_NS,"fill-gradient-name"))
+                    gel=self.gradients.get(gname) if gname else None
+                    if gel is not None:
+                        sc=gel.get(q(DRAW_NS,"start-color"),""); ec=gel.get(q(DRAW_NS,"end-color"),"")
+                        if re.fullmatch(r"#[0-9a-fA-F]{6}",sc) and re.fullmatch(r"#[0-9a-fA-F]{6}",ec):
+                            gstyle=gel.get(q(DRAW_NS,"style"),"linear")
+                            if gstyle in ("linear","axial"):
+                                raw_ang=gel.get(q(DRAW_NS,"angle"),"0").strip()
+                                is_deg=raw_ang.endswith("deg")
+                                raw_num=raw_ang[:-3] if is_deg else raw_ang
+                                try:
+                                    ang_f=float(raw_num)
+                                    if not math.isfinite(ang_f): raise ValueError("non-finite")
+                                    # ODF 1.2 §19.112: unitless draw:angle is in tenths of a degree; "deg" is degrees.
+                                    ang=(ang_f if is_deg else ang_f/10.0)%360.0
+                                except (ValueError,OverflowError):
+                                    self.loss("style.fill","Unsupported ODS gradient fill is omitted.")
+                                else:
+                                    result["fill"]={"type":"gradient","gradient_type":"linear","degree":int(ang) if ang.is_integer() else ang,
+                                                    "stops":[{"position":0.0,"color":sc.lower()},{"position":1.0,"color":ec.lower()}]}
+                            else:
+                                result["fill"]={"type":"gradient","gradient_type":"path","left":0.5,"right":0.5,"top":0.5,"bottom":0.5,
+                                                "stops":[{"position":0.0,"color":sc.lower()},{"position":1.0,"color":ec.lower()}]}
+                        else:
+                            self.loss("style.fill","Unsupported ODS gradient fill is omitted.")
+                    else:
+                        self.loss("style.fill","Unsupported ODS gradient fill is omitted.")
+                else:
+                    color=prop.get(q(F,"background-color"))
+                    if color and re.fullmatch(r"#[0-9a-fA-F]{6}",color): result["background"]=color.lower()
+                    elif color not in (None,"transparent"): self.loss("style.fill","Unsupported ODS fill is omitted.")
                 if prop.get(q(F,"wrap-option"))=="wrap": result["wrap"]=True
-                base=prop.get(q(F,"border"));base_style=parse_ods_border(base);edges={side:base_style or "none" for side in SIDES};has_border=base is not None
-                if base is not None and base_style is None:self.loss("style.border","Unsupported ODS border thickness/pattern is omitted.")
+                if prop.get(q(Y,"shrink-to-fit"))=="true": result["shrink_to_fit"]=True
+                valign=prop.get(q(Y,"vertical-align"))
+                if valign in ("top","middle","bottom","justify","distributed"):
+                    result["valign"]=valign
+                elif valign not in (None,"automatic"):
+                    self.loss("style.alignment","Unsupported ODS vertical alignment is omitted.")
+                if prop.get(q(Y,"direction"))=="ttb":
+                    result["vertical_text"]=True
+                else:
+                    raw_rot=prop.get(q(Y,"rotation-angle"))
+                    if raw_rot is not None:
+                        cleaned=raw_rot.strip()
+                        if cleaned.endswith("deg"): cleaned=cleaned[:-3]
+                        try:
+                            rf=float(cleaned)
+                            if not math.isfinite(rf): raise ValueError("non-finite")
+                            deg=int(round(rf))%360
+                        except (ValueError,OverflowError):
+                            self.loss("style.alignment","Unsupported ODS text rotation is omitted.")
+                        else:
+                            if 1<=deg<=90: result["rotation"]=deg
+                            elif 270<=deg<=359: result["rotation"]=deg-360
+                            elif deg!=0: self.loss("style.alignment","Unsupported ODS text rotation is omitted.")
+                base=prop.get(q(F,"border"))
+                base_style,base_color,_=parse_ods_border_edge(base) if base is not None else ("none",None,False)
+                if base is not None and base_style is None: self.loss("style.border","Unsupported ODS border thickness/pattern is omitted.")
+                edges={side:base_style or "none" for side in SIDES}
+                edge_colors={side:(base_color if base_color and base_color!="#000000" else None) for side in SIDES}
                 for side in SIDES:
                     value=prop.get(q(F,"border-"+side))
-                    if value is None:continue
-                    has_border=True;mapped=parse_ods_border(value)
-                    if mapped is None:self.loss("style.border","Unsupported ODS border thickness/pattern is omitted.")
-                    else:edges[side]=mapped
-                if all(value=="thin" for value in edges.values()):result["border"]="box"
+                    if value is None: continue
+                    mapped,col,_=parse_ods_border_edge(value)
+                    if mapped is None: self.loss("style.border","Unsupported ODS border thickness/pattern is omitted.")
+                    else:
+                        edges[side]=mapped
+                        edge_colors[side]=col if (mapped!="none" and col and col!="#000000") else None
+                if all(v=="thin" for v in edges.values()) and len(set(edge_colors.values()))==1:
+                    result["border"]="box"
+                    if edge_colors["left"] is not None: result["border_color"]=edge_colors["left"]
                 else:
-                    for side,value in edges.items():
-                        if value!="none":result["border_"+side]=value
-                if has_border and any(v!="none" for v in edges.values()):self.loss("style.border","ODS border colors map to the native default color.","approximated")
-        return result
+                    for side in SIDES:
+                        if edges[side]!="none":
+                            result["border_"+side]=edges[side]
+                            if edge_colors[side] is not None: result["border_"+side+"_color"]=edge_colors[side]
+                for attr_name,side in (("diagonal-tl-br","diagonal_down"),("diagonal-bl-tr","diagonal_up")):
+                    dval=prop.get(q(Y,attr_name))
+                    if dval is None: continue
+                    dmapped,dcol,_=parse_ods_border_edge(dval)
+                    if dmapped is None: self.loss("style.border","Unsupported ODS diagonal border is omitted.")
+                    elif dmapped!="none":
+                        result["border_"+side]=dmapped
+                        if dcol and dcol!="#000000": result["border_"+side+"_color"]=dcol
+        return normalize_style(result)
 
 
 ODS_ERRORS=("#N/A","#VALUE!","#REF!","#DIV/0!","#NUM!","#NAME?","#NULL!")
@@ -420,7 +542,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         require(root.tag==q(O,"document-content"),"INVALID_SPREADSHEET","Invalid ODS content")
         sheets=[s for s in root.findall(f'{q(O,"body")}/{q(O,"spreadsheet")}/{q(T,"table")}') if not external_cache_table(s.get(q(T,"name")))]
         require(0<len(sheets) and selected<=len(sheets),"INVALID_SPREADSHEET","Choose an existing ODS sheet")
-        roots=([read_xml(archive,"styles.xml")] if "styles.xml" in archive.namelist() else [])+[root]
+        roots=([read_xml(archive,"styles.xml",max_elements=1_000_000)] if "styles.xml" in archive.namelist() else [])+[root]
         conversions=ConversionReport()
         styles=OdsStyles(roots,conversions)
         from .ods_features import LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures, _repeats, mapped_styles, read_view_settings, report_unreadable_settings, scan_content, scan_table
@@ -453,13 +575,14 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             raw_states=["hidden" if s.get(q(T,"style-name")) in layout.hidden_tables else "visible" for s in sheets]
             visibilities=resolve_workbook_visibilities(names,raw_states,vis_report if position==0 else ConversionReport())
             geom_collector=OdsSheetGeometryCollector(sheet_label,layout,panes_detail.get(sheet_label),conversions,
-                                                     merge_budget=merge_budget,visibility=visibilities[position],tab_color=tab_color)
+                                                     merge_budget=merge_budget,visibility=visibilities[position],tab_color=tab_color,cell_styles=styles)
             def cols_iter(parent):
                 for item in parent:
                     if item.tag==q(T,"table-column"): yield item
                     elif item.tag in (q(T,"table-column-group"),q(T,"table-header-columns"),q(T,"table-columns")): yield from cols_iter(item)
             for col_el in cols_iter(sheets[selected-1]):
-                geom_collector.column(col_el.get(q(T,"style-name")),col_el.get(q(T,"visibility")),_repeats(col_el,"number-columns-repeated"))
+                geom_collector.column(col_el.get(q(T,"style-name")),col_el.get(q(T,"visibility")),_repeats(col_el,"number-columns-repeated"),
+                                      col_el.get(q(T,"default-cell-style-name")))
         context=OdsCellContext(mode=selected_mode,styles=styles,sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                timezone_policy=request.get("timezone_policy","reject"),shift=shift)
         def rows(parent):
@@ -470,7 +593,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             row_count=repeat(record,"number-rows-repeated",1048576)
             require(row+row_count-1<=1048576,"LIMIT","ODS rows exceed the native grid")
             if geom_collector is not None:
-                geom_collector.row(row,row_count,record.get(q(T,"style-name")),record.get(q(T,"visibility")))
+                geom_collector.row(row,row_count,record.get(q(T,"style-name")),record.get(q(T,"visibility")),
+                                   record.get(q(T,"default-cell-style-name")))
             col=1; template=[]
             for cell in record:
                 if cell.tag not in (q(T,"table-cell"),q(T,"covered-table-cell")): continue
@@ -534,7 +658,7 @@ MODERN_FUNCTIONS=NATIVE_TO_ODS
 WHOLE_FORMULA_LINE="OpenFormula uses canonical named sheet references and current snapshot caches; sheet-relative movement semantics are not retained. NULL becomes empty."
 TEMPORAL_EXPORT_LINE="Native dates/datetimes use ISO office:date-value; times use nonnegative sub-day office:time-value durations. Date/time formats map to invariant calendar styles; default temporal displays become ISO styles. Unsupported durations/offsets reject import. Target volatile clocks and serial-date arithmetic/type coercions can differ; choose values to freeze native results."
 MODERN_FUNCTIONS_LINE="Known modern functions use COM.MICROSOFT extension identifiers; target support is required. Choose values for other targets."
-MAX_EXPORT_STYLES=1024
+MAX_EXPORT_STYLES=64_000
 
 
 def uses_modern_function(source):
@@ -559,18 +683,22 @@ class OdsStyleTable:
     Both ODS exporters name every cell style through one table, so the same cells in the same order get the
     same style names and data styles. More than MAX_EXPORT_STYLES distinct styles is LIMIT."""
     def __init__(self,automatic):
-        self.automatic=automatic; self.ids={}; self.numeric={}
+        self.automatic=automatic; self.ids={}; self.numeric={}; self.gradients={}; self.gradient_elements=[]
         number=node(automatic,q(N,"number-style"),**{q(Y,"name"):"N2"}); node(number,q(N,"number"),**{q(N,"decimal-places"):"2",q(N,"min-integer-digits"):"1"})
         textstyle=node(automatic,q(N,"text-style"),**{q(Y,"name"):"NT"}); node(textstyle,q(N,"text-content"))
         percentage=node(automatic,q(N,"percentage-style"),**{q(Y,"name"):"NP"})
         node(percentage,q(N,"number"),**{q(N,"decimal-places"):"2",q(N,"min-integer-digits"):"1"}); node(percentage,q(N,"text"),"%")
 
-    def name(self,style):
+    @property
+    def has_gradients(self):
+        return bool(self.gradients)
+
+    def name(self,style,*,report=None):
         """The style:name of native `style`, adding its definition on first use."""
         key=encoded(style)
         if key in self.ids: return self.ids[key]
         automatic,style_ids,numeric_ids=self.automatic,self.ids,self.numeric
-        require(len(style_ids)<MAX_EXPORT_STYLES,"LIMIT","ODS export exceeds 1,024 styles")
+        require(len(style_ids)<MAX_EXPORT_STYLES,"LIMIT",f"ODS export exceeds {MAX_EXPORT_STYLES:,} styles")
         name="S"+str(len(style_ids)); style_ids[key]=name
         attrs={q(Y,"name"):name,q(Y,"family"):"table-cell"}
         temporal_mode=style.get("format")
@@ -597,11 +725,72 @@ class OdsStyleTable:
         if "text_color" in style:text[q(F,"color")]=style["text_color"]
         if style.get("bold"): text[q(F,"font-weight")]="bold"
         if style.get("italic"): text[q(F,"font-style")]="italic"
-        if "align" in style: paragraph[q(F,"text-align")]=style["align"]
+        if style.get("strike"): text[q(Y,"text-line-through-style")]="solid"
+        if style.get("underline") in ("single","double"):
+            text[q(Y,"text-underline-style")]="solid"
+            text[q(Y,"text-underline-type")]=style["underline"]
+        if style.get("vert_align") in ("superscript","subscript"):
+            text[q(Y,"text-position")]="super 58%" if style["vert_align"]=="superscript" else "sub 58%"
+        if "align" in style:
+            a=style["align"]
+            if a in ("left","center","right","justify"):
+                paragraph[q(F,"text-align")]=a
+            else:
+                paragraph[q(F,"text-align")]={"center_across":"center","distributed":"justify","fill":"left"}[a]
+                if report is not None:
+                    report.add("style.alignment","approximated",f"ODS approximates horizontal alignment '{a}'.")
+        if style.get("indent",0)>0:
+            paragraph[q(F,"margin-left")]=f"{style['indent']*10}pt"
+        if "valign" in style:
+            props[q(Y,"vertical-align")]=style["valign"]
         if style.get("wrap"): props[q(F,"wrap-option")]="wrap"
-        if "background" in style: props[q(F,"background-color")]=style["background"]
+        if style.get("shrink_to_fit"): props[q(Y,"shrink-to-fit")]="true"
+        if style.get("vertical_text"):
+            props[q(Y,"direction")]="ttb"
+        elif style.get("rotation",0)!=0:
+            rot=style["rotation"]
+            props[q(Y,"rotation-angle")]=str(rot if rot>0 else 360+rot)
+        if "background" in style:
+            props[q(F,"background-color")]=style["background"]
+        elif "fill" in style:
+            f=style["fill"]
+            if f.get("type")=="pattern":
+                if report is not None:
+                    report.add("style.fill","omitted","ODS does not support Excel pattern hatch fills; pattern fill is omitted.")
+            elif f.get("type")=="gradient":
+                stops=f["stops"]
+                if len(stops)>2 and report is not None:
+                    report.add("style.fill","approximated","ODS gradients support two color stops; first and last stops are written.")
+                gtype="linear" if f["gradient_type"]=="linear" else "radial"
+                ang_val=f.get("degree",0) if gtype=="linear" else 0
+                ang=f"{ang_val}deg"
+                gkey=(gtype,ang,stops[0]["color"].lower(),stops[-1]["color"].lower())
+                gname=self.gradients.get(gkey)
+                if gname is None:
+                    gname=f"G{len(self.gradients)}"
+                    self.gradients[gkey]=gname
+                    self.gradient_elements.append(ET.Element(q(DRAW_NS,"gradient"),{
+                        q(DRAW_NS,"name"):gname,q(DRAW_NS,"style"):gtype,
+                        q(DRAW_NS,"start-color"):stops[0]["color"].lower(),
+                        q(DRAW_NS,"end-color"):stops[-1]["color"].lower(),
+                        q(DRAW_NS,"angle"):ang,
+                    }))
+                props[q(DRAW_NS,"fill")]="gradient"
+                props[q(DRAW_NS,"fill-gradient-name")]=gname
+        edge_colors=border_edge_colors(style)
         if "border" in style or any("border_"+side in style for side in SIDES):
-            for side,value in border_edges(style).items():props[q(F,"border-"+side)]=ODS_BORDERS[value]
+            for side,value in border_edges(style).items():
+                ods_val,approx=ods_border_value(value,edge_colors[side])
+                props[q(F,"border-"+side)]=ods_val
+                if approx and report is not None:
+                    report.add("style.border","approximated",f"ODS approximates border style '{value}'.")
+        diags=diagonal_edges(style)
+        for side,attr_name in (("diagonal_down","diagonal-tl-br"),("diagonal_up","diagonal-bl-tr")):
+            if diags[side]!="none":
+                ods_val,approx=ods_border_value(diags[side],edge_colors[side])
+                props[q(Y,attr_name)]=ods_val
+                if approx and report is not None:
+                    report.add("style.border","approximated",f"ODS approximates diagonal border style '{diags[side]}'.")
         if props: node(out,q(Y,"table-cell-properties"),**props)
         if paragraph: node(out,q(Y,"paragraph-properties"),**paragraph)
         if text: node(out,q(Y,"text-properties"),**text)
@@ -627,7 +816,7 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     a formula is written with no cached value (its result was not evaluated). At whole-workbook scope a formula that
     does not translate to OpenFormula is written as its current value, or empty without one (UNTRANSLATED_FORMULA),
     and a translated formula without a current value is written without a cache (CACHE_CATEGORY)."""
-    out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name}); text_nodes=0
+    out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name} if style_name is not None else {}); text_nodes=0
     if cell.get("kind")=="spilled" and mode=="formulas":
         return out,0
     value=cell.get("value")
@@ -683,10 +872,12 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     return out,text_nodes
 
 
-def package_parts(extra=(),manifest=()):
+def package_parts(extra=(),manifest=(),*,gradients=()):
     """The styles and manifest parts of an ODS export, after its mimetype and content.xml, then the `extra` (path,
     element) parts, whose manifest entries `manifest` lists as (full path, media type)."""
-    styles=ET.Element(q(O,"document-styles"),{q(O,"version"):"1.3"}); node(styles,q(O,"styles"))
+    styles=ET.Element(q(O,"document-styles"),{q(O,"version"):"1.3"}); styles_el=node(styles,q(O,"styles"))
+    for grad in gradients:
+        styles_el.append(grad)
     listing=ET.Element(q(M,"manifest"),{q(M,"version"):"1.3"})
     for name,mime in (("/",MIME),("content.xml","text/xml"),("styles.xml","text/xml"),*manifest):
         node(listing,q(M,"file-entry"),**{q(M,"full-path"):name,q(M,"media-type"):mime})
@@ -739,8 +930,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         table_attrs={q(T,"name"):sheet["name"]}
         if t_style: table_attrs[q(T,"style-name")]=t_style
         table=node(spreadsheet,q(T,"table"),**table_attrs)
-        for col_el in ods_column_elements(layout_styles,pres): table.append(col_el)
-        row_meta=OdsRowMetaHelper(pres)
+        for col_el in ods_column_elements(layout_styles,pres,sheet_styles=geom.get("sheet_styles"),cell_styles=style_table,report=conversions): table.append(col_el)
+        row_meta=OdsRowMetaHelper(pres,geom.get("sheet_styles"))
+        style_idx=SheetStylesIndex(geom.get("sheet_styles")) if whole else None
         merge_tracker=OdsMergeTracker(geom.get("merges"))
         # A chart frame sits in its anchor cell, which may hold no stored cell (or be on a sheet without cells).
         placed={}
@@ -762,10 +954,10 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
             row=next_data if next_merge is None else (next_merge if next_data is None else min(next_data,next_merge))
             if next_data==row: data_idx+=1
             if row>previous_row+1:
-                for count,h_px,hid in row_meta.gap_runs(previous_row+1,row-1,include_plain=True):
-                    node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count))
-            h_px,hid=row_meta.at(row)
-            row_node=node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid))
+                for count,h_px,hid,r_st in row_meta.gap_runs(previous_row+1,row-1,include_plain=True):
+                    node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count,row_style=r_st,cell_styles=style_table,report=conversions))
+            h_px,hid,r_st=row_meta.at(row)
+            row_node=node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,row_style=r_st,cell_styles=style_table,report=conversions))
             previous_row=row
             anchors,covered=merge_tracker.row_events(row)
             row_stored=stored_by_row.get(row,{})
@@ -785,7 +977,19 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                     cell=row_stored.get(col)
                     if cell is None: out=ET.Element(q(T,"table-cell"))
                     else:
-                        out,whitespace=export_ods_cell(cell,style_table.name(cell.get("style",{})),sheet=sheet["name"],mode=selected_mode,report=conversions,
+                        raw_style=cell.get("style",{})
+                        if not whole:
+                            sname=style_table.name(cell.get("effective_style",raw_style),report=conversions)
+                        elif style_idx:
+                            r_def=style_idx.row_style(row); c_def=style_idx.col_style(col)
+                            if not raw_style and not (r_def and c_def):
+                                sname=None if (r_def or c_def) else style_table.name({},report=conversions)
+                            else:
+                                eff,_=style_idx.effective(row,col,raw_style)
+                                sname=style_table.name(eff,report=conversions)
+                        else:
+                            sname=style_table.name(raw_style,report=conversions)
+                        out,whitespace=export_ods_cell(cell,sname,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                                        whole=whole,bounds=sheet.get("range"),names=names)
                         text_nodes+=whitespace
                         require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
@@ -802,8 +1006,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                         row_node.append(cov_el)
                     previous_col=ce
         if row_meta.max_row>previous_row:
-            for count,h_px,hid in row_meta.gap_runs(previous_row+1,row_meta.max_row,include_plain=True):
-                node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count))
+            for count,h_px,hid,r_st in row_meta.gap_runs(previous_row+1,row_meta.max_row,include_plain=True):
+                node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count,row_style=r_st,cell_styles=style_table,report=conversions))
     extra_parts=list(objects); extra_manifest=list(entries)
     settings_el=ods_settings_element(names,geometries) if whole else None
     if settings_el is not None:
@@ -813,7 +1017,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("mimetype",MIME,compress_type=zipfile.ZIP_STORED)
         # The chart objects count against the expanded size with every other part.
-        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest)]]
+        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest,gradients=style_table.gradient_elements)]]
         require(sum(len(data) for _,data in parts)<=16*1024*1024,"LIMIT","Expanded ODS export exceeds 16 MiB")
         for name,data in parts: archive.writestr(name,data)
     result={"file_base64":base64.b64encode(output.getvalue()).decode(),"state":snapshot["state"],"report":report+conversions.lines(),

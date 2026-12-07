@@ -102,7 +102,7 @@ def _survey(archive, budget, checkpoint):
     collector, workbook = _StyleCollector(), OdsWorkbookFeatures()
     layout = collector.layout
     if "styles.xml" in archive.namelist():
-        root = xlsx_stream._read_whole(archive, "styles.xml", budget)
+        root = xlsx_stream._read_whole(archive, "styles.xml", budget, max_elements=1_000_000)
         for item in root.iter():
             if item.tag in STYLE_DEFINITION_TAGS: collector.add(item)
     names, tags, elements, cache = [], [], 0, False
@@ -148,7 +148,8 @@ class _SheetReader:
         # The stored cells of a repeated row, as (first column, column count, edit) runs, and the input they hold.
         self.template, self.template_bytes = [], 0
         if self.geom_collector is not None:
-            self.geom_collector.row(self.row, self.repeats, element.get(q(T, "style-name")), element.get(q(T, "visibility")))
+            self.geom_collector.row(self.row, self.repeats, element.get(q(T, "style-name")), element.get(q(T, "visibility")),
+                                    element.get(q(T, "default-cell-style-name")))
 
     def cell(self, element):
         count = repeat(element, "number-columns-repeated", MAX_COL)
@@ -223,7 +224,7 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                 tab_color = layout.tab_colors.get(table_style) or settings_colors.get(name)
                 tab_color_state = "resolved" if tab_color is not None else ("invalid" if table_style in layout.invalid_tab_colors else None)
                 geom_collector = OdsSheetGeometryCollector(name, layout, panes_detail.get(name), sheet,
-                                                           merge_budget=merge_budget, visibility=visibilities[index - 1], tab_color=tab_color)
+                                                           merge_budget=merge_budget, visibility=visibilities[index - 1], tab_color=tab_color, cell_styles=styles)
                 reader = _SheetReader(sink, context, progress, geom_collector)
                 frames = SheetFrames(archive, index-1, name, chart_parts, sheet)
                 pane_mode = panes_detail[name][0] if name in panes_detail else None
@@ -231,7 +232,8 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                                             import_geometry=True, tab_color_state=tab_color_state)
             elif (item.tag == COLUMN and geom_collector is not None and row_depth is None and len(tags) >= 5 and tags[:4] == SHEET_PATH
                   and all(tag in COL_GROUPS for tag in tags[4:-1])):
-                geom_collector.column(item.get(q(T, "style-name")), item.get(q(T, "visibility")), _repeats(item, "number-columns-repeated"))
+                geom_collector.column(item.get(q(T, "style-name")), item.get(q(T, "visibility")), _repeats(item, "number-columns-repeated"),
+                                      item.get(q(T, "default-cell-style-name")))
             elif (item.tag == ROW and reader is not None and row_depth is None and len(tags) >= 5 and tags[:4] == SHEET_PATH
                   and all(tag in ROW_GROUPS for tag in tags[4:-1])):
                 row_depth = len(tags)
@@ -358,8 +360,10 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None):
     table_attrs = {q(T, "name"): name}
     if t_style: table_attrs[q(T, "style-name")] = t_style
     opening = _markup(ET.Element(TABLE, table_attrs))
-    col_elements = ods_column_elements(layout_styles, pres)
-    row_meta = OdsRowMetaHelper(pres)
+    col_elements = ods_column_elements(layout_styles, pres, sheet_styles=geom.get("sheet_styles"), cell_styles=context["styles"], report=context["report"])
+    from .styles import SheetStylesIndex
+    row_meta = OdsRowMetaHelper(pres, geom.get("sheet_styles"))
+    style_idx = SheetStylesIndex(geom.get("sheet_styles"))
     merge_tracker = OdsMergeTracker(geom.get("merges"))
 
     placed = {}
@@ -381,13 +385,13 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None):
     def emit_gap(start_r, end_r):
         if end_r < start_r: return
         open_table()
-        for count, h_px, hid in row_meta.gap_runs(start_r, end_r, include_plain=True):
-            out.emit(_markup(ET.Element(ROW, ods_row_attrs(layout_styles, h_px, hid, count))))
+        for count, h_px, hid, r_st in row_meta.gap_runs(start_r, end_r, include_plain=True):
+            out.emit(_markup(ET.Element(ROW, ods_row_attrs(layout_styles, h_px, hid, count, row_style=r_st, cell_styles=context["styles"], report=context["report"]))))
 
     def emit_row_open(row):
         open_table()
-        h_px, hid = row_meta.at(row)
-        tag = _markup(ET.Element(ROW, ods_row_attrs(layout_styles, h_px, hid)))
+        h_px, hid, r_st = row_meta.at(row)
+        tag = _markup(ET.Element(ROW, ods_row_attrs(layout_styles, h_px, hid, row_style=r_st, cell_styles=context["styles"], report=context["report"])))
         out.emit(tag[:-len(" />")] + ">")
 
     def emit_special_row(row):
@@ -501,7 +505,18 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None):
         progress.cell(name)
         if sc_idx < len(special_cols) and special_cols[sc_idx] == col:
             sc_idx += 1
-        element, _ = export_ods_cell(cell, context["styles"].name(cell.get("style", {})), sheet=name, mode="formulas",
+        raw_style = cell.get("style", {})
+        if style_idx:
+            r_def = style_idx.row_style(row)
+            c_def = style_idx.col_style(col)
+            if not raw_style and not (r_def and c_def):
+                sname = None if (r_def or c_def) else context["styles"].name({}, report=context["report"])
+            else:
+                eff, _ = style_idx.effective(row, col, raw_style)
+                sname = context["styles"].name(eff, report=context["report"])
+        else:
+            sname = context["styles"].name(raw_style, report=context["report"])
+        element, _ = export_ods_cell(cell, sname, sheet=name, mode="formulas",
                                      report=context["report"], whole=True, names=context["names"], caches=False)
         # A formula that does not translate is written empty (reported by export_ods_cell), so only a written
         # formula counts and lacks a cache.
@@ -588,7 +603,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             out.emit("</office:spreadsheet></office:body></office:document-content>")
             out.flush()
         checkpoint(progress.cells, "Writing workbook")
-        head = xlsx_stream._DECLARATION+((_CHART_ROOT if frames else _ROOT)+_markup(automatic)).encode("utf-8")
+        head = xlsx_stream._DECLARATION+((_CHART_ROOT if (frames or context["styles"].has_gradients) else _ROOT)+_markup(automatic)).encode("utf-8")
         expanded.charge(len(head))
         extra_parts = list(objects); extra_manifest = list(entries)
         settings_el = ods_settings_element(names, geometries)
@@ -604,7 +619,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                     while chunk := source.read(1024*1024):
                         part.write(chunk)
                         checkpoint(progress.cells, "Writing workbook")
-                for part_name, root in package_parts(extra_parts, extra_manifest):
+                for part_name, root in package_parts(extra_parts, extra_manifest, gradients=context["styles"].gradient_elements):
                     data = xml(root)
                     expanded.charge(len(data))
                     archive.writestr(part_name, data)

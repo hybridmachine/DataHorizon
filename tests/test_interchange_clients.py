@@ -244,18 +244,23 @@ class CliTests(unittest.TestCase):
             return [sheet['name'] for sheet in book.info['sheets']]
 
     def test_import_with_yes_prints_the_grouped_report_and_counts(self):
+        # Increment 3 imports fidelity.xlsx with zero style omissions/approximations.
         run = self.run_cli('import-spreadsheet', str(FIXTURES/'fidelity.xlsx'), '--yes')
         self.assertEqual(run.returncode, 0, run.stderr)
         lines = run.stdout.splitlines()
-        self.assertEqual(lines[0], 'Conversion report: unevaluable 0, omitted 33, approximated 16, converted 0')
-        omitted = next(index for index, line in enumerate(lines) if line.split()[:1] == ['omitted'])
-        approximated = next(index for index, line in enumerate(lines) if line.split()[:1] == ['approximated'])
-        self.assertLess(omitted, approximated)
-        self.assertIn('33  style.font:', lines[omitted]); self.assertTrue(lines[omitted].endswith('first at Inputs!A1'))
+        self.assertEqual(lines[0], 'Conversion report: unevaluable 0, omitted 0, approximated 0, converted 0')
         self.assertIn('  Inputs: 48 cells', lines); self.assertIn('Total: 49 cells in 3 sheets', lines)
         self.assertNotIn('[y/N]', run.stdout + run.stderr)
         self.assertTrue(lines[-1].startswith('Imported 49 cells into 3 sheets'))
         self.assertEqual(self.sheets(), FIDELITY_SHEETS)
+        # Verify grouped report formatting on a workbook that still has reported items.
+        book2 = self.temp / 'report-grouped.dhwb'
+        self.run_cli('create', book=book2)
+        run2 = self.run_cli('import-spreadsheet', str(FIXTURES/'unsupported.xlsx'), '--mode', 'formulas', '--yes', book=book2)
+        self.assertEqual(run2.returncode, 0, run2.stderr)
+        lines2 = run2.stdout.splitlines()
+        self.assertEqual(lines2[0], 'Conversion report: unevaluable 1, omitted 0, approximated 0, converted 0')
+        self.assertTrue(any('formula.unsupported_function' in line for line in lines2), lines2)
 
     def test_confirmation_on_stdin(self):
         declined = self.run_cli('import-spreadsheet', str(FIXTURES/'fidelity.ods'), input='n\n')

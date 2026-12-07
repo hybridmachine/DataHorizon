@@ -2,6 +2,7 @@
 #pragma once
 
 #include "restclient.h"
+#include "sheetstyles.h"
 #include <QAbstractTableModel>
 #include <QCache>
 #include <QSet>
@@ -10,7 +11,7 @@
 class SheetModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum { CellRole=Qt::UserRole+1 };
+    enum { CellRole=Qt::UserRole+1, EffectiveStyleRole=Qt::UserRole+2 };
     explicit SheetModel(RestClient *client, QObject *parent = nullptr, int rows = 1048576, int cols = 16384);
     int rowCount(const QModelIndex &parent = {}) const override;
     int columnCount(const QModelIndex &parent = {}) const override;
@@ -25,6 +26,7 @@ public:
     int sourceRow(int row) const { return m_projected ? m_projection.value(row, -1) : row; }
     int viewRow(int row) const { return m_projected ? int(m_projection.indexOf(row)) : row; }
     QJsonObject cell(const QModelIndex &index) const;
+    QJsonObject effectiveStyle(const QModelIndex &index) const;
     bool loaded(const QModelIndex &index) const;
     bool sourceReady(const QModelIndex &index) const;
     void ensureSource(const QModelIndex &index) const;
@@ -53,6 +55,7 @@ signals:
 private:
     struct Tile {
         QHash<int, QJsonObject> cells;
+        SheetStyles tileStyles;
         quint64 calcGeneration = 0;
         bool hasPending = false;
     };

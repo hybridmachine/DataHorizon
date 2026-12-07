@@ -225,9 +225,9 @@ def _admit_whole(archive, name, budget):
         raise EngineError("INVALID_SPREADSHEET", f"Invalid or missing XML part: {name}") from error
 
 
-def _read_whole(archive, name, budget):
+def _read_whole(archive, name, budget, *, max_elements=100000):
     _admit_whole(archive, name, budget)
-    return read_xml(archive, name)
+    return read_xml(archive, name, max_elements=max_elements)
 
 
 class _SpooledStrings:
@@ -415,13 +415,12 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
         strings = _SpooledStrings(sink.strings, count)
         style_path = styles_path(archive, relationships, ns)
         if style_path in archive.namelist(): _admit_whole(archive, style_path, budget)
-        styles = XlsxStyles(archive, style_path, ConversionReport(), ns)
+        styles = XlsxStyles(archive, style_path, ConversionReport(), ns, relationships=relationships, budget=budget)
         conversions = ConversionReport()
         workbook_features(conversions, workbook, ns, archive.namelist(), string_features, skipped, import_geometry=True)
         from .geometry_interchange import MergeBudget, XlsxSheetGeometryCollector, resolve_workbook_visibilities
-        from .xlsx_colors import ColorResolver
         visibilities = resolve_workbook_visibilities(names, [s.get("state", "visible") for s in sheets], conversions)
-        colors = ColorResolver.from_archive(archive, relationships, ns, styles_root=styles.root, budget=budget)
+        colors = styles.colors
         merge_budget = MergeBudget()
         progress = _Progress(checkpoint)
         from .import_charts import ChartParts, Collector
@@ -438,7 +437,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                                       timezone_policy=policy, ns=ns, seen=None)
             part = worksheet_path(mapping, sheet, ns)
             features = SheetFeatures(ns, relationship_summary(archive, part, budget), import_geometry=True)
-            geom_collector = XlsxSheetGeometryCollector(name, colors, sheet_report, merge_budget=merge_budget, visibility=visibilities[position])
+            geom_collector = XlsxSheetGeometryCollector(name, colors, sheet_report, merge_budget=merge_budget, visibility=visibilities[position], styles=styles)
             sink.sheet(name)
             _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector)
             features.tab_colour_resolved = geom_collector.tab_color_resolved
@@ -512,9 +511,11 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
     expanded.charge(len(_DECLARATION))
     part.write(_DECLARATION)
     emit(f'<worksheet xmlns="{S}" xmlns:r="{R}">' if drawing else f'<worksheet xmlns="{S}">')
-    prefix = xlsx_sheet_prefix_xml(geom)
+    prefix = xlsx_sheet_prefix_xml(geom, style_table=context["styles"])
     if prefix: emit(prefix)
-    meta_iter = iter(xlsx_iter_row_meta(geom.get("presentation")))
+    from .styles import SheetStylesIndex
+    style_idx = SheetStylesIndex(geom.get("sheet_styles"))
+    meta_iter = iter(xlsx_iter_row_meta(geom.get("presentation"), geom.get("sheet_styles")))
     next_meta = next(meta_iter, None)
     opened_data = False
     current = None
@@ -528,7 +529,7 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
 
     def emit_empty_meta(meta):
         nonlocal empty_meta
-        emit(xlsx_row_open_tag(*meta, empty=True))
+        emit(xlsx_row_open_tag(*meta, style_table=context["styles"], empty=True))
         empty_meta += 1
         if empty_meta % BATCH == 0:
             progress.checkpoint(progress.cells, "Writing sheet " + name)
@@ -544,7 +545,7 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
                 emit_empty_meta(next_meta)
                 next_meta = next(meta_iter, None)
             if next_meta is not None and next_meta[0] == r:
-                emit(xlsx_row_open_tag(*next_meta, empty=False))
+                emit(xlsx_row_open_tag(*next_meta, style_table=context["styles"], empty=False))
                 next_meta = next(meta_iter, None)
             else:
                 emit(f'<row r="{r}">')
@@ -555,7 +556,18 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
                 context["report"].add(FORMULA_DISPLAY_CATEGORY, "approximated", FORMULA_DISPLAY_DETAIL,
                                       sheet=name, cell=address(cell["row"], cell["col"]))
                 context["unevaluated"] += 1
-        element = export_cell(cell, context["styles"].index(cell.get("style", {})), sheet=name, mode="formulas",
+        raw_style = cell.get("style", {})
+        if style_idx:
+            r_def = style_idx.row_style(r)
+            c_def = style_idx.col_style(cell["col"])
+            if not raw_style and not (r_def and c_def):
+                cell_s = None if (r_def or c_def) else 0
+            else:
+                eff, _ = style_idx.effective(r, cell["col"], raw_style)
+                cell_s = context["styles"].index(eff)
+        else:
+            cell_s = context["styles"].index(raw_style)
+        element = export_cell(cell, cell_s, sheet=name, mode="formulas",
                               report=context["report"], whole=True, names=context["names"])
         emit(ET.tostring(element, encoding="unicode"))
     if current is not None: emit("</row>")
@@ -610,7 +622,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
         if geometries is None:
             geometries = [{} for _ in names]
         hidden_sheets = [(g.get("properties") or {}).get("visibility") == "hidden" for g in geometries]
-        context = {"styles": StyleTable(), "report": report, "names": names, "future": False, "unevaluated": 0}
+        context = {"styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
         expanded, progress = _Expanded(), _WriteProgress(checkpoint)
         flags = os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os, "O_NOFOLLOW", 0)|getattr(os, "O_BINARY", 0)
         with open(os.open(path, flags, 0o600), "wb") as output:
@@ -625,7 +637,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                         checkpoint(progress.cells, "Writing sheet "+name)
                         _write_sheet(part, name, cells, context, expanded, progress, drawings.get(index), geom)
                 checkpoint(progress.cells, "Writing workbook")
-                for part_name, root in package_parts(names, chart_parts, overrides, hidden_sheets=hidden_sheets)+[("xl/styles.xml", stylesheet(context["styles"].styles))]:
+                for part_name, root in package_parts(names, chart_parts, overrides, hidden_sheets=hidden_sheets)+[("xl/styles.xml", stylesheet(context["styles"].styles, report=report))]:
                     data = xml(root)
                     expanded.charge(len(data))
                     archive.writestr(part_name, data)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "sheetmodel.h"
+#include "cellpaint.h"
 #include <QBrush>
 #include <QFont>
 #include <QJsonArray>
@@ -65,6 +66,22 @@ QJsonObject SheetModel::cell(const QModelIndex &index) const {
     return item;
 }
 
+QJsonObject SheetModel::effectiveStyle(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const int row = index.row();
+    auto *tile = m_cache.object(tileKey(row/32, index.column()/16));
+    if (!tile) { fetch(row/32, index.column()/16); return {}; }
+    const auto item = tile->cells.value((row%32)*16 + index.column()%16);
+    if (item.contains(QStringLiteral("effective_style"))) {
+        return item.value(QStringLiteral("effective_style")).toObject();
+    }
+    const auto cellStyle = item.value(QStringLiteral("style")).toObject();
+    if (tile->tileStyles.isEmpty()) return cellStyle;
+    const int srcRow = sourceRow(row);
+    if (srcRow < 0) return cellStyle;
+    return tile->tileStyles.effectiveStyle(srcRow + 1, index.column() + 1, cellStyle);
+}
+
 bool SheetModel::sourceReady(const QModelIndex &index) const {
     if (!loaded(index)) return false;
     return !cell(index)["source_omitted"].toBool() || m_sources.contains(tileKey(sourceRow(index.row())+1,index.column()+1));
@@ -99,8 +116,9 @@ void SheetModel::ensureSource(const QModelIndex &index) const {
 
 QVariant SheetModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid()) return {};
+    if (role == EffectiveStyleRole) return QVariant::fromValue(effectiveStyle(index));
     auto item = cell(index);
-    auto style = item.value("style").toObject();
+    auto style = effectiveStyle(index);
     switch (role) {
     case CellRole: item["row"]=sourceRow(index.row())+1; item["col"]=index.column()+1; return QVariant::fromValue(item);
     case Qt::DisplayRole: return loaded(index) ? item.value("display").toString() : QStringLiteral("…");
@@ -119,15 +137,26 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         const auto display=item["display"].toString();
         return tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());
     }
-    case Qt::FontRole: {
-        QFont font;if(style.contains("font_family"))font.setFamily(style["font_family"].toString());if(style.contains("font_size"))font.setPointSize(style["font_size"].toInt()); font.setBold(style.value("bold").toBool()); font.setItalic(style.value("italic").toBool()); return font;
-    }
-    case Qt::BackgroundRole: if (style.contains("background")) return QBrush(QColor(style.value("background").toString())); break;
-    case Qt::ForegroundRole: if (item.contains("error")) return QBrush(QColor("#b3261e")); if(style.contains("text_color"))return QBrush(QColor(style["text_color"].toString()));break;
+    case Qt::FontRole:
+        return CellPaint::buildCellFont(QFont(), style, false);
+    case Qt::BackgroundRole:
+        if (style.contains("background") && !style.contains("fill")) return QBrush(QColor(style.value("background").toString()));
+        break;
+    case Qt::ForegroundRole:
+        if (item.contains("error")) return QBrush(QColor("#b3261e"));
+        if (style.contains("text_color")) return QBrush(QColor(style["text_color"].toString()));
+        break;
     case Qt::TextAlignmentRole: {
-        auto align = style.value("align").toString();
-        auto horizontal = align == "center" ? Qt::AlignHCenter : align == "right" || (align.isEmpty() && item.value("value").isDouble()) ? Qt::AlignRight : Qt::AlignLeft;
-        return int(horizontal | Qt::AlignVCenter);
+        const auto align = style.value("align").toString();
+        const auto valign = style.value("valign").toString();
+        Qt::Alignment horizontal = Qt::AlignLeft;
+        if (align == "center" || align == "center_across") horizontal = Qt::AlignHCenter;
+        else if (align == "right" || (align.isEmpty() && item.value("value").isDouble())) horizontal = Qt::AlignRight;
+        else if (align == "justify" && style.value("wrap").toBool()) horizontal = Qt::AlignJustify;
+        Qt::Alignment vertical = Qt::AlignVCenter;
+        if (valign == "top") vertical = Qt::AlignTop;
+        else if (valign == "bottom") vertical = Qt::AlignBottom;
+        return int(horizontal | vertical);
     }
     }
     return {};
@@ -299,6 +328,9 @@ void SheetModel::fetch(int tileRow, int tileCol, bool isRefresh) const {
             const quint64 previousCalcGeneration = self->m_cache.contains(key) ? self->m_cache.object(key)->calcGeneration : 0;
             auto *tile = new Tile;
             tile->calcGeneration = result.value("calculation_generation").toVariant().toULongLong();
+            if (result.contains(QStringLiteral("sheet_styles"))) {
+                tile->tileStyles.loadFromJson(result.value(QStringLiteral("sheet_styles")).toObject());
+            }
             for (const auto &value : result.value("cells").toArray()) {
                 auto cell = value.toObject();
                 const int sourceRow = cell.value("row").toInt()-1;

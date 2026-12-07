@@ -11,6 +11,7 @@ Keyboard shortcuts across macOS, Windows, and Linux in DataHorizon's desktop app
 | Find / Replace | <kbd>⌘F</kbd> | <kbd>Ctrl+F</kbd> |
 | Toggle Command Band Density | <kbd>⇧⌘R</kbd> | <kbd>Ctrl+Shift+R</kbd> |
 | Format Cells dialog | <kbd>⌘1</kbd> | <kbd>Ctrl+1</kbd> |
+| Bold / Italic / Underline | <kbd>⌘B</kbd> / <kbd>⌘I</kbd> / <kbd>⌘U</kbd> | <kbd>Ctrl+B</kbd> / <kbd>Ctrl+I</kbd> / <kbd>Ctrl+U</kbd> |
 
 ## Grid Navigation & Editing
 

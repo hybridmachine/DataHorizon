@@ -362,6 +362,14 @@ def main():
     sdim_cmd.add_argument('--hide-columns',action='append',default=[],help='1-based COL or START:END to hide (repeatable)')
     sdim_cmd.add_argument('--unhide-columns',action='store_true',help='Clear all hidden columns on the sheet')
     sdim_cmd.add_argument('--json-stdin',action='store_true',help='Read a complete presentation JSON payload from stdin')
+    sstyles_cmd=commands.add_parser('sheet-styles',help='Read RLE row and column default styles for a sheet')
+    sstyles_cmd.add_argument('--sheet',default='Sheet1')
+    set_sstyles_cmd=commands.add_parser('set-sheet-styles',help='Set or replace row/column default styles (style JSON on stdin or --style-json)')
+    set_sstyles_cmd.add_argument('axis',choices=['row','column'])
+    set_sstyles_cmd.add_argument('ranges',nargs='+',help='1-based START or START:END (or column letters like B:D)')
+    set_sstyles_cmd.add_argument('--sheet',default='Sheet1')
+    set_sstyles_cmd.add_argument('--style-json',help='JSON style object (reads stdin when omitted)')
+    set_sstyles_cmd.add_argument('--replace',action='store_true',help='Replace existing default styles on target ranges instead of patching')
     macro=commands.add_parser('macro',help='Invoke one approved atomic macro; JSON scalar arguments on stdin')
     macro.add_argument('module');macro.add_argument('name');macro.add_argument('--fingerprint',required=True);macro.add_argument('--operation-id')
     query=commands.add_parser('query',help='Read-only SQL jobs; run reads JSON stdin and returns the complete frozen result. Later actions require a workbook kept open on --url.')
@@ -510,7 +518,7 @@ def main():
                 output=json.dumps(result,allow_nan=False)
                 releasing=True
             else:
-                ro = args.readonly or (not args.url and args.command == "merges") or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
@@ -571,6 +579,24 @@ def main():
                             result=book.merges(args.sheet,r1=r1,c1=c1,r2=r2,c2=c2)
                         else:
                             result=book.merges(args.sheet)
+                    elif args.command=='sheet-styles':
+                        result=book.sheet_styles(args.sheet)
+                    elif args.command=='set-sheet-styles':
+                        raw_style=json.loads(args.style_json) if args.style_json is not None else json.load(sys.stdin)
+                        if not isinstance(raw_style,dict):raise ValueError('Style JSON must be an object')
+                        parsed_ranges=[]
+                        for spec in args.ranges:
+                            parts=spec.split(':')
+                            if len(parts)>2:raise ValueError(f'Invalid range {spec!r}')
+                            def _axis_idx(tok):
+                                if args.axis=='column' and tok.isascii() and tok.isalpha():
+                                    val=0
+                                    for ch in tok.upper(): val=val*26+(ord(ch)-ord('A')+1)
+                                    return val
+                                return int(tok)
+                            s=_axis_idx(parts[0]); e=_axis_idx(parts[-1])
+                            parsed_ranges.append([s,e])
+                        result=book.set_sheet_styles(args.axis,parsed_ranges,raw_style,args.sheet,replace_style=args.replace)
                     elif args.command=='sheet-hide':
                         result=book.set_sheet_properties(args.sheet,visibility='hidden')
                     elif args.command=='sheet-unhide':

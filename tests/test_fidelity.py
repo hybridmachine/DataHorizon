@@ -70,7 +70,9 @@ class FidelityTests(unittest.TestCase):
                 self.assertEqual([c["value"] for c in cells if c["col"]==2],[14]*16)
                 summary=book.read("Summary",{})["cells"]
                 self.assertEqual(summary[0]["value"],224)
-                self.assertEqual(cells[1]["style"],{"format":"fixed2","bold":True,"italic":True,"background":"#12ab34","align":"center","wrap":True,"border":"box"})
+                expected_style={"format":"fixed2","bold":True,"italic":True,"background":"#12ab34","align":"center","wrap":True,"border":"box"}
+                if format=="xlsx": expected_style["border_color"]="#000000"
+                self.assertEqual(cells[1]["style"],expected_style)
 
     def test_snapshot_does_not_reparse_formulas_without_native_ids(self):
         with tempfile.TemporaryDirectory() as temp,closing(Workbook(Path(temp)/"native.dhwb",create=True)) as book:

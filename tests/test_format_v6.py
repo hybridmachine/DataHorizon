@@ -51,7 +51,7 @@ class FormatV6Tests(unittest.TestCase):
         reopened=Workbook(self.path);self.addCleanup(reopened.close);self.assertEqual(format_version(reopened),6)
 
     def test_future_version_is_rejected_on_open(self):
-        self.new_book().close();self.raw('UPDATE dh_meta SET format_version=11')
+        self.new_book().close();self.raw('UPDATE dh_meta SET format_version=12')
         with self.assertRaises(EngineError) as raised:Workbook(self.path)
         self.assertEqual(raised.exception.body['code'],'FORMAT_VERSION')
 
