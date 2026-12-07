@@ -585,7 +585,7 @@ class XlsxBook:
         return [(sheet.get("name",""),kind) for sheet,kind in zip(self.sheets,self.kinds) if kind is not None]
 
 
-def read_book(archive):
+def read_book(archive,*,import_geometry=False):
     from .xlsx_features import StringFeatures, sheet_kinds, workbook_features
     workbook=read_xml(archive,"xl/workbook.xml")
     ns=namespaces(workbook)
@@ -604,14 +604,15 @@ def read_book(archive):
             strings.string(item)
             require(len(shared)<=MAX_CELLS,"LIMIT","Shared strings exceed 10,000 entries")
     book=XlsxBook(workbook,ns,relationships,mapping,sheets,kinds,shared,ConversionReport())
-    workbook_features(book.report,workbook,ns,archive.namelist(),strings,book.skipped())
+    workbook_features(book.report,workbook,ns,archive.namelist(),strings,book.skipped(),import_geometry=import_geometry)
     return book
 
 
-def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None):
+def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None,merge_budget=None):
     selected=integer(request.get("sheet_index",1),1,MAX_SHEET_INDEX,"sheet_index")
     selected_mode=mode(request)
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
+    import_geometry=sheet_names is not None
     report=["Only the selected sheet's stored cells are imported; absent cells do not clear the destination.",
             "Other sheets are omitted. Worksheet and workbook features that are not imported, and unsupported styles, are listed below; no external resources are fetched.",
             "Formulas recalculate with DataHorizon's declared compatibility tier; imported code is never activated."]
@@ -619,7 +620,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
     if selected_mode=="mixed": report.append("Formulas DataHorizon can evaluate stay formulas; those it cannot become their cached values when a usable cache exists. Cache freshness cannot be verified.")
     with package(request) as archive:
         checkpoint(0,"Reading workbook")
-        book=read_book(archive)
+        book=read_book(archive,import_geometry=import_geometry)
         workbook,ns,relationships,mapping,sheets,shared=book.workbook,book.ns,book.relationships,book.mapping,book.sheets,book.shared
         system=date_system(workbook,ns)
         report.append("ISO shorthand is normalized to native seconds; timezone offsets require explicit timezone_policy=utc, which stores UTC civil values and omits the original offset.")
@@ -638,7 +639,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         conversions=ConversionReport()
         if sheet_names is None: conversions.merge(wide)
         part=worksheet_path(mapping,sheets[selected-1],ns)
-        sheet_features=SheetFeatures(ns,relationship_summary(archive,part,ByteBudget(MAX_EXPANDED)))
+        sheet_features=SheetFeatures(ns,relationship_summary(archive,part,ByteBudget(MAX_EXPANDED)),import_geometry=import_geometry)
         styles=XlsxStyles(archive,styles_path(archive,relationships,ns),conversions,ns)
         edits,issues=[],[]
         shift=(integer(request.get("row",1),1,1048576,"row")-1,integer(request.get("col",1),1,16384,"col")-1)
@@ -666,6 +667,17 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         from .xlsx_charts import worksheet_drafts
         names=sheet_names if sheet_names is not None else [name for _,name in book.worksheets()]
         position=names.index(sheet_label) if sheet_names is not None else [index for index,_ in book.worksheets()].index(selected)
+        geom={}
+        if import_geometry:
+            from .geometry_interchange import XlsxSheetGeometryCollector, feed_xlsx_tree, resolve_workbook_visibilities
+            from .xlsx_colors import ColorResolver
+            raw_states=[s.get("state","visible") for s,k in zip(book.sheets,book.kinds) if k is None]
+            visibilities=resolve_workbook_visibilities(names,raw_states,wide if position==0 else ConversionReport())
+            colors=ColorResolver.from_archive(archive,relationships,ns,styles_root=styles.root)
+            collector=XlsxSheetGeometryCollector(sheet_label,colors,conversions,merge_budget=merge_budget,visibility=visibilities[position])
+            feed_xlsx_tree(root,ns,collector)
+            sheet_features.tab_colour_resolved=collector.tab_color_resolved
+            geom=collector.finish()
         if chart_parts is None: chart_parts=selection_charts(names,position,shift,sheet_label,checkpoint)
         drafts=worksheet_drafts(archive,part,position,sheet_label,chart_parts,conversions,sheet_features)
         records=[record for draft in drafts if (record:=chart_parts.collector.add(draft,names,conversions)) is not None]
@@ -685,7 +697,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","Spreadsheet preview exceeds 4 MiB")
         if result["can_import"]:
             result["cells"]=import_edits(result,integer(request.get("row",1),1,1048576,"row"),integer(request.get("col",1),1,16384,"col"))
-        if sheet_names is not None: result["_conversions"]=conversions; result["_workbook"]=wide; result["_charts"]=records
+        if sheet_names is not None: result["_conversions"]=conversions; result["_workbook"]=wide; result["_charts"]=records; result["_geometry"]=geom
         return result
 
 
@@ -761,14 +773,21 @@ def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None):
     return out
 
 
-def package_parts(names,extra=(),overrides=()):
+def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None):
     """The content types, package relationships, workbook and workbook relationships of an export of sheets `names`,
     then the `extra` (name, element) parts, whose content types `overrides` lists as (part name, content type).
 
     Worksheets are xl/worksheets/sheet<N>.xml and the stylesheet xl/styles.xml; the workbook requests full recalculation on load."""
     workbook=ET.Element("workbook",xmlns=S,**{"xmlns:r":R})
+    if hidden_sheets and hidden_sheets[0]:
+        active=next((idx for idx,hid in enumerate(hidden_sheets) if not hid),0)
+        node(node(workbook,"bookViews"),"workbookView",activeTab=str(active))
     sheets=node(workbook,"sheets")
-    for index,name in enumerate(names,1): node(sheets,"sheet",name=name,sheetId=str(index),**{"r:id":"rId"+str(index)})
+    for index,name in enumerate(names,1):
+        sheet_attrs={"name":name,"sheetId":str(index),"r:id":"rId"+str(index)}
+        if hidden_sheets and index-1<len(hidden_sheets) and hidden_sheets[index-1]:
+            sheet_attrs["state"]="hidden"
+        node(sheets,"sheet",**sheet_attrs)
     node(workbook,"calcPr",fullCalcOnLoad="1",forceFullCalc="1")
     relationships=ET.Element("Relationships",xmlns=P)
     for index in range(1,len(names)+1): node(relationships,"Relationship",Id="rId"+str(index),Type=R+"/worksheet",Target=f"worksheets/sheet{index}.xml")
@@ -815,25 +834,52 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     report=export_report(head,snapshot,selected_mode=="formulas" and any(uses_future_prefix(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                          chart_lines(len(written),left_out))
     from .xlsx_styles import export_styles
+    from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
     styles,style_ids=export_styles([c for s in snapshots for c in s["cells"] if not (selected_mode=="formulas" and c.get("kind")=="spilled")])
+    geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
+    hidden_sheets=[(g.get("properties") or {}).get("visibility")=="hidden" for g in geometries] if whole else None
     worksheets=[]
-    for index,sheet in enumerate(snapshots,1):
+    estimated_row_bytes=0
+    for index,(sheet,geom) in enumerate(zip(snapshots,geometries),1):
         root=ET.Element("worksheet",xmlns=S,**({"xmlns:r":R} if index in drawings else {}))
+        for prefix_el in xlsx_sheet_prefix_elements(geom):
+            root.append(prefix_el)
         data=node(root,"sheetData")
+        meta_iter=iter(xlsx_iter_row_meta(geom.get("presentation")))
+        next_meta=next(meta_iter,None)
         current=None
+        row=None
         for cell in sheet["cells"]:
             if selected_mode=="formulas" and cell.get("kind")=="spilled":
                 continue
-            if cell["row"]!=current:
-                current=cell["row"]; row=node(data,"row",r=str(current))
+            r=cell["row"]
+            if r!=current:
+                while next_meta is not None and next_meta[0]<r:
+                    estimated_row_bytes+=28
+                    require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
+                    node(data,"row",**xlsx_row_attrs(*next_meta))
+                    next_meta=next(meta_iter,None)
+                if next_meta is not None and next_meta[0]==r:
+                    row_attrs=xlsx_row_attrs(*next_meta)
+                    next_meta=next(meta_iter,None)
+                else:
+                    row_attrs={"r":str(r)}
+                current=r; row=node(data,"row",**row_attrs)
             row.append(export_cell(cell,style_ids[encoded(cell.get("style",{}))],sheet=sheet["name"],mode=selected_mode,report=conversions,
                                    whole=whole,bounds=sheet.get("range"),names=names))
+        while next_meta is not None:
+            estimated_row_bytes+=28
+            require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
+            node(data,"row",**xlsx_row_attrs(*next_meta))
+            next_meta=next(meta_iter,None)
+        merge_el=xlsx_merge_cells_element(geom.get("merges"))
+        if merge_el is not None: root.append(merge_el)
         if index in drawings: node(root,"drawing",**{"r:id":drawings[index]})
         worksheets.append(root)
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         # The chart parts count against the expanded size with every other part.
-        parts=package_parts(names,chart_parts,overrides)+[("xl/styles.xml",styles)]
+        parts=package_parts(names,chart_parts,overrides,hidden_sheets=hidden_sheets)+[("xl/styles.xml",styles)]
         parts.extend((f"xl/worksheets/sheet{index}.xml",part) for index,part in enumerate(worksheets,1))
         payload=[(name,xml(part)) for name,part in parts]
         require(sum(len(data) for _,data in payload)<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
@@ -940,26 +986,31 @@ def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=()):
     Each sheet's charts are converted against one workbook limit and read against one chart allowance, carried as
     workbook_charts and listed in charts."""
     from .import_charts import summary
+    from .geometry_interchange import MergeBudget
     validate_sheet_names(names)
     require(request.get("row",1)==1 and request.get("col",1)==1,"INVALID_ARGUMENT","Whole-workbook import uses original coordinates")
     require(names,"INVALID_SPREADSHEET","Workbook has no sheets")
     result={"scope":"workbook","workbook_sheets":[],"stored_cells":0,"issues":[],"can_import":True,"workbook_charts":[]}
     conversions=ConversionReport()
     chart_parts=chart_reader(names,checkpoint)
+    merge_budget=MergeBudget()
     size=0
     for index,name in enumerate(names,1):
         checkpoint(index-1,"Reading sheet "+name)
-        part=prepare({**request,"scope":"selection","sheet_index":indexes[index-1] if indexes else index},checkpoint,sheet_names=names,chart_parts=chart_parts)
+        part=prepare({**request,"scope":"selection","sheet_index":indexes[index-1] if indexes else index},checkpoint,sheet_names=names,chart_parts=chart_parts,merge_budget=merge_budget)
         result["workbook_charts"]+=part.pop("_charts")
+        geom=part.pop("_geometry",{})
         # Every sheet's preparation reads the same workbook features; they are reported once, first.
         wide=part.pop("_workbook")
         if index==1: first=wide
         conversions.merge(part.pop("_conversions"))
         result["stored_cells"]+=part["stored_cells"]
         require(result["stored_cells"]<=MAX_CELLS,"LIMIT","Whole-workbook import exceeds 10,000 stored cells")
-        size+=len(encoded(part["cells"]).encode())
+        size+=len(encoded(part["cells"]).encode())+(len(encoded(geom).encode()) if geom else 0)
         require(size<=3*1024*1024,"READ_LIMIT","Workbook input payload exceeds 3 MiB")
-        result["workbook_sheets"].append({"name":name,"cells":part["cells"]})
+        sheet_entry={"name":name,"cells":part["cells"]}
+        if geom: sheet_entry["geometry"]=geom
+        result["workbook_sheets"].append(sheet_entry)
     # An ODS preparation gives its workbook features as a function, read once every sheet's charts have been.
     conversions.merge(first() if callable(first) else first)
     # Sheets whose cells all degraded or were skipped are still created; their details are itemized here.
@@ -975,7 +1026,7 @@ def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=()):
 def xlsx_preview(request,checkpoint=lambda completed,phase:None):
     if preparation_scope(request)!="workbook": return _xlsx_preview(request,checkpoint)
     with package(request) as archive:
-        book=read_book(archive)
+        book=read_book(archive,import_geometry=True)
     worksheets=book.worksheets()
     if book.sheets and not worksheets:
         # Only chart, dialog or macro sheets: nothing to import. As for any workbook without sheets, Apply is refused.

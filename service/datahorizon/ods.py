@@ -403,9 +403,10 @@ def convert_ods_cell(cell,*,context):
     return {"row":context.row,"col":context.col,**item}
 
 
-def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None):
+def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None,merge_budget=None):
     selected=integer(request.get("sheet_index",1),1,MAX_SHEET_INDEX,"sheet_index"); selected_mode=mode(request)
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
+    import_geometry=sheet_names is not None
     report=["Selected sheet stored cells only; absent cells leave the destination unchanged. Explicit input types and mapped direct/inherited cell styles replace destination inputs/styles.",
             "Other sheets are omitted and code never activates. Sheet and workbook features that are not imported (merged cells, sizes, validation, comments, names, conditional formatting and others) are listed below.",
             "Percentage/currency retain numeric magnitude. Number/percentage styles with 0–15 decimal places map; explicit three-letter currency suffix styles map; other display formats are omitted. Supported dates/datetimes and sub-day time durations restore native ISO types. Formula syntax is translated canonically; formulas in the published native function tier without powers evaluate, and any other formula is kept, replaced or omitted as listed below."]
@@ -422,7 +423,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         roots=([read_xml(archive,"styles.xml")] if "styles.xml" in archive.namelist() else [])+[root]
         conversions=ConversionReport()
         styles=OdsStyles(roots,conversions)
-        from .ods_features import LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures, mapped_styles, read_panes, report_unreadable_settings, scan_content, scan_table
+        from .ods_features import LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures, _repeats, mapped_styles, read_view_settings, report_unreadable_settings, scan_content, scan_table
         layout=LayoutStyles()
         for part in roots:
             for item in part.iter(q(Y,"style")): layout.add(item)
@@ -433,12 +434,32 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             # As the streaming reader reads it: only UTF-8 declarations, so both readers agree on what is unreadable.
             with archive.open(name) as stream: _check_declaration(stream.read(65536))
             return read_xml(archive,name)
-        panes,readable=read_panes(archive,read_settings)
+        panes_detail,settings_colors,readable=read_view_settings(archive,read_settings)
+        panes={name:info[0] for name,info in panes_detail.items()}
         report.append("ISO shorthand normalizes to native seconds; explicit timezone_policy=utc normalizes offset timestamps to UTC civil values and omits the original offset.")
         scope=list(report)
         edits=[]; row=1; processed=0; staged_bytes=0
         shift=(integer(request.get("row",1),1,1048576,"row")-1,integer(request.get("col",1),1,16384,"col")-1)
         sheet_label=sheets[selected-1].get(q(T,"name"),"")
+        names=sheet_names if sheet_names is not None else [s.get(q(T,"name"),"") for s in sheets]
+        position=names.index(sheet_label) if sheet_names is not None else selected-1
+        vis_report=ConversionReport()
+        table_style=sheets[selected-1].get(q(T,"style-name"))
+        tab_color=layout.tab_colors.get(table_style) or settings_colors.get(sheet_label)
+        tab_color_state="resolved" if tab_color is not None else ("invalid" if table_style in layout.invalid_tab_colors else None)
+        geom_collector=None
+        if import_geometry:
+            from .geometry_interchange import OdsSheetGeometryCollector, resolve_workbook_visibilities
+            raw_states=["hidden" if s.get(q(T,"style-name")) in layout.hidden_tables else "visible" for s in sheets]
+            visibilities=resolve_workbook_visibilities(names,raw_states,vis_report if position==0 else ConversionReport())
+            geom_collector=OdsSheetGeometryCollector(sheet_label,layout,panes_detail.get(sheet_label),conversions,
+                                                     merge_budget=merge_budget,visibility=visibilities[position],tab_color=tab_color)
+            def cols_iter(parent):
+                for item in parent:
+                    if item.tag==q(T,"table-column"): yield item
+                    elif item.tag in (q(T,"table-column-group"),q(T,"table-header-columns"),q(T,"table-columns")): yield from cols_iter(item)
+            for col_el in cols_iter(sheets[selected-1]):
+                geom_collector.column(col_el.get(q(T,"style-name")),col_el.get(q(T,"visibility")),_repeats(col_el,"number-columns-repeated"))
         context=OdsCellContext(mode=selected_mode,styles=styles,sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                timezone_policy=request.get("timezone_policy","reject"),shift=shift)
         def rows(parent):
@@ -448,12 +469,18 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         for record in rows(sheets[selected-1]):
             row_count=repeat(record,"number-rows-repeated",1048576)
             require(row+row_count-1<=1048576,"LIMIT","ODS rows exceed the native grid")
+            if geom_collector is not None:
+                geom_collector.row(row,row_count,record.get(q(T,"style-name")),record.get(q(T,"visibility")))
             col=1; template=[]
             for cell in record:
                 if cell.tag not in (q(T,"table-cell"),q(T,"covered-table-cell")): continue
                 count=repeat(cell,"number-columns-repeated",16384)
                 require(col+count-1<=16384,"LIMIT","ODS columns exceed the native grid")
                 processed+=1; checkpoint(processed,"Reading ODS cells")
+                if geom_collector is not None and cell.tag==q(T,"table-cell"):
+                    rs=_repeats(cell,"number-rows-spanned"); cs=_repeats(cell,"number-columns-spanned")
+                    if rs>1 or cs>1:
+                        geom_collector.merge_repeated(row,col,row_count,count,rs,cs)
                 meaningful=(cell.get(q(O,"value-type")) is not None or cell.get(q(T,"formula")) is not None
                             or cell.get(q(T,"style-name")) is not None or bool(cell.findall(q(X,"p"))))
                 if cell.tag==q(T,"table-cell") and meaningful:
@@ -472,19 +499,20 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         # The frames are read before the sheet's features are scanned: a frame that is a chart is not a drawing left out.
         from .interchange import _apply_cells, fit_charts, selection_charts
         from .ods_charts import SheetFrames, sizes_declared, table_frames
-        names=sheet_names if sheet_names is not None else [s.get(q(T,"name"),"") for s in sheets]
-        position=names.index(sheet_label) if sheet_names is not None else selected-1
         if chart_parts is None: chart_parts=selection_charts(names,position,shift,sheet_label,checkpoint)
         frames=SheetFrames(archive,position,sheet_label,chart_parts,conversions)
         for frame,cell,grouped in table_frames(sheets[selected-1]): frames.frame(frame,cell,grouped)
         def workbook_wide():
             # Read once the charts are: an object read as a chart is not an embedded object left out.
-            wide=ConversionReport(); workbook_features.report(wide,layout,archive.namelist(),chart_parts.objects); report_unreadable_settings(wide,readable)
+            wide=ConversionReport(); workbook_features.report(wide,layout,archive.namelist(),chart_parts.objects,import_geometry=import_geometry); report_unreadable_settings(wide,readable)
+            wide.merge(vis_report)
             return wide
         if sheet_names is None: conversions.merge(workbook_wide())
-        sheet_features=OdsSheetFeatures(layout,mapped_styles(styles.styles),panes.get(sheet_label),frames.charts)
+        sheet_features=OdsSheetFeatures(layout,mapped_styles(styles.styles),panes.get(sheet_label),frames.charts,
+                                        import_geometry=import_geometry,tab_color_state=tab_color_state)
         scan_table(sheets[selected-1],sheet_features)
         sheet_features.report(conversions,sheet_label,workbook_features.sheet_extra(sheet_label))
+        geom=geom_collector.finish() if geom_collector is not None else {}
         records=[record for draft in frames.finish(sizes_declared(sheet_features)) if (record:=chart_parts.collector.add(draft,names,conversions)) is not None]
         lines=list(report)
         def build(charts):
@@ -498,7 +526,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         result=fit_charts(build,records,[sheet_label],conversions,_apply_cells(edits,request)) if sheet_names is None else build(records)
         if result["can_import"]: result["cells"]=import_edits(result,integer(request.get("row",1),1,1048576,"row"),integer(request.get("col",1),1,16384,"col"))
         require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","ODS preview exceeds 4 MiB")
-        if sheet_names is not None: result["_conversions"]=conversions; result["_workbook"]=workbook_wide; result["_charts"]=records
+        if sheet_names is not None: result["_conversions"]=conversions; result["_workbook"]=workbook_wide; result["_charts"]=records; result["_geometry"]=geom
         return result
 
 
@@ -695,39 +723,97 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     left_out+=len(kept)-len(written)
     report=export_lines(head,snapshot,selected_mode=="formulas" and any(uses_modern_function(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                         chart_lines(len(written),left_out))
+    from .geometry_interchange import (OdsLayoutStyles, OdsMergeTracker, OdsRowMetaHelper,
+                                       ods_column_elements, ods_covered_elements, ods_row_attrs, ods_settings_element)
     # The chart frames carry prefixed names without declarations; the document declares their namespaces.
     root=ET.Element(q(O,"document-content"),{q(O,"version"):"1.3","xmlns:of":OF,**({"xmlns:draw":DRAW,"xmlns:svg":SVG,"xmlns:xlink":XLINK} if frames else {})})
     automatic=node(root,q(O,"automatic-styles"))
     style_table=OdsStyleTable(automatic)
-    for cell in [c for s in snapshots for c in s["cells"] if not (selected_mode=="formulas" and c.get("kind")=="spilled")]: style_table.name(cell.get("style",{}))
+    layout_styles=OdsLayoutStyles(automatic)
+    geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     body=node(root,q(O,"body")); spreadsheet=node(body,q(O,"spreadsheet")); text_nodes=0
-    for sheet in snapshots:
-        table=node(spreadsheet,q(T,"table"),**{q(T,"name"):sheet["name"]})
-        previous_row=0; previous_col=0; row_node=None
+    for sheet,geom in zip(snapshots,geometries):
+        props=geom.get("properties") or {}
+        pres=geom.get("presentation") or {}
+        t_style=layout_styles.table_style(props.get("visibility","visible"),props.get("tab_color"))
+        table_attrs={q(T,"name"):sheet["name"]}
+        if t_style: table_attrs[q(T,"style-name")]=t_style
+        table=node(spreadsheet,q(T,"table"),**table_attrs)
+        for col_el in ods_column_elements(layout_styles,pres): table.append(col_el)
+        row_meta=OdsRowMetaHelper(pres)
+        merge_tracker=OdsMergeTracker(geom.get("merges"))
         # A chart frame sits in its anchor cell, which may hold no stored cell (or be on a sheet without cells).
         placed={}
         for row,col,frame in frames.get(sheet["name"],()): placed.setdefault((row,col),[]).append(frame)
-        stored={(cell["row"],cell["col"]):cell for cell in sheet["cells"] if not (selected_mode=="formulas" and cell.get("kind")=="spilled")}
-        for row,col in sorted(stored.keys()|placed.keys()):
-            cell=stored.get((row,col))
-            if row!=previous_row:
-                if row-previous_row>1: node(table,q(T,"table-row"),**{q(T,"number-rows-repeated"):str(row-previous_row-1)})
-                row_node=node(table,q(T,"table-row")); previous_row=row; previous_col=0
-            if col-previous_col>1: node(row_node,q(T,"table-cell"),**{q(T,"number-columns-repeated"):str(col-previous_col-1)})
-            previous_col=col
-            if cell is None: out=ET.Element(q(T,"table-cell"))
-            else:
-                out,whitespace=export_ods_cell(cell,style_table.name(cell.get("style",{})),sheet=sheet["name"],mode=selected_mode,report=conversions,
-                                               whole=whole,bounds=sheet.get("range"),names=names)
-                text_nodes+=whitespace
-                require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
-            out.extend(placed.get((row,col),()))
-            row_node.append(out)
+        stored_by_row={}
+        for cell in sheet["cells"]:
+            if selected_mode=="formulas" and cell.get("kind")=="spilled": continue
+            stored_by_row.setdefault(cell["row"],{})[cell["col"]]=cell
+        placed_by_row={}
+        for (row,col),frs in placed.items():
+            placed_by_row.setdefault(row,{})[col]=frs
+        data_rows=sorted(stored_by_row.keys()|placed_by_row.keys())
+        data_idx=0
+        previous_row=0
+        while data_idx<len(data_rows) or merge_tracker.has_pending():
+            next_data=data_rows[data_idx] if data_idx<len(data_rows) else None
+            next_merge=merge_tracker.next_row(previous_row)
+            if next_data is None and next_merge is None: break
+            row=next_data if next_merge is None else (next_merge if next_data is None else min(next_data,next_merge))
+            if next_data==row: data_idx+=1
+            if row>previous_row+1:
+                for count,h_px,hid in row_meta.gap_runs(previous_row+1,row-1,include_plain=True):
+                    node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count))
+            h_px,hid=row_meta.at(row)
+            row_node=node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid))
+            previous_row=row
+            anchors,covered=merge_tracker.row_events(row)
+            row_stored=stored_by_row.get(row,{})
+            row_placed=placed_by_row.get(row,{})
+            # Build ordered events on this row: covered intervals vs active cells (stored/placed/anchors).
+            def _in_covered(c):
+                return any(cs<=c<=ce for cs,ce in covered)
+            cell_cols=sorted(c for c in (row_stored.keys()|row_placed.keys()|anchors.keys()) if not _in_covered(c))
+            ci=vi=0; previous_col=0
+            while ci<len(cell_cols) or vi<len(covered):
+                next_c=cell_cols[ci] if ci<len(cell_cols) else None
+                next_v=covered[vi][0] if vi<len(covered) else None
+                if next_c is not None and (next_v is None or next_c<next_v):
+                    col=next_c; ci+=1
+                    if col-previous_col>1: node(row_node,q(T,"table-cell"),**{q(T,"number-columns-repeated"):str(col-previous_col-1)})
+                    previous_col=col
+                    cell=row_stored.get(col)
+                    if cell is None: out=ET.Element(q(T,"table-cell"))
+                    else:
+                        out,whitespace=export_ods_cell(cell,style_table.name(cell.get("style",{})),sheet=sheet["name"],mode=selected_mode,report=conversions,
+                                                       whole=whole,bounds=sheet.get("range"),names=names)
+                        text_nodes+=whitespace
+                        require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
+                    if col in anchors:
+                        rs,cs=anchors[col]
+                        if cs>1: out.set(q(T,"number-columns-spanned"),str(cs))
+                        if rs>1: out.set(q(T,"number-rows-spanned"),str(rs))
+                    out.extend(row_placed.get(col,()))
+                    row_node.append(out)
+                else:
+                    cs,ce=covered[vi]; vi+=1
+                    if cs-previous_col>1: node(row_node,q(T,"table-cell"),**{q(T,"number-columns-repeated"):str(cs-previous_col-1)})
+                    for cov_el in ods_covered_elements(cs,ce,row_placed):
+                        row_node.append(cov_el)
+                    previous_col=ce
+        if row_meta.max_row>previous_row:
+            for count,h_px,hid in row_meta.gap_runs(previous_row+1,row_meta.max_row,include_plain=True):
+                node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count))
+    extra_parts=list(objects); extra_manifest=list(entries)
+    settings_el=ods_settings_element(names,geometries) if whole else None
+    if settings_el is not None:
+        extra_parts.append(("settings.xml",settings_el))
+        extra_manifest.append(("settings.xml","text/xml"))
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("mimetype",MIME,compress_type=zipfile.ZIP_STORED)
         # The chart objects count against the expanded size with every other part.
-        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(objects,entries)]]
+        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest)]]
         require(sum(len(data) for _,data in parts)<=16*1024*1024,"LIMIT","Expanded ODS export exceeds 16 MiB")
         for name,data in parts: archive.writestr(name,data)
     result={"file_base64":base64.b64encode(output.getvalue()).decode(),"state":snapshot["state"],"report":report+conversions.lines(),

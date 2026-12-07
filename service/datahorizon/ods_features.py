@@ -16,11 +16,12 @@ As in xlsx_features, nothing kept grows with the file beyond a named bound: layo
 LARGE_SHEETS short names, and merged or hyperlinked items beyond LARGE_CELLS reject the file with LIMIT.
 """
 import re
+import xml.etree.ElementTree as ET
 
 from .conversion_report import SHEET_FEATURE, WORKBOOK_FEATURE
 from .engine import require
 from .ods import O, T, X, Y, q
-from .xlsx_features import COUNTED_ITEMS, MAX_DISTINCT, MAX_FEATURE_ITEMS, SHEET_FEATURES, DistinctCount
+from .xlsx_features import COUNTED_ITEMS, IMPORTED_SHEET_GEOMETRY, MAX_DISTINCT, MAX_FEATURE_ITEMS, SHEET_FEATURES, DistinctCount
 from .xlsx_stream import LARGE_SHEETS
 
 MAX_LAYOUT_STYLES = 65_536  # column, row and table styles kept by name
@@ -28,12 +29,17 @@ MAX_SHEET_NAME = 31  # characters, as Workbook.check_name allows: a longer name 
 TABLE_STYLE_BYTES = 1024*1024  # style names of the sheets, kept to tell hidden sheets
 
 CALCEXT = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
+TABLEEXT = "urn:org:documentfoundation:names:experimental:table:xmlns:tableext:1.0"
+TABLEOOO = "http://openoffice.org/2009/table"
+_TAB_COLOR_ATTRS = (q(T, "tab-color"), q(CALCEXT, "tab-color"), q(TABLEEXT, "tab-color"), q(TABLEOOO, "tab-color"))
+_HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 DRAW = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 CHART = "urn:oasis:names:tc:opendocument:xmlns:chart:1.0"
 SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
 XLINK = "http://www.w3.org/1999/xlink"
 FORM = "urn:oasis:names:tc:opendocument:xmlns:form:1.0"
 CONFIG = "urn:oasis:names:tc:opendocument:xmlns:config:1.0"
+ET.register_namespace("config", CONFIG)
 DRAW_PREFIX = "{" + DRAW + "}"
 
 TABLE, ROW, CELL, COVERED = q(T, "table"), q(T, "table-row"), q(T, "table-cell"), q(T, "covered-table-cell")
@@ -62,9 +68,10 @@ MACRO_DIRECTORY = re.compile(r"(?:Basic|Scripts)/")
 
 
 class LayoutStyles:
-    """Column, row and table styles by name: the column width, the custom row height and whether a table is shown."""
+    """Column, row and table styles by name: column width, custom row height, table visibility and tab color."""
     def __init__(self):
-        self.widths, self.heights, self.hidden_tables = {}, set(), set()
+        self.widths, self.heights, self.row_heights, self.hidden_tables = {}, set(), {}, set()
+        self.tab_colors, self.invalid_tab_colors = {}, set()
         self.names = set()  # every layout style name kept, for the MAX_LAYOUT_STYLES bound
 
     def add(self, item):
@@ -80,13 +87,35 @@ class LayoutStyles:
             self.widths[name] = props.get(q(Y, "column-width")) if props is not None else None
         elif family == "table-row":
             props = item.find(q(Y, "table-row-properties"))
-            custom = props is not None and props.get(q(Y, "row-height")) is not None and props.get(q(Y, "use-optimal-row-height")) != "true"
-            if custom: self.heights.add(name)
-            else: self.heights.discard(name)
+            height = props.get(q(Y, "row-height")) if props is not None else None
+            custom = height is not None and props.get(q(Y, "use-optimal-row-height")) != "true"
+            if custom:
+                self.heights.add(name)
+                self.row_heights[name] = height
+            else:
+                self.heights.discard(name)
+                self.row_heights.pop(name, None)
         elif family == "table":
             props = item.find(q(Y, "table-properties"))
             if props is not None and props.get(q(T, "display")) == "false": self.hidden_tables.add(name)
             else: self.hidden_tables.discard(name)
+            color = None
+            saw_attr = False
+            if props is not None:
+                for attr in _TAB_COLOR_ATTRS:
+                    raw = props.get(attr)
+                    if raw is not None:
+                        saw_attr = True
+                        if _HEX_COLOR.fullmatch(raw.strip()):
+                            color = raw.strip().upper()
+                            break
+            if color is not None:
+                self.tab_colors[name] = color
+                self.invalid_tab_colors.discard(name)
+            else:
+                self.tab_colors.pop(name, None)
+                if saw_attr: self.invalid_tab_colors.add(name)
+                else: self.invalid_tab_colors.discard(name)
         return True
 
 
@@ -102,10 +131,12 @@ def _repeats(item, name):
 
 class OdsSheetFeatures:
     """Counts the unimported features of one table:table as its elements end, then reports them."""
-    def __init__(self, layout, mapped=frozenset(), pane=None, charts=None):
+    def __init__(self, layout, mapped=frozenset(), pane=None, charts=None, *, import_geometry=False, tab_color_state=None):
         """`charts` is the set of frames the chart reading has found to be charts (ods_charts.SheetFrames.charts); a
         frame in it is not a drawing left out, and is removed from it as it is met."""
         self.layout, self.mapped, self.pane = layout, mapped, pane
+        self.import_geometry = import_geometry
+        self.tab_color_state = tab_color_state  # "resolved", "invalid", or None
         self.charts = set() if charts is None else charts
         self.counts, self.widths = {}, {}  # widths: by layout width, so at most MAX_LAYOUT_STYLES+1 keys
         self.validations, self.mapped_used = DistinctCount(), set()
@@ -163,9 +194,13 @@ class OdsSheetFeatures:
         self.add("data_validation", len(self.validations))
         if "conditional_formatting" not in self.counts: self.add("conditional_formatting", len(self.mapped_used))
         if self.pane: self.add(self.pane)
+        if self.tab_color_state in ("resolved", "invalid"): self.add("tab_colour")
         for feature, count in extra: self.add(feature, count)
         saturated = {"data_validation"} if self.validations.saturated else set()
         for feature in SHEET_FEATURES:
+            if self.import_geometry:
+                if feature in IMPORTED_SHEET_GEOMETRY: continue
+                if feature == "tab_colour" and self.tab_color_state == "resolved": continue
             if feature in self.counts:
                 report.add(SHEET_FEATURE, "omitted", feature, sheet=sheet, count=self.counts[feature], at_least=feature in saturated)
 
@@ -241,12 +276,13 @@ class OdsWorkbookFeatures:
         count = self.filters.get(sheet, 0)
         return (("auto_filter", count),) if count else ()
 
-    def report(self, report, layout, package_names, chart_objects=()):
+    def report(self, report, layout, package_names, chart_objects=(), *, import_geometry=False):
         """`chart_objects` are the object parts the chart reading read as charts (ChartParts.objects): such an object
         is a chart, reported with the charts, not an embedded object left out."""
         charts = {part.rsplit("/", 1)[0] for part in chart_objects}
         hidden = [name for name, style in self.tables if style in layout.hidden_tables]
-        self.add("hidden_sheets", len(hidden))
+        if not import_geometry:
+            self.add("hidden_sheets", len(hidden))
         self.add("embedded_objects", len({m[1] for m in (OBJECT_DIRECTORY.match(n) for n in package_names) if m} - charts))
         if any(MACRO_DIRECTORY.match(name) for name in package_names): self.add("macros")
         for feature in WORKBOOK_FEATURES:
@@ -279,19 +315,68 @@ def read_panes(archive, read):
         return {}, False
 
 
+def read_view_settings(archive, read):
+    """(pane_details, tab_colors, readable) from settings.xml, parsed by `read(archive, name)`.
+
+    pane_details maps sheet name -> ("frozen_panes", frozen_rows, frozen_cols) or ("split_panes", 0, 0).
+    tab_colors maps sheet name -> "#RRGGBB" when LibreOffice wrote a numeric TabColor config-item.
+    """
+    from .engine import EngineError
+    if "settings.xml" not in archive.namelist(): return {}, {}, True
+    try:
+        settings = read(archive, "settings.xml")
+        return pane_details(settings), settings_tab_colors(settings), True
+    except EngineError as error:
+        if error.body["code"] == "LIMIT" and "Expanded" in error.body["message"]: raise
+        return {}, {}, False
+
+
 def report_unreadable_settings(report, readable):
     if not readable: report.add(WORKBOOK_FEATURE, "omitted", "view_settings_unreadable")
 
 
-def pane_modes(settings):
-    """Sheet name -> "frozen_panes" or "split_panes", from a parsed settings.xml (None when absent)."""
-    modes = {}
-    if settings is None: return modes
+def _parse_nonneg_int(text):
+    if text is None: return 0
+    return int(text) if re.fullmatch(r"[0-9]{1,7}", text) else 0
+
+
+def pane_details(settings):
+    """Sheet name -> ('frozen_panes', frozen_rows, frozen_cols) or ('split_panes', 0, 0) from settings.xml."""
+    details = {}
+    if settings is None: return details
     for tables in settings.iter(q(CONFIG, "config-item-map-named")):
         if tables.get(q(CONFIG, "name")) != "Tables": continue
         for entry in tables.findall(q(CONFIG, "config-item-map-entry")):
             values = {item.get(q(CONFIG, "name")): (item.text or "").strip() for item in entry.findall(q(CONFIG, "config-item"))}
-            split = (values.get("HorizontalSplitMode"), values.get("VerticalSplitMode"))
-            if "2" in split: modes[entry.get(q(CONFIG, "name"), "")] = "frozen_panes"
-            elif "1" in split: modes[entry.get(q(CONFIG, "name"), "")] = "split_panes"
-    return modes
+            h_mode, v_mode = values.get("HorizontalSplitMode"), values.get("VerticalSplitMode")
+            name = entry.get(q(CONFIG, "name"), "")
+            if "2" in (h_mode, v_mode):
+                cols = _parse_nonneg_int(values.get("HorizontalSplitPosition")) if h_mode == "2" else 0
+                rows = _parse_nonneg_int(values.get("VerticalSplitPosition")) if v_mode == "2" else 0
+                details[name] = ("frozen_panes", rows, cols)
+            elif "1" in (h_mode, v_mode):
+                details[name] = ("split_panes", 0, 0)
+    return details
+
+
+def settings_tab_colors(settings):
+    """Sheet name -> uppercase '#RRGGBB' from LibreOffice's TabColor config-item in settings.xml."""
+    colors = {}
+    if settings is None: return colors
+    for tables in settings.iter(q(CONFIG, "config-item-map-named")):
+        if tables.get(q(CONFIG, "name")) != "Tables": continue
+        for entry in tables.findall(q(CONFIG, "config-item-map-entry")):
+            name = entry.get(q(CONFIG, "name"), "")
+            for item in entry.findall(q(CONFIG, "config-item")):
+                if item.get(q(CONFIG, "name")) != "TabColor": continue
+                text = (item.text or "").strip()
+                if re.fullmatch(r"[0-9]{1,10}", text):
+                    val = int(text)
+                    if 0 <= val <= 0xFFFFFF:
+                        colors[name] = f"#{val:06X}"
+    return colors
+
+
+def pane_modes(settings):
+    """Sheet name -> "frozen_panes" or "split_panes", from a parsed settings.xml (None when absent)."""
+    return {name: info[0] for name, info in pane_details(settings).items()}

@@ -647,220 +647,124 @@
       "formulas": {
         "entries": [
           {
-            "category": "sheet.feature",
-            "count": 4,
-            "detail": "column_widths",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
+            "category": "sheet.geometry",
             "count": 1,
-            "detail": "frozen_panes",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "hidden_rows_columns",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "row_heights",
-            "severity": "omitted"
+            "detail": "row_height_clamped",
+            "severity": "approximated"
           }
         ],
         "status": "degraded",
         "stored_cells": 16,
         "totals": {
-          "approximated": 0,
+          "approximated": 1,
           "converted": 0,
-          "omitted": 9,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
         "entries": [
           {
-            "category": "sheet.feature",
-            "count": 4,
-            "detail": "column_widths",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
+            "category": "sheet.geometry",
             "count": 1,
-            "detail": "frozen_panes",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "hidden_rows_columns",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "row_heights",
-            "severity": "omitted"
+            "detail": "row_height_clamped",
+            "severity": "approximated"
           }
         ],
         "status": "degraded",
         "stored_cells": 16,
         "totals": {
-          "approximated": 0,
+          "approximated": 1,
           "converted": 0,
-          "omitted": 9,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
         "entries": [
           {
-            "category": "sheet.feature",
-            "count": 4,
-            "detail": "column_widths",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
+            "category": "sheet.geometry",
             "count": 1,
-            "detail": "frozen_panes",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "hidden_rows_columns",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "row_heights",
-            "severity": "omitted"
+            "detail": "row_height_clamped",
+            "severity": "approximated"
           }
         ],
         "status": "degraded",
         "stored_cells": 16,
         "totals": {
-          "approximated": 0,
+          "approximated": 1,
           "converted": 0,
-          "omitted": 9,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/corpus/merged-cells.ods": {
       "formulas": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "merged_cells",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "merged_cells",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "merged_cells",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 3,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/corpus/merged-cells.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "merged_cells",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 6,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "merged_cells",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 6,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "merged_cells",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 6,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -1595,7 +1499,8 @@
         "formula.syntax": 1,
         "formula.unsupported_function": 1,
         "formula.unsupported_reference": 1,
-        "sheet.feature": 12,
+        "sheet.feature": 6,
+        "sheet.geometry": 1,
         "style.border": 4,
         "style.fill": 1,
         "style.font": 5,
@@ -1612,7 +1517,8 @@
         "formula.syntax": 1,
         "formula.unsupported_function": 1,
         "formula.unsupported_reference": 1,
-        "sheet.feature": 12,
+        "sheet.feature": 6,
+        "sheet.geometry": 1,
         "style.border": 4,
         "style.fill": 1,
         "style.font": 5,
@@ -1623,7 +1529,8 @@
       "values": {
         "cell.error_value": 1,
         "cell.missing_cache": 3,
-        "sheet.feature": 12,
+        "sheet.feature": 6,
+        "sheet.geometry": 1,
         "style.border": 2,
         "style.fill": 1,
         "style.font": 5,
@@ -1649,16 +1556,16 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 2,
-        "degraded": 22
+        "clean": 4,
+        "degraded": 20
       },
       "mixed": {
-        "clean": 2,
-        "degraded": 22
+        "clean": 4,
+        "degraded": 20
       },
       "values": {
-        "clean": 3,
-        "degraded": 21
+        "clean": 5,
+        "degraded": 19
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."

@@ -495,23 +495,38 @@ class FeatureReportTests(unittest.TestCase):
             for name in source.namelist(): target.writestr(name, workbook if name == "xl/workbook.xml" else source.read(name))
         for scope in ("selection", "workbook"):
             with self.subTest(scope=scope):
-                found = features(self.preview(output.getvalue(), scope=scope), "workbook.feature")
-                self.assertEqual({detail: entry["count"] for detail, entry in found.items()},
-                                 {"defined_names": 3, "external_references": 1, "hidden_sheets": 2, "workbook_protection": 1,
-                                  "calculation_settings": 1, "vba": 1, "pivot_tables": 1, "custom_xml": 1, "connections": 1})
-                self.assertEqual(found["hidden_sheets"]["samples"], [{"sheet": "Hidden", "cell": None}, {"sheet": "Secret", "cell": None}])
+                result = self.preview(output.getvalue(), scope=scope)
+                found = features(result, "workbook.feature")
+                expected = {"defined_names": 3, "external_references": 1, "workbook_protection": 1,
+                            "calculation_settings": 1, "vba": 1, "pivot_tables": 1, "custom_xml": 1, "connections": 1}
+                if scope == "selection":
+                    expected["hidden_sheets"] = 2
+                self.assertEqual({detail: entry["count"] for detail, entry in found.items()}, expected)
+                if scope == "selection":
+                    self.assertEqual(found["hidden_sheets"]["samples"], [{"sheet": "Hidden", "cell": None}, {"sheet": "Secret", "cell": None}])
+                else:
+                    geom_entries = [e for e in result["report_entries"] if e["category"] == "sheet.geometry"]
+                    self.assertEqual([(e["detail"], e["severity"], e["samples"]) for e in geom_entries],
+                                     [("very_hidden_sheet", "converted", [{"sheet": "Secret", "cell": None}])])
+                    by_name = {s["name"]: s.get("geometry", {}) for s in result["workbook_sheets"]}
+                    self.assertEqual(by_name["Hidden"]["properties"]["visibility"], "hidden")
+                    self.assertEqual(by_name["Secret"]["properties"]["visibility"], "hidden")
                 self.assertEqual(found["defined_names"]["samples"], [])
 
     def test_workbook_scope_reports_each_sheet_once_and_workbook_features_once(self):
-        after = '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>'
+        after = '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells><hyperlinks><hyperlink ref="A1"/></hyperlinks>'
         data = workbook_bytes({"One": FEATURE_ROWS, "Two": FEATURE_ROWS, "Three": ""}, sheet_after={"One": after, "Two": after},
                               workbook_after_sheets='<definedNames><definedName name="X">1</definedName></definedNames>')
         result = self.preview(data, scope="workbook")
-        self.assertEqual(features(result)["merged_cells"], sheet_entry("merged_cells", 2, "One", "Two"))
+        self.assertEqual(features(result)["hyperlinks"], sheet_entry("hyperlinks", 2, "One", "Two"))
+        self.assertNotIn("merged_cells", features(result))
+        self.assertEqual(result["workbook_sheets"][0]["geometry"]["merges"], [[1, 1, 1, 2]])
+        self.assertEqual(result["workbook_sheets"][1]["geometry"]["merges"], [[1, 1, 1, 2]])
         self.assertEqual(features(result, "workbook.feature")["defined_names"]["count"], 1)
-        # A selection reports only its own sheet's features.
+        # A selection reports only its own sheet's features (including merges, which selection scope omits).
         selection = self.preview(data, sheet_index=2)
         self.assertEqual(features(selection)["merged_cells"], sheet_entry("merged_cells", 1, "Two"))
+        self.assertEqual(features(selection)["hyperlinks"], sheet_entry("hyperlinks", 1, "Two"))
 
 
 

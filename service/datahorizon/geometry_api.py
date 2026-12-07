@@ -117,6 +117,27 @@ def install(schemas, actions):
             },
         },
     }
+    schemas["SheetGeometryImport"] = {
+        "type": "object",
+        "additionalProperties": False,
+        "description": "Optional per-sheet geometry carried on reviewed inline workbook_import sheets",
+        "properties": {
+            "merges": {
+                "type": "array",
+                "maxItems": MAX_MERGES_PER_SHEET,
+                "items": {"$ref": "#/components/schemas/MergeRange"},
+            },
+            "properties": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "visibility": {"type": "string", "enum": list(VISIBILITIES)},
+                    "tab_color": tab_color,
+                },
+            },
+            "presentation": {"type": "object", "description": "Validated v3/v10 presentation payload"},
+        },
+    }
     schemas["DiscardSample"] = {
         "type": "object",
         "required": ["row", "col", "cell", "preview"],

@@ -183,12 +183,12 @@ class BoundedScannerTests(unittest.TestCase):
         self.limited("xlsx", path, "16,384")
 
     def test_column_widths_are_aggregated_and_still_counted(self):
-        # At the limit every element is kept as a count by width, and the departures from the default are reported.
+        # At the limit every element is bounded in memory and imported cleanly (no omitted column_widths entry).
         cols = "".join(f'<col min="{i}" max="{i}" width="{9 if i % 2 else 10+i/1000}"/>' for i in range(1, 16385))
         path = self.temp/"widths.xlsx"
         write_xlsx(path, worksheet(f"<cols>{cols}</cols>"))
         result = self.measured("xlsx", path)
-        self.assertEqual(self.entry(result, "sheet.feature", "column_widths")["count"], 8192)
+        self.assertFalse(any(e["detail"] == "column_widths" for e in result["entries"]))
 
     def test_more_rows_than_the_grid_are_rejected(self):
         path = self.temp/"rows.xlsx"
