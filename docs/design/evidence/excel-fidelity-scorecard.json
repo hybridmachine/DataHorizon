@@ -771,56 +771,35 @@
     },
     "tests/fixtures/corpus/number-format.ods": {
       "formulas": {
-        "entries": [
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Unsupported ODS number/date/currency display formats are omitted; typed values are retained.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 2,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Unsupported ODS number/date/currency display formats are omitted; typed values are retained.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 2,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Unsupported ODS number/date/currency display formats are omitted; typed values are retained.",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 2,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -829,108 +808,54 @@
       "formulas": {
         "entries": [
           {
-            "category": "style.number_format",
+            "category": "cell.serial_date_converted",
             "count": 1,
-            "detail": "Number format 164 (yyyy\\-mm\\-dd) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 165 (#,##0.00;[Red]\\-#,##0.00) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 166 (# ?/?) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 167 (\"EUR\"\\ #,##0.00) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
           }
         ],
         "status": "degraded",
         "stored_cells": 10,
         "totals": {
           "approximated": 0,
-          "converted": 0,
-          "omitted": 4,
+          "converted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
         "entries": [
           {
-            "category": "style.number_format",
+            "category": "cell.serial_date_converted",
             "count": 1,
-            "detail": "Number format 164 (yyyy\\-mm\\-dd) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 165 (#,##0.00;[Red]\\-#,##0.00) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 166 (# ?/?) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 167 (\"EUR\"\\ #,##0.00) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
           }
         ],
         "status": "degraded",
         "stored_cells": 10,
         "totals": {
           "approximated": 0,
-          "converted": 0,
-          "omitted": 4,
+          "converted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
         "entries": [
           {
-            "category": "style.number_format",
+            "category": "cell.serial_date_converted",
             "count": 1,
-            "detail": "Number format 164 (yyyy\\-mm\\-dd) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 165 (#,##0.00;[Red]\\-#,##0.00) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 166 (# ?/?) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
-          },
-          {
-            "category": "style.number_format",
-            "count": 1,
-            "detail": "Number format 167 (\"EUR\"\\ #,##0.00) is omitted; numeric inputs remain numbers, including date/time serials.",
-            "severity": "omitted"
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
           }
         ],
         "status": "degraded",
         "stored_cells": 10,
         "totals": {
           "approximated": 0,
-          "converted": 0,
-          "omitted": 4,
+          "converted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -1360,6 +1285,7 @@
     "entries_by_category": {
       "formulas": {
         "cell.error_value": 1,
+        "cell.serial_date_converted": 1,
         "formula.array": 1,
         "formula.data_table": 1,
         "formula.external_reference": 1,
@@ -1369,11 +1295,11 @@
         "formula.unsupported_reference": 1,
         "sheet.feature": 6,
         "sheet.geometry": 1,
-        "style.number_format": 5,
         "workbook.feature": 3
       },
       "mixed": {
         "cell.error_value": 1,
+        "cell.serial_date_converted": 1,
         "formula.array": 1,
         "formula.data_table": 1,
         "formula.external_reference": 1,
@@ -1383,15 +1309,14 @@
         "formula.unsupported_reference": 1,
         "sheet.feature": 6,
         "sheet.geometry": 1,
-        "style.number_format": 5,
         "workbook.feature": 3
       },
       "values": {
         "cell.error_value": 1,
         "cell.missing_cache": 3,
+        "cell.serial_date_converted": 1,
         "sheet.feature": 6,
         "sheet.geometry": 1,
-        "style.number_format": 5,
         "workbook.feature": 3
       }
     },
@@ -1412,16 +1337,16 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 12,
-        "degraded": 14
+        "clean": 13,
+        "degraded": 13
       },
       "mixed": {
-        "clean": 12,
-        "degraded": 14
+        "clean": 13,
+        "degraded": 13
       },
       "values": {
-        "clean": 11,
-        "degraded": 15
+        "clean": 12,
+        "degraded": 14
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."

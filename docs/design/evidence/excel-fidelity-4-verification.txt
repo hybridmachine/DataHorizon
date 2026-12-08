@@ -1,0 +1,90 @@
+Excel Fidelity Increment 4 — Number-Format Engine (Native Format v12) Verification Ledger
+=========================================================================================
+Date: December 7, 2026
+Environment: Apple Silicon (arm64, 8 CPUs), macOS 26.6.2, Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+Merged Pull Requests:
+  - PR #169: Excel Fidelity 4A (engine, format_codes, v12 styles, review fixes)     (0840578)
+  - PR #170: Excel Fidelity 4B (POST /v1/format/preview, OpenAPI, SDK, CLI, fixes)  (0995bf6)
+  - PR #171: Excel Fidelity 4C (XLSX/ODS interchange, date_mode, ods_formats, fixes)(d0f326c)
+  - PR #172: Excel Fidelity 4D (Qt Format Cells Number tab, live preview, fixes)    (e9cc311)
+  - PR 4E:   Excel Fidelity 4E (qualification, reference table, scorecard, docs)    (HEAD)
+
+1. Capacity, 64k Custom Formats, Crash Safety, Direct SQLite & Round-Trip Qualification
+---------------------------------------------------------------------------------------
+Command:
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 \
+    tests/qualify_number_formats.py --repeats 3 --write-evidence docs/design/evidence/excel-fidelity-4-capacity.json
+Result: PASSED (exit 0; evidence saved to docs/design/evidence/excel-fidelity-4-capacity.json)
+
+Measured summary (real HTTP LocalService + MeasuredService, warm OS cache):
+- sheets_255 (255 sheets with custom number-format sheet_styles defaults + inherited & direct cells, 3 repeats):
+    median open: 0.064 s (max 0.090 s; budget <= 5.0 s)
+    max peak service RSS: 42.94 MiB (target <= 256 MiB)
+- max_bounds_single_sheet (16,384 RLE row intervals + 4,096 distinct custom-format palette styles + 256 col intervals, 3 repeats):
+    median open: 0.172 s (budget <= 5.0 s)
+    median viewport slice (/range 32x16): 38.57 ms
+    max peak service RSS: 49.95 MiB (target <= 256 MiB)
+- custom_formats_64k_benchmark (63,999 distinct custom <numFmt> + 64,000 <xf> entries, full export + stage + import_staged apply + integrity check + cell readback):
+    XLSX streaming export: 4.434 s
+    XLSX streaming stage + apply re-import: 12.087 s
+    total export + re-import: 16.521 s (budget <= 300.0 s)
+    peak service RSS: 184.77 MiB (target <= 256 MiB)
+    verified in xl/styles.xml: 63,999 <numFmt> and 64,000 <xf>
+- direct_sqlite_and_sigkill:
+    direct SQLite passed (peak RSS 42.11 MiB, PRAGMA integrity_check == ok, foreign_key_check empty)
+    SIGKILL recovery passed (reopen 0.010 s, victim peak RSS 42.02 MiB via os.wait4, recovery peak RSS 41.98 MiB, format_version == 12, integrity_check == ok)
+- xlsx_ods_roundtrip_and_xml:
+    passed (0 export/import report entries on own XLSX and ODS full staged-apply round-trips with all 6 cells read back and integrity-checked;
+    independent XML verified ECMA-376 built-in numFmtIds 11, 12, 15, 46 emitted in cellXfs without redundant <numFmt> definitions, all custom <numFmt> >= 164,
+    and ODS <number:number-style>, <number:date-style>, <number:time-style>, <style:map>, and fo:color="#ff0000";
+    external number-formats.xlsx staged-apply verified B1 kind=="date" in native mode and kind=="number" in serial mode; peak RSS 43.20 MiB)
+
+2. Reference Table & Corpus Scorecard
+-------------------------------------
+Commands:
+  /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  PYTHONPATH=service:tests /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest tests.test_number_format_reference tests.test_number_format_qualification tests.test_corpus -v
+Result: PASSED (reference & qualification tests 5/5 OK; corpus tests 12/12 OK)
+Scorecard summary (docs/design/evidence/excel-fidelity-scorecard.json):
+  - 26 corpus files
+  - clean: 13 formulas, 13 mixed, 12 values (up from 12 / 12 / 11; number-format.ods now clean)
+  - degraded: 13 formulas, 13 mixed, 14 values (number-formats.xlsx now 0 omitted, 1 converted for serial date)
+  - known_unreported: 0 across all modes
+  - style.number_format omissions: 0 across all 26 corpus files in all 3 modes (down from 5)
+
+3. Python Service Test Suite & Post-Review Regression Verification
+------------------------------------------------------------------
+Full suite prior to PR-by-PR review fixes:
+  2,648 tests discovered; 2,620 passed, 0 failed, 28 skipped (optional openpyxl/odfpy/apsw/Windows/Linux-only).
+Post-review targeted suites verified green on each merged PR (adding new regression tests in 4A–4E):
+  - PR #169 (4A): test_number_format_engine, formulas.test_format_codes, test_formatting, test_styles_engine, test_calculation_freshness (71/71 OK)
+  - PR #170 (4B): test_number_format_api, test_styles_api, test_format_v7, test_format_v9 (31/31 OK)
+  - PR #171 (4C): test_number_format_interchange, test_xlsx_styles, test_xlsx_degrade, test_ods_stream, test_xlsx_stream (167/167 OK, 2 optional skipped)
+  - PR #172 (4D): styles_desktop (8.05 s) & number_format_desktop (7.56 s) — 0 compiler warnings
+  - PR 4E:        test_number_format_reference (3/3), test_number_format_qualification (2/2), test_corpus (12/12), qualify_number_formats.py --repeats 3 (PASSED)
+
+4. Qt Desktop Build & CTest Suites
+----------------------------------
+Build command:
+  cmake --build build --target DataHorizon styles_desktop_tests number_format_desktop_tests --parallel
+Result: PASSED (0 compiler warnings; ad-hoc macOS development bundle signature verified)
+
+CTest results (11/11 Qt desktop CTest suites PASSED):
+  - development_bundle_signature  (0.87 s)
+  - chart_svg_probe_smoke         (0.09 s)
+  - desktop                       (397.62 s)
+  - calculation_desktop           (12.57 s)
+  - python_workspace              (74.58 s; with Python 3.14 python3 on PATH)
+  - chart_authoring               (307.47 s)
+  - modern_ui                     (1.05 s)
+  - function_helper               (2.26 s)
+  - geometry_desktop              (8.14 s)
+  - styles_desktop                (8.05 s; post-review rebuild)
+  - number_format_desktop         (7.56 s; post-review rebuild with live Date preview & dirty-flag regressions)
+
+5. What Was Not Verified Here
+-----------------------------
+- Optional third-party openpyxl / odfpy consumer checks (not installed in base macOS dev Python; skipped cleanly)
+- Owner-provided real Excel / LibreOffice saved workbooks
+- Windows and Linux builds/test runs
+- Cold OS-cache benchmarks and interactive physical GUI / VoiceOver inspection

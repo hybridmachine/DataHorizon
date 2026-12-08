@@ -815,17 +815,56 @@ managed operations. Local preferences are not automatically portable. See
 Configurable Number/Percentage display supports 0–15 decimal places, portable
 through simple XLSX zero-placeholder formats and ODS decimal-place styles.
 Two-place imports may use legacy native tokens; effective display and numeric
-magnitude are retained. Arbitrary/custom/locale display remains reported
-outside this grammar. See [the contract](editing-formatting-next-ten.md#decimal-precision).
+magnitude are retained. See [the contract](editing-formatting-next-ten.md#decimal-precision).
 
 Numeric grouping maps to simple XLSX `#,##0[.zeros][%]` formats (including
-built-ins 3/4) and ODS `number:grouping`. This is an invariant comma/dot tier;
-localized separators and arbitrary custom patterns are not inferred.
+built-ins 3/4) and ODS `number:grouping`. Explicit three-letter currency
+suffixes map to XLSX quoted literals and ODS currency-symbol styles with
+unscaled numeric values. See [explicit currency labels](editing-formatting-next-ten.md#explicit-currency-labels).
 
-Explicit three-letter currency suffixes map to XLSX quoted literals and ODS
-currency-symbol styles with unscaled numeric values. Arbitrary symbols, locale
-layouts and accounting patterns remain reported outside this tier. See
-[explicit currency labels](editing-formatting-next-ten.md#explicit-currency-labels).
+### Custom & built-in number formats (native format v12)
+
+Excel Fidelity Increment 4 ([plan](excel-fidelity-increment-4-plan.md),
+[capacity evidence](evidence/excel-fidelity-4-capacity.json)) adds verbatim
+Excel number-format codes (`format: "custom"`, `number_format`, `1..512` UTF-8
+chars) in `cells.style` and `sheet_styles` defaults alongside all 12 named
+aliases (`general`, `text`, `fixed2`, `percent2`, `number`, `percent`,
+`currency`, `date_iso`, `date_mdy`, `date_dmy`, `time24`, `datetime_iso`):
+
+- **Engine & ECMA-376 built-ins:** Supports all ECMA-376 §18.8.30 built-in
+  `numFmtId` `0–49` (and CJK built-in IDs `27–36`, `50–58`), up to 4 sections
+  (positive; negative; zero; text), conditional predicates (`[>100]`, `[<=0]`),
+  named and indexed section colors (`[Red]`, `[Color 1]`..`[Color 56]`,
+  resolved onto `effective_style.text_color`), digit placeholders `0 # ?`,
+  thousands scaling, percentages, scientific notation, fractions, literal
+  text/escapes, padding (`_x` → space, `* ` → space in cell display), `@`,
+  dates/times (`AM/PM`, fractional seconds), and elapsed durations (`[h]`,
+  `[m]`, `[s]`). Negative/invalid date serials display as `####` (preserving
+  section color). Locale/currency tags (`[$€-407]`, `[$-409]`, `[DBNum*]`)
+  honor literal currency symbols, ignore host/tag locale (invariant English
+  month/weekday names and `.`/`,` separators), and report `style.number_format`
+  `approximated` on import. Uninterpreted codes (`<= 512` chars) are preserved
+  verbatim, displayed as `General`, reported once per code on import, and
+  exported unchanged.
+- **XLSX & ODS interchange + `date_mode`:** Bounded and streaming XLSX import
+  and export round-trip built-ins `0–49` (using built-in IDs without redundant
+  `<numFmt>` definitions on export) and custom `numFmtId >= 164` up to the
+  measured `64,000` `cellXfs` / `63,999` custom `<numFmt>` ceiling. XLSX import
+  accepts explicit `date_mode: "native" | "serial"` (default `"native"`):
+  `"native"` converts date/time/datetime-classified numeric serials (respecting
+  `1900`/`1904` epochs and row/column default styles) to native ISO `Temporal`
+  values and reports `cell.serial_date_converted`; `"serial"` keeps numeric
+  serials (reporting `workbook.date_system` on `date1904="1"`); elapsed formats
+  always stay numeric. ODS (`service/datahorizon/ods_formats.py`) maps ODF 1.3
+  `<number:*-style>` elements, `<style:map>` multi-section conditions, and
+  `fo:color` section colors bidirectionally (reporting unsupported ODF/Excel
+  format approximations under `style.number_format`; ODS accepts only
+  `date_mode="native"`).
+- **Preview & desktop authoring:** Stateless `POST /v1/format/preview`
+  (SDK `preview_number_format`, CLI `format-preview`) returns rendered display,
+  resolved `text_color`, classification `kind`, and syntax/locale diagnostics,
+  powering live preview in the Qt Format Cells Number tab; the desktop XLSX
+  import review dialog exposes `date_mode`.
 
 Explicit portable font families, `1..409` pt sizes in `0.5`-pt half-point increments,
 bold/italic, underline (`single`/`double`; Excel accounting variants mapped with
