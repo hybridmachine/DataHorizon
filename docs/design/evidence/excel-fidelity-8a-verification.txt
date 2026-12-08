@@ -61,17 +61,15 @@ Scorecard summary (docs/design/evidence/excel-fidelity-scorecard.json):
   - degraded: 10 formulas, 10 mixed, 11 values
   - known_unreported: 0 across all modes
 
-3. Python Service Test Suite & Post-Fix Regression Verification
----------------------------------------------------------------
-Full discovery run:
-  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 -m unittest discover -s tests -v
-  2,684 tests discovered; 2,648 passed, 8 failures identified (2 genuine edge cases + 6 pre-8a assertions), 28 skipped (optional openpyxl/odfpy/apsw/Windows/Linux-only).
-Post-fix verification (after fixing parser space-before-paren in formulas/parser.py, bounded extra_filtered_db/extra_named counts in ods_stream.py, OpenFormula array row-separator '|' in ods.py, and updating 6 pre-8a test assertions):
-  - All 8 fixed modules + formula-reach API/interchange/qualification + corpus: 246/246 OK (0 failures)
-  - test_error_literals, test_formula_names, test_sheet_tables: 15/15 OK (0 failures)
-  - test_calculation_freshness, test_ods_stream, test_ods_degrade, formulas.test_array_runtime: 139/139 OK (0 failures, 2 optional odfpy skipped)
-  - Stdlib-only runtime check on service/datahorizon/: 0 non-stdlib imports
-  - SPDX GPL-3.0-only header check on all new PR 8a-A..8a-E files: PASSED
+3. Python Service Test Suite (Full Discovery at HEAD)
+-----------------------------------------------------
+Command:
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 -m unittest discover -s tests
+Result:
+  Ran 2,689 tests in 850.035 s — OK (2,661 passed, 0 failures, 0 errors, 28 skipped for optional openpyxl/odfpy/apsw/Windows/Linux-only checks).
+  - Covers all PR #174–#178 review regressions (including parser space-before-paren in PR #174, REST/SDK/CLI validation in PR #175, XLSX/ODS interchange & bounded extra_filtered_db/extra_named & 2D array '|' in PR #176, and strengthened qualification/budget checks in PR #178).
+  - Stdlib-only runtime check on service/datahorizon/: 0 non-stdlib imports.
+  - SPDX GPL-3.0-only header check on all new PR #174–#178 files: PASSED.
 
 4. Qt Desktop Build & CTest Suites
 ----------------------------------

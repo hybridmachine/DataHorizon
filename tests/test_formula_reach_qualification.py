@@ -41,8 +41,7 @@ class FormulaReachQualificationTests(unittest.TestCase):
 
     def test_capacity_evidence_file_meets_all_budgets(self):
         evidence = ROOT / "docs" / "design" / "evidence" / "excel-fidelity-8a-capacity.json"
-        if not evidence.is_file():
-            self.skipTest("Capacity evidence not yet generated")
+        self.assertTrue(evidence.is_file(), f"Missing capacity evidence file: {evidence}")
         data = json.loads(evidence.read_text(encoding="utf-8"))
         self.assertEqual(data["format_version"], 13)
         self.assertEqual(data["calculation_version"], 10)
@@ -54,10 +53,33 @@ class FormulaReachQualificationTests(unittest.TestCase):
             "xlsx_ods_roundtrip_and_xml",
         ):
             self.assertTrue(data[key]["passed"], key)
+        # Scale counts
+        self.assertEqual(data["max_bounds_catalog"]["defined_names"], 1024)
+        self.assertEqual(data["max_bounds_catalog"]["sheet_tables"], 256)
+        self.assertEqual(data["max_bounds_catalog"]["sheets"], 255)
+        self.assertEqual(data["table_100k_benchmark"]["data_rows"], 100000)
+        self.assertEqual(data["large_structure_1m"]["initial_cells"], 1000000)
+        # Timing budgets
         self.assertLessEqual(data["max_bounds_catalog"]["open_median_s"], 5.0)
         self.assertLessEqual(data["table_100k_benchmark"]["open_s"], 5.0)
         self.assertLessEqual(data["table_100k_benchmark"]["edit_ack_median_ms"], 100.0)
         self.assertLessEqual(data["table_100k_benchmark"]["roundtrip_total_s"], 300.0)
+        # RSS memory budgets (<= 256 MiB across every qualification phase)
+        rss_limit = data["budgets"]["service_rss_mib"]
+        self.assertEqual(rss_limit, 256.0)
+        rss_samples = [
+            ("max_bounds_catalog.peak_rss_mib", data["max_bounds_catalog"]["peak_rss_mib"]),
+            ("table_100k_benchmark.peak_rss_mib", data["table_100k_benchmark"]["peak_rss_mib"]),
+            ("large_structure_1m.peak_rss_mib", data["large_structure_1m"]["peak_rss_mib"]),
+            ("direct_sqlite_and_sigkill.direct_peak_rss_mib", data["direct_sqlite_and_sigkill"]["direct_peak_rss_mib"]),
+            ("direct_sqlite_and_sigkill.sigkill_victim_rss_mib", data["direct_sqlite_and_sigkill"]["sigkill_victim_rss_mib"]),
+            ("direct_sqlite_and_sigkill.sigkill_recovery_rss_mib", data["direct_sqlite_and_sigkill"]["sigkill_recovery_rss_mib"]),
+            ("xlsx_ods_roundtrip_and_xml.peak_rss_mib", data["xlsx_ods_roundtrip_and_xml"]["peak_rss_mib"]),
+        ]
+        for label, value in rss_samples:
+            self.assertIsNotNone(value, label)
+            self.assertGreater(value, 0.0, label)
+            self.assertLessEqual(value, rss_limit, label)
 
 
 if __name__ == "__main__":

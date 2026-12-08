@@ -126,7 +126,7 @@ applications, and AI agents through REST.
 | [Formula editing and coverage](formula-next-ten.md) | Authorized ten tasks after PR #54 |
 | [M3–M5 completion increments](m3-m5-next-ten.md) | Dependency/calculation, structural hooks, portable lists and qualification |
 | [Date and time increments](date-time-next-ten.md) | Native types, UTC clock, arithmetic and CSV/XLSX/ODS date tiers |
-| [Native formats v1–v12](native-format-v1.md) | Actual development schema (including v9 calculation store, v10 sheet geometry, v11 wider cell styles & `sheet_styles`, and v12 custom number formats) and callback-free direct SQLite access |
+| [Native formats v1–v13](native-format-v1.md) | Actual development schema (including v9 calculation store, v10 sheet geometry, v11 wider cell styles & `sheet_styles`, v12 custom number formats, and v13 error literals, extended defined names, Excel tables & AutoFilter) and callback-free direct SQLite access |
 | [Compatibility tier 0](compatibility-v0.md) | Implemented formulas, formatting, interchange and editing limits |
 | [Architecture](architecture.md) | Components, execution paths, transactions, external edits, and recovery |
 | [Data model](data-model.md) | Proposed sheets/tables/views model, identity, types, formulas, and native storage |

@@ -71,13 +71,13 @@ Measured end-to-end through `LocalService` on Apple Silicon (macOS 26.6.2, Pytho
   `0.032 s` / `42.62 MiB`; `0` re-import report entries on own XLSX and ODS full round-trips;
   `PRAGMA integrity_check == ok`).
 
-Qualification: **Python service suite `2,684` discovered (`0` failures after PR 8a-E fixes;
-`246/246` fixed+8a+corpus, `15/15` engine, `139/139` freshness+ODS+array suites verified green;
-`0` non-stdlib imports in `service/datahorizon/`)**; **all `12/12` Qt desktop CTest suites
-verified passing** with `0` compiler warnings (`development_bundle_signature`,
-`chart_svg_probe_smoke`, `calculation_desktop`, `python_workspace`, `modern_ui`,
-`function_helper`, `geometry_desktop`, `styles_desktop`, `number_format_desktop`,
-`formula_reach_desktop`, `desktop`, and `chart_authoring`).
+Qualification: **Full Python service suite `2,689` tests (`2,661` passed, `0` failures,
+`0` errors, `28` skipped for optional third-party/platform checks; `0` non-stdlib imports
+in `service/datahorizon/`)**; **all `12/12` Qt desktop CTest suites verified passing**
+with `0` compiler warnings (`development_bundle_signature`, `chart_svg_probe_smoke`,
+`calculation_desktop`, `python_workspace`, `modern_ui`, `function_helper`,
+`geometry_desktop`, `styles_desktop`, `number_format_desktop`, `formula_reach_desktop`,
+`desktop`, and `chart_authoring`).
 
 ## Excel Fidelity Increment 4 (Number-Format Engine, Native Format v12) — December 7, 2026
 

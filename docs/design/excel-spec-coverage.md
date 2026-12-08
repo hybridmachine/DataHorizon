@@ -50,7 +50,7 @@ by this check (listed at the end of plan section 14).
 | `sheetProtection` | §18.3.1.85 | Sheet protection flags and password hash | reported when protection is on | `sheet_protection` | NG protection |
 | `protectedRanges` | §18.3.1.72 | Ranges editable under protection | reported | `protected_ranges` | NG protection |
 | `scenarios` | §18.3.1.76 | What-if scenarios | reported | `scenarios` | **Call** NG (what-if tools) |
-| `autoFilter` | §18.3.1.2 | Filter buttons and criteria on a range | **imported/exported** onto native `dh_objects(auto_filter, default)` (and inside Excel tables via `sheet_table.auto_filter`); complex unsupported filter predicates reported | `sheet.feature` `auto_filter` (only for unsupported criteria/predicates) | **Call** 8a (**implemented**) |
+| `autoFilter` | §18.3.1.2 | Filter buttons and criteria on a range | **imported/exported** onto native `dh_objects(auto_filter, sheet)` (and inside Excel tables via `sheet_table.auto_filter`); complex unsupported filter predicates reported | `sheet.auto_filter` (`approximated`, for unsupported criteria/predicates); `sheet.feature` `auto_filter` (only for omitted/unparseable/over-cap blocks) | **Call** 8a (**implemented**) |
 | `sortState` | §18.3.1.92 | The last sort's keys | reported | `sort_state` | **Call** NG (sort is an operation, not stored state) |
 | `dataConsolidate` | §18.3.1.29 | Consolidation settings | reported | `data_consolidation` | **Call** NG (what-if tools) |
 | `customSheetViews` | §18.3.1.27 | Named custom views | reported | `custom_views` | **Call** NG (view state) |
@@ -115,7 +115,7 @@ by this check (listed at the end of plan section 14).
 | `t="inlineStr"` | §18.18.11 | Inline rich string (`is`, §18.3.1.53) | text imported; formatted runs reported | `sheet.feature` `rich_text` | 5 |
 | `t="b"` | §18.18.11 | Boolean | imported; invalid value skipped | `cell.invalid_value` | — |
 | `t="d"` | §18.18.11 | ISO 8601 date | imported as a native date/time | `cell.invalid_value` | — |
-| `t="e"` | §18.18.11 | Error value | **imported/exported** natively as `cells.kind = "error"` (all 9 canonical Excel error literals) | `cell.invalid_value` (only if unrecognized error token) | 8a (**implemented**) |
+| `t="e"` | §18.18.11 | Error value | **imported/exported** natively as `cells.kind = "error"` (all 9 canonical Excel error literals) | `cell.error_value` (`converted`, unrecognized error token); `cell.invalid_value` (missing `<v>`) | 8a (**implemented**) |
 | other `t` | — | Not in the standard | cell skipped | `cell.unsupported_type` | — |
 | `v` | §18.3.1.96 | Value or formula cache | imported (values mode, mixed fallback) | — | — |
 | `f` | §18.3.1.40 | Formula (next table) | imported or degraded | `formula.*` | 8 |

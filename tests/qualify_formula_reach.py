@@ -36,6 +36,7 @@ if str(ROOT / "service") not in sys.path:
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
+from datahorizon.calculation_freshness import CALCULATION_VERSION  # noqa: E402
 from datahorizon.client import APIError, LocalService  # noqa: E402
 from datahorizon.engine import Workbook  # noqa: E402
 from datahorizon.names import MAX_NAMES  # noqa: E402
@@ -54,7 +55,7 @@ from qualify_large_interchange import (  # noqa: E402
 
 XLSX_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 ODS_TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-ODS_OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ODS_TEXT_NS = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
 ODS_CALCEXT_NS = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
 
 ROUNDTRIP_BUDGET_SECONDS = 300.0
@@ -360,7 +361,12 @@ def qualify_table_100k(work: Path, rows: int = 100_000) -> dict:
         assert book.read("Sheet1", 1, 5, 1, 5)["cells"][0]["value"] == updated_sum
 
         with svc.measure("export_xlsx") as p_exp:
-            book.export_spreadsheet_file(xlsx_path, overwrite=True)
+            exp_100k = book.export_spreadsheet_file(xlsx_path, overwrite=True)
+            unexpected_100k_exp = [
+                e for e in exp_100k.get("report_entries", [])
+                if e.get("category") != "formula.display_not_evaluated"
+            ]
+            assert unexpected_100k_exp == [], unexpected_100k_exp
         book.close()
 
         # Independent stdlib XML check on exported 100k-row XLSX
@@ -574,7 +580,7 @@ def qualify_direct_sqlite_and_sigkill(work: Path) -> dict:
     _assert_rss_budget(direct_peak, "direct-sqlite")
     _assert_rss_budget(direct_reopen_peak, "direct-sqlite-reopen")
 
-    # 2. Zero silent repair: v12 workbook containing an error literal cell must fail with INVALID_FORMAT
+    # 2. Zero silent repair: v12 workbook containing an error literal cell must fail with 409 FORMAT_VERSION
     bad_path = work / "fr-v12-corrupt.dhwb"
     with closing(Workbook(bad_path, create=True)) as wb:
         wb.db.execute("BEGIN IMMEDIATE")
@@ -719,6 +725,12 @@ def qualify_xlsx_ods_roundtrip_and_xml(work: Path) -> dict:
         ]
         assert unexpected_exp == [], unexpected_exp
         exp_ods = book.export_spreadsheet_file(ods_out, format="ods", overwrite=True)
+        allowed_ods_exp = {"formula.structured_reference", "formula.cache_omitted", "formula.display_not_evaluated"}
+        unexpected_ods_exp = [
+            e for e in exp_ods.get("report_entries", [])
+            if e.get("category") not in allowed_ods_exp
+        ]
+        assert unexpected_ods_exp == [], unexpected_ods_exp
         book.close()
 
         # Independent stdlib XML verification: XLSX
@@ -726,12 +738,15 @@ def qualify_xlsx_ods_roundtrip_and_xml(work: Path) -> dict:
             wb_xml = ET.fromstring(z.read("xl/workbook.xml"))
             dns = wb_xml.findall(f".//{{{XLSX_NS}}}definedName")
             assert len(dns) == 4, [e.get("name") for e in dns]
+            scoped_tax = [e for e in dns if e.get("name") == "TaxRate" and e.get("localSheetId") == "1"]
+            assert len(scoped_tax) == 1, [(e.get("name"), e.get("localSheetId")) for e in dns]
             tbl_xml = ET.fromstring(z.read("xl/tables/table1.xml"))
             assert tbl_xml.get("name") == "Sales"
             assert tbl_xml.find(f"{{{XLSX_NS}}}autoFilter") is not None
             s1_xml = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
-            err_cells = [c.get("r") for c in s1_xml.findall(f".//{{{XLSX_NS}}}c") if c.get("t") == "e"]
-            assert len(err_cells) == 9, err_cells
+            err_cells = [c for c in s1_xml.findall(f".//{{{XLSX_NS}}}c") if c.get("t") == "e"]
+            assert len(err_cells) == 9, [c.get("r") for c in err_cells]
+            assert [c.findtext(f"{{{XLSX_NS}}}v") for c in err_cells] == list(error_literals)
             s2_xml = ET.fromstring(z.read("xl/worksheets/sheet2.xml"))
             assert s2_xml.find(f"{{{XLSX_NS}}}autoFilter") is not None
 
@@ -742,14 +757,26 @@ def qualify_xlsx_ods_roundtrip_and_xml(work: Path) -> dict:
                 ods_xml.findall(f".//{{{ODS_TABLE_NS}}}named-range")
                 + ods_xml.findall(f".//{{{ODS_TABLE_NS}}}named-expression")
             )
-            assert len(ods_named) >= 4, len(ods_named)
+            assert len(ods_named) == 4, len(ods_named)
+            s2_tables = [
+                t for t in ods_xml.findall(f".//{{{ODS_TABLE_NS}}}table")
+                if t.get(f"{{{ODS_TABLE_NS}}}name") == "Sheet2"
+            ]
+            assert len(s2_tables) == 1
+            s2_named = [
+                el.get(f"{{{ODS_TABLE_NS}}}name")
+                for el in s2_tables[0].findall(f".//{{{ODS_TABLE_NS}}}named-expression")
+                + s2_tables[0].findall(f".//{{{ODS_TABLE_NS}}}named-range")
+            ]
+            assert "TaxRate" in s2_named, s2_named
             ods_dbs = ods_xml.findall(f".//{{{ODS_TABLE_NS}}}database-range")
-            assert len(ods_dbs) >= 2, len(ods_dbs)
+            assert len(ods_dbs) == 2, len(ods_dbs)
             ods_errs = [
                 c for c in ods_xml.findall(f".//{{{ODS_TABLE_NS}}}table-cell")
                 if c.get(f"{{{ODS_CALCEXT_NS}}}value-type") == "error"
             ]
             assert len(ods_errs) == 9, len(ods_errs)
+            assert [c.findtext(f"{{{ODS_TEXT_NS}}}p") for c in ods_errs] == list(error_literals)
 
         # Re-import XLSX via staged apply and verify 0 report entries & exact values
         sum_xlsx = svc.client.prepare_spreadsheet_file(xlsx_out, mode="formulas", local=True)
@@ -789,6 +816,11 @@ def qualify_xlsx_ods_roundtrip_and_xml(work: Path) -> dict:
             re_ods.refresh()
             assert re_ods.info["format_version"] == 13
             assert len(re_ods.names()["names"]) == 4
+            ods_st = re_ods.sheet_tables()
+            assert len(ods_st["tables"]) == 1, ods_st["tables"]
+            assert ods_st["tables"][0]["name"] == "Sales"
+            assert [c["name"] for c in ods_st["tables"][0]["columns"]] == ["Item", "Amount"]
+            assert len(ods_st["auto_filters"]) == 1, ods_st["auto_filters"]
             ro1 = {(c["row"], c["col"]): c for c in re_ods.read("Sheet1", 1, 4, 7, 4)["cells"]}
             assert ro1[(1, 4)]["value"] == 30
             assert abs(ro1[(2, 4)]["value"] - 6.0) < 1e-9
@@ -830,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
         report = {
             "increment": "Excel Fidelity Increment 8a (Formula Reach, Native Format v13)",
             "format_version": 13,
-            "calculation_version": 10,
+            "calculation_version": CALCULATION_VERSION,
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host": {
                 "platform": platform.platform(),
