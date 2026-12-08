@@ -3,9 +3,10 @@
 
 import re
 
-from .formula import SUPPORTED_FUNCTIONS, FormulaError, Parser, split_ref
+from .formula import SUPPORTED_FUNCTIONS, FormulaError, Parser
 from .formula_refs import RefRange, scan
-from .formulas.refs import ADDRESS, DYNAMIC_REF_FUNCTIONS, split_sheet_prefix
+from .formulas.refs import ADDRESS, DYNAMIC_REF_FUNCTIONS, parse_ref_endpoint, split_sheet_prefix
+from .sheet_tables import parse_structured_spec
 
 _STRING = re.compile(r'"(?:[^"]|"")*"')
 _CALL = re.compile(r"([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_0-9]+)*)\s*\(")
@@ -17,15 +18,32 @@ def _fold(name):
     return name.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"))
 
 
-def status(source, sheet_names):
+def status(source, sheet_names, *, defined_names=None, sheet_tables=None, current_sheet=None, current_cell=None):
     """None when the calculator can evaluate ``source``; else ``(category, detail)``."""
     if any((ord(c) < 32 and c not in "\t\n\r") or ord(c) in (65534, 65535) for c in source):
         return ("formula.syntax", "")
     body = source[1:] if source.startswith("=") else source
+    known_names = frozenset(_fold(n) for n in defined_names) if defined_names else frozenset()
+    table_map = None
+    if sheet_tables is not None:
+        if isinstance(sheet_tables, dict):
+            table_map = {_fold(k): v for k, v in sheet_tables.items()}
+        else:
+            table_map = {_fold(t["name"]): t for t in sheet_tables if isinstance(t, dict) and t.get("name")}
+    cur_sheet_fold = _fold(current_sheet) if isinstance(current_sheet, str) else None
     try:
         parser = Parser(body, track_spans=True)
         tree = parser.parse()
-        found = _walk(tree, {_fold(n) for n in (sheet_names or ())}, body, parser.spans)
+        found = _walk(
+            tree,
+            {_fold(n) for n in (sheet_names or ())},
+            body,
+            parser.spans,
+            known_names=known_names,
+            table_map=table_map,
+            current_sheet=cur_sheet_fold,
+            current_cell=current_cell,
+        )
     except FormulaError:
         return _classify_failure(body)
     if found == ("formula.syntax", "range endpoints must be cell references"):
@@ -44,32 +62,60 @@ def _ref_sheet_info(ref_text):
     is_external = raw_prefix is not None and "[" in raw_prefix
     is_3d = sheet_last is not None or (sheet_first is not None and ":" in sheet_first)
     is_cell = ADDRESS.fullmatch(body) is not None
-    return sheet_first, is_external, is_3d, is_cell
+    return sheet_first, sheet_last, is_external, is_3d, is_cell
 
 
-def _is_valid_range_endpoint(node, env):
+def _is_valid_range_endpoint(node, env, known_names=frozenset(), table_map=None):
     kind = node[0]
     if kind == "ref":
         return True
+    if kind == "structured_ref":
+        return table_map is not None
     if kind == "call":
-        return node[1] in DYNAMIC_REF_FUNCTIONS or node[1] in env
+        return node[1] in DYNAMIC_REF_FUNCTIONS or node[1] in env or _fold(node[1]) in known_names
     if kind == "call_expr":
         return True
     if kind == "unary" and node[1] == "#":
         return True
-    if kind == "name" and node[1].upper() in env:
-        return True
+    if kind == "name":
+        folded = _fold(node[1])
+        return node[1].upper() in env or folded in known_names or (table_map is not None and folded in table_map)
     return False
 
 
-def _walk(tree, sheets, body, spans):
+def _find_implicit_table(table_map, current_sheet, current_cell):
+    if not table_map or current_sheet is None:
+        return None
+    for tbl in table_map.values():
+        if not isinstance(tbl, dict):
+            continue
+        t_sheet = tbl.get("sheet")
+        if t_sheet is not None and _fold(t_sheet) != current_sheet:
+            continue
+        if current_cell is None:
+            return tbl
+        r, c = current_cell
+        if tbl.get("r1", 1) <= r <= tbl.get("r2", 0) and tbl.get("c1", 1) <= c <= tbl.get("c2", 0):
+            return tbl
+    return None
+
+
+def _check_sheets(s1, s2, sheets):
+    if s1 is not None and _fold(s1) not in sheets:
+        return ("formula.missing_sheet", s1)
+    if s2 is not None and _fold(s2) not in sheets:
+        return ("formula.missing_sheet", s2)
+    return None
+
+
+def _walk(tree, sheets, body, spans, *, known_names=frozenset(), table_map=None, current_sheet=None, current_cell=None):
     pending = [(tree, frozenset(), False)]
     while pending:
         item, env, in_call_arg = pending.pop()
         kind = item[0]
         if kind == "call":
             fn_name, args = item[1], item[2]
-            if fn_name not in env and fn_name not in SUPPORTED_FUNCTIONS:
+            if fn_name not in env and fn_name not in SUPPORTED_FUNCTIONS and _fold(fn_name) not in known_names:
                 return ("formula.unsupported_function", fn_name)
             if fn_name == "LET" and fn_name not in env and len(args) >= 3 and len(args) % 2 == 1:
                 cur_env = env
@@ -101,12 +147,31 @@ def _walk(tree, sheets, body, spans):
         elif kind == "missing":
             continue
         elif kind == "array":
-            return ("formula.array", "")
+            for row_items in reversed(item[1]):
+                pending.extend((child, env, False) for child in reversed(row_items))
         elif kind == "structured_ref":
-            return ("formula.syntax", "")
+            tname, spec_text = item[1], item[2]
+            try:
+                parse_structured_spec(spec_text)
+            except FormulaError:
+                return ("formula.syntax", "")
+            if table_map is None:
+                return ("formula.syntax", "")
+            if tname is not None:
+                if _fold(tname) not in table_map:
+                    return ("formula.name", tname)
+            else:
+                if _find_implicit_table(table_map, current_sheet, current_cell) is None:
+                    return ("formula.syntax", "")
         elif kind == "name":
             upper = item[1].upper()
-            if upper in env or (in_call_arg and upper in SUPPORTED_FUNCTIONS):
+            folded = _fold(item[1])
+            if (
+                upper in env
+                or (in_call_arg and upper in SUPPORTED_FUNCTIONS)
+                or folded in known_names
+                or (table_map is not None and folded in table_map)
+            ):
                 continue
             return ("formula.name", item[1])
         elif kind == "union":
@@ -117,19 +182,30 @@ def _walk(tree, sheets, body, spans):
         elif kind == "range":
             left_node, right_node = item[2], item[3]
             if left_node[0] == "ref" and right_node[0] == "ref":
-                l_sheet, l_ext, l_3d, l_cell = _ref_sheet_info(left_node[1])
-                r_sheet, r_ext, r_3d, r_cell = _ref_sheet_info(right_node[1])
+                _, _, l_ext, _, _ = _ref_sheet_info(left_node[1])
+                _, _, r_ext, _, _ = _ref_sheet_info(right_node[1])
                 if l_ext or r_ext:
                     return ("formula.external_reference", "")
-                if l_3d or r_3d or not (l_cell and r_cell):
-                    begin, end = spans[id(item)]
-                    return ("formula.unsupported_reference", body[begin:end])
-                left, right = split_ref(left_node[1])[0], split_ref(right_node[1])[0]
-                if right is not None and (left is None or _fold(left) != _fold(right)):
+                try:
+                    l_s1, l_s2, l_kind, _, _ = parse_ref_endpoint(left_node[1])
+                    r_s1, r_s2, r_kind, _, _ = parse_ref_endpoint(right_node[1])
+                except FormulaError:
+                    return ("formula.syntax", "")
+                if l_kind != r_kind:
+                    return ("formula.syntax", "range endpoints must have matching reference kinds")
+                if r_s1 is not None and (
+                    l_s1 is None
+                    or _fold(l_s1) != _fold(r_s1)
+                    or (l_s2 is None) != (r_s2 is None)
+                    or (l_s2 is not None and _fold(l_s2) != _fold(r_s2))
+                ):
                     return ("formula.syntax", "range spans different sheets")
-                pending.append((right_node, env, False))
-                pending.append((left_node, env, False))
-            elif _is_valid_range_endpoint(left_node, env) and _is_valid_range_endpoint(right_node, env):
+                missing = _check_sheets(l_s1, l_s2, sheets)
+                if missing is not None:
+                    return missing
+            elif _is_valid_range_endpoint(left_node, env, known_names, table_map) and _is_valid_range_endpoint(
+                right_node, env, known_names, table_map
+            ):
                 pending.append((right_node, env, False))
                 pending.append((left_node, env, False))
             else:
@@ -140,13 +216,18 @@ def _walk(tree, sheets, body, spans):
         elif kind == "unary":
             pending.append((item[2], env, False))
         elif kind == "ref":
-            name, is_ext, is_3d, is_cell = _ref_sheet_info(item[1])
+            _, _, is_ext, _, _ = _ref_sheet_info(item[1])
             if is_ext:
                 return ("formula.external_reference", "")
-            if is_3d or not is_cell:
+            try:
+                s1, s2, rkind, _, _ = parse_ref_endpoint(item[1])
+            except FormulaError:
+                return ("formula.syntax", "")
+            if rkind != "cell":
                 return ("formula.unsupported_reference", item[1])
-            if name is not None and _fold(name) not in sheets:
-                return ("formula.missing_sheet", name)
+            missing = _check_sheets(s1, s2, sheets)
+            if missing is not None:
+                return missing
     return None
 
 

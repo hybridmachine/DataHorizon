@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed
-from .formula import SUPPORTED_FUNCTIONS, FormulaError, Parser, address, coordinates, split_ref, translate
+from .formula import CELL_ERRORS, SUPPORTED_FUNCTIONS, FormulaError, Parser, address, coordinates, split_ref, translate
 from .formulas.refs import parse_ref_endpoint
 from .temporal import Temporal, from_serial, export_temporal_styles, import_temporal
 from .formats import TEMPORAL_FORMATS, style_temporal_kind
@@ -174,16 +174,26 @@ def xlsx_formula_to_native(source):
     return strip_prefix(source)
 
 
-def native_formula_to_xlsx(source,bounds=None,sheet_names=None):
+def native_formula_to_xlsx(source,bounds=None,sheet_names=None,*,defined_names=None,sheet_tables=None,current_sheet=None,current_cell=None):
     # A function the calculator lacks is stored verbatim, so it still exports; everything else stays strict.
-    if (formula_status(source,sheet_names) or ("",))[0]=="formula.unsupported_function":
+    if (formula_status(source,sheet_names,defined_names=defined_names,sheet_tables=sheet_tables,
+                       current_sheet=current_sheet,current_cell=current_cell) or ("",))[0]=="formula.unsupported_function":
         try:
-            return map_formula_functions(local_formula(source,bounds,sheet_names,allow_unsupported_functions=True),FUTURE_PREFIX)
+            return map_formula_functions(
+                local_formula(source,bounds,sheet_names,allow_unsupported_functions=True,
+                              defined_names=defined_names,sheet_tables=sheet_tables,
+                              current_sheet=current_sheet,current_cell=current_cell),
+                FUTURE_PREFIX,
+            )
         except EngineError:
             # A spelling the strict local checker cannot bounds-check (e.g. VLOOKUP with B:C): only whole-workbook export passes it through.
             if bounds is None: return map_formula_functions(source,FUTURE_PREFIX)
             raise
-    return map_formula_functions(local_formula(source,bounds,sheet_names),FUTURE_PREFIX)
+    return map_formula_functions(
+        local_formula(source,bounds,sheet_names,defined_names=defined_names,sheet_tables=sheet_tables,
+                      current_sheet=current_sheet,current_cell=current_cell),
+        FUTURE_PREFIX,
+    )
 
 
 UNMAINTAINED_DETAIL="references were not maintained through a structural edit; the source is written unchanged"
@@ -193,7 +203,7 @@ EXPORT_UNEVALUABLE_DETAIL="written as stored; DataHorizon cannot evaluate it"
 EXPORT_UNTOKENIZABLE_DETAIL="written as stored; its references cannot be read, so the target application judges it"
 
 
-def whole_formula_to_xlsx(cell,sheet,report,names):
+def whole_formula_to_xlsx(cell,sheet,report,names,*,defined_names=None,sheet_tables=None):
     """The <f> text of a formula cell at whole-workbook scope, where `names` are the exported sheet names.
 
     A formula the calculator can evaluate is checked and written as native_formula_to_xlsx writes it. Any other is
@@ -204,9 +214,13 @@ def whole_formula_to_xlsx(cell,sheet,report,names):
     source=cell["source"]
     require(not any((ord(c)<32 and c not in "\t\n\r") or ord(c) in (65534,65535) for c in source),
             "UNSUPPORTED_FORMULA","Formula contains characters unavailable in spreadsheet XML")
-    problem=formula_status(source,names)
+    cur_cell=(cell["row"],cell["col"])
+    problem=formula_status(source,names,defined_names=defined_names,sheet_tables=sheet_tables,
+                           current_sheet=sheet,current_cell=cur_cell)
     if problem is None:
-        try: return native_formula_to_xlsx(source,None,names)
+        try:
+            return native_formula_to_xlsx(source,None,names,defined_names=defined_names,sheet_tables=sheet_tables,
+                                          current_sheet=sheet,current_cell=cur_cell)
         except EngineError: problem=("formula.syntax","")
     where={"sheet":sheet,"cell":address(cell["row"],cell["col"])}
     if scan(source) is None: report.add("formula.syntax","approximated",EXPORT_UNTOKENIZABLE_DETAIL,**where)
@@ -228,18 +242,25 @@ def unmaintained_formula(cell,sheet,report,whole):
     return source
 
 
-def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_functions=False):
-    """Strict check for export: only implemented, local A1 formulas inside the selection."""
+def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_functions=False,
+                  defined_names=None, sheet_tables=None, current_sheet=None, current_cell=None):
+    """Strict check for export: only implemented, local A1 formulas inside the selection (plus v13 names/tables/3D at workbook scope)."""
     require(not any((ord(c)<32 and c not in "\t\n\r") or ord(c) in (65534,65535) for c in source),
             "UNSUPPORTED_FORMULA","Formula contains characters unavailable in spreadsheet XML")
     allowed_sheets={fold_name(n) for n in sheet_names} if sheet_names is not None else None
+    known_names=frozenset(fold_name(n) for n in defined_names) if (bounds is None and defined_names) else frozenset()
+    table_map=None
+    if bounds is None and sheet_tables is not None:
+        table_map={fold_name(k):v for k,v in sheet_tables.items()} if isinstance(sheet_tables,dict) else {fold_name(t["name"]):t for t in sheet_tables if isinstance(t,dict) and t.get("name")}
+    cur_sheet_fold=fold_name(current_sheet) if isinstance(current_sheet,str) else None
     try:
         pending=[(Parser(source[1:]).parse(), frozenset(), False)]
         while pending:
             item, env, in_call_arg=pending.pop()
             if item[0]=="call":
                 fn_name, args = item[1], item[2]
-                require(allow_unsupported_functions or fn_name in env or fn_name in SUPPORTED_FUNCTIONS,"UNSUPPORTED_FORMULA",f"Unsupported function: {fn_name}")
+                require(allow_unsupported_functions or fn_name in env or fn_name in SUPPORTED_FUNCTIONS or fold_name(fn_name) in known_names,
+                        "UNSUPPORTED_FORMULA",f"Unsupported function: {fn_name}")
                 if fn_name=="LET" and fn_name not in env and len(args)>=3 and len(args)%2==1:
                     cur_env=env
                     to_visit=[]
@@ -271,13 +292,17 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
                     l1,l2,lkind,_,_=parse_ref_endpoint(item[2][1])
                     r1_,r2_,rkind,_,_=parse_ref_endpoint(item[3][1])
                     require(lkind==rkind,"UNSUPPORTED_FORMULA","Range endpoints must have matching reference kinds")
-                    require(l2 is None and r2_ is None and (r1_ is None or (l1 is not None and fold_name(l1)==fold_name(r1_))),
-                            "UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
+                    same_sheets=(r1_ is None) or (l1 is not None and fold_name(l1)==fold_name(r1_) and (l2 is None)==(r2_ is None) and (l2 is None or fold_name(l2)==fold_name(r2_)))
+                    require(same_sheets,"UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
+                    if l2 is not None:
+                        require(bounds is None,"UNSUPPORTED_FORMULA","3D references are unavailable in selection export; export the whole workbook or choose values")
+                        require(allowed_sheets is not None and fold_name(l1) in allowed_sheets and fold_name(l2) in allowed_sheets,
+                                "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
                     if lkind!="cell":
                         require(bounds is None,"UNSUPPORTED_FORMULA","Whole-row or whole-column references are unavailable in selection export; export the whole workbook or choose values")
                         require(l1 is None or (allowed_sheets is not None and fold_name(l1) in allowed_sheets),
                                 "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
-                    else:
+                    elif l2 is None:
                         pending.extend((child, env, False) for child in item[2:])
                 else:
                     require(bounds is None,"UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
@@ -289,12 +314,31 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
             elif item[0]=="ref":
                 name,s2,rkind,row,col=parse_ref_endpoint(item[1])
                 require(rkind=="cell","UNSUPPORTED_FORMULA","Expected an A1 address")
-                require(s2 is None,"UNSUPPORTED_FORMULA","Ranges spanning different sheets are unavailable")
-                require(name is None or (allowed_sheets is not None and fold_name(name) in allowed_sheets),
-                        "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
+                if s2 is not None:
+                    require(bounds is None,"UNSUPPORTED_FORMULA","3D references are unavailable in selection export; export the whole workbook or choose values")
+                    require(allowed_sheets is not None and fold_name(name) in allowed_sheets and fold_name(s2) in allowed_sheets,
+                            "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
+                else:
+                    require(name is None or (allowed_sheets is not None and fold_name(name) in allowed_sheets),
+                            "UNSUPPORTED_FORMULA","Reference requires a sheet in the imported/exported workbook")
                 if bounds is not None:
                     r1,c1,r2,c2=bounds
                     require(r1<=row<=r2 and c1<=col<=c2,"UNSUPPORTED_FORMULA","Formula references cells outside the exported selection; expand it or choose values")
+            elif item[0]=="structured_ref":
+                require(bounds is None,"UNSUPPORTED_FORMULA","Structured references are unavailable in selection export; export the whole workbook or choose values")
+                from .sheet_tables import parse_structured_spec
+                tname,spec=item[1],item[2]
+                parse_structured_spec(spec)
+                require(table_map is not None,"UNSUPPORTED_FORMULA","Structured references require workbook table definitions")
+                if tname is not None:
+                    require(fold_name(tname) in table_map,"UNSUPPORTED_FORMULA",f"Unknown table: {tname}")
+                else:
+                    found_tbl=any(
+                        (t.get("sheet") is None or fold_name(t["sheet"])==cur_sheet_fold)
+                        and (current_cell is None or (t["r1"]<=current_cell[0]<=t["r2"] and t["c1"]<=current_cell[1]<=t["c2"]))
+                        for t in table_map.values()
+                    ) if cur_sheet_fold is not None else False
+                    require(found_tbl,"UNSUPPORTED_FORMULA","Implicit structured reference outside table")
             elif item[0]=="union":
                 pending.extend((child, env, False) for child in item[2])
             elif item[0]=="intersect":
@@ -307,7 +351,9 @@ def local_formula(source, bounds=None, sheet_names=None, *, allow_unsupported_fu
                 pending.extend((arg, env, True) for arg in item[2])
             elif item[0]=="name":
                 upper=item[1].upper()
-                require(upper in env or (in_call_arg and upper in SUPPORTED_FUNCTIONS),
+                folded=fold_name(item[1])
+                require(upper in env or (in_call_arg and upper in SUPPORTED_FUNCTIONS)
+                        or folded in known_names or (table_map is not None and folded in table_map),
                         "UNSUPPORTED_FORMULA",f"Unsupported defined name: {item[1]}")
             elif item[0] not in ("literal","error","missing"):
                 raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside this export tier: {item[0]}")
@@ -428,6 +474,8 @@ class XlsxCellContext:
     ns: Namespaces = TRANSITIONAL
     seen: set | None = field(default_factory=set)  # None: duplicate coordinates are detected downstream
     default_style_lookup: object = None
+    defined_names: object = None
+    sheet_tables: object = None
 
 
 class CellPositions:
@@ -494,7 +542,8 @@ def convert_xlsx_cell(cell,*,context):
         else:
             try:
                 native=xlsx_formula_to_native(context.shared_formulas.source(cell,formula))
-                problem=formula_status(native,context.sheet_names)
+                problem=formula_status(native,context.sheet_names,defined_names=context.defined_names,
+                                       sheet_tables=context.sheet_tables,current_sheet=sheet,current_cell=(row,col))
             except FormulaError: problem=("formula.untranslatable","")
         if cached and (native is None or (mode_=="mixed" and problem is not None)):
             noted.append((problem[0],"converted",problem[1]))
@@ -515,8 +564,12 @@ def convert_xlsx_cell(cell,*,context):
         try:
             if kind=="e":
                 if value is None: skip("cell.invalid_value","missing value"); return None
-                item={"source":value,"kind":"text"}
-                noted.append(("cell.error_value","converted",""))
+                code=value.strip().upper()
+                if code in CELL_ERRORS:
+                    item={"source":code,"kind":"error"}
+                else:
+                    item={"source":value,"kind":"text"}
+                    noted.append(("cell.error_value","converted",""))
             elif kind=="inlineStr": item={"source":xlsx_text(cell.find(f"{{{context.ns.main}}}is"),context.ns),"kind":"text"}
             elif kind=="s":
                 require(value is not None and re.fullmatch(r"[0-9]+",value) is not None and int(value)<len(context.shared_strings),"INVALID_SPREADSHEET","Invalid shared string index")
@@ -636,7 +689,7 @@ def read_book(archive,*,import_geometry=False):
     return book
 
 
-def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None,merge_budget=None):
+def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None,merge_budget=None,workbook_context=None):
     selected=integer(request.get("sheet_index",1),1,MAX_SHEET_INDEX,"sheet_index")
     selected_mode=mode(request)
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
@@ -663,6 +716,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         from .xlsx_features import SheetFeatures, relationship_summary, scan_tree
         from .xlsx_stream import ByteBudget
         from .xlsx_styles import XlsxStyles
+        from .xlsx_tables import XlsxAutoFilterCollector, visible_names_for_sheet
         # Workbook features are reported once: here for a selection, by prepare_workbook for a whole workbook.
         wide=book.report
         conversions=ConversionReport()
@@ -673,6 +727,13 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         edits,issues=[],[]
         shift=(integer(request.get("row",1),1,1048576,"row")-1,integer(request.get("col",1),1,16384,"col")-1)
         sheet_label=sheets[selected-1].get("name","")
+        names=sheet_names if sheet_names is not None else [name for _,name in book.worksheets()]
+        position=names.index(sheet_label) if sheet_names is not None else [index for index,_ in book.worksheets()].index(selected)
+        visible_names=None
+        table_map=None
+        if workbook_context is not None:
+            visible_names=visible_names_for_sheet(workbook_context.get("defined_names"),position)
+            table_map=workbook_context.get("table_map")
         count=0
         positions=CellPositions()
         for row_element in root.findall(f"{{{ns.main}}}sheetData/{{{ns.main}}}row"):
@@ -722,7 +783,8 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
                                 sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                 shared_formulas=shared_formulas,timezone_policy=request.get("timezone_policy","reject"),
                                 date_mode=request.get("date_mode","native"),shift=shift,ns=ns,
-                                default_style_lookup=_default_style_for if (row_defaults or col_defaults) else None)
+                                default_style_lookup=_default_style_for if (row_defaults or col_defaults) else None,
+                                defined_names=visible_names,sheet_tables=table_map)
         for cell in stored:
             count+=1; checkpoint(count,"Reading cells")
             require(count<=MAX_CELLS,"LIMIT","Import exceeds 10,000 stored cells")
@@ -732,8 +794,6 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         # A whole-workbook preparation carries the sheet's charts, read by the streaming reader's rules, against the
         # shared allowance and workbook limit. A selection reads this sheet's charts alone, then rebases and shifts them.
         from .xlsx_charts import worksheet_drafts
-        names=sheet_names if sheet_names is not None else [name for _,name in book.worksheets()]
-        position=names.index(sheet_label) if sheet_names is not None else [index for index,_ in book.worksheets()].index(selected)
         geom={}
         if import_geometry:
             from .geometry_interchange import XlsxSheetGeometryCollector, feed_xlsx_tree, resolve_workbook_visibilities
@@ -745,6 +805,33 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             feed_xlsx_tree(root,ns,collector)
             sheet_features.tab_colour_resolved=collector.tab_color_resolved
             geom=collector.finish()
+            # Standalone worksheet <autoFilter>
+            af_el=root.find(f"{{{ns.main}}}autoFilter")
+            if af_el is not None:
+                from .xlsx_tables import parse_xlsx_auto_filter
+                af=parse_xlsx_auto_filter(af_el,ns,conversions,sheet_label)
+                if af is not None:
+                    geom["auto_filter"]=af
+                    sheet_features.auto_filter_imported=True
+            # Worksheet <tableParts> matched against pre-read xl/tables/table*.xml
+            if workbook_context is not None and sheet_features.table_part_rids:
+                by_rid=workbook_context.get("tables_by_sheet_rid",{}).get(position,{})
+                imported_tables=[]
+                seen_tbl_names=set()
+                placed_rects=[]
+                for rid in sheet_features.table_part_rids:
+                    tbl=by_rid.get(rid)
+                    if tbl is None: continue
+                    tk=fold_name(tbl["name"])
+                    rect=(tbl["r1"],tbl["c1"],tbl["r2"],tbl["c2"])
+                    if tk in seen_tbl_names or any(not (rect[2]<o[0] or rect[0]>o[2] or rect[3]<o[1] or rect[1]>o[3]) for o in placed_rects):
+                        continue
+                    seen_tbl_names.add(tk)
+                    placed_rects.append(rect)
+                    imported_tables.append(tbl)
+                if imported_tables:
+                    geom["sheet_tables"]=imported_tables
+                    sheet_features.imported_table_count=len(imported_tables)
         if chart_parts is None: chart_parts=selection_charts(names,position,shift,sheet_label,checkpoint)
         drafts=worksheet_drafts(archive,part,position,sheet_label,chart_parts,conversions,sheet_features)
         records=[record for draft in drafts if (record:=chart_parts.collector.add(draft,names,conversions)) is not None]
@@ -768,11 +855,10 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         return result
 
 
-def native_only_report(snapshot,charts=()):
-    """Report lines for workbook names and event bindings, which no interchange format carries, then the export's own
-    chart lines `charts` (export_charts.lines)."""
+def native_only_report(snapshot,charts=(),*,include_names=True):
+    """Report lines for native-only objects omitted from this export, then the export's own chart lines `charts`."""
     report=[]
-    if snapshot.get('native_names'):report.append('Workbook names are native-only and omitted from this export: '+', '.join(snapshot['native_names']))
+    if include_names and snapshot.get('native_names'):report.append('Workbook names are native-only and omitted from this export: '+', '.join(snapshot['native_names']))
     if snapshot.get('native_bindings'):report.append('Event bindings are native-only and omitted from this export: '+', '.join(snapshot['native_bindings']))
     report.extend(charts)
     return report
@@ -790,12 +876,12 @@ def uses_future_prefix(source):
     return map_formula_functions(source,FUTURE_PREFIX)!=source
 
 
-def export_report(head,catalog,future_functions,charts=()):
+def export_report(head,catalog,future_functions,charts=(),*,include_names=True):
     """The fixed report lines of an XLSX export after its scope lines `head`, with its chart lines `charts`; the
     conversion report's lines follow them."""
     report=list(head)
     if catalog.get('native_omissions'):report.append('Native relational objects omitted from this sheet export: '+', '.join(catalog['native_omissions']))
-    report.extend(native_only_report(catalog,charts))
+    report.extend(native_only_report(catalog,charts,include_names=include_names))
     report.append(TEMPORAL_EXPORT_LINE)
     if future_functions:report.append(FUTURE_FUNCTIONS_LINE)
     return report
@@ -812,7 +898,7 @@ def blocked_values(snapshots,whole):
                           cells=blocked[:100],blocked_count=len(blocked))
 
 
-def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None):
+def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None,defined_names=None,sheet_tables=None):
     """The <c> element of one native cell at style index `style` (or omitted when `style is None` to inherit row/col defaults). Both XLSX exporters write exactly this element.
 
     `whole` is whole-workbook scope, where `names` are the exported sheet names and every stored formula is written
@@ -826,7 +912,9 @@ def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None):
     if cell["kind"]=="unmaintained" and mode=="formulas":
         node(out,"f",unmaintained_formula(cell,sheet,report,whole)[1:])
     elif cell["kind"]=="formula" and mode=="formulas":
-        node(out,"f",(whole_formula_to_xlsx(cell,sheet,report,names) if whole else native_formula_to_xlsx(cell["source"],bounds))[1:])
+        node(out,"f",(whole_formula_to_xlsx(cell,sheet,report,names,defined_names=defined_names,sheet_tables=sheet_tables) if whole else native_formula_to_xlsx(cell["source"],bounds))[1:])
+    elif cell["kind"]=="error":
+        out.set("t","e"); node(out,"v",cell["source"])
     else:
         require(cell.get("calculation")=="current","CALCULATION_ERROR","Values export requires current, error-free values")
         value=cell.get("value")
@@ -843,7 +931,7 @@ def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None):
     return out
 
 
-def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None):
+def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names=None):
     """The content types, package relationships, workbook and workbook relationships of an export of sheets `names`,
     then the `extra` (name, element) parts, whose content types `overrides` lists as (part name, content type).
 
@@ -858,6 +946,10 @@ def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None):
         if hidden_sheets and index-1<len(hidden_sheets) and hidden_sheets[index-1]:
             sheet_attrs["state"]="hidden"
         node(sheets,"sheet",**sheet_attrs)
+    if defined_names:
+        from .xlsx_tables import xlsx_defined_names_element
+        dn_el=xlsx_defined_names_element(defined_names,names)
+        if dn_el is not None: workbook.append(dn_el)
     node(workbook,"calcPr",fullCalcOnLoad="1",forceFullCalc="1")
     relationships=ET.Element("Relationships",xmlns=P)
     for index in range(1,len(names)+1): node(relationships,"Relationship",Id="rId"+str(index),Type=R+"/worksheet",Target=f"worksheets/sheet{index}.xml")
@@ -897,12 +989,26 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     """The export result holding the built charts `kept`; the other charts of `built` are reported as left out for size."""
     from .export_charts import lines as chart_lines, oversize, package as package_charts
     from .xlsx_charts import package as chart_package
+    from .xlsx_tables import xlsx_auto_filter_element, xlsx_package_tables, xlsx_table_parts_element
     conversions=ConversionReport(); conversions.merge(found)
     left_out+=oversize(built[len(kept):],conversions)
     (chart_parts,drawings,overrides),written=package_charts(kept,lambda pairs,notes:chart_package(pairs,names),([],{},[]),conversions)
     left_out+=len(kept)-len(written)
+    defined_names=snapshot.get("defined_names") or [] if whole else []
+    sheet_tables_map=snapshot.get("sheet_tables") or {} if whole else {}
+    auto_filters_map=snapshot.get("auto_filters") or {} if whole else {}
+    tables_by_idx={idx:sheet_tables_map[sname] for idx,sname in enumerate(names,1) if sheet_tables_map.get(sname)}
+    table_parts,table_rids,table_overrides=xlsx_package_tables(tables_by_idx,chart_parts,overrides) if whole else ([],{},[])
+    all_extra=list(chart_parts)+table_parts
+    all_overrides=list(overrides)+table_overrides
+    table_admission_map={fold_name(t["name"]):{**t,"sheet":sname} for sname,tbls in sheet_tables_map.items() for t in tbls} if whole else None
+    wb_defined_set={fold_name(d["name"]) for d in defined_names if d.get("scope_sheet") is None}
+    scoped_defined_map={}
+    for d in defined_names:
+        sc=d.get("scope_sheet")
+        if sc is not None: scoped_defined_map.setdefault(fold_name(sc),set()).add(fold_name(d["name"]))
     report=export_report(head,snapshot,selected_mode=="formulas" and any(uses_future_prefix(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
-                         chart_lines(len(written),left_out))
+                         chart_lines(len(written),left_out),include_names=not whole)
     from .xlsx_styles import StyleTable, stylesheet
     from .styles import SheetStylesIndex
     from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
@@ -912,12 +1018,14 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     worksheets=[]
     estimated_row_bytes=0
     for index,(sheet,geom) in enumerate(zip(snapshots,geometries),1):
-        root=ET.Element("worksheet",xmlns=S,**({"xmlns:r":R} if index in drawings else {}))
+        need_rel=index in drawings or index in table_rids
+        root=ET.Element("worksheet",xmlns=S,**({"xmlns:r":R} if need_rel else {}))
         for prefix_el in xlsx_sheet_prefix_elements(geom,style_table=style_table):
             root.append(prefix_el)
         data=node(root,"sheetData")
         meta_iter=iter(xlsx_iter_row_meta(geom.get("presentation"),geom.get("sheet_styles")))
         style_idx=SheetStylesIndex(geom.get("sheet_styles")) if whole else None
+        vis_names=(wb_defined_set | scoped_defined_map.get(fold_name(sheet["name"]),set())) if whole else None
         next_meta=next(meta_iter,None)
         current=None
         row=None
@@ -950,21 +1058,26 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
             else:
                 cell_s=style_table.index(raw_style)
             row.append(export_cell(cell,cell_s,sheet=sheet["name"],mode=selected_mode,report=conversions,
-                                   whole=whole,bounds=sheet.get("range"),names=names))
+                                   whole=whole,bounds=sheet.get("range"),names=names,
+                                   defined_names=vis_names,sheet_tables=table_admission_map))
         while next_meta is not None:
             estimated_row_bytes+=28
             require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
             node(data,"row",**xlsx_row_attrs(*next_meta,style_table=style_table))
             next_meta=next(meta_iter,None)
+        af=auto_filters_map.get(sheet["name"])
+        if af is not None: root.append(xlsx_auto_filter_element(af))
         merge_el=xlsx_merge_cells_element(geom.get("merges"))
         if merge_el is not None: root.append(merge_el)
         if index in drawings: node(root,"drawing",**{"r:id":drawings[index]})
+        tp_el=xlsx_table_parts_element(table_rids.get(index))
+        if tp_el is not None: root.append(tp_el)
         worksheets.append(root)
     styles=stylesheet(style_table.styles,report=conversions)
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
-        # The chart parts count against the expanded size with every other part.
-        parts=package_parts(names,chart_parts,overrides,hidden_sheets=hidden_sheets)+[("xl/styles.xml",styles)]
+        # The chart and table parts count against the expanded size with every other part.
+        parts=package_parts(names,all_extra,all_overrides,hidden_sheets=hidden_sheets,defined_names=defined_names)+[("xl/styles.xml",styles)]
         parts.extend((f"xl/worksheets/sheet{index}.xml",part) for index,part in enumerate(worksheets,1))
         payload=[(name,xml(part)) for name,part in parts]
         require(sum(len(data) for _,data in payload)<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
@@ -1064,7 +1177,7 @@ def fit_charts(build,records,sheet_names,conversions,apply_cells=None,limit=4*10
     return build(fit(records,max(room,0),sheet_names,conversions,lambda record:_request_size(record)+2))
 
 
-def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=()):
+def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=(),*,workbook_context=None,extra_report=None):
     """`indexes` are the sheet_index of each name (by default 1, 2, ...): a package's sheets that are not imported
     (XLSX chart, dialog and macro sheets) take no name but keep their place in the index. `scope` are the format's
     fixed report lines after workbook_report(); the result's report is those scope lines, then one line per entry.
@@ -1076,13 +1189,19 @@ def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=()):
     require(request.get("row",1)==1 and request.get("col",1)==1,"INVALID_ARGUMENT","Whole-workbook import uses original coordinates")
     require(names,"INVALID_SPREADSHEET","Workbook has no sheets")
     result={"scope":"workbook","workbook_sheets":[],"stored_cells":0,"issues":[],"can_import":True,"workbook_charts":[]}
+    defined_names=list(workbook_context.get("defined_names") or []) if workbook_context else []
+    if defined_names:
+        result["workbook_names"]=defined_names
     conversions=ConversionReport()
+    if extra_report is not None: conversions.merge(extra_report)
     chart_parts=chart_reader(names,checkpoint)
     merge_budget=MergeBudget()
     size=0
     for index,name in enumerate(names,1):
         checkpoint(index-1,"Reading sheet "+name)
-        part=prepare({**request,"scope":"selection","sheet_index":indexes[index-1] if indexes else index},checkpoint,sheet_names=names,chart_parts=chart_parts,merge_budget=merge_budget)
+        kwargs={"sheet_names":names,"chart_parts":chart_parts,"merge_budget":merge_budget}
+        if workbook_context is not None: kwargs["workbook_context"]=workbook_context
+        part=prepare({**request,"scope":"selection","sheet_index":indexes[index-1] if indexes else index},checkpoint,**kwargs)
         result["workbook_charts"]+=part.pop("_charts")
         geom=part.pop("_geometry",{})
         # Every sheet's preparation reads the same workbook features; they are reported once, first.
@@ -1110,14 +1229,26 @@ def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=()):
 
 def xlsx_preview(request,checkpoint=lambda completed,phase:None):
     if preparation_scope(request)!="workbook": return _xlsx_preview(request,checkpoint)
+    from .xlsx_stream import ByteBudget
+    from .xlsx_tables import parse_xlsx_defined_names, read_xlsx_workbook_tables
     with package(request) as archive:
         book=read_book(archive,import_geometry=True)
-    worksheets=book.worksheets()
-    if book.sheets and not worksheets:
-        # Only chart, dialog or macro sheets: nothing to import. As for any workbook without sheets, Apply is refused.
-        result={"scope":"workbook","workbook_sheets":[],"stored_cells":0,"can_import":False,
-                "issues":["The workbook has no worksheets; its other sheets are not imported"],
-                "report":workbook_report()+book.report.lines(),"scope_lines":workbook_report(),"report_entries":book.report.entries(),"totals":book.report.totals(),
-                "charts":[],"workbook_charts":[]}
-        return result
-    return prepare_workbook(request,checkpoint,[name for _,name in worksheets],_xlsx_preview,[index for index,_ in worksheets])
+        worksheets=book.worksheets()
+        if book.sheets and not worksheets:
+            # Only chart, dialog or macro sheets: nothing to import. As for any workbook without sheets, Apply is refused.
+            result={"scope":"workbook","workbook_sheets":[],"stored_cells":0,"can_import":False,
+                    "issues":["The workbook has no worksheets; its other sheets are not imported"],
+                    "report":workbook_report()+book.report.lines(),"scope_lines":workbook_report(),"report_entries":book.report.entries(),"totals":book.report.totals(),
+                    "charts":[],"workbook_charts":[]}
+            return result
+        ws_names=[name for _,name in worksheets]
+        ws_indexes=[index for index,_ in worksheets]
+        ws_index_map={orig_idx:pos for pos,orig_idx in enumerate(i for i,k in enumerate(book.kinds) if k is None)}
+        wb_report=ConversionReport()
+        defined_names,_=parse_xlsx_defined_names(book.workbook,book.ns,ws_names,ws_index_map,wb_report)
+        sheet_parts=[worksheet_path(book.mapping,book.sheets[index-1],book.ns) for index in ws_indexes]
+        tables_by_sheet_rid,table_map=read_xlsx_workbook_tables(
+            archive,sheet_parts,book.ns,ByteBudget(MAX_EXPANDED),ws_names,defined_names,wb_report,
+        )
+    wb_ctx={"defined_names":defined_names,"tables_by_sheet_rid":tables_by_sheet_rid,"table_map":table_map}
+    return prepare_workbook(request,checkpoint,ws_names,_xlsx_preview,ws_indexes,workbook_context=wb_ctx,extra_report=wb_report)

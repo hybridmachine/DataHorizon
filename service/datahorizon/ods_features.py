@@ -286,13 +286,15 @@ class OdsWorkbookFeatures:
         self.add("embedded_objects", len({m[1] for m in (OBJECT_DIRECTORY.match(n) for n in package_names) if m} - charts))
         if any(MACRO_DIRECTORY.match(name) for name in package_names): self.add("macros")
         for feature in WORKBOOK_FEATURES:
+            if import_geometry and feature == "defined_names": continue
             if feature in self.counts:
                 report.add(WORKBOOK_FEATURE, "omitted", feature, count=self.counts[feature],
                            places=[(name, None) for name in hidden] if feature == "hidden_sheets" else None)
-        names = {name for name, _ in self.tables}
-        # A filtered range whose sheet cannot be named is reported for the workbook.
-        stray = self.stray+sum(count for sheet, count in self.filters.items() if sheet not in names)
-        if stray: report.add(SHEET_FEATURE, "omitted", "auto_filter", count=stray)
+        if not import_geometry:
+            names = {name for name, _ in self.tables}
+            # A filtered range whose sheet cannot be named is reported for the workbook.
+            stray = self.stray+sum(count for sheet, count in self.filters.items() if sheet not in names)
+            if stray: report.add(SHEET_FEATURE, "omitted", "auto_filter", count=stray)
 
 
 def scan_content(root, features):

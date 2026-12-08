@@ -665,7 +665,9 @@ class WorkbookStream:
     def __init__(self, db, state, catalog, native):
         self.db, self.state, self.catalog, self.native = db, state, catalog, native
         from .geometry_interchange import read_sheet_geometry
+        from .xlsx_tables import collect_export_catalog
         self.geometries = [read_sheet_geometry(db, identity) for identity, _ in catalog]
+        self.export_catalog = collect_export_catalog(db, catalog)
         # Formulas store sheet identities; one search finds which of them a source mentions.
         self._identities = re.compile("|".join(re.escape(identity) for identity, _ in catalog))
 
@@ -2865,12 +2867,17 @@ class Workbook(CellReader):
                 # As in read: the stored charts are attached after the cells are sized.
                 result.update(self.native_catalog(charts=True))
                 from .geometry_interchange import read_sheet_geometry
+                from .xlsx_tables import collect_export_catalog
                 for sheet_entry, (sheet_id, _) in zip(result["sheets"], catalog):
                     geom = read_sheet_geometry(self.db, sheet_id)
                     if geom:
                         size += len(encoded(geom).encode())
                         require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
                         sheet_entry["geometry"] = geom
+                exp_cat = collect_export_catalog(self.db, catalog)
+                result["defined_names"] = exp_cat["defined_names"]
+                result["sheet_tables"] = exp_cat["sheet_tables"]
+                result["auto_filters"] = exp_cat["auto_filters"]
                 return result
 
         deadline = time.monotonic() + 5
@@ -2981,12 +2988,15 @@ class Workbook(CellReader):
             require(all(isinstance(s.get("cells"),list) for s in sheets),"INVALID_ARGUMENT","Each sheet needs cells")
             require(sum(len(s["cells"]) for s in sheets)<=MAX_CELLS,"LIMIT","Workbook import exceeds 10,000 stored cells")
             from .geometry_interchange import validate_import_geometry
+            from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(s.get("geometry")) for s in sheets]
+            defined_names=validate_import_defined_names(request.get("defined_names"),len(sheets))
             # Reviewed chart records name their sheets by position among the imported sheets.
             charts=check_records(request.get("charts",[]),len(sheets))
-            return {"target":target,"sheets":sheets,"stage":None,"names":[s["name"] for s in sheets],"counts":[len(s["cells"]) for s in sheets],"charts":charts,"geometries":geometries}
+            return {"target":target,"sheets":sheets,"stage":None,"names":[s["name"] for s in sheets],"counts":[len(s["cells"]) for s in sheets],"charts":charts,"geometries":geometries,"defined_names":defined_names}
         require("sheets" not in request,"INVALID_ARGUMENT","Supply sheets or stage_id, not both")
         require("charts" not in request,"INVALID_ARGUMENT","charts come with sheets; a prepared stage holds its own")
+        require("defined_names" not in request,"INVALID_ARGUMENT","defined_names come with sheets; a prepared stage holds its own")
         require(isinstance(request["stage_id"],str) and bool(request["stage_id"]),"INVALID_ARGUMENT","stage_id must be text")
         digest=request.get("stage_digest")
         require(isinstance(digest,str) and re.fullmatch(r"[0-9a-f]{64}",digest) is not None,"INVALID_ARGUMENT","stage_digest must be the reviewed SHA-256 digest")
@@ -3009,15 +3019,17 @@ class Workbook(CellReader):
                         raise EngineError("STALE_PLAN","The source file is no longer available; prepare it again",409) from error
                     require((info.st_size,info.st_mtime_ns)==(source.get("size"),source.get("mtime_ns")),"STALE_PLAN",
                             "The source file changed after it was reviewed; prepare it again",409)
-                names=stage.sheets(); counts=stage.sheet_counts(); temporal=stage.has_temporal(); charts=stage.chart_records(); geometries=stage.sheet_geometries()
+                names=stage.sheets(); counts=stage.sheet_counts(); temporal=stage.has_temporal(); charts=stage.chart_records(); geometries=stage.sheet_geometries(); defined_names=stage.defined_names()
             validate_sheet_names(names,limit=LARGE_SHEETS)
             check_records(charts,len(names))
             from .geometry_interchange import validate_import_geometry
+            from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(g) for g in geometries]
+            defined_names=validate_import_defined_names(defined_names,len(names))
         except BaseException:
             stage.close()
             raise
-        return {"target":target,"sheets":None,"stage":stage,"names":names,"counts":counts,"temporal":temporal,"charts":charts,"geometries":geometries}
+        return {"target":target,"sheets":None,"stage":stage,"names":names,"counts":counts,"temporal":temporal,"charts":charts,"geometries":geometries,"defined_names":defined_names}
 
     @staticmethod
     def import_arguments(plan):
@@ -3070,17 +3082,21 @@ class Workbook(CellReader):
             if plan["temporal"]:self.db.execute("UPDATE dh_meta SET format_version=2 WHERE format_version=1")
         from .geometry_interchange import apply_sheet_geometries
         apply_sheet_geometries(self,identities,plan.get("geometries",()))
+        from .xlsx_tables import apply_imported_tables_and_names
+        reach=apply_imported_tables_and_names(self,identities,names,plan.get("geometries",()),plan.get("defined_names",()))
         # Charts bind to the new sheets in this operation; past the workbook's chart limit they are left out and listed.
         from .import_charts import create
         made=create(self,plan["charts"],identities)
         result={"imported":{"sheets":len(names),"cells":cells,"charts":made["created"]}}
         if made["left_out"]:result["charts_left_out"]=made["left_out"]
+        for extra_key in ("renamed_names","renamed_tables","names_left_out","tables_left_out"):
+            if reach.get(extra_key):result[extra_key]=reach[extra_key]
         return result
 
     def load_stage(self,stage,identities,names,start):
         """Insert every staged cell straight into cells, in batches, without per-cell change images; the stage was
         validated when it was written. Deadline and cancellation are checked between batches and inside SQLite."""
-        loaded=0;unmaintained=False
+        loaded=0;unmaintained=False;has_error=False
         with sql_deadline(self.db,self.deadline,cancel_event=self.cancel_event),sql_deadline(stage.db,self.deadline,cancel_event=self.cancel_event):
             for position,(identity,name) in enumerate(zip(identities,names)):
                 self.db.execute("INSERT INTO sheets VALUES(?,?,?)",(identity,name,start+position))
@@ -3089,14 +3105,17 @@ class Workbook(CellReader):
                     self.db.executemany("INSERT INTO cells VALUES(?,?,?,?,?,?)",[(identity,*row) for row in rows])
                     loaded+=len(rows)
                     unmaintained=unmaintained or any(row[3]=="unmaintained" for row in rows)
+                    has_error=has_error or any(row[3]=="error" for row in rows)
             self.check_operation()
-        if unmaintained:
-            from .relational import ensure_version
-            ensure_version(self,7)
-        if stage.has_v12_styles():
+        if has_error:
+            self.ensure_v13()
+        elif stage.has_v12_styles():
             self.ensure_v12()
         elif stage.has_v11_styles():
             self.ensure_v11()
+        elif unmaintained:
+            from .relational import ensure_version
+            ensure_version(self,7)
         self.bulk_loaded=loaded
         return loaded
 

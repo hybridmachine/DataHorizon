@@ -214,11 +214,11 @@ class DeleteFallbackTests(unittest.TestCase):
 
 class AdmissionTests(unittest.TestCase):
     def test_references_the_calculator_cannot_read(self):
-        cases = [("=SUM(A:A)", ("formula.unsupported_reference", "A:A")),
-                 ("=SUM(Sheet1!$1:$2)", ("formula.unsupported_reference", "Sheet1!$1:$2")),
-                 ("=SUM(Jan:Mar!B2)", ("formula.unsupported_reference", "Jan:Mar!B2")),
-                 ("=SUM('Jan 1:Mar'!B2)", ("formula.unsupported_reference", "'Jan 1:Mar'!B2")),
-                 ("=SUM(2:3)", ("formula.unsupported_reference", "2:3")),
+        cases = [("=SUM(A:A)", None),
+                 ("=SUM(Sheet1!$1:$2)", None),
+                 ("=SUM(Jan:Mar!B2)", ("formula.missing_sheet", "Jan")),
+                 ("=SUM('Jan 1:Mar'!B2)", ("formula.missing_sheet", "Jan 1")),
+                 ("=SUM(2:3)", None),
                  ("='[Book.xlsx]Sheet1'!A1", ("formula.external_reference", "")),
                  ("=CUBEVALUE(A1,B:C)", ("formula.unsupported_function", "CUBEVALUE")),
                  ("=SUM([1]Sheet1!A1)", ("formula.external_reference", "")),
@@ -226,6 +226,7 @@ class AdmissionTests(unittest.TestCase):
         for source, expected in cases:
             with self.subTest(source):
                 self.assertEqual(status(source, ["Sheet1"]), expected)
+        self.assertIsNone(status("=SUM(Jan:Mar!B2)", ["Jan", "Feb", "Mar"]))
 
 
 class EngineSheetOrderTests(unittest.TestCase):

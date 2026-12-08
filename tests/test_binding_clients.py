@@ -167,7 +167,7 @@ class BindingClientTests(unittest.TestCase):
                 report=book.export_spreadsheet(form,sheet='Sheet1',r1=1,c1=1,r2=3,c2=3)['report']
                 self.assertIn(names_line,report);self.assertIn(rules_line,report)
                 whole=book.export_spreadsheet(form,scope='workbook')['report']
-                self.assertEqual([line for line in whole if 'native-only' in line],[names_line,rules_line])
+                self.assertEqual([line for line in whole if 'native-only' in line],[rules_line])
             report=client.request(book.base+'/export/csv',dict(sheet='Sheet1',r1=1,c1=1,r2=3,c2=3))['report']
             self.assertIn(names_line,report);self.assertIn(rules_line,report)
             clean=self.path.with_name('clean.dhwb')

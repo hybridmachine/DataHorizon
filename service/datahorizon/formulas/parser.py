@@ -364,6 +364,8 @@ class Parser:
                 self.take()  # consume "("
                 args = self._parse_arg_list(depth)
                 node = ("call", value.upper(), args)
+                if self.spans is not None:
+                    self.spans[id(node)] = self.token_spans[start]
                 callable_primary = True
             else:
                 node = ("name", value)

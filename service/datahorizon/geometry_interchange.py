@@ -1051,7 +1051,7 @@ def validate_import_geometry(raw):
     if raw is None:
         return {}
     require(isinstance(raw, dict), "INVALID_ARGUMENT", "Sheet geometry must be an object")
-    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles"}
+    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter"}
     require(not unknown, "INVALID_ARGUMENT", f"Unsupported sheet geometry field(s): {', '.join(sorted(unknown))}")
     cleaned = {}
     if "merges" in raw and raw["merges"] is not None:
@@ -1089,6 +1089,16 @@ def validate_import_geometry(raw):
                 if error.body.get("code") == "INVALID_FORMAT":
                     raise EngineError("INVALID_ARGUMENT", error.body["message"], 400) from error
                 raise
+    if "sheet_tables" in raw and raw["sheet_tables"] is not None:
+        from .xlsx_tables import validate_import_sheet_tables
+        tables = validate_import_sheet_tables(raw["sheet_tables"])
+        if tables:
+            cleaned["sheet_tables"] = tables
+    if "auto_filter" in raw and raw["auto_filter"] is not None:
+        from .xlsx_tables import validate_import_auto_filter
+        af = validate_import_auto_filter(raw["auto_filter"])
+        if af is not None:
+            cleaned["auto_filter"] = af
     return cleaned
 
 

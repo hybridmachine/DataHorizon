@@ -205,9 +205,7 @@
     "saved_on": "2026-11-11",
     "sha256": "e6308dda8ddf628f0e74b63909e0dafc6c7915846513e8782c7aac3fff53aa5d",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "defined_names"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -240,9 +238,7 @@
     "saved_on": "2026-11-11",
     "sha256": "d28e2f9a11783960a7407f92c179c29892a4cad331aabb7e1cfee2d509da7bf7",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "excel_tables"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -301,9 +297,7 @@
     "saved_on": "2026-11-11",
     "sha256": "8a5a394e7d59f457a9f18a63f5ab1d103166272bb8f4d845c195f3ad07ea7cd3",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "error_values"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -319,7 +313,6 @@
     "sha256": "7cb3e4746f6f39ed64c08314d050d67cc039a6f4af9e240a9b455f9b13a2e340",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
     "unsupported_features": [
-      "3d_references",
       "external_references"
     ]
   },

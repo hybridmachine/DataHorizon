@@ -92,7 +92,7 @@ class XlsxDegradeTests(unittest.TestCase):
 
     def test_each_unevaluable_category_is_reported_and_kept(self):
         formulas = {"CUBEVALUE(A1,A1:A2)": "formula.unsupported_function", "Other!A1": "formula.missing_sheet",
-                    "Rate*2": "formula.name", "SUM(A1": "formula.syntax", "{1,2}": "formula.array",
+                    "Rate*2": "formula.name", "SUM(A1": "formula.syntax",
                     "[1]Sheet1!A1": "formula.external_reference"}
         for body, category in formulas.items():
             with self.subTest(body):
@@ -135,7 +135,7 @@ class XlsxDegradeTests(unittest.TestCase):
         self.assertEqual([c["source"] for c in kept["cells"]],["5","={1,2}","=REGISTER.ID(A1:A1)","=CUBEVALUE(A1,B:C)","=A1 ` 2"])
 
     def test_untranslatable_formula_with_cache_becomes_a_value_in_mixed_mode_at_any_destination(self):
-        result=preview('<row r="1"><c r="B1"><f>{1,2}</f><v>1</v></c></row>',mode="mixed",row=2)
+        result=preview('<row r="1"><c r="B1"><f>A1 ` 2</f><v>1</v></c></row>',mode="mixed",row=2)
         self.assertEqual(cell(result,"B2"),{"source":"1","kind":"number"})
 
     def test_selection_export_keeps_bounds_and_sheet_checks_for_unparsable_formulas(self):
@@ -189,18 +189,19 @@ class XlsxDegradeTests(unittest.TestCase):
 
 
 class CellDegradeTests(unittest.TestCase):
-    def test_error_cell_becomes_text_in_every_mode(self):
+    def test_error_cell_becomes_error_kind_and_unknown_error_becomes_text(self):
         for mode in ("formulas", "mixed", "values"):
             with self.subTest(mode):
-                result = preview('<row r="1"><c r="A1" t="e"><v>#DIV/0!</v></c></row>', mode=mode)
-                self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "text"})
-                self.assertIn(entry("cell.error_value", "converted", "", "A1"), result["report_entries"])
+                result = preview('<row r="1"><c r="A1" t="e"><v>#DIV/0!</v></c><c r="B1" t="e"><v>#BOGUS!</v></c></row>', mode=mode)
+                self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "error"})
+                self.assertEqual(cell(result, "B1"), {"source": "#BOGUS!", "kind": "text"})
+                self.assertIn(entry("cell.error_value", "converted", "", "B1"), result["report_entries"])
                 self.assertEqual(result["issues"], [])
 
-    def test_values_mode_cached_error_becomes_text(self):
+    def test_values_mode_cached_error_becomes_error_kind(self):
         result = preview('<row r="1"><c r="A1" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>', mode="values")
-        self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "text"})
-        self.assertIn(entry("cell.error_value", "converted", "", "A1"), result["report_entries"])
+        self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "error"})
+        self.assertEqual(result["report_entries"], [])
 
     def test_values_mode_formula_without_cache_is_skipped(self):
         result = preview('<row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><v>3</v></c></row>', mode="values")
@@ -294,7 +295,7 @@ class CellDegradeTests(unittest.TestCase):
         self.assertIn(entry("formula.array", "unevaluable", "", "A1", "B1"), result["report_entries"])
 
     def test_shared_member_of_an_unparsable_master_degrades(self):
-        sheet = ('<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A2">{1,2}</f><v>1</v></c></row>'
+        sheet = ('<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A2">CUBEVALUE(B1,1)</f><v>1</v></c></row>'
                  '<row r="2"><c r="A2"><f t="shared" si="0"/><v>2</v></c></row>')
         formulas = preview(sheet)
         self.assertEqual(formulas["issues"], [])
@@ -499,10 +500,14 @@ class FeatureReportTests(unittest.TestCase):
             with self.subTest(scope=scope):
                 result = self.preview(output.getvalue(), scope=scope)
                 found = features(result, "workbook.feature")
-                expected = {"defined_names": 3, "external_references": 1, "workbook_protection": 1,
+                expected = {"external_references": 1, "workbook_protection": 1,
                             "calculation_settings": 1, "vba": 1, "pivot_tables": 1, "custom_xml": 1, "connections": 1}
                 if scope == "selection":
+                    expected["defined_names"] = 3
                     expected["hidden_sheets"] = 2
+                else:
+                    # Rate collides with built-in RATE() so it is omitted; Two is imported; _xlnm.Print_Area -> page_setup.
+                    expected["defined_names"] = 1
                 self.assertEqual({detail: entry["count"] for detail, entry in found.items()}, expected)
                 if scope == "selection":
                     self.assertEqual(found["hidden_sheets"]["samples"], [{"sheet": "Hidden", "cell": None}, {"sheet": "Secret", "cell": None}])
@@ -524,11 +529,13 @@ class FeatureReportTests(unittest.TestCase):
         self.assertNotIn("merged_cells", features(result))
         self.assertEqual(result["workbook_sheets"][0]["geometry"]["merges"], [[1, 1, 1, 2]])
         self.assertEqual(result["workbook_sheets"][1]["geometry"]["merges"], [[1, 1, 1, 2]])
-        self.assertEqual(features(result, "workbook.feature")["defined_names"]["count"], 1)
-        # A selection reports only its own sheet's features (including merges, which selection scope omits).
+        self.assertNotIn("defined_names", features(result, "workbook.feature"))
+        self.assertEqual(len(result.get("workbook_names", [])), 1)
+        # A selection reports only its own sheet's features (including merges and defined_names, which selection scope omits).
         selection = self.preview(data, sheet_index=2)
         self.assertEqual(features(selection)["merged_cells"], sheet_entry("merged_cells", 1, "Two"))
         self.assertEqual(features(selection)["hyperlinks"], sheet_entry("hyperlinks", 1, "Two"))
+        self.assertEqual(features(selection, "workbook.feature")["defined_names"]["count"], 1)
 
 
 

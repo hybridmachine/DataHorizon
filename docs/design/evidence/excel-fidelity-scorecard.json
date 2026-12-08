@@ -287,135 +287,69 @@
     },
     "tests/fixtures/corpus/defined-names.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "formula.name",
-            "count": 1,
-            "detail": "LocalOffset",
-            "severity": "unevaluable"
-          },
-          {
-            "category": "formula.name",
-            "count": 1,
-            "detail": "Net",
-            "severity": "unevaluable"
-          },
-          {
-            "category": "workbook.feature",
-            "count": 3,
-            "detail": "defined_names",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 8,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 3,
-          "unevaluable": 2
+          "omitted": 0,
+          "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "formula.name",
-            "count": 1,
-            "detail": "LocalOffset",
-            "severity": "converted"
-          },
-          {
-            "category": "formula.name",
-            "count": 1,
-            "detail": "Net",
-            "severity": "converted"
-          },
-          {
-            "category": "workbook.feature",
-            "count": 3,
-            "detail": "defined_names",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 8,
         "totals": {
           "approximated": 0,
-          "converted": 2,
-          "omitted": 3,
+          "converted": 0,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "workbook.feature",
-            "count": 3,
-            "detail": "defined_names",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 8,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 3,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/corpus/error-cells.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "cell.error_value",
-            "count": 7,
-            "detail": "",
-            "severity": "converted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 9,
         "totals": {
           "approximated": 0,
-          "converted": 7,
+          "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "cell.error_value",
-            "count": 7,
-            "detail": "",
-            "severity": "converted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 9,
         "totals": {
           "approximated": 0,
-          "converted": 7,
+          "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "cell.error_value",
-            "count": 9,
-            "detail": "",
-            "severity": "converted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 9,
         "totals": {
           "approximated": 0,
-          "converted": 9,
+          "converted": 0,
           "omitted": 0,
           "unevaluable": 0
         }
@@ -423,68 +357,35 @@
     },
     "tests/fixtures/corpus/excel-table.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "formula.syntax",
-            "count": 1,
-            "detail": "",
-            "severity": "unevaluable"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "excel_tables",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 8,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
-          "unevaluable": 1
+          "omitted": 0,
+          "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "formula.syntax",
-            "count": 1,
-            "detail": "",
-            "severity": "converted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "excel_tables",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 8,
         "totals": {
           "approximated": 0,
-          "converted": 1,
-          "omitted": 1,
+          "converted": 0,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "excel_tables",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 8,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -499,12 +400,6 @@
             "severity": "unevaluable"
           },
           {
-            "category": "formula.unsupported_reference",
-            "count": 1,
-            "detail": "First:Last!A1",
-            "severity": "unevaluable"
-          },
-          {
             "category": "workbook.feature",
             "count": 1,
             "detail": "external_references",
@@ -517,7 +412,7 @@
           "approximated": 0,
           "converted": 0,
           "omitted": 1,
-          "unevaluable": 2
+          "unevaluable": 1
         }
       },
       "mixed": {
@@ -526,12 +421,6 @@
             "category": "formula.external_reference",
             "count": 1,
             "detail": "",
-            "severity": "converted"
-          },
-          {
-            "category": "formula.unsupported_reference",
-            "count": 1,
-            "detail": "First:Last!A1",
             "severity": "converted"
           },
           {
@@ -545,7 +434,7 @@
         "stored_cells": 6,
         "totals": {
           "approximated": 0,
-          "converted": 2,
+          "converted": 1,
           "omitted": 1,
           "unevaluable": 0
         }
@@ -1284,40 +1173,31 @@
   "summary": {
     "entries_by_category": {
       "formulas": {
-        "cell.error_value": 1,
         "cell.serial_date_converted": 1,
         "formula.array": 1,
         "formula.data_table": 1,
         "formula.external_reference": 1,
-        "formula.name": 2,
-        "formula.syntax": 1,
         "formula.unsupported_function": 1,
-        "formula.unsupported_reference": 1,
-        "sheet.feature": 6,
+        "sheet.feature": 5,
         "sheet.geometry": 1,
-        "workbook.feature": 3
+        "workbook.feature": 2
       },
       "mixed": {
-        "cell.error_value": 1,
         "cell.serial_date_converted": 1,
         "formula.array": 1,
         "formula.data_table": 1,
         "formula.external_reference": 1,
-        "formula.name": 2,
-        "formula.syntax": 1,
         "formula.unsupported_function": 1,
-        "formula.unsupported_reference": 1,
-        "sheet.feature": 6,
+        "sheet.feature": 5,
         "sheet.geometry": 1,
-        "workbook.feature": 3
+        "workbook.feature": 2
       },
       "values": {
-        "cell.error_value": 1,
         "cell.missing_cache": 3,
         "cell.serial_date_converted": 1,
-        "sheet.feature": 6,
+        "sheet.feature": 5,
         "sheet.geometry": 1,
-        "workbook.feature": 3
+        "workbook.feature": 2
       }
     },
     "files": 26,
@@ -1337,16 +1217,16 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 13,
-        "degraded": 13
+        "clean": 16,
+        "degraded": 10
       },
       "mixed": {
-        "clean": 13,
-        "degraded": 13
+        "clean": 16,
+        "degraded": 10
       },
       "values": {
-        "clean": 12,
-        "degraded": 14
+        "clean": 15,
+        "degraded": 11
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."
