@@ -126,6 +126,21 @@ QJsonObject SheetStyles::mergeStyle(const QJsonObject &base, const QJsonObject &
         merged.remove(QStringLiteral("vertical_text"));
     }
 
+    // Custom number format vs named numeric format mutual exclusion (mirrors service/datahorizon/styles.py).
+    if (overlay.value(QStringLiteral("format")).toString() == QLatin1String("custom")) {
+        merged.remove(QStringLiteral("decimals"));
+        merged.remove(QStringLiteral("grouping"));
+        merged.remove(QStringLiteral("currency"));
+    } else if (overlay.contains(QStringLiteral("format"))) {
+        merged.remove(QStringLiteral("number_format"));
+    } else if (merged.value(QStringLiteral("format")).toString() == QLatin1String("custom")
+               && (overlay.contains(QStringLiteral("decimals"))
+                   || overlay.contains(QStringLiteral("grouping"))
+                   || overlay.contains(QStringLiteral("currency")))) {
+        merged.remove(QStringLiteral("format"));
+        merged.remove(QStringLiteral("number_format"));
+    }
+
     for (auto it = overlay.cbegin(); it != overlay.cend(); ++it) {
         merged.insert(it.key(), it.value());
     }

@@ -149,34 +149,43 @@ public:
         m_previewTimer->setInterval(120);
         connect(m_previewTimer, &QTimer::timeout, this, [this] { requestPreview(); });
 
-        auto updateNumberControls = [this] {
-            const QString fmt = m_format->currentData().toString();
-            const bool numeric = QStringList{"", "number", "percent", "currency"}.contains(fmt);
-            const bool isCustom = (fmt == QLatin1String("custom"));
-            m_decimals->setEnabled(numeric);
-            m_grouping->setEnabled(numeric);
-            m_currency->setEnabled(fmt == QLatin1String("currency"));
-            m_customCode->setEnabled(isCustom);
-            validate();
-            schedulePreview();
-        };
-        connect(m_format, &QComboBox::currentIndexChanged, this, updateNumberControls);
-        connect(m_customPreset, &QComboBox::currentIndexChanged, this, [this] {
+        connect(m_format, &QComboBox::currentIndexChanged, this, [this] {
+            m_numberFormatModified = true;
+            updateNumberControls();
+        });
+        auto applyPreset = [this] {
             const QString preset = m_customPreset->currentData().toString();
             if (preset.isEmpty()) return;
+            m_numberFormatModified = true;
             const int customIdx = m_format->findData(QStringLiteral("custom"));
             if (customIdx >= 0 && m_format->currentIndex() != customIdx) {
                 m_format->setCurrentIndex(customIdx);
             }
             m_customCode->setText(preset);
-        });
+        };
+        connect(m_customPreset, &QComboBox::currentIndexChanged, this, applyPreset);
+        connect(m_customPreset, QOverload<int>::of(&QComboBox::activated), this, applyPreset);
         connect(m_customCode, &QLineEdit::textChanged, this, [this] {
+            m_numberFormatModified = true;
             validate();
             schedulePreview();
         });
-        connect(m_decimals, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) { schedulePreview(); });
-        connect(m_grouping, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState) { schedulePreview(); });
+        connect(m_customCode, &QLineEdit::textEdited, this, [this](const QString &text) {
+            if (m_customPreset->currentIndex() != 0 && m_customPreset->currentData().toString() != text) {
+                QSignalBlocker blockPreset(m_customPreset);
+                m_customPreset->setCurrentIndex(0);
+            }
+        });
+        connect(m_decimals, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            m_numberFormatModified = true;
+            schedulePreview();
+        });
+        connect(m_grouping, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState) {
+            m_numberFormatModified = true;
+            schedulePreview();
+        });
         connect(m_currency, &QLineEdit::textChanged, this, [this] {
+            m_numberFormatModified = true;
             validate();
             schedulePreview();
         });
@@ -348,20 +357,32 @@ public:
 
     void setInitialCustomFormat(const QString &code) {
         if (code.isEmpty()) return;
-        const int customIdx = m_format->findData(QStringLiteral("custom"));
-        if (customIdx >= 0) m_format->setCurrentIndex(customIdx);
-        m_customCode->setText(code);
+        {
+            QSignalBlocker blockFmt(m_format);
+            QSignalBlocker blockCode(m_customCode);
+            QSignalBlocker blockPreset(m_customPreset);
+            const int customIdx = m_format->findData(QStringLiteral("custom"));
+            if (customIdx >= 0) m_format->setCurrentIndex(customIdx);
+            m_customCode->setText(code);
+            m_customPreset->setCurrentIndex(0);
+        }
+        m_numberFormatModified = false;
+        updateNumberControls();
     }
 
     QJsonObject patch() const {
         QJsonObject result;
+        if (m_numberFormatModified) {
+            const QString fmt = m_format->currentData().toString();
+            if (!fmt.isEmpty()) result["format"] = fmt;
+            if (fmt == QLatin1String("custom")) {
+                result["number_format"] = m_customCode->text();
+            }
+        }
         for (const auto &pair : QList<QPair<QString, QComboBox *>>{
-                 {"format", m_format}, {"align", m_align}, {"valign", m_valign},
+                 {"align", m_align}, {"valign", m_valign},
                  {"underline", m_underline}, {"vert_align", m_vertAlign}, {"border", m_border}}) {
             if (!pair.second->currentData().toString().isEmpty()) result[pair.first] = pair.second->currentData().toString();
-        }
-        if (m_format->currentData().toString() == QLatin1String("custom")) {
-            result["number_format"] = m_customCode->text();
         }
         for (const auto &pair : QList<QPair<QString, QCheckBox *>>{
                  {"bold", m_bold}, {"italic", m_italic}, {"strike", m_strike},
@@ -490,6 +511,22 @@ private:
         m_buttons->button(QDialogButtonBox::Ok)->setEnabled(valid);
     }
 
+    void updateNumberControls() {
+        const QString fmt = m_format->currentData().toString();
+        const bool numeric = QStringList{"", "number", "percent", "currency"}.contains(fmt);
+        const bool isCustom = (fmt == QLatin1String("custom"));
+        m_decimals->setEnabled(numeric);
+        m_grouping->setEnabled(numeric);
+        m_currency->setEnabled(fmt == QLatin1String("currency"));
+        m_customCode->setEnabled(isCustom);
+        if (!isCustom && m_customPreset->currentIndex() != 0) {
+            QSignalBlocker blockPreset(m_customPreset);
+            m_customPreset->setCurrentIndex(0);
+        }
+        validate();
+        schedulePreview();
+    }
+
     QString previewCodeForCurrentSelection() const {
         const QString fmt = m_format ? m_format->currentData().toString() : QString();
         if (fmt.isEmpty()) return {};
@@ -590,4 +627,5 @@ private:
     QJsonValue m_sampleValue = QJsonValue(-1234.5);
     QString m_sampleKind;
     quint64 m_previewSeq = 0;
+    bool m_numberFormatModified = false;
 };

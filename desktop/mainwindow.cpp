@@ -6549,16 +6549,39 @@ void MainWindow::showFormatCells() {
         QString sampleKind;
         if (current.isValid() && m_model->loaded(current)) {
             const auto cellObj = m_model->cell(current);
-            if (!cellObj.isEmpty() && cellObj.contains(QStringLiteral("value")) && !cellObj.value(QStringLiteral("value")).isNull()) {
-                sampleVal = cellObj.value(QStringLiteral("value"));
+            if (!cellObj.isEmpty()) {
                 const QString vk = cellObj.value(QStringLiteral("value_kind")).toString();
-                if (QStringList{"date", "time", "datetime"}.contains(vk)) {
-                    sampleKind = vk;
+                const QString ck = cellObj.value(QStringLiteral("kind")).toString();
+                if (cellObj.contains(QStringLiteral("value")) && !cellObj.value(QStringLiteral("value")).isNull()) {
+                    sampleVal = cellObj.value(QStringLiteral("value"));
+                    if (QStringList{"date", "time", "datetime"}.contains(vk)) {
+                        sampleKind = vk;
+                    }
+                } else if (QStringList{"date", "time", "datetime"}.contains(vk) || QStringList{"date", "time", "datetime"}.contains(ck)) {
+                    const QString tk = QStringList{"date", "time", "datetime"}.contains(vk) ? vk : ck;
+                    sampleKind = tk;
+                    if (!cellObj.value(QStringLiteral("source_omitted")).toBool() && ck == tk && !cellObj.value(QStringLiteral("source")).toString().isEmpty()) {
+                        sampleVal = cellObj.value(QStringLiteral("source"));
+                    } else if (tk == QLatin1String("time")) {
+                        sampleVal = QStringLiteral("14:30:45");
+                    } else if (tk == QLatin1String("datetime")) {
+                        sampleVal = QStringLiteral("2026-12-07T14:30:45");
+                    } else {
+                        sampleVal = QStringLiteral("2026-12-07");
+                    }
+                } else if (ck == QLatin1String("text") || vk == QLatin1String("text")) {
+                    sampleKind = QStringLiteral("text");
+                    sampleVal = !cellObj.value(QStringLiteral("source_omitted")).toBool()
+                        ? cellObj.value(QStringLiteral("source"))
+                        : cellObj.value(QStringLiteral("display"));
                 }
             }
-            const auto eff = m_model->effectiveStyle(current);
-            if (eff.value(QStringLiteral("format")).toString() == QLatin1String("custom")) {
-                dialog.setInitialCustomFormat(eff.value(QStringLiteral("number_format")).toString());
+            const bool singleCell = !wholeAxis && range["r1"].toInt() == range["r2"].toInt() && range["c1"].toInt() == range["c2"].toInt();
+            if (singleCell) {
+                const auto eff = m_model->effectiveStyle(current);
+                if (eff.value(QStringLiteral("format")).toString() == QLatin1String("custom")) {
+                    dialog.setInitialCustomFormat(eff.value(QStringLiteral("number_format")).toString());
+                }
             }
         }
         dialog.setPreviewHandler(
@@ -7750,6 +7773,7 @@ void MainWindow::importSpreadsheetOptions(const QString &path, const QString &fo
         QComboBox dateMode(&dialog); dateMode.setObjectName("importDateMode"); dateMode.setAccessibleName(tr("Excel serial dates"));
         dateMode.addItem(tr("Convert date-formatted serials to native dates"), "native");
         dateMode.addItem(tr("Keep numeric serials (display with format code)"), "serial");
+        dateMode.setVisible(format == "xlsx");
         layout.addRow(tr("Formulas"),&mode); layout.addRow(tr("Sheets"),&scope); layout.addRow(tr("Sheet number"),&sheet);
         layout.addRow(tr("All sheets"),&destination); layout.addRow(&hint);
         if (format == "xlsx") layout.addRow(tr("Date serials"), &dateMode);
@@ -8097,13 +8121,13 @@ void MainWindow::largeImportReceipt(const std::shared_ptr<LargeImport> &run, con
         return;
     }
     if(code=="STALE_PLAN" || code=="JOB_NOT_FOUND") {
-        const auto path=run->path, format=run->format, mode=run->mode, target=run->target, timezone=run->timezone;
+        const auto path=run->path, format=run->format, mode=run->mode, target=run->target, timezone=run->timezone, dateMode=run->dateMode;
         finishLargeImport(run);
         QMessageBox again(QMessageBox::Question,tr("Prepare the import again?"),
             tr("The prepared import expired or its file changed. Nothing was imported. Prepare it again from the file?"),QMessageBox::Yes|QMessageBox::Cancel,this);
         again.setObjectName("importExpiredReview"); again.setOption(QMessageBox::Option::DontUseNativeDialog); again.setTextFormat(Qt::PlainText);
         again.button(QMessageBox::Yes)->setText(tr("Prepare again")); again.setDefaultButton(QMessageBox::Cancel);
-        if(again.exec()==QMessageBox::Yes) importWorkbookFile(path,format,mode,target,timezone);
+        if(again.exec()==QMessageBox::Yes) importWorkbookFile(path,format,mode,target,timezone,dateMode);
         return;
     }
     if(code=="SHEET_NAME_CONFLICT") {

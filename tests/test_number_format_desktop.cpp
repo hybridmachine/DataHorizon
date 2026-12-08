@@ -2,6 +2,7 @@
 #include "formatcellsdialog.h"
 #include "mainwindow.h"
 #include "sheetmodel.h"
+#include "sheetstyles.h"
 
 #include <QAction>
 #include <QApplication>
@@ -262,6 +263,89 @@ private slots:
         QCOMPARE(model->data(model->index(3, 1), Qt::DisplayRole).toString(), QString("EUR 99.50"));
         // B5 (row 4, col 1): 0.00% -> "12.34%"
         QCOMPARE(model->data(model->index(4, 1), Qt::DisplayRole).toString(), QString("12.34%"));
+
+        // Also verify native mode converts serial 46000 to ISO date 2025-12-09!
+        window.openBook(temp.filePath("native-import.dhwb"), true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 3, 15000);
+        reviewTimer.start(25);
+        window.importWorkbookFile(corpusFile, QStringLiteral("xlsx"), QStringLiteral("formulas"),
+                                  QStringLiteral("replace_empty"), QStringLiteral("reject"), QStringLiteral("native"));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 4, 20000);
+        reviewTimer.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0, 1)), 5000);
+        const auto b1Native = model->cell(model->index(0, 1));
+        QCOMPARE(b1Native.value("kind").toString(), QString("date"));
+        QCOMPARE(b1Native.value("source").toString(), QString("2025-12-09"));
+        QCOMPARE(b1Native.value("display").toString(), QString("2025-12-09"));
+
+        // Verify live preview on native Date cell B1 (whose preview=true /range value is omitted!) renders "9-Dec-25", not "####"!
+        auto *grid = window.findChild<QTableView *>("grid");
+        QVERIFY(grid != nullptr);
+        grid->setCurrentIndex(model->index(0, 1));
+        QString datePreview;
+        QTimer dateTimer;
+        int ticks = 0;
+        connect(&dateTimer, &QTimer::timeout, &window, [&] {
+            auto *d = window.findChild<QDialog *>("formatCellsDialog");
+            if (!d) return;
+            if (!d->property("picked").toBool()) {
+                d->setProperty("picked", true);
+                auto *code = d->findChild<QLineEdit *>("customNumberFormat");
+                auto *fmt = d->findChild<QComboBox *>("numberFormat");
+                QVERIFY(fmt != nullptr && code != nullptr);
+                fmt->setCurrentIndex(fmt->findData(QStringLiteral("custom")));
+                code->setText(QStringLiteral("d-mmm-yy"));
+                return;
+            }
+            auto *preview = d->findChild<QLabel *>("numberFormatPreview");
+            if (preview && preview->text() == QLatin1String("9-Dec-25")) {
+                datePreview = preview->text();
+                dateTimer.stop();
+                d->reject();
+                return;
+            }
+            if (++ticks > 150) {
+                datePreview = preview ? preview->text() : QStringLiteral("<null>");
+                dateTimer.stop();
+                d->reject();
+            }
+        });
+        dateTimer.start(20);
+        window.findChild<QAction *>("formatCellsAction")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(!datePreview.isEmpty(), 10000);
+        dateTimer.stop();
+        QCOMPARE(datePreview, QString("9-Dec-25"));
+    }
+
+    void reviewRegressionsDirtyFlagAndSheetStylesMerge() {
+        // 1. setInitialCustomFormat must NOT mark number format dirty -> patch() omits format/number_format when untouched.
+        FormatCellsDialog dialog("A1");
+        dialog.setInitialCustomFormat("#,##0.00;[Red]-#,##0.00");
+        QVERIFY(dialog.patch().isEmpty());
+        dialog.findChild<QCheckBox *>("fontBold")->setCheckState(Qt::Checked);
+        const auto boldOnly = dialog.patch();
+        QCOMPARE(boldOnly.value("bold").toBool(), true);
+        QVERIFY(!boldOnly.contains("format"));
+        QVERIFY(!boldOnly.contains("number_format"));
+
+        // 2. Editing the custom code marks it dirty and includes format + number_format.
+        dialog.findChild<QLineEdit *>("customNumberFormat")->setText("0.000");
+        const auto edited = dialog.patch();
+        QCOMPARE(edited.value("format").toString(), QString("custom"));
+        QCOMPARE(edited.value("number_format").toString(), QString("0.000"));
+
+        // 3. SheetStyles::mergeStyle mirrors v12 custom <-> decimals/grouping/currency mutual exclusion.
+        const QJsonObject customCol{{"format", "custom"}, {"number_format", "$#,##0.00"}};
+        const QJsonObject decRow{{"decimals", 3}};
+        const auto m1 = SheetStyles::mergeStyle(customCol, decRow);
+        QVERIFY(!m1.contains("format"));
+        QVERIFY(!m1.contains("number_format"));
+        QCOMPARE(m1.value("decimals").toInt(), 3);
+
+        const auto m2 = SheetStyles::mergeStyle(decRow, customCol);
+        QVERIFY(!m2.contains("decimals"));
+        QCOMPARE(m2.value("format").toString(), QString("custom"));
+        QCOMPARE(m2.value("number_format").toString(), QString("$#,##0.00"));
     }
 };
 
