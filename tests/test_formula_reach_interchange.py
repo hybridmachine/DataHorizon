@@ -562,5 +562,196 @@ class CorpusFormulaReachVerificationTests(unittest.TestCase):
             book.close()
 
 
+class Pr8aCReviewRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ods_this_row_structured_ref_2d_array_and_3d_whole_col_row(self):
+        from datahorizon import ods_tables
+        # Fix #1: [@Qty] inside a table row resolves using 3-tuple current_cell (sheet, row, col).
+        tmap = {
+            "orders": {
+                "sheet": "Sheet1", "name": "Orders",
+                "r1": 1, "c1": 1, "r2": 3, "c2": 3,
+                "header_row": True, "totals_row": False,
+                "columns": [{"name": "Item"}, {"name": "Qty"}, {"name": "Double"}],
+            }
+        }
+        rep = ConversionReport()
+        out = ods.native_to_ods(
+            "=[@Qty]*2", report=rep, sheet_names=["Sheet1"],
+            sheet_tables=tmap, current_sheet="Sheet1", current_cell=(2, 3),
+        )
+        self.assertIn("B2", out)
+        self.assertTrue(any(e["category"] == "formula.structured_reference" for e in rep.entries()))
+
+        # Fix #2: 2D inline array constant {1,2;3,4} round-trips through OpenFormula {1.0;2.0|3.0;4.0}.
+        of_arr = ods.native_to_ods("=SUM(BYCOL({1,2;3,4},MAX))", sheet_names=["Sheet1"])
+        self.assertIn("|", of_arr)
+        self.assertEqual(ods.ods_to_native(of_arr, ["Sheet1"]), "=SUM(BYCOL({1.0,2.0;3.0,4.0},MAX))")
+
+        # Fix #3: 3D whole-column and whole-row ODS refs preserve both endpoints.
+        self.assertEqual(ods.ods_to_native("of:=SUM([One.A:Two.A])", ["One", "Two"]), "=SUM(One:Two!A:A)")
+        self.assertEqual(ods.ods_to_native("of:=SUM([One.1:Two.1])", ["One", "Two"]), "=SUM(One:Two!1:1)")
+
+        # Fix #12: relative ODF <table:named-range> preserved as expression name; base_sheet honored on export.
+        import xml.etree.ElementTree as ET
+        nr = ET.Element(ods.q(ods.T, "named-range"), {
+            ods.q(ods.T, "name"): "RelCell",
+            ods.q(ods.T, "cell-range-address"): "Sheet1.A1",
+            ods.q(ods.T, "base-cell-address"): "$Sheet2.$B$3",
+        })
+        rec = ods_tables.parse_ods_named_item(nr, None, {"sheet1": 0, "sheet2": 1}, set(), 0)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["kind"], "expression")
+        self.assertEqual((rec["base_sheet_pos"], rec["base_row"], rec["base_col"]), (1, 3, 2))
+        ne_el = ods_tables.ods_named_expressions_element(
+            [{"name": "RelCell", "kind": "expression", "formula": "=A1", "base_sheet": "Sheet2", "base_row": 3, "base_col": 2}],
+            ["Sheet1", "Sheet2"],
+            scope_sheet=None,
+            convert_formula=lambda f: ods.native_to_ods(f, None, ["Sheet1", "Sheet2"]),
+        )
+        child = list(ne_el)[0]
+        self.assertEqual(child.get(ods.q(ods.T, "base-cell-address")), "$'Sheet2'.$B$3")
+
+    def test_xlsx_quoted_sheet_range_nameless_table_style_and_table_parts_rid(self):
+        import xml.etree.ElementTree as ET
+        from datahorizon import xlsx_tables
+        # Fix #7: quoted sheet names containing &, -, (, ) parse as pure absolute range names.
+        for ref, sh in (("'P&L'!$A$1:$B$2", "p&l"), ("'Sales (2026)'!$A$1", "sales (2026)"), ("'Q1-Q2'!$C$4", "q1-q2")):
+            parsed = xlsx_tables._parse_pure_absolute_range(ref, {sh: 0})
+            self.assertIsNotNone(parsed, ref)
+            self.assertEqual(parsed[0], 0)
+
+        # Fix #6: <tableStyleInfo> without name attribute preserves show* flags and exports cleanly.
+        ns = interchange.TRANSITIONAL
+        tbl_xml = ET.fromstring(
+            f'<table xmlns="{xlsx_tables.S_NS}" id="1" name="Orders1" displayName="Orders1" ref="A1:B2">'
+            f'<tableColumns count="2"><tableColumn id="1" name="A"/><tableColumn id="2" name="B"/></tableColumns>'
+            f'<tableStyleInfo showFirstColumn="1" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/>'
+            f'</table>'
+        )
+        parsed_tbl = xlsx_tables._parse_xlsx_table_part(tbl_xml, ns, ConversionReport(), "Sheet1")
+        self.assertIsNotNone(parsed_tbl)
+        self.assertIsNotNone(parsed_tbl["style"])
+        self.assertNotIn("name", parsed_tbl["style"])
+        self.assertTrue(parsed_tbl["style"]["show_first_column"])
+        exported_el = xlsx_tables.xlsx_table_element(parsed_tbl, 1)
+        si = exported_el.find("tableStyleInfo")
+        self.assertIsNotNone(si)
+        self.assertIsNone(si.get("name"))
+        self.assertEqual(si.get("showFirstColumn"), "1")
+
+        # Fix #13: xlsx_table_parts_element emits r:id instead of {R_NS}id (ns0:id).
+        tp_bytes = ET.tostring(xlsx_tables.xlsx_table_parts_element(["rId1"]), encoding="unicode")
+        self.assertIn('r:id="rId1"', tp_bytes)
+        self.assertNotIn("ns0:", tp_bytes)
+
+    def test_add_sheets_chained_rename_shadowing_lambda_call_and_v13_upgrade(self):
+        # Fixes #4, #5a, #5b, #5c, #5d, #8:
+        # Destination already has MyRate, MyFn (LAMBDA), 64-char v6 name, and Sales table.
+        long_v6 = "A" * 64
+        dest = Workbook(self.dir / "dest.dhwb", create=True)
+        try:
+            _mutate(dest, {"action": "edit", "sheet": "Sheet1", "cells": [
+                {"row": 1, "col": 1, "source": "10", "kind": "number"},
+                {"row": 2, "col": 1, "source": "Item", "kind": "text"},
+                {"row": 2, "col": 2, "source": "Val", "kind": "text"},
+                {"row": 3, "col": 1, "source": "A", "kind": "text"},
+                {"row": 3, "col": 2, "source": "1", "kind": "number"},
+            ]})
+            _mutate(dest, {"action": "name_save", "name": "MyRate", "reference": "Sheet1!A1"})
+            _mutate(dest, {"action": "name_save", "name": "MyFn", "kind": "expression", "formula": "=LAMBDA(x,x+1)"})
+            _mutate(dest, {"action": "name_save", "name": long_v6, "reference": "Sheet1!A1"})
+            _mutate(dest, {"action": "sheet_table_save", "sheet": "Sheet1", "name": "Sales", "r1": 2, "c1": 1, "r2": 3, "c2": 2})
+
+            # Source imports colliding MyRate AND already-named MyRate_2 (must not double-rewrite!),
+            # colliding MyFn called as =MyFn(5), sheet-scoped MyRate shadowing wb MyRate on ShadowSheet,
+            # colliding Sales table with calculated_formula referencing Sales and MyRate, and colliding 64-char v6 name.
+            _mutate(dest, {
+                "action": "workbook_import",
+                "target": "add_sheets",
+                "sheets": [
+                    {
+                        "name": "Imp",
+                        "cells": [
+                            {"row": 1, "col": 1, "kind": "number", "source": "2"},
+                            {"row": 1, "col": 2, "kind": "number", "source": "3"},
+                            {"row": 2, "col": 1, "kind": "formula", "source": "=MyRate+MyRate_2"},
+                            {"row": 2, "col": 2, "kind": "formula", "source": "=MyFn(5)"},
+                            {"row": 4, "col": 1, "kind": "text", "source": "Qty"},
+                            {"row": 4, "col": 2, "kind": "text", "source": "Total"},
+                            {"row": 5, "col": 1, "kind": "number", "source": "4"},
+                            {"row": 5, "col": 2, "kind": "formula", "source": "=[@Qty]*MyRate"},
+                        ],
+                        "geometry": {
+                            "sheet_tables": [{
+                                "id": "11111111-1111-4111-8111-111111111111",
+                                "name": "Sales",
+                                "r1": 4, "c1": 1, "r2": 5, "c2": 2,
+                                "header_row": True, "totals_row": False,
+                                "columns": [
+                                    {"name": "Qty", "totals_function": None, "totals_formula": None, "calculated_formula": None},
+                                    {"name": "Total", "totals_function": None, "totals_formula": None, "calculated_formula": "=Sales[@Qty]*MyRate"},
+                                ],
+                                "auto_filter": True, "filters": [], "style": None,
+                            }],
+                        },
+                    },
+                    {
+                        "name": "ShadowSheet",
+                        "cells": [
+                            {"row": 1, "col": 1, "kind": "number", "source": "99"},
+                            {"row": 2, "col": 1, "kind": "formula", "source": "=MyRate"},
+                        ],
+                    },
+                ],
+                "defined_names": [
+                    {"name": "MyRate", "kind": "range", "sheet_pos": 0, "row1": 1, "col1": 1, "row2": 1, "col2": 1},
+                    {"name": "MyRate_2", "kind": "range", "sheet_pos": 0, "row1": 1, "col1": 2, "row2": 1, "col2": 2},
+                    {"name": "MyFn", "kind": "expression", "formula": "=LAMBDA(x,x*10)"},
+                    {"name": long_v6, "kind": "range", "sheet_pos": 0, "row1": 1, "col1": 1, "row2": 1, "col2": 1},
+                    {"name": "MyRate", "kind": "range", "scope_sheet_pos": 1, "sheet_pos": 1, "row1": 1, "col1": 1, "row2": 1, "col2": 1},
+                ],
+            })
+            calc = dest.calculator()
+            imp_id = dest.sheet("Imp")
+            sh_id = dest.sheet("ShadowSheet")
+            # MyRate -> MyRate_3 (did not collide with MyRate_2!), so Imp!A2 = 2 + 3 = 5.
+            self.assertEqual(dest.raw(imp_id, 2, 1)["source"], "=MyRate_3+MyRate_2")
+            self.assertEqual(calc.cell(imp_id, 2, 1), 5)
+            # Colliding LAMBDA call MyFn(5) -> MyFn_2(5) = 50.
+            self.assertEqual(dest.raw(imp_id, 2, 2)["source"], "=MyFn_2(5)")
+            self.assertEqual(calc.cell(imp_id, 2, 2), 50)
+            # ShadowSheet defines sheet-scoped MyRate=99 -> MUST NOT be rewritten to MyRate_3!
+            self.assertEqual(dest.raw(sh_id, 2, 1)["source"], "=MyRate")
+            self.assertEqual(calc.cell(sh_id, 2, 1), 99)
+            # Table calculated_formula was rewritten to Sales_2 and MyRate_3.
+            imp_tbl = next(t for sid, _, t in st_mod.tables(dest.db) if sid == imp_id)
+            self.assertEqual(imp_tbl["name"], "Sales_2")
+            self.assertEqual(imp_tbl["columns"][1]["calculated_formula"], "=Sales_2[@Qty]*MyRate_3")
+        finally:
+            dest.close()
+
+        # Verify v6-only destination with 64-char name upgrades to v13 when disambiguation grows name to 66 chars.
+        v6_dest = Workbook(self.dir / "v6dest.dhwb", create=True)
+        try:
+            _mutate(v6_dest, {"action": "name_save", "name": long_v6, "reference": "Sheet1!A1"})
+            self.assertLess(v6_dest.db.execute("SELECT format_version FROM dh_meta").fetchone()[0], 13)
+            _mutate(v6_dest, {
+                "action": "workbook_import",
+                "target": "add_sheets",
+                "sheets": [{"name": "Extra", "cells": [{"row": 1, "col": 1, "kind": "number", "source": "7"}]}],
+                "defined_names": [{"name": long_v6, "kind": "range", "sheet_pos": 0, "row1": 1, "col1": 1, "row2": 1, "col2": 1}],
+            })
+            self.assertEqual(v6_dest.db.execute("SELECT format_version FROM dh_meta").fetchone()[0], 13)
+        finally:
+            v6_dest.close()
+
+
 if __name__ == "__main__":
     unittest.main()

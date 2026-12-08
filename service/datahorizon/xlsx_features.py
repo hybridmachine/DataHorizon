@@ -244,7 +244,8 @@ class SheetFeatures:
                 if feature == "excel_tables":
                     rid = next((value for key, value in item.attrib.items()
                                 if key.startswith("{") and key.endswith("}id") and "relationships" in key), None)
-                    self.table_part_rids.append(rid)
+                    if rid and rid not in self.table_part_rids:
+                        self.table_part_rids.append(rid)
                 self.add(feature)
             elif top == "cols" and name == "col": self._col(item)
             elif top == "sheetPr":

@@ -92,7 +92,7 @@ def parse_ods_range_address(addr, sheet_lookup, *, default_sheet_pos=None):
 
 
 def _ods_expr_to_native(expr):
-    """Translate an ODF named-expression formula string into native ``=...`` syntax."""
+    """Translate an ODF named-expression formula string into native ``=...`` syntax, or ``None`` if unsupported."""
     from .ods import ods_to_native
     raw = (expr or "").strip()
     if not raw:
@@ -106,9 +106,25 @@ def _ods_expr_to_native(expr):
     try:
         return ods_to_native(candidate, strict=False)
     except EngineError:
-        # Fallback: preserve simple scalar constants or bare expressions if of:= fails.
-        body = raw[4:] if raw.startswith("of:=") else (raw[1:] if raw.startswith("=") else raw)
-        return "=" + body if body else None
+        return None
+
+
+_PURE_ABS_CELL = re.compile(r"\$[A-Za-z]{1,3}\$[1-9][0-9]*\Z")
+
+
+def _ods_range_is_fully_absolute(addr):
+    parts = (addr or "").strip().split(":")
+    if not (1 <= len(parts) <= 2):
+        return False
+    for part in parts:
+        m = _ODS_ENDPOINT.fullmatch(part.strip())
+        if m is None or _PURE_ABS_CELL.fullmatch(m[2]) is None:
+            return False
+    return True
+
+
+def _has_formula_control(text):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def parse_ods_named_item(item, scope_pos, sheet_lookup, seen, count):
@@ -130,24 +146,39 @@ def parse_ods_named_item(item, scope_pos, sheet_lookup, seen, count):
         addr = item.get(q(T, "cell-range-address"), "")
         parsed = parse_ods_range_address(addr, sheet_lookup, default_sheet_pos=base_pos)
         if parsed is not None:
-            sheet_pos, r1, c1, r2, c2 = parsed
-            seen.add(key)
-            return {
-                "name": raw_name,
-                "kind": "range",
-                "sheet_pos": sheet_pos,
-                "row1": r1,
-                "col1": c1,
-                "row2": r2,
-                "col2": c2,
-                "scope_sheet_pos": scope_pos,
-                "hidden": False,
-            }
+            if _ods_range_is_fully_absolute(addr):
+                sheet_pos, r1, c1, r2, c2 = parsed
+                seen.add(key)
+                return {
+                    "name": raw_name,
+                    "kind": "range",
+                    "sheet_pos": sheet_pos,
+                    "row1": r1,
+                    "col1": c1,
+                    "row2": r2,
+                    "col2": c2,
+                    "scope_sheet_pos": scope_pos,
+                    "hidden": False,
+                }
+            # Relative ODF named range: preserve relative semantics as an expression name anchored at base-cell-address.
+            native = _ods_expr_to_native(f"of:=[{addr.strip()}]")
+            if native and len(native.encode("utf-8", "surrogatepass")) <= 8_192 and not _has_formula_control(native):
+                seen.add(key)
+                return {
+                    "name": raw_name,
+                    "kind": "expression",
+                    "formula": native,
+                    "scope_sheet_pos": scope_pos,
+                    "base_sheet_pos": base_pos,
+                    "base_row": base_row,
+                    "base_col": base_col,
+                    "hidden": False,
+                }
         return None
     if item.tag == q(T, "named-expression"):
         expr = item.get(q(T, "expression"), "")
         native = _ods_expr_to_native(expr)
-        if not native or len(native.encode("utf-8", "surrogatepass")) > 8_192:
+        if not native or len(native.encode("utf-8", "surrogatepass")) > 8_192 or _has_formula_control(native):
             return None
         seen.add(key)
         return {
@@ -387,13 +418,14 @@ def ods_named_expressions_element(defined_names, sheet_names, *, scope_sheet=Non
                 expr = "of:" + formula
             b_row = item.get("base_row", 1)
             b_col = item.get("base_col", 1)
+            b_sheet = item.get("base_sheet") or default_sheet
             ET.SubElement(
                 root,
                 q(T, "named-expression"),
                 {
                     q(T, "name"): item["name"],
                     q(T, "expression"): expr,
-                    q(T, "base-cell-address"): f"{_quote_ods_sheet(default_sheet)}.${column_name(b_col)}${b_row}",
+                    q(T, "base-cell-address"): f"{_quote_ods_sheet(b_sheet)}.${column_name(b_col)}${b_row}",
                 },
             )
     return root if len(root) else None
@@ -473,9 +505,12 @@ def ods_resolve_structured_ref_to_a1(table_name, spec_text, table_map, current_s
                 break
     if tbl is None:
         return None
+    cur_3tuple = None
+    if current_cell is not None and current_sheet is not None and _fold(current_sheet) == _fold(tbl["sheet"]):
+        cur_3tuple = (tbl["sheet"], current_cell[0], current_cell[1])
     try:
         _, r1, c1, r2, c2 = st_mod.resolve_structured_ref(
-            {**tbl, "sheet_id": tbl["sheet"]}, spec_text, current_cell=current_cell
+            {**tbl, "sheet_id": tbl["sheet"]}, spec_text, current_cell=cur_3tuple
         )
     except FormulaError:
         return None

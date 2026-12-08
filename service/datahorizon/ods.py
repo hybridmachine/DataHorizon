@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed, validate_style
 from .formula import CELL_ERRORS, Parser, FormulaError, address, split_ref, translate
-from .formulas.refs import parse_ref_endpoint
+from .formulas.refs import ADDRESS, parse_ref_endpoint
 from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
 from .borders import (
     ALL_BORDER_SIDES,
@@ -98,7 +98,7 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
                 (s1,b1),(s2,b2)=parsed
                 if s1 is not None and s2 is not None and fold_name(_unquote(s1))!=fold_name(_unquote(s2)):
                     prefix=_quote_3d(s1,s2)
-                    parts.append(f"{prefix}!{b1}" if b1==b2 else f"{prefix}!{b1}:{b2}")
+                    parts.append(f"{prefix}!{b1}" if b1==b2 and ADDRESS.fullmatch(b1) else f"{prefix}!{b1}:{b2}")
                 else:
                     left=f"{s1}!{b1}" if s1 is not None else b1
                     right=f"{s2}!{b2}" if s2 is not None else b2
@@ -106,7 +106,7 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
         else:
             require("^" not in part,"UNSUPPORTED_FORMULA","ODS power precedence is outside this formula tier")
             part=re.sub(r"\b(TRUE|FALSE)\(\)",lambda m:m[1].upper(),part,flags=re.I)
-            parts.append(part.replace(";",","))
+            parts.append(part.replace(";",",").replace("|",";"))
     require(pos==len(source)-4,"UNSUPPORTED_FORMULA","Invalid OpenFormula syntax")
     native=map_formula_functions("="+"".join(parts),ODS_TO_NATIVE)
     return local_formula(native,sheet_names=sheet_names) if strict else native
@@ -626,6 +626,10 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         table_map=workbook_context.get("table_map") if workbook_context is not None else None
         sheet_tables_list=[dict(t) for t in workbook_context.get("tables_by_pos",{}).get(position,())] if workbook_context is not None else []
         header_rows_needed={t["r1"] for t in sheet_tables_list if t.get("header_row",True)}
+        header_cols_by_row={}
+        for _t in sheet_tables_list:
+            if _t.get("header_row",True):
+                header_cols_by_row.setdefault(_t["r1"],[]).append((_t["c1"],_t["c2"]))
         header_cells={}
         vis_report=ConversionReport()
         table_style=sheets[selected-1].get(q(T,"style-name"))
@@ -679,10 +683,16 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                         require(staged_bytes<=3*1024*1024,"READ_LIMIT","Repeated ODS input payload exceeds 3 MiB")
                         template.extend({**edit,"col":col+offset} for offset in range(count))
                         if header_rows_needed and any(row<=hr<row+row_count for hr in header_rows_needed):
-                            for hr in header_rows_needed:
-                                if row<=hr<row+row_count:
-                                    for offset in range(count):
-                                        header_cells[(hr,col+offset)]=str(edit.get("source",""))
+                            from .sheet_tables import MAX_COLUMN_NAME_CHARS
+                            src_text=str(edit.get("source",""))
+                            if len(src_text)<=MAX_COLUMN_NAME_CHARS:
+                                for hr in header_rows_needed:
+                                    if row<=hr<row+row_count:
+                                        spans=header_cols_by_row.get(hr,())
+                                        for offset in range(count):
+                                            c_idx=col+offset
+                                            if any(c1<=c_idx<=c2 for c1,c2 in spans):
+                                                header_cells[(hr,c_idx)]=src_text
                 col+=count
             for offset in range(row_count if template else 0): edits.extend({**item,"row":row+offset} for item in template)
             row+=row_count
@@ -1123,13 +1133,13 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         if whole:
             sh_ne=ods_named_expressions_element(
                 defined_names,names,scope_sheet=sheet["name"],
-                convert_formula=lambda f,vn=vis_names,sn=sheet["name"]:native_to_ods(f,None,names,defined_names=vn,sheet_tables=table_admission_map,current_sheet=sn),
+                convert_formula=lambda f,vn=vis_names,sn=sheet["name"]:native_to_ods(f,None,names,defined_names=vn,sheet_tables=table_admission_map,current_sheet=sn,report=conversions),
             )
             if sh_ne is not None: table.append(sh_ne)
     if whole:
         wb_ne=ods_named_expressions_element(
             defined_names,names,scope_sheet=None,
-            convert_formula=lambda f:native_to_ods(f,None,names,defined_names=wb_defined_set,sheet_tables=table_admission_map),
+            convert_formula=lambda f:native_to_ods(f,None,names,defined_names=wb_defined_set,sheet_tables=table_admission_map,report=conversions),
         )
         if wb_ne is not None: spreadsheet.append(wb_ne)
         db_el=ods_database_ranges_element(sheet_tables_map,auto_filters_map,names)

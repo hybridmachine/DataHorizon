@@ -493,7 +493,19 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                 features.auto_filter_imported = True
             if features.table_part_rids:
                 by_rid = tables_by_sheet_rid.get(position, {})
-                imported_tables = [by_rid[rid] for rid in features.table_part_rids if rid in by_rid]
+                imported_tables = []
+                seen_tbl_names = set()
+                placed_rects = []
+                for rid in features.table_part_rids:
+                    tbl = by_rid.get(rid)
+                    if tbl is None: continue
+                    tk = tbl["name"].casefold()
+                    rect = (tbl["r1"], tbl["c1"], tbl["r2"], tbl["c2"])
+                    if tk in seen_tbl_names or any(not (rect[2] < o[0] or rect[0] > o[2] or rect[3] < o[1] or rect[1] > o[3]) for o in placed_rects):
+                        continue
+                    seen_tbl_names.add(tk)
+                    placed_rects.append(rect)
+                    imported_tables.append(tbl)
                 if imported_tables:
                     geom["sheet_tables"] = imported_tables
                     features.imported_table_count = len(imported_tables)

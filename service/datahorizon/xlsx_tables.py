@@ -77,10 +77,8 @@ def _parse_pure_absolute_range(body, sheet_lookup):
     """If ``body`` is a pure single-sheet fully-absolute A1 cell/range on an imported sheet, return (sheet_pos, r1, c1, r2, c2)."""
     if not body or "!" not in body:
         return None
-    # Reject anything with operators, commas, spaces outside quoted sheet, parens, brackets.
-    if any(ch in body for ch in (",", "(", ")", "[", "]", "+", "-", "*", "/", "=", "<", ">", "&", "^", '"')):
-        return None
-    # Split range endpoints while respecting quoted sheet names.
+    # Split range endpoints while respecting quoted sheet names, rejecting operators/delimiters only outside quotes.
+    disallowed = frozenset((",", "(", ")", "[", "]", "+", "-", "*", "/", "=", "<", ">", "&", "^", '"', " "))
     pieces = []
     in_quote = False
     start = 0
@@ -92,9 +90,12 @@ def _parse_pure_absolute_range(body, sheet_lookup):
                 idx += 2
                 continue
             in_quote = not in_quote
-        elif ch == ":" and not in_quote:
-            pieces.append(body[start:idx])
-            start = idx + 1
+        elif not in_quote:
+            if ch in disallowed:
+                return None
+            if ch == ":":
+                pieces.append(body[start:idx])
+                start = idx + 1
         idx += 1
     if in_quote:
         return None
@@ -373,16 +374,46 @@ class XlsxAutoFilterCollector:
             self._saw_sort_state = False
         elif depth == 2 and ancestors[1] == self.main + "autoFilter":
             if item.tag == self.main + "filterColumn":
-                fc = ET.Element(item.tag, dict(item.attrib))
-                for child in self._col_children:
-                    fc.append(child)
-                self._columns.append(fc)
+                if len(self._columns) <= st_mod.MAX_FILTER_CRITERIA:
+                    fc = ET.Element(item.tag, dict(item.attrib))
+                    for child in self._col_children:
+                        fc.append(child)
+                    self._columns.append(fc)
                 self._col_children = []
             elif local(item.tag) == "sortState":
                 self._saw_sort_state = True
         elif depth == 3 and ancestors[1] == self.main + "autoFilter" and ancestors[2] == self.main + "filterColumn":
-            if len(self._col_children) < 64:
-                self._col_children.append(copy.deepcopy(item))
+            if len(self._columns) <= st_mod.MAX_FILTER_CRITERIA and len(self._col_children) < 8:
+                tag = local(item.tag)
+                if tag == "filters":
+                    shallow = ET.Element(item.tag, {k: v for k, v in item.attrib.items() if k == "blank"})
+                    kept_vals = 0
+                    saw_date = False
+                    for child in item:
+                        ctag = local(child.tag)
+                        if ctag == "filter" and child.get("val") is not None:
+                            if kept_vals < 2:
+                                ET.SubElement(shallow, child.tag, {"val": child.get("val")})
+                                kept_vals += 1
+                        elif ctag == "dateGroupItem" and not saw_date:
+                            ET.SubElement(shallow, child.tag)
+                            saw_date = True
+                    self._col_children.append(shallow)
+                elif tag == "customFilters":
+                    shallow = ET.Element(item.tag, {k: v for k, v in item.attrib.items() if k == "and"})
+                    kept_cf = 0
+                    for child in item:
+                        if local(child.tag) == "customFilter" and kept_cf < 3:
+                            attrs = {}
+                            if child.get("operator") is not None:
+                                attrs["operator"] = child.get("operator")
+                            if child.get("val") is not None:
+                                attrs["val"] = child.get("val")
+                            ET.SubElement(shallow, child.tag, attrs)
+                            kept_cf += 1
+                    self._col_children.append(shallow)
+                else:
+                    self._col_children.append(ET.Element(item.tag))
 
     def finish(self, ns, report, sheet_label):
         if self.result is None:
@@ -451,9 +482,21 @@ def _parse_xlsx_table_part(root, ns, report, sheet_label):
     style = None
     if style_el is not None:
         sname = (style_el.get("name") or "").strip()
-        if sname and len(sname) <= st_mod.MAX_STYLE_NAME_CHARS and not _has_control(sname):
+        has_show = any(
+            style_el.get(attr) is not None
+            for attr in ("showFirstColumn", "showLastColumn", "showRowStripes", "showColumnStripes")
+        )
+        if sname:
+            if len(sname) <= st_mod.MAX_STYLE_NAME_CHARS and not _has_control(sname):
+                style = {
+                    "name": sname,
+                    "show_first_column": style_el.get("showFirstColumn") in ("1", "true"),
+                    "show_last_column": style_el.get("showLastColumn") in ("1", "true"),
+                    "show_row_stripes": style_el.get("showRowStripes", "1") in ("1", "true"),
+                    "show_column_stripes": style_el.get("showColumnStripes") in ("1", "true"),
+                }
+        elif has_show:
             style = {
-                "name": sname,
                 "show_first_column": style_el.get("showFirstColumn") in ("1", "true"),
                 "show_last_column": style_el.get("showLastColumn") in ("1", "true"),
                 "show_row_stripes": style_el.get("showRowStripes", "1") in ("1", "true"),
@@ -672,15 +715,15 @@ def xlsx_table_element(table, table_num):
             tf.text = body[1:] if body.startswith("=") else body
     style = table.get("style")
     if style:
-        ET.SubElement(
-            root,
-            "tableStyleInfo",
-            name=style["name"],
-            showFirstColumn="1" if style.get("show_first_column") else "0",
-            showLastColumn="1" if style.get("show_last_column") else "0",
-            showRowStripes="1" if style.get("show_row_stripes", True) else "0",
-            showColumnStripes="1" if style.get("show_column_stripes") else "0",
-        )
+        style_attrs = {
+            "showFirstColumn": "1" if style.get("show_first_column") else "0",
+            "showLastColumn": "1" if style.get("show_last_column") else "0",
+            "showRowStripes": "1" if style.get("show_row_stripes", True) else "0",
+            "showColumnStripes": "1" if style.get("show_column_stripes") else "0",
+        }
+        if style.get("name"):
+            style_attrs = {"name": style["name"], **style_attrs}
+        ET.SubElement(root, "tableStyleInfo", style_attrs)
     return root
 
 
@@ -739,7 +782,7 @@ def xlsx_table_parts_element(rids):
         return None
     root = ET.Element("tableParts", count=str(len(rids)))
     for rid in rids:
-        ET.SubElement(root, "tablePart", {f"{{{R_NS}}}id": rid})
+        ET.SubElement(root, "tablePart", {"r:id": rid})
     return root
 
 
@@ -878,9 +921,59 @@ def _unique_identifier(base, used_lower):
         suffix += 1
 
 
-def _rewrite_name_in_formula(source, old_name, new_name):
-    """Rewrite bare defined-name identifier references (not cell refs/strings/quoted sheets/table refs) in a formula."""
-    if not isinstance(source, str) or not source.startswith("="):
+def _rewrite_tables_in_formula(source, table_rename_map):
+    """Simultaneously rewrite ``TableName[...]`` structured references using ``table_rename_map`` (lower -> new)."""
+    if not table_rename_map or not isinstance(source, str) or not source.startswith("="):
+        return source
+    out = []
+    pos = 0
+    n = len(source)
+    while pos < n:
+        ch = source[pos]
+        if ch == '"':
+            m = st_mod._STRING_RE.match(source, pos)
+            if not m:
+                return source
+            out.append(source[pos : m.end()])
+            pos = m.end()
+        elif ch == "'":
+            m = st_mod._QUOTED_SHEET_RE.match(source, pos)
+            if not m:
+                out.append(ch)
+                pos += 1
+            else:
+                out.append(source[pos : m.end()])
+                pos = m.end()
+        elif ch == "{":
+            end = source.find("}", pos + 1)
+            if end == -1:
+                return source
+            out.append(source[pos : end + 1])
+            pos = end + 1
+        elif (m := st_mod._IDENT_RE.match(source, pos)):
+            ident = m.group(0)
+            end = m.end()
+            if end < n and source[end] == "[":
+                br_end = st_mod._match_balanced_brackets(source, end)
+                if br_end is not None:
+                    replacement = table_rename_map.get(ident.lower())
+                    if replacement is not None:
+                        out.append(replacement + source[end:br_end])
+                    else:
+                        out.append(source[pos:br_end])
+                    pos = br_end
+                    continue
+            out.append(ident)
+            pos = end
+        else:
+            out.append(ch)
+            pos += 1
+    return "".join(out)
+
+
+def _rewrite_names_in_formula(source, rename_map):
+    """Simultaneously rewrite bare identifier/call references in ``source`` using ``rename_map`` (folded -> new)."""
+    if not rename_map or not isinstance(source, str) or not source.startswith("="):
         return source
     from .formula import Parser
     try:
@@ -888,25 +981,25 @@ def _rewrite_name_in_formula(source, old_name, new_name):
         tree = parser.parse()
     except FormulaError:
         return source
-    old_low = _fold(old_name)
     replacements = []
     pending = [(tree, frozenset())]
     while pending:
         node, env = pending.pop()
         kind = node[0]
         if kind == "name":
-            if node[1].upper() not in env and _fold(node[1]) == old_low:
-                span = parser.spans.get(id(node))
-                if span is not None:
-                    replacements.append((span[0] + 1, span[1] + 1, new_name))
+            if node[1].upper() not in env:
+                new_name = rename_map.get(_fold(node[1]))
+                if new_name is not None:
+                    span = parser.spans.get(id(node))
+                    if span is not None:
+                        replacements.append((span[0] + 1, span[1] + 1, new_name))
         elif kind == "call":
             fn, args = node[1], node[2]
-            if fn not in env and _fold(fn) == old_low:
+            fn_low = _fold(fn)
+            if fn not in env and fn_low in rename_map:
                 span = parser.spans.get(id(node))
-                if span is not None:
-                    end_ident = span[0] + 1 + len(fn)
-                    if _fold(source[span[0] + 1 : end_ident]) == old_low:
-                        replacements.append((span[0] + 1, end_ident, new_name))
+                if span is not None and _fold(source[span[0] + 1 : span[1] + 1]) == fn_low:
+                    replacements.append((span[0] + 1, span[1] + 1, rename_map[fn_low]))
             if fn == "LET" and fn not in env and len(args) >= 3 and len(args) % 2 == 1:
                 cur_env = env
                 for i in range(0, len(args) - 1, 2):
@@ -948,7 +1041,8 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
     """Persist imported ``sheet_table``, ``auto_filter``, and ``defined_names`` inside ``workbook``'s open transaction.
 
     On ``add_sheets`` into a non-empty workbook, colliding workbook-scoped table or defined-name identifiers are
-    disambiguated (``Name_2``) and references in the newly imported sheets' cells and expression names are rewritten.
+    disambiguated (``Name_2``) and references in the newly imported sheets' cells, table formulas, and expression names
+    are rewritten in a single simultaneous pass.
     """
     existing_tables = st_mod.tables(workbook.db)
     existing_names = names_mod.names(workbook.db)
@@ -962,33 +1056,112 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
     if not (has_tables or has_af or has_names):
         return {"names": 0, "tables": 0, "auto_filters": 0}
 
-    needs_v13 = has_tables or has_af
-    if has_names and not needs_v13:
-        total_names = len(existing_names) + len(defined_names)
-        if total_names > names_mod.MAX_NAMES_V6:
+    # Reserve all imported workbook-scoped table and name identifiers so disambiguated names never collide with another
+    # imported identifier (avoiding chained renames like MyRate -> MyRate_2 colliding with imported MyRate_2).
+    imported_wb_idents = set()
+    for geom in geometries or ():
+        if geom:
+            for tbl in geom.get("sheet_tables") or ():
+                imported_wb_idents.add(tbl["name"].lower())
+    sheet_scoped_by_id = {}
+    for item in defined_names or ():
+        scope_pos = item.get("scope_sheet_pos")
+        if scope_pos is None:
+            imported_wb_idents.add(item["name"].lower())
+        else:
+            sheet_scoped_by_id.setdefault(identities[scope_pos], set()).add(_fold(item["name"]))
+
+    # Plan final names for all imported tables and defined names before version upgrade and persistence.
+    renamed_tables = []
+    table_rename_map = {}
+    tables_left_out = []
+    pending_tables = []
+    table_count = len(existing_tables)
+    for sheet_id, geom in zip(identities, geometries or ()):
+        if not geom:
+            continue
+        for tbl in geom.get("sheet_tables") or ():
+            if table_count >= st_mod.MAX_SHEET_TABLES:
+                tables_left_out.append(tbl["name"])
+                continue
+            orig_name = tbl["name"]
+            if orig_name.lower() in used_wb_idents:
+                final_name = _unique_identifier(orig_name, used_wb_idents | imported_wb_idents)
+            else:
+                final_name = orig_name
+            used_wb_idents.add(final_name.lower())
+            if final_name != orig_name:
+                renamed_tables.append({"from": orig_name, "to": final_name})
+                table_rename_map[orig_name.lower()] = final_name
+            pending_tables.append((sheet_id, tbl, final_name))
+            table_count += 1
+
+    renamed_names = []
+    name_rename_map = {}
+    names_left_out = []
+    pending_names = []
+    name_count = len(existing_names)
+    for item in defined_names or ():
+        if name_count >= names_mod.MAX_NAMES:
+            names_left_out.append(item["name"])
+            continue
+        orig_name = item["name"]
+        scope_pos = item.get("scope_sheet_pos")
+        if scope_pos is None:
+            if orig_name.lower() in used_wb_idents:
+                final_name = _unique_identifier(orig_name, used_wb_idents | imported_wb_idents)
+            else:
+                final_name = orig_name
+            used_wb_idents.add(final_name.lower())
+            if final_name != orig_name:
+                renamed_names.append({"from": orig_name, "to": final_name})
+                name_rename_map[_fold(orig_name)] = final_name
+        else:
+            final_name = orig_name
+        pending_names.append((item, final_name))
+        name_count += 1
+
+    # Decide native format version after disambiguation so names that grew past v6 limits upgrade to v13.
+    needs_v13 = bool(pending_tables) or has_af
+    if pending_names and not needs_v13:
+        if len(existing_names) + len(pending_names) > names_mod.MAX_NAMES_V6:
             needs_v13 = True
         else:
-            for item in defined_names:
+            for item, final_name in pending_names:
                 if (
                     item.get("kind", "range") != "range"
                     or item.get("scope_sheet_pos") is not None
                     or item.get("hidden")
                     or item.get("comment")
-                    or not names_mod.valid_name(item["name"], v13=False)
+                    or not names_mod.valid_name(final_name, v13=False)
                 ):
                     needs_v13 = True
                     break
     if needs_v13:
         workbook.ensure_v13()
-    elif has_names:
+    elif pending_names:
         relational.ensure_version(workbook, 6)
 
-    renamed_tables = []
-    tables_left_out = []
-    created_tables = 0
-    created_af = 0
-    table_count = len(existing_tables)
+    bare_rename_all = {**table_rename_map, **name_rename_map}
 
+    def _effective_bare_map(sheet_id):
+        if not bare_rename_all:
+            return {}
+        shadowed = sheet_scoped_by_id.get(sheet_id)
+        if not shadowed:
+            return bare_rename_all
+        return {k: v for k, v in bare_rename_all.items() if k not in shadowed}
+
+    def _rewrite_formula_for_sheet(formula, sheet_id):
+        updated = formula
+        if table_rename_map:
+            updated = _rewrite_tables_in_formula(updated, table_rename_map)
+        eff = _effective_bare_map(sheet_id)
+        if eff:
+            updated = _rewrite_names_in_formula(updated, eff)
+        return updated
+
+    created_af = 0
     for sheet_id, geom in zip(identities, geometries or ()):
         if not geom:
             continue
@@ -1003,84 +1176,70 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
                 require_v13=True,
             )
             created_af += 1
-        for tbl in geom.get("sheet_tables") or ():
-            if table_count >= st_mod.MAX_SHEET_TABLES:
-                tables_left_out.append(tbl["name"])
+
+    created_tables = 0
+    for sheet_id, tbl, final_name in pending_tables:
+        tid = str(uuid.uuid4())
+        cols = []
+        for col in tbl["columns"]:
+            c_copy = dict(col)
+            if bare_rename_all:
+                if c_copy.get("calculated_formula"):
+                    rew = _rewrite_formula_for_sheet(c_copy["calculated_formula"], sheet_id)
+                    if len(rew.encode("utf-8")) <= st_mod.MAX_COLUMN_FORMULA_BYTES:
+                        c_copy["calculated_formula"] = rew
+                if c_copy.get("totals_formula"):
+                    rew = _rewrite_formula_for_sheet(c_copy["totals_formula"], sheet_id)
+                    if len(rew.encode("utf-8")) <= st_mod.MAX_COLUMN_FORMULA_BYTES:
+                        c_copy["totals_formula"] = rew
+            cols.append(c_copy)
+        payload = {**tbl, "id": tid, "name": final_name, "columns": cols}
+        st_mod.validate_sheet_table(payload, expected_id=tid, code="INVALID_ARGUMENT", status=400)
+        geometry.store_object(
+            workbook,
+            st_mod.SHEET_TABLE_NAMESPACE,
+            sheet_id,
+            tid,
+            payload,
+            require_v13=True,
+        )
+        created_tables += 1
+
+    # Rewrite colliding table / defined-name references in newly imported formula cells in bounded keyset batches.
+    if bare_rename_all:
+        for sh_id in identities:
+            eff_bare = _effective_bare_map(sh_id)
+            if not table_rename_map and not eff_bare:
                 continue
-            orig_name = tbl["name"]
-            final_name = _unique_identifier(orig_name, used_wb_idents)
-            used_wb_idents.add(final_name.lower())
-            if final_name != orig_name:
-                renamed_tables.append({"from": orig_name, "to": final_name})
-            tid = str(uuid.uuid4())
-            payload = {**tbl, "id": tid, "name": final_name}
-            st_mod.validate_sheet_table(payload, expected_id=tid, code="INVALID_ARGUMENT", status=400)
-            geometry.store_object(
-                workbook,
-                st_mod.SHEET_TABLE_NAMESPACE,
-                sheet_id,
-                tid,
-                payload,
-                require_v13=True,
-            )
-            table_count += 1
-            created_tables += 1
+            last_row, last_col = 0, 0
+            while True:
+                workbook.check_operation()
+                batch = workbook.db.execute(
+                    "SELECT row, col, source FROM cells "
+                    "WHERE sheet_id=? AND kind='formula' AND (row>? OR (row=? AND col>?)) "
+                    "ORDER BY row, col LIMIT 1000",
+                    (sh_id, last_row, last_row, last_col),
+                ).fetchall()
+                if not batch:
+                    break
+                updates = []
+                for r, c, src in batch:
+                    updated = src
+                    if table_rename_map:
+                        updated = _rewrite_tables_in_formula(updated, table_rename_map)
+                    if eff_bare:
+                        updated = _rewrite_names_in_formula(updated, eff_bare)
+                    if updated != src:
+                        require(len(updated.encode("utf-8")) <= 65_536, "LIMIT", "Rewritten formula exceeds 65,536 bytes")
+                        updates.append((updated, sh_id, r, c))
+                if updates:
+                    workbook.db.executemany(
+                        "UPDATE cells SET source=? WHERE sheet_id=? AND row=? AND col=?",
+                        updates,
+                    )
+                last_row, last_col = batch[-1][0], batch[-1][1]
 
-    # Rewrite structured refs on newly imported sheets if any table was renamed on collision.
-    if renamed_tables:
-        marks = ",".join("?" * len(identities))
-        rows = workbook.db.execute(
-            f"SELECT sheet_id, row, col, source FROM cells WHERE sheet_id IN ({marks}) AND kind='formula'",
-            identities,
-        ).fetchall()
-        for sh_id, r, c, src in rows:
-            updated = src
-            for item in renamed_tables:
-                updated = st_mod.rewrite_structured_refs(updated, item["from"], item["to"])
-            if updated != src:
-                workbook.db.execute(
-                    "UPDATE cells SET source=? WHERE sheet_id=? AND row=? AND col=?",
-                    (updated, sh_id, r, c),
-                )
-
-    renamed_names = []
-    names_left_out = []
     created_names = 0
-    name_count = len(existing_names)
-    pending_names = []
-    for item in defined_names or ():
-        if name_count >= names_mod.MAX_NAMES:
-            names_left_out.append(item["name"])
-            continue
-        orig_name = item["name"]
-        scope_pos = item.get("scope_sheet_pos")
-        if scope_pos is None:
-            final_name = _unique_identifier(orig_name, used_wb_idents)
-            used_wb_idents.add(final_name.lower())
-            if final_name != orig_name:
-                renamed_names.append({"from": orig_name, "to": final_name})
-        else:
-            final_name = orig_name
-        pending_names.append((item, final_name))
-        name_count += 1
-
-    # Rewrite colliding workbook-scoped defined names in newly imported cells.
-    if renamed_names:
-        marks = ",".join("?" * len(identities))
-        rows = workbook.db.execute(
-            f"SELECT sheet_id, row, col, source FROM cells WHERE sheet_id IN ({marks}) AND kind='formula'",
-            identities,
-        ).fetchall()
-        for sh_id, r, c, src in rows:
-            updated = src
-            for item in renamed_names:
-                updated = _rewrite_name_in_formula(updated, item["from"], item["to"])
-            if updated != src:
-                workbook.db.execute(
-                    "UPDATE cells SET source=? WHERE sheet_id=? AND row=? AND col=?",
-                    (updated, sh_id, r, c),
-                )
-
     for item, final_name in pending_names:
         nid = str(uuid.uuid4())
         scope_pos = item.get("scope_sheet_pos")
@@ -1105,17 +1264,19 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
                 payload["comment"] = item["comment"]
         else:
             formula = item["formula"]
-            for rt in renamed_tables:
-                formula = st_mod.rewrite_structured_refs(formula, rt["from"], rt["to"])
-            for rn in renamed_names:
-                formula = _rewrite_name_in_formula(formula, rn["from"], rn["to"])
             base_pos = item.get("base_sheet_pos")
+            base_sheet_id = identities[base_pos] if base_pos is not None else None
+            ctx_sheet_id = scope_sheet_id if scope_sheet_id is not None else base_sheet_id
+            if bare_rename_all:
+                rew = _rewrite_formula_for_sheet(formula, ctx_sheet_id)
+                require(len(rew.encode("utf-8")) <= 8_192, "LIMIT", "Rewritten defined name formula exceeds 8,192 bytes")
+                formula = rew
             payload = {
                 "id": nid,
                 "name": final_name,
                 "kind": "expression",
                 "formula": formula,
-                "base_sheet_id": identities[base_pos] if base_pos is not None else None,
+                "base_sheet_id": base_sheet_id,
                 "base_row": item.get("base_row", 1),
                 "base_col": item.get("base_col", 1),
             }

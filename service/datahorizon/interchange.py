@@ -817,9 +817,18 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             if workbook_context is not None and sheet_features.table_part_rids:
                 by_rid=workbook_context.get("tables_by_sheet_rid",{}).get(position,{})
                 imported_tables=[]
+                seen_tbl_names=set()
+                placed_rects=[]
                 for rid in sheet_features.table_part_rids:
-                    if rid in by_rid:
-                        imported_tables.append(by_rid[rid])
+                    tbl=by_rid.get(rid)
+                    if tbl is None: continue
+                    tk=fold_name(tbl["name"])
+                    rect=(tbl["r1"],tbl["c1"],tbl["r2"],tbl["c2"])
+                    if tk in seen_tbl_names or any(not (rect[2]<o[0] or rect[0]>o[2] or rect[3]<o[1] or rect[1]>o[3]) for o in placed_rects):
+                        continue
+                    seen_tbl_names.add(tk)
+                    placed_rects.append(rect)
+                    imported_tables.append(tbl)
                 if imported_tables:
                     geom["sheet_tables"]=imported_tables
                     sheet_features.imported_table_count=len(imported_tables)

@@ -193,7 +193,8 @@ class OdsWorkbookTests(unittest.TestCase):
         self.assertIn("'O''Brien Sales'!$A$1:'O''Brien Sales'!A2",native)
         self.assertIn("'Semi;\"Quote'!A1",native)
         self.assertIn('"[.A1];"',native)
-        for bad in ('of:=[Missing.A1]','of:=[One.A1:Two.A2]','of:=[file:///tmp/source#One.A1]'):
+        self.assertEqual(ods_to_native('of:=[One.A1:Two.A2]',["One","Two"]),"=One:Two!A1:A2")
+        for bad in ('of:=[Missing.A1]','of:=[file:///tmp/source#One.A1]'):
             with self.assertRaises(EngineError): ods_to_native(bad,["One","Two"])
 
     def test_independent_ods_workbook_rest_export_roundtrip_and_odfpy_consumer(self):

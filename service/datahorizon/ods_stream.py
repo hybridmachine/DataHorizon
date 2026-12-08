@@ -13,7 +13,6 @@ ods.export_ods_cell and every style through the same ods.OdsStyleTable. Automati
 content.xml but are only known once every cell has been written, so the body is written to a scratch file first and
 content.xml is then assembled, header, automatic styles and the copied body, while it is streamed into the archive.
 """
-import copy
 import hashlib
 import os
 from pathlib import Path
@@ -110,7 +109,13 @@ def _survey(archive, budget, checkpoint):
     names, tags, elements, cache = [], [], 0, False
     raw_named = []
     raw_db_ranges = []
+    extra_named = 0
+    extra_filtered_db = 0
+    extra_named_db = 0
     current_table_pos = None
+    from .sheet_tables import MAX_FILTER_CRITERIA
+    filter_tag, cond_tag = q(T, "filter"), q(T, "filter-condition")
+    and_tag, or_tag = q(T, "filter-and"), q(T, "filter-or")
     for event, item in xlsx_stream.read_part(archive, "content.xml", budget, record_tags=RECORDS):
         if event == "start":
             if not tags: require(item.tag == DOCUMENT, "INVALID_SPREADSHEET", "Invalid ODS content")
@@ -133,20 +138,52 @@ def _survey(archive, budget, checkpoint):
         else:
             if item.tag in (NAMED_RANGE, NAMED_EXPR) and not cache:
                 if len(raw_named) < 4096:
-                    raw_named.append((current_table_pos, copy.deepcopy(item)))
+                    raw_named.append((current_table_pos, ET.Element(item.tag, dict(item.attrib))))
+                else:
+                    extra_named += 1
             elif item.tag == DATABASE_RANGE:
                 if len(raw_db_ranges) < 1024:
-                    raw_db_ranges.append(copy.deepcopy(item))
+                    shallow = ET.Element(item.tag, dict(item.attrib))
+                    flt = item.find(filter_tag)
+                    if flt is not None:
+                        s_flt = ET.SubElement(shallow, filter_tag, dict(flt.attrib))
+                        kept = 0
+                        limit = MAX_FILTER_CRITERIA + 1
+                        for child in flt:
+                            if kept >= limit:
+                                break
+                            if child.tag == cond_tag:
+                                ET.SubElement(s_flt, cond_tag, dict(child.attrib))
+                                kept += 1
+                            elif child.tag in (and_tag, or_tag):
+                                grp = ET.SubElement(s_flt, child.tag, dict(child.attrib))
+                                for sub in child:
+                                    if kept >= limit:
+                                        break
+                                    if sub.tag == cond_tag:
+                                        ET.SubElement(grp, cond_tag, dict(sub.attrib))
+                                        kept += 1
+                                    else:
+                                        ET.SubElement(grp, sub.tag)
+                                        kept += 1
+                    raw_db_ranges.append(shallow)
+                else:
+                    has_flt = item.get(q(T, "display-filter-buttons")) == "true" or item.find(filter_tag) is not None
+                    tname = (item.get(q(T, "name")) or "").strip()
+                    if has_flt:
+                        extra_filtered_db += 1
+                    elif tname and not tname.startswith("__Anonymous_Sheet_DB__"):
+                        extra_named_db += 1
             # A cache table's own source was counted with the table.
             if item.tag in WORKBOOK_TAGS and not (cache and item.tag == TABLE_SOURCE): workbook.end(item)
-    return names, collector.styles, layout, workbook, raw_named, raw_db_ranges
+    return names, collector.styles, layout, workbook, raw_named, raw_db_ranges, extra_named, extra_filtered_db, extra_named_db
 
 
 class _SheetReader:
     """Converts the cells of one sheet as the tree reader does, emitting them to the sink in row-major order."""
-    def __init__(self, sink, context, progress, geom_collector=None, header_rows_needed=frozenset()):
+    def __init__(self, sink, context, progress, geom_collector=None, header_cols_by_row=None):
         self.sink, self.context, self.progress, self.geom_collector = sink, context, progress, geom_collector
-        self.header_rows_needed = header_rows_needed
+        self.header_cols_by_row = header_cols_by_row or {}
         self.header_cells = {}
         self.batch = []
         self.row = 1
@@ -197,11 +234,19 @@ class _SheetReader:
             require(self.template_bytes <= REPEATED_ROW_BYTES, "LIMIT",
                     f"A repeated ODS row holds more than {REPEATED_ROW_BYTES//(1024*1024)} MiB of cell input")
         for offset in range(count): self.emit({**edit, "col": col+offset})
-        if self.header_rows_needed:
-            for hr in self.header_rows_needed:
-                if self.row <= hr < self.row + self.repeats:
-                    for offset in range(count):
-                        self.header_cells[(hr, col + offset)] = str(edit.get("source", ""))
+        if self.header_cols_by_row:
+            from .sheet_tables import MAX_COLUMN_NAME_CHARS
+            src_text = str(edit.get("source", ""))
+            if len(src_text) <= MAX_COLUMN_NAME_CHARS:
+                c_end = col + count - 1
+                for hr, spans in self.header_cols_by_row.items():
+                    if self.row <= hr < self.row + self.repeats:
+                        for c1, c2 in spans:
+                            lo = max(col, c1)
+                            hi = min(c_end, c2)
+                            if lo <= hi:
+                                for c_idx in range(lo, hi + 1):
+                                    self.header_cells[(hr, c_idx)] = src_text
 
     def end_row(self):
         for offset in range(1, self.repeats if self.template else 1):
@@ -254,8 +299,11 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                 geom_collector = OdsSheetGeometryCollector(name, layout, panes_detail.get(name), sheet,
                                                            merge_budget=merge_budget, visibility=visibilities[pos], tab_color=tab_color, cell_styles=styles)
                 sheet_tables_list = [dict(t) for t in tables_by_pos.get(pos, ())]
-                header_rows = frozenset(t["r1"] for t in sheet_tables_list if t.get("header_row", True))
-                reader = _SheetReader(sink, context, progress, geom_collector, header_rows_needed=header_rows)
+                header_cols = {}
+                for _t in sheet_tables_list:
+                    if _t.get("header_row", True):
+                        header_cols.setdefault(_t["r1"], []).append((_t["c1"], _t["c2"]))
+                reader = _SheetReader(sink, context, progress, geom_collector, header_cols_by_row=header_cols)
                 frames = SheetFrames(archive, pos, name, chart_parts, sheet)
                 pane_mode = panes_detail[name][0] if name in panes_detail else None
                 features = OdsSheetFeatures(layout, mapped, pane_mode, frames.charts,
@@ -327,22 +375,26 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink, checkpoint: Callab
     with xlsx_stream.open_package(path) as archive:
         checkpoint(0, "Reading workbook")
         _check_package(archive, budget)
-        names, styles, layout, workbook, raw_named, raw_db_ranges = _survey(archive, budget, checkpoint)
+        names, styles, layout, workbook, raw_named, raw_db_ranges, extra_named, extra_filtered_db, extra_named_db = _survey(archive, budget, checkpoint)
         names = validate_sheet_names(names, xlsx_stream.LARGE_SHEETS)
         panes_detail, settings_colors, readable = read_view_settings(archive, lambda archive, name: xlsx_stream._read_whole(archive, name, budget))
         progress = xlsx_stream._Progress(checkpoint)
         conversions = ConversionReport()
         report_unreadable_settings(conversions, readable)
         from .ods_tables import parse_ods_database_ranges, parse_ods_named_item
-        from .conversion_report import WORKBOOK_FEATURE
+        from .conversion_report import SHEET_FEATURE, WORKBOOK_FEATURE
         sheet_lookup = {fold_name(n): i for i, n in enumerate(names)}
-        defined_names, seen_names, omitted_names = [], set(), 0
+        defined_names, seen_names, omitted_names = [], set(), extra_named
         for scope_pos, el in raw_named:
             rec = parse_ods_named_item(el, scope_pos, sheet_lookup, seen_names, len(defined_names))
             if rec is not None: defined_names.append(rec)
             else: omitted_names += 1
         if omitted_names:
             conversions.add(WORKBOOK_FEATURE, "omitted", "defined_names", count=omitted_names)
+        if extra_filtered_db:
+            conversions.add(SHEET_FEATURE, "omitted", "auto_filter", count=extra_filtered_db)
+        if extra_named_db:
+            conversions.add(SHEET_FEATURE, "omitted", "excel_tables", count=extra_named_db)
         tables_by_pos, af_by_pos, omitted_af_by_pos, omitted_tbl_by_pos = parse_ods_database_ranges(
             raw_db_ranges, names, defined_names, conversions,
         )
@@ -679,13 +731,13 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())
                 sh_ne = ods_named_expressions_element(
                     defined_names, names, scope_sheet=name,
-                    convert_formula=lambda f, vn=vis_names, sn=name: native_to_ods(f, None, names, defined_names=vn, sheet_tables=table_admission_map, current_sheet=sn),
+                    convert_formula=lambda f, vn=vis_names, sn=name: native_to_ods(f, report, names, defined_names=vn, sheet_tables=table_admission_map, current_sheet=sn),
                 )
                 _write_table(out, name, cells, context, progress, frames.get(name, ()), geom,
                              visible_names=vis_names, table_map=table_admission_map, sheet_named_el=sh_ne)
             wb_ne = ods_named_expressions_element(
                 defined_names, names, scope_sheet=None,
-                convert_formula=lambda f: native_to_ods(f, None, names, defined_names=wb_defined_set, sheet_tables=table_admission_map),
+                convert_formula=lambda f: native_to_ods(f, report, names, defined_names=wb_defined_set, sheet_tables=table_admission_map),
             )
             if wb_ne is not None: out.emit(_markup(wb_ne))
             db_el = ods_database_ranges_element(sheet_tables_map, auto_filters_map, names)

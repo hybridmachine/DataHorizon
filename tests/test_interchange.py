@@ -55,7 +55,11 @@ class XlsxTests(unittest.TestCase):
             with self.subTest(cell=cell), self.assertRaises(EngineError) as failure:
                 preview(fixture('<c r="B1"><v>7</v></c>'+cell))
             self.assertEqual(failure.exception.body["code"],"INVALID_SPREADSHEET")
-        for cell,category in (('<c r="A1" t="e"><v>#N/A</v></c>',"cell.error_value"),('<c r="A1"><v>9007199254740992</v></c>',"cell.number_out_of_range"),
+        # Literal error cells are imported natively without degradation.
+        err_result=preview(fixture('<c r="B1"><v>7</v></c><c r="A1" t="e"><v>#N/A</v></c>'))
+        self.assertTrue(err_result["can_import"]); self.assertEqual(err_result["issues"],[]); self.assertEqual(err_result["report_entries"],[])
+        self.assertIn((1,1,"error","#N/A"),[(c["row"],c["col"],c["kind"],c["source"]) for c in err_result["cells"]])
+        for cell,category in (('<c r="A1"><v>9007199254740992</v></c>',"cell.number_out_of_range"),
                               ('<c r="A1"><v>NaN</v></c>',"cell.number_out_of_range")):
             with self.subTest(cell=cell):
                 result=preview(fixture('<c r="B1"><v>7</v></c>'+cell))
