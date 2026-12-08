@@ -206,6 +206,109 @@ class FormulaReachRestSdkCliTests(unittest.TestCase):
             self.assertEqual(cat3["tables"], [])
             self.assertEqual(cat3["auto_filters"], [])
 
+    def test_pr8a_b_review_regressions(self):
+        from datahorizon.client import APIError
+        from datahorizon.service import openapi
+
+        # 1. OpenAPI: table_id/auto_filter only on ListRequest/ListValuesRequest/ListExportRequest (not RecordRequest/ListJobRequest)
+        spec = openapi()
+        schemas = spec["components"]["schemas"]
+        for name in ("ListRequest", "ListValuesRequest", "ListExportRequest"):
+            self.assertIn("table_id", schemas[name]["properties"])
+            self.assertIn("auto_filter", schemas[name]["properties"])
+        self.assertNotIn("table_id", schemas["RecordRequest"]["properties"])
+        self.assertNotIn("auto_filter", schemas["RecordRequest"]["properties"])
+        self.assertNotIn("table_id", schemas["ListJobRequest"]["properties"])
+        self.assertEqual(schemas["ListRequest"]["properties"]["filters"]["maxItems"], 64)
+        self.assertEqual(schemas["SheetTableDeleteOperation"]["anyOf"], [{"required": ["table_id"]}, {"required": ["name"]}])
+
+        with LocalService() as client:
+            with client.open(self.path, create=True) as book:
+                book.apply("sheet_add", name="Sheet2")
+                book.apply("edit", "Sheet2", cells=[
+                    {"row": 1, "col": 1, "source": "K"},
+                    {"row": 1, "col": 2, "source": "V"},
+                    {"row": 2, "col": 1, "source": "A"},
+                    {"row": 2, "col": 2, "source": "5"},
+                    {"row": 3, "col": 1, "source": "B"},
+                    {"row": 3, "col": 2, "source": "10"},
+                ])
+                # 2. SDK save_sheet_table update by table_id on non-Sheet1 & style=None clearing
+                tid = book.save_sheet_table(
+                    "S2Table", sheet="Sheet2", r1=1, c1=1, r2=3, c2=2,
+                    style={"name": "TableStyleMedium2", "show_row_stripes": True},
+                    filters=[{"col": 2, "op": ">", "value": i} for i in range(10)],
+                )["table_id"]
+                book.save_sheet_table("S2Renamed", table_id=tid, style=None)
+                tbl = book.sheet_tables(table_id=tid)["tables"][0]
+                self.assertEqual(tbl["name"], "S2Renamed")
+                self.assertNotIn("style", tbl)
+
+                # 3. _resolve_list_args supports >8 filters from saved table (10 filters -> 0 rows > 9? wait: V=10 > 9 -> 1 row!)
+                proj = book.list_values(table_id=tid)
+                self.assertEqual(len(proj["rows"]), 2)  # header + row 3 (V=10 > 9)
+                self.assertEqual(proj["rows"][1][0]["value"], "B")
+
+                # 4. 1-row totals-only table returns 0 data rows (does not project totals row as data)
+                book.apply("edit", "Sheet2", cells=[{"row": 10, "col": 1, "source": "Total"}])
+                tot_tid = book.save_sheet_table("TotOnly", sheet="Sheet2", r1=10, c1=1, r2=10, c2=1, header_row=False, totals_row=True)["table_id"]
+                tot_proj = client.request(book.base + "/list", {"table_id": tot_tid})
+                self.assertEqual((tot_proj["rows"], tot_proj["matching"], tot_proj["total"]), ([], 0, 0))
+
+                # 5. _resolve_list_args strict validation: non-bool auto_filter, wrong sheet, conflicting r1/header
+                for bad_body in (
+                    {"sheet": "Sheet2", "auto_filter": "false"},
+                    {"table_id": None, "r1": 1, "c1": 1, "r2": 2, "c2": 1},
+                    {"sheet": "Sheet1", "table_id": tid},
+                    {"table_id": tid, "r1": 1},
+                    {"table_id": tid, "header": False},
+                ):
+                    with self.assertRaises(APIError) as exc:
+                        client.request(book.base + "/list", bad_body)
+                    self.assertEqual(exc.exception.status, 400, bad_body)
+
+                # 6. sheet_tables.read rejects non-string name/table_id and applies both when provided
+                with self.assertRaises(APIError) as exc:
+                    client.request(book.base + "/sheet-tables", {"expected_state": book.state, "name": None})
+                self.assertEqual(exc.exception.status, 400)
+                with self.assertRaises(APIError) as exc:
+                    client.request(book.base + "/sheet-tables", {"expected_state": book.state, "table_id": tid, "name": "Wrong"})
+                self.assertEqual(exc.exception.status, 404)
+
+                # 7. SDK names(scope_sheet=None) filters workbook-only; save_name clears comment/base_row/base_col/scope_sheet
+                nid_wb = book.save_name("WbOnly", kind="expression", formula="=1")["name_id"]
+                nid_s2 = book.save_name(
+                    "S2Scoped", kind="expression", formula="=A1",
+                    scope_sheet="Sheet2", comment="note", base_sheet="Sheet2", base_row=5, base_col=3,
+                )["name_id"]
+                wb_only = book.names(scope_sheet=None)["names"]
+                self.assertEqual([n["id"] for n in wb_only], [nid_wb])
+                book.save_name("S2Scoped", name_id=nid_s2, scope_sheet=None, comment=None, base_sheet=None, base_row=None, base_col=None)
+                updated = book.names("S2Scoped")["names"][0]
+                self.assertIsNone(updated["scope_sheet_id"])
+                self.assertIsNone(updated.get("comment"))
+                self.assertIsNone(updated.get("base_row"))
+                self.assertIsNone(updated.get("base_col"))
+
+                # 8. name_delete rejects extra name_save fields
+                with self.assertRaises(APIError) as exc:
+                    book.apply("name_delete", name_id=nid_wb, formula="=2")
+                self.assertEqual(exc.exception.status, 400)
+
+                # 9. sheet_table_delete validates sheet match
+                with self.assertRaises(APIError) as exc:
+                    book.delete_sheet_table(table_id=tid, sheet="Sheet1")
+                self.assertEqual(exc.exception.status, 400)
+
+            # 10. CLI: set --kind error, names --no-hidden / --base-row, sheet-table-save --no-totals-row on non-Sheet1
+            self._run_cli("set", "E1", "#N/A", "--kind", "error", "--sheet", "Sheet2", client=client)
+            self._run_cli("sheet-table-save", "--table-id", tot_tid, "--no-totals-row", "--header-row", client=client)
+            tot_after = self._run_cli("sheet-tables", "--table-id", tot_tid, client=client)["tables"][0]
+            self.assertEqual((tot_after["header_row"], tot_after["totals_row"]), (True, False))
+            self._run_cli("names", "save", nid_s2, "--name", "S2Scoped", "--hidden", "--base-sheet", "Sheet2", "--base-row", "2", "--base-col", "2", client=client)
+            self._run_cli("names", "save", nid_s2, "--name", "S2Scoped", "--no-hidden", client=client)
+            self.assertFalse(self._run_cli("names", "read", "--name", "S2Scoped", client=client)["names"][0]["hidden"])
+
 
 if __name__ == "__main__":
     unittest.main()

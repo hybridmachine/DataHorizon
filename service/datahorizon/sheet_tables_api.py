@@ -28,7 +28,7 @@ def install(schemas, actions):
     schemas["SheetTableFilter"] = {
         "type": "object",
         "additionalProperties": False,
-        "required": ["col", "op", "value"],
+        "required": ["col", "op"],
         "properties": {
             "col": col,
             "op": {"type": "string", "enum": sorted(FILTER_OPS)},
@@ -43,15 +43,15 @@ def install(schemas, actions):
         "properties": {
             "name": {"type": "string", "minLength": 1, "maxLength": MAX_COLUMN_NAME_CHARS},
             "totals_function": {"type": "string", "nullable": True, "enum": [*sorted(TOTALS_FUNCTIONS), None]},
-            "totals_formula": {"type": "string", "nullable": True, "maxLength": MAX_COLUMN_FORMULA_BYTES},
-            "calculated_formula": {"type": "string", "nullable": True, "maxLength": MAX_COLUMN_FORMULA_BYTES},
+            "totals_formula": {"type": "string", "nullable": True, "minLength": 2, "maxLength": MAX_COLUMN_FORMULA_BYTES},
+            "calculated_formula": {"type": "string", "nullable": True, "minLength": 2, "maxLength": MAX_COLUMN_FORMULA_BYTES},
         },
     }
     schemas["SheetTableStyle"] = {
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "name": {"type": "string", "nullable": True, "maxLength": MAX_STYLE_NAME_CHARS},
+            "name": {"type": "string", "nullable": True, "minLength": 1, "maxLength": MAX_STYLE_NAME_CHARS},
             "show_first_column": {"type": "boolean"},
             "show_last_column": {"type": "boolean"},
             "show_row_stripes": {"type": "boolean"},
@@ -75,7 +75,7 @@ def install(schemas, actions):
             "columns": {"type": "array", "minItems": 1, "maxItems": MAX_COLS, "items": {"$ref": "#/components/schemas/SheetTableColumn"}},
             "auto_filter": {"type": "boolean"},
             "filters": {"type": "array", "maxItems": MAX_FILTER_CRITERIA, "items": {"$ref": "#/components/schemas/SheetTableFilter"}},
-            "style": {"$ref": "#/components/schemas/SheetTableStyle"},
+            "style": {"oneOf": [{"$ref": "#/components/schemas/SheetTableStyle"}, {"type": "null"}]},
         },
     }
     schemas["AutoFilter"] = {
@@ -135,7 +135,7 @@ def install(schemas, actions):
             "columns": {"type": "array", "minItems": 1, "maxItems": MAX_COLS, "items": column_input, "description": "Optional on create (derived from header row cells when omitted)"},
             "auto_filter": {"type": "boolean", "default": True},
             "filters": {"type": "array", "maxItems": MAX_FILTER_CRITERIA, "items": {"$ref": "#/components/schemas/SheetTableFilter"}},
-            "style": {"$ref": "#/components/schemas/SheetTableStyle"},
+            "style": {"oneOf": [{"$ref": "#/components/schemas/SheetTableStyle"}, {"type": "null"}]},
         },
         {"sheet": "Sheet1", "name": "Sales", "r1": 1, "c1": 1, "r2": 10, "c2": 4, "header_row": True},
     )
@@ -171,14 +171,22 @@ def install(schemas, actions):
         auto_filter={"type": "object", "description": "Standalone AutoFilter set by this operation"},
     )
 
-    # Extend ListRequest / ListValuesRequest to optionally target a sheet_table or standalone auto_filter directly.
+
+def install_list_extensions(schemas):
+    """Add table_id / auto_filter projection fields strictly to ListRequest / ListValuesRequest / ListExportRequest."""
     extra_list = {
-        "table_id": {**table_id, "description": "Optional sheet_table UUID to project directly (fills r1..c2, header, and default filters)"},
-        "auto_filter": {"type": "boolean", "description": "When true, project the sheet's standalone AutoFilter directly"},
+        "table_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Optional sheet_table UUID to project directly (fills r1..c2, header, and default filters)",
+        },
+        "auto_filter": {
+            "type": "boolean",
+            "description": "When true, project the sheet's standalone AutoFilter directly",
+        },
     }
-    if "ListRequest" in schemas:
-        schemas["ListRequest"]["properties"].update(extra_list)
-    if "ListValuesRequest" in schemas:
-        schemas["ListValuesRequest"]["properties"].update(extra_list)
-    if "ListExportRequest" in schemas:
-        schemas["ListExportRequest"]["properties"].update(extra_list)
+    for name in ("ListRequest", "ListValuesRequest", "ListExportRequest"):
+        if name in schemas:
+            schemas[name]["properties"].update(extra_list)
+    if "SheetTableDeleteOperation" in schemas:
+        schemas["SheetTableDeleteOperation"]["anyOf"] = [{"required": ["table_id"]}, {"required": ["name"]}]

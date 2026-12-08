@@ -415,10 +415,8 @@ def openapi():
         "FindRequest":{"type":"object","required":["needle"],"properties":{"sheet":sheet,**rectangle,**search,"offset":{"type":"integer","minimum":0,"maximum":MAX_CELLS,"default":0},"limit":{"type":"integer","minimum":1,"maximum":500,"default":500},"expected_state":{"type":"string","minLength":1}},"description":"Row-major pages of up to 500 matches, previews up to 256 characters; count is over the full bounded scope. Later pages require expected_state from the initial response; any supplied state must match the same input snapshot. Each page re-evaluates the bounded search; no result cache, retained transaction or hooks. Two seconds, 10,000 source cells and 8 MiB matched data.","example":{"sheet":"Sheet1","r2":10,"c2":4,"needle":"Pen"}},
         "CsvExportRequest":{"type":"object","properties":{"sheet":sheet,**rectangle},"example":{"sheet":"Sheet1","r2":10,"c2":4}},
         "ListRequest":{"type":"object","properties":{"sheet":sheet,**rectangle,"header":{"type":"boolean","default":False},
-            "table_id":{"type":"string","format":"uuid","description":"Optional sheet_table UUID to project directly"},
-            "auto_filter":{"type":"boolean","description":"When true, project the sheet's standalone AutoFilter directly"},
             "sort":{"type":"array","maxItems":8,"items":{"type":"object","required":["col"],"properties":{"col":col,"descending":{"type":"boolean","default":False}}}},
-            "filters":{"type":"array","maxItems":8,"items":{"type":"object","required":["col","op"],"properties":{"col":col,"op":{"type":"string","enum":["=","<>",">","<",">=","<=","contains"]},"value":scalar,"value_kind":{"type":"string","enum":["date","time","datetime"]}}}}},
+            "filters":{"type":"array","maxItems":64,"items":{"type":"object","required":["col","op"],"properties":{"col":col,"op":{"type":"string","enum":["=","<>",">","<",">=","<=","contains"]},"value":scalar,"value_kind":{"type":"string","enum":["date","time","datetime"]}}}}},
             "example":{"sheet":"Sheet1","r2":10,"c2":4,"header":True,"sort":[{"col":2,"descending":True}]}}
     })
     schemas["ListValuesRequest"]={"type":"object","required":["expected_state"],"properties":{**schemas["ListRequest"]["properties"],
@@ -450,6 +448,8 @@ def openapi():
         'description':"XLSX date/time serial import mode: 'native' (default) converts date/time-formatted serials to ISO Temporal values using the workbook's 1900/1904 epoch; 'serial' keeps raw numbers formatted by the code. Elapsed formats always stay numeric. ODS accepts only 'native'."}
     from .job_api import install as install_job_schemas,request_schema as job_request_schema
     install_job_schemas(schemas)
+    from .sheet_tables_api import install_list_extensions as install_sheet_table_list_extensions
+    install_sheet_table_list_extensions(schemas)
     upload_id={"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}
     upload_example=b"PK example bytes"
     schemas["UploadReceipt"]={"type":"object","required":["upload_id","bytes","sha256"],"additionalProperties":False,"properties":{

@@ -332,19 +332,22 @@ def main():
     names=commands.add_parser('names',help='Inspect/manage defined names (workbook/sheet-scoped, range/expression); save accepts flags or JSON from stdin; delete takes name_id')
     names.add_argument('names_action',choices=['read','save','delete']);names.add_argument('name_id',nargs='?')
     names.add_argument('--name');names.add_argument('--reference');names.add_argument('--formula');names.add_argument('--kind',choices=['range','expression'])
-    names.add_argument('--scope-sheet');names.add_argument('--hidden',action='store_true',default=None);names.add_argument('--comment')
+    names.add_argument('--scope-sheet');names.add_argument('--hidden',action=argparse.BooleanOptionalAction,default=None);names.add_argument('--comment')
+    names.add_argument('--base-sheet');names.add_argument('--base-row',type=int);names.add_argument('--base-col',type=int)
     names.add_argument('--exclude-hidden',action='store_true')
     stables_cmd=commands.add_parser('sheet-tables',help='Inspect native Excel sheet tables and standalone AutoFilters')
     stables_cmd.add_argument('--sheet');stables_cmd.add_argument('--name');stables_cmd.add_argument('--table-id')
     stsave_cmd=commands.add_parser('sheet-table-save',help='Create, update, or rename a native Excel sheet table')
-    stsave_cmd.add_argument('--table-id');stsave_cmd.add_argument('--sheet',default='Sheet1');stsave_cmd.add_argument('--name')
+    stsave_cmd.add_argument('--table-id');stsave_cmd.add_argument('--sheet',default=None);stsave_cmd.add_argument('--name')
     stsave_cmd.add_argument('--range',help='1-based A1 range such as A1:D10')
-    stsave_cmd.add_argument('--no-header',action='store_true');stsave_cmd.add_argument('--totals-row',action='store_true')
-    stsave_cmd.add_argument('--no-auto-filter',action='store_true')
+    stsave_cmd.add_argument('--header-row',action=argparse.BooleanOptionalAction,default=None)
+    stsave_cmd.add_argument('--no-header',dest='header_row',action='store_false')
+    stsave_cmd.add_argument('--totals-row',action=argparse.BooleanOptionalAction,default=None)
+    stsave_cmd.add_argument('--auto-filter',action=argparse.BooleanOptionalAction,default=None)
     stsave_cmd.add_argument('--columns-json');stsave_cmd.add_argument('--filters-json');stsave_cmd.add_argument('--style-json')
     stsave_cmd.add_argument('--json-stdin',action='store_true',help='Read complete sheet_table_save payload from stdin')
     stdel_cmd=commands.add_parser('sheet-table-delete',help='Delete a native Excel sheet table by --table-id or --name')
-    stdel_cmd.add_argument('--table-id');stdel_cmd.add_argument('--name');stdel_cmd.add_argument('--sheet',default='Sheet1')
+    stdel_cmd.add_argument('--table-id');stdel_cmd.add_argument('--name');stdel_cmd.add_argument('--sheet',default=None)
     afset_cmd=commands.add_parser('auto-filter-set',help='Set or update a standalone worksheet AutoFilter (A1:D20)')
     afset_cmd.add_argument('range');afset_cmd.add_argument('--sheet',default='Sheet1');afset_cmd.add_argument('--filters-json')
     afclr_cmd=commands.add_parser('auto-filter-clear',help='Clear the standalone worksheet AutoFilter on a sheet')
@@ -423,7 +426,7 @@ def main():
     write = commands.add_parser("set")
     write.add_argument("address")
     write.add_argument("source")
-    write.add_argument("--kind", default="auto", choices=["auto", "text", "number", "boolean", "null", "date", "time", "datetime"])
+    write.add_argument("--kind", default="auto", choices=["auto", "text", "number", "boolean", "null", "date", "time", "datetime", "error"])
     write.add_argument("--sheet", default="Sheet1")
     write.add_argument("--locale",choices=["invariant","en_US","de_DE","fr_FR"])
     write.add_argument("--timezone-policy",choices=["reject","utc"],default="reject")
@@ -597,15 +600,29 @@ def main():
                             result=book.delete_module(args.module,fingerprint=args.fingerprint)
                     elif args.command=='names':
                         if args.names_action=='read':
-                            result=book.names(args.name,scope_sheet=args.scope_sheet,include_hidden=not args.exclude_hidden)
+                            read_kw={'include_hidden':not args.exclude_hidden}
+                            if args.scope_sheet is not None:read_kw['scope_sheet']=args.scope_sheet
+                            result=book.names(args.name,**read_kw)
                         elif args.names_action=='save':
-                            if any(v is not None for v in (args.name,args.reference,args.formula,args.kind,args.scope_sheet,args.hidden,args.comment)):
-                                result=book.save_name(
-                                    args.name,args.reference,name_id=args.name_id,kind=args.kind,formula=args.formula,
-                                    scope_sheet=args.scope_sheet,hidden=args.hidden,comment=args.comment,
-                                )
+                            flag_values=(args.name,args.reference,args.formula,args.kind,args.scope_sheet,args.hidden,args.comment,args.base_sheet,args.base_row,args.base_col)
+                            if any(v is not None for v in flag_values):
+                                save_kw={}
+                                if args.name_id is not None:save_kw['name_id']=args.name_id
+                                if args.kind is not None:save_kw['kind']=args.kind
+                                if args.formula is not None:save_kw['formula']=args.formula
+                                if args.scope_sheet is not None:save_kw['scope_sheet']=args.scope_sheet
+                                if args.hidden is not None:save_kw['hidden']=args.hidden
+                                if args.comment is not None:save_kw['comment']=args.comment
+                                if args.base_sheet is not None:save_kw['base_sheet']=args.base_sheet
+                                if args.base_row is not None:save_kw['base_row']=args.base_row
+                                if args.base_col is not None:save_kw['base_col']=args.base_col
+                                result=book.save_name(args.name,args.reference,**save_kw)
                             else:
-                                result=book.save_name(**json.load(sys.stdin))
+                                options=json.load(sys.stdin)
+                                if not isinstance(options,dict):raise ValueError('names save stdin payload must be a JSON object')
+                                options.pop('action',None)
+                                if args.name_id:options['name_id']=args.name_id
+                                result=book.save_name(**options)
                         else:
                             if not args.name_id:raise ValueError('names delete requires the name id')
                             result=book.delete_name(args.name_id)
@@ -613,14 +630,19 @@ def main():
                         result=book.sheet_tables(args.sheet,table_id=args.table_id,name=args.name)
                     elif args.command=='sheet-table-save':
                         if args.json_stdin:
-                            result=book.save_sheet_table(**json.load(sys.stdin))
+                            other_flags=(args.table_id,args.sheet,args.name,args.range,args.header_row,args.totals_row,args.auto_filter,args.columns_json,args.filters_json,args.style_json)
+                            if any(v is not None for v in other_flags):raise ValueError('--json-stdin cannot be combined with other sheet-table-save flags')
+                            options=json.load(sys.stdin)
+                            if not isinstance(options,dict):raise ValueError('sheet-table-save --json-stdin payload must be a JSON object')
+                            options.pop('action',None)
+                            result=book.save_sheet_table(**options)
                         else:
                             opts={}
                             if args.range:
                                 opts['r1'],opts['c1'],opts['r2'],opts['c2']=st_range
-                            if args.no_header:opts['header_row']=False
-                            if args.totals_row:opts['totals_row']=True
-                            if args.no_auto_filter:opts['auto_filter']=False
+                            if args.header_row is not None:opts['header_row']=args.header_row
+                            if args.totals_row is not None:opts['totals_row']=args.totals_row
+                            if args.auto_filter is not None:opts['auto_filter']=args.auto_filter
                             if args.columns_json is not None:opts['columns']=json.loads(args.columns_json)
                             if args.filters_json is not None:opts['filters']=json.loads(args.filters_json)
                             if args.style_json is not None:opts['style']=json.loads(args.style_json)

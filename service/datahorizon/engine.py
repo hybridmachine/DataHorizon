@@ -4160,8 +4160,8 @@ class Workbook(CellReader):
     def _list_rows(self, sheet, args, calc, deadline):
         r1, c1, r2, c2 = rectangle(args)
         criteria, keys = args.get("filters", []), args.get("sort", [])
-        require(isinstance(criteria, list) and len(criteria) <= 8 and isinstance(keys, list) and len(keys) <= 8,
-                "INVALID_ARGUMENT", "At most eight filters and sort keys are supported")
+        require(isinstance(criteria, list) and len(criteria) <= 64 and isinstance(keys, list) and len(keys) <= 8,
+                "INVALID_ARGUMENT", "At most 64 filters and eight sort keys are supported")
         require(all(isinstance(item,dict) for item in criteria+keys),"INVALID_ARGUMENT","Each filter and sort key must be an object")
         for criterion in criteria:
             integer(criterion.get("col"), c1, c2, "filter column")
@@ -4213,6 +4213,10 @@ class Workbook(CellReader):
                     ">": lambda: left > right, "<": lambda: left < right,
                     ">=": lambda: left >= right, "<=": lambda: left <= right}[op]()
 
+        if args.get("_empty_table_rows"):
+            out_rows = [r1] if args.get("header") else []
+            return {"rows": out_rows, "matching": 0, "total": 0, "state": self.state(),
+                    "scope": [r1, c1, r2, c2], "semantics": "presentation_only; edits target original row coordinates"}
         for row in range(first, r2+1):
             require(time.monotonic()<=deadline,"TIMEOUT","List evaluation exceeded its time budget")
             if all(accepts(row, criterion) for criterion in criteria):
@@ -4245,21 +4249,33 @@ class Workbook(CellReader):
 
     def _resolve_list_args(self, sheet, args):
         """Resolve optional ``table_id`` or ``auto_filter=True`` onto explicit list coordinates and defaults."""
+        has_af = "auto_filter" in args
+        af_flag = boolean(args["auto_filter"], "auto_filter") if has_af else False
         if "table_id" in args:
-            require(not args.get("auto_filter"), "INVALID_ARGUMENT", "Specify either table_id or auto_filter, not both")
+            require(isinstance(args["table_id"], str) and bool(args["table_id"]), "INVALID_ARGUMENT", "table_id must be a non-empty UUID string")
+            require(not af_flag, "INVALID_ARGUMENT", "Specify either table_id or auto_filter, not both")
+            for conflict in ("r1", "c1", "r2", "c2", "header"):
+                require(conflict not in args, "INVALID_ARGUMENT", f"Cannot combine {conflict} with table_id")
             from . import sheet_tables
             found = next(((s, p) for s, tid, p in sheet_tables.tables(self.db) if tid == args["table_id"]), None)
             require(found is not None, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
             tsid, tbl = found
-            r2 = tbl["r2"] - (1 if tbl.get("totals_row", False) else 0)
+            if "sheet" in args and args["sheet"] is not None:
+                require(self.sheet(args["sheet"]) == tsid, "INVALID_ARGUMENT", "table_id does not belong to the specified sheet")
+            has_header = bool(tbl.get("header_row", True))
+            data_r2 = tbl["r2"] - (1 if tbl.get("totals_row", False) else 0)
+            empty_table = data_r2 < (tbl["r1"] + int(has_header))
             resolved = {
-                "r1": tbl["r1"], "c1": tbl["c1"], "r2": max(tbl["r1"], r2), "c2": tbl["c2"],
-                "header": bool(tbl.get("header_row", True)),
+                "r1": tbl["r1"], "c1": tbl["c1"], "r2": max(tbl["r1"], data_r2), "c2": tbl["c2"],
+                "header": has_header,
                 "filters": args["filters"] if "filters" in args else list(tbl.get("filters", ())),
-                **{k: v for k, v in args.items() if k not in ("table_id", "auto_filter", "filters", "r1", "c1", "r2", "c2", "header")},
+                **({"_empty_table_rows": True} if empty_table else {}),
+                **{k: v for k, v in args.items() if k not in ("table_id", "auto_filter", "filters", "r1", "c1", "r2", "c2", "header", "sheet")},
             }
             return tsid, resolved
-        if args.get("auto_filter"):
+        if af_flag:
+            for conflict in ("r1", "c1", "r2", "c2"):
+                require(conflict not in args, "INVALID_ARGUMENT", f"Cannot combine {conflict} with auto_filter")
             from . import sheet_tables
             sid = self.sheet(sheet)
             found = sheet_tables.auto_filters(self.db, sid)
@@ -4269,7 +4285,7 @@ class Workbook(CellReader):
                 "r1": af["r1"], "c1": af["c1"], "r2": af["r2"], "c2": af["c2"],
                 "header": args.get("header", True),
                 "filters": args["filters"] if "filters" in args else list(af.get("filters", ())),
-                **{k: v for k, v in args.items() if k not in ("table_id", "auto_filter", "filters", "r1", "c1", "r2", "c2", "header")},
+                **{k: v for k, v in args.items() if k not in ("table_id", "auto_filter", "filters", "r1", "c1", "r2", "c2", "header", "sheet")},
             }
             return sid, resolved
         return self.sheet(sheet), args
