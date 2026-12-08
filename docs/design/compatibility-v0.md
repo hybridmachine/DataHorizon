@@ -77,13 +77,14 @@ rollback boundary for trusted Python. Custom worksheet functions, package
 installation and durable external-effect execution remain separate increments.
 
 Native v6 adds workbook names and event bindings; see the
-[workspace guide](python-workspace-guide.md). Both are native-only. Names
-resolve in Python, binding scopes and the address box, not in formulas. CSV
-carries neither. XLSX and ODS exports, at workbook or selection scope, omit them
-and list each name and binding in the report as a native-only omission; a
-selection CSV export's report lists them the same way. Table, query,
-declared-list and list-view value exports do not list them. XLSX/ODS import
-does not create names or bindings. Names that look like R1C1 references
+[workspace guide](python-workspace-guide.md). Event bindings remain native-only
+(omitted from CSV/XLSX/ODS exports and listed in the report as native-only
+omissions). Starting with Increment 8a (native format v13; see below), defined
+names resolve directly in formulas as well as Python, binding scopes, and the
+address box, and round-trip cleanly with XLSX `<definedNames>` and ODS
+`<table:named-expressions>` at workbook scope (selection-scope and CSV exports
+still list workbook names as omitted). Table, query, declared-list and list-view
+value exports do not list names or bindings. Names that look like R1C1 references
 (`R1C1`, `R2`, `C3`) cannot be created, so a later formula or interchange
 mapping cannot confuse them with cell references.
 
@@ -231,8 +232,43 @@ This tier supersedes the earlier baseline limitations in this section as follows
   `contents`/`type`), unconditional Unicode fullwidth/halfwidth `ASC`/`DBCS`,
   Python stdlib `re` for `REGEX*`, pure-Python Holt-Winters AAA for
   `FORECAST.ETS*`, manually hidden rows wired into `SUBTOTAL` (`101–111`) and
-  `AGGREGATE` (options `1, 3, 5, 7`) in Increment 2 (AutoFilter exclusion
-  deferred to Increment 8a), and clickable `HYPERLINK` deferred to Increment 5.
+  `AGGREGATE` (options `1, 3, 5, 7`) in Increment 2 (AutoFilter row exclusion
+  in `SUBTOTAL`/`AGGREGATE` remains deferred), and clickable `HYPERLINK`
+  deferred to Increment 5.
+
+### Excel Fidelity Increment 8a — Formula Reach update (December 8, 2026)
+
+Increment 8a ([plan](excel-fidelity-increment-8a-plan.md), [native format v13](native-format-v1.md#formula-reach-error-literals-extended-defined-names-excel-tables--autofilter-format-v13))
+closes the formula-reach gaps left open above while keeping legacy multi-cell CSE
+array formulas (`t="array"`) and M365 `xl/metadata.xml` (`XLDAPR`) deferred to
+Increment 8b and external workbook links as a non-goal:
+
+- **Native error-literal cells (`cells.kind = "error"`):** All 9 canonical Excel
+  error values (`#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`,
+  `#SPILL!`, `#CALC!`) can be entered directly, stored natively, evaluated through
+  `ISERROR`/`ISNA`/`ERROR.TYPE`/`IFERROR`/`IFNA`, and round-tripped cleanly via
+  XLSX `<c t="e">` and ODS `calcext:value-type="error"`.
+- **Workbook- and sheet-scoped defined names in formulas:** Extends
+  `dh_relational(kind='name')` to up to `1,024` workbook- or sheet-scoped range,
+  constant, formula, relative, and `LAMBDA` names usable directly in formulas
+  (with sheet-scope shadowing and cycle detection), maintained across structural
+  edits (`bounded` and `large_structure.py`), and round-tripped via XLSX
+  `<definedNames>` and ODS `<table:named-expressions>`.
+- **Excel tables, AutoFilter & ECMA-376 structured references:** Stores up to
+  `256` Excel tables per workbook (`dh_objects(sheet_table)`) and per-sheet
+  standalone AutoFilters (`dh_objects(auto_filter)`), evaluates ECMA-376 §18.2.3
+  structured references (`Table[Col]`, `Table[@Col]`, `[@Col]`, `[#All]`,
+  `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, column spans), rewrites
+  formulas atomically on table/column rename, wires `table_id` / `auto_filter`
+  into list projections, and round-trips via XLSX `xl/tables/table*.xml` /
+  `<autoFilter>` and ODS `<table:database-ranges>` (translating structured
+  references to A1 ranges on ODS export).
+- **Formula admission & `CALCULATION_VERSION = 10`:** Admits defined names,
+  callable `LAMBDA` names, valid structured references, 3D sheet spans with
+  present endpoints, whole-row/column references, and inline array constants on
+  XLSX/ODS import (`ImportStage` v5); extends `sheets_digest` to cover defined
+  names and sheet tables so direct SQLite edits invalidate cached calculations
+  reliably.
 
 ## Import and export
 
@@ -401,7 +437,9 @@ current, error-free value in every cell; its `CALCULATION_ERROR` names the
 first 100 blocking cells (`cells`, `blocked_count`).
 
 **Formats.** Transitional and strict (ISO/IEC 29500 strict namespaces) XLSX and
-ODS 1.3. Error-valued cells import as Text and are reported as converted.
+ODS 1.3. The 9 canonical Excel error-literal cells (`#NULL!`..`#CALC!`) import
+and export natively as `cells.kind = "error"`; only unrecognized error tokens
+convert to Text and report `cell.error_value`.
 Formulas are read with a lenient reference scanner, so references inside
 formulas DataHorizon cannot evaluate are still maintained by structural edits;
 a formula the scanner cannot read becomes the `unmaintained` kind (native format
@@ -457,8 +495,9 @@ end of their sheet.
 | `formula.*` | A formula kept unevaluable, replaced by its cache or skipped: `unsupported_function`, `name`, `missing_sheet`, `external_reference`, `unsupported_reference`, `syntax`, `unsupported_syntax`, `array`, `data_table`, `untranslatable`, `unmaintained` (export), `cache_omitted` and `display_not_evaluated` (large export) |
 | `style.*` | Formatting outside the native style tier: `number_format`, `font`, `fill`, `border`, `alignment`, `named_style` |
 | `sheet.geometry` | A sheet-geometry conversion, clamp, or skipped invalid/over-cap item during import: `row_height_clamped`, `column_width_clamped`, `frozen_panes_clamped`, `very_hidden_sheet`, `all_sheets_hidden`, `invalid_merge_range`, `overlapping_merge_range`, `merges_limit_exceeded`, `size_ranges_limit_exceeded`, `hidden_ranges_limit_exceeded` |
-| `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks`, `comments`, `excel_tables`, `auto_filter`, `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
-| `workbook.feature` | A workbook feature or package part not imported: `defined_names`, `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `rich_text` and others |
+| `sheet.auto_filter` | An AutoFilter criterion or predicate approximated on import (unsupported OOXML `top10`/`dynamicFilter`/`colorFilter`/`iconFilter`, `sortState`, multi-value or OR criteria, or > 64 criteria) |
+| `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks`, `comments`, `excel_tables` (only when invalid/over-cap), `auto_filter` (only when omitted/unparseable/over-cap), `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
+| `workbook.feature` | A workbook feature or package part not imported: `defined_names` (only when invalid/colliding/over-cap), `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `rich_text` and others |
 | `chart.*` | A chart converted or skipped on import: `chart.converted` and `chart.skipped`, see [Charts](#charts) |
 | `report.truncated` | Further distinct entries beyond 200, counted but not itemized |
 

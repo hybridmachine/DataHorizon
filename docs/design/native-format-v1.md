@@ -1,4 +1,4 @@
-# Development native formats v1 through v12
+# Development native formats v1 through v13
 
 ## Sheet geometry format v10
 
@@ -672,3 +672,30 @@ Excel Fidelity Increment 4 introduces native format version `12` with **zero DDL
 - Text-only custom formats (e.g. `@` or `""@`) trigger text-format entry semantics on `kind="auto"` edits just like `format: "text"`.
 - Direct SQLite reads and writes remain callback-free; `PRAGMA integrity_check` and full style validation enforce the v12 contract on open and external refresh.
 - See [excel-fidelity-increment-4-plan.md](excel-fidelity-increment-4-plan.md) and [excel-fidelity-4-capacity.json](evidence/excel-fidelity-4-capacity.json) for full contracts and measured bounds.
+
+## Formula reach: error literals, extended defined names, Excel tables & AutoFilter (format v13)
+
+Excel Fidelity Increment 8a introduces native format version `13` with **zero DDL changes**, reusing `cells.kind`, `dh_relational(kind='name')`, and `dh_objects(namespace='sheet_table' | 'auto_filter')`, alongside `CALCULATION_VERSION = 10`. Workbooks at v1–v12 auto-upgrade transactionally to v13 on the first managed write of an error-literal cell (`kind='error'`), an extended v13 defined-name field (`kind='expression'`, `scope_sheet_id`, `comment`, `hidden`, `base_*`, `> 256` names, or v13 ASCII identifiers up to `255` chars / containing `.` or `\`), a `sheet_table` object, or a standalone `auto_filter` object; Undo never downgrades `format_version`. Workbooks at `< v13` containing any v13 feature are rejected (`409 FORMAT_VERSION` / `INVALID_FORMAT`) on open/copy/refresh without silent repair.
+
+### Error-literal cells (`cells.kind = 'error'`)
+
+- Allowed `source` values are the 9 canonical Excel error codes: `#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`, `#SPILL!`, `#CALC!`.
+- On `kind="auto"` input, typing any of the 9 literals (unless the effective number format is text-only) stores `kind="error"` verbatim (case-normalized to canonical uppercase) without requiring a leading `=`.
+- Evaluates to the corresponding spreadsheet `FormulaError` so `ISERROR`, `ISNA`, `ERROR.TYPE`, `IFERROR`, `IFNA`, and formula propagation behave identically to Excel.
+
+### Extended defined names (`dh_relational`, `kind = 'name'`)
+
+- Workbook-wide cap increases from `256` (v6–v12) to `1,024` names (`MAX_NAMES = 1_024`) at v13.
+- Supports `kind: "range" | "expression"` (default `"range"` when omitted on pre-v13 payloads).
+- Optional fields: `scope_sheet_id` (`null` for workbook scope, sheet UUID for sheet scope; sheet-scoped names shadow workbook-scoped names on their own sheet), `formula` (`=...`, `<= 8,192` UTF-8 bytes; required for `kind="expression"`, supports scalar constants, arbitrary formulas, relative expressions anchored at `base_sheet_id`/`base_row`/`base_col`, and `LAMBDA(...)` definitions), `comment` (`<= 1,024` chars), and `hidden` (`bool`).
+- Uniqueness is case-insensitive within each `(scope_sheet_id, name.lower())` pair; workbook-scoped defined names are disjoint from workbook-unique Excel table names and Excel built-in function names/cell addresses.
+- Deleting a sheet cascades deletion of names scoped to that sheet and breaks range names targeting it; structural inserts/deletes adjust both range coordinates and expression formula references across bounded and `large_structure.py` paths.
+
+### Excel tables (`dh_objects`, `namespace = 'sheet_table'`) and standalone AutoFilter (`namespace = 'auto_filter'`)
+
+- `dh_objects(namespace='sheet_table', id=<table_uuid>, sheet_id=<sheet_uuid>, payload=<JSON>)` stores up to `256` tables per workbook (`<= 256 KiB` per payload), disjoint in area on the same sheet and case-insensitively unique in `name` across the workbook (and disjoint from workbook-scoped defined names).
+- Payload fields: `id`, `name`, `r1`, `c1`, `r2`, `c2` (1-based inclusive), `header_row` (`bool`), `totals_row` (`bool`), `columns` (1..16,384 objects with `name`, optional `totals_function`, `totals_formula`, `calculated_formula`), `auto_filter` (`bool`), `filters` (`<= 64` criteria), and optional `style` (`name`, `show_first_column`, `show_last_column`, `show_row_stripes`, `show_column_stripes`).
+- `dh_objects(namespace='auto_filter', id='sheet', sheet_id=<sheet_uuid>, payload=<JSON>)` stores at most one standalone worksheet AutoFilter per sheet (`r1`, `c1`, `r2`, `c2`, `filters`; `<= 64 KiB`).
+- ECMA-376 §18.2.3 structured references (`Table[Col]`, `Table[@Col]`, `[@Col]`, `[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, column spans, escaped names) resolve dynamically to sheet ranges; renaming a table or column atomically rewrites dependent formulas across the workbook.
+- Stored calculation freshness bumps to `CALCULATION_VERSION = 10` and extends `sheets_digest` to cover `dh_relational(kind='name')` and `dh_objects(namespace IN ('sheet_table','auto_filter'))`, invalidating cached results automatically on direct SQLite edits while allowing static range/constant defined names and structured references to store & reuse verified precedents.
+- See [excel-fidelity-increment-8a-plan.md](excel-fidelity-increment-8a-plan.md) and [excel-fidelity-8a-capacity.json](evidence/excel-fidelity-8a-capacity.json) for full contracts and measured bounds.

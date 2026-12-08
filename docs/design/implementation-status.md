@@ -4,6 +4,81 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 8a (Formula Reach, Native Format v13) — December 8, 2026
+
+Increment 8a ([plan & design rulings](excel-fidelity-increment-8a-plan.md),
+[native format v13 spec](native-format-v1.md#formula-reach-error-literals-extended-defined-names-excel-tables--autofilter-format-v13),
+[capacity, 100k-table & 1M-structure evidence](evidence/excel-fidelity-8a-capacity.json),
+[corpus scorecard](evidence/excel-fidelity-scorecard.json),
+[verification ledger](evidence/excel-fidelity-8a-verification.txt)) landed across
+five sequentially reviewed and squash-merged pull requests (`#174`–`#178`, off `main` at `cab33d5`):
+
+- **Native format v13 engine, formula names, error literals, sheet tables & `CALCULATION_VERSION = 10` (PR `#174` / 8a-A, `65d39c3`):**
+  Zero-DDL native format v13 (`cells.kind = "error"` for all 9 canonical Excel error
+  literals; extended `dh_relational(kind='name')` with `MAX_NAMES = 1,024`,
+  workbook/sheet scope shadowing, `kind: "range" | "expression"`, relative base
+  anchoring, callable `LAMBDA` names, `comment`, `hidden`; `dh_objects(namespace='sheet_table')`
+  up to `256` tables per workbook and `dh_objects(namespace='auto_filter')` per sheet).
+  Added full ECMA-376 §18.2.3 structured-reference parsing & evaluation (`Table[Col]`,
+  `Table[@Col]`, `[@Col]`, `[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`,
+  column spans), atomic structured-reference rewriting on table/column rename, bounded +
+  1M-cell `large_structure.py` maintenance, and `CALCULATION_VERSION = 10` with
+  `sheets_digest` covering names and sheet tables.
+- **REST, OpenAPI v13, Python SDK & Managed CLI (PR `#175` / 8a-B, `fc4292a`):**
+  Added `service/datahorizon/sheet_tables_api.py` and `POST /v1/workbooks/{id}/sheet-tables`,
+  extended `names_api.py` and `CAPABILITIES` (`format_version: 13`), wired `table_id` /
+  `auto_filter` list-projection resolution into `engine.py` / `service.py`, and extended
+  the Python SDK (`names`, `save_name`, `sheet_tables`, `save_sheet_table`,
+  `delete_sheet_table`, `set_auto_filter`, `clear_auto_filter`) and managed CLI.
+- **XLSX & ODS interchange, `ImportStage` v5 & formula admission (PR `#176` / 8a-C, `0fe9103`):**
+  Added `service/datahorizon/xlsx_tables.py` (`<definedNames>`, `xl/tables/table*.xml`,
+  `.rels` chart+table merging, bounded streaming `XlsxAutoFilterCollector`, simultaneous
+  `add_sheets` collision disambiguation & formula rewriting) and `service/datahorizon/ods_tables.py`
+  (`<table:named-expressions>`, `<table:database-ranges>`, header capture, OpenFormula
+  structured-ref A1 translation); updated `formula_admission.py`, `import_stage.py`
+  (`VERSION = 5`), `ods.py`, `ods_stream.py`, `interchange.py`, and `xlsx_stream.py` to
+  round-trip error literals, defined names, Excel tables, AutoFilter, 3D spans, whole-row/col
+  refs, and inline array constants losslessly.
+- **Qt desktop Name Manager v13, Insert Table, AutoFilter & error cells (PR `#177` / 8a-D, `2bd916b`):**
+  Added `desktop/sheettables.{h,cpp}` (`SheetTablesIndex` + `TableDialog`), expanded
+  `desktop/namemanager.h` with `NameDefinitionDialog` (scope, range/expression, comment,
+  hidden) while preserving backward-compatible `python_workspace` controls, painted subtle
+  table header/totals bands, alternating row/column stripes, and AutoFilter chevrons in
+  `desktop/cellpaint.{h,cpp}` (including frozen panes and accessible light/dark selection contrast),
+  wired **Insert → Table…**, table-aware **Data → AutoFilter**, and `kind="error"` tooltips/status/a11y
+  into `desktop/mainwindow.{h,cpp}` and `desktop/sheetmodel.{h,cpp}`, and added
+  `formula_reach_desktop` Qt Test suite (`tests/test_formula_reach_desktop.cpp`).
+- **Qualification, 100k-table & 1M-structure benchmarks, corpus & docs (PR `#178` / 8a-E):**
+  Added `tests/qualify_formula_reach.py`, `tests/test_formula_reach_qualification.py`, and
+  `tests/fixtures/corpus/formula-reach.ods`; regenerated `excel-fidelity-scorecard.json`
+  (`17` clean in `formulas`/`mixed`, `16` clean in `values`, `0` `known_unreported` across
+  all 27 corpus files); updated design docs, format specification, and verification evidence.
+
+Measured end-to-end through `LocalService` on Apple Silicon (macOS 26.6.2, Python
+3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache, post-review merged engine/API/interchange):
+- **Max-bounds catalog (`1,024` defined names + `256` sheet tables across `255` sheets):**
+  open `0.180 s` median (max `0.200 s`, ≤ `5.0 s`), peak RSS `46.48 MiB` (≤ `256 MiB`).
+- **100,000-row Excel table (`Sales`, structured-ref + named-constant + error-literal formulas):**
+  open `2.867 s` (≤ `5.0 s`), edit ack `9.84 ms` median (≤ `100 ms`), XLSX streaming export
+  `27.822 s`, staged-apply re-import `49.991 s`, total `77.813 s` (≤ `300 s`), peak RSS
+  `70.47 MiB` (≤ `256 MiB`).
+- **1,000,000-cell sheet (`50,000 × 20`) with `sheet_table`, `auto_filter`, and range/expression names under `large_structure.py`:**
+  `rows_insert` `38.520 s`, `rows_delete` `36.488 s`, peak RSS `57.73 MiB` (≤ `256 MiB`),
+  exact coordinate & formula-reference maintenance verified.
+- **Direct SQLite coherence, `SIGKILL` crash safety, and XLSX/ODS streaming round-trip:**
+  all passed (direct SQLite `dh_relational`/`dh_objects` edits invalidate cached results via
+  `sheets_digest`; v12 `kind='error'` rejected with `409 FORMAT_VERSION`; `SIGKILL` reopen
+  `0.032 s` / `42.62 MiB`; `0` re-import report entries on own XLSX and ODS full round-trips;
+  `PRAGMA integrity_check == ok`).
+
+Qualification: **Full Python service suite `2,689` tests (`2,661` passed, `0` failures,
+`0` errors, `28` skipped for optional third-party/platform checks; `0` non-stdlib imports
+in `service/datahorizon/`)**; **all `12/12` Qt desktop CTest suites verified passing**
+with `0` compiler warnings (`development_bundle_signature`, `chart_svg_probe_smoke`,
+`calculation_desktop`, `python_workspace`, `modern_ui`, `function_helper`,
+`geometry_desktop`, `styles_desktop`, `number_format_desktop`, `formula_reach_desktop`,
+`desktop`, and `chart_authoring`).
+
 ## Excel Fidelity Increment 4 (Number-Format Engine, Native Format v12) — December 7, 2026
 
 Increment 4 ([plan & approved rulings](excel-fidelity-increment-4-plan.md),

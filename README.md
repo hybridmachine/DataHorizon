@@ -13,12 +13,15 @@ and defaults, hidden rows/columns with `SUBTOTAL`/`AGGREGATE`, `64×26` frozen
 panes, hidden sheets, and tab colors), wider cell styles (half-point sizes,
 underline/strikethrough/super/subscript, 18 pattern and linear/path gradient
 fills, all 14 border styles with colors and diagonals, rotation/stacked text,
-and RLE row/column default styles), range operations, Undo/Redo, charts,
-structured SQLite tables, read-only SQL views, workbook Python modules/hooks,
-list projections, search, and XLSX/ODS/CSV interchange. The full implementation
-plan is still in progress; custom number-format codes, comments/hyperlinks,
-data validation, conditional formatting, and cross-platform release
-qualification remain ahead.
+and RLE row/column default styles), custom number-format codes (ECMA-376 built-ins
+`0–49`, multi-section codes, section colors, and live preview), formula reach
+(native error-literal cells, workbook/sheet-scoped range & expression/`LAMBDA`
+defined names, Excel tables with ECMA-376 structured references, and AutoFilter),
+range operations, Undo/Redo, charts, structured SQLite tables, read-only SQL views,
+workbook Python modules/hooks, list projections, search, and XLSX/ODS/CSV
+interchange. The full implementation plan is still in progress; comments/hyperlinks,
+data validation, conditional formatting, legacy CSE / M365 dynamic-array
+interchange, and cross-platform release qualification remain ahead.
 
 ## Build and run
 
