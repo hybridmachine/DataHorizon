@@ -94,6 +94,8 @@ class CollectingCalculator(Calculator):
         rng=None,
         prepare_spills=None,
         is_row_hidden=None,
+        resolve_name=None,
+        resolve_table=None,
     ):
         self._base_read = read
         self._formulas: set[tuple] = set()
@@ -114,6 +116,8 @@ class CollectingCalculator(Calculator):
             rng=rng,
             prepare_spills=prepare_spills,
             is_row_hidden=is_row_hidden,
+            resolve_name=resolve_name,
+            resolve_table=resolve_table,
         )
 
     def _input(self, sheet, row, col):
@@ -125,15 +129,16 @@ class CollectingCalculator(Calculator):
             clock_volatile = False
             hard_volatile = False
             unsafe = False
+            seen_names: set[str] = set()
             try:
-                pending = [Parser(item["source"][1:]).parse()]
+                pending = [(Parser(item["source"][1:]).parse(), sheet)]
             except (FormulaError, RecursionError):
                 pending = []
                 unsafe = True
             while pending:
                 # Outside the handlers below: the budget error belongs to the read, not to this formula's shape.
                 self.check()
-                node = pending.pop()
+                node, eval_sheet = pending.pop()
                 kind = node[0]
                 if kind in ("ref", "range"):
                     if not _is_static_ref_expr(node):
@@ -141,40 +146,91 @@ class CollectingCalculator(Calculator):
                         # (e.g. A1:INDEX(...)) cannot be statically tracked in the v9 store.
                         unsafe = True
                         if kind == "range":
-                            pending.extend(node[2:])
+                            pending.extend((child, eval_sheet) for child in node[2:])
                     else:
                         try:
-                            targets.add(self.range_geometry(node, sheet))
+                            targets.add(self.range_geometry(node, eval_sheet))
                         except FormulaError:
                             unsafe = True
                 elif kind == "union":
-                    pending.extend(node[2])
+                    pending.extend((child, eval_sheet) for child in node[2])
                 elif kind == "intersect":
                     if _is_static_ref_expr(node):
                         try:
-                            targets.update(self.resolve_areas(node, sheet))
+                            targets.update(self.resolve_areas(node, eval_sheet))
                         except FormulaError:
                             unsafe = True
                     else:
                         unsafe = True
-                        pending.extend(node[2:])
+                        pending.extend((child, eval_sheet) for child in node[2:])
                 elif kind == "call":
                     fn_name = node[1].upper()
-                    if has_dynamic_precedents(fn_name) or fn_name in VISIBILITY_DEPENDENT:
+                    if fn_name in ("LET", "LAMBDA"):
+                        unsafe = True
+                    elif has_dynamic_precedents(fn_name) or fn_name in VISIBILITY_DEPENDENT:
                         hard_volatile = True
                     elif is_volatile(fn_name):
                         if fn_name in CLOCK_VOLATILES:
                             clock_volatile = True
                         else:
                             hard_volatile = True
-                    pending.extend(node[2])
+                    elif self.resolve_name is not None and self.resolve_name(fn_name, eval_sheet) is not None:
+                        # Callable defined name (e.g. workbook LAMBDA) stays in session overlay.
+                        unsafe = True
+                    pending.extend((child, eval_sheet) for child in node[2])
                 elif kind == "binary":
-                    pending.extend(node[2:])
+                    pending.extend((child, eval_sheet) for child in node[2:])
                 elif kind == "unary":
                     if node[1] in ("@", "#"):
                         unsafe = True
-                    pending.append(node[2])
-                elif kind in ("array", "name", "call_expr"):
+                    pending.append((node[2], eval_sheet))
+                elif kind == "structured_ref":
+                    if self.resolve_table is None:
+                        unsafe = True
+                    else:
+                        tbl = self.resolve_table(node[1], eval_sheet, key)
+                        if tbl is not None:
+                            from .sheet_tables import resolve_structured_ref
+                            try:
+                                targets.add(resolve_structured_ref(tbl, node[2], key))
+                            except FormulaError:
+                                pass
+                elif kind == "name":
+                    if self.resolve_name is None and self.resolve_table is None:
+                        unsafe = True
+                    else:
+                        entry = self.resolve_name(node[1], eval_sheet) if self.resolve_name is not None else None
+                        if entry is not None:
+                            if entry.get("kind", "range") == "range":
+                                if entry.get("sheet_id") is not None and entry.get("row1") is not None:
+                                    targets.add(
+                                        (entry["sheet_id"], entry["row1"], entry["col1"], entry["row2"], entry["col2"])
+                                    )
+                            else:
+                                nid = entry["id"]
+                                if (
+                                    nid in seen_names
+                                    or len(seen_names) >= 64
+                                    or "base_row" in entry
+                                    or "base_col" in entry
+                                ):
+                                    unsafe = True
+                                else:
+                                    seen_names.add(nid)
+                                    name_sheet = entry.get("scope_sheet_id") or entry.get("base_sheet_id") or eval_sheet
+                                    try:
+                                        pending.append((Parser(entry["formula"][1:]).parse(), name_sheet))
+                                    except (FormulaError, RecursionError):
+                                        unsafe = True
+                        elif self.resolve_table is not None:
+                            tbl = self.resolve_table(node[1], eval_sheet, key)
+                            if tbl is not None:
+                                from .sheet_tables import resolve_structured_ref
+                                try:
+                                    targets.add(resolve_structured_ref(tbl, "#Data", key))
+                                except FormulaError:
+                                    pass
+                elif kind in ("array", "call_expr"):
                     unsafe = True
                 elif kind == "missing":
                     pass
@@ -302,6 +358,8 @@ class StoreCalculator(CollectingCalculator):
         sheet_order = getattr(book, "sheet_order", None)
         prepare_spills = getattr(book, "_prepare_sheet_spills", None)
         is_row_hidden = getattr(book, "is_row_hidden", None)
+        resolve_name = getattr(book, "resolve_name", None)
+        resolve_table = getattr(book, "resolve_table", None)
         super().__init__(
             read,
             resolve,
@@ -312,6 +370,8 @@ class StoreCalculator(CollectingCalculator):
             sheet_order=sheet_order,
             prepare_spills=prepare_spills,
             is_row_hidden=is_row_hidden,
+            resolve_name=resolve_name,
+            resolve_table=resolve_table,
         )
 
     def _hydrate_session_spill(self, key):
@@ -410,6 +470,8 @@ class TransactionalStoreCalculator(Calculator):
             sheet_order=book.sheet_order,
             prepare_spills=prepare,
             is_row_hidden=getattr(book, "is_row_hidden", None),
+            resolve_name=getattr(book, "resolve_name", None),
+            resolve_table=getattr(book, "resolve_table", None),
         )
 
     def _record_spill(self, key, rect):

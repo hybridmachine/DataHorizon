@@ -56,6 +56,8 @@ def inspect_inputs(book):
                     try:
                         require(isinstance(style,str) and len(style.encode())<=65536,"INVALID_STYLE","Style JSON must be text no larger than 64 KiB")
                         value=typed({"source":source,"kind":kind,"style":json.loads(style)})
+                        if value["kind"]=="error":
+                            require(format_version>=13,"FORMAT_VERSION","Error-literal cells require native format 13",409)
                         if style_needs_v12(value["style"]):
                             require(format_version>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
                         if value["kind"]=="unmaintained": counted("unmaintained_formulas",location)

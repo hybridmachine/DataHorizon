@@ -21,6 +21,7 @@ from .refs import (
     parse_ref_endpoint,
     split_ref,
     split_sheet_prefix,
+    translate,
 )
 from .registry import SUPPORTED_FUNCTIONS, get_function
 from .spill import SpillRect, compute_spill, resolve_spill_ref
@@ -85,6 +86,10 @@ class RangeValue(list):
         self.scope = scope
 
 
+_NOT_FOUND = object()
+MAX_NAME_DEPTH = 64
+
+
 class Calculator:
     def __init__(
         self,
@@ -99,6 +104,8 @@ class Calculator:
         rng=None,
         prepare_spills=None,
         is_row_hidden=None,
+        resolve_name=None,
+        resolve_table=None,
     ):
         # scan(sheet, r1, c1, r2, c2) yields (row, col, stored) for the stored cells of a rectangle in row, then column
         # order; without it a range is read one coordinate at a time. decode(stored) gives the item as read gives it,
@@ -109,6 +116,8 @@ class Calculator:
         self.clock = _default_clock() if clock is None else clock
         self.sheet_order = sheet_order
         self.is_row_hidden = is_row_hidden
+        self.resolve_name = resolve_name
+        self.resolve_table = resolve_table
         self.rng = rng if rng is not None else random.Random()
         self._prepare_spills = prepare_spills
         self._spills_prepared_sheets: set[str] = set()
@@ -123,6 +132,8 @@ class Calculator:
         self.bytes = 0
         self.env_stack: list[dict[str, Any]] = []
         self.lambda_depth = 0
+        self._active_names: set[str] = set()
+        self._name_depth = 0
         self.spills: dict[tuple, SpillRect] = {}
         self.spilled_cells: dict[tuple, tuple[tuple, Any]] = {}
         self.failed_spills: dict[tuple, tuple[str, int, int, int, int]] = {}
@@ -282,6 +293,8 @@ class Calculator:
                     result = None
             elif item["kind"] == "unmaintained":
                 raise FormulaError("#REF!", UNMAINTAINED_MESSAGE)
+            elif item["kind"] == "error":
+                raise FormulaError(item["source"].upper())
             elif item["kind"] == "formula":
                 try:
                     if self.nesting >= IN_PLACE_DEPTH:
@@ -391,6 +404,15 @@ class Calculator:
         kind = node[0]
         if kind == "error":
             raise FormulaError(node[1])
+        if kind == "structured_ref":
+            return (self._resolve_structured_area(node[1], node[2], sheet),)
+        if kind == "name":
+            value = self.evaluate(node, sheet)
+            if isinstance(value, ReferenceValue):
+                return value.areas
+            if isinstance(value, RangeValue):
+                return (value.scope,)
+            raise FormulaError("#VALUE!", "Expected a cell or rectangular range")
         if kind == "ref":
             s1, s2, rkind, row, col = parse_ref_endpoint(node[1])
             if rkind != "cell":
@@ -557,6 +579,8 @@ class Calculator:
                     spill_idx = 0
             elif item["kind"] == "unmaintained":
                 value = FormulaError("#REF!", UNMAINTAINED_MESSAGE)
+            elif item["kind"] == "error":
+                value = FormulaError(item["source"].upper())
             elif item["kind"] in ("blank", "null") and (target, row, col) in self.spilled_cells:
                 value = self.spilled_cells[(target, row, col)][1]
             else:
@@ -694,6 +718,8 @@ class Calculator:
                     value = self.result(value.key)
                 elif item["kind"] == "unmaintained":
                     value = FormulaError("#REF!", UNMAINTAINED_MESSAGE)
+                elif item["kind"] == "error":
+                    value = FormulaError(item["source"].upper())
                 elif item["kind"] in ("blank", "null") and value.key in self.spilled_cells:
                     value = self.spilled_cells[value.key][1]
                 else:
@@ -1201,6 +1227,55 @@ class Calculator:
             return broadcast_map(arr_args, _lifted, check=self.check, pass_errors=True)
         return spec.handler(self, args, sheet)
 
+    def _resolve_structured_area(self, table_name, spec_text, sheet):
+        if self.resolve_table is None:
+            raise FormulaError("#NAME?" if table_name else "#REF!", "Unknown structured reference")
+        table = self.resolve_table(table_name, sheet, self.current_cell)
+        if table is None:
+            raise FormulaError(
+                "#NAME?" if table_name else "#REF!",
+                f"Unknown table: {table_name}" if table_name else "Structured reference is outside any table",
+            )
+        from ..sheet_tables import resolve_structured_ref
+        return resolve_structured_ref(table, spec_text, self.current_cell)
+
+    def _eval_defined_name(self, ident, sheet):
+        if self.resolve_name is not None:
+            entry = self.resolve_name(ident, sheet)
+            if entry is not None:
+                if entry.get("kind", "range") == "range":
+                    if entry.get("sheet_id") is None or entry.get("row1") is None:
+                        raise FormulaError("#REF!", f"Defined name {entry['name']} is broken")
+                    return ReferenceValue(
+                        ((entry["sheet_id"], entry["row1"], entry["col1"], entry["row2"], entry["col2"]),)
+                    )
+                name_id = entry["id"]
+                if name_id in self._active_names:
+                    raise FormulaError("#CYCLE!", f"Circular defined name: {entry['name']}")
+                if self._name_depth >= MAX_NAME_DEPTH:
+                    raise FormulaError("#LIMIT!", "Defined name nesting limit exceeded")
+                formula_src = entry["formula"]
+                eval_sheet = entry.get("scope_sheet_id") or entry.get("base_sheet_id") or sheet
+                if self.current_cell is not None and ("base_row" in entry or "base_col" in entry):
+                    dr = self.current_cell[1] - entry.get("base_row", 1)
+                    dc = self.current_cell[2] - entry.get("base_col", 1)
+                    if dr or dc:
+                        formula_src = translate(formula_src, dr, dc)
+                tree = Parser(formula_src[1:]).parse()
+                self._active_names.add(name_id)
+                self._name_depth += 1
+                try:
+                    return self.evaluate(tree, eval_sheet)
+                finally:
+                    self._active_names.discard(name_id)
+                    self._name_depth -= 1
+        if self.resolve_table is not None:
+            table = self.resolve_table(ident, sheet, self.current_cell)
+            if table is not None:
+                from ..sheet_tables import resolve_structured_ref
+                return ReferenceValue((resolve_structured_ref(table, "#Data", self.current_cell),))
+        return _NOT_FOUND
+
     def evaluate(self, node, sheet):
         self.check()
         kind = node[0]
@@ -1217,6 +1292,9 @@ class Calculator:
             raise FormulaError(node[1])
         if kind == "missing":
             raise FormulaError("#VALUE!", "Missing argument")
+        if kind == "structured_ref":
+            area = self._resolve_structured_area(node[1], node[2], sheet)
+            return ReferenceValue((area,))
         if kind == "name":
             ident = node[1]
             upper = ident.upper()
@@ -1226,6 +1304,9 @@ class Calculator:
                     if isinstance(val, FormulaError):
                         raise val
                     return val
+            resolved = self._eval_defined_name(ident, sheet)
+            if resolved is not _NOT_FOUND:
+                return resolved
             if upper in SUPPORTED_FUNCTIONS:
                 return EtaFunctionValue(upper)
             raise FormulaError("#NAME?", f"Unknown name: {ident}")
@@ -1252,6 +1333,15 @@ class Calculator:
         if kind == "call_expr":
             callee = self.evaluate(node[1], sheet)
             return self._invoke_node_args(callee, node[2], sheet)
+        if kind == "structured_ref":
+            return (self._resolve_structured_area(node[1], node[2], sheet),)
+        if kind == "name":
+            value = self.evaluate(node, sheet)
+            if isinstance(value, ReferenceValue):
+                return value.areas
+            if isinstance(value, RangeValue):
+                return (value.scope,)
+            raise FormulaError("#VALUE!", "Expected a cell or rectangular range")
         if kind == "ref":
             if split_sheet_prefix(node[1])[1] is not None:
                 return ReferenceValue(self.resolve_areas(node, sheet))
@@ -1282,6 +1372,10 @@ class Calculator:
                 for frame in reversed(self.env_stack):
                     if upper in frame:
                         return self._invoke_node_args(frame[upper], args, sheet)
+            if name.upper() not in SUPPORTED_FUNCTIONS and self.resolve_name is not None:
+                callee = self._eval_defined_name(name, sheet)
+                if callee is not _NOT_FOUND:
+                    return self._invoke_node_args(callee, args, sheet)
             return self._call_function(name, args, sheet)
         if kind == "binary":
             op = node[1]

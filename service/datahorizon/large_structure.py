@@ -58,7 +58,7 @@ class Plan:
         return "sheet_id=?", (self.target,)
 
     def check_grid(self, db):
-        from . import geometry
+        from . import geometry, sheet_tables
         if self.axis:
             if not self.delete:
                 maximum = MAX_ROWS if self.axis == "row" else MAX_COLS
@@ -68,6 +68,7 @@ class Plan:
                 ).fetchone()
                 require(overflow is None, "GRID_OVERFLOW", "Insertion would discard stored cells beyond the grid edge")
             geometry.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
+            sheet_tables.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
         elif self.delete:
             geometry.check_sheet_delete(db, self.target)
 
@@ -449,7 +450,21 @@ class StagedEdit:
             if edit.axis:
                 report.update(axis_metadata(book, edit.target, edit.axis, edit.start, edit.count, edit.delete))
             elif edit.new_name:
-                copy_metadata(book, edit.target, self.new_id)
+                table_renames = copy_metadata(book, edit.target, self.new_id, old_name=edit.name, new_name=edit.new_name)
+                if table_renames:
+                    from .sheet_tables import rewrite_structured_refs
+                    for row, col, source, kind, style_json in self.db.execute(
+                        "SELECT row, col, source, kind, style FROM cells WHERE sheet_id=? AND source LIKE '=%' AND kind IN ('auto', 'formula')",
+                        (self.new_id,),
+                    ).fetchall():
+                        updated_src = source
+                        for old_t, new_t in table_renames.items():
+                            updated_src = rewrite_structured_refs(updated_src, old_t, new_t)
+                        if updated_src != source:
+                            self.db.execute(
+                                "UPDATE cells SET source=? WHERE sheet_id=? AND row=? AND col=?",
+                                (updated_src, self.new_id, row, col),
+                            )
             else:
                 report.update(delete_metadata(book, edit.target))
                 self.db.execute("DELETE FROM sheets WHERE id=?", (edit.target,))
@@ -473,10 +488,11 @@ class StagedEdit:
 
 
 def axis_metadata(book, target, axis, start, count, delete):
-    from . import bindings, charts, geometry, names, styles
+    from . import bindings, charts, geometry, names, sheet_tables, styles
     args = book, target, axis, start, count, delete
     geometry.adjust_structure(*args)
     styles.adjust_structure(*args)
+    sheet_tables.adjust_structure(*args)
     broken_names = names.adjust_structure(*args)
     broken_bindings = sorted(bindings.adjust_structure(*args) + bindings.scoped_to_names(book, broken_names))
     broken_charts, over_limit_charts = charts.adjust_structure(*args)
@@ -496,13 +512,19 @@ def delete_metadata(book, target):
     ) if value}
 
 
-def copy_metadata(book, target, new_id):
-    if book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] >= 3:
-        from . import geometry, styles
+def copy_metadata(book, target, new_id, *, old_name=None, new_name=None):
+    table_renames = {}
+    version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+    if version >= 3:
+        from . import geometry, names, sheet_tables, styles
         book.db.execute(
             "INSERT INTO dh_objects SELECT namespace,id,?,payload FROM dh_objects"
             " WHERE sheet_id=? AND namespace IN ('presentation','list')", (new_id, target),
         )
         geometry.copy_sheet(book, target, new_id)
         styles.copy_sheet(book, target, new_id)
+        table_renames = sheet_tables.copy_sheet(book, target, new_id)
+        if old_name is not None and new_name is not None:
+            names.duplicate_sheet(book, target, new_id, old_name, new_name)
         geometry.check_objects_budget(book.db)
+    return table_renames

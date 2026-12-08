@@ -8,21 +8,43 @@ from .refs import is_cell_address, is_valid_col, is_valid_row
 
 SHEET_PREFIX = r"(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z_0-9]*(?::[A-Za-z_][A-Za-z_0-9]*)?)!"
 REF = rf"(?:{SHEET_PREFIX})?\$?[A-Za-z]{{1,3}}\$?[1-9][0-9]*"
-COLREF = rf"(?:{SHEET_PREFIX})\$?[A-Za-z]{{1,3}}(?![A-Za-z_0-9.]|\s*\()|\$[A-Za-z]{{1,3}}(?![A-Za-z_0-9.]|\s*\()"
+COLREF = rf"(?:{SHEET_PREFIX})\$?[A-Za-z]{{1,3}}(?![A-Za-z_0-9.\\[]|\s*\()|\$[A-Za-z]{{1,3}}(?![A-Za-z_0-9.\\[]|\s*\()"
 ROWREF = rf"(?:{SHEET_PREFIX})\$?[1-9][0-9]*(?![A-Za-z_0-9.])|\$[1-9][0-9]*(?![A-Za-z_0-9.])"
 ERROR_TOKEN = r"(?i:#(?:REF!|DIV/0!|VALUE!|NAME\?|NUM!|N/A|NULL!|SPILL!|CALC!))"
 
 TOKEN = re.compile(
     rf'\s*(?:'
-    rf'(?P<ref>{REF})(?![A-Za-z_0-9.]|\s*\()|'
+    rf'(?P<ref>{REF})(?![A-Za-z_0-9.\\[]|\s*\()|'
     rf'(?P<colref>{COLREF})|'
     rf'(?P<rowref>{ROWREF})|'
     rf'(?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)|'
     rf'(?P<string>"(?:[^"]|"")*")|'
     rf'(?P<error>{ERROR_TOKEN})|'
-    rf'(?P<name>[A-Za-z_][A-Za-z_0-9.]*)|'
+    rf'(?P<name>[A-Za-z_\\][A-Za-z_0-9.\\]*)|'
     rf'(?P<op><=|>=|<>|[+*/%^&(),:=<>{{}};@#-]))'
 )
+
+_EXT_SHEET_AFTER_BRACKET = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?::[A-Za-z_][A-Za-z_0-9]*)?!")
+
+
+def _match_balanced_brackets(source: str, pos: int) -> int | None:
+    """Return index immediately after the balanced ``]`` matching ``source[pos] == '['``, or None."""
+    depth = 0
+    n = len(source)
+    i = pos
+    while i < n:
+        ch = source[i]
+        if ch == "'" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
 
 _PRECEDENCE = {
     "=": 5,
@@ -43,8 +65,8 @@ _PRECEDENCE = {
     "#": 55,
 }
 
-_REF_END_KINDS = frozenset(("ref", "colref", "rowref"))
-_REF_START_KINDS = frozenset(("ref", "colref", "rowref"))
+_REF_END_KINDS = frozenset(("ref", "colref", "rowref", "structured_ref"))
+_REF_START_KINDS = frozenset(("ref", "colref", "rowref", "structured_ref"))
 
 
 def _is_unquoted_3d_cell_prefix(
@@ -108,7 +130,27 @@ class Parser:
 
         raw: list[list] = []  # [kind, value, span_start, span_end, had_space]
         pos = 0
-        while pos < len(stripped):
+        n_stripped = len(stripped)
+        while pos < n_stripped:
+            ws_start = pos
+            while pos < n_stripped and stripped[pos].isspace():
+                pos += 1
+            if pos >= n_stripped:
+                break
+            had_space = pos > ws_start
+            # Bare structured reference `[...]` (excluding external workbook prefixes like `[1]Sheet1!A1`).
+            if stripped[pos] == "[":
+                br_end = _match_balanced_brackets(stripped, pos)
+                if br_end is None:
+                    raise FormulaError("#VALUE!", "Unbalanced brackets in structured reference")
+                if _EXT_SHEET_AFTER_BRACKET.match(stripped, br_end):
+                    raise FormulaError("#VALUE!", f"External workbook reference is unsupported near {stripped[pos:pos + 20]}")
+                raw.append(["structured_ref", (None, stripped[pos + 1:br_end - 1]), offset + pos, offset + br_end, had_space])
+                pos = br_end
+                if len(raw) > 1024:
+                    raise FormulaError("#LIMIT!", "Formula has too many tokens")
+                continue
+
             match = TOKEN.match(stripped, pos)
             if not match:
                 raise FormulaError("#VALUE!", f"Unsupported syntax near {stripped[pos:pos + 20]}")
@@ -116,7 +158,17 @@ class Parser:
             val = match[kind]
             tok_start = match.start(kind)
             tok_end = match.end(kind)
-            had_space = tok_start > pos
+
+            # Table-qualified structured reference `TableName[...]` (no whitespace before `[`).
+            if kind == "name" and tok_end < n_stripped and stripped[tok_end] == "[":
+                br_end = _match_balanced_brackets(stripped, tok_end)
+                if br_end is None:
+                    raise FormulaError("#VALUE!", "Unbalanced brackets in structured reference")
+                raw.append(["structured_ref", (val, stripped[tok_end + 1:br_end - 1]), offset + tok_start, offset + br_end, had_space])
+                pos = br_end
+                if len(raw) > 1024:
+                    raise FormulaError("#LIMIT!", "Formula has too many tokens")
+                continue
 
             # Disambiguate `A1:Other!B2` / `A:Sheet2!C` where unquoted `first:last!` looks like a 3D sheet prefix.
             if kind in ("ref", "colref", "rowref"):
@@ -167,6 +219,7 @@ class Parser:
                 prev_kind, prev_val = raw[i - 1][0], raw[i - 1][1]
                 prev_ends_ref = (
                     prev_kind in _REF_END_KINDS
+                    or (prev_kind == "name" and prev_val.upper() not in ("TRUE", "FALSE"))
                     or (prev_kind == "op" and prev_val in (")", "#"))
                 )
                 next_is_call = (
@@ -177,6 +230,7 @@ class Parser:
                 )
                 curr_starts_ref = (
                     kind in _REF_START_KINDS
+                    or (kind == "name" and val.upper() not in ("TRUE", "FALSE"))
                     or (kind == "op" and val == "(")
                     or next_is_call
                 )
@@ -299,6 +353,10 @@ class Parser:
                 self.require(")")
                 node = first
                 callable_primary = True
+        elif kind == "structured_ref":
+            node = ("structured_ref", value[0], value[1])
+            if self.spans is not None:
+                self.spans[id(node)] = self.token_spans[start]
         elif kind == "name":
             if value.upper() in ("TRUE", "FALSE") and self.tokens[self.pos][1] != "(":
                 node = ("literal", value.upper() == "TRUE")
@@ -309,6 +367,8 @@ class Parser:
                 callable_primary = True
             else:
                 node = ("name", value)
+                if self.spans is not None:
+                    self.spans[id(node)] = self.token_spans[start]
         else:
             raise FormulaError("#VALUE!", "Incomplete formula")
 

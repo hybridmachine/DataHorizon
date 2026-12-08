@@ -102,6 +102,8 @@ def _walk(tree, sheets, body, spans):
             continue
         elif kind == "array":
             return ("formula.array", "")
+        elif kind == "structured_ref":
+            return ("formula.syntax", "")
         elif kind == "name":
             upper = item[1].upper()
             if upper in env or (in_call_arg and upper in SUPPORTED_FUNCTIONS):

@@ -111,7 +111,7 @@ class OperationJobs:
             require(isinstance(item,dict) and not set(item)-{'row','col','source','kind','style','clear','clear_input','replace_style'},'INVALID_JOB','Unsupported staged edit field')
             integer(item.get('row'),1,1048576,'row');integer(item.get('col'),1,16384,'col')
             for flag in ('clear','clear_input','replace_style'):boolean(item.get(flag,False),flag)
-            require(item.get('kind','auto') in ('auto','formula','text','number','boolean','null','date','time','datetime'),'INVALID_INPUT','Unknown staged input kind')
+            require(item.get('kind','auto') in ('auto','formula','text','number','boolean','null','error','date','time','datetime'),'INVALID_INPUT','Unknown staged input kind')
             if 'style' in item:validate_style(item['style'])
             if 'source' in item:typed(edited(None,{k:v for k,v in item.items() if k!='clear'}))
             payload=encoded(item);size+=len(payload.encode());prepared.append((item,payload))

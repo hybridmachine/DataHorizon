@@ -105,6 +105,8 @@ def copy(book,request,*,cancel_event=None):
                                 else:
                                     cell.update(value=sp_val,display=display(sp_val,eff_style),calculation='current')
                                     if isinstance(sp_val,Temporal):cell['value_kind']=sp_val.kind
+                            elif item['kind']=='error':
+                                cell.update(value=None,display=item['source'],error=item['source'],calculation='current')
                             else:
                                 try:
                                     value=calc.cell(result['sheet'],row,col) if item['kind'] in EVALUATED else item['value']
