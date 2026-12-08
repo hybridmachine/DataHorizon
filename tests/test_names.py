@@ -63,9 +63,9 @@ class NameTests(unittest.TestCase):
         self.book.handler=None;self.save('Good',"Supplies!A1");self.assertEqual(self.version(),9)
 
     def test_invalid_identifiers_rejected(self):
-        for bad in ['a1','XFD10','sum','Sum','TRUE','false','1x','has space','x'*65,'',None]:
+        for bad in ['a1','XFD10','sum','Sum','TRUE','false','1x','has space','x'*256,'',None]:
             self.assertEqual(self.code_of(lambda:self.save(bad,"'Supplies'!A1")),'NAME_INVALID',bad)
-        self.assertTrue(valid_name('x'*64));self.assertTrue(valid_name('_a1b'));self.assertFalse(valid_name('XFE1'))
+        self.assertTrue(valid_name('x'*255));self.assertTrue(valid_name('x'*64));self.assertTrue(valid_name('_a1b'));self.assertFalse(valid_name('XFE1'))
         self.assertEqual(self.read()['names'],[])
 
     def test_r1c1_style_identifiers_rejected(self):
@@ -112,10 +112,11 @@ class NameTests(unittest.TestCase):
             self.assertEqual(self.code_of(lambda:self.save('X',bad)),'REFERENCE_INVALID',bad)
         self.assertEqual(self.code_of(lambda:self.save('X','Supplies!A1',name_id=str(uuid.uuid4()))),'NAME_NOT_FOUND')
 
-    def test_limit_256(self):
-        for index in range(256):self.save(f'name_{index}','Supplies!A1')
+    def test_limit_1024(self):
+        for index in range(1024):self.save(f'name_{index}','Supplies!A1')
+        self.assertEqual(self.version(),13)
         self.assertEqual(self.code_of(lambda:self.save('extra','Supplies!A1')),'NAME_LIMIT')
-        self.assertEqual(len(self.read()['names']),256)
+        self.assertEqual(len(self.read()['names']),1024)
         self.save('renamed','Supplies!A2',name_id=self.read()['names'][0]['id'])
 
     def test_changes_clear_history(self):

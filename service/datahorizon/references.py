@@ -17,6 +17,7 @@ def resolve(book,ref,*,single):
     else:
         found=names.find(book.db,ref)
         require(found is not None,'REFERENCE_NOT_FOUND','No defined name matches that reference',404)
+        require(found.get('kind','range')=='range','REFERENCE_INVALID','Expression defined names cannot be used as cell references')
         target={key:found[key] for key in ('sheet_id',*names.SPAN)}
         require(target['row1'] is not None and book.db.execute('SELECT 1 FROM sheets WHERE id=?',(target['sheet_id'],)).fetchone() is not None,'NAME_BROKEN','The name no longer refers to a cell or range',409)
     cells=(target['row2']-target['row1']+1)*(target['col2']-target['col1']+1)

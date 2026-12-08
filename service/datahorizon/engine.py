@@ -21,7 +21,7 @@ import time
 import uuid
 import weakref
 
-from .formula import Calculator, FormulaError, MAX_COLS, MAX_ROWS, Unmaintainable, address, has_sheet_reference, split_ref, translate, move_references, transform_structure, rename_sheet_references, delete_sheet_references
+from .formula import CELL_ERRORS, Calculator, FormulaError, MAX_COLS, MAX_ROWS, Unmaintainable, address, has_sheet_reference, split_ref, translate, move_references, transform_structure, rename_sheet_references, delete_sheet_references
 from .hooks import HookFailure, invoke, supports_structure
 from .formats import numeric_display, numeric_spec, style_is_text_format, temporal_display, TEMPORAL_FORMATS
 from .format_codes import format_cell_display
@@ -129,16 +129,29 @@ def _is_static_1d_range(node) -> bool:
     return shape is not None and min(shape) == 1
 
 
-def _node_may_spill(node) -> bool:
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
+_NON_CELL_CHANGE_KEYS = ("table", "chart", "dh_object", "dh_relational")
+
+
+class _LiteralError:
+    __slots__ = ("code",)
+
+    def __init__(self, code: str):
+        self.code = code
+
+
+def _node_may_spill(node, spill_names: frozenset[str] | None = None) -> bool:
     kind = node[0]
-    if kind in ("literal", "error", "missing", "ref", "name"):
+    if kind in ("literal", "error", "missing", "ref"):
         return False
-    if kind in ("range", "union", "intersect", "array", "call_expr"):
+    if kind == "name":
+        return bool(spill_names and node[1].lower() in spill_names)
+    if kind in ("range", "union", "intersect", "array", "call_expr", "structured_ref"):
         return True
     if kind == "unary":
-        return node[1] == "#" or _node_may_spill(node[2])
+        return node[1] == "#" or _node_may_spill(node[2], spill_names)
     if kind == "binary":
-        return _node_may_spill(node[2]) or _node_may_spill(node[3])
+        return _node_may_spill(node[2], spill_names) or _node_may_spill(node[3], spill_names)
     if kind == "call":
         name, args = node[1], node[2]
         if name == "XLOOKUP":
@@ -151,13 +164,13 @@ def _node_may_spill(node) -> bool:
                     and min(l_shape) == 1
                     and min(r_shape) == 1
                     and not (l_shape == (1, 1) and r_shape != (1, 1))
-                    and not _node_may_spill(args[0])
-                    and all(not _node_may_spill(a) for a in args[3:])
+                    and not _node_may_spill(args[0], spill_names)
+                    and all(not _node_may_spill(a, spill_names) for a in args[3:])
                 ):
                     return False
             return True
         if name == "REGEXEXTRACT":
-            return not (len(args) == 2 and all(not _node_may_spill(a) for a in args))
+            return not (len(args) == 2 and all(not _node_may_spill(a, spill_names) for a in args))
         if name == "INDEX":
             if len(args) == 2:
                 if _is_static_1d_range(args[0]) and args[1][0] == "literal" and type(args[1][1]) in (int, float) and args[1][1] >= 1:
@@ -168,46 +181,102 @@ def _node_may_spill(node) -> bool:
             return True
         if name in _SCALAR_RANGE_FUNCTIONS:
             # Non-array-lifting range aggregates/lookups consume range args without spilling.
-            return any(_node_may_spill(a) for a in args if a[0] not in ("range", "union", "intersect"))
-        return any(_node_may_spill(a) for a in args)
+            return any(
+                _node_may_spill(a, spill_names)
+                for a in args
+                if a[0] not in ("range", "union", "intersect", "structured_ref", "name")
+            )
+        return any(_node_may_spill(a, spill_names) for a in args)
     return True
 
 
-def _source_may_spill(source: str) -> bool:
+def _source_may_spill(
+    source: str,
+    *,
+    spill_names: frozenset[str] | None = None,
+    has_tables: bool = False,
+) -> bool:
     if not isinstance(source, str) or not source.startswith("="):
-        return False
-    if not _SPILL_CANDIDATE_RE.search(source):
         return False
     if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
         return True
-    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls
-    # (including inside scalar expressions like XLOOKUP(...)+1) so large streamed
-    # lookup sheets do not eagerly evaluate.
+    needs_parse = bool(_SPILL_CANDIDATE_RE.search(source))
+    if not needs_parse and has_tables and "[" in source:
+        needs_parse = True
+    if not needs_parse and spill_names:
+        if any(m.group(0).lower() in spill_names for m in _IDENT_TOKEN_RE.finditer(source, 1)):
+            needs_parse = True
+    if not needs_parse:
+        return False
     from .formulas.parser import Parser
     try:
         tree = Parser(source[1:]).parse()
     except FormulaError:
         return False
-    return _node_may_spill(tree)
+    return _node_may_spill(tree, spill_names)
 
 
-def _is_spill_candidate_item(item) -> bool:
+def _spill_catalog(db) -> tuple[frozenset[str], bool]:
+    """Return ``(lowercased_spill_names, has_sheet_tables)`` for bounded spill-candidate discovery."""
+    row = db.execute("SELECT format_version FROM dh_meta").fetchone()
+    if row is None or row[0] < 6:
+        return frozenset(), False
+    version = row[0]
+    from . import names as names_mod
+    spill_names: set[str] = set()
+    expr_items: list[tuple[str, str]] = []
+    for item in names_mod.names(db):
+        if item.get("kind", "range") == "range":
+            if item.get("row1") is not None and (item["row2"] > item["row1"] or item["col2"] > item["col1"]):
+                spill_names.add(item["name"].lower())
+        elif isinstance(item.get("formula"), str):
+            expr_items.append((item["name"].lower(), item["formula"]))
+    has_tables = False
+    if version >= 13:
+        from . import sheet_tables as st_mod
+        for _sid, _tid, payload in st_mod.tables(db):
+            has_tables = True
+            spill_names.add(payload["name"].lower())
+    changed = True
+    while changed and expr_items:
+        changed = False
+        remaining = []
+        frozen = frozenset(spill_names)
+        for lname, formula in expr_items:
+            if _source_may_spill(formula, spill_names=frozen, has_tables=has_tables):
+                spill_names.add(lname)
+                changed = True
+            else:
+                remaining.append((lname, formula))
+        expr_items = remaining
+    return frozenset(spill_names), has_tables
+
+
+def _is_spill_candidate_item(item, *, spill_names: frozenset[str] | None = None, has_tables: bool = False) -> bool:
     if not item:
         return False
     if item.get("kind") not in ("formula", "auto"):
         return False
-    return _source_may_spill(item.get("source"))
+    return _source_may_spill(item.get("source"), spill_names=spill_names, has_tables=has_tables)
 
 
 def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
     """Scan stored formula cells that may produce dynamic array spills."""
+    spill_names, has_tables = _spill_catalog(db)
     candidates: dict[str, dict[tuple[int, int], bool]] = {}
-    for sheet_id, row, col, source in db.execute(
-        "SELECT sheet_id,row,col,source FROM cells "
-        "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
-        "AND (instr(source,'(')>0 OR instr(source,'{')>0 OR instr(source,'#')>0)"
-    ):
-        if not _source_may_spill(source):
+    if spill_names or has_tables:
+        sql = (
+            "SELECT sheet_id,row,col,source FROM cells "
+            "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='='))"
+        )
+    else:
+        sql = (
+            "SELECT sheet_id,row,col,source FROM cells "
+            "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
+            "AND (instr(source,'(')>0 OR instr(source,'{')>0 OR instr(source,'#')>0)"
+        )
+    for sheet_id, row, col, source in db.execute(sql):
+        if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
             continue
         candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
     return candidates
@@ -365,7 +434,7 @@ def typed(item):
     source, kind, style = item["source"], item["kind"], item["style"]
     require(isinstance(source, str) and len(source.encode()) <= 65_536,
             "INVALID_INPUT", "Cell source must be text no larger than 64 KiB")
-    require(kind in ("auto", "text", "number", "boolean", "null", "formula", "unmaintained", *TEMPORAL_KINDS), "INVALID_INPUT", "Unknown input kind")
+    require(kind in ("auto", "text", "number", "boolean", "null", "formula", "unmaintained", "error", *TEMPORAL_KINDS), "INVALID_INPUT", "Unknown input kind")
     validate_style(style)
     value = source
     if kind in TEMPORAL_KINDS:
@@ -379,6 +448,10 @@ def typed(item):
         # Never evaluated: the calculator gives it a #REF! error (formula.UNMAINTAINED_MESSAGE).
         require(source.startswith("="), "INVALID_INPUT", "Formula source must start with =")
         value = None
+    elif kind == "error" or (kind == "auto" and source.upper() in CELL_ERRORS):
+        upper = source.upper()
+        require(upper in CELL_ERRORS, "INVALID_INPUT", f"Unsupported error literal: {source}")
+        source, kind, value = upper, "error", None
     elif kind == "auto" and source == "":
         kind, value = "blank", None
     elif kind == "text":
@@ -403,7 +476,7 @@ def typed(item):
         kind = "number"
     else:
         kind, value = "text", source
-    return {**item, "kind": kind, "value": value}
+    return {**item, "source": source, "kind": kind, "value": value}
 
 
 BLANK_INPUT = {"source": "", "kind": "auto", "style": {}}
@@ -478,6 +551,11 @@ def edited(item, edit, *, preserve_inputs=False, copied=False, default_style=Non
         item["kind"] = "text"
     elif not preserve_inputs and "source" in edit and item["kind"] == "auto" and isinstance(item["source"], str) and item["source"].startswith("="):
         item["kind"] = "formula"
+    elif not preserve_inputs and "source" in edit and item["kind"] == "auto" and isinstance(item["source"], str) and item["source"].upper() in CELL_ERRORS:
+        item["source"] = item["source"].upper()
+        item["kind"] = "error"
+    elif "source" in edit and item["kind"] == "error" and isinstance(item["source"], str) and item["source"].upper() in CELL_ERRORS:
+        item["source"] = item["source"].upper()
     elif not preserve_inputs and "source" in edit and item["kind"] == "auto":
         parsed = parse_percent(item["source"])
         if parsed is not None:
@@ -607,6 +685,8 @@ class WorkbookStream:
                     if identity not in cell["source"]: continue
                     try: cell["source"] = rename_sheet_references(cell["source"], identity, name)
                     except FormulaError: pass
+            elif item["kind"] == "error":
+                cell.update(value=None, display=item["source"], error=item["source"], calculation="current")
             elif item["kind"] not in EVALUATED:
                 cell.update(value=item["value"], calculation="current")
                 if isinstance(item["value"], Temporal): cell["value_kind"] = item["value"].kind
@@ -666,6 +746,41 @@ class CellReader:
                 intervals = cache[sheet] = sheet_hidden_row_intervals(self.db, sheet)
         return is_row_manually_hidden(intervals, row)
 
+    def resolve_name(self, ident, sheet_id):
+        """Resolve a defined name (sheet-scoped on ``sheet_id`` first, then workbook-scoped)."""
+        from .names import index_for_evaluation
+        if getattr(self, "_in_mutation", False):
+            index = index_for_evaluation(self.db)
+        else:
+            index = getattr(self, "_names_cache", None)
+            if index is None:
+                index = self._names_cache = index_for_evaluation(self.db)
+        lowered = ident.lower()
+        found = index.get((sheet_id, lowered))
+        if found is not None:
+            return found
+        return index.get((None, lowered))
+
+    def resolve_table(self, table_name, sheet_id, current_cell=None):
+        """Resolve a ``sheet_table`` by name, or implicitly by ``current_cell`` when ``table_name is None``."""
+        from .sheet_tables import index_for_evaluation
+        if getattr(self, "_in_mutation", False):
+            by_name, by_sheet = index_for_evaluation(self.db)
+        else:
+            cached = getattr(self, "_tables_cache", None)
+            if cached is None:
+                cached = self._tables_cache = index_for_evaluation(self.db)
+            by_name, by_sheet = cached
+        if table_name is not None:
+            return by_name.get(table_name.lower())
+        if current_cell is None:
+            return None
+        csheet, crow, ccol = current_cell
+        for tbl in by_sheet.get(csheet, ()):
+            if tbl["r1"] <= crow <= tbl["r2"] and tbl["c1"] <= ccol <= tbl["c2"]:
+                return tbl
+        return None
+
 
 def _is_formula_item(item) -> bool:
     if item is None:
@@ -698,6 +813,9 @@ class Workbook(CellReader):
         self._in_mutation: bool = False
         self._hidden_rows_cache: dict[str, tuple] = {}
         self._hidden_rows_changed: bool = False
+        self._names_cache = None
+        self._tables_cache = None
+        self._catalog_changed: bool = False
         self._upgraded_calc: bool = False
         self.changes = {}
         self._cell_change_count = 0
@@ -905,12 +1023,20 @@ class Workbook(CellReader):
         if version < 12:
             self.db.execute("UPDATE dh_meta SET format_version=12")
 
+    def ensure_v13(self):
+        """Transactionally upgrade a writable workbook to native format 13 (error literals, formula names, sheet tables & AutoFilter)."""
+        version = self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        if version < 12:
+            self.ensure_v12()
+        if version < 13:
+            self.db.execute("UPDATE dh_meta SET format_version=13")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
             (key[0], (key[1] - 1) // BLOCK_ROWS)
             for key in self.changes
-            if key[0] not in ("table", "chart", "dh_object")
+            if key[0] not in _NON_CELL_CHANGE_KEYS
         }
 
     def calculation_roots(self, cells):
@@ -1068,7 +1194,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1116,6 +1242,15 @@ class Workbook(CellReader):
                         validate_sheet_styles(value)
                         if sheet_styles_needs_v12(value):
                             require(meta[0][0]>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
+                    elif namespace=="sheet_table":
+                        require(meta[0][0]>=13,"INVALID_FORMAT","Sheet tables require native format 13",409)
+                        from .sheet_tables import validate_sheet_table
+                        validate_sheet_table(value,expected_id=identifier)
+                    elif namespace=="auto_filter":
+                        require(meta[0][0]>=13,"INVALID_FORMAT","AutoFilter requires native format 13",409)
+                        from .sheet_tables import AUTO_FILTER_ID, validate_auto_filter
+                        require(identifier==AUTO_FILTER_ID,"INVALID_FORMAT","Invalid AutoFilter identity",409)
+                        validate_auto_filter(value)
                     else:
                         require(namespace=="records","INVALID_FORMAT","Unknown native metadata")
                         from .records import validate as validate_records
@@ -1125,6 +1260,9 @@ class Workbook(CellReader):
                 require(record_count<=16 and record_cells<=10000,"LIMIT","Declared record scopes exceed native bounds")
                 require(chart_count<=64,"LIMIT","Stored charts exceed native bounds")
                 require(merge_count<=geometry.MAX_MERGES_PER_WORKBOOK,"LIMIT","Stored merged ranges exceed native bounds")
+                if meta[0][0] >= 13:
+                    from .sheet_tables import validate_workbook_tables
+                    validate_workbook_tables(db)
             require(valid_uuid(meta[0][2]) and (not hasattr(self,"id") or meta[0][2] == self.id),
                     "INVALID_FORMAT","Invalid or changed workbook identity",409)
             positions = set()
@@ -1145,25 +1283,25 @@ class Workbook(CellReader):
             # WITHOUT ROWID table repeatedly fetched long-text overflow pages
             # even when no temporal inputs or invalid rows were present.
             if meta[0][0] < 12:
-                rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained') THEN source END,kind,
+                rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained','error') THEN source END,kind,
                     CASE WHEN style<>'{}' AND (instr(style,'number_format')>0 OR instr(style,'custom')>0) THEN style END,
                     typeof(row)='integer' AND typeof(col)='integer'
                         AND row BETWEEN 1 AND ? AND col BETWEEN 1 AND ? AS coordinates_valid,
                     sheet_id IN (SELECT id FROM sheets) AS sheet_valid
                     FROM cells
-                    WHERE kind IN ('date','time','datetime','unmaintained')
+                    WHERE kind IN ('date','time','datetime','unmaintained','error')
                         OR (style<>'{}' AND (instr(style,'number_format')>0 OR instr(style,'custom')>0))
                         OR typeof(row)<>'integer' OR typeof(col)<>'integer'
                         OR row NOT BETWEEN 1 AND ? OR col NOT BETWEEN 1 AND ?
                         OR sheet_id NOT IN (SELECT id FROM sheets)""",
                     (MAX_ROWS,MAX_COLS,MAX_ROWS,MAX_COLS))
             else:
-                rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained') THEN source END,kind,NULL,
+                rows=db.execute("""SELECT CASE WHEN kind IN ('date','time','datetime','unmaintained','error') THEN source END,kind,NULL,
                     typeof(row)='integer' AND typeof(col)='integer'
                         AND row BETWEEN 1 AND ? AND col BETWEEN 1 AND ? AS coordinates_valid,
                     sheet_id IN (SELECT id FROM sheets) AS sheet_valid
                     FROM cells
-                    WHERE kind IN ('date','time','datetime','unmaintained')
+                    WHERE kind IN ('date','time','datetime','unmaintained','error')
                         OR typeof(row)<>'integer' OR typeof(col)<>'integer'
                         OR row NOT BETWEEN 1 AND ? OR col NOT BETWEEN 1 AND ?
                         OR sheet_id NOT IN (SELECT id FROM sheets)""",
@@ -1175,6 +1313,9 @@ class Workbook(CellReader):
                 if kind=="unmaintained":
                     require(meta[0][0]>=7,"INVALID_FORMAT","Unmaintained formulas require native format 7",409)
                     typed({"source":source,"kind":kind,"style":{}})
+                elif kind=="error":
+                    require(meta[0][0]>=13,"FORMAT_VERSION","Error-literal cells require native format 13",409)
+                    require(isinstance(source,str) and source in CELL_ERRORS,"INVALID_FORMAT","Invalid stored error-literal value",409)
                 elif kind in ("date","time","datetime"):
                     require(meta[0][0]>=2,"FORMAT_VERSION","Temporal inputs require native format 2",409)
                     typed({"source":source,"kind":kind,"style":{}})
@@ -1275,6 +1416,8 @@ class Workbook(CellReader):
             self._spill_candidates = {}
             self._spill_candidates_loaded = False
             self._hidden_rows_cache = {}
+            self._names_cache = None
+            self._tables_cache = None
             self.version, self.epoch = current, str(uuid.uuid4())
             self._total_formulas = None
             self._stored_counts = None
@@ -2005,6 +2148,7 @@ class Workbook(CellReader):
                     key=lambda entry: (entry[1], entry[0][0], entry[0][1]),
                 )
             )
+        spill_names, has_tables = _spill_catalog(self.db)
         primary = []
         secondary = []
         for row, col, source in self.db.execute(
@@ -2013,7 +2157,7 @@ class Workbook(CellReader):
             "ORDER BY row,col",
             (sheet,),
         ):
-            if not _source_may_spill(source):
+            if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
                 continue
             if _SPILL_REF_RE.search(source):
                 secondary.append((row, col))
@@ -2056,18 +2200,22 @@ class Workbook(CellReader):
                 self.ready(settle=False)
                 dirty_cells = []
                 if self._in_mutation:
-                    dirty_cells = [key for key in self.changes if key[0] not in ("table", "chart", "dh_object")]
+                    dirty_cells = [key for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS]
                     if self.pending:
-                        dirty_cells.extend(key for key in self.pending if key[0] not in ("table", "chart", "dh_object"))
+                        dirty_cells.extend(key for key in self.pending if key[0] not in _NON_CELL_CHANGE_KEYS)
                 tx_unserved = set(self.unserved) | set(dirty_cells)
                 if dirty_cells and self.index is not None:
                     tx_rects = [(s, r, c, r, c) for s, r, c in dirty_cells]
                     if not self._spill_candidates_loaded:
                         self._reload_spill_candidates()
                     spill_sheets = set(self._spill_candidates.keys())
+                    tx_spill_names, tx_has_tables = _spill_catalog(self.db)
                     for key in dirty_cells:
                         pair = self.changes.get(key)
-                        if pair and (_is_spill_candidate_item(pair[0]) or _is_spill_candidate_item(pair[1])):
+                        if pair and (
+                            _is_spill_candidate_item(pair[0], spill_names=tx_spill_names, has_tables=tx_has_tables)
+                            or _is_spill_candidate_item(pair[1], spill_names=tx_spill_names, has_tables=tx_has_tables)
+                        ):
                             spill_sheets.add(key[0])
                     for sid in spill_sheets:
                         tx_rects.append((sid, 1, 1, MAX_ROWS, MAX_COLS))
@@ -2080,7 +2228,7 @@ class Workbook(CellReader):
                     raise FormulaError("#REF!", "Referenced sheet does not exist") from error
             read=lambda s,r,c: typed(self.raw(s,r,c))
             prepare = lambda c, s: self._prepare_sheet_spills(c, s, transactional=transactional)
-            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,is_row_hidden=self.is_row_hidden)
+            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,is_row_hidden=self.is_row_hidden,resolve_name=self.resolve_name,resolve_table=self.resolve_table)
         self.ready()
         calc = StoreCalculator(self, seconds, clock=clock, use_session=(self.worker is not None))
         self._calculators.append(calc)
@@ -2188,8 +2336,11 @@ class Workbook(CellReader):
                         if has_default:
                             result["effective_style"] = eff_style
                         try:
-                            value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
-                            _apply_display(result, value, eff_style, has_default)
+                            if item["kind"] == "error":
+                                result.update(value=None, display=item["source"], error=item["source"], calculation="current")
+                            else:
+                                value = calc.cell(sid, row, col) if item["kind"] in EVALUATED else item["value"]
+                                _apply_display(result, value, eff_style, has_default)
                         except FormulaError as error:
                             result.update(value=None, display=error.code, error=str(error), calculation="error")
                         if preview:
@@ -2366,6 +2517,8 @@ class Workbook(CellReader):
                                         used_calc = True
                                     value = calc.cell(sheet, row, col)
                                     _apply_display(result, value, eff_style, has_default)
+                            elif item["kind"] == "error":
+                                result.update(value=None, display=item["source"], error=item["source"], calculation="current")
                             else:
                                 value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
                                 _apply_display(result, value, eff_style, has_default)
@@ -2563,6 +2716,10 @@ class Workbook(CellReader):
                         continue
                     seen_coords.add((row,col))
                     try:
+                        if item["kind"] == "error":
+                            count+=1;error_count+=1
+                            if len(errors)<100:errors.append({"row":row,"col":col,"code":item["source"]})
+                            continue
                         value=calc.cell(sid,row,col) if item["kind"] in EVALUATED else item["value"]
                     except FormulaError as error:
                         count+=1;error_count+=1
@@ -2641,10 +2798,13 @@ class Workbook(CellReader):
                     item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                     cell = {"row": row, "col": col, "source": source, "kind": item["kind"], "style": item["style"]}
                     try:
-                        value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
-                        cell.update(value=value, calculation="current")
-                        if isinstance(value, Temporal):
-                            cell["value_kind"] = value.kind
+                        if item["kind"] == "error":
+                            cell.update(value=None, display=item["source"], error=item["source"], calculation="current")
+                        else:
+                            value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
+                            cell.update(value=value, calculation="current")
+                            if isinstance(value, Temporal):
+                                cell["value_kind"] = value.kind
                     except FormulaError as error:
                         if not require_values and not getattr(error, "storable", True) and error.code == "#LIMIT!":
                             cell.update(value=None, calculation="pending")
@@ -2874,12 +3034,15 @@ class Workbook(CellReader):
             present={kind for kind,_ in objects(self.db)}
             from .charts import objects as chart_objects
             if chart_objects(self):present.add("chart")
-            from . import geometry
+            from . import geometry, sheet_tables
             if geometry.workbook_merge_count(self.db):present.add("merge")
+            if sheet_tables.tables(self.db):present.add("sheet_table")
+            if sheet_tables.auto_filters(self.db):present.add("auto_filter")
             if present:
                 labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
-                    ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells")) if kind in present]
-                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge"))
+                    ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells"),
+                    ("sheet_table","sheet tables"),("auto_filter","auto-filters")) if kind in present]
+                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter"))
                 listed=labels[0] if len(labels)==1 else ", ".join(labels[:-1])+" or "+labels[-1]
                 raise EngineError("DESTINATION_NOT_EMPTY",f"Whole-workbook import requires a destination without {listed}; create a new workbook")
             require(self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone() is None,"DESTINATION_NOT_EMPTY","Whole-workbook import requires an empty destination; create a new workbook")
@@ -2947,6 +3110,8 @@ class Workbook(CellReader):
             elif item["kind"] == "unmaintained" and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 7:
                 from .relational import ensure_version
                 ensure_version(self,7)
+            elif item["kind"] == "error":
+                self.ensure_v13()
             if style_needs_v12(item["style"]):
                 self.ensure_v12()
             elif style_needs_v11(item["style"]):
@@ -3166,6 +3331,7 @@ class Workbook(CellReader):
             upgraded = False
             self._upgraded_calc = False
             self._hidden_rows_changed = False
+            self._catalog_changed = False
             self._rehash = True
             emptied_distrust = False
             cell_roots = []
@@ -3196,6 +3362,9 @@ class Workbook(CellReader):
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
                 )
+                table_structural = isinstance(kind, str) and kind in (
+                    "sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear",
+                )
                 structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete")
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
@@ -3208,7 +3377,7 @@ class Workbook(CellReader):
                     large_structure_progress("planning")
                     structure_plan = large_structure.plan(self, request)
                     self.check_operation()
-                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if sheet_structural else None
+                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if (sheet_structural or table_structural) else None
                 # Cells edited so far (by a before-structure handler) are not structural content when moved.
                 self.structure_touched=set(self.changes)
                 reference_report = {}
@@ -3236,6 +3405,9 @@ class Workbook(CellReader):
                 elif kind == "sheet_styles_set":
                     from . import styles as sheet_styles_mod
                     reference_report=sheet_styles_mod.mutate(self,request)
+                elif kind in ("sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear"):
+                    from . import sheet_tables
+                    reference_report=sheet_tables.mutate(self,request)
                 elif kind in relational.ACTIONS:
                     reference_report=relational.mutate(self,request)
                 elif kind=='list_edit':
@@ -3298,14 +3470,19 @@ class Workbook(CellReader):
                             if mode != "formats":
                                 source = value.get("source", "")
                                 if mode == "values":
-                                    require("error" not in value and value.get("calculation") not in ("error", "pending"),
-                                            "CALCULATION_ERROR", "Values-only paste cannot discard a formula error or pending result")
-                                    require(value.get("kind") != "formula" or "value" in value,
-                                            "CALCULATION_ERROR", "Formula clipboard cells require a calculated value")
-                                    stored = value.get("value", source)
-                                    require(isinstance(stored,(str,int,float,bool,type(None))),"INVALID_ARGUMENT","Clipboard values must be scalar")
-                                    source = "" if stored is None else ("TRUE" if stored is True else "FALSE" if stored is False else str(stored))
-                                    input_kind = value.get("value_kind") if value.get("value_kind") in TEMPORAL_KINDS else "null" if stored is None else "boolean" if type(stored) is bool else "number" if isinstance(stored, (int, float)) else "text"
+                                    if value.get("kind") == "error":
+                                        err_code = str(value.get("error") or value.get("source") or "").upper()
+                                        require(err_code in CELL_ERRORS, "INVALID_ARGUMENT", "Invalid clipboard error literal")
+                                        source, input_kind = err_code, "error"
+                                    else:
+                                        require("error" not in value and value.get("calculation") not in ("error", "pending"),
+                                                "CALCULATION_ERROR", "Values-only paste cannot discard a formula error or pending result")
+                                        require(value.get("kind") != "formula" or "value" in value,
+                                                "CALCULATION_ERROR", "Formula clipboard cells require a calculated value")
+                                        stored = value.get("value", source)
+                                        require(isinstance(stored,(str,int,float,bool,type(None))),"INVALID_ARGUMENT","Clipboard values must be scalar")
+                                        source = "" if stored is None else ("TRUE" if stored is True else "FALSE" if stored is False else str(stored))
+                                        input_kind = value.get("value_kind") if value.get("value_kind") in TEMPORAL_KINDS else "null" if stored is None else "boolean" if type(stored) is bool else "number" if isinstance(stored, (int, float)) else "text"
                                 else:
                                     require(isinstance(source,str),"INVALID_ARGUMENT","Clipboard source must be text")
                                     input_kind = value.get("input_kind", "text")
@@ -3433,14 +3610,28 @@ class Workbook(CellReader):
                             charts.store(self,key[1],key[2],wanted)
                         elif key[0]=='dh_object':
                             from .metadata import presentation_needs_v10
+                            from . import sheet_tables
                             _,ns,sid,ident=key
                             require(geometry.stored_object(self,ns,sid,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            need_v13=ns in (sheet_tables.SHEET_TABLE_NAMESPACE,sheet_tables.AUTO_FILTER_NAMESPACE) and wanted is not None
                             need_v12=ns==SHEET_STYLES_NAMESPACE and sheet_styles_needs_v12(wanted)
                             need_v11=ns==SHEET_STYLES_NAMESPACE and wanted is not None
                             need_v10=ns in (geometry.MERGE_NAMESPACE,geometry.SHEET_PROPS_NAMESPACE) or (ns=='presentation' and presentation_needs_v10(wanted))
-                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12)
+                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12,require_v13=need_v13)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
+                            if ns in (sheet_tables.SHEET_TABLE_NAMESPACE,sheet_tables.AUTO_FILTER_NAMESPACE):
+                                self._catalog_changed=True
+                                if ns==sheet_tables.SHEET_TABLE_NAMESPACE:
+                                    sheet_tables.validate_workbook_tables(self.db)
+                        elif key[0]=='dh_relational':
+                            _,rkind,ident=key
+                            require(relational.stored(self.db,rkind,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            if wanted is None:
+                                self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
+                            else:
+                                relational.store(self,rkind,wanted)
+                            self._catalog_changed=True
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
                             self.put(*key, wanted)
@@ -3481,7 +3672,7 @@ class Workbook(CellReader):
                     self.check_operation()
                     self.structure_before_image = structural_edit.before_image
                 try:
-                    if sheet_structural:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
+                    if sheet_structural or table_structural:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
                 finally:
                     self.structure_before_image = None
                 if large:self.check_operation()
@@ -3500,9 +3691,10 @@ class Workbook(CellReader):
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
                 upgraded = self._upgraded_calc
+                commit_spill_names, commit_has_tables = _spill_catalog(self.db)
                 if self._rehash and self.store is not None:
-                    if structural or self.table_record_keys:
-                        touched_sheets = {key[0] for key in self.changes if key[0] not in ("table", "chart", "dh_object")}
+                    if structural or self.table_record_keys or self._catalog_changed:
+                        touched_sheets = {key[0] for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS}
                         if large:
                             touched_sheets |= {sid for sid, _, _ in self.store.digests()}
                         elif sheet_structural:
@@ -3521,7 +3713,7 @@ class Workbook(CellReader):
                         by_block = {}
                         cell_changes = []
                         for key, (before, after) in self.changes.items():
-                            if key[0] in ("table", "chart", "dh_object"):
+                            if key[0] in _NON_CELL_CHANGE_KEYS:
                                 continue
                             cell_changes.append(key)
                             block_key = (key[0], (key[1] - 1) // BLOCK_ROWS)
@@ -3542,7 +3734,11 @@ class Workbook(CellReader):
                             spill_sheets = {
                                 key[0]
                                 for key in cell_changes
-                                if _is_spill_candidate_item(self.changes[key][0]) or _is_spill_candidate_item(self.changes[key][1])
+                                if _is_spill_candidate_item(
+                                    self.changes[key][0], spill_names=commit_spill_names, has_tables=commit_has_tables
+                                ) or _is_spill_candidate_item(
+                                    self.changes[key][1], spill_names=commit_spill_names, has_tables=commit_has_tables
+                                )
                             }
                             if spill_sheets and self.store.has_precedents():
                                 for sid in sorted(spill_sheets):
@@ -3552,7 +3748,7 @@ class Workbook(CellReader):
                             for key in cell_changes:
                                 self.store.delete_formula(key)
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
-                result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in ('table','chart','dh_object') for key in self.changes)+self.bulk_loaded,
+                result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":sum(key[0]=='table' for key in self.changes),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
                 result.update(reference_report)
                 if self.binding_notices:result["binding_notices"]=self.binding_notices
@@ -3564,16 +3760,19 @@ class Workbook(CellReader):
                 in_transaction = False
                 if self._hidden_rows_changed:
                     self._hidden_rows_cache = {}
-                if structural or self.bulk_loaded:
+                if structural or self._catalog_changed or self.bulk_loaded:
+                    self._names_cache = None
+                    self._tables_cache = None
+                if structural or self._catalog_changed or self.bulk_loaded:
                     self._spill_candidates = {}
                     self._spill_candidates_loaded = False
                 elif self._spill_candidates_loaded:
                     for key, (_before, after) in self.changes.items():
-                        if key[0] in ("table", "chart", "dh_object"):
+                        if key[0] in _NON_CELL_CHANGE_KEYS:
                             continue
                         sheet_id, r, c = key
                         sheet_map = self._spill_candidates.get(sheet_id)
-                        if _is_spill_candidate_item(after):
+                        if _is_spill_candidate_item(after, spill_names=commit_spill_names, has_tables=commit_has_tables):
                             if sheet_map is None:
                                 sheet_map = {}
                                 self._spill_candidates[sheet_id] = sheet_map
@@ -3586,12 +3785,12 @@ class Workbook(CellReader):
                 if upgraded:
                     self._close_temp_store(detach=True)
                 if repaired_issues is not None:self.relational_issues=repaired_issues
-                if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys:
+                if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys or self._catalog_changed:
                     self._total_formulas = None
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
                 else:
-                    committed_cell_keys = [key for key in self.changes if key[0] not in ("table", "chart", "dh_object")]
+                    committed_cell_keys = [key for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS]
                     if self.bulk_loaded:
                         self._total_formulas = None
                     elif self._total_formulas is not None and committed_cell_keys:
@@ -3603,7 +3802,11 @@ class Workbook(CellReader):
                     committed_spill_sheets = {
                         key[0]
                         for key in committed_cell_keys
-                        if _is_spill_candidate_item(self.changes[key][0]) or _is_spill_candidate_item(self.changes[key][1])
+                        if _is_spill_candidate_item(
+                            self.changes[key][0], spill_names=commit_spill_names, has_tables=commit_has_tables
+                        ) or _is_spill_candidate_item(
+                            self.changes[key][1], spill_names=commit_spill_names, has_tables=commit_has_tables
+                        )
                     }
                     self.session.on_commit(
                         committed_cell_keys,
@@ -3825,7 +4028,16 @@ class Workbook(CellReader):
             for row, col, item in cells:
                 self.structural_put((new_id,row,col),item,(target,row,col))
             from .large_structure import copy_metadata
-            copy_metadata(self, target, new_id)
+            table_renames = copy_metadata(self, target, new_id, old_name=old_name, new_name=new_name)
+            if table_renames:
+                from .sheet_tables import rewrite_structured_refs
+                for row, col, item in cells:
+                    if item["kind"] in ("auto", "formula") and item["source"].startswith("="):
+                        updated_src = item["source"]
+                        for old_t, new_t in table_renames.items():
+                            updated_src = rewrite_structured_refs(updated_src, old_t, new_t)
+                        if updated_src != item["source"]:
+                            self.structural_put((new_id, row, col), {**item, "source": updated_src}, (target, row, col))
         return unmaintained_report(marked)
 
     def rename_references(self, target, new_name):
@@ -3854,6 +4066,8 @@ class Workbook(CellReader):
                     formulas.append(((sheet,row,col),item))
             for key, item in formulas:
                 self.structural_put(key,item)
+            from . import names as names_mod
+            names_mod.rename_sheet(self, target, old_name, new_name)
         return unmaintained_report(marked)
 
     def change_structure(self, request):
@@ -3867,8 +4081,9 @@ class Workbook(CellReader):
         count = integer(request.get("count", 1), 1, maximum-start+1, "count")
         delete = request["action"].endswith("_delete")
         end = start+count-1
-        from . import geometry
+        from . import geometry, sheet_tables
         geometry.preflight_axis_structure(self.db, target, axis, start, count, delete)
+        sheet_tables.preflight_axis_structure(self.db, target, axis, start, count, delete)
         moved, formulas, payload_bytes, warnings, locations, marked = {}, {}, 0, 0, [], []
         with sql_deadline(self.db, self.deadline):
             # Axis is selected internally. Stream sources so long cells cannot
@@ -3969,14 +4184,21 @@ class Workbook(CellReader):
         def value(row, col):
             nonlocal cache_bytes
             if (row, col) not in cache:
-                scalar=calc.cell(sheet,row,col)
-                cache_bytes+=len(encoded(scalar).encode())
+                raw_cell = self.raw(sheet, row, col)
+                if raw_cell is not None and raw_cell.get("kind") == "error":
+                    scalar = _LiteralError(raw_cell["source"].upper())
+                    cache_bytes += len(scalar.code.encode()) + 16
+                else:
+                    scalar = calc.cell(sheet, row, col)
+                    cache_bytes += len(encoded(scalar).encode())
                 require(cache_bytes<=4*1024*1024,"READ_LIMIT","List criteria values exceed 4 MiB")
                 cache[row, col] = scalar
             return cache[row, col]
 
         def accepts(row, criterion):
             left, right, op = value(row, criterion["col"]), criterion.get("value"), criterion["op"]
+            if isinstance(left, _LiteralError):
+                return op == "<>"
             if op == "contains":
                 return type(left) is str and type(right) is str and right in left
             if isinstance(left,Temporal) or isinstance(right,Temporal):
@@ -3997,8 +4219,11 @@ class Workbook(CellReader):
                 rows.append(row)
 
         def sort_value(value):
-            if isinstance(value,Temporal):return 2,temporal_key(value)
-            rank = 0 if value is None else 1 if type(value) in (int, float) else 3 if isinstance(value, str) else 4
+            if isinstance(value, Temporal):
+                return 2, temporal_key(value)
+            if isinstance(value, _LiteralError):
+                return 5, value.code
+            rank = 6 if value is None else 1 if type(value) in (int, float) else 3 if isinstance(value, str) else 4
             return rank, "" if value is None else value
 
         def compare(left, right):
@@ -4085,14 +4310,17 @@ class Workbook(CellReader):
                             seen_stored[(row,col)]=item["style"]
                             continue
                         seen_stored[(row,col)]=None
-                        value=calc.cell(sid,row,col) if item["kind"] in EVALUATED else item["value"]
-                        result["formulas_as_values"]+=int(item["kind"]=="formula")
-                        scalar_kind=value.kind if isinstance(value,Temporal) else "null" if value is None else "boolean" if type(value) is bool else "number" if type(value) in (int,float) else "text"
-                        scalar_source="NULL" if value is None else "TRUE" if value is True else "FALSE" if value is False else str(value)
-                        if item["kind"]=="blank":scalar_kind,scalar_source="auto",""
-                        eff_style=list_style_idx.effective(row,col,item["style"])[0]
-                        cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":value,"style":item["style"],"display":display(value,eff_style),"calculation":"current"}
-                        if isinstance(value,Temporal):cell["value_kind"]=value.kind
+                        if item["kind"] == "error":
+                            cell={"source":item["source"],"input_kind":"error","kind":"error","value":None,"error":item["source"],"style":item["style"],"display":item["source"],"calculation":"current"}
+                        else:
+                            value=calc.cell(sid,row,col) if item["kind"] in EVALUATED else item["value"]
+                            result["formulas_as_values"]+=int(item["kind"]=="formula")
+                            scalar_kind=value.kind if isinstance(value,Temporal) else "null" if value is None else "boolean" if type(value) is bool else "number" if type(value) in (int,float) else "text"
+                            scalar_source="NULL" if value is None else "TRUE" if value is True else "FALSE" if value is False else str(value)
+                            if item["kind"]=="blank":scalar_kind,scalar_source="auto",""
+                            eff_style=list_style_idx.effective(row,col,item["style"])[0]
+                            cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":value,"style":item["style"],"display":display(value,eff_style),"calculation":"current"}
+                            if isinstance(value,Temporal):cell["value_kind"]=value.kind
                         size+=len(encoded(cell).encode())
                         require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
                         matrix[rowmap[row]][colmap[col]]=cell

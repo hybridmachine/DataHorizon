@@ -407,7 +407,7 @@ def _if_error_family(calc, name, args, sheet):
     if args[0][0] in ("range", "union"):
         raise FormulaError("#VALUE!", name + " requires scalar expressions")
     try:
-        value = calc.deref_scalar(calc.evaluate(args[0], sheet))
+        value = calc.deref_scalar(calc.evaluate(args[0], sheet), preserve_blank=True)
     except FormulaError as error:
         if error.code not in (CELL_ERRORS if name == "IFERROR" else {"#N/A"}):
             raise
@@ -1081,7 +1081,7 @@ def _inspect_scalar(calc, name, args, sheet):
     if args[0][0] in ("range", "union"):
         raise FormulaError("#VALUE!", "Inspection requires a scalar")
     try:
-        value = calc.deref_scalar(calc.evaluate(args[0], sheet))
+        value = calc.deref_scalar(calc.evaluate(args[0], sheet), preserve_blank=True)
     except FormulaError as error:
         if error.code not in CELL_ERRORS:
             raise

@@ -34,7 +34,10 @@ def name(value):
 
 
 def objects(db,kind=None):
-    if db.execute('SELECT format_version FROM dh_meta').fetchone()[0]<4:return []
+    version=db.execute('SELECT format_version FROM dh_meta').fetchone()[0]
+    if version<4:return []
+    max_objects=2048 if version>=13 else 512
+    max_bytes=16*1024*1024 if version>=13 else 8*1024*1024
     rows=db.execute('SELECT kind,id,substr(payload,1,262145) FROM dh_relational'+(' WHERE kind=?' if kind else '')+' ORDER BY kind,id',
                     (kind,) if kind else ())
     result=[];size=0
@@ -42,7 +45,7 @@ def objects(db,kind=None):
         require(isinstance(payload,str),'INVALID_FORMAT','Relational metadata must be Text')
         require(len(payload.encode())<=256*1024,'LIMIT','Relational object exceeds 256 KiB')
         size+=len(payload.encode())
-        require(len(result)<512 and size<=8*1024*1024,'LIMIT','Relational catalog exceeds 512 objects/8 MiB')
+        require(len(result)<max_objects and size<=max_bytes,'LIMIT',f'Relational catalog exceeds {max_objects} objects/{max_bytes//(1024*1024)} MiB')
         try:value=json.loads(payload)
         except ValueError as error:raise EngineError('INVALID_FORMAT','Invalid relational catalog JSON',409) from error
         require(isinstance(value,dict) and value.get('id')==identity and valid_uuid(identity),'INVALID_FORMAT','Invalid relational object identity',409)
@@ -129,6 +132,12 @@ def ensure_version(book,minimum):
     ensure(book);book.db.execute('UPDATE dh_meta SET format_version=MAX(format_version,?)',(minimum,))
 
 
+def stored(db,kind,identity):
+    if db.execute('SELECT format_version FROM dh_meta').fetchone()[0]<4:return None
+    row=db.execute('SELECT payload FROM dh_relational WHERE kind=? AND id=?',(kind,identity)).fetchone()
+    return None if row is None else json.loads(row[0])
+
+
 def store(book,kind,item):
     ensure(book)
     payload=encoded(item)
@@ -141,11 +150,19 @@ def validate_schema(db,signature,base_schema):
     from .engine import expected_schema
     require(expected_schema(SCHEMA)[0] in signature,'FORMAT_VERSION','Native format v4 requires its matching relational catalog',409)
     catalog=objects(db);registered=[];names=set();version=db.execute('SELECT format_version FROM dh_meta').fetchone()[0]
+    sheet_ids={row[0] for row in db.execute('SELECT id FROM sheets')}
+    seen_defined_names=set();defined_name_count=0
     for kind,item in catalog:
         require(kind in ('table','index','relationship','query') or kind=='module' and version>=5 or kind in ('name','binding') and version>=6,'INVALID_FORMAT','Unsupported relational object kind',409)
         if kind=='name':
-            from .names import definition
-            definition(item)
+            from .names import definition as name_definition, MAX_NAMES, MAX_NAMES_V6
+            name_definition(item,format_version=version,sheet_ids=sheet_ids)
+            defined_name_count+=1
+            max_names=MAX_NAMES if version>=13 else MAX_NAMES_V6
+            require(defined_name_count<=max_names,'NAME_LIMIT',f'Workbook names exceed {max_names}',409)
+            scope_key=(item.get('scope_sheet_id') or '',item['name'].lower())
+            require(scope_key not in seen_defined_names,'INVALID_FORMAT','Duplicate stored names',409)
+            seen_defined_names.add(scope_key)
         if kind=='binding':
             from .bindings import definition as binding_definition
             binding_definition(item)

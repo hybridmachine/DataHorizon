@@ -13,14 +13,14 @@ from .formula import MAX_COLS
 # or the precedents extracted from some formula: a function added or corrected, a change
 # to coercion, error precedence or limits, or a change to the parser or reference resolution.
 # Releases that change none of these keep it.
-CALCULATION_VERSION = 9
+CALCULATION_VERSION = 10
 
 _MOD256 = 1 << 256
 _MASK256 = _MOD256 - 1
 
 _KNOWN_KINDS = {
     kind: (b"T%d:" % len(kind)) + kind.encode("ascii")
-    for kind in ("auto", "text", "number", "boolean", "null", "formula", "unmaintained", "date", "time", "datetime")
+    for kind in ("auto", "text", "number", "boolean", "null", "formula", "unmaintained", "error", "date", "time", "datetime")
 }
 
 
@@ -108,11 +108,32 @@ def update_block_digest(db, sheet_id: str, block: int, current_digest: bytes, ch
 
 
 def sheets_digest(db) -> bytes:
-    """SHA-256 digest over (id, name) of every sheet in id order."""
+    """SHA-256 digest over sheets plus formula-relevant workbook catalog objects (defined names, sheet tables, AutoFilters)."""
     hasher = hashlib.sha256()
     for sheet_id, name in db.execute("SELECT id, name FROM sheets ORDER BY id"):
         hasher.update(_encode_field(sheet_id))
         hasher.update(_encode_field(name))
+    meta = db.execute("SELECT format_version FROM dh_meta").fetchone()
+    version = meta[0] if meta else 1
+    if version >= 6:
+        name_rows = db.execute("SELECT id, payload FROM dh_relational WHERE kind='name' ORDER BY id").fetchall()
+        if name_rows:
+            hasher.update(b"NAMES:")
+            for nid, payload in name_rows:
+                hasher.update(_encode_field(nid))
+                hasher.update(_encode_field(payload))
+    if version >= 13:
+        table_rows = db.execute(
+            "SELECT namespace, sheet_id, id, payload FROM dh_objects "
+            "WHERE namespace IN ('sheet_table', 'auto_filter') ORDER BY namespace, sheet_id, id"
+        ).fetchall()
+        if table_rows:
+            hasher.update(b"TABLES:")
+            for ns, sid, tid, payload in table_rows:
+                hasher.update(_encode_field(ns))
+                hasher.update(_encode_field(sid))
+                hasher.update(_encode_field(tid))
+                hasher.update(_encode_field(payload))
     return hasher.digest()
 
 
