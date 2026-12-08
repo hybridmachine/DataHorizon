@@ -44,7 +44,7 @@ class NamesClientTests(unittest.TestCase):
     def test_capabilities(self):
         with LocalService() as client:
             capabilities=client.request('/v1/capabilities')
-            self.assertTrue(capabilities['names']);self.assertEqual(capabilities['max_names'],256)
+            self.assertTrue(capabilities['names']);self.assertEqual(capabilities['max_names'],1024)
             self.assertIn('name_save',capabilities['operations'])
 
     @unittest.skipIf(OAS30Validator is None,'Optional build-only OpenAPI validators unavailable')

@@ -329,8 +329,26 @@ def main():
     commands.add_parser("info")
     code=commands.add_parser('code',help='Inspect inert modules; save reads JSON name/source/macros/fingerprint from stdin')
     code.add_argument('code_action',choices=['read','save','delete']);code.add_argument('module',nargs='?');code.add_argument('--fingerprint')
-    names=commands.add_parser('names',help='Inspect workbook names; save reads JSON name/reference/name_id? from stdin; delete takes the name id')
+    names=commands.add_parser('names',help='Inspect/manage defined names (workbook/sheet-scoped, range/expression); save accepts flags or JSON from stdin; delete takes name_id')
     names.add_argument('names_action',choices=['read','save','delete']);names.add_argument('name_id',nargs='?')
+    names.add_argument('--name');names.add_argument('--reference');names.add_argument('--formula');names.add_argument('--kind',choices=['range','expression'])
+    names.add_argument('--scope-sheet');names.add_argument('--hidden',action='store_true',default=None);names.add_argument('--comment')
+    names.add_argument('--exclude-hidden',action='store_true')
+    stables_cmd=commands.add_parser('sheet-tables',help='Inspect native Excel sheet tables and standalone AutoFilters')
+    stables_cmd.add_argument('--sheet');stables_cmd.add_argument('--name');stables_cmd.add_argument('--table-id')
+    stsave_cmd=commands.add_parser('sheet-table-save',help='Create, update, or rename a native Excel sheet table')
+    stsave_cmd.add_argument('--table-id');stsave_cmd.add_argument('--sheet',default='Sheet1');stsave_cmd.add_argument('--name')
+    stsave_cmd.add_argument('--range',help='1-based A1 range such as A1:D10')
+    stsave_cmd.add_argument('--no-header',action='store_true');stsave_cmd.add_argument('--totals-row',action='store_true')
+    stsave_cmd.add_argument('--no-auto-filter',action='store_true')
+    stsave_cmd.add_argument('--columns-json');stsave_cmd.add_argument('--filters-json');stsave_cmd.add_argument('--style-json')
+    stsave_cmd.add_argument('--json-stdin',action='store_true',help='Read complete sheet_table_save payload from stdin')
+    stdel_cmd=commands.add_parser('sheet-table-delete',help='Delete a native Excel sheet table by --table-id or --name')
+    stdel_cmd.add_argument('--table-id');stdel_cmd.add_argument('--name');stdel_cmd.add_argument('--sheet',default='Sheet1')
+    afset_cmd=commands.add_parser('auto-filter-set',help='Set or update a standalone worksheet AutoFilter (A1:D20)')
+    afset_cmd.add_argument('range');afset_cmd.add_argument('--sheet',default='Sheet1');afset_cmd.add_argument('--filters-json')
+    afclr_cmd=commands.add_parser('auto-filter-clear',help='Clear the standalone worksheet AutoFilter on a sheet')
+    afclr_cmd.add_argument('--sheet',default='Sheet1')
     charts=commands.add_parser('charts',help='Charts: list, create/update read JSON from stdin, delete, suggest, resolve, render')
     charts.add_argument('charts_action',choices=['list','create','update','delete','suggest','resolve','render']);charts.add_argument('chart_id',nargs='?');charts.add_argument('--sheet')
     charts.add_argument('--r1',type=int);charts.add_argument('--c1',type=int);charts.add_argument('--r2',type=int);charts.add_argument('--c2',type=int);charts.add_argument('--type',default='column');charts.add_argument('--table')
@@ -467,6 +485,10 @@ def main():
             unmerge_range = parse_a1_range(args.range, allow_single=True)
         elif args.command == "merges" and args.range:
             merges_filter_range = parse_a1_range(args.range, allow_single=True)
+        elif args.command == "sheet-table-save" and args.range:
+            st_range = parse_a1_range(args.range, allow_single=True)
+        elif args.command == "auto-filter-set":
+            af_range = parse_a1_range(args.range, allow_single=True)
         elif args.command == "sheet-freeze":
             if args.rows is None and args.columns is None:
                 raise ValueError("sheet-freeze requires --rows and/or --columns")
@@ -560,7 +582,7 @@ def main():
                 output = json.dumps(result, allow_nan=False)
                 releasing = True
             else:
-                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
@@ -574,11 +596,44 @@ def main():
                             if not args.module or not args.fingerprint:raise ValueError('code delete requires module and --fingerprint')
                             result=book.delete_module(args.module,fingerprint=args.fingerprint)
                     elif args.command=='names':
-                        if args.names_action=='read':result=book.names()
-                        elif args.names_action=='save':result=book.save_name(**json.load(sys.stdin))
+                        if args.names_action=='read':
+                            result=book.names(args.name,scope_sheet=args.scope_sheet,include_hidden=not args.exclude_hidden)
+                        elif args.names_action=='save':
+                            if any(v is not None for v in (args.name,args.reference,args.formula,args.kind,args.scope_sheet,args.hidden,args.comment)):
+                                result=book.save_name(
+                                    args.name,args.reference,name_id=args.name_id,kind=args.kind,formula=args.formula,
+                                    scope_sheet=args.scope_sheet,hidden=args.hidden,comment=args.comment,
+                                )
+                            else:
+                                result=book.save_name(**json.load(sys.stdin))
                         else:
                             if not args.name_id:raise ValueError('names delete requires the name id')
                             result=book.delete_name(args.name_id)
+                    elif args.command=='sheet-tables':
+                        result=book.sheet_tables(args.sheet,table_id=args.table_id,name=args.name)
+                    elif args.command=='sheet-table-save':
+                        if args.json_stdin:
+                            result=book.save_sheet_table(**json.load(sys.stdin))
+                        else:
+                            opts={}
+                            if args.range:
+                                opts['r1'],opts['c1'],opts['r2'],opts['c2']=st_range
+                            if args.no_header:opts['header_row']=False
+                            if args.totals_row:opts['totals_row']=True
+                            if args.no_auto_filter:opts['auto_filter']=False
+                            if args.columns_json is not None:opts['columns']=json.loads(args.columns_json)
+                            if args.filters_json is not None:opts['filters']=json.loads(args.filters_json)
+                            if args.style_json is not None:opts['style']=json.loads(args.style_json)
+                            result=book.save_sheet_table(args.name,table_id=args.table_id,sheet=args.sheet,**opts)
+                    elif args.command=='sheet-table-delete':
+                        if not args.table_id and not args.name:raise ValueError('sheet-table-delete requires --table-id or --name')
+                        result=book.delete_sheet_table(table_id=args.table_id,name=args.name,sheet=args.sheet)
+                    elif args.command=='auto-filter-set':
+                        r1,c1,r2,c2=af_range
+                        filters=json.loads(args.filters_json) if args.filters_json is not None else None
+                        result=book.set_auto_filter(r1,c1,r2,c2,sheet=args.sheet,filters=filters)
+                    elif args.command=='auto-filter-clear':
+                        result=book.clear_auto_filter(args.sheet)
                     elif args.command=='charts':
                         action=args.charts_action
                         if action=='list':result=dict(state=book.state,charts=book.charts(args.sheet,args.chart_id))

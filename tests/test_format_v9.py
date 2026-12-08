@@ -135,11 +135,12 @@ class FormatV9Tests(unittest.TestCase):
     def test_capabilities(self):
         with LocalService() as client:
             caps = client.request("/v1/capabilities")
-            self.assertEqual(caps["format_version"], 12)
+            self.assertEqual(caps["format_version"], 13)
             self.assertIn(9, caps["supported_format_versions"])
             self.assertIn(10, caps["supported_format_versions"])
             self.assertIn(11, caps["supported_format_versions"])
             self.assertIn(12, caps["supported_format_versions"])
+            self.assertIn(13, caps["supported_format_versions"])
             self.assertEqual(caps["new_file_format_version"], 9)
 
     def test_older_levels_still_open(self):

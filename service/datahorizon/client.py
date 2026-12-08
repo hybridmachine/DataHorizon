@@ -476,15 +476,68 @@ class WorkbookClient:
     def delete_module(self,module,*,fingerprint,operation_id=None):
         return self.apply('module_delete',module=module,fingerprint=fingerprint,operation_id=operation_id)
 
-    def names(self,name=None):
+    def names(self,name=None,*,scope_sheet=None,include_hidden=True):
         self._ensure_open()
-        return self.client.request(self.base+'/names',dict(expected_state=self.state,**(dict(name=name) if name is not None else {})))
+        payload=dict(expected_state=self.state)
+        if name is not None:payload['name']=name
+        if scope_sheet is not None:payload['scope_sheet']=scope_sheet
+        if not include_hidden:payload['include_hidden']=False
+        return self.client.request(self.base+'/names',payload)
 
-    def save_name(self,name,reference,*,name_id=None,operation_id=None):
-        return self.apply('name_save',name=name,reference=reference,operation_id=operation_id,**(dict(name_id=name_id) if name_id is not None else {}))
+    def save_name(self,name,reference=None,*,name_id=None,kind=None,formula=None,scope_sheet=None,hidden=None,comment=None,base_sheet=None,base_row=None,base_col=None,operation_id=None):
+        extras={}
+        if reference is not None:extras['reference']=reference
+        if name_id is not None:extras['name_id']=name_id
+        if kind is not None:extras['kind']=kind
+        if formula is not None:extras['formula']=formula
+        if scope_sheet is not None:extras['scope_sheet']=scope_sheet
+        if hidden is not None:extras['hidden']=hidden
+        if comment is not None:extras['comment']=comment
+        if base_sheet is not None:extras['base_sheet']=base_sheet
+        if base_row is not None:extras['base_row']=base_row
+        if base_col is not None:extras['base_col']=base_col
+        return self.apply('name_save',name=name,operation_id=operation_id,**extras)
 
     def delete_name(self,name_id,*,operation_id=None):
         return self.apply('name_delete',name_id=name_id,operation_id=operation_id)
+
+    def sheet_tables(self,sheet=None,*,table_id=None,name=None):
+        self._ensure_open()
+        payload=dict(expected_state=self.state)
+        if sheet is not None:payload['sheet']=sheet
+        if table_id is not None:payload['table_id']=table_id
+        if name is not None:payload['name']=name
+        return self.client.request(self.base+'/sheet-tables',payload)
+
+    def save_sheet_table(self,name=None,*,table_id=None,sheet='Sheet1',r1=None,c1=None,r2=None,c2=None,header_row=None,totals_row=None,columns=None,auto_filter=None,filters=None,style=None,operation_id=None):
+        extras={}
+        if table_id is not None:extras['table_id']=table_id
+        if name is not None:extras['name']=name
+        if r1 is not None:extras['r1']=r1
+        if c1 is not None:extras['c1']=c1
+        if r2 is not None:extras['r2']=r2
+        if c2 is not None:extras['c2']=c2
+        if header_row is not None:extras['header_row']=header_row
+        if totals_row is not None:extras['totals_row']=totals_row
+        if columns is not None:extras['columns']=columns
+        if auto_filter is not None:extras['auto_filter']=auto_filter
+        if filters is not None:extras['filters']=filters
+        if style is not None:extras['style']=style
+        return self.apply('sheet_table_save',sheet,operation_id,**extras)
+
+    def delete_sheet_table(self,*,table_id=None,name=None,sheet='Sheet1',operation_id=None):
+        extras={}
+        if table_id is not None:extras['table_id']=table_id
+        if name is not None:extras['name']=name
+        return self.apply('sheet_table_delete',sheet,operation_id,**extras)
+
+    def set_auto_filter(self,r1,c1,r2,c2,*,sheet='Sheet1',filters=None,operation_id=None):
+        extras=dict(r1=r1,c1=c1,r2=r2,c2=c2)
+        if filters is not None:extras['filters']=filters
+        return self.apply('auto_filter_set',sheet,operation_id,**extras)
+
+    def clear_auto_filter(self,sheet='Sheet1',*,operation_id=None):
+        return self.apply('auto_filter_clear',sheet,operation_id)
 
     def charts(self,sheet=None,chart_id=None):
         self._ensure_open()
