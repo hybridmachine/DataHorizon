@@ -309,7 +309,7 @@ def _read_shared_strings(archive, path, budget, ns, store, checkpoint, features)
     return count
 
 
-def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None):
+def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None):
     """Convert one worksheet's cells into the sink; every other element ending is passed to `features` and `geom_collector`."""
     from .geometry_interchange import feed_xlsx_end
     ns = context.ns
@@ -368,6 +368,7 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
                     col_defaults.append((cmin, cmax, cst if (cst and "format" in cst) else None))
             features.end(tags, item)
             if geom_collector is not None: feed_xlsx_end(tags, item, ns, geom_collector)
+            if af_collector is not None: af_collector.end(tags, item)
             continue
         if depth == 2:
             if item.tag == row:
@@ -452,6 +453,14 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
         styles = XlsxStyles(archive, style_path, ConversionReport(), ns, relationships=relationships, budget=budget)
         conversions = ConversionReport()
         workbook_features(conversions, workbook, ns, archive.namelist(), string_features, skipped, import_geometry=True)
+        from .xlsx_tables import (XlsxAutoFilterCollector, parse_xlsx_defined_names,
+                                  read_xlsx_workbook_tables, visible_names_for_sheet)
+        ws_index_map = {orig_idx: pos for pos, orig_idx in enumerate(i for i, k in enumerate(kinds) if k is None)}
+        defined_names, _ = parse_xlsx_defined_names(workbook, ns, names, ws_index_map, conversions)
+        sheet_parts = [worksheet_path(mapping, sheet, ns) for sheet in sheets]
+        tables_by_sheet_rid, table_map = read_xlsx_workbook_tables(
+            archive, sheet_parts, ns, budget, names, defined_names, conversions,
+        )
         from .geometry_interchange import MergeBudget, XlsxSheetGeometryCollector, resolve_workbook_visibilities
         visibilities = resolve_workbook_visibilities(names, [s.get("state", "visible") for s in sheets], conversions)
         colors = styles.colors
@@ -461,21 +470,33 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
         from .xlsx_charts import worksheet_drafts
         charts = Collector()
         chart_parts = ChartParts(collector=charts, sheet_names=names, checkpoint=lambda: checkpoint(progress.cells, "Reading charts"))
-        for position, (sheet, name) in enumerate(zip(sheets, names)):
+        for position, (sheet, name, part) in enumerate(zip(sheets, names, sheet_parts)):
             checkpoint(progress.cells, "Reading sheet "+name)
             # One report per sheet, merged as the tree reader merges them; styles report into the open sheet.
             sheet_report = styles.report = ConversionReport()
+            vis_names = visible_names_for_sheet(defined_names, position)
             context = XlsxCellContext(mode=selected_mode, shared_strings=strings, styles=styles, date_system=system,
                                       sheet_names=names, sheet=name, report=sheet_report,
                                       shared_formulas=SharedFormulas(ns=ns, limit=SHARED_GROUPS, budget=SHARED_BYTES) if selected_mode != "values" else None,
-                                      timezone_policy=policy, date_mode=selected_date_mode, ns=ns, seen=None)
-            part = worksheet_path(mapping, sheet, ns)
+                                      timezone_policy=policy, date_mode=selected_date_mode, ns=ns, seen=None,
+                                      defined_names=vis_names, sheet_tables=table_map)
             features = SheetFeatures(ns, relationship_summary(archive, part, budget), import_geometry=True)
             geom_collector = XlsxSheetGeometryCollector(name, colors, sheet_report, merge_budget=merge_budget, visibility=visibilities[position], styles=styles)
+            af_collector = XlsxAutoFilterCollector(ns)
             sink.sheet(name)
-            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector)
+            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector)
             features.tab_colour_resolved = geom_collector.tab_color_resolved
             geom = geom_collector.finish()
+            af = af_collector.finish(ns, sheet_report, name)
+            if af is not None:
+                geom["auto_filter"] = af
+                features.auto_filter_imported = True
+            if features.table_part_rids:
+                by_rid = tables_by_sheet_rid.get(position, {})
+                imported_tables = [by_rid[rid] for rid in features.table_part_rids if rid in by_rid]
+                if imported_tables:
+                    geom["sheet_tables"] = imported_tables
+                    features.imported_table_count = len(imported_tables)
             if hasattr(sink, "sheet_geometry"):
                 sink.sheet_geometry(position, geom)
             # Charts are read against their own allowance, never the cells' budget; one that cannot be read is reported.
@@ -485,6 +506,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
             features.report(sheet_report, name)
             conversions.merge(sheet_report)
         sink.charts(charts.records)
+        if defined_names and hasattr(sink, "put_defined_names"):
+            sink.put_defined_names(defined_names)
         return conversions
 
 
@@ -506,7 +529,7 @@ def export_lines(native: dict, future_functions: bool, unevaluated_formulas: int
     The formula-display line appears only when an unformatted formula was written."""
     from .export_charts import lines as chart_lines
     head = workbook_report()+[WHOLE_EXPORT_CACHES]+([FORMULA_DISPLAY_LINE] if unevaluated_formulas else [])
-    return export_report(head, native, future_functions, chart_lines(charts, left_out))
+    return export_report(head, native, future_functions, chart_lines(charts, left_out), include_names=False)
 
 
 class _Expanded:
@@ -520,11 +543,13 @@ class _Expanded:
         require(self.used <= LARGE_EXPANDED, "LIMIT", f"Expanded {self.label} export exceeds {LARGE_EXPANDED//(1024*1024)} MiB")
 
 
-def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, geom=None):
+def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, geom=None, *,
+                 auto_filter=None, table_rids=None, visible_names=None, table_map=None):
     """Write one worksheet part cell by cell; only a bounded buffer of XML text is held. `drawing` is the relationship
     id of the sheet's chart drawing, written after the cells as the bounded export writes it."""
     from .geometry_interchange import (xlsx_emit_merge_cells, xlsx_iter_row_meta,
                                        xlsx_row_open_tag, xlsx_sheet_prefix_xml)
+    from .xlsx_tables import xlsx_auto_filter_xml, xlsx_table_parts_xml
     geom = geom or {}
     pending, size = [], 0
 
@@ -544,7 +569,7 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
 
     expanded.charge(len(_DECLARATION))
     part.write(_DECLARATION)
-    emit(f'<worksheet xmlns="{S}" xmlns:r="{R}">' if drawing else f'<worksheet xmlns="{S}">')
+    emit(f'<worksheet xmlns="{S}" xmlns:r="{R}">' if (drawing or table_rids) else f'<worksheet xmlns="{S}">')
     prefix = xlsx_sheet_prefix_xml(geom, style_table=context["styles"])
     if prefix: emit(prefix)
     from .styles import SheetStylesIndex
@@ -603,7 +628,8 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
         else:
             cell_s = context["styles"].index(raw_style)
         element = export_cell(cell, cell_s, sheet=name, mode="formulas",
-                              report=context["report"], whole=True, names=context["names"])
+                              report=context["report"], whole=True, names=context["names"],
+                              defined_names=visible_names, sheet_tables=table_map)
         emit(ET.tostring(element, encoding="unicode"))
     if current is not None: emit("</row>")
     while next_meta is not None:
@@ -611,8 +637,10 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
         emit_empty_meta(next_meta)
         next_meta = next(meta_iter, None)
     emit("</sheetData>" if opened_data else "<sheetData />")
+    if auto_filter is not None: emit(xlsx_auto_filter_xml(auto_filter))
     xlsx_emit_merge_cells(emit, geom.get("merges"))
     if drawing: emit(f'<drawing r:id="{drawing}" />')
+    if table_rids: emit(xlsx_table_parts_xml(table_rids))
     emit("</worksheet>")
     flush()
 
@@ -651,12 +679,25 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     path = Path(path)
     try:
         geometries = getattr(sheets, "geometries", None)
+        export_cat = getattr(sheets, "export_catalog", None) or {}
+        defined_names = export_cat.get("defined_names") or []
+        sheet_tables_map = export_cat.get("sheet_tables") or {}
+        auto_filters_map = export_cat.get("auto_filters") or {}
         sheets = list(sheets)
         require(len(sheets) <= LARGE_SHEETS, "LIMIT", f"Whole-workbook export exceeds {LARGE_SHEETS} sheets")
         names = validate_sheet_names([name for name, _ in sheets], LARGE_SHEETS)
         if geometries is None:
             geometries = [{} for _ in names]
         hidden_sheets = [(g.get("properties") or {}).get("visibility") == "hidden" for g in geometries]
+        from .interchange import fold_name
+        from .xlsx_tables import xlsx_package_tables
+        table_admission_map = {fold_name(t["name"]): {**t, "sheet": sname} for sname, tbls in sheet_tables_map.items() for t in tbls}
+        wb_defined_set = {fold_name(d["name"]) for d in defined_names if d.get("scope_sheet") is None}
+        scoped_defined_map = {}
+        for d in defined_names:
+            sc = d.get("scope_sheet")
+            if sc is not None:
+                scoped_defined_map.setdefault(fold_name(sc), set()).add(fold_name(d["name"]))
         context = {"styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
         expanded, progress = _Expanded(), _WriteProgress(checkpoint)
         flags = os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os, "O_NOFOLLOW", 0)|getattr(os, "O_BINARY", 0)
@@ -667,12 +708,25 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 built = build(charts, chart_part, report, step=lambda: checkpoint(progress.cells, "Writing charts"))
                 (chart_parts, drawings, overrides), built = package_charts(
                     built, lambda pairs, notes: chart_package(pairs, names), ([], {}, []), report)
+                tables_by_idx = {idx: sheet_tables_map[sname] for idx, sname in enumerate(names, 1) if sheet_tables_map.get(sname)}
+                table_parts, table_rids, table_overrides = xlsx_package_tables(tables_by_idx, chart_parts, overrides)
+                all_extra = list(chart_parts) + table_parts
+                all_overrides = list(overrides) + table_overrides
                 for index, ((name, cells), geom) in enumerate(zip(sheets, geometries), 1):
+                    vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())
                     with archive.open(f"xl/worksheets/sheet{index}.xml", "w") as part:
                         checkpoint(progress.cells, "Writing sheet "+name)
-                        _write_sheet(part, name, cells, context, expanded, progress, drawings.get(index), geom)
+                        _write_sheet(
+                            part, name, cells, context, expanded, progress, drawings.get(index), geom,
+                            auto_filter=auto_filters_map.get(name),
+                            table_rids=table_rids.get(index),
+                            visible_names=vis_names,
+                            table_map=table_admission_map,
+                        )
                 checkpoint(progress.cells, "Writing workbook")
-                for part_name, root in package_parts(names, chart_parts, overrides, hidden_sheets=hidden_sheets)+[("xl/styles.xml", stylesheet(context["styles"].styles, report=report))]:
+                for part_name, root in package_parts(
+                    names, all_extra, all_overrides, hidden_sheets=hidden_sheets, defined_names=defined_names,
+                )+[("xl/styles.xml", stylesheet(context["styles"].styles, report=report))]:
                     data = xml(root)
                     expanded.charge(len(data))
                     archive.writestr(part_name, data)

@@ -187,7 +187,10 @@ os._exit(74)
                     result=client.inspect_native(path)["inputs"]
                     self.assertTrue(result["inputs_valid"],result["issues"])
                     self.assertEqual(result["issues"],[])
-                    self.assertGreater(result["unevaluable_formulas"]["count"],0)
+                    if name=="external-3d-references.xlsx":
+                        self.assertGreater(result["unevaluable_formulas"]["count"],0)
+                    else:
+                        self.assertEqual(result["unevaluable_formulas"]["count"],0)
                     self.assertLessEqual(len(result["unevaluable_formulas"]["samples"]),100)
                     self.assertTrue(all({"sheet","row","col","reason"}<=set(s) for s in result["unevaluable_formulas"]["samples"]))
 

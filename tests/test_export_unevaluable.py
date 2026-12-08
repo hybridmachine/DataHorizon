@@ -78,21 +78,22 @@ class WholeWorkbookFormulaExportTests(ServiceCase):
         self.assertEqual(unevaluable(bounded["report_entries"]), unevaluable(large["report_entries"]))
 
     def test_the_xlsx_export_report_counts_formulas_datahorizon_cannot_evaluate(self):
-        expected = {"defined-names.xlsx": "formula.name", "excel-table.xlsx": "formula.syntax",
-                    "external-3d-references.xlsx": "formula.external_reference"}
-        for name in NAMED:
+        # defined-names.xlsx and excel-table.xlsx are now evaluable; external-3d-references.xlsx still carries an external link.
+        for name in ("defined-names.xlsx", "excel-table.xlsx"):
             with self.subTest(file=name):
                 book = self.imported(CORPUS/name, name)
                 try: result = book.export_spreadsheet("xlsx", scope="workbook", mode="formulas")
                 finally: book.close()
                 entries = [e for e in result["report_entries"] if e["severity"] == "unevaluable"]
-                self.assertTrue(entries, result["report_entries"])
-                self.assertEqual({e["detail"] for e in entries}, {EXPORT_UNEVALUABLE_DETAIL})
-                self.assertIn(expected[name], {e["category"] for e in entries})
-                # Each category is one entry, counting every formula of that reason, with its locations.
-                categories = [e["category"] for e in entries]
-                self.assertEqual(len(categories), len(set(categories)))
-                self.assertTrue(all(e["samples"] and e["samples"][0]["cell"] for e in entries))
+                self.assertEqual(entries, [])
+        book = self.imported(CORPUS/"external-3d-references.xlsx", "external-3d-references.xlsx")
+        try: result = book.export_spreadsheet("xlsx", scope="workbook", mode="formulas")
+        finally: book.close()
+        entries = [e for e in result["report_entries"] if e["severity"] == "unevaluable"]
+        self.assertTrue(entries, result["report_entries"])
+        self.assertEqual({e["detail"] for e in entries}, {EXPORT_UNEVALUABLE_DETAIL})
+        self.assertEqual({e["category"] for e in entries}, {"formula.external_reference"})
+        self.assertTrue(all(e["samples"] and e["samples"][0]["cell"] for e in entries))
 
     def test_an_untokenizable_formula_is_written_verbatim_as_approximated(self):
         book = self.client.open(self.temp/"untokenizable.dhwb", create=True)

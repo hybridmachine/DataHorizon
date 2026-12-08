@@ -162,6 +162,9 @@ class SheetFeatures:
         self.import_geometry = import_geometry
         self.zero_height = False
         self.tab_colour_resolved = False
+        self.auto_filter_imported = False
+        self.imported_table_count = 0
+        self.table_part_rids = []
         self.legacy_drawing = False
         self.drawing_id, self.drawings = None, 0  # the r:id of the first <drawing>, and how many the sheet holds
         self.charts_only = False  # set by the chart reading: the sheet's drawing was read and held only chart frames
@@ -237,7 +240,12 @@ class SheetFeatures:
         if depth == 2:
             feature = SHEET_ITEMS.get((top, name))
             if feature == "page_setup": self.counts["page_setup"] = 1
-            elif feature is not None: self.add(feature)
+            elif feature is not None:
+                if feature == "excel_tables":
+                    rid = next((value for key, value in item.attrib.items()
+                                if key.startswith("{") and key.endswith("}id") and "relationships" in key), None)
+                    self.table_part_rids.append(rid)
+                self.add(feature)
             elif top == "cols" and name == "col": self._col(item)
             elif top == "sheetPr":
                 if name == "tabColor": self.add("tab_colour")
@@ -335,6 +343,12 @@ class SheetFeatures:
                 if feature in IMPORTED_SHEET_GEOMETRY: continue
                 if feature == "tab_colour" and self.tab_colour_resolved: continue
                 if feature == "sheet_format_defaults" and not self.zero_height: continue
+                if feature == "auto_filter" and self.auto_filter_imported: continue
+                if feature == "excel_tables" and self.imported_table_count > 0:
+                    remaining = self.counts.get(feature, 0) - self.imported_table_count
+                    if remaining > 0:
+                        report.add(SHEET_FEATURE, "omitted", feature, sheet=sheet, count=remaining, at_least=feature in self.saturated)
+                    continue
             if feature in self.counts:
                 report.add(SHEET_FEATURE, "omitted", feature, sheet=sheet, count=self.counts[feature], at_least=feature in self.saturated)
 
@@ -484,7 +498,9 @@ def workbook_features(report, workbook, ns, package_names, strings=None, skipped
     for child in workbook:
         if not child.tag.startswith(main): continue  # mc:AlternateContent (absPath), xr:revisionPtr: no content
         name = local(child.tag)
-        if name == "definedNames": add("defined_names", sum(1 for item in child if item.tag == main + "definedName"))
+        if name == "definedNames":
+            if not import_geometry:
+                add("defined_names", sum(1 for item in child if item.tag == main + "definedName"))
         elif name == "externalReferences": add("external_references", sum(1 for item in child if item.tag == main + "externalReference"))
         elif name == "sheets":
             if not import_geometry:

@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 4  # 4: v11 cell styles and per-sheet row/column default styles in sheet_geometry
+VERSION = 5  # 5: v13 error cells, defined_names table, and sheet_tables/auto_filter in sheet_geometry
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -34,7 +34,8 @@ CREATE TABLE cells(sheet INTEGER NOT NULL, row INTEGER NOT NULL, col INTEGER NOT
                    kind TEXT NOT NULL, style_id INTEGER NOT NULL, PRIMARY KEY(sheet, row, col)) WITHOUT ROWID;
 CREATE TABLE strings(idx INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE charts(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE sheet_geometry(sheet INTEGER PRIMARY KEY, payload TEXT NOT NULL);"""
+CREATE TABLE sheet_geometry(sheet INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE defined_names(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);"""
 SELECT_CELLS = ("SELECT cells.row, cells.col, cells.source, cells.kind, styles.payload FROM cells "
                 "JOIN styles ON styles.id = cells.style_id WHERE cells.sheet = ? ORDER BY cells.row, cells.col")
 
@@ -72,9 +73,38 @@ class StageReader:
         return [json.loads(payload) for (payload,) in self.db.execute("SELECT payload FROM charts ORDER BY position")]
 
     def sheet_geometries(self):
-        """Per-sheet geometry dicts (merges, properties, presentation), in sheet order."""
+        """Per-sheet geometry dicts (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter), in sheet order."""
         by_sheet = {pos: json.loads(payload) for pos, payload in self.db.execute("SELECT sheet, payload FROM sheet_geometry")}
         return [by_sheet.get(position, {}) for position in range(len(self.sheets()))]
+
+    def defined_names(self):
+        """Defined-name records (workbook & sheet-scoped) staged by the import, in file order."""
+        return [json.loads(payload) for (payload,) in self.db.execute("SELECT payload FROM defined_names ORDER BY position")]
+
+    def has_error_cells(self):
+        return self.db.execute("SELECT 1 FROM cells WHERE kind = 'error' LIMIT 1").fetchone() is not None
+
+    def has_v13_features(self):
+        if self.has_error_cells():
+            return True
+        for geom in self.sheet_geometries():
+            if geom.get("sheet_tables") or geom.get("auto_filter"):
+                return True
+        dnames = self.defined_names()
+        if dnames:
+            from . import names as names_mod
+            if len(dnames) > names_mod.MAX_NAMES_V6:
+                return True
+            for item in dnames:
+                if (
+                    item.get("kind", "range") != "range"
+                    or item.get("scope_sheet_pos") is not None
+                    or item.get("hidden")
+                    or item.get("comment")
+                    or not names_mod.valid_name(item.get("name", ""), v13=False)
+                ):
+                    return True
+        return False
 
     def has_temporal(self):
         marks = ",".join("?"*len(TEMPORAL_KINDS))
@@ -110,6 +140,7 @@ class StageReader:
                     hasher.update(b"\n"+json.dumps([position, *row], separators=(",", ":")).encode())
         hasher.update(b"\n"+encoded(self.chart_records()).encode())
         hasher.update(b"\n"+encoded(self.sheet_geometries()).encode())
+        hasher.update(b"\n"+encoded(self.defined_names()).encode())
         return hasher.hexdigest()
 
     def sample(self, per_sheet=100, *, source_limit=None):
@@ -269,7 +300,7 @@ class ImportStage(StageReader):
                             [(position, encoded(record)) for position, record in enumerate(records)])
 
     def sheet_geometry(self, position, payload):
-        """Store the normalized geometry dict (merges, properties, presentation) for sheet `position`."""
+        """Store the normalized geometry dict (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter) for sheet `position`."""
         self._writable()
         require(type(position) is int and 0 <= position < self._sheet_count, "INVALID_SPREADSHEET", "Invalid sheet geometry position")
         if not payload:
@@ -278,6 +309,17 @@ class ImportStage(StageReader):
             "INSERT INTO sheet_geometry(sheet, payload) VALUES (?, ?) "
             "ON CONFLICT(sheet) DO UPDATE SET payload = excluded.payload",
             (position, encoded(payload)),
+        )
+
+    def put_defined_names(self, records):
+        """Store the import's defined-name records, once."""
+        self._writable()
+        require(not self.defined_names(), "JOB_CONFLICT", "The import stage already holds its defined names", 409)
+        if not records:
+            return
+        self.db.executemany(
+            "INSERT INTO defined_names(position, payload) VALUES (?, ?)",
+            [(position, encoded(record)) for position, record in enumerate(records)],
         )
 
     def finish(self, report: ConversionReport, extra: dict, *, scope: list[str] | None = None) -> dict:

@@ -89,13 +89,15 @@ class NamesClientTests(unittest.TestCase):
             with self.assertRaises(APIError) as error:client.request(book.base+'/names',dict(expected_state=book.state,approved=True))
             self.assertEqual(error.exception.status,400)
 
-    def test_export_reports_names_as_native_only(self):
+    def test_export_reports_names_on_selection_and_exports_on_workbook(self):
         with LocalService() as client,client.open(self.path,create=True) as book:
             book.save_name('Quantities','Sheet1!B2:B4')
             for form in ('xlsx','ods'):
-                report=' '.join(book.export_spreadsheet(form,scope='workbook')['report'])
-                self.assertIn('Workbook names are native-only and omitted from this export: Quantities',report)
-                self.assertNotIn('relational objects omitted',report)
+                sel_report=' '.join(book.export_spreadsheet(form,sheet='Sheet1',r1=1,c1=1,r2=3,c2=3)['report'])
+                self.assertIn('Workbook names are native-only and omitted from this export: Quantities',sel_report)
+                whole_report=' '.join(book.export_spreadsheet(form,scope='workbook')['report'])
+                self.assertNotIn('Workbook names are native-only',whole_report)
+                self.assertNotIn('relational objects omitted',whole_report)
             clean=self.path.with_name('clean.dhwb')
             with client.open(clean,create=True) as empty:
                 self.assertNotIn('native-only',' '.join(empty.export_spreadsheet('xlsx',scope='workbook')['report']))

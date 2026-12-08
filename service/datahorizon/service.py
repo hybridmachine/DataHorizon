@@ -295,6 +295,7 @@ def openapi():
         "undo": ([],{},{}), "redo": ([],{},{}),
         "workbook_import": ([],{"sheets":{"type":"array","minItems":1,"maxItems":64,"description":"Reviewed sheets from a bounded preparation, at most 10,000 cells in all","items":{"type":"object","required":["name","cells"],"properties":{"name":name,"cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"}},"geometry":{"$ref":"#/components/schemas/SheetGeometryImport"}}}},
             "charts":{**chart_records,"description":"Reviewed charts from a bounded preparation's workbook_charts, created on the imported sheets in the same operation; only with sheets (a stage holds its own)"},
+            "defined_names":{"type":"array","maxItems":1024,"items":{"type":"object"},"description":"Reviewed defined-name records from a bounded preparation's workbook_names; only with sheets (a stage holds its own)"},
             "stage_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"A completed upload or source_path preparation's stage_id; a missing or released stage is JOB_NOT_FOUND (404) unless this operation_id already has a receipt"},
             "stage_digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"The reviewed summary's stage_digest; it must equal the digest recomputed from the stage, and a source_path stage's file must keep its recorded size and modification time, otherwise STALE_PLAN (409) with nothing changed"},
             "target":{"type":"string","enum":["replace_empty","add_sheets"],"default":"replace_empty","description":"replace_empty replaces the sheets of a workbook with no cells, tables, queries, names, modules or bindings (DESTINATION_NOT_EMPTY otherwise). add_sheets appends the sheets after the existing ones and leaves everything else untouched; a name equal to an existing sheet's, ignoring ASCII case, rejects the whole import with SHEET_NAME_CONFLICT (409) listing conflicts. Formulas naming an existing sheet refer to it."}},
@@ -581,7 +582,8 @@ def openapi():
         "workbook_sheets":{"type":"array","items":{"type":"object","required":["name","cells"],"properties":{"name":name,"cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"}},"geometry":{"$ref":"#/components/schemas/SheetGeometryImport"}}},
                            "description":"Reviewed sheets for workbook_import (workbook scope)"},
         "charts":{"anyOf":[chart_listing,chart_records],"description":"Workbook scope: the charts workbook_charts holds, listed. Selection scope: the selected worksheet's reviewed chart records, rebased to sheet 0 and shifted by row and col, for edit's charts"},
-        "workbook_charts":{**chart_records,"description":"Reviewed charts for workbook_import's charts (workbook scope)"}},
+        "workbook_charts":{**chart_records,"description":"Reviewed charts for workbook_import's charts (workbook scope)"},
+        "workbook_names":{"type":"array","maxItems":1024,"items":{"type":"object"},"description":"Reviewed defined-name records for workbook_import's defined_names (workbook scope)"}},
         "description":"The completed result of a bounded inline (file_base64) preparation.",
         "example":{"can_import":True,"issues":[],"report":[],"report_entries":[],"totals":dict.fromkeys(severities,0),"stored_cells":1,"scope":"workbook",
                    "workbook_sheets":[{"name":"Sheet1","cells":[{"row":1,"col":1,"source":"7","kind":"number"}]}]}}
@@ -612,6 +614,11 @@ def openapi():
         "charts":{"type":"integer","minimum":0,"maximum":64}},"description":"workbook_import only: sheets, stored cells and charts imported"}
     schemas["Receipt"]["properties"]["charts_left_out"]={"type":"array","minItems":1,"maxItems":64,"items":{"type":"string"},
         "description":"workbook_import and edit with charts, when not empty: names of the reviewed charts left out because the workbook reached 64 charts"}
+    rename_pair={"type":"object","required":["from","to"],"properties":{"from":{"type":"string"},"to":{"type":"string"}}}
+    schemas["Receipt"]["properties"]["renamed_names"]={"type":"array","items":rename_pair,"description":"workbook_import (add_sheets): workbook-scoped defined names disambiguated on collision"}
+    schemas["Receipt"]["properties"]["renamed_tables"]={"type":"array","items":rename_pair,"description":"workbook_import (add_sheets): Excel table names disambiguated on collision"}
+    schemas["Receipt"]["properties"]["names_left_out"]={"type":"array","items":{"type":"string"},"description":"workbook_import: defined names omitted because the workbook reached 1,024 names"}
+    schemas["Receipt"]["properties"]["tables_left_out"]={"type":"array","items":{"type":"string"},"description":"workbook_import: sheet tables omitted because the workbook reached 256 tables"}
     location={"type":"object","required":["sheet","row","col"],"properties":{"sheet":{"type":"string"},"row":row,"col":col}}
     def counted(description,**extra):
         return {"type":"object","required":["count","samples"],"description":description,"properties":{"count":{"type":"integer","minimum":0},

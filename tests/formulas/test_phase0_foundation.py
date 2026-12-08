@@ -374,9 +374,10 @@ class Phase0RegistryAndFacadeTests(unittest.TestCase):
     def test_admission_status_backward_compatibility(self):
         self.assertEqual(admission_status("=REGISTER.ID(A1:A3)", ["Sheet1"]), ("formula.unsupported_function", "REGISTER.ID"))
         self.assertEqual(admission_status("=Rate*2", ["Sheet1"]), ("formula.name", "Rate"))
-        self.assertEqual(admission_status("={1,2}", ["Sheet1"]), ("formula.array", ""))
-        self.assertEqual(admission_status("=SUM(A:A)", ["Sheet1"]), ("formula.unsupported_reference", "A:A"))
-        self.assertEqual(admission_status("=SUM(Jan:Mar!B2)", ["Sheet1"]), ("formula.unsupported_reference", "Jan:Mar!B2"))
+        self.assertIsNone(admission_status("={1,2}", ["Sheet1"]))
+        self.assertIsNone(admission_status("=SUM(A:A)", ["Sheet1"]))
+        self.assertEqual(admission_status("=SUM(Jan:Mar!B2)", ["Sheet1"]), ("formula.missing_sheet", "Jan"))
+        self.assertIsNone(admission_status("=SUM(Jan:Mar!B2)", ["Jan", "Feb", "Mar"]))
         self.assertIsNone(admission_status("=SUM(A1:A3)", ["Sheet1"]))
 
 
@@ -460,14 +461,13 @@ class DeepReviewRegressionTests(unittest.TestCase):
 
         rejected = (
             ("=Rate*2", ("formula.name", "Rate")),
-            ("={1,2}", ("formula.array", "")),
             ("=A1%:A2", ("formula.syntax", "range endpoints must be cell references")),
-            ("=SUM(A:A)", ("formula.unsupported_reference", "A:A")),
             ("=LET(x,1,x+Rate)", ("formula.name", "Rate")),
             ("=LET(x,x+1,x)", ("formula.name", "x")),
             ("=BYROW(A1:B2,CUBEVALUE)", ("formula.name", "CUBEVALUE")),
             ("=SUM", ("formula.name", "SUM")),
             ("=Missing!A1#", ("formula.missing_sheet", "Missing")),
+            ("=[1]Book!A1", ("formula.external_reference", "")),
         )
         for src, expected in rejected:
             with self.subTest(rejected=src):

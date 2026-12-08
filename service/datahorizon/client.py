@@ -889,9 +889,11 @@ class WorkbookClient:
         if preview.get("stage_id"):
             return self.import_staged(preview)
         if preview.get("scope")=="workbook":
-            # The reviewed charts travel with the reviewed sheets; a preview from an older service has none.
-            charts={"charts":preview["workbook_charts"]} if preview.get("workbook_charts") else {}
-            return self.apply("workbook_import",sheets=preview["workbook_sheets"],label="Import workbook",**charts)
+            # The reviewed charts and defined names travel with the reviewed sheets.
+            extra={}
+            if preview.get("workbook_charts"): extra["charts"]=preview["workbook_charts"]
+            if preview.get("workbook_names"): extra["defined_names"]=preview["workbook_names"]
+            return self.apply("workbook_import",sheets=preview["workbook_sheets"],label="Import workbook",**extra)
         # The selected sheet's charts are created in the same operation as its cells.
         charts={"charts":preview["charts"]} if preview.get("charts") else {}
         return self.apply("edit",sheet,cells=preview["cells"],label="Import spreadsheet",**charts)

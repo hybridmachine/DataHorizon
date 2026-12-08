@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed, validate_style
-from .formula import Parser, FormulaError, address, split_ref, translate
+from .formula import CELL_ERRORS, Parser, FormulaError, address, split_ref, translate
 from .formulas.refs import parse_ref_endpoint
 from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
 from .borders import (
@@ -29,7 +29,7 @@ from .formats import numeric_spec
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
 from .formula_admission import status as formula_status
-from .interchange import blocked_values, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, unmaintained_formula, validate_sheet_names, workbook_report
+from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, unmaintained_formula, validate_sheet_names, workbook_report
 
 O="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 T="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
@@ -40,8 +40,9 @@ N="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"
 M="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"
 OF="urn:oasis:names:tc:opendocument:xmlns:of:1.2"
 DRAW_NS="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+CALCEXT_NS="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0"
 MIME="application/vnd.oasis.opendocument.spreadsheet"
-for prefix,uri in (("office",O),("table",T),("text",X),("style",Y),("fo",F),("number",N),("manifest",M),("draw",DRAW_NS)):
+for prefix,uri in (("office",O),("table",T),("text",X),("style",Y),("fo",F),("number",N),("manifest",M),("draw",DRAW_NS),("calcext",CALCEXT_NS)):
     ET.register_namespace(prefix,uri)
 
 
@@ -67,13 +68,20 @@ def repeat(element,name,maximum):
 def ods_to_native(source,sheet_names=None,*,strict=True):
     """Translate OpenFormula syntax; strict also demands functions and sheets DataHorizon can evaluate."""
     require(source.startswith("of:="),"UNSUPPORTED_FORMULA","Only the of:= OpenFormula prefix is supported")
-    def endpoint(value):
-        match=re.fullmatch(r"(\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z_0-9]*))?\.(\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)",value)
+    def parse_ep(value):
+        match=re.fullmatch(r"(\$?(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z_0-9]*))?\.(\$?[A-Za-z]{1,3}\$?[1-9][0-9]*|\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*)",value)
         require(match is not None,"UNSUPPORTED_FORMULA","Only bounded A1 OpenFormula references are supported")
         name=match[1]
-        if name is None: return match[2]
-        name=name.removeprefix("$")
-        return name+"!"+match[2]
+        if name is not None: name=name.removeprefix("$")
+        return name,match[2]
+    def _unquote(name):
+        if name.startswith("'") and name.endswith("'"): return name[1:-1].replace("''","'")
+        return name
+    def _quote_3d(s1,s2):
+        u1,u2=_unquote(s1),_unquote(s2)
+        if any(c in u1+u2 for c in " '![]+-*/=<>&^,;(){}:"):
+            return "'"+u1.replace("'","''")+":"+u2.replace("'","''")+"'"
+        return f"{u1}:{u2}"
     parts=[]; pos=0
     for match in re.finditer(r'"(?:[^"]|"")*"|\[[^\]]*\]|[^"\[]+',source[4:]):
         require(match.start()==pos,"UNSUPPORTED_FORMULA","Invalid OpenFormula quoting")
@@ -82,7 +90,19 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
         elif part.startswith("["):
             refs=part[1:-1].split(":")
             require(1<=len(refs)<=2,"UNSUPPORTED_FORMULA","Unsupported OpenFormula range")
-            parts.append(":".join(endpoint(value) for value in refs))
+            parsed=[parse_ep(value) for value in refs]
+            if len(parsed)==1:
+                s1,b1=parsed[0]
+                parts.append(f"{s1}!{b1}" if s1 is not None else b1)
+            else:
+                (s1,b1),(s2,b2)=parsed
+                if s1 is not None and s2 is not None and fold_name(_unquote(s1))!=fold_name(_unquote(s2)):
+                    prefix=_quote_3d(s1,s2)
+                    parts.append(f"{prefix}!{b1}" if b1==b2 else f"{prefix}!{b1}:{b2}")
+                else:
+                    left=f"{s1}!{b1}" if s1 is not None else b1
+                    right=f"{s2}!{b2}" if s2 is not None else b2
+                    parts.append(f"{left}:{right}")
         else:
             require("^" not in part,"UNSUPPORTED_FORMULA","ODS power precedence is outside this formula tier")
             part=re.sub(r"\b(TRUE|FALSE)\(\)",lambda m:m[1].upper(),part,flags=re.I)
@@ -92,13 +112,16 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
     return local_formula(native,sheet_names=sheet_names) if strict else native
 
 
-def native_to_ods(source,bounds=None,sheet_names=None):
-    local_formula(source,bounds,sheet_names)
+def native_to_ods(source,bounds=None,sheet_names=None,*,defined_names=None,sheet_tables=None,current_sheet=None,current_cell=None,report=None):
+    local_formula(source,bounds,sheet_names,defined_names=defined_names,sheet_tables=sheet_tables,
+                  current_sheet=current_sheet,current_cell=current_cell)
+    def _sheet_prefix(name):
+        return "$'"+name.replace("'","''")+"'" if name is not None else ""
     def reference(value,inherited=None):
-        name,_,_,_,_=parse_ref_endpoint(value)
+        name,s2,_,_,_=parse_ref_endpoint(value)
         cell=value.rsplit("!",1)[-1]
         name=name if name is not None else inherited
-        return ("$'"+name.replace("'","''")+"'" if name is not None else "")+"."+cell
+        return _sheet_prefix(name)+"."+cell
     def render(item):
         kind=item[0]
         if kind=="literal":
@@ -106,7 +129,12 @@ def native_to_ods(source,bounds=None,sheet_names=None):
             if isinstance(value,str): return '"'+value.replace('"','""')+'"'
             if type(value) is bool: return "TRUE()" if value else "FALSE()"
             return repr(value)
-        if kind=="ref": return "["+reference(item[1])+"]"
+        if kind=="ref":
+            s1,s2,_,_,_=parse_ref_endpoint(item[1])
+            body=item[1].rsplit("!",1)[-1]
+            if s2 is not None:
+                return f"[{_sheet_prefix(s1)}.{body}:{_sheet_prefix(s2)}.{body}]"
+            return "["+reference(item[1])+"]"
         if kind=="call": return NATIVE_TO_ODS.get(item[1],item[1])+"("+";".join(map(render,item[2]))+")"
         if kind=="binary":
             require(item[1]!="^","UNSUPPORTED_FORMULA","ODS power precedence is outside this formula tier")
@@ -117,9 +145,30 @@ def native_to_ods(source,bounds=None,sheet_names=None):
         if kind=="missing": return ""
         if kind=="range":
             require(item[2][0]==item[3][0]=="ref","UNSUPPORTED_FORMULA","Only cell-reference range endpoints are supported")
-            inherited=parse_ref_endpoint(item[2][1])[0]
-            return "["+reference(item[2][1])+":"+reference(item[3][1],inherited)+"]"
-        if kind=="error": raise EngineError("UNSUPPORTED_FORMULA","Formula errors are outside ODS formula export")
+            s1,s2,_,_,_=parse_ref_endpoint(item[2][1])
+            b1=item[2][1].rsplit("!",1)[-1]
+            b2=item[3][1].rsplit("!",1)[-1]
+            if s2 is not None:
+                return f"[{_sheet_prefix(s1)}.{b1}:{_sheet_prefix(s2)}.{b2}]"
+            return "["+reference(item[2][1])+":"+reference(item[3][1],s1)+"]"
+        if kind=="name":
+            return item[1]
+        if kind=="structured_ref":
+            from .ods_tables import ods_resolve_structured_ref_to_a1
+            resolved=ods_resolve_structured_ref_to_a1(item[1],item[2],sheet_tables,current_sheet,current_cell)
+            require(resolved is not None,"UNSUPPORTED_FORMULA","Structured reference cannot be resolved for ODS export")
+            sh,r1,c1,r2,c2=resolved
+            if report is not None:
+                report.add("formula.structured_reference","approximated",
+                           "Structured reference translated to equivalent A1 range for ODS export",
+                           sheet=current_sheet,cell=address(*current_cell) if current_cell else None)
+            p=_sheet_prefix(sh)
+            a1,a2=address(r1,c1),address(r2,c2)
+            return f"[{p}.{a1}]" if (r1,c1)==(r2,c2) else f"[{p}.{a1}:{p}.{a2}]"
+        if kind=="array":
+            return "{"+"|".join(";".join(render(ch) for ch in row_items) for row_items in item[1])+"}"
+        if kind=="error":
+            return item[1]
         raise EngineError("UNSUPPORTED_FORMULA",f"Formula syntax is outside ODS formula export: {kind}")
     return "of:="+render(Parser(source[1:]).parse())
 
@@ -423,6 +472,8 @@ class OdsCellContext:
     row: int = 1
     col: int = 1
     count: int = 1
+    defined_names: object = None
+    sheet_tables: object = None
 
 
 def _stored_value(cell,kind,formula,timezone_policy):
@@ -478,7 +529,9 @@ def convert_ods_cell(cell,*,context):
         except EngineError:
             native=None
             if not matrix: problem=("formula.unsupported_syntax","")
-        if native is not None and not matrix: problem=formula_status(native,names)
+        if native is not None and not matrix:
+            problem=formula_status(native,names,defined_names=context.defined_names,sheet_tables=context.sheet_tables,
+                                   current_sheet=sheet,current_cell=(context.row,context.col))
         if problem is not None and problem[0]=="formula.unsupported_syntax":
             # An untranslated OpenFormula string is not a native formula: keep it as readable text unless a value is usable.
             if cached and mode_!="formulas": noted.append((problem[0],"converted",problem[1]))
@@ -500,8 +553,15 @@ def convert_ods_cell(cell,*,context):
             item={"source":native,"kind":"formula"}
     if item is None:
         if value is None: skip(unusable.category,unusable.detail); return None
-        item=dict(value)
-        if is_error: noted.append(("cell.error_value","converted",""))
+        if is_error:
+            code=value["source"].strip().upper()
+            if code in CELL_ERRORS:
+                item={"source":code,"kind":"error"}
+            else:
+                item=dict(value)
+                noted.append(("cell.error_value","converted",""))
+        else:
+            item=dict(value)
     if item["kind"] in ("text","formula"):
         # Same limit typed() enforces on managed cell source.
         if len(item["source"].encode("utf-8","surrogatepass"))>MAX_SOURCE_BYTES:
@@ -519,7 +579,7 @@ def convert_ods_cell(cell,*,context):
     return {"row":context.row,"col":context.col,**item}
 
 
-def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None,merge_budget=None):
+def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=None,chart_parts=None,merge_budget=None,workbook_context=None):
     selected=integer(request.get("sheet_index",1),1,MAX_SHEET_INDEX,"sheet_index"); selected_mode=mode(request)
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
     require(request.get("date_mode","native") == "native","INVALID_ARGUMENT","ODS import supports only date_mode='native'")
@@ -541,6 +601,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         conversions=ConversionReport()
         styles=OdsStyles(roots,conversions)
         from .ods_features import LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures, _repeats, mapped_styles, read_view_settings, report_unreadable_settings, scan_content, scan_table
+        from .xlsx_tables import visible_names_for_sheet
+        from .ods_tables import populate_ods_table_headers
         layout=LayoutStyles()
         for part in roots:
             for item in part.iter(q(Y,"style")): layout.add(item)
@@ -560,6 +622,11 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         sheet_label=sheets[selected-1].get(q(T,"name"),"")
         names=sheet_names if sheet_names is not None else [s.get(q(T,"name"),"") for s in sheets]
         position=names.index(sheet_label) if sheet_names is not None else selected-1
+        vis_names=visible_names_for_sheet(workbook_context.get("defined_names"),position) if workbook_context is not None else None
+        table_map=workbook_context.get("table_map") if workbook_context is not None else None
+        sheet_tables_list=[dict(t) for t in workbook_context.get("tables_by_pos",{}).get(position,())] if workbook_context is not None else []
+        header_rows_needed={t["r1"] for t in sheet_tables_list if t.get("header_row",True)}
+        header_cells={}
         vis_report=ConversionReport()
         table_style=sheets[selected-1].get(q(T,"style-name"))
         tab_color=layout.tab_colors.get(table_style) or settings_colors.get(sheet_label)
@@ -579,7 +646,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                 geom_collector.column(col_el.get(q(T,"style-name")),col_el.get(q(T,"visibility")),_repeats(col_el,"number-columns-repeated"),
                                       col_el.get(q(T,"default-cell-style-name")))
         context=OdsCellContext(mode=selected_mode,styles=styles,sheet_names=sheet_names,sheet=sheet_label,report=conversions,
-                               timezone_policy=request.get("timezone_policy","reject"),shift=shift)
+                               timezone_policy=request.get("timezone_policy","reject"),shift=shift,
+                               defined_names=vis_names,sheet_tables=table_map)
         def rows(parent):
             for item in parent:
                 if item.tag==q(T,"table-row"): yield item
@@ -610,6 +678,11 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                         staged_bytes+=row_count*count*(len(encoded(edit).encode())+40)
                         require(staged_bytes<=3*1024*1024,"READ_LIMIT","Repeated ODS input payload exceeds 3 MiB")
                         template.extend({**edit,"col":col+offset} for offset in range(count))
+                        if header_rows_needed and any(row<=hr<row+row_count for hr in header_rows_needed):
+                            for hr in header_rows_needed:
+                                if row<=hr<row+row_count:
+                                    for offset in range(count):
+                                        header_cells[(hr,col+offset)]=str(edit.get("source",""))
                 col+=count
             for offset in range(row_count if template else 0): edits.extend({**item,"row":row+offset} for item in template)
             row+=row_count
@@ -630,8 +703,23 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         sheet_features=OdsSheetFeatures(layout,mapped_styles(styles.styles),panes.get(sheet_label),frames.charts,
                                         import_geometry=import_geometry,tab_color_state=tab_color_state)
         scan_table(sheets[selected-1],sheet_features)
-        sheet_features.report(conversions,sheet_label,workbook_features.sheet_extra(sheet_label))
+        extra_feats=[]
+        if import_geometry and workbook_context is not None:
+            om_af=workbook_context.get("omitted_af_by_pos",{}).get(position,0)
+            om_tbl=workbook_context.get("omitted_tbl_by_pos",{}).get(position,0)
+            if om_af: extra_feats.append(("auto_filter",om_af))
+            if om_tbl: extra_feats.append(("excel_tables",om_tbl))
+        else:
+            extra_feats=workbook_features.sheet_extra(sheet_label)
+        sheet_features.report(conversions,sheet_label,extra_feats)
         geom=geom_collector.finish() if geom_collector is not None else {}
+        if import_geometry and workbook_context is not None:
+            if sheet_tables_list:
+                populate_ods_table_headers(sheet_tables_list,header_cells)
+                geom["sheet_tables"]=sheet_tables_list
+            af=workbook_context.get("af_by_pos",{}).get(position)
+            if af is not None:
+                geom["auto_filter"]=af
         records=[record for draft in frames.finish(sizes_declared(sheet_features)) if (record:=chart_parts.collector.add(draft,names,conversions)) is not None]
         lines=list(report)
         def build(charts):
@@ -661,12 +749,12 @@ def uses_modern_function(source):
     return map_formula_functions(source,MODERN_FUNCTIONS)!=source
 
 
-def export_lines(head,catalog,modern_functions,charts=()):
+def export_lines(head,catalog,modern_functions,charts=(),*,include_names=True):
     """The fixed report lines of an ODS export after its scope lines `head`, with its chart lines `charts`; the
     conversion report's lines follow them."""
     report=list(head)
     if catalog.get('native_omissions'):report.append('Native relational objects omitted from this sheet export: '+', '.join(catalog['native_omissions']))
-    report.extend(native_only_report(catalog,charts))
+    report.extend(native_only_report(catalog,charts,include_names=include_names))
     report.append(TEMPORAL_EXPORT_LINE)
     if modern_functions:report.append(MODERN_FUNCTIONS_LINE)
     return report
@@ -809,7 +897,7 @@ CACHE_DETAIL="result not evaluated; written without a cached value, so the targe
 CACHE_ERROR_DETAIL="no error-free current result; written without a cached value, so the target must recalculate it"
 
 
-def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=None,caches=True):
+def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=None,caches=True,defined_names=None,sheet_tables=None):
     """The table:table-cell element of one native cell with style `style_name`, and how many whitespace elements
     its text holds. Both ODS exporters write exactly this element.
 
@@ -821,13 +909,23 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name} if style_name is not None else {}); text_nodes=0
     if cell.get("kind")=="spilled" and mode=="formulas":
         return out,0
+    if cell["kind"]=="error":
+        out.set(q(O,"value-type"),"string")
+        out.set(q(CALCEXT_NS,"value-type"),"error")
+        node(out,q(X,"p"),cell["source"])
+        return out,0
     value=cell.get("value")
     current=cell.get("calculation")=="current"
     if cell["kind"]=="unmaintained" and mode=="formulas":
         # No cache: its value is the #REF! error, which ODS has no typed cell value for.
         out.set(q(T,"formula"),"of:"+unmaintained_formula(cell,sheet,report,whole))
     elif cell["kind"]=="formula" and mode=="formulas":
-        try: formula=native_to_ods(cell["source"],None if whole else bounds,names if whole else None)
+        try:
+            formula=native_to_ods(
+                cell["source"],None if whole else bounds,names if whole else None,
+                defined_names=defined_names,sheet_tables=sheet_tables,
+                current_sheet=sheet,current_cell=(cell["row"],cell["col"]),report=report,
+            )
         except EngineError:
             if not whole: raise
             formula=None
@@ -910,12 +1008,22 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     from .export_charts import lines as chart_lines, oversize, package as package_charts
     from .ods_charts import package as chart_package
     from .ods_features import DRAW, SVG, XLINK
+    from .ods_tables import ods_database_ranges_element, ods_named_expressions_element
     conversions=ConversionReport(); conversions.merge(found)
     left_out+=oversize(built[len(kept):],conversions)
     (objects,entries,frames),written=package_charts(kept,chart_package,([],[],{}),conversions)
     left_out+=len(kept)-len(written)
+    defined_names=snapshot.get("defined_names") or [] if whole else []
+    sheet_tables_map=snapshot.get("sheet_tables") or {} if whole else {}
+    auto_filters_map=snapshot.get("auto_filters") or {} if whole else {}
+    table_admission_map={fold_name(t["name"]):{**t,"sheet":sname} for sname,tbls in sheet_tables_map.items() for t in tbls} if whole else None
+    wb_defined_set={fold_name(d["name"]) for d in defined_names if d.get("scope_sheet") is None}
+    scoped_defined_map={}
+    for d in defined_names:
+        sc=d.get("scope_sheet")
+        if sc is not None: scoped_defined_map.setdefault(fold_name(sc),set()).add(fold_name(d["name"]))
     report=export_lines(head,snapshot,selected_mode=="formulas" and any(uses_modern_function(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
-                        chart_lines(len(written),left_out))
+                        chart_lines(len(written),left_out),include_names=not whole)
     from .geometry_interchange import (OdsLayoutStyles, OdsMergeTracker, OdsRowMetaHelper,
                                        ods_column_elements, ods_covered_elements, ods_row_attrs, ods_settings_element)
     # The chart frames carry prefixed names without declarations; the document declares their namespaces.
@@ -926,6 +1034,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     body=node(root,q(O,"body")); spreadsheet=node(body,q(O,"spreadsheet")); text_nodes=0
     for sheet,geom in zip(snapshots,geometries):
+        vis_names=(wb_defined_set | scoped_defined_map.get(fold_name(sheet["name"]),set())) if whole else None
         props=geom.get("properties") or {}
         pres=geom.get("presentation") or {}
         t_style=layout_styles.table_style(props.get("visibility","visible"),props.get("tab_color"))
@@ -992,7 +1101,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                         else:
                             sname=style_table.name(raw_style,report=conversions)
                         out,whitespace=export_ods_cell(cell,sname,sheet=sheet["name"],mode=selected_mode,report=conversions,
-                                                       whole=whole,bounds=sheet.get("range"),names=names)
+                                                       whole=whole,bounds=sheet.get("range"),names=names,
+                                                       defined_names=vis_names,sheet_tables=table_admission_map)
                         text_nodes+=whitespace
                         require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
                     if col in anchors:
@@ -1010,6 +1120,20 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         if row_meta.max_row>previous_row:
             for count,h_px,hid,r_st in row_meta.gap_runs(previous_row+1,row_meta.max_row,include_plain=True):
                 node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count,row_style=r_st,cell_styles=style_table,report=conversions))
+        if whole:
+            sh_ne=ods_named_expressions_element(
+                defined_names,names,scope_sheet=sheet["name"],
+                convert_formula=lambda f,vn=vis_names,sn=sheet["name"]:native_to_ods(f,None,names,defined_names=vn,sheet_tables=table_admission_map,current_sheet=sn),
+            )
+            if sh_ne is not None: table.append(sh_ne)
+    if whole:
+        wb_ne=ods_named_expressions_element(
+            defined_names,names,scope_sheet=None,
+            convert_formula=lambda f:native_to_ods(f,None,names,defined_names=wb_defined_set,sheet_tables=table_admission_map),
+        )
+        if wb_ne is not None: spreadsheet.append(wb_ne)
+        db_el=ods_database_ranges_element(sheet_tables_map,auto_filters_map,names)
+        if db_el is not None: spreadsheet.append(db_el)
     extra_parts=list(objects); extra_manifest=list(entries)
     settings_el=ods_settings_element(names,geometries) if whole else None
     if settings_el is not None:
@@ -1033,8 +1157,42 @@ WORKBOOK_IMPORT_LINE="Supported dates/datetimes and sub-day time durations resto
 
 def ods_preview(request,checkpoint=lambda completed,phase:None):
     if preparation_scope(request)!="workbook": return _ods_preview(request,checkpoint)
+    from .ods_tables import parse_ods_database_ranges, parse_ods_named_item
+    from .conversion_report import WORKBOOK_FEATURE
     with package(request) as archive:
         root=read_xml(archive,"content.xml")
-        names=[s.get(q(T,"name"),"") for s in root.findall(f'{q(O,"body")}/{q(O,"spreadsheet")}/{q(T,"table")}') if not external_cache_table(s.get(q(T,"name")))]
+        spreadsheet=root.find(f'{q(O,"body")}/{q(O,"spreadsheet")}')
+        tables=[s for s in (spreadsheet.findall(q(T,"table")) if spreadsheet is not None else []) if not external_cache_table(s.get(q(T,"name")))]
+        names=[s.get(q(T,"name"),"") for s in tables]
+        sheet_lookup={fold_name(n):i for i,n in enumerate(names)}
+        wb_report=ConversionReport()
+        defined_names=[]; seen=set(); omitted_names=0
+        if spreadsheet is not None:
+            wb_ne=spreadsheet.find(q(T,"named-expressions"))
+            if wb_ne is not None:
+                for child in wb_ne:
+                    if child.tag in (q(T,"named-range"),q(T,"named-expression")):
+                        rec=parse_ods_named_item(child,None,sheet_lookup,seen,len(defined_names))
+                        if rec is not None: defined_names.append(rec)
+                        else: omitted_names+=1
+        for pos,tbl_el in enumerate(tables):
+            sh_ne=tbl_el.find(q(T,"named-expressions"))
+            if sh_ne is not None:
+                for child in sh_ne:
+                    if child.tag in (q(T,"named-range"),q(T,"named-expression")):
+                        rec=parse_ods_named_item(child,pos,sheet_lookup,seen,len(defined_names))
+                        if rec is not None: defined_names.append(rec)
+                        else: omitted_names+=1
+        if omitted_names:
+            wb_report.add(WORKBOOK_FEATURE,"omitted","defined_names",count=omitted_names)
+        db_els=[]
+        if spreadsheet is not None:
+            db_parent=spreadsheet.find(q(T,"database-ranges"))
+            if db_parent is not None:
+                db_els=[c for c in db_parent if c.tag==q(T,"database-range")]
+        tables_by_pos,af_by_pos,omitted_af_by_pos,omitted_tbl_by_pos=parse_ods_database_ranges(db_els,names,defined_names,wb_report)
+        table_map={fold_name(t["name"]):{**t,"sheet":names[pos]} for pos,tbls in tables_by_pos.items() for t in tbls}
+    wb_ctx={"defined_names":defined_names,"tables_by_pos":tables_by_pos,"af_by_pos":af_by_pos,
+            "table_map":table_map,"omitted_af_by_pos":omitted_af_by_pos,"omitted_tbl_by_pos":omitted_tbl_by_pos}
     # The scope lines come first and one line per entry follows, as the streaming reader's summary has them.
-    return prepare_workbook(request,checkpoint,names,_ods_preview,scope=[WORKBOOK_IMPORT_LINE])
+    return prepare_workbook(request,checkpoint,names,_ods_preview,scope=[WORKBOOK_IMPORT_LINE],workbook_context=wb_ctx,extra_report=wb_report)

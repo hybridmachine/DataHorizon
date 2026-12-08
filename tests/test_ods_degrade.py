@@ -157,18 +157,18 @@ class OpenFormulaSyntaxTests(unittest.TestCase):
 class OdsCellDegradeTests(unittest.TestCase):
     ERROR = '<table:table-cell office:value-type="string" calcext:value-type="error" office:string-value="#DIV/0!"/>'
 
-    def test_error_cell_becomes_text_in_every_mode(self):
+    def test_error_cell_becomes_error_kind_in_every_mode(self):
         for mode in ("formulas", "mixed", "values"):
             with self.subTest(mode):
                 result = preview(row(self.ERROR), mode=mode)
-                self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "text"})
-                self.assertIn(entry("cell.error_value", "converted", "", "A1"), result["report_entries"])
+                self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "error"})
+                self.assertEqual(result["report_entries"], [])
                 self.assertEqual(result["issues"], [])
 
-    def test_values_mode_cached_error_becomes_text(self):
+    def test_values_mode_cached_error_becomes_error_kind(self):
         result = preview(row(formula("of:=1/0", "#DIV/0!", "string")), mode="values")
-        self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "text"})
-        self.assertIn(entry("cell.error_value", "converted", "", "A1"), result["report_entries"])
+        self.assertEqual(cell(result, "A1"), {"source": "#DIV/0!", "kind": "error"})
+        self.assertEqual(result["report_entries"], [])
 
     def test_values_mode_formula_without_cache_is_skipped(self):
         result = preview(row(formula("of:=1+1"), number(3)), mode="values")
@@ -343,7 +343,7 @@ class OdsFeatureReportTests(unittest.TestCase):
         for scope in ("selection", "workbook"):
             with self.subTest(scope=scope):
                 result = self.preview(self.book(), scope=scope)
-                expected = {"defined_names": 2, "workbook_protection": 1}
+                expected = {"defined_names": 2 if scope == "selection" else 1, "workbook_protection": 1}
                 if scope == "selection":
                     expected["hidden_sheets"] = 1
                 self.assertEqual(feature_counts(result, "workbook.feature"), expected)

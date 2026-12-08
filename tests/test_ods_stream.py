@@ -249,8 +249,10 @@ class StreamingReaderTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 sink, report = self.assert_agree(data, mode)
                 found = {(e['category'], e['detail']): e for e in report.entries() if e['category'].endswith('.feature')}
-                self.assertEqual(found[('sheet.feature', 'auto_filter')]['samples'], [{'sheet': 'Sheet1', 'cell': None}])
-                for key in (('workbook.feature', 'defined_names'), ('workbook.feature', 'embedded_objects'),
+                self.assertNotIn(('sheet.feature', 'auto_filter'), found)
+                # Rate collides with built-in RATE() (omitted = 1), while Two is imported.
+                self.assertEqual(found[('workbook.feature', 'defined_names')]['count'], 1)
+                for key in (('workbook.feature', 'embedded_objects'),
                             ('sheet.feature', 'comments'), ('sheet.feature', 'hyperlinks'), ('sheet.feature', 'conditional_formatting'),
                             ('sheet.feature', 'outline')):
                     self.assertIn(key, found)

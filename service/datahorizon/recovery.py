@@ -42,9 +42,25 @@ def inspect_inputs(book):
             with sql_deadline(book.db,deadline):
                 format_version=book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
                 # Stored formulas name sheets by identity; either spelling is a sheet of this workbook.
-                sheet_names=[value for row in book.db.execute("SELECT id,name FROM sheets") for value in row]
-                rows=book.db.execute("SELECT s.name,c.row,c.col,c.source,c.kind,c.style FROM cells c JOIN sheets s ON s.id=c.sheet_id ORDER BY c.sheet_id,c.row,c.col LIMIT ?",(INSPECTION_CELLS+1,))
-                for name,row,col,source,kind,style in rows:
+                sheet_catalog=list(book.db.execute("SELECT id,name FROM sheets"))
+                sheet_id_to_name=dict(sheet_catalog)
+                sheet_names=[value for row in sheet_catalog for value in row]
+                from . import names as names_mod, sheet_tables as st_mod
+                all_names=names_mod.names(book.db) if format_version>=6 else []
+                wb_names={item["name"] for item in all_names if item.get("scope_sheet_id") is None}
+                scoped_names={}
+                for item in all_names:
+                    sid=item.get("scope_sheet_id")
+                    if sid is not None:
+                        scoped_names.setdefault(sid,set()).add(item["name"])
+                table_map={}
+                if format_version>=13:
+                    for sid,_,tbl in st_mod.tables(book.db):
+                        sname=sheet_id_to_name.get(sid)
+                        if sname is not None:
+                            table_map[tbl["name"].lower()]={**tbl,"sheet":sname}
+                rows=book.db.execute("SELECT s.id,s.name,c.row,c.col,c.source,c.kind,c.style FROM cells c JOIN sheets s ON s.id=c.sheet_id ORDER BY c.sheet_id,c.row,c.col LIMIT ?",(INSPECTION_CELLS+1,))
+                for sheet_id,name,row,col,source,kind,style in rows:
                     if result["checked_cells"]>=INSPECTION_CELLS:
                         result.update(complete=False,stop_reason="cell_limit"); break
                     require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
@@ -61,7 +77,14 @@ def inspect_inputs(book):
                         if style_needs_v12(value["style"]):
                             require(format_version>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
                         if value["kind"]=="unmaintained": counted("unmaintained_formulas",location)
-                        elif value["kind"]=="formula" and (problem:=formula_status(source,sheet_names)) is not None:
+                        elif value["kind"]=="formula" and (problem:=formula_status(
+                            source,
+                            sheet_names,
+                            defined_names=wb_names | scoped_names.get(sheet_id,set()),
+                            sheet_tables=table_map or None,
+                            current_sheet=name,
+                            current_cell=(row,col),
+                        )) is not None:
                             if scan(source) is None: raise FormulaError("Formula source cannot be read: "+(problem[1] or problem[0]))
                             counted("unevaluable_formulas",location,reason=problem[0])
                     except (EngineError,FormulaError,ValueError,TypeError,UnicodeError,RecursionError) as error:

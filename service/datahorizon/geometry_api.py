@@ -137,6 +137,8 @@ def install(schemas, actions):
             },
             "presentation": {"type": "object", "description": "Validated v3/v10 presentation payload"},
             "sheet_styles": {"type": "object", "description": "Validated v11 palette-deduplicated RLE row/column default styles"},
+            "sheet_tables": {"type": "array", "maxItems": 256, "items": {"type": "object"}, "description": "Validated v13 Excel tables on this sheet"},
+            "auto_filter": {"type": "object", "description": "Validated v13 standalone AutoFilter on this sheet"},
         },
     }
     schemas["DiscardSample"] = {
