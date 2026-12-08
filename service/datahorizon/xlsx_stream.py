@@ -325,7 +325,7 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
     def _default_style_for(r_idx, c_idx):
         if cur_row_default[0] is not None:
             return cur_row_default[0]
-        for cmin, cmax, cst in col_defaults:
+        for cmin, cmax, cst in reversed(col_defaults):
             if cmin <= c_idx <= cmax:
                 return cst
         return None
@@ -348,8 +348,8 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
             if item.tag == row and len(tags) == 3 and tags[1] == sheet_data:
                 positions.row(item)
                 r_s = item.get("s")
-                if context.styles.xfs and item.get("customFormat") in ("1", "true") and r_s is not None and r_s.isdigit() and int(r_s) < len(context.styles.xfs):
-                    rst = context.styles.style(r_s, sheet=context.sheet)
+                if context.styles.xfs and item.get("customFormat") in ("1", "true") and r_s is not None and re.fullmatch(r"[0-9]{1,8}", r_s) and int(r_s) < len(context.styles.xfs):
+                    rst = context.styles.peek_style(r_s)
                     cur_row_default[0] = rst if (rst and "format" in rst) else None
                 else:
                     cur_row_default[0] = None
@@ -358,15 +358,14 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
         depth = len(tags)
         if depth < 2 or tags[1] != sheet_data:
             c_s = item.get("style") if item.tag == col_tag else None
-            if context.styles.xfs and c_s is not None and c_s.isdigit() and int(c_s) < len(context.styles.xfs):
+            if context.styles.xfs and c_s is not None and re.fullmatch(r"[0-9]{1,8}", c_s) and int(c_s) < len(context.styles.xfs):
                 try:
                     cmin, cmax = int(item.get("min", "0")), int(item.get("max", "0"))
                 except ValueError:
                     cmin, cmax = 0, -1
                 if 1 <= cmin <= cmax:
-                    cst = context.styles.style(c_s, sheet=context.sheet)
-                    if cst and "format" in cst:
-                        col_defaults.append((cmin, cmax, cst))
+                    cst = context.styles.peek_style(c_s)
+                    col_defaults.append((cmin, cmax, cst if (cst and "format" in cst) else None))
             features.end(tags, item)
             if geom_collector is not None: feed_xlsx_end(tags, item, ns, geom_collector)
             continue
@@ -393,15 +392,17 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
                 deferred_bytes += size
                 require(deferred_bytes <= DEFERRED_BYTES, "LIMIT",
                         f"Shared formula members preceding their master hold more than {DEFERRED_BYTES//(1024*1024)} MiB of text in one sheet")
-                deferred.append(kept)
+                deferred.append((kept, cur_row_default[0]))
                 shared.pinned.add(key)
                 progress.step(flush, "Reading cells")
                 continue
         emit(item)
         progress.step(flush, "Reading cells")
-    for item in deferred:
+    for item, saved_row_def in deferred:
+        cur_row_default[0] = saved_row_def
         emit(item)
         progress.step(flush, "Resolving shared formulas")
+    cur_row_default[0] = None
     flush()
 
 
@@ -569,7 +570,8 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
 
     for cell in cells:
         progress.cell(name)
-        cell = export_temporal_style(cell)
+        eff_fmt = style_idx.effective(cell["row"], cell["col"], cell.get("style", {}))[0].get("format", "general") if style_idx else None
+        cell = export_temporal_style(cell, effective_format=eff_fmt)
         r = cell["row"]
         if r != current:
             if current is not None: emit("</row>")

@@ -150,13 +150,28 @@ def to_duration(value):
 
 def export_temporal_styles(snapshots):
     """Give unformatted temporal values/formulas a portable calendar display."""
-    return [{**sheet,"cells":[export_temporal_style(cell) for cell in sheet["cells"]]} for sheet in snapshots]
+    from .styles import SheetStylesIndex
+    out=[]
+    for sheet in snapshots:
+        geom=sheet.get("geometry") or {}
+        style_idx=SheetStylesIndex(geom.get("sheet_styles")) if geom.get("sheet_styles") else None
+        cells=[]
+        for cell in sheet["cells"]:
+            eff_fmt=None
+            if style_idx is not None:
+                eff_fmt=style_idx.effective(cell["row"],cell["col"],cell.get("style",{}))[0].get("format","general")
+            elif "effective_style" in cell:
+                eff_fmt=cell["effective_style"].get("format","general")
+            cells.append(export_temporal_style(cell,effective_format=eff_fmt))
+        out.append({**sheet,"cells":cells})
+    return out
 
 
-def export_temporal_style(original):
+def export_temporal_style(original,*,effective_format=None):
     """One cell of export_temporal_styles: a copy, with a calendar display when its value is temporal and unformatted."""
     cell=dict(original);value=cell.get("value")
     kind=value.kind if isinstance(value,Temporal) else cell.get("value_kind",cell.get("kind"))
-    if kind in KINDS and cell.get("style",{}).get("format","general")=="general":
+    fmt=effective_format if effective_format is not None else cell.get("style",{}).get("format","general")
+    if kind in KINDS and fmt=="general":
         cell["style"]={**cell.get("style",{}),"format":{"date":"date_iso","time":"time24","datetime":"datetime_iso"}[kind]}
     return cell

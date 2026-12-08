@@ -275,6 +275,136 @@ class NumberFormatInterchangeTests(unittest.TestCase):
         rev_xlsx = xlsx_preview({"file_base64": _b64(xlsx_corpus), "scope": "workbook", "mode": "formulas"})
         self.assertEqual([e for e in rev_xlsx["report_entries"] if e["category"] == "style.number_format"], [])
 
+    def test_pr4c_review_regressions(self):
+        import xml.etree.ElementTree as ET
+        from datahorizon.ods_formats import N, Y, ods_data_style_to_native, write_ods_custom_data_style
+
+        # 1. ODF General (<number:number min-integer-digits="1"/> without decimal-places) -> {} (General), NOT decimals=0!
+        gen_xml = ET.fromstring(
+            f'<number:number-style xmlns:number="{N}" xmlns:style="{Y}" style:name="N0">'
+            f'<number:number number:min-integer-digits="1"/></number:number-style>'
+        )
+        self.assertEqual(ods_data_style_to_native(gen_xml, {"N0": gen_xml}), {})
+
+        # 2. ODF <number:boolean-style> -> {} (General)
+        bool_xml = ET.fromstring(
+            f'<number:boolean-style xmlns:number="{N}" xmlns:style="{Y}" style:name="B0">'
+            f'<number:boolean/></number:boolean-style>'
+        )
+        self.assertEqual(ods_data_style_to_native(bool_xml, {"B0": bool_xml}), {})
+
+        # 3. ODS multi-section edge cases: hide-zero, 1-section conditional, 2-cond without else, sci threshold, E-
+        for code, expected in [
+            ("#,##0;-#,##0;", "#,##0;-#,##0;"),
+            ("[>100][Green]#,##0", "[>100][Green]#,##0;General"),
+            ("[>100][Green]#,##0;[<=0][Red]#,##0", "[>100][Green]#,##0;[<=0][Red]#,##0;General"),
+            ("[<0.00001]0.00E+00;0.00", "[<1e-05]0.00E+00;0.00"),
+            ("0.00E-00", "0.00E-00"),
+        ]:
+            auto = ET.Element("auto")
+            name = write_ods_custom_data_style(auto, "NC0", code)
+            self.assertEqual(name, "NC0")
+            all_fmts = {el.get(f"{{{Y}}}name"): el for el in auto}
+            rt = ods_data_style_to_native(all_fmts["NC0"], all_fmts)
+            self.assertIsNotNone(rt, f"Failed round-trip for {code}")
+            self.assertEqual(rt.get("number_format"), expected, f"Mismatch for {code}: {rt}")
+
+        # 4. XLSX: explicit General XF (s="2") in date-formatted col B stays numeric;
+        #    shifted selection import on col B still converts B1 to date;
+        #    serial 60 in date-formatted col B gets explicit General override;
+        #    Unicode superscript "²" in style attr does not raise ValueError;
+        #    whole-workbook export preserves inherited col custom date format instead of clobbering with date_iso!
+        styles_xml = (
+            f'<styleSheet xmlns="{S}">'
+            '<fonts count="2"><font/><font><b/></font></fonts>'
+            '<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+            '<borders count="1"><border/></borders>'
+            '<cellXfs count="3">'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
+            '<xf numFmtId="15" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/>'
+            '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" applyNumberFormat="1"/>'
+            '</cellXfs>'
+            '</styleSheet>'
+        )
+        sheet_xml = (
+            f'<worksheet xmlns="{S}">'
+            '<cols>'
+            '<col min="2" max="2" width="12" style="1"/>'
+            '</cols>'
+            '<sheetData>'
+            '<row r="1">'
+            '<c r="B1"><v>45366</v></c>'
+            '</row>'
+            '<row r="2">'
+            '<c r="B2" s="2"><v>45366</v></c>'
+            '</row>'
+            '<row r="3">'
+            '<c r="B3"><v>60</v></c>'
+            '</row>'
+            '<row r="4">'
+            '<c r="B4"><v>-5</v></c>'
+            '</row>'
+            '</sheetData>'
+            '</worksheet>'
+        )
+        # Verify Unicode superscript "²" in style attr raises EngineError(INVALID_SPREADSHEET), not ValueError!
+        from datahorizon.engine import EngineError
+        bad_sheet = sheet_xml.replace('</cols>', '<col min="4" max="4" width="12" style="²"/></cols>')
+        bad_out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(xlsx_fixture('<c r="A1"><v>1</v></c>'))) as src, zipfile.ZipFile(bad_out, "w") as dst:
+            for name in src.namelist():
+                dst.writestr(name, bad_sheet if (name.startswith("xl/worksheets/") and name.endswith(".xml")) else src.read(name))
+            dst.writestr("xl/styles.xml", styles_xml)
+        with self.assertRaises(EngineError) as bad_ctx:
+            xlsx_preview({"file_base64": _b64(bad_out.getvalue()), "scope": "workbook", "mode": "formulas"})
+        self.assertEqual(bad_ctx.exception.body["code"], "INVALID_SPREADSHEET")
+        base = xlsx_fixture('<c r="A1"><v>1</v></c>')
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(base)) as src, zipfile.ZipFile(out, "w") as dst:
+            for name in src.namelist():
+                if name.startswith("xl/worksheets/") and name.endswith(".xml"):
+                    dst.writestr(name, sheet_xml)
+                else:
+                    dst.writestr(name, src.read(name))
+            dst.writestr("xl/styles.xml", styles_xml)
+        raw = out.getvalue()
+        # Shifted selection import (row=5, col=3): B1 still uses original col 2's date default!
+        rev_shift = xlsx_preview({"file_base64": _b64(raw), "scope": "selection", "mode": "formulas", "row": 5, "col": 3})
+        self.assertTrue(rev_shift["can_import"], rev_shift)
+        by_rc = {(c["row"], c["col"]): c for c in rev_shift["cells"]}
+        self.assertEqual(by_rc[(5, 4)]["kind"], "date")
+        self.assertEqual(by_rc[(5, 4)]["source"], "2024-03-15")
+        # Explicit General XF (s="2") in B2 stays numeric!
+        self.assertEqual(by_rc[(6, 4)]["kind"], "number")
+        self.assertEqual(by_rc[(6, 4)]["source"], "45366")
+        # Failed serial 60 (B3) and negative serial -5 (B4) override inherited col date format with General!
+        self.assertEqual(by_rc[(7, 4)]["kind"], "number")
+        self.assertEqual(by_rc[(7, 4)]["style"].get("number_format"), "General")
+        self.assertEqual(by_rc[(8, 4)]["kind"], "number")
+        self.assertEqual(by_rc[(8, 4)]["style"].get("number_format"), "General")
+
+        # Whole-workbook import -> export -> re-import preserves inherited col d-mmm-yy (not clobbered by date_iso)!
+        rev_wb = xlsx_preview({"file_base64": _b64(raw), "scope": "workbook", "mode": "formulas"})
+        wb_path = self.root / "col-date-rt.dhwb"
+        book = Workbook(wb_path, create=True)
+        try:
+            book.mutate({
+                "operation_id": "imp",
+                "expected_state": book.state(),
+                "action": "workbook_import",
+                "sheets": rev_wb["workbook_sheets"],
+                "target": "replace_empty",
+            })
+            exp_x = xlsx_export(book.read_workbook(), {"mode": "formulas", "scope": "workbook"})
+            rev_x2 = xlsx_preview({**exp_x, "scope": "workbook", "mode": "formulas"})
+            b1 = next(c for c in rev_x2["workbook_sheets"][0]["cells"] if (c["row"], c["col"]) == (1, 2))
+            self.assertEqual(b1["kind"], "date")
+            self.assertEqual(b1["style"], {})
+            ss = rev_x2["workbook_sheets"][0]["geometry"]["sheet_styles"]
+            self.assertEqual(ss["styles"][0]["number_format"], "d-mmm-yy")
+        finally:
+            book.close()
+
 
 if __name__ == "__main__":
     unittest.main()

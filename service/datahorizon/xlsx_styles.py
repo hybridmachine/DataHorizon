@@ -223,6 +223,31 @@ class XlsxStyles:
         self.recorded[index] = self._current
         return result
 
+    def peek_style(self, index="0"):
+        """Resolve an xf index without emitting conversion report entries."""
+        if not self.xfs:
+            return {}
+        if not (isinstance(index, str) and re.fullmatch(r"[0-9]{1,8}", index) and int(index) < len(self.xfs)):
+            return {}
+        if index in self.cache:
+            return self.cache[index]
+        from .conversion_report import ConversionReport
+        saved_where = getattr(self, "_where", (None, None))
+        saved_current = getattr(self, "_current", [])
+        saved_report = self.report
+        self.report = ConversionReport()
+        self._where = (None, None)
+        self._current = []
+        try:
+            result = self._resolve(index)
+            self.cache[index] = result
+            self.recorded[index] = self._current
+            return result
+        finally:
+            self.report = saved_report
+            self._where = saved_where
+            self._current = saved_current
+
     def _resolve_font(self, font, result):
         main = f"{{{self.ns.main}}}"
         if enabled(font.find(f"{main}b")):
@@ -475,7 +500,7 @@ class XlsxStyles:
         locale_builtin = False
         if custom is not None:
             code = custom
-        elif fmt.isdigit() and int(fmt) in BUILTIN_NUM_FMTS:
+        elif re.fullmatch(r"[0-9]{1,8}", fmt) and int(fmt) in BUILTIN_NUM_FMTS:
             num_id = int(fmt)
             code = BUILTIN_NUM_FMTS[num_id]
             locale_builtin = num_id in LOCALE_DEPENDENT_BUILTIN_IDS

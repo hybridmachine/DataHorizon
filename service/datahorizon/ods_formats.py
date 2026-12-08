@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 
@@ -21,7 +22,7 @@ Y = "urn:oasis:names:tc:opendocument:xmlns:style:1.0"
 F = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
 
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
-_MAP_COND_RE = re.compile(r"^\s*value\(\)\s*(<=|>=|!=|=|<|>)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*$")
+_MAP_COND_RE = re.compile(r"^\s*value\(\)\s*(<=|>=|!=|=|<|>)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*$")
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 # Reverse map from lowercase #rrggbb to Excel section color token ([Red], ..., [Color1]..[Color56]).
@@ -144,7 +145,7 @@ def _compile_number_pattern(
     return int_part + frac_part + scale_commas
 
 
-def _compile_single_ods_style(fmt: ET.Element, *, on_approx=None) -> tuple[str | None, list[tuple[str, str]]]:
+def _compile_single_ods_style(fmt: ET.Element, *, on_approx=None, allow_empty: bool = False) -> tuple[str | None, list[tuple[str, str]]]:
     """Compile one ODF <number:*-style> element into (excel_section_code, list_of_(cond, target_style))."""
     tag = fmt.tag
     valid_tags = (
@@ -154,9 +155,14 @@ def _compile_single_ods_style(fmt: ET.Element, *, on_approx=None) -> tuple[str |
         _q(N, "date-style"),
         _q(N, "time-style"),
         _q(N, "text-style"),
+        _q(N, "boolean-style"),
     )
     if tag not in valid_tags:
         return None, []
+    if tag == _q(N, "boolean-style"):
+        if any(c.tag not in (_q(N, "boolean"), _q(Y, "text-properties")) for c in fmt):
+            return None, []
+        return "General", []
 
     is_time_style = tag == _q(N, "time-style")
     truncate = fmt.get(_q(N, "truncate-on-overflow"), "true").lower()
@@ -209,13 +215,21 @@ def _compile_single_ods_style(fmt: ET.Element, *, on_approx=None) -> tuple[str |
             mdp_raw = child.get(_q(N, "min-decimal-places"))
             mi_raw = child.get(_q(N, "min-integer-digits"), "1")
             try:
-                dec_places = int(dp_raw) if dp_raw is not None else 0
-                min_dec = int(mdp_raw) if mdp_raw is not None else None
                 min_int = int(mi_raw)
+                min_dec = int(mdp_raw) if mdp_raw is not None else None
             except ValueError:
                 return None, []
             grouping = child.get(_q(N, "grouping"), "false").lower() == "true"
             factor = child.get(_q(N, "display-factor"))
+            if dp_raw is None and mdp_raw is None:
+                if min_int == 1 and not grouping and factor is None:
+                    parts.append("General")
+                    continue
+                return None, []
+            try:
+                dec_places = int(dp_raw) if dp_raw is not None else (min_dec if min_dec is not None else 0)
+            except ValueError:
+                return None, []
             pat = _compile_number_pattern(
                 min_int=min_int,
                 dec_places=dec_places,
@@ -313,7 +327,7 @@ def _compile_single_ods_style(fmt: ET.Element, *, on_approx=None) -> tuple[str |
             return None, []
 
     body = color_prefix + "".join(parts)
-    if not body and not maps:
+    if not body and not maps and not allow_empty:
         return None, []
     return body, maps
 
@@ -354,7 +368,9 @@ def ods_data_style_to_native(
                 thresh = float(num_text)
             except ValueError:
                 return None
-            sub_body, sub_maps = _compile_single_ods_style(all_formats[target_name], on_approx=note)
+            if not math.isfinite(thresh):
+                return None
+            sub_body, sub_maps = _compile_single_ods_style(all_formats[target_name], on_approx=note, allow_empty=True)
             if sub_body is None or sub_maps:
                 return None
             parsed_maps.append((op, thresh, sub_body))
@@ -441,8 +457,13 @@ def _emit_ods_section(
                 _node(el, _q(N, "text"), tok.value)
             elif tok.kind == "space":
                 _node(el, _q(N, "text"), " ")
-            elif tok.kind == "repeat" and tok.value == " ":
-                _node(el, _q(N, "fill-character"), " ")
+                if report is not None:
+                    report.add("style.number_format", "approximated", "ODS approximates Excel '_' character-width padding as a space.")
+            elif tok.kind == "repeat":
+                if tok.value == " ":
+                    _node(el, _q(N, "fill-character"), " ")
+                elif report is not None:
+                    report.add("style.number_format", "approximated", "ODS omits non-space Excel '*' repeat fill in text/general formats.")
         return el
 
     if section.mode == "datetime":
@@ -463,6 +484,11 @@ def _emit_ods_section(
                 _node(el, _q(N, "text"), tok.value)
             elif k == "space":
                 _node(el, _q(N, "text"), " ")
+                if report is not None:
+                    report.add("style.number_format", "approximated", "ODS approximates Excel '_' character-width padding as a space.")
+            elif k == "repeat":
+                if report is not None:
+                    report.add("style.number_format", "approximated", "ODS omits Excel '*' repeat fill in date/time formats.")
             elif k == "year":
                 _node(el, _q(N, "year"), **{_q(N, "style"): "long" if tok.width >= 3 else "short"})
             elif k == "month":
@@ -505,10 +531,15 @@ def _emit_ods_section(
                 _node(el, _q(N, "text"), tok.value)
             elif tok.kind == "space":
                 _node(el, _q(N, "text"), " ")
+                if report is not None:
+                    report.add("style.number_format", "approximated", "ODS approximates Excel '_' character-width padding as a space.")
             elif tok.kind == "general":
                 _node(el, _q(N, "number"), **{_q(N, "min-integer-digits"): "1"})
-            elif tok.kind == "repeat" and tok.value == " ":
-                _node(el, _q(N, "fill-character"), " ")
+            elif tok.kind == "repeat":
+                if tok.value == " ":
+                    _node(el, _q(N, "fill-character"), " ")
+                elif report is not None:
+                    report.add("style.number_format", "approximated", "ODS omits non-space Excel '*' repeat fill in literal/general formats.")
         return el
 
     toks = section.tokens
@@ -520,19 +551,22 @@ def _emit_ods_section(
         int_t = mant if dec_idx is None else mant[:dec_idx]
         frac_t = () if dec_idx is None else mant[dec_idx + 1 :]
         min_int = sum(1 for t in int_t if t.kind == "digit" and t.value == "0")
+        int_hash = sum(1 for t in int_t if t.kind == "digit" and t.value == "#")
         dec_places = sum(1 for t in frac_t if t.kind == "digit")
         min_exp = max(1, sum(1 for t in exp_t if t.kind == "digit"))
-        _emit_surrounding_literals(el, toks, is_prefix=True)
-        _node(
-            el,
-            _q(N, "scientific-number"),
-            **{
-                _q(N, "decimal-places"): str(dec_places),
-                _q(N, "min-integer-digits"): str(max(1, min_int)),
-                _q(N, "min-exponent-digits"): str(min_exp),
-            },
-        )
-        _emit_surrounding_literals(el, toks, is_prefix=False)
+        forced_sign = not toks[exp_idx].value.endswith("-")
+        if int_hash > 0 and report is not None:
+            report.add("style.number_format", "approximated", "ODS approximates engineering-notation '#' integer placeholders in scientific formats.")
+        sci_attrs = {
+            _q(N, "decimal-places"): str(dec_places),
+            _q(N, "min-integer-digits"): str(max(1, min_int)),
+            _q(N, "min-exponent-digits"): str(min_exp),
+        }
+        if not forced_sign:
+            sci_attrs[_q(N, "forced-exponent-sign")] = "false"
+        _emit_surrounding_literals(el, toks, is_prefix=True, report=report)
+        _node(el, _q(N, "scientific-number"), **sci_attrs)
+        _emit_surrounding_literals(el, toks, is_prefix=False, report=report)
         return el
 
     if section.mode == "fraction":
@@ -561,17 +595,26 @@ def _emit_ods_section(
         else:
             den_len = sum(1 for t in after[first_den:] if t.kind == "digit")
             f_attrs[_q(N, "min-denominator-digits")] = str(max(1, den_len))
-        _emit_surrounding_literals(el, toks, is_prefix=True)
+        _emit_surrounding_literals(el, toks, is_prefix=True, report=report)
         _node(el, _q(N, "fraction"), **f_attrs)
-        _emit_surrounding_literals(el, toks, is_prefix=False)
+        _emit_surrounding_literals(el, toks, is_prefix=False, report=report)
         return el
 
     # Ordinary numeric / percentage section
     dec_idx = next((i for i, t in enumerate(toks) if t.kind == "decimal"), None)
     int_t = toks if dec_idx is None else toks[:dec_idx]
     frac_t = () if dec_idx is None else toks[dec_idx + 1 :]
-    first_num = next((i for i, t in enumerate(toks) if t.kind in ("digit", "decimal")), 0)
-    last_num = max((i for i, t in enumerate(toks) if t.kind in ("digit", "decimal", "comma")), default=first_num)
+    num_pos = [i for i, t in enumerate(toks) if t.kind in ("digit", "decimal")]
+    if not num_pos:
+        # Bare '%' or punctuation-only numeric section without digit placeholders.
+        _node(el, _q(N, "number"), **{_q(N, "decimal-places"): "0", _q(N, "min-integer-digits"): "0", _q(N, "grouping"): "false"})
+        for tok in toks:
+            _emit_ods_literal_tok(el, tok, report=report)
+        return el
+    first_num = num_pos[0]
+    last_num = max(i for i, t in enumerate(toks) if t.kind in ("digit", "decimal", "comma"))
+    if any(t.kind in ("literal", "space", "repeat", "percent") for t in toks[first_num : last_num + 1]) and report is not None:
+        report.add("style.number_format", "approximated", "ODS approximates literals embedded inside numeric digit patterns.")
 
     # Check grouping vs trailing scaling commas
     int_digits_idx = [i for i, t in enumerate(int_t) if t.kind == "digit"]
@@ -619,17 +662,19 @@ def _emit_ods_literal_tok(el: ET.Element, tok, *, report=None) -> None:
         _node(el, _q(N, "text"), "%")
     elif tok.kind == "space":
         _node(el, _q(N, "text"), " ")
+        if report is not None:
+            report.add("style.number_format", "approximated", "ODS approximates Excel '_' character-width padding as a space.")
     elif tok.kind == "repeat":
         _node(el, _q(N, "fill-character"), tok.value)
 
 
-def _emit_surrounding_literals(el: ET.Element, toks, *, is_prefix: bool) -> None:
+def _emit_surrounding_literals(el: ET.Element, toks, *, is_prefix: bool, report=None) -> None:
     num_idxs = [i for i, t in enumerate(toks) if t.kind in ("digit", "const_digit", "decimal", "exp", "slash")]
     if not num_idxs:
         return
     subset = toks[: num_idxs[0]] if is_prefix else toks[num_idxs[-1] + 1 :]
     for tok in subset:
-        _emit_ods_literal_tok(el, tok)
+        _emit_ods_literal_tok(el, tok, report=report)
 
 
 def write_ods_custom_data_style(
@@ -652,14 +697,9 @@ def write_ods_custom_data_style(
         return None
 
     sections = parsed.sections
-    if len(sections) == 1:
-        _emit_ods_section(automatic, data_name, sections[0], report=report)
-        return data_name
-
     if parsed.has_conditions:
         cond_secs = [s for s in sections if s.condition is not None]
         else_idx = len(cond_secs)
-        else_sec = sections[else_idx] if else_idx < len(sections) else sections[-1]
         sub_maps: list[tuple[str, str]] = []
         for idx, csec in enumerate(cond_secs):
             sub_name = f"{data_name}_c{idx}"
@@ -668,9 +708,23 @@ def write_ods_custom_data_style(
             th = csec.condition.threshold
             th_str = str(int(th)) if th.is_integer() else repr(th)
             sub_maps.append((f"value(){op}{th_str}", sub_name))
-        root_el = _emit_ods_section(automatic, data_name, else_sec, report=report)
+        if else_idx < len(sections):
+            root_el = _emit_ods_section(automatic, data_name, sections[else_idx], report=report)
+        else:
+            root_el = _node(automatic, _q(N, "number-style"), **{_q(Y, "name"): data_name})
+            _node(root_el, _q(N, "number"), **{_q(N, "min-integer-digits"): "1"})
+        if len(sections) == 4 and report is not None:
+            report.add(
+                "style.number_format",
+                "approximated",
+                "ODS omits the fourth text section of multi-section Excel number formats.",
+            )
         for cond, target in sub_maps:
             _node(root_el, _q(Y, "map"), **{_q(Y, "condition"): cond, _q(Y, "apply-style-name"): target})
+        return data_name
+
+    if len(sections) == 1:
+        _emit_ods_section(automatic, data_name, sections[0], report=report)
         return data_name
 
     # Standard 2, 3, or 4 section format: positive ; negative [; zero [; text]]

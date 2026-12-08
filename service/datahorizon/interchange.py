@@ -546,23 +546,31 @@ def convert_xlsx_cell(cell,*,context):
         except EngineError:
             item={"source":item["source"],"kind":"text"}
             noted.append(("cell.number_out_of_range","converted",""))
-    style=context.styles.style(cell.get("s","0"),sheet=sheet,cell=location)
+    explicit_s = cell.get("s")
+    style = context.styles.style(explicit_s if explicit_s is not None else "0", sheet=sheet, cell=location)
     eff_fmt_style = style
-    if "format" not in style and context.default_style_lookup is not None:
-        default_st = context.default_style_lookup(row - context.shift[0], col - context.shift[1])
+    if explicit_s is None and "format" not in style and context.default_style_lookup is not None:
+        default_st = context.default_style_lookup(row, col)
         if default_st and "format" in default_st:
             eff_fmt_style = default_st
     temporal_kind = style_temporal_kind(eff_fmt_style)
     if item["kind"]=="number" and temporal_kind is not None:
         if context.date_mode == "native":
             try:
-                temporal=from_serial(float(item["source"]),temporal_kind,context.date_system)
+                serial_val = float(item["source"])
+                if serial_val < 0 or serial_val >= 2958466:
+                    raise ValueError("Excel serial outside supported range")
+                temporal=from_serial(serial_val,temporal_kind,context.date_system)
                 # A date display can conceal a non-midnight clock; retain it.
                 if temporal_kind=="date":
-                    complete=from_serial(float(item["source"]),"datetime",context.date_system)
+                    complete=from_serial(serial_val,"datetime",context.date_system)
                     if complete.parsed().time().isoformat()!="00:00:00":temporal=complete
             except (ValueError,OverflowError):
-                style={k:v for k,v in style.items() if k not in ("format","number_format")}
+                if eff_fmt_style is not style:
+                    style={k:v for k,v in style.items() if k not in ("format","number_format","decimals","grouping","currency")}
+                    style.update({"format":"custom","number_format":"General"})
+                else:
+                    style={k:v for k,v in style.items() if k not in ("format","number_format")}
                 noted.append(("cell.date_conversion","approximated","date format dropped; the number is kept"))
             else:
                 item.update(source=str(temporal),kind=temporal.kind)
@@ -674,31 +682,30 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         require(len(stored)<=MAX_CELLS,"LIMIT","Import exceeds 10,000 stored cells")
         # Shared-formula structure is package structure: a broken group rejects the file.
         shared_formulas=SharedFormulas(stored,ns) if selected_mode!="values" else None
-        # Resolve lightweight row/col default style lookup for serial date classification.
+        # Resolve lightweight row/col default style lookup for serial date classification (non-reporting peek).
         col_defaults = []
         row_defaults = {}
         if styles.xfs:
             for col_el in root.findall(f"{{{ns.main}}}cols/{{{ns.main}}}col"):
                 c_style_attr = col_el.get("style")
-                if c_style_attr is None or not c_style_attr.isdigit():
+                if c_style_attr is None or not re.fullmatch(r"[0-9]{1,8}", c_style_attr):
                     continue
                 try:
                     cmin, cmax = int(col_el.get("min", "0")), int(col_el.get("max", "0"))
                 except ValueError:
                     continue
                 if 1 <= cmin <= cmax and int(c_style_attr) < len(styles.xfs):
-                    st = styles.style(c_style_attr, sheet=sheet_label)
-                    if st and "format" in st:
-                        col_defaults.append((cmin, cmax, st))
+                    st = styles.peek_style(c_style_attr)
+                    col_defaults.append((cmin, cmax, st if (st and "format" in st) else None))
             for row_el in root.findall(f"{{{ns.main}}}sheetData/{{{ns.main}}}row"):
                 r_style_attr = row_el.get("s")
-                if row_el.get("customFormat") in ("1", "true") and r_style_attr is not None and r_style_attr.isdigit():
+                if row_el.get("customFormat") in ("1", "true") and r_style_attr is not None and re.fullmatch(r"[0-9]{1,8}", r_style_attr):
                     try:
                         rnum = int(row_el.get("r", "0"))
                     except ValueError:
                         continue
                     if rnum >= 1 and int(r_style_attr) < len(styles.xfs):
-                        st = styles.style(r_style_attr, sheet=sheet_label)
+                        st = styles.peek_style(r_style_attr)
                         if st and "format" in st:
                             row_defaults[rnum] = st
 
@@ -706,7 +713,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             rst = row_defaults.get(r_idx)
             if rst is not None:
                 return rst
-            for cmin, cmax, cst in col_defaults:
+            for cmin, cmax, cst in reversed(col_defaults):
                 if cmin <= c_idx <= cmax:
                     return cst
             return None

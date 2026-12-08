@@ -25,7 +25,7 @@ from .borders import (
 )
 from .ods_formats import ods_data_style_to_native, write_ods_custom_data_style
 from .styles import SheetStylesIndex, normalize_style
-from .formats import numeric_spec, simple_number_style
+from .formats import numeric_spec
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
 from .formula_admission import status as formula_status
@@ -55,13 +55,6 @@ TEMPORAL_PARTS={
     "time24":("hours",":","minutes",":","seconds"),
     "datetime_iso":("year","-","month","-","day"," ","hours",":","minutes",":","seconds"),
 }
-
-
-def temporal_format(fmt):
-    if fmt.tag not in (q(N,"date-style"),q(N,"time-style")):return None
-    parts=tuple(child.text if child.tag==q(N,"text") else child.tag.removeprefix("{"+N+"}") for child in fmt)
-    if any(child.get(q(N,"textual"))=="true" for child in fmt):return None
-    return next((mode for mode,pattern in TEMPORAL_PARTS.items() if parts==pattern),None)
 
 
 def repeat(element,name,maximum):
