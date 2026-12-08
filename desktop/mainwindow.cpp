@@ -188,6 +188,7 @@ public:
         connect(this,&QAbstractItemDelegate::commitData,this,clear);
         connect(this,&QAbstractItemDelegate::closeEditor,this,[clear](QWidget *editor,QAbstractItemDelegate::EndEditHint){clear(editor);});
     }
+    const SheetModel *sheetModel = nullptr;
     std::function<QJsonObject()> functionCatalog;
     std::function<void()> syntaxChanged;
     std::function<QList<QColor>(int,int)> referenceColors;
@@ -227,7 +228,7 @@ public:
     }
     void paint(QPainter *painter,const QStyleOptionViewItem &option,const QModelIndex &index) const override {
         const auto style = index.data(SheetModel::EffectiveStyleRole).toJsonObject();
-        const auto *model = qobject_cast<const SheetModel *>(index.model());
+        const auto *model = sheetModel ? sheetModel : qobject_cast<const SheetModel *>(index.model());
         SheetTablesIndex::CellCue tableCue;
         if (model && !model->projected() && !model->sheetTablesIndex().isEmpty()) {
             tableCue = model->sheetTablesIndex().cellCue(model->sourceRow(index.row()) + 1, index.column() + 1);
@@ -469,7 +470,9 @@ void MainWindow::showNameManager() {
         m_nameManager=new NameManagerDialog(this);connectNamesPanel(m_nameManager->panel());
         connect(m_nameManager->panel(),&NamesPanel::insertRequested,this,[this](const QString &name){
             if(m_busy || m_unknown || m_info.isEmpty())return;
-            const auto found=nameByText(name);if(found.isEmpty())return;
+            const auto currentId=m_nameManager->panel()->currentId();
+            const auto found=!currentId.isEmpty()?nameById(currentId):nameByText(name);
+            if(found.isEmpty())return;
             if(m_relationalActive){issue(tr("Return to sheets before going to a name."));return;}
             if(m_model->projected()){issue("Clear the list view before navigating by source address.");return;}
             goToName(found);});
@@ -551,8 +554,17 @@ QJsonObject MainWindow::nameById(const QString &id) const {
 
 QJsonObject MainWindow::nameByText(const QString &text) const {
     if(text.isEmpty())return {};
-    for(const auto &value:m_names)if(value.toObject()["name"].toString().compare(text,Qt::CaseInsensitive)==0)return value.toObject();
-    return {};
+    const auto activeSheet=m_model?m_model->sheet():QString();
+    QJsonObject wbMatch,anyMatch;
+    for(const auto &value:m_names) {
+        const auto obj=value.toObject();
+        if(obj["name"].toString().compare(text,Qt::CaseInsensitive)!=0)continue;
+        const auto scope=obj["scope_sheet_id"].toString();
+        if(!activeSheet.isEmpty() && scope==activeSheet)return obj;
+        if(scope.isEmpty() && wbMatch.isEmpty())wbMatch=obj;
+        else if(anyMatch.isEmpty())anyMatch=obj;
+    }
+    return !wbMatch.isEmpty()?wbMatch:anyMatch;
 }
 
 // The first name, in case-insensitive order, whose rectangle on the current
@@ -570,12 +582,19 @@ QString MainWindow::nameForRange(int r1,int c1,int r2,int c2) const {
     // Rectangles from before a pending read can be stale (a structural edit
     // moves them), so only names read for the current state are used.
     if(!m_namesReady || m_names.isEmpty())return {};
+    const auto activeSheet=m_model->sheet();
+    QString wbFallback;
     for(const auto &value:m_names) {
         const auto name=value.toObject();
-        if(!name["broken"].toBool() && name["sheet_id"].toString()==m_model->sheet() && name["row1"].toInt()==r1 && name["row2"].toInt()==r2
-            && name["col1"].toInt()==c1 && name["col2"].toInt()==c2)return name["name"].toString();
+        const auto scope=name["scope_sheet_id"].toString();
+        if(!scope.isEmpty() && scope!=activeSheet)continue;
+        if(!name["broken"].toBool() && name["sheet_id"].toString()==activeSheet && name["row1"].toInt()==r1 && name["row2"].toInt()==r2
+            && name["col1"].toInt()==c1 && name["col2"].toInt()==c2) {
+            if(scope==activeSheet)return name["name"].toString();
+            if(wbFallback.isEmpty())wbFallback=name["name"].toString();
+        }
     }
-    return {};
+    return wbFallback;
 }
 
 QString MainWindow::addressText(const QModelIndex &index) const {
@@ -1180,6 +1199,7 @@ void MainWindow::buildUi() {
     connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::updateListSummary);
     m_grid = new KeyboardGridView; m_grid->setObjectName("grid"); m_grid->setAccessibleName(tr("Spreadsheet")); m_grid->setModel(m_model);
     auto wireCellDelegate=[this](CellDelegate *delegate){
+        delegate->sheetModel=m_model;
         delegate->functionCatalog=[this]{return m_functionCatalog;};
         delegate->syntaxChanged=[this]{updateFormulaReferences();};
         delegate->referenceColors=[this](int row,int col){return formulaReferenceColors(row,col);};
@@ -1621,6 +1641,7 @@ void MainWindow::buildUi() {
     connect(m_calcStatusTimer,&QTimer::timeout,this,&MainWindow::pollCalculationStatus);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::queueSummary);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateAddress);
+    connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateTableActions);
     connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::queueSummary);
     connect(m_client,&RestClient::configured,this,[this]{
         ++m_summaryFlight;m_summaryInFlight=false;m_summaryKey={};queueSummary();
@@ -2968,7 +2989,8 @@ void MainWindow::fetchSheetGeometry() {
             emit sheetGeometryLoaded();
         });
 
-    m_client->request(base() + "/sheet-tables", request,
+    const QJsonObject wbStateReq{{"expected_state", state}};
+    m_client->request(base() + "/sheet-tables", wbStateReq,
         [this, generation, workbook, sheet, state, service, clientGen](QJsonObject result, QString error) {
             if (generation != m_geometryGeneration || m_client->url() != service
                 || m_client->generation() != clientGen || m_model->workbook() != workbook
@@ -2977,10 +2999,21 @@ void MainWindow::fetchSheetGeometry() {
             }
             if (!error.isEmpty()) {
                 if (result["code"] == "STALE_STATE") m_model->externalChange();
+                updateTableActions();
                 emit sheetTablesLoaded();
                 return;
             }
-            const QJsonArray tables = result["tables"].toArray();
+            QSet<QString> allNames;
+            QJsonArray sheetTables;
+            for (const auto &entry : result["tables"].toArray()) {
+                const QJsonObject obj = entry.toObject();
+                const QString tname = obj["name"].toString();
+                if (!tname.isEmpty()) allNames.insert(tname.toLower());
+                if (obj["sheet_id"].toString() == sheet || obj["sheet"].toString() == sheet) {
+                    sheetTables.append(obj);
+                }
+            }
+            m_workbookTableNames = allNames;
             QJsonObject afObj;
             for (const auto &entry : result["auto_filters"].toArray()) {
                 const QJsonObject obj = entry.toObject();
@@ -2989,9 +3022,14 @@ void MainWindow::fetchSheetGeometry() {
                     break;
                 }
             }
-            m_model->setSheetTables(tables, afObj);
+            m_model->setSheetTables(sheetTables, afObj);
             updateTableActions();
             if (m_grid && m_grid->viewport()) m_grid->viewport()->update();
+            if (m_frozenTop) {
+                for (auto *pane : m_frozenTop->views()) {
+                    if (pane && pane->viewport()) pane->viewport()->update();
+                }
+            }
             emit sheetTablesLoaded();
         });
 
@@ -4870,7 +4908,7 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         m_hadNativePresentation=false;m_lastNativePresentation={};m_nativePresentationKeys.clear();
         m_geometryWorkbook.clear();m_geometrySheet.clear();
         m_sheetGeometry.clear();applySheetSpans();m_viewKey.clear();
-        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
+        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
     }
     keepDrafts.dismiss();
     setBusy(true, "Opening workbook…");
@@ -5785,7 +5823,7 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     updateCommandBandInfo();
     updateStatusPillTone();
     updateSheetTabActions();
-    queueSummary();updateListSummary();updateChartActions();
+    queueSummary();updateListSummary();updateChartActions();updateTableActions();
 }
 
 void MainWindow::issue(const QString &message) {
@@ -5837,7 +5875,14 @@ void MainWindow::syncSource() {
         return;
     }
     auto cell = m_model->cell(index);
-    if (!m_largeStructurePending && cell.contains("error")) m_status->setText(cell["display"].toString() + " • " + cell["error"].toString() + " • Input retained");
+    if (!m_largeStructurePending && cell.contains("error")) {
+        if (cell["kind"].toString() == QLatin1String("error")) {
+            m_status->setText(tr("Error value %1").arg(cell["source"].toString()));
+        } else {
+            m_status->setText(cell["display"].toString() + " • " + cell["error"].toString() + " • Input retained");
+        }
+    }
+    updateTableActions();
 }
 
 QJsonObject MainWindow::enterDestination(const QModelIndex &index, int direction, bool horizontal) const {
@@ -8414,9 +8459,22 @@ void MainWindow::inspectNativeFile(const QString &path) {
 }
 
 void MainWindow::updateTableActions() {
+    const bool sheet = !m_info.isEmpty() && !m_relationalActive && m_model && !m_model->projected();
+    const bool readOnly = !m_info.isEmpty() && m_info.value("readonly").toBool();
+    const bool editable = sheet && !m_busy && !m_unknown && !readOnly;
+    if (m_insertTableAction) setEditingEnabled(m_insertTableAction, editable);
     if (m_toggleAutoFilterAction) {
+        setEditingEnabled(m_toggleAutoFilterAction, editable);
         QSignalBlocker block(m_toggleAutoFilterAction);
-        m_toggleAutoFilterAction->setChecked(m_model && m_model->sheetTablesIndex().hasAutoFilter());
+        bool checked = false;
+        if (sheet) {
+            const auto range = selectedRange();
+            const auto tbl = !range.isEmpty()
+                ? m_model->sheetTablesIndex().tableAt(range["r1"].toInt(), range["c1"].toInt())
+                : SheetTablesIndex::TableEntry{};
+            checked = tbl.isValid() ? tbl.autoFilter : m_model->sheetTablesIndex().hasAutoFilter();
+        }
+        m_toggleAutoFilterAction->setChecked(checked);
     }
 }
 
@@ -8445,7 +8503,20 @@ void MainWindow::insertOrEditTable() {
         .arg(SheetModel::columnName(dispC1)).arg(dispR1)
         .arg(SheetModel::columnName(dispC2)).arg(dispR2);
 
-    TableDialog dlg(rangeText, existing, m_model->sheetTablesIndex().nextDefaultTableName(), this);
+    QSet<QString> usedNames = m_workbookTableNames;
+    for (const auto &value : m_names) {
+        const auto obj = value.toObject();
+        if (obj["scope_sheet_id"].toString().isEmpty()) {
+            const QString n = obj["name"].toString();
+            if (!n.isEmpty()) usedNames.insert(n.toLower());
+        }
+    }
+    TableDialog dlg(
+        rangeText,
+        existing,
+        m_model->sheetTablesIndex().nextDefaultTableName(usedNames),
+        this,
+        dispR2 - dispR1 + 1);
     if (dlg.exec() != QDialog::Accepted) return;
     if (!matchesTarget(target)) {
         issue(tr("The workbook changed while editing table options. Try again."));
@@ -8478,28 +8549,75 @@ void MainWindow::toggleAutoFilter() {
         updateTableActions();
         return;
     }
+    const auto range = selectedRange();
+    const auto tbl = !range.isEmpty()
+        ? m_model->sheetTablesIndex().tableAt(range["r1"].toInt(), range["c1"].toInt())
+        : SheetTablesIndex::TableEntry{};
+    if (tbl.isValid()) {
+        const bool nextFilter = !tbl.autoFilter;
+        QJsonObject payload{
+            {"action", "sheet_table_save"},
+            {"sheet", m_model->sheet()},
+            {"table_id", tbl.id},
+            {"name", tbl.name},
+            {"r1", tbl.r1},
+            {"c1", tbl.c1},
+            {"r2", tbl.r2},
+            {"c2", tbl.c2},
+            {"header_row", tbl.headerRow},
+            {"totals_row", tbl.totalsRow},
+            {"columns", tbl.columns},
+            {"auto_filter", nextFilter},
+            {"filters", nextFilter ? tbl.filters : QJsonArray{}},
+            {"label", nextFilter ? QStringLiteral("Enable table AutoFilter") : QStringLiteral("Disable table AutoFilter")},
+        };
+        if (!tbl.styleName.isEmpty() || tbl.showFirstColumn || tbl.showLastColumn || tbl.showRowStripes || tbl.showColumnStripes) {
+            QJsonObject styleObj{
+                {"show_first_column", tbl.showFirstColumn},
+                {"show_last_column", tbl.showLastColumn},
+                {"show_row_stripes", tbl.showRowStripes},
+                {"show_column_stripes", tbl.showColumnStripes},
+            };
+            if (!tbl.styleName.isEmpty()) styleObj["name"] = tbl.styleName;
+            payload["style"] = styleObj;
+        }
+        if (submit(payload).isEmpty()) updateTableActions();
+        return;
+    }
     if (m_model->sheetTablesIndex().hasAutoFilter()) {
-        submit({
+        if (submit({
             {"action", "auto_filter_clear"},
             {"sheet", m_model->sheet()},
             {"label", "Clear AutoFilter"},
-        });
+        }).isEmpty()) {
+            updateTableActions();
+        }
         return;
     }
-    const auto range = selectedRange();
     if (range.isEmpty()) {
         updateTableActions();
         return;
     }
-    submit({
+    const int r1 = range["r1"].toInt();
+    const int c1 = range["c1"].toInt();
+    const int r2 = range["r2"].toInt();
+    const int c2 = range["c2"].toInt();
+    if (m_model->sheetTablesIndex().overlapsAnyTable(r1, c1, r2, c2)) {
+        issue(tr("Selection overlaps an Excel table; select inside the table to toggle its filter buttons or select outside tables."));
+        updateTableActions();
+        return;
+    }
+    if (submit({
         {"action", "auto_filter_set"},
         {"sheet", m_model->sheet()},
-        {"r1", range["r1"].toInt()},
-        {"c1", range["c1"].toInt()},
-        {"r2", range["r2"].toInt()},
-        {"c2", range["c2"].toInt()},
+        {"r1", r1},
+        {"c1", c1},
+        {"r2", r2},
+        {"c2", c2},
         {"filters", QJsonArray{}},
         {"label", "Set AutoFilter"},
-    });
+    }).isEmpty()) {
+        updateTableActions();
+    }
 }
 

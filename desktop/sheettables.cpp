@@ -72,6 +72,13 @@ SheetTablesIndex::TableEntry SheetTablesIndex::tableAt(int row1, int col1) const
     return {};
 }
 
+bool SheetTablesIndex::overlapsAnyTable(int r1, int c1, int r2, int c2) const {
+    for (const auto &entry : m_tables) {
+        if (r1 <= entry.r2 && entry.r1 <= r2 && c1 <= entry.c2 && entry.c1 <= c2) return true;
+    }
+    return false;
+}
+
 SheetTablesIndex::CellCue SheetTablesIndex::cellCue(int row1, int col1) const {
     CellCue cue;
     if (row1 < 1 || col1 < 1) return cue;
@@ -110,8 +117,8 @@ SheetTablesIndex::CellCue SheetTablesIndex::cellCue(int row1, int col1) const {
     return cue;
 }
 
-QString SheetTablesIndex::nextDefaultTableName() const {
-    QSet<QString> used;
+QString SheetTablesIndex::nextDefaultTableName(const QSet<QString> &extraUsed) const {
+    QSet<QString> used = extraUsed;
     for (const auto &entry : m_tables) used.insert(entry.name.toLower());
     for (int n = 1; n <= 512; ++n) {
         const QString cand = QStringLiteral("Table%1").arg(n);
@@ -123,8 +130,9 @@ QString SheetTablesIndex::nextDefaultTableName() const {
 TableDialog::TableDialog(const QString &rangeText,
                          const SheetTablesIndex::TableEntry &existing,
                          const QString &suggestedName,
-                         QWidget *parent)
-    : QDialog(parent), m_existing(existing) {
+                         QWidget *parent,
+                         int rowCount)
+    : QDialog(parent), m_existing(existing), m_rowCount(rowCount) {
     const bool editing = m_existing.isValid();
     setObjectName(QStringLiteral("tableDialog"));
     setWindowTitle(editing ? tr("Edit Table") : tr("Insert Table"));
@@ -196,6 +204,8 @@ TableDialog::TableDialog(const QString &rangeText,
     bottom->addWidget(buttons);
 
     connect(m_name, &QLineEdit::textChanged, this, &TableDialog::updateAcceptEnabled);
+    connect(m_headers, &QCheckBox::toggled, this, &TableDialog::updateAcceptEnabled);
+    connect(m_totals, &QCheckBox::toggled, this, &TableDialog::updateAcceptEnabled);
     plainLabels(*this);
     updateAcceptEnabled();
 }
@@ -207,7 +217,9 @@ bool TableDialog::hasAutoFilter() const { return m_autoFilter->isChecked(); }
 bool TableDialog::showRowStripes() const { return m_rowStripes->isChecked(); }
 
 void TableDialog::updateAcceptEnabled() {
-    if (m_ok) m_ok->setEnabled(!tableName().isEmpty());
+    const int minRows = (hasHeaders() ? 1 : 0) + (hasTotals() ? 1 : 0);
+    const bool rowsOk = (m_rowCount <= 0) || (m_rowCount >= minRows);
+    if (m_ok) m_ok->setEnabled(!tableName().isEmpty() && rowsOk);
 }
 
 QJsonObject TableDialog::savePayload(const QString &sheet, int r1, int c1, int r2, int c2) const {

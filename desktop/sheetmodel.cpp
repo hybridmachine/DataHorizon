@@ -51,9 +51,30 @@ void SheetModel::setHiddenSections(const QSet<int> &rows,const QSet<int> &column
 }
 
 void SheetModel::setSheetTables(const QJsonArray &tables, const QJsonObject &autoFilter) {
+    int minR = INT_MAX, minC = INT_MAX, maxR = -1, maxC = -1;
+    auto expand = [&](int r1, int c1, int r2, int c2) {
+        if (r1 < 1 || c1 < 1 || r2 < r1 || c2 < c1) return;
+        minR = qMin(minR, r1 - 1);
+        minC = qMin(minC, c1 - 1);
+        maxR = qMax(maxR, r2 - 1);
+        maxC = qMax(maxC, c2 - 1);
+    };
+    auto collectBounds = [&]() {
+        for (const auto &t : m_tablesIndex.tables()) expand(t.r1, t.c1, t.r2, t.c2);
+        if (m_tablesIndex.hasAutoFilter()) {
+            const auto &af = m_tablesIndex.autoFilter();
+            expand(af.r1, af.c1, af.r2, af.c2);
+        }
+    };
+    collectBounds();
     m_tablesIndex.setData(tables, autoFilter);
-    if (rowCount() > 0 && columnCount() > 0) {
-        emit dataChanged(index(0, 0), index(qMin(rowCount() - 1, 255), qMin(columnCount() - 1, 63)));
+    collectBounds();
+    if (rowCount() > 0 && columnCount() > 0 && maxR >= minR && maxC >= minC) {
+        const int rLo = qBound(0, minR, rowCount() - 1);
+        const int cLo = qBound(0, minC, columnCount() - 1);
+        const int rHi = qBound(rLo, maxR, rowCount() - 1);
+        const int cHi = qBound(cLo, maxC, columnCount() - 1);
+        emit dataChanged(index(rLo, cLo), index(rHi, cHi));
     }
 }
 
@@ -141,6 +162,7 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         const auto address=columnName(index.column()+1)+QString::number(sourceRow(index.row())+1);
         if(!loaded(index)) return tr("%1: Loading cell").arg(address);
         if(item["calculation"]=="pending") return tr("%1: Calculating stored formula; input retained").arg(address);
+        if(item["kind"]=="error") return tr("%1: Error value %2").arg(address,item["source"].toString());
         if(item.contains("error")) return tr("%1: %2. %3. Input retained").arg(address,item["display"].toString().left(256),item["error"].toString().left(512));
         const auto display=item["display"].toString();
         return tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());

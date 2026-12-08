@@ -76,8 +76,9 @@ public:
     bool hasAutoFilter() const { return m_autoFilter.active; }
 
     TableEntry tableAt(int row1, int col1) const;
+    bool overlapsAnyTable(int r1, int c1, int r2, int c2) const;
     CellCue cellCue(int row1, int col1) const;
-    QString nextDefaultTableName() const;
+    QString nextDefaultTableName(const QSet<QString> &extraUsed = {}) const;
 
 private:
     QList<TableEntry> m_tables;
@@ -90,7 +91,8 @@ public:
     explicit TableDialog(const QString &rangeText,
                          const SheetTablesIndex::TableEntry &existing = {},
                          const QString &suggestedName = QStringLiteral("Table1"),
-                         QWidget *parent = nullptr);
+                         QWidget *parent = nullptr,
+                         int rowCount = 0);
 
     QString tableName() const;
     bool hasHeaders() const;
@@ -105,6 +107,7 @@ private:
     void updateAcceptEnabled();
 
     SheetTablesIndex::TableEntry m_existing;
+    int m_rowCount = 0;
     bool m_deleteRequested = false;
     QLineEdit *m_name = nullptr;
     QLabel *m_range = nullptr;

@@ -17,7 +17,7 @@ namespace CellPaint {
 
 QFont buildCellFont(const QFont &baseFont, const QJsonObject &style, bool applyScriptScale = true);
 
-void paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &style);
+bool paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &style);
 
 bool needsCustomCellPaint(const QJsonObject &style);
 

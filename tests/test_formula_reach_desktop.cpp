@@ -303,8 +303,58 @@ private slots:
         QVERIFY(afOp.count() > 0 || afOp.wait(8000));
         QCOMPARE(afOp.last().at(0).toBool(), true);
         QVERIFY(afReady.count() > 0 || afReady.wait(8000));
-        QVERIFY(QTest::qWaitFor([&] { return !model->sheetTablesIndex().hasAutoFilter(); }, 5000));
+        QVERIFY(QTest::qWaitFor([&] {
+            return !model->sheetTablesIndex().hasAutoFilter() && model->sheetTablesIndex().tables().size() == 1;
+        }, 5000));
         QVERIFY(!afAction->isChecked());
+
+        // 5. Data -> AutoFilter inside Revenue table toggles the table's own auto_filter (no standalone AutoFilter)
+        grid->setCurrentIndex(model->index(1, 0));
+        grid->selectionModel()->select(QItemSelection(model->index(1, 0), model->index(1, 0)), QItemSelectionModel::ClearAndSelect);
+        QVERIFY(afAction->isChecked());
+        afOp.clear();
+        afReady.clear();
+        afAction->trigger();
+        QVERIFY(afOp.count() > 0 || afOp.wait(8000));
+        QCOMPARE(afOp.last().at(0).toBool(), true);
+        QVERIFY(afReady.count() > 0 || afReady.wait(8000));
+        QVERIFY(QTest::qWaitFor([&] {
+            return !model->sheetTablesIndex().tables().isEmpty()
+                   && !model->sheetTablesIndex().tables().first().autoFilter;
+        }, 5000));
+        QVERIFY(!model->sheetTablesIndex().hasAutoFilter());
+        QVERIFY(!afAction->isChecked());
+
+        // 6. Literal error cell accessible text does not repeat the code with formula-error wording
+        QVERIFY(waitForCellDisplay(model, 4, 0, QStringLiteral("#N/A")));
+        const QString errAccessible = model->data(model->index(4, 0), Qt::AccessibleTextRole).toString();
+        QCOMPARE(errAccessible, QStringLiteral("A5: Error value #N/A"));
+    }
+
+    void pr8aDReviewRegressions() {
+        // 1. nextDefaultTableName respects workbook-wide extraUsed names (tables on other sheets + workbook names)
+        SheetTablesIndex idx;
+        QCOMPARE(idx.nextDefaultTableName({QStringLiteral("table1"), QStringLiteral("table2")}), QStringLiteral("Table3"));
+
+        // 2. TableDialog disables OK on 1-row range when both Headers and Totals are checked
+        TableDialog oneRow(QStringLiteral("A1:B1"), {}, QStringLiteral("Table1"), nullptr, 1);
+        auto *ok = oneRow.findChild<QPushButton *>("tableSaveButton");
+        auto *headers = oneRow.findChild<QCheckBox *>("tableHeaderCheck");
+        auto *totals = oneRow.findChild<QCheckBox *>("tableTotalsCheck");
+        QVERIFY(ok && headers && totals);
+        QVERIFY(ok->isEnabled());
+        totals->setChecked(true);
+        QVERIFY(!ok->isEnabled());
+        headers->setChecked(false);
+        QVERIFY(ok->isEnabled());
+
+        // 3. paintCellFill returns false for pattern="none" so table fallback fills remain visible
+        QImage img(40, 20, QImage::Format_ARGB32_Premultiplied);
+        QPainter painter(&img);
+        QJsonObject noneFill{{"fill", QJsonObject{{"type", "pattern"}, {"pattern", "none"}}}};
+        QVERIFY(!CellPaint::paintCellFill(&painter, QRect(0, 0, 40, 20), noneFill));
+        QJsonObject solidFill{{"fill", QJsonObject{{"type", "pattern"}, {"pattern", "solid"}, {"fg_color", "#FFEEAA"}}}};
+        QVERIFY(CellPaint::paintCellFill(&painter, QRect(0, 0, 40, 20), solidFill));
     }
 };
 

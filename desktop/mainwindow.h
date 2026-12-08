@@ -181,6 +181,7 @@ private:
     void updateTableActions();
     QAction *m_insertTableAction=nullptr;
     QAction *m_toggleAutoFilterAction=nullptr;
+    QSet<QString> m_workbookTableNames;
     void submitName(QWidget *parent,const QJsonObject &target,QJsonObject operation,const QString &success,const QString &failure);
     void goToName(const QJsonObject &name);
     void goToRange(int r1,int c1,int r2,int c2,int row,int col);
