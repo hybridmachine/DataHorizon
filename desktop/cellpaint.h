@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
+#include "sheettables.h"
+
 #include <QFont>
 #include <QJsonObject>
 #include <QModelIndex>
@@ -24,6 +26,7 @@ void paintCellContent(QPainter *painter,
                       const QModelIndex &index,
                       const SheetModel *model,
                       const QJsonObject &style,
-                      const QTableView *view = nullptr);
+                      const QTableView *view = nullptr,
+                      const SheetTablesIndex::CellCue &tableCue = {});
 
 } // namespace CellPaint

@@ -141,6 +141,7 @@ signals:
     void namesChanged();
     void sheetGeometryLoaded();
     void sheetPresentationLoaded();
+    void sheetTablesLoaded();
 protected:
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *object, QEvent *event) override;
@@ -171,9 +172,15 @@ private:
     void updateAddress();
     bool selectionReference(QString *reference,QString *problem) const;
     void createName(QWidget *parent);
+    void createOrEditNameDefinition(QWidget *parent,const QString &id={});
     void renameName(QWidget *parent,const QString &id);
     void retargetName(QWidget *parent,const QString &id);
     void deleteName(QWidget *parent,const QString &id);
+    void insertOrEditTable();
+    void toggleAutoFilter();
+    void updateTableActions();
+    QAction *m_insertTableAction=nullptr;
+    QAction *m_toggleAutoFilterAction=nullptr;
     void submitName(QWidget *parent,const QJsonObject &target,QJsonObject operation,const QString &success,const QString &failure);
     void goToName(const QJsonObject &name);
     void goToRange(int r1,int c1,int r2,int c2,int row,int col);

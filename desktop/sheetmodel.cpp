@@ -50,6 +50,13 @@ void SheetModel::setHiddenSections(const QSet<int> &rows,const QSet<int> &column
     if(columnCount()) emit headerDataChanged(Qt::Horizontal,0,columnCount()-1);
 }
 
+void SheetModel::setSheetTables(const QJsonArray &tables, const QJsonObject &autoFilter) {
+    m_tablesIndex.setData(tables, autoFilter);
+    if (rowCount() > 0 && columnCount() > 0) {
+        emit dataChanged(index(0, 0), index(qMin(rowCount() - 1, 255), qMin(columnCount() - 1, 63)));
+    }
+}
+
 bool SheetModel::loaded(const QModelIndex &index) const {
     return index.isValid() && m_cache.contains(tileKey(index.row()/32, index.column()/16));
 }
@@ -127,6 +134,7 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         return item.value("source").toString();
     case Qt::ToolTipRole:
         if (item["kind"]=="unmaintained") return tr("References in this formula were not maintained through a structural edit. Re-enter the formula.");
+        if (item["kind"]=="error") return tr("Error value %1").arg(item.value("source").toString());
         return item["calculation"]=="pending" ? tr("Calculating stored formula in background…") : item.value("error").toString(item.value("source").toString());
     case Qt::AccessibleTextRole:
     case Qt::AccessibleDescriptionRole: {
@@ -188,6 +196,7 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
     ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
     m_sources.clear(); m_sourceLoading.clear();
     m_visibleTiles.clear();
+    m_tablesIndex.clear();
     m_projected = false; m_projection.clear();
     m_workbook = workbook; m_sheet = sheet; m_state = state; m_readonly = readonly;
     endResetModel();

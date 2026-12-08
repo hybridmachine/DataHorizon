@@ -344,7 +344,8 @@ void paintCellContent(QPainter *painter,
                       const QModelIndex &index,
                       const SheetModel *model,
                       const QJsonObject &style,
-                      const QTableView *view) {
+                      const QTableView *view,
+                      const SheetTablesIndex::CellCue &tableCue) {
     painter->save();
     painter->setClipRect(option.rect);
 
@@ -353,16 +354,56 @@ void paintCellContent(QPainter *painter,
     QString text = index.data(Qt::DisplayRole).toString();
     QJsonObject textStyle = style;
 
-    // 1. Background / Pattern / Gradient fill
-    paintCellFill(painter, option.rect, style);
+    // 1. Background / Pattern / Gradient fill (with subtle Excel table fallback cues when no explicit fill is set)
+    const bool hasExplicitFill = style.contains(QStringLiteral("fill")) || style.contains(QStringLiteral("background"));
+    if (hasExplicitFill) {
+        paintCellFill(painter, option.rect, style);
+    } else if (tableCue.inTable) {
+        const QColor baseColor = option.palette.color(QPalette::Base);
+        const bool dark = baseColor.lightness() < 128;
+        if (tableCue.isHeader) {
+            painter->fillRect(option.rect, dark ? QColor(42, 62, 88) : QColor(232, 239, 248));
+        } else if (tableCue.isTotals) {
+            painter->fillRect(option.rect, dark ? QColor(36, 48, 64) : QColor(242, 245, 250));
+        } else if (tableCue.isStripedRow || tableCue.isStripedCol) {
+            painter->fillRect(option.rect, dark ? QColor(34, 40, 48) : QColor(246, 249, 253));
+        }
+    }
     if (selected) {
         QColor hi = option.palette.color(QPalette::Highlight);
-        hi.setAlpha(style.contains(QStringLiteral("fill")) || style.contains(QStringLiteral("background")) ? 105 : 220);
+        hi.setAlpha((hasExplicitFill || tableCue.inTable) ? 105 : 220);
         painter->fillRect(option.rect, hi);
     }
 
+    // Subtle table structural rules (header divider, totals top rule, and outer frame)
+    if (tableCue.inTable) {
+        const QColor accent = option.palette.color(QPalette::Highlight);
+        QColor frame = accent;
+        frame.setAlpha(110);
+        painter->setPen(QPen(frame, 1.0));
+        if (tableCue.isHeader) {
+            QColor headerRule = accent;
+            headerRule.setAlpha(180);
+            painter->setPen(QPen(headerRule, 1.5));
+            painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
+            painter->setPen(QPen(frame, 1.0));
+        }
+        if (tableCue.isTotals) {
+            QColor totalsRule = accent;
+            totalsRule.setAlpha(170);
+            painter->setPen(QPen(totalsRule, 1.5));
+            painter->drawLine(option.rect.topLeft(), option.rect.topRight());
+            painter->setPen(QPen(frame, 1.0));
+        }
+        if (tableCue.topEdge) painter->drawLine(option.rect.topLeft(), option.rect.topRight());
+        if (tableCue.bottomEdge) painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
+        if (tableCue.leftEdge) painter->drawLine(option.rect.topLeft(), option.rect.bottomLeft());
+        if (tableCue.rightEdge) painter->drawLine(option.rect.topRight(), option.rect.bottomRight());
+    }
+
     // 2. Center across selection (cross-column centering over contiguous empty center_across cells)
-    QRectF drawRect = QRectF(option.rect).adjusted(4.0, 2.0, -4.0, -2.0);
+    const qreal rightPad = tableCue.hasFilterChevron ? 20.0 : 4.0;
+    QRectF drawRect = QRectF(option.rect).adjusted(4.0, 2.0, -rightPad, -2.0);
     bool centerAcrossSpan = false;
     if (style.value(QStringLiteral("align")).toString() == QLatin1String("center_across")
         && model && !model->projected() && view && index.isValid()) {
@@ -413,11 +454,12 @@ void paintCellContent(QPainter *painter,
         }
     }
 
-    if (text.isEmpty()) {
+    if (text.isEmpty() && !tableCue.hasFilterChevron) {
         painter->restore();
         return;
     }
 
+    if (!text.isEmpty()) {
     // 3. Ink color
     QColor ink = option.palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
     if (!selected) {
@@ -432,6 +474,9 @@ void paintCellContent(QPainter *painter,
 
     // 4. Font & Alignment
     QFont font = buildCellFont(option.font, textStyle);
+    if ((tableCue.isHeader || tableCue.isTotals) && !textStyle.contains(QStringLiteral("bold"))) {
+        font.setBold(true);
+    }
     const bool wrap = textStyle.value(QStringLiteral("wrap")).toBool();
     const int indent = textStyle.value(QStringLiteral("indent")).toInt(0);
     const int rotation = textStyle.value(QStringLiteral("rotation")).toInt(0);
@@ -498,6 +543,31 @@ void paintCellContent(QPainter *painter,
         const int flags = int(alignment) | (wrap ? Qt::TextWordWrap : 0);
         painter->drawText(drawRect, flags, text);
         drawUnderlineDecoration(painter, drawRect, font, text, alignment, underline, ink);
+    }
+    } // end if (!text.isEmpty())
+
+    // 6. AutoFilter dropdown chevron cue
+    if (tableCue.hasFilterChevron && option.rect.width() >= 18 && option.rect.height() >= 14) {
+        const int sz = qMin(13, option.rect.height() - 4);
+        const QRect badge(option.rect.right() - sz - 3, option.rect.center().y() - sz / 2, sz, sz);
+        const QColor accent = option.palette.color(QPalette::Highlight);
+        QColor bg = tableCue.hasActiveFilter ? accent : option.palette.color(QPalette::Button);
+        if (!tableCue.hasActiveFilter) bg.setAlpha(210);
+        QColor border = tableCue.hasActiveFilter ? accent : option.palette.color(QPalette::Mid);
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setPen(QPen(border, 1.0));
+        painter->setBrush(bg);
+        painter->drawRoundedRect(QRectF(badge).adjusted(0.5, 0.5, -0.5, -0.5), 2.0, 2.0);
+        const QColor triColor = tableCue.hasActiveFilter
+            ? option.palette.color(QPalette::HighlightedText)
+            : option.palette.color(QPalette::ButtonText);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(triColor);
+        const qreal cx = badge.center().x() + 0.5;
+        const qreal cy = badge.center().y() + 0.5;
+        QPolygonF tri;
+        tri << QPointF(cx - 3.0, cy - 1.5) << QPointF(cx + 3.0, cy - 1.5) << QPointF(cx, cy + 2.2);
+        painter->drawPolygon(tri);
     }
 
     painter->restore();

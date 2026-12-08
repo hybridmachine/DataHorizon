@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+
+#include <QCheckBox>
+#include <QDialog>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QList>
+#include <QPushButton>
+#include <QSet>
+#include <QString>
+
+class SheetTablesIndex {
+public:
+    struct TableEntry {
+        QString id;
+        QString name;
+        int r1 = 0;
+        int c1 = 0;
+        int r2 = 0;
+        int c2 = 0;
+        bool headerRow = true;
+        bool totalsRow = false;
+        bool autoFilter = true;
+        bool showRowStripes = true;
+        bool showColumnStripes = false;
+        bool showFirstColumn = false;
+        bool showLastColumn = false;
+        QString styleName;
+        QJsonArray columns;
+        QJsonArray filters;
+        QSet<int> filteredCols;
+
+        bool isValid() const { return !id.isEmpty() && r1 >= 1 && r2 >= r1 && c1 >= 1 && c2 >= c1; }
+        bool contains(int row1, int col1) const { return row1 >= r1 && row1 <= r2 && col1 >= c1 && col1 <= c2; }
+    };
+
+    struct AutoFilterEntry {
+        bool active = false;
+        int r1 = 0;
+        int c1 = 0;
+        int r2 = 0;
+        int c2 = 0;
+        QJsonArray filters;
+        QSet<int> filteredCols;
+
+        bool contains(int row1, int col1) const { return active && row1 >= r1 && row1 <= r2 && col1 >= c1 && col1 <= c2; }
+    };
+
+    struct CellCue {
+        bool inTable = false;
+        bool isHeader = false;
+        bool isTotals = false;
+        bool isStripedRow = false;
+        bool isStripedCol = false;
+        bool hasFilterChevron = false;
+        bool hasActiveFilter = false;
+        bool topEdge = false;
+        bool bottomEdge = false;
+        bool leftEdge = false;
+        bool rightEdge = false;
+
+        bool hasVisualCue() const {
+            return inTable || hasFilterChevron;
+        }
+    };
+
+    void clear();
+    void setData(const QJsonArray &tables, const QJsonObject &autoFilter);
+    bool isEmpty() const { return m_tables.isEmpty() && !m_autoFilter.active; }
+
+    const QList<TableEntry> &tables() const { return m_tables; }
+    const AutoFilterEntry &autoFilter() const { return m_autoFilter; }
+    bool hasAutoFilter() const { return m_autoFilter.active; }
+
+    TableEntry tableAt(int row1, int col1) const;
+    CellCue cellCue(int row1, int col1) const;
+    QString nextDefaultTableName() const;
+
+private:
+    QList<TableEntry> m_tables;
+    AutoFilterEntry m_autoFilter;
+};
+
+class TableDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit TableDialog(const QString &rangeText,
+                         const SheetTablesIndex::TableEntry &existing = {},
+                         const QString &suggestedName = QStringLiteral("Table1"),
+                         QWidget *parent = nullptr);
+
+    QString tableName() const;
+    bool hasHeaders() const;
+    bool hasTotals() const;
+    bool hasAutoFilter() const;
+    bool showRowStripes() const;
+    bool deleteRequested() const { return m_deleteRequested; }
+
+    QJsonObject savePayload(const QString &sheet, int r1, int c1, int r2, int c2) const;
+
+private:
+    void updateAcceptEnabled();
+
+    SheetTablesIndex::TableEntry m_existing;
+    bool m_deleteRequested = false;
+    QLineEdit *m_name = nullptr;
+    QLabel *m_range = nullptr;
+    QCheckBox *m_headers = nullptr;
+    QCheckBox *m_totals = nullptr;
+    QCheckBox *m_autoFilter = nullptr;
+    QCheckBox *m_rowStripes = nullptr;
+    QPushButton *m_ok = nullptr;
+    QPushButton *m_delete = nullptr;
+};
