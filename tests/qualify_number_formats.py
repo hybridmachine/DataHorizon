@@ -17,7 +17,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import sqlite3
 import statistics
 import sys
@@ -52,6 +51,7 @@ from qualify_large_interchange import (  # noqa: E402
 XLSX_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 ODS_NUMBER_NS = "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"
 ODS_STYLE_NS = "urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ODS_FO_NS = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
 FORMAT_TABLE_BUDGET_SECONDS = 300.0
 _SUPPORTS_RSS = sys.platform == "darwin" or sys.platform.startswith("linux")
 
@@ -127,11 +127,24 @@ def _build_255_sheet_custom_formats(path: Path) -> dict:
                     "INSERT INTO cells VALUES(?,?,?,?,?,?)",
                     (sid, 1, 1, str(-(idx + 1.25)), "number", json.dumps({"format": "custom", "number_format": code})),
                 )
+                # Unstyled cell at (2, 1) must inherit sheet_styles default custom format!
+                wb.db.execute(
+                    "INSERT INTO cells VALUES(?,?,?,?,?,?)",
+                    (sid, 2, 1, str(-(idx + 2.5)), "number", "{}"),
+                )
             wb.db.execute("COMMIT")
         except BaseException:
             wb.db.execute("ROLLBACK")
             raise
+    _check_sqlite_integrity(path)
     return {"sheets": 255, "file_bytes": path.stat().st_size}
+
+
+def _assert_rss_budget(peak_bytes: int | None, label: str) -> None:
+    if _SUPPORTS_RSS:
+        assert peak_bytes is not None and peak_bytes > 0, f"{label}: failed to measure service RSS"
+    if peak_bytes:
+        assert peak_bytes <= SERVICE_MEMORY_TARGET, f"{label} RSS {_mib(peak_bytes)} MiB > 256 MiB"
 
 
 def qualify_255_sheets(work: Path, repeats: int = 3) -> dict:
@@ -146,9 +159,12 @@ def qualify_255_sheets(work: Path, repeats: int = 3) -> dict:
                 book = svc.client.open(wb_path)
             open_times.append(p["seconds"])
             assert book.info["format_version"] == 12
-            view = book.read("Fmt255", 1, 1, 1, 1)
-            assert view["cells"][0]["display"] == "(255.25)"
-            assert view["cells"][0]["effective_style"]["text_color"] == "#ff0000"
+            view = book.read("Fmt255", 1, 1, 2, 1)
+            by_row = {c["row"]: c for c in view["cells"]}
+            assert by_row[1]["display"] == "(255.25)"
+            assert by_row[1]["effective_style"]["text_color"] == "#ff0000"
+            assert by_row[2]["display"] == "(256.50)"
+            assert by_row[2]["effective_style"]["text_color"] == "#ff0000"
             book.close()
         finally:
             peak = _effective_peak_bytes(svc.stop(), svc)
@@ -156,8 +172,7 @@ def qualify_255_sheets(work: Path, repeats: int = 3) -> dict:
                 peak_bytes = max(peak_bytes, peak)
     med = round(statistics.median(open_times), 4)
     assert med <= OPENING_BUDGET_SECONDS, f"255-sheet median open {med}s > {OPENING_BUDGET_SECONDS}s"
-    if peak_bytes:
-        assert peak_bytes <= SERVICE_MEMORY_TARGET, f"255-sheet RSS {_mib(peak_bytes)} MiB > 256 MiB"
+    _assert_rss_budget(peak_bytes, "255-sheet")
     return {
         "sheets": built["sheets"],
         "file_bytes": built["file_bytes"],
@@ -197,6 +212,7 @@ def _build_max_bounds_single_sheet(path: Path) -> dict:
         except BaseException:
             wb.db.execute("ROLLBACK")
             raise
+    _check_sqlite_integrity(path)
     return {"file_bytes": path.stat().st_size}
 
 
@@ -212,9 +228,10 @@ def qualify_max_bounds_single_sheet(work: Path, repeats: int = 3) -> dict:
             with svc.measure("open") as p_open:
                 book = svc.client.open(wb_path)
             open_times.append(p_open["seconds"])
-            with svc.measure("viewport") as p_vp:
+            with svc.measure("viewport"):
+                t_vp = time.perf_counter()
                 view = book.read("Sheet1", 1, 1, 32, 16)
-            vp_times.append(p_vp["seconds"])
+                vp_times.append(time.perf_counter() - t_vp)
             assert len(view["cells"]) == 32
             assert view["cells"][0]["display"] == "-1.50"
             assert view["cells"][0]["effective_style"]["text_color"] == "#ff0000"
@@ -226,8 +243,7 @@ def qualify_max_bounds_single_sheet(work: Path, repeats: int = 3) -> dict:
     med_open = round(statistics.median(open_times), 4)
     med_vp_ms = round(statistics.median(vp_times) * 1000.0, 2)
     assert med_open <= OPENING_BUDGET_SECONDS
-    if peak_bytes:
-        assert peak_bytes <= SERVICE_MEMORY_TARGET
+    _assert_rss_budget(peak_bytes, "max-bounds")
     return {
         "row_intervals": MAX_STYLE_RANGES,
         "palette_styles": MAX_PALETTE_STYLES,
@@ -279,18 +295,32 @@ def qualify_64k_custom_formats(work: Path, style_count: int = MAX_STYLES - 1) ->
         assert xfs_count == style_count + 1, f"Expected {style_count + 1} cellXfs, got {xfs_count}"
         assert numfmts_count == style_count, f"Expected {style_count} numFmts, got {numfmts_count}"
 
+        re_path = work / f"nf-{style_count}-reimported.dhwb"
         with svc.measure("reimport_xlsx") as p_imp:
             summary = svc.client.prepare_spreadsheet_file(xlsx_path, mode="formulas", local=True)
             assert summary["stored_cells"] == style_count
             assert summary["report_entries"] == [], f"Unexpected report entries: {summary['report_entries'][:5]}"
-            svc.client.discard_job(summary["stage_id"])
+            re_book = svc.client.open(re_path, create=True)
+            try:
+                re_book.import_staged(summary, target="replace_empty")
+                re_book.refresh()
+                assert re_book.info["format_version"] == 12
+                c_first = re_book.read("Sheet1", 1, 1, 1, 1)["cells"][0]
+                c_last = re_book.read("Sheet1", style_count, 1, style_count, 1)["cells"][0]
+                assert c_first["style"]["number_format"] == '#,##0.00;[Red]-#,##0.00;"F0"', c_first
+                assert c_first["display"] == "-0.50", c_first
+                assert c_first["effective_style"]["text_color"] == "#ff0000", c_first
+                assert c_last["style"]["number_format"] == f'#,##0.00;[Red]-#,##0.00;"F{style_count - 1}"', c_last
+                assert c_last["effective_style"]["text_color"] == "#ff0000", c_last
+            finally:
+                re_book.close()
     finally:
         peak = _effective_peak_bytes(svc.stop(), svc)
 
+    _check_sqlite_integrity(re_path)
     total_s = round(p_exp["seconds"] + p_imp["seconds"], 3)
     assert total_s <= FORMAT_TABLE_BUDGET_SECONDS, f"64k custom formats total {total_s}s > {FORMAT_TABLE_BUDGET_SECONDS}s"
-    if peak:
-        assert peak <= SERVICE_MEMORY_TARGET, f"64k custom formats RSS {_mib(peak)} MiB > 256 MiB"
+    _assert_rss_budget(peak, "64k custom formats")
     return {
         "distinct_custom_formats": style_count,
         "cell_xfs": xfs_count,
@@ -341,11 +371,14 @@ def qualify_direct_sqlite_and_sigkill(work: Path) -> dict:
         assert "effective_style" not in cell  # positive value -> no red section color!
         book2.close()
     finally:
-        svc2.stop()
+        direct_reopen_peak = _effective_peak_bytes(svc2.stop(), svc2)
+    _assert_rss_budget(direct_peak, "direct-sqlite")
+    _assert_rss_budget(direct_reopen_peak, "direct-sqlite-reopen")
 
     # 2. SIGKILL crash safety on v12 workbook
     crash_path = work / "nf-crash.dhwb"
     victim = _start_service(work / "svc-victim", "nf-victim")
+    reaped_victim_rss: int | None = None
     try:
         book = victim.client.open(crash_path, create=True)
         book.apply(
@@ -361,23 +394,32 @@ def qualify_direct_sqlite_and_sigkill(work: Path) -> dict:
             ],
         )
         proc = getattr(victim, "process", None) or getattr(getattr(victim, "local", None), "process", None)
-        if proc is not None and hasattr(proc, "kill"):
-            proc.kill()
+        assert proc is not None and hasattr(proc, "kill"), "Unable to locate service child process for SIGKILL"
+        proc.kill()
+        if _SUPPORTS_RSS:
+            _, status, usage = os.wait4(proc.pid, 0)
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            reaped_victim_rss = maxrss_bytes(usage)
+        else:
             proc.wait(timeout=5)
     finally:
-        victim_peak = _effective_peak_bytes(victim.stop(), victim)
+        stop_rss = victim.stop()
+        victim_peak = _effective_peak_bytes(reaped_victim_rss if reaped_victim_rss is not None else stop_rss, victim)
+    _assert_rss_budget(victim_peak, "sigkill-victim")
 
     _check_sqlite_integrity(crash_path)
     rec = _start_service(work / "svc-recover", "nf-recover")
     try:
         with rec.measure("reopen") as p_rec:
             book = rec.client.open(crash_path)
+        assert book.info["format_version"] == 12
         cell = book.read("Sheet1", 1, 1, 1, 1)["cells"][0]
         assert cell["display"] == "-42.50"
         assert cell["effective_style"]["text_color"] == "#ff0000"
         book.close()
     finally:
         rec_peak = _effective_peak_bytes(rec.stop(), rec)
+    _assert_rss_budget(rec_peak, "sigkill-recovery")
 
     return {
         "direct_sqlite_passed": True,
@@ -408,16 +450,21 @@ def qualify_xlsx_ods_roundtrip_and_xml(work: Path) -> dict:
                 {"row": 6, "col": 1, "source": "00123", "kind": "text", "style": {"format": "custom", "number_format": '"ID-"@'}},
             ],
         )
-        book.export_spreadsheet_file(xlsx_out, overwrite=True)
-        book.export_spreadsheet_file(ods_out, overwrite=True)
+        exp_xlsx = book.export_spreadsheet_file(xlsx_out, overwrite=True)
+        exp_ods = book.export_spreadsheet_file(ods_out, overwrite=True)
+        assert exp_xlsx.get("report_entries", []) == [], exp_xlsx
+        assert exp_ods.get("report_entries", []) == [], exp_ods
         book.close()
 
         # Verify independent XML for both XLSX and ODS
         with zipfile.ZipFile(xlsx_out) as zx:
             sx = ET.fromstring(zx.read("xl/styles.xml"))
         xf_ids = {el.get("numFmtId") for el in sx.findall(f"{{{XLSX_NS}}}cellXfs/{{{XLSX_NS}}}xf")}
-        # Built-ins 11 (0.00E+00), 12 (# ?/?), 15 (d-mmm-yy), 46 ([h]:mm:ss) used directly!
+        numfmt_ids = {el.get("numFmtId") for el in sx.findall(f"{{{XLSX_NS}}}numFmts/{{{XLSX_NS}}}numFmt")}
+        # Built-ins 11 (0.00E+00), 12 (# ?/?), 15 (d-mmm-yy), 46 ([h]:mm:ss) used directly without redundant <numFmt>!
         assert {"11", "12", "15", "46"} <= xf_ids, f"Missing built-in numFmtIds: {xf_ids}"
+        assert {"11", "12", "15", "46"}.isdisjoint(numfmt_ids), f"Redundant built-in <numFmt>: {numfmt_ids}"
+        assert all(int(nid) >= 164 for nid in numfmt_ids), f"Non-custom numFmtId in <numFmts>: {numfmt_ids}"
 
         with zipfile.ZipFile(ods_out) as zo:
             co = ET.fromstring(zo.read("content.xml"))
@@ -427,35 +474,84 @@ def qualify_xlsx_ods_roundtrip_and_xml(work: Path) -> dict:
             if el.tag.startswith(f"{{{ODS_NUMBER_NS}}}") and el.tag.endswith("-style")
         ]
         assert "number-style" in ods_data_styles and "date-style" in ods_data_styles and "time-style" in ods_data_styles
+        assert any(el.tag == f"{{{ODS_STYLE_NS}}}map" for el in co.iter()), "Missing <style:map> in ODS export"
+        assert any(el.get(f"{{{ODS_FO_NS}}}color", "").lower() == "#ff0000" for el in co.iter()), "Missing red fo:color in ODS export"
 
-        # Streaming XLSX re-import of our own export has 0 report entries (ISO t="d" dates round-trip losslessly)
+        expected_cells = {
+            1: ("#,##0.00;[Red]-#,##0.00;0.00", "-1,234.50", "#ff0000"),
+            2: ("# ?/?", "1 1/2", None),
+            3: ("0.00E+00", "1.25E-03", None),
+            4: ("d-mmm-yy", "15-Mar-24", None),
+            5: ("[h]:mm:ss", "36:00:00", None),
+            6: ('"ID-"@', "ID-00123", None),
+        }
+
+        def _apply_and_verify_6(summary_obj, target_name: str):
+            dst = work / target_name
+            re_b = svc.client.open(dst, create=True)
+            try:
+                re_b.import_staged(summary_obj, target="replace_empty")
+                re_b.refresh()
+                assert re_b.info["format_version"] == 12
+                rows = {c["row"]: c for c in re_b.read("Sheet1", 1, 1, 6, 1)["cells"]}
+                assert len(rows) == 6
+                for rnum, (exp_code, exp_disp, exp_col) in expected_cells.items():
+                    c = rows[rnum]
+                    assert c["style"]["number_format"] == exp_code, (target_name, rnum, c)
+                    assert c["display"] == exp_disp, (target_name, rnum, c)
+                    got_col = c.get("effective_style", {}).get("text_color")
+                    assert got_col == exp_col, (target_name, rnum, got_col, exp_col)
+            finally:
+                re_b.close()
+            _check_sqlite_integrity(dst)
+
+        # Streaming XLSX re-import of our own export has 0 report entries and preserves all 6 cells!
         sum_xlsx_native = svc.client.prepare_spreadsheet_file(xlsx_out, mode="formulas", local=True, date_mode="native")
         assert sum_xlsx_native["stored_cells"] == 6
         assert sum_xlsx_native["report_entries"] == []
-        svc.client.discard_job(sum_xlsx_native["stage_id"])
+        _apply_and_verify_6(sum_xlsx_native, "rt-xlsx-native.dhwb")
 
         sum_xlsx_serial = svc.client.prepare_spreadsheet_file(xlsx_out, mode="formulas", local=True, date_mode="serial")
         assert sum_xlsx_serial["report_entries"] == []
-        svc.client.discard_job(sum_xlsx_serial["stage_id"])
+        _apply_and_verify_6(sum_xlsx_serial, "rt-xlsx-serial.dhwb")
 
         # Real Excel fixture with numeric serial date: native mode converts & reports, serial mode preserves number
         corpus_nf = Path(__file__).resolve().parent / "fixtures" / "corpus" / "number-formats.xlsx"
         sum_ext_native = svc.client.prepare_spreadsheet_file(corpus_nf, mode="formulas", local=True, date_mode="native")
         assert [e for e in sum_ext_native["report_entries"] if e["category"] == "style.number_format"] == []
         assert any(e["category"] == "cell.serial_date_converted" and e["count"] == 1 for e in sum_ext_native["report_entries"])
-        svc.client.discard_job(sum_ext_native["stage_id"])
+        ext_nat_path = work / "rt-ext-native.dhwb"
+        ext_nat = svc.client.open(ext_nat_path, create=True)
+        try:
+            ext_nat.import_staged(sum_ext_native, target="replace_empty")
+            ext_nat.refresh()
+            b1_nat = ext_nat.read("Formats", 1, 2, 1, 2)["cells"][0]
+            assert b1_nat["kind"] == "date" and b1_nat["display"] == "2025-12-09", b1_nat
+        finally:
+            ext_nat.close()
+        _check_sqlite_integrity(ext_nat_path)
 
         sum_ext_serial = svc.client.prepare_spreadsheet_file(corpus_nf, mode="formulas", local=True, date_mode="serial")
         assert [e for e in sum_ext_serial["report_entries"] if e["category"] == "cell.serial_date_converted"] == []
-        svc.client.discard_job(sum_ext_serial["stage_id"])
+        ext_ser_path = work / "rt-ext-serial.dhwb"
+        ext_ser = svc.client.open(ext_ser_path, create=True)
+        try:
+            ext_ser.import_staged(sum_ext_serial, target="replace_empty")
+            ext_ser.refresh()
+            b1_ser = ext_ser.read("Formats", 1, 2, 1, 2)["cells"][0]
+            assert b1_ser["kind"] == "number" and b1_ser["source"] == "46000" and b1_ser["display"] == "2025-12-09", b1_ser
+        finally:
+            ext_ser.close()
+        _check_sqlite_integrity(ext_ser_path)
 
-        # Streaming ODS re-import has 0 report entries
+        # Streaming ODS re-import has 0 report entries and preserves all 6 cells!
         sum_ods = svc.client.prepare_spreadsheet_file(ods_out, mode="formulas", local=True)
         assert sum_ods["stored_cells"] == 6
         assert sum_ods["report_entries"] == []
-        svc.client.discard_job(sum_ods["stage_id"])
+        _apply_and_verify_6(sum_ods, "rt-ods.dhwb")
     finally:
         peak = _effective_peak_bytes(svc.stop(), svc)
+    _assert_rss_budget(peak, "xlsx-ods-roundtrip")
 
     return {
         "xlsx_builtin_ids_verified": ["11", "12", "15", "46"],

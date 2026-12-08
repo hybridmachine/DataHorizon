@@ -11,40 +11,47 @@ Increment 4 ([plan & approved rulings](excel-fidelity-increment-4-plan.md),
 [capacity & 64k custom-format evidence](evidence/excel-fidelity-4-capacity.json),
 [corpus scorecard](evidence/excel-fidelity-scorecard.json),
 [verification ledger](evidence/excel-fidelity-4-verification.txt)) landed across
-five stacked local branches (`excel-fidelity-4a-number-format-engine` through
-`excel-fidelity-4e-number-format-qualification`):
+five sequentially reviewed and squash-merged pull requests (`#169`–`#172` and PR 4E):
 
-- **Number-format engine, Native Format v12 & display pipeline (PR 4A):**
+- **Number-format engine, Native Format v12 & display pipeline (PR `#169` / 4A):**
   Zero-DDL additive `format: "custom"` + `number_format` (`1..512` UTF-8 chars, no C0
   control chars, mutually exclusive with `decimals`/`grouping`/`currency`) in `cells.style`
   and `sheet_styles`, transactional `v1–v11 → v12` auto-upgrade (never downgraded on Undo),
-  and full ECMA-376 §18.8.30 built-in catalog (`0–49` + CJK `27–36, 50–58`) in
-  `service/datahorizon/format_codes.py` with LRU-cached parsing, section-color resolution
-  via `xlsx_colors.INDEXED_PALETTE` onto `effective_style.text_color` (overriding explicit
-  `text_color` without mutating stored `style`), cell-display Accounting repeat-space
-  handling (`* ` → space while preserving `TEXT()` formula output), negative/invalid date
-  `####`, uninterpreted-code verbatim preservation (General display), locale/DBNum tag
-  telemetry, Text-format `kind="auto"` entry, and `sheet_styles` display search in `find()`.
-- **REST, OpenAPI, Python SDK & Managed CLI (PR 4B):**
-  Added stateless `POST /v1/format/preview` (`styles_api.py`, `service.py`), updated
-  `CAPABILITIES` (`format_version: 12`, `custom_number_formats`, `max_number_format_length`,
-  `import_date_modes`), OpenAPI `Style` / `FormatPreviewRequest` / `FormatPreviewResponse` /
-  import `date_mode` schemas, Python SDK `preview_number_format()` + `date_mode` on
-  `prepare_spreadsheet*`, and CLI `format-preview` + `--date-mode` on `import-spreadsheet`.
-- **XLSX & ODS number-format interchange + `date_mode` (PR 4C):**
+  cell- and sheet-style v12 open/inspect gates, and full ECMA-376 §18.8.30 built-in catalog
+  (`0–49` + CJK `27–36, 50–58`) in `service/datahorizon/format_codes.py` with LRU-cached
+  parsing, bounded `@` text output, section-color resolution via `xlsx_colors.INDEXED_PALETTE`
+  onto `effective_style.text_color` (overriding explicit `text_color` without mutating stored
+  `style`), cell-display Accounting repeat-space handling (`* ` → space while preserving
+  `TEXT()` formula output), negative/invalid date & elapsed `####`, uninterpreted-code
+  verbatim preservation (General display), locale/DBNum tag telemetry, single-section
+  text-format `kind="auto"` entry, `replace_all(display)` guard, and `sheet_styles` display
+  resolution in bounded/async `find()`, `list_values()`, and `record_operations`.
+- **REST, OpenAPI, Python SDK & Managed CLI (PR `#170` / 4B):**
+  Added stateless `POST /v1/format/preview` (`styles_api.py`, `service.py`) with bounded
+  preview input/output and finite-number guards, updated `CAPABILITIES` (`format_version: 12`,
+  `custom_number_formats`, `max_number_format_length`, `import_date_modes`), OpenAPI `Style` /
+  `FormatPreviewRequest` / `FormatPreviewResponse` / `OdsInlinePreparation` / import
+  `date_mode` schemas, Python SDK `preview_number_format()` + pre-upload `date_mode`
+  validation on `prepare_spreadsheet*`, and CLI `format-preview` + `--date-mode` on
+  `import-spreadsheet`.
+- **XLSX & ODS number-format interchange + `date_mode` (PR `#171` / 4C):**
   Created `service/datahorizon/ods_formats.py` for bidirectional ODF 1.3 `<number:*-style>`,
-  `<style:map>`, and `fo:color` mapping; extended `xlsx_styles.py`, `interchange.py`,
-  `xlsx_stream.py`, and `ods.py` for full built-in `0–49` (direct built-in IDs on export)
-  and custom `numFmtId >= 164` round-trip, uninterpreted verbatim round-trip, locale
-  approximation reporting, and explicit XLSX `date_mode: "native" | "serial"` (default
-  `"native"`, respecting `1900`/`1904` epochs, row/column default date formats, elapsed
-  staying numeric, and `cell.serial_date_converted` / `workbook.date_system` reporting).
-- **Qt desktop Format Cells Number tab, live preview & import `date_mode` (PR 4D):**
+  `<number:boolean-style>`, `<style:map>`, and `fo:color` mapping; extended `xlsx_styles.py`,
+  `interchange.py`, `xlsx_stream.py`, `temporal.py`, `ods.py`, and `ods_stream.py` for full
+  built-in `0–49` (direct built-in IDs on export) and custom `numFmtId >= 164` round-trip,
+  uninterpreted verbatim round-trip, non-reporting `peek_style` row/col default lookup,
+  effective-style-aware `export_temporal_style()`, locale approximation reporting, and
+  explicit XLSX `date_mode: "native" | "serial"` (default `"native"`, respecting `1900`/`1904`
+  epochs, row/column default date formats, elapsed staying numeric, and
+  `cell.serial_date_converted` / `workbook.date_system` reporting).
+- **Qt desktop Format Cells Number tab, live preview & import `date_mode` (PR `#172` / 4D):**
   Expanded Tab 0 of `desktop/formatcellsdialog.h` with `Custom` category, 11 preset
-  templates, custom format input, and debounced live `POST /v1/format/preview` text +
-  section-color preview + syntax/locale inline note; wired `date_mode` selector into the
-  XLSX import review dialog in `desktop/mainwindow.cpp`; added `number_format_desktop`
-  Qt Test suite (`tests/test_number_format_desktop.cpp`).
+  templates, custom format input, dirty-flag tracking (preserving untouched formats on
+  multi-cell/Font/Clear All operations), and debounced live `POST /v1/format/preview` text +
+  section-color preview (including `value_omitted` native Date/Time/Text cells) + syntax/locale
+  inline note; mirrored v12 mutual exclusion in `desktop/sheetstyles.cpp`; wired `date_mode`
+  selector (XLSX-only) and stale-plan retry preservation into `desktop/mainwindow.cpp`; added
+  `number_format_desktop` Qt Test suite (`tests/test_number_format_desktop.cpp`).
 - **Qualification, reference table, 64k custom-format benchmark, corpus & docs (PR 4E):**
   Added `tests/test_number_format_reference.py`, `tests/qualify_number_formats.py`, and
   `tests/test_number_format_qualification.py`; regenerated `excel-fidelity-scorecard.json`
@@ -53,13 +60,13 @@ five stacked local branches (`excel-fidelity-4a-number-format-engine` through
 
 Measured end-to-end through `LocalService` on Apple Silicon (macOS 26.6.2, Python
 3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache):
-- **255-sheet custom-formatted workbook:** open `0.025 s` median (≤ `5.0 s`), peak RSS `42.62 MiB` (≤ `256 MiB`).
+- **255-sheet custom-formatted workbook:** open `0.064 s` median (≤ `5.0 s`), peak RSS `42.94 MiB` (≤ `256 MiB`).
 - **Single-sheet max bounds (`16,384` RLE row intervals, `4,096` custom-format palette styles, `256` col intervals):**
-  open `0.091 s` median, viewport slice `22.0 ms`, peak RSS `48.94 MiB` (≤ `256 MiB`).
-- **`63,999` distinct custom `<numFmt>` / `64,000` `cellXfs` XLSX streaming export & re-import:**
-  export `3.845 s`, re-import `13.418 s`, total `17.263 s` (≤ `300 s`), peak RSS `196.53 MiB` (≤ `256 MiB`).
+  open `0.172 s` median, viewport slice `38.57 ms`, peak RSS `49.95 MiB` (≤ `256 MiB`).
+- **`63,999` distinct custom `<numFmt>` / `64,000` `cellXfs` XLSX streaming export & staged-apply re-import:**
+  export `4.434 s`, stage+apply re-import `12.087 s`, total `16.521 s` (≤ `300 s`), peak RSS `184.77 MiB` (≤ `256 MiB`).
 - **Direct SQLite coherence, `SIGKILL` crash safety, and XLSX/ODS streaming round-trip:**
-  all passed (`0` report entries on own XLSX and ODS re-import; `PRAGMA integrity_check == ok`).
+  all passed (victim RSS `42.02 MiB`, recovery reopen `0.010 s` / `41.98 MiB`, `0` report entries on own XLSX and ODS full staged-apply round-trips; `PRAGMA integrity_check == ok`).
 
 Qualification: **full Python service suite `2,648` total tests (`2,620` passed, `0` failed,
 `28` skipped)**; **all `11/11` Qt desktop CTest suites passed** (including `number_format_desktop`,

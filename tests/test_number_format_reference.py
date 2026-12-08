@@ -14,6 +14,7 @@ from datahorizon.format_codes import (
     resolve_section_color,
 )
 from datahorizon.temporal import Temporal
+from datahorizon.xlsx_colors import INDEXED_PALETTE
 
 
 # Reference table of (value, format_code, expected_text, expected_color_hex)
@@ -48,6 +49,14 @@ REFERENCE_CASES = [
     (0.5625, BUILTIN_NUM_FMTS[20], "13:30", None),
     (0.5625, BUILTIN_NUM_FMTS[21], "13:30:00", None),
     (45366.5625, BUILTIN_NUM_FMTS[22], "3/15/24 13:30", None),
+    # Built-ins 27..36 (CJK locale-dependent date/time IDs within 0..49)
+    (45366, BUILTIN_NUM_FMTS[27], "2024-03-15", None),
+    (45366, BUILTIN_NUM_FMTS[28], "2024-03-15", None),
+    (45366, BUILTIN_NUM_FMTS[30], "3/15/24", None),
+    (45366, BUILTIN_NUM_FMTS[31], "2024-03-15", None),
+    (0.5625, BUILTIN_NUM_FMTS[32], "13:30", None),
+    (0.5625, BUILTIN_NUM_FMTS[33], "13:30:00", None),
+    (45366, BUILTIN_NUM_FMTS[36], "2024-03-15", None),
     # Built-ins 37..44 (parenthesized negatives & Accounting with repeat-space)
     (-1234.56, BUILTIN_NUM_FMTS[37], "(1,235)", None),
     (-1234.56, BUILTIN_NUM_FMTS[38], "(1,235)", "#ff0000"),
@@ -96,13 +105,32 @@ REFERENCE_CASES = [
     (1234.5, "[$€-407]#,##0.00", "€1,234.50", None),
     (1234.5, "[$-409]#,##0.0", "1,234.5", None),
     (42, "[DBNum1]0", "42", None),
-    # Negative date serial -> #### (preserving section color)
+    # All 8 named colors + [Color n] with space
+    (1, "[Black]0", "1", "#000000"),
+    (1, "[White]0", "1", "#ffffff"),
+    (1, "[Yellow]0", "1", "#ffff00"),
+    (1, "[Cyan]0", "1", "#00ffff"),
+    (50, "[Color 10]0.0", "50.0", "#008000"),
+    # Non-space repeat omission (*0, *-) and backslash escape (\x)
+    (42, "*00.0", "42.0", None),
+    (42, "*-0.0", "42.0", None),
+    (42, r"0\k\g", "42kg", None),
+    # Negative exponent / E-00 scientific
+    (1234.5, "0.00E-00", "1.23E03", None),
+    (0.0123, "0.00E-00", "1.23E-02", None),
+    # Temporal formatted with a numeric code (serial conversion)
+    (Temporal("2024-03-15", "date"), "#,##0", "45,366", None),
+    # Negative / invalid / overflow date & elapsed serials -> #### (preserving section color)
     (-1, "[Red]yyyy-mm-dd", "####", "#ff0000"),
-    # Blank, boolean, and uninterpreted fallback
+    (60, "[Blue]yyyy-mm-dd", "####", "#0000ff"),
+    (9999999, "[Red]yyyy-mm-dd", "####", "#ff0000"),
+    (-1, "[Red][h]:mm:ss", "####", "#ff0000"),
+    # Blank, boolean, and uninterpreted fallbacks (unknown bracket & unclosed quote)
     (None, "#,##0.00", "", None),
     (True, "#,##0.00", "TRUE", None),
     (False, "#,##0.00", "FALSE", None),
     (42.5, "[UnknownToken]#,##0.00", "42.5", None),
+    (42.5, '"unclosed', "42.5", None),
 ]
 
 
@@ -116,9 +144,9 @@ class NumberFormatReferenceTests(unittest.TestCase):
 
     def test_all_56_indexed_colors_resolve_to_valid_lowercase_hex(self):
         for i in range(1, 57):
-            c = resolve_section_color(f"Color{i}")
-            self.assertIsNotNone(c)
-            self.assertRegex(c, r"^#[0-9a-f]{6}$")
+            expected = INDEXED_PALETTE[i + 7].lower()
+            self.assertEqual(resolve_section_color(f"Color{i}"), expected)
+            self.assertEqual(resolve_section_color(f"Color {i}"), expected)
 
     def test_text_function_remains_unchanged_for_accounting_repeat(self):
         # TEXT() must not emit repeat-space even though cell display does.
