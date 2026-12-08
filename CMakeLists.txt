@@ -241,6 +241,11 @@ if(BUILD_TESTING)
     target_link_libraries(styles_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME styles_desktop COMMAND styles_desktop_tests -o styles-desktop-tests.txt,txt)
     set_tests_properties(styles_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-styles-desktop.ini" TIMEOUT 300)
+    add_executable(number_format_desktop_tests tests/test_number_format_desktop.cpp)
+    target_link_libraries(number_format_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    target_compile_definitions(number_format_desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME number_format_desktop COMMAND number_format_desktop_tests -o number-format-desktop-tests.txt,txt)
+    set_tests_properties(number_format_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-number-format-desktop.ini" TIMEOUT 300)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

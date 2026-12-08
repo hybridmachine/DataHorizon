@@ -6544,6 +6544,55 @@ void MainWindow::showFormatCells() {
             return first + (first == last ? QString() : ":" + last);
         }();
     FormatCellsDialog dialog(scopeLabel, this);
+    if (m_client) {
+        QJsonValue sampleVal(-1234.5);
+        QString sampleKind;
+        if (current.isValid() && m_model->loaded(current)) {
+            const auto cellObj = m_model->cell(current);
+            if (!cellObj.isEmpty()) {
+                const QString vk = cellObj.value(QStringLiteral("value_kind")).toString();
+                const QString ck = cellObj.value(QStringLiteral("kind")).toString();
+                if (cellObj.contains(QStringLiteral("value")) && !cellObj.value(QStringLiteral("value")).isNull()) {
+                    sampleVal = cellObj.value(QStringLiteral("value"));
+                    if (QStringList{"date", "time", "datetime"}.contains(vk)) {
+                        sampleKind = vk;
+                    }
+                } else if (QStringList{"date", "time", "datetime"}.contains(vk) || QStringList{"date", "time", "datetime"}.contains(ck)) {
+                    const QString tk = QStringList{"date", "time", "datetime"}.contains(vk) ? vk : ck;
+                    sampleKind = tk;
+                    if (!cellObj.value(QStringLiteral("source_omitted")).toBool() && ck == tk && !cellObj.value(QStringLiteral("source")).toString().isEmpty()) {
+                        sampleVal = cellObj.value(QStringLiteral("source"));
+                    } else if (tk == QLatin1String("time")) {
+                        sampleVal = QStringLiteral("14:30:45");
+                    } else if (tk == QLatin1String("datetime")) {
+                        sampleVal = QStringLiteral("2026-12-07T14:30:45");
+                    } else {
+                        sampleVal = QStringLiteral("2026-12-07");
+                    }
+                } else if (ck == QLatin1String("text") || vk == QLatin1String("text")) {
+                    sampleKind = QStringLiteral("text");
+                    sampleVal = !cellObj.value(QStringLiteral("source_omitted")).toBool()
+                        ? cellObj.value(QStringLiteral("source"))
+                        : cellObj.value(QStringLiteral("display"));
+                }
+            }
+            const bool singleCell = !wholeAxis && range["r1"].toInt() == range["r2"].toInt() && range["c1"].toInt() == range["c2"].toInt();
+            if (singleCell) {
+                const auto eff = m_model->effectiveStyle(current);
+                if (eff.value(QStringLiteral("format")).toString() == QLatin1String("custom")) {
+                    dialog.setInitialCustomFormat(eff.value(QStringLiteral("number_format")).toString());
+                }
+            }
+        }
+        dialog.setPreviewHandler(
+            [this](const QString &code, const QJsonValue &val, const QString &vk, std::function<void(QJsonObject, QString)> done) {
+                QJsonObject body{{"code", code}, {"value", val}};
+                if (!vk.isEmpty()) body["value_kind"] = vk;
+                m_client->request("/v1/format/preview", body, std::move(done), true);
+            },
+            sampleVal,
+            sampleKind);
+    }
     if(dialog.exec()!=QDialog::Accepted)return;
     bool editor=false;auto views=m_frozenTop->views();views.append(m_grid);for(auto *view:views)if(auto *delegate=dynamic_cast<CellDelegate *>(view->itemDelegate()))editor|=delegate->hasEditor();
     if(m_busy || m_unknown || service!=m_client->url() || !matchesTarget(target) || m_grid->currentIndex()!=current || m_grid->selectionModel()->selection()!=selection || m_source->isModified() || m_address->isModified() || editor){issue("Formatting target changed. Review the selection and open Format Cells again.");return;}
@@ -7640,7 +7689,7 @@ QString oneLine(QString text, int length = 80) {
 }
 
 struct MainWindow::LargeImport {
-    QString path, format, mode, target, timezone, workbook, upload, job, operation;
+    QString path, format, mode, target, timezone, dateMode = QStringLiteral("native"), workbook, upload, job, operation;
     QPointer<QNetworkReply> reply;
     QPointer<QProgressDialog> progress;
     QPointer<QDialog> review;
@@ -7721,21 +7770,30 @@ void MainWindow::importSpreadsheetOptions(const QString &path, const QString &fo
         QLabel hint(reason,&dialog); hint.setObjectName("importTargetHint"); hint.setTextFormat(Qt::PlainText); hint.setWordWrap(true);
         hint.setAccessibleName(tr("Why replace is unavailable")); hint.setVisible(!replaceAllowed);
         QCheckBox utc(tr("Normalize explicit timestamp offsets to UTC (original offset omitted)"),&dialog); utc.setObjectName("importTimestampUtc");
+        QComboBox dateMode(&dialog); dateMode.setObjectName("importDateMode"); dateMode.setAccessibleName(tr("Excel serial dates"));
+        dateMode.addItem(tr("Convert date-formatted serials to native dates"), "native");
+        dateMode.addItem(tr("Keep numeric serials (display with format code)"), "serial");
+        dateMode.setVisible(format == "xlsx");
         layout.addRow(tr("Formulas"),&mode); layout.addRow(tr("Sheets"),&scope); layout.addRow(tr("Sheet number"),&sheet);
-        layout.addRow(tr("All sheets"),&destination); layout.addRow(&hint); layout.addRow(&utc);
+        layout.addRow(tr("All sheets"),&destination); layout.addRow(&hint);
+        if (format == "xlsx") layout.addRow(tr("Date serials"), &dateMode);
+        layout.addRow(&utc);
         auto scoped=[&]{const bool whole=scope.currentData()=="workbook";sheet.setEnabled(!whole);destination.setEnabled(whole);};
         connect(&scope,&QComboBox::currentIndexChanged,&dialog,scoped); scoped();
         QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog); layout.addRow(&buttons);
         connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept); connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
         if(dialog.exec()!=QDialog::Accepted || m_info["id"].toString()!=handle || !matchesTarget(target)) return;
         const auto policy=utc.isChecked()?QString("utc"):QString("reject");
-        if(scope.currentData()=="workbook") { importWorkbookFile(path,format,mode.currentData().toString(),destination.currentData().toString(),policy); return; }
+        const auto selectedDateMode=(format=="xlsx")?dateMode.currentData().toString():QStringLiteral("native");
+        if(scope.currentData()=="workbook") { importWorkbookFile(path,format,mode.currentData().toString(),destination.currentData().toString(),policy,selectedDateMode); return; }
         constexpr int maxBytes=3*1024*1024;
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly) || file.size()>maxBytes) { issue("Import file must be readable and at most 3 MiB for one sheet. Import all sheets for larger files."); return; }
         const auto bytes=file.read(maxBytes+1);
         if (file.error()!=QFileDevice::NoError || bytes.size()>maxBytes) { issue("Import file read failed or exceeds 3 MiB."); return; }
-        target["timezone_policy"]=policy; importSpreadsheetBytes(bytes,format,mode.currentData().toString(),sheet.value(),target);
+        target["timezone_policy"]=policy;
+        if (format=="xlsx") target["date_mode"]=selectedDateMode;
+        importSpreadsheetBytes(bytes,format,mode.currentData().toString(),sheet.value(),target);
     });
 }
 
@@ -7746,9 +7804,11 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
     if(target.isEmpty()) return;
     captureGridDraft(false); if(!resolveDraft() || !matchesTarget(target)) return;
     setBusy(true,tr("Preparing %1 import…").arg(format.toUpper()));
-    prepareImport({{"file_base64",QString::fromLatin1(bytes.toBase64())},{"mode",mode},{"sheet_index",sheetIndex},
-                   {"scope","selection"},{"timezone_policy",target["timezone_policy"].toString("reject")},
-                   {"row",target["row"]},{"col",target["col"]}},
+    QJsonObject prepBody{{"file_base64",QString::fromLatin1(bytes.toBase64())},{"mode",mode},{"sheet_index",sheetIndex},
+                         {"scope","selection"},{"timezone_policy",target["timezone_policy"].toString("reject")},
+                         {"row",target["row"]},{"col",target["col"]}};
+    if (format == "xlsx" && target.contains("date_mode")) prepBody["date_mode"] = target["date_mode"].toString("native");
+    prepareImport(prepBody,
         [this,target,format](QJsonObject preview,QString error) {
         if(!error.isEmpty() || !matchesTarget(target) || m_model->projected()) { setBusy(false); issue(error.isEmpty()?"Import target changed; import cancelled.":error); return; }
         QStringList report; for(const auto &line:preview["report"].toArray()) report.append(line.toString());
@@ -7823,17 +7883,18 @@ void MainWindow::releaseUpload(const QString &upload, std::function<void()> then
     m_client->request("/v1/uploads/"+upload+"/release",{},[then](QJsonObject,QString){if(then)then();});
 }
 
-void MainWindow::importWorkbookFile(const QString &path, const QString &format, const QString &mode, const QString &target, const QString &timezonePolicy) {
+void MainWindow::importWorkbookFile(const QString &path, const QString &format, const QString &mode, const QString &target, const QString &timezonePolicy, const QString &dateMode) {
     if(m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool() || m_model->projected()) return;
     if(!QStringList{"xlsx","ods"}.contains(format) || !QStringList{"formulas","mixed","values"}.contains(mode)
-       || !QStringList{"replace_empty","add_sheets"}.contains(target) || !QStringList{"reject","utc"}.contains(timezonePolicy)) {
+       || !QStringList{"replace_empty","add_sheets"}.contains(target) || !QStringList{"reject","utc"}.contains(timezonePolicy)
+       || !QStringList{"native","serial"}.contains(dateMode)) {
         issue(tr("Choose an XLSX or ODS file, a formula mode and an import target.")); return;
     }
     const QFileInfo source(path);
     if(!source.isFile() || !source.isReadable() || source.size()<=0) { issue(tr("Import file must be a readable, non-empty file.")); return; }
     captureGridDraft(false); if(!resolveDraft()) return;
     auto run=std::make_shared<LargeImport>();
-    run->path=path; run->format=format; run->mode=mode; run->target=target; run->timezone=timezonePolicy;
+    run->path=path; run->format=format; run->mode=mode; run->target=target; run->timezone=timezonePolicy; run->dateMode=dateMode;
     run->workbook=m_info["id"].toString();
     run->upload=QUuid::createUuid().toString(QUuid::WithoutBraces); run->job=QUuid::createUuid().toString(QUuid::WithoutBraces);
     run->generation=m_client->generation();
@@ -7872,7 +7933,9 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
             run->progress->setRange(0,0);
             run->progress->setLabelText(tr("Reading cells…"));
             run->jobRequested=true;
-            m_client->request("/v1/import/"+run->format+"/jobs",{{"job_id",run->job},{"upload_id",run->upload},{"scope","workbook"},{"mode",run->mode},{"timezone_policy",run->timezone}},
+            QJsonObject jobReq{{"job_id",run->job},{"upload_id",run->upload},{"scope","workbook"},{"mode",run->mode},{"timezone_policy",run->timezone}};
+            if (run->format == "xlsx") jobReq["date_mode"] = run->dateMode;
+            m_client->request("/v1/import/"+run->format+"/jobs", jobReq,
                 [this,run](QJsonObject view,QString error){
                 // Cancelled while the job was being created: the cancel may have
                 // reached the service first, so the job and its upload are
@@ -8058,13 +8121,13 @@ void MainWindow::largeImportReceipt(const std::shared_ptr<LargeImport> &run, con
         return;
     }
     if(code=="STALE_PLAN" || code=="JOB_NOT_FOUND") {
-        const auto path=run->path, format=run->format, mode=run->mode, target=run->target, timezone=run->timezone;
+        const auto path=run->path, format=run->format, mode=run->mode, target=run->target, timezone=run->timezone, dateMode=run->dateMode;
         finishLargeImport(run);
         QMessageBox again(QMessageBox::Question,tr("Prepare the import again?"),
             tr("The prepared import expired or its file changed. Nothing was imported. Prepare it again from the file?"),QMessageBox::Yes|QMessageBox::Cancel,this);
         again.setObjectName("importExpiredReview"); again.setOption(QMessageBox::Option::DontUseNativeDialog); again.setTextFormat(Qt::PlainText);
         again.button(QMessageBox::Yes)->setText(tr("Prepare again")); again.setDefaultButton(QMessageBox::Cancel);
-        if(again.exec()==QMessageBox::Yes) importWorkbookFile(path,format,mode,target,timezone);
+        if(again.exec()==QMessageBox::Yes) importWorkbookFile(path,format,mode,target,timezone,dateMode);
         return;
     }
     if(code=="SHEET_NAME_CONFLICT") {
