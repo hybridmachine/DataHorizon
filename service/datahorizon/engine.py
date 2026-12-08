@@ -129,16 +129,29 @@ def _is_static_1d_range(node) -> bool:
     return shape is not None and min(shape) == 1
 
 
-def _node_may_spill(node) -> bool:
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
+_NON_CELL_CHANGE_KEYS = ("table", "chart", "dh_object", "dh_relational")
+
+
+class _LiteralError:
+    __slots__ = ("code",)
+
+    def __init__(self, code: str):
+        self.code = code
+
+
+def _node_may_spill(node, spill_names: frozenset[str] | None = None) -> bool:
     kind = node[0]
-    if kind in ("literal", "error", "missing", "ref", "name"):
+    if kind in ("literal", "error", "missing", "ref"):
         return False
+    if kind == "name":
+        return bool(spill_names and node[1].lower() in spill_names)
     if kind in ("range", "union", "intersect", "array", "call_expr", "structured_ref"):
         return True
     if kind == "unary":
-        return node[1] == "#" or _node_may_spill(node[2])
+        return node[1] == "#" or _node_may_spill(node[2], spill_names)
     if kind == "binary":
-        return _node_may_spill(node[2]) or _node_may_spill(node[3])
+        return _node_may_spill(node[2], spill_names) or _node_may_spill(node[3], spill_names)
     if kind == "call":
         name, args = node[1], node[2]
         if name == "XLOOKUP":
@@ -151,13 +164,13 @@ def _node_may_spill(node) -> bool:
                     and min(l_shape) == 1
                     and min(r_shape) == 1
                     and not (l_shape == (1, 1) and r_shape != (1, 1))
-                    and not _node_may_spill(args[0])
-                    and all(not _node_may_spill(a) for a in args[3:])
+                    and not _node_may_spill(args[0], spill_names)
+                    and all(not _node_may_spill(a, spill_names) for a in args[3:])
                 ):
                     return False
             return True
         if name == "REGEXEXTRACT":
-            return not (len(args) == 2 and all(not _node_may_spill(a) for a in args))
+            return not (len(args) == 2 and all(not _node_may_spill(a, spill_names) for a in args))
         if name == "INDEX":
             if len(args) == 2:
                 if _is_static_1d_range(args[0]) and args[1][0] == "literal" and type(args[1][1]) in (int, float) and args[1][1] >= 1:
@@ -168,46 +181,102 @@ def _node_may_spill(node) -> bool:
             return True
         if name in _SCALAR_RANGE_FUNCTIONS:
             # Non-array-lifting range aggregates/lookups consume range args without spilling.
-            return any(_node_may_spill(a) for a in args if a[0] not in ("range", "union", "intersect", "structured_ref"))
-        return any(_node_may_spill(a) for a in args)
+            return any(
+                _node_may_spill(a, spill_names)
+                for a in args
+                if a[0] not in ("range", "union", "intersect", "structured_ref", "name")
+            )
+        return any(_node_may_spill(a, spill_names) for a in args)
     return True
 
 
-def _source_may_spill(source: str) -> bool:
+def _source_may_spill(
+    source: str,
+    *,
+    spill_names: frozenset[str] | None = None,
+    has_tables: bool = False,
+) -> bool:
     if not isinstance(source, str) or not source.startswith("="):
-        return False
-    if not _SPILL_CANDIDATE_RE.search(source):
         return False
     if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
         return True
-    # Only XLOOKUP / INDEX / REGEXEXTRACT matched: exclude provably scalar 1D calls
-    # (including inside scalar expressions like XLOOKUP(...)+1) so large streamed
-    # lookup sheets do not eagerly evaluate.
+    needs_parse = bool(_SPILL_CANDIDATE_RE.search(source))
+    if not needs_parse and has_tables and "[" in source:
+        needs_parse = True
+    if not needs_parse and spill_names:
+        if any(m.group(0).lower() in spill_names for m in _IDENT_TOKEN_RE.finditer(source, 1)):
+            needs_parse = True
+    if not needs_parse:
+        return False
     from .formulas.parser import Parser
     try:
         tree = Parser(source[1:]).parse()
     except FormulaError:
         return False
-    return _node_may_spill(tree)
+    return _node_may_spill(tree, spill_names)
 
 
-def _is_spill_candidate_item(item) -> bool:
+def _spill_catalog(db) -> tuple[frozenset[str], bool]:
+    """Return ``(lowercased_spill_names, has_sheet_tables)`` for bounded spill-candidate discovery."""
+    row = db.execute("SELECT format_version FROM dh_meta").fetchone()
+    if row is None or row[0] < 6:
+        return frozenset(), False
+    version = row[0]
+    from . import names as names_mod
+    spill_names: set[str] = set()
+    expr_items: list[tuple[str, str]] = []
+    for item in names_mod.names(db):
+        if item.get("kind", "range") == "range":
+            if item.get("row1") is not None and (item["row2"] > item["row1"] or item["col2"] > item["col1"]):
+                spill_names.add(item["name"].lower())
+        elif isinstance(item.get("formula"), str):
+            expr_items.append((item["name"].lower(), item["formula"]))
+    has_tables = False
+    if version >= 13:
+        from . import sheet_tables as st_mod
+        for _sid, _tid, payload in st_mod.tables(db):
+            has_tables = True
+            spill_names.add(payload["name"].lower())
+    changed = True
+    while changed and expr_items:
+        changed = False
+        remaining = []
+        frozen = frozenset(spill_names)
+        for lname, formula in expr_items:
+            if _source_may_spill(formula, spill_names=frozen, has_tables=has_tables):
+                spill_names.add(lname)
+                changed = True
+            else:
+                remaining.append((lname, formula))
+        expr_items = remaining
+    return frozenset(spill_names), has_tables
+
+
+def _is_spill_candidate_item(item, *, spill_names: frozenset[str] | None = None, has_tables: bool = False) -> bool:
     if not item:
         return False
     if item.get("kind") not in ("formula", "auto"):
         return False
-    return _source_may_spill(item.get("source"))
+    return _source_may_spill(item.get("source"), spill_names=spill_names, has_tables=has_tables)
 
 
 def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
     """Scan stored formula cells that may produce dynamic array spills."""
+    spill_names, has_tables = _spill_catalog(db)
     candidates: dict[str, dict[tuple[int, int], bool]] = {}
-    for sheet_id, row, col, source in db.execute(
-        "SELECT sheet_id,row,col,source FROM cells "
-        "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
-        "AND (instr(source,'(')>0 OR instr(source,'{')>0 OR instr(source,'#')>0)"
-    ):
-        if not _source_may_spill(source):
+    if spill_names or has_tables:
+        sql = (
+            "SELECT sheet_id,row,col,source FROM cells "
+            "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='='))"
+        )
+    else:
+        sql = (
+            "SELECT sheet_id,row,col,source FROM cells "
+            "WHERE (kind='formula' OR (kind='auto' AND typeof(source)='text' AND substr(source,1,1)='=')) "
+            "AND (instr(source,'(')>0 OR instr(source,'{')>0 OR instr(source,'#')>0)"
+        )
+    for sheet_id, row, col, source in db.execute(sql):
+        if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
             continue
         candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
     return candidates
@@ -967,7 +1036,7 @@ class Workbook(CellReader):
         return {
             (key[0], (key[1] - 1) // BLOCK_ROWS)
             for key in self.changes
-            if key[0] not in ("table", "chart", "dh_object")
+            if key[0] not in _NON_CELL_CHANGE_KEYS
         }
 
     def calculation_roots(self, cells):
@@ -2079,6 +2148,7 @@ class Workbook(CellReader):
                     key=lambda entry: (entry[1], entry[0][0], entry[0][1]),
                 )
             )
+        spill_names, has_tables = _spill_catalog(self.db)
         primary = []
         secondary = []
         for row, col, source in self.db.execute(
@@ -2087,7 +2157,7 @@ class Workbook(CellReader):
             "ORDER BY row,col",
             (sheet,),
         ):
-            if not _source_may_spill(source):
+            if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
                 continue
             if _SPILL_REF_RE.search(source):
                 secondary.append((row, col))
@@ -2130,18 +2200,22 @@ class Workbook(CellReader):
                 self.ready(settle=False)
                 dirty_cells = []
                 if self._in_mutation:
-                    dirty_cells = [key for key in self.changes if key[0] not in ("table", "chart", "dh_object")]
+                    dirty_cells = [key for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS]
                     if self.pending:
-                        dirty_cells.extend(key for key in self.pending if key[0] not in ("table", "chart", "dh_object"))
+                        dirty_cells.extend(key for key in self.pending if key[0] not in _NON_CELL_CHANGE_KEYS)
                 tx_unserved = set(self.unserved) | set(dirty_cells)
                 if dirty_cells and self.index is not None:
                     tx_rects = [(s, r, c, r, c) for s, r, c in dirty_cells]
                     if not self._spill_candidates_loaded:
                         self._reload_spill_candidates()
                     spill_sheets = set(self._spill_candidates.keys())
+                    tx_spill_names, tx_has_tables = _spill_catalog(self.db)
                     for key in dirty_cells:
                         pair = self.changes.get(key)
-                        if pair and (_is_spill_candidate_item(pair[0]) or _is_spill_candidate_item(pair[1])):
+                        if pair and (
+                            _is_spill_candidate_item(pair[0], spill_names=tx_spill_names, has_tables=tx_has_tables)
+                            or _is_spill_candidate_item(pair[1], spill_names=tx_spill_names, has_tables=tx_has_tables)
+                        ):
                             spill_sheets.add(key[0])
                     for sid in spill_sheets:
                         tx_rects.append((sid, 1, 1, MAX_ROWS, MAX_COLS))
@@ -3288,6 +3362,9 @@ class Workbook(CellReader):
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
                 )
+                table_structural = isinstance(kind, str) and kind in (
+                    "sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear",
+                )
                 structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete")
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
@@ -3300,7 +3377,7 @@ class Workbook(CellReader):
                     large_structure_progress("planning")
                     structure_plan = large_structure.plan(self, request)
                     self.check_operation()
-                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if sheet_structural else None
+                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if (sheet_structural or table_structural) else None
                 # Cells edited so far (by a before-structure handler) are not structural content when moved.
                 self.structure_touched=set(self.changes)
                 reference_report = {}
@@ -3547,6 +3624,14 @@ class Workbook(CellReader):
                                 self._catalog_changed=True
                                 if ns==sheet_tables.SHEET_TABLE_NAMESPACE:
                                     sheet_tables.validate_workbook_tables(self.db)
+                        elif key[0]=='dh_relational':
+                            _,rkind,ident=key
+                            require(relational.stored(self.db,rkind,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            if wanted is None:
+                                self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
+                            else:
+                                relational.store(self,rkind,wanted)
+                            self._catalog_changed=True
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
                             self.put(*key, wanted)
@@ -3587,7 +3672,7 @@ class Workbook(CellReader):
                     self.check_operation()
                     self.structure_before_image = structural_edit.before_image
                 try:
-                    if sheet_structural:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
+                    if sheet_structural or table_structural:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
                 finally:
                     self.structure_before_image = None
                 if large:self.check_operation()
@@ -3606,9 +3691,10 @@ class Workbook(CellReader):
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
                 upgraded = self._upgraded_calc
+                commit_spill_names, commit_has_tables = _spill_catalog(self.db)
                 if self._rehash and self.store is not None:
                     if structural or self.table_record_keys or self._catalog_changed:
-                        touched_sheets = {key[0] for key in self.changes if key[0] not in ("table", "chart", "dh_object")}
+                        touched_sheets = {key[0] for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS}
                         if large:
                             touched_sheets |= {sid for sid, _, _ in self.store.digests()}
                         elif sheet_structural:
@@ -3627,7 +3713,7 @@ class Workbook(CellReader):
                         by_block = {}
                         cell_changes = []
                         for key, (before, after) in self.changes.items():
-                            if key[0] in ("table", "chart", "dh_object"):
+                            if key[0] in _NON_CELL_CHANGE_KEYS:
                                 continue
                             cell_changes.append(key)
                             block_key = (key[0], (key[1] - 1) // BLOCK_ROWS)
@@ -3648,7 +3734,11 @@ class Workbook(CellReader):
                             spill_sheets = {
                                 key[0]
                                 for key in cell_changes
-                                if _is_spill_candidate_item(self.changes[key][0]) or _is_spill_candidate_item(self.changes[key][1])
+                                if _is_spill_candidate_item(
+                                    self.changes[key][0], spill_names=commit_spill_names, has_tables=commit_has_tables
+                                ) or _is_spill_candidate_item(
+                                    self.changes[key][1], spill_names=commit_spill_names, has_tables=commit_has_tables
+                                )
                             }
                             if spill_sheets and self.store.has_precedents():
                                 for sid in sorted(spill_sheets):
@@ -3658,7 +3748,7 @@ class Workbook(CellReader):
                             for key in cell_changes:
                                 self.store.delete_formula(key)
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
-                result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in ('table','chart','dh_object') for key in self.changes)+self.bulk_loaded,
+                result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":sum(key[0]=='table' for key in self.changes),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
                 result.update(reference_report)
                 if self.binding_notices:result["binding_notices"]=self.binding_notices
@@ -3673,16 +3763,16 @@ class Workbook(CellReader):
                 if structural or self._catalog_changed or self.bulk_loaded:
                     self._names_cache = None
                     self._tables_cache = None
-                if structural or self.bulk_loaded:
+                if structural or self._catalog_changed or self.bulk_loaded:
                     self._spill_candidates = {}
                     self._spill_candidates_loaded = False
                 elif self._spill_candidates_loaded:
                     for key, (_before, after) in self.changes.items():
-                        if key[0] in ("table", "chart", "dh_object"):
+                        if key[0] in _NON_CELL_CHANGE_KEYS:
                             continue
                         sheet_id, r, c = key
                         sheet_map = self._spill_candidates.get(sheet_id)
-                        if _is_spill_candidate_item(after):
+                        if _is_spill_candidate_item(after, spill_names=commit_spill_names, has_tables=commit_has_tables):
                             if sheet_map is None:
                                 sheet_map = {}
                                 self._spill_candidates[sheet_id] = sheet_map
@@ -3700,7 +3790,7 @@ class Workbook(CellReader):
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
                 else:
-                    committed_cell_keys = [key for key in self.changes if key[0] not in ("table", "chart", "dh_object")]
+                    committed_cell_keys = [key for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS]
                     if self.bulk_loaded:
                         self._total_formulas = None
                     elif self._total_formulas is not None and committed_cell_keys:
@@ -3712,7 +3802,11 @@ class Workbook(CellReader):
                     committed_spill_sheets = {
                         key[0]
                         for key in committed_cell_keys
-                        if _is_spill_candidate_item(self.changes[key][0]) or _is_spill_candidate_item(self.changes[key][1])
+                        if _is_spill_candidate_item(
+                            self.changes[key][0], spill_names=commit_spill_names, has_tables=commit_has_tables
+                        ) or _is_spill_candidate_item(
+                            self.changes[key][1], spill_names=commit_spill_names, has_tables=commit_has_tables
+                        )
                     }
                     self.session.on_commit(
                         committed_cell_keys,
@@ -4090,14 +4184,21 @@ class Workbook(CellReader):
         def value(row, col):
             nonlocal cache_bytes
             if (row, col) not in cache:
-                scalar=calc.cell(sheet,row,col)
-                cache_bytes+=len(encoded(scalar).encode())
+                raw_cell = self.raw(sheet, row, col)
+                if raw_cell is not None and raw_cell.get("kind") == "error":
+                    scalar = _LiteralError(raw_cell["source"].upper())
+                    cache_bytes += len(scalar.code.encode()) + 16
+                else:
+                    scalar = calc.cell(sheet, row, col)
+                    cache_bytes += len(encoded(scalar).encode())
                 require(cache_bytes<=4*1024*1024,"READ_LIMIT","List criteria values exceed 4 MiB")
                 cache[row, col] = scalar
             return cache[row, col]
 
         def accepts(row, criterion):
             left, right, op = value(row, criterion["col"]), criterion.get("value"), criterion["op"]
+            if isinstance(left, _LiteralError):
+                return op == "<>"
             if op == "contains":
                 return type(left) is str and type(right) is str and right in left
             if isinstance(left,Temporal) or isinstance(right,Temporal):
@@ -4118,8 +4219,11 @@ class Workbook(CellReader):
                 rows.append(row)
 
         def sort_value(value):
-            if isinstance(value,Temporal):return 2,temporal_key(value)
-            rank = 0 if value is None else 1 if type(value) in (int, float) else 3 if isinstance(value, str) else 4
+            if isinstance(value, Temporal):
+                return 2, temporal_key(value)
+            if isinstance(value, _LiteralError):
+                return 5, value.code
+            rank = 6 if value is None else 1 if type(value) in (int, float) else 3 if isinstance(value, str) else 4
             return rank, "" if value is None else value
 
         def compare(left, right):

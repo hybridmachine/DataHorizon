@@ -7,7 +7,7 @@ from .calculation_wait import wait_and_pin
 from .engine import EVALUATED,copied_formula,require,integer,encoded,typed,display,EngineError,sql_deadline
 from .styles import sheet_styles_index
 from . import records
-from .formula import Parser,ADDRESS,split_ref,address,FormulaError
+from .formula import CELL_ERRORS,Parser,ADDRESS,split_ref,address,FormulaError
 from .temporal import Temporal,KINDS
 
 
@@ -150,8 +150,13 @@ def edit(book,request):
                         source=value.get('source','');kind=value.get('input_kind',value.get('kind','text'))
                         if mode=='values':
                             require(value.get('calculation')=='current' and 'value' in value,'CALCULATION_ERROR','Values paste requires calculated current values')
-                            scalar=value['value'];require(isinstance(scalar,(str,int,float,bool,type(None))),'INVALID_ARGUMENT','Values must be scalar');kind=value.get('value_kind') if value.get('value_kind') in KINDS else 'null' if scalar is None else 'boolean' if type(scalar) is bool else 'number' if type(scalar) in (int,float) else 'text'
-                            source='' if scalar is None else 'TRUE' if scalar is True else 'FALSE' if scalar is False else str(scalar)
+                            if value.get('kind')=='error' or value.get('input_kind')=='error':
+                                err_code=value.get('error',value.get('source'))
+                                require(isinstance(err_code,str) and err_code.upper() in CELL_ERRORS,'INVALID_ARGUMENT','Invalid error value in clipboard')
+                                kind='error';source=err_code.upper()
+                            else:
+                                scalar=value['value'];require(isinstance(scalar,(str,int,float,bool,type(None))),'INVALID_ARGUMENT','Values must be scalar');kind=value.get('value_kind') if value.get('value_kind') in KINDS else 'null' if scalar is None else 'boolean' if type(scalar) is bool else 'number' if type(scalar) in (int,float) else 'text'
+                                source='' if scalar is None else 'TRUE' if scalar is True else 'FALSE' if scalar is False else str(scalar)
                         elif kind in ('auto','formula') and isinstance(source,str) and source.startswith('='):
                             origin_row=integer(value.get('row',row),1,1048576,'origin row');origin_col=integer(value.get('col',col),1,16384,'origin column')
                             source=copied_formula(source,row-origin_row,col-origin_col)

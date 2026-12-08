@@ -717,13 +717,16 @@ def rewrite_structured_refs(source, old_table, new_table, col_renames=None, *, r
             # TableName[...] structured reference
             if end < n and source[end] == "[":
                 br_end = _match_balanced_brackets(source, end)
-                if br_end is not None and ident.lower() == old_lower:
-                    inner = source[end + 1:br_end - 1]
-                    try:
-                        new_inner = _rewrite_spec_columns(inner, col_map) if col_map else inner
-                    except FormulaError:
-                        new_inner = inner
-                    out.append(new_table + "[" + new_inner + "]")
+                if br_end is not None:
+                    if ident.lower() == old_lower:
+                        inner = source[end + 1:br_end - 1]
+                        try:
+                            new_inner = _rewrite_spec_columns(inner, col_map) if col_map else inner
+                        except FormulaError:
+                            new_inner = inner
+                        out.append(new_table + "[" + new_inner + "]")
+                    else:
+                        out.append(source[pos:br_end])
                     pos = br_end
                     continue
             # Bare table identifier (not followed by `(`, `!`, or `[`)
@@ -778,29 +781,46 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
     if old_name == new_name and not col_renames:
         return
     tr1, tc1, tr2, tc2 = table_rect
-    # Rewrite cell formulas (bounded scan up to MAX_CELLS).
-    rows = book.db.execute(
-        "SELECT sheet_id, row, col, source, kind, style FROM cells "
-        "WHERE source LIKE '=%' AND kind IN ('auto', 'formula')"
-    ).fetchall()
-    for sid, r, c, source, kind, style_json in rows:
-        in_table = sid == table_sheet and tr1 <= r <= tr2 and tc1 <= c <= tc2
-        rewritten = rewrite_structured_refs(
-            source, old_name, new_name, col_renames, rewrite_implicit=in_table
-        )
-        if rewritten != source:
-            book.put(sid, r, c, {"source": rewritten, "kind": kind, "style": json.loads(style_json)})
+    # Stream formula cells in bounded keyset batches so renames never materialize the whole workbook.
+    last_sid, last_r, last_c = "", 0, 0
+    while True:
+        book.check_operation()
+        batch = book.db.execute(
+            "SELECT sheet_id, row, col, source, kind, style FROM cells "
+            "WHERE source LIKE '=%' AND kind IN ('auto', 'formula') "
+            "AND (sheet_id > ? OR (sheet_id = ? AND (row > ? OR (row = ? AND col > ?)))) "
+            "ORDER BY sheet_id, row, col LIMIT 1000",
+            (last_sid, last_sid, last_r, last_r, last_c),
+        ).fetchall()
+        if not batch:
+            break
+        for sid, r, c, source, kind, style_json in batch:
+            in_table = sid == table_sheet and tr1 <= r <= tr2 and tc1 <= c <= tc2
+            rewritten = rewrite_structured_refs(
+                source, old_name, new_name, col_renames, rewrite_implicit=in_table
+            )
+            if rewritten != source:
+                book.structural_put(
+                    (sid, r, c),
+                    {"source": rewritten, "kind": kind, "style": json.loads(style_json)},
+                )
+        last_sid, last_r, last_c = batch[-1][0], batch[-1][1], batch[-1][2]
 
-    # Rewrite expression defined names.
+    # Rewrite expression defined names, recording changes for atomic Undo/Redo.
     from . import names as names_mod, relational
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version >= 13:
         for item in names_mod.names(book.db):
+            book.check_operation()
             if item.get("kind", "range") != "expression":
                 continue
             rewritten = rewrite_structured_refs(item["formula"], old_name, new_name, col_renames)
             if rewritten != item["formula"] and len(rewritten.encode("utf-8")) <= names_mod.MAX_FORMULA_BYTES:
-                relational.store(book, "name", names_mod.definition(dict(item, formula=rewritten), format_version=version))
+                after_item = names_mod.definition(dict(item, formula=rewritten), format_version=version)
+                key = ("dh_relational", "name", item["id"])
+                original = book.changes[key][0] if key in book.changes else copy.deepcopy(item)
+                relational.store(book, "name", after_item)
+                book.changes[key] = [original, copy.deepcopy(after_item)]
 
 
 def mutate(book, request):

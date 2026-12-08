@@ -307,8 +307,10 @@ class Calculator:
                         isinstance(result, ReferenceValue)
                         and not result.is_single_cell
                         and len(result.areas) == 1
-                        and tree[0] == "call"
-                        and not (tree[1] == "INDEX" and len(tree[2]) == 2)
+                        and (
+                            (tree[0] == "call" and not (tree[1] == "INDEX" and len(tree[2]) == 2))
+                            or tree[0] in ("name", "structured_ref", "call_expr")
+                        )
                     ):
                         result = value_to_array(self, result)
                 except (Pending, RecursionError):
@@ -1201,7 +1203,9 @@ class Calculator:
                     if err.code not in CELL_ERRORS:
                         raise
                     val = err
-                if isinstance(val, ArrayValue):
+                if isinstance(val, ArrayValue) or (
+                    isinstance(val, ReferenceValue) and not val.is_single_cell and len(val.areas) == 1
+                ):
                     has_array = True
                 evaluated.append((True, val))
 
@@ -1353,6 +1357,8 @@ class Calculator:
             if op == "#":
                 return self._eval_spill_ref(node[2], sheet)
             raw = self.evaluate(node[2], sheet)
+            if isinstance(raw, ReferenceValue) and not raw.is_single_cell and len(raw.areas) == 1:
+                raw = value_to_array(self, raw)
             if isinstance(raw, ArrayValue):
                 return raw.map_scalar(lambda v: self._apply_unary(op, v), check=self.check)
             return self._apply_unary(op, raw)
@@ -1381,7 +1387,13 @@ class Calculator:
             op = node[1]
             left_raw = self.evaluate(node[2], sheet)
             right_raw = self.evaluate(node[3], sheet)
-            if isinstance(left_raw, ArrayValue) or isinstance(right_raw, ArrayValue):
+            left_is_arr = isinstance(left_raw, ArrayValue) or (
+                isinstance(left_raw, ReferenceValue) and not left_raw.is_single_cell and len(left_raw.areas) == 1
+            )
+            right_is_arr = isinstance(right_raw, ArrayValue) or (
+                isinstance(right_raw, ReferenceValue) and not right_raw.is_single_cell and len(right_raw.areas) == 1
+            )
+            if left_is_arr or right_is_arr:
                 left_arr = value_to_array(self, left_raw)
                 right_arr = value_to_array(self, right_raw)
                 return broadcast_map(

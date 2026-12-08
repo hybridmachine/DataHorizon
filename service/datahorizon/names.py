@@ -202,6 +202,10 @@ def find(db, key, *, scope_sheet_id=None):
         )
         if scoped is not None:
             return scoped
+        return next(
+            (item for item in items if item.get("scope_sheet_id") is None and item["name"].lower() == lowered),
+            None,
+        )
     wb = next((item for item in items if item.get("scope_sheet_id") is None and item["name"].lower() == lowered), None)
     if wb is not None:
         return wb
@@ -457,6 +461,18 @@ def mutate(book, request):
                 "INVALID_INPUT",
                 "Expression name formula must start with '=' and be at most 8 KiB",
             )
+            if before is not None and before.get("kind", "range") == "range":
+                from . import bindings as bindings_mod
+                used_by_binding = any(
+                    b.get("scope", {}).get("kind") == "name" and b.get("scope", {}).get("name_id") == ident
+                    for b in bindings_mod.stored(book)
+                )
+                require(
+                    not used_by_binding,
+                    "BINDING_CONFLICT",
+                    "Cannot convert a defined name used by an event binding into an expression; remove or retarget the binding first",
+                    409,
+                )
             payload = dict(id=ident, name=raw_name, kind="expression", formula=formula)
             if scope_sheet_id is not None:
                 payload["scope_sheet_id"] = scope_sheet_id
@@ -554,6 +570,8 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
         if item.get("kind", "range") == "expression":
             local_sid = item.get("scope_sheet_id") or item.get("base_sheet_id")
             local_name = sheet_names.get(local_sid, "") if local_sid else ""
+            updated = dict(item)
+            changed = False
             try:
                 rewritten, newly_broken = transform_structure(
                     item["formula"],
@@ -567,9 +585,22 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
                     sheet_order=sheet_order,
                 )
             except (Unmaintainable, FormulaError):
-                continue
+                rewritten, newly_broken = item["formula"], 0
             if rewritten != item["formula"] and len(rewritten.encode("utf-8")) <= MAX_FORMULA_BYTES:
-                relational.store(book, "name", definition(dict(item, formula=rewritten), format_version=version))
+                updated["formula"] = rewritten
+                changed = True
+            anchor_sid = item.get("base_sheet_id") or item.get("scope_sheet_id")
+            if anchor_sid == sheet_id:
+                base_key = "base_row" if axis == "row" else "base_col"
+                if base_key in item:
+                    limit = MAX_ROWS if axis == "row" else MAX_COLS
+                    moved_base = adjust_interval(item[base_key], item[base_key], start, count, delete, limit)
+                    new_base = moved_base[0] if moved_base is not None else min(start, limit)
+                    if new_base != item[base_key]:
+                        updated[base_key] = new_base
+                        changed = True
+            if changed:
+                relational.store(book, "name", definition(updated, format_version=version))
             if newly_broken:
                 broken.append(item["name"])
             continue
@@ -601,8 +632,8 @@ def rename_sheet(book, sheet_id, old_name, new_name):
             relational.store(book, "name", definition(dict(item, formula=rewritten), format_version=version))
 
 
-def duplicate_sheet(book, target_id, new_id, old_name, new_name):
-    """Duplicate sheet-scoped names onto ``new_id``, retargeting same-sheet references."""
+def duplicate_sheet(book, target_id, new_id, old_name, new_name, *, table_renames=None):
+    """Duplicate sheet-scoped names onto ``new_id``, retargeting same-sheet and table references."""
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version < 13:
         return
@@ -611,6 +642,7 @@ def duplicate_sheet(book, target_id, new_id, old_name, new_name):
     if not scoped:
         return
     require(len(existing) + len(scoped) <= MAX_NAMES, "NAME_LIMIT", f"Duplicating sheet exceeds {MAX_NAMES} names", 409)
+    from .sheet_tables import rewrite_structured_refs
     for item in scoped:
         copied = dict(item, id=str(uuid.uuid4()), scope_sheet_id=new_id)
         if copied.get("kind", "range") == "range":
@@ -619,14 +651,18 @@ def duplicate_sheet(book, target_id, new_id, old_name, new_name):
         else:
             if copied.get("base_sheet_id") == target_id:
                 copied["base_sheet_id"] = new_id
+            formula_src = copied["formula"]
             try:
-                rewritten = rename_sheet_references(
-                    copied["formula"], old_name, new_name, target_id=target_id, new_id=new_id
+                formula_src = rename_sheet_references(
+                    formula_src, old_name, new_name, target_id=target_id, new_id=new_id
                 )
-                if len(rewritten.encode("utf-8")) <= MAX_FORMULA_BYTES:
-                    copied["formula"] = rewritten
             except (Unmaintainable, FormulaError):
                 pass
+            if table_renames:
+                for old_t, new_t in table_renames.items():
+                    formula_src = rewrite_structured_refs(formula_src, old_t, new_t)
+            if len(formula_src.encode("utf-8")) <= MAX_FORMULA_BYTES:
+                copied["formula"] = formula_src
         relational.store(book, "name", definition(copied, format_version=version))
 
 
@@ -644,13 +680,13 @@ def break_sheet(book, sheet_id):
             book.db.execute("DELETE FROM dh_relational WHERE kind='name' AND id=?", (item["id"],))
             continue
         if item.get("kind", "range") == "expression":
+            local_sid = item.get("scope_sheet_id") or item.get("base_sheet_id")
+            local_name = sheet_names.get(local_sid, "") if local_sid else ""
             updated = dict(item)
             changed = False
             if updated.get("base_sheet_id") == sheet_id:
                 updated.pop("base_sheet_id", None)
                 changed = True
-            local_sid = updated.get("scope_sheet_id") or updated.get("base_sheet_id")
-            local_name = sheet_names.get(local_sid, "") if local_sid else ""
             try:
                 rewritten, newly_broken = delete_sheet_references(
                     updated["formula"], local_name, target_name, target_id=sheet_id

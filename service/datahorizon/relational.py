@@ -132,6 +132,12 @@ def ensure_version(book,minimum):
     ensure(book);book.db.execute('UPDATE dh_meta SET format_version=MAX(format_version,?)',(minimum,))
 
 
+def stored(db,kind,identity):
+    if db.execute('SELECT format_version FROM dh_meta').fetchone()[0]<4:return None
+    row=db.execute('SELECT payload FROM dh_relational WHERE kind=? AND id=?',(kind,identity)).fetchone()
+    return None if row is None else json.loads(row[0])
+
+
 def store(book,kind,item):
     ensure(book)
     payload=encoded(item)

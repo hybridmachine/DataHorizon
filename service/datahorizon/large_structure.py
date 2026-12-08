@@ -453,18 +453,31 @@ class StagedEdit:
                 table_renames = copy_metadata(book, edit.target, self.new_id, old_name=edit.name, new_name=edit.new_name)
                 if table_renames:
                     from .sheet_tables import rewrite_structured_refs
-                    for row, col, source, kind, style_json in self.db.execute(
-                        "SELECT row, col, source, kind, style FROM cells WHERE sheet_id=? AND source LIKE '=%' AND kind IN ('auto', 'formula')",
-                        (self.new_id,),
-                    ).fetchall():
-                        updated_src = source
-                        for old_t, new_t in table_renames.items():
-                            updated_src = rewrite_structured_refs(updated_src, old_t, new_t)
-                        if updated_src != source:
-                            self.db.execute(
+                    last_r, last_c = 0, 0
+                    while True:
+                        book.check_operation()
+                        batch = self.db.execute(
+                            "SELECT row, col, source FROM cells "
+                            "WHERE sheet_id=? AND source LIKE '=%' AND kind IN ('auto', 'formula') "
+                            "AND (row > ? OR (row = ? AND col > ?)) "
+                            "ORDER BY row, col LIMIT 1000",
+                            (self.new_id, last_r, last_r, last_c),
+                        ).fetchall()
+                        if not batch:
+                            break
+                        updates = []
+                        for row, col, source in batch:
+                            updated_src = source
+                            for old_t, new_t in table_renames.items():
+                                updated_src = rewrite_structured_refs(updated_src, old_t, new_t)
+                            if updated_src != source:
+                                updates.append((updated_src, self.new_id, row, col))
+                        if updates:
+                            self.db.executemany(
                                 "UPDATE cells SET source=? WHERE sheet_id=? AND row=? AND col=?",
-                                (updated_src, self.new_id, row, col),
+                                updates,
                             )
+                        last_r, last_c = batch[-1][0], batch[-1][1]
             else:
                 report.update(delete_metadata(book, edit.target))
                 self.db.execute("DELETE FROM sheets WHERE id=?", (edit.target,))
@@ -475,7 +488,7 @@ class StagedEdit:
         book = self.book
         with sql_deadline(self.db, book.deadline, cancel_event=book.cancel_event):
             for key, pair in book.changes.items():
-                if key[0] in ("table", "chart", "dh_object"):
+                if key[0] in ("table", "chart", "dh_object", "dh_relational"):
                     continue
                 book.check_operation()
                 old, new = self.stage_pair(key)
@@ -525,6 +538,6 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None):
         styles.copy_sheet(book, target, new_id)
         table_renames = sheet_tables.copy_sheet(book, target, new_id)
         if old_name is not None and new_name is not None:
-            names.duplicate_sheet(book, target, new_id, old_name, new_name)
+            names.duplicate_sheet(book, target, new_id, old_name, new_name, table_renames=table_renames)
         geometry.check_objects_budget(book.db)
     return table_renames

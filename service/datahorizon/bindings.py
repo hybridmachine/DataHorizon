@@ -73,7 +73,7 @@ def describe(db,item,module_names):
             reference=quote_sheet(row[0])+'!'+(first if first==last else first+':'+last)
     elif kind=='name':
         found=find_name(db,scope['name_id']);described=describe_name(db,found) if found else None
-        broken=described is None or described['broken']
+        broken=described is None or described['broken'] or described.get('kind','range')!='range'
         reference=None if broken else described['reference']
     else:
         broken=next((t for t in relational.tables(db) if t['id']==scope['table_id']),None) is None
@@ -105,6 +105,7 @@ def scope_from(book,request,event):
         target=parse_reference(book,scope[key]);return dict(kind='range',range_id=None,**target)
     if kind=='name':
         found=find_name(book.db,scope[key]);require(found is not None,'NAME_NOT_FOUND','Name does not exist',404)
+        require(found.get('kind','range')=='range','BINDING_INVALID','Expression defined names cannot be a binding scope')
         require(found['row1'] is not None,'BINDING_INVALID','A broken name cannot be a binding scope')
         return dict(kind='name',name_id=found['id'])
     found=next((t for t in relational.tables(book.db) if scope[key] in (t['id'],) or t['name'].lower()==scope[key].lower()),None)
@@ -172,7 +173,7 @@ def plan(book,cell_batch,table_batch):
         elif kind=='range':changes=[change for change in cell_batch if _inside(change,scope['sheet_id'],scope)]
         else:
             name=find_name(book.db,scope['name_id'])
-            changes=[change for change in cell_batch if name is not None and _inside(change,name['sheet_id'],name)]
+            changes=[change for change in cell_batch if name is not None and name.get('kind','range')=='range' and _inside(change,name['sheet_id'],name)]
         if changes:
             module=known[item['module_id']]
             calls.append(dict(binding=item,module_name=module['name'],source=module['source'],function=item['function'],changes=changes))

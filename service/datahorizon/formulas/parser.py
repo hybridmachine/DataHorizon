@@ -234,7 +234,7 @@ class Parser:
                     or (kind == "op" and val == "(")
                     or next_is_call
                 )
-                if prev_ends_ref and curr_starts_ref:
+                if prev_ends_ref and curr_starts_ref and not (prev_kind == "name" and kind == "op" and val == "("):
                     self.tokens.append(("op", " "))
                     if track_spans:
                         self.token_spans.append((raw[i - 1][3], s_start))
