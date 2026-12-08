@@ -412,5 +412,22 @@
     "sha256": "216520436cb37ad0f56c0bb896d803f2eace42ce99023e8b14f8614654ee05ab",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
     "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "named range and named expression",
+      "database range with filter buttons",
+      "error literal cell (calcext:value-type=error)",
+      "formulas referencing defined names and IFERROR"
+    ],
+    "file": "tests/fixtures/corpus/formula-reach.ods",
+    "format": "ods",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-07",
+    "sha256": "36e6cae3659bf57be3d4e50ba47d3356ff23118b391fc8b6dc808016f1c50611",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
+    "unsupported_features": []
   }
 ]

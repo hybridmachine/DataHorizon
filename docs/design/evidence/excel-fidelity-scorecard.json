@@ -458,6 +458,41 @@
         }
       }
     },
+    "tests/fixtures/corpus/formula-reach.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
     "tests/fixtures/corpus/hyperlink-comment.xlsx": {
       "formulas": {
         "entries": [
@@ -1200,7 +1235,7 @@
         "workbook.feature": 2
       }
     },
-    "files": 26,
+    "files": 27,
     "gaps": [
       "no Excel-saved files",
       "no LibreOffice-saved files"
@@ -1217,15 +1252,15 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 16,
+        "clean": 17,
         "degraded": 10
       },
       "mixed": {
-        "clean": 16,
+        "clean": 17,
         "degraded": 10
       },
       "values": {
-        "clean": 15,
+        "clean": 16,
         "degraded": 11
       }
     },

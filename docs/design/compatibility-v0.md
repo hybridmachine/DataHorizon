@@ -231,8 +231,42 @@ This tier supersedes the earlier baseline limitations in this section as follows
   `contents`/`type`), unconditional Unicode fullwidth/halfwidth `ASC`/`DBCS`,
   Python stdlib `re` for `REGEX*`, pure-Python Holt-Winters AAA for
   `FORECAST.ETS*`, manually hidden rows wired into `SUBTOTAL` (`101–111`) and
-  `AGGREGATE` (options `1, 3, 5, 7`) in Increment 2 (AutoFilter exclusion
-  deferred to Increment 8a), and clickable `HYPERLINK` deferred to Increment 5.
+  `AGGREGATE` (options `1, 3, 5, 7`) in Increment 2, and clickable `HYPERLINK`
+  deferred to Increment 5.
+
+### Excel Fidelity Increment 8a — Formula Reach update (December 7, 2026)
+
+Increment 8a ([plan](excel-fidelity-increment-8a-plan.md), [native format v13](native-format-v1.md#formula-reach-error-literals-extended-defined-names-excel-tables--autofilter-format-v13))
+closes the formula-reach gaps left open above while keeping legacy multi-cell CSE
+array formulas (`t="array"`) and M365 `xl/metadata.xml` (`XLDAPR`) deferred to
+Increment 8b and external workbook links as a non-goal:
+
+- **Native error-literal cells (`cells.kind = "error"`):** All 9 canonical Excel
+  error values (`#NULL!`, `#DIV/0!`, `#VALUE!`, `#REF!`, `#NAME?`, `#NUM!`, `#N/A`,
+  `#SPILL!`, `#CALC!`) can be entered directly, stored natively, evaluated through
+  `ISERROR`/`ISNA`/`ERROR.TYPE`/`IFERROR`/`IFNA`, and round-tripped cleanly via
+  XLSX `<c t="e">` and ODS `calcext:value-type="error"`.
+- **Workbook- and sheet-scoped defined names in formulas:** Extends
+  `dh_relational(kind='name')` to up to `1,024` workbook- or sheet-scoped range,
+  constant, formula, relative, and `LAMBDA` names usable directly in formulas
+  (with sheet-scope shadowing and cycle detection), maintained across structural
+  edits (`bounded` and `large_structure.py`), and round-tripped via XLSX
+  `<definedNames>` and ODS `<table:named-expressions>`.
+- **Excel tables, AutoFilter & ECMA-376 structured references:** Stores up to
+  `256` Excel tables per workbook (`dh_objects(sheet_table)`) and per-sheet
+  standalone AutoFilters (`dh_objects(auto_filter)`), evaluates ECMA-376 §18.2.3
+  structured references (`Table[Col]`, `Table[@Col]`, `[@Col]`, `[#All]`,
+  `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, column spans), rewrites
+  formulas atomically on table/column rename, wires `table_id` / `auto_filter`
+  into list projections, and round-trips via XLSX `xl/tables/table*.xml` /
+  `<autoFilter>` and ODS `<table:database-ranges>` (translating structured
+  references to A1 ranges on ODS export).
+- **Formula admission & `CALCULATION_VERSION = 10`:** Admits defined names,
+  callable `LAMBDA` names, valid structured references, 3D sheet spans with
+  present endpoints, whole-row/column references, and inline array constants on
+  XLSX/ODS import (`ImportStage` v5); extends `sheets_digest` to cover defined
+  names and sheet tables so direct SQLite edits invalidate cached calculations
+  reliably.
 
 ## Import and export
 

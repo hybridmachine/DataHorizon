@@ -1,0 +1,101 @@
+Excel Fidelity Increment 8a — Formula Reach (Native Format v13) Verification Ledger
+===================================================================================
+Date: December 8, 2026
+Environment: Apple Silicon (arm64, 8 CPUs), macOS 26.6.2, Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+Sequentially Reviewed & Merged PRs (off main @ cab33d5):
+  - PR #174 (8a-A): excel-fidelity-8a-a-formula-reach-engine        (squash-merged as 65d39c3; 15 Copilot review findings fixed)
+  - PR #175 (8a-B): excel-fidelity-8a-b-formula-reach-api           (squash-merged as fc4292a; 12 review findings fixed)
+  - PR #176 (8a-C): excel-fidelity-8a-c-formula-reach-interchange   (squash-merged as 0fe9103; 13 review findings fixed)
+  - PR #177 (8a-D): excel-fidelity-8a-d-formula-reach-desktop       (squash-merged as 2bd916b; 10 review findings fixed)
+  - PR #178 (8a-E): excel-fidelity-8a-e-formula-reach-qualification (HEAD)
+
+1. Capacity, 100k-Row Table, 1M-Cell Large Structure, Crash Safety & Round-Trip Qualification
+---------------------------------------------------------------------------------------------
+Command:
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 \
+    tests/qualify_formula_reach.py --repeats 3 --write-evidence docs/design/evidence/excel-fidelity-8a-capacity.json
+Result: PASSED (exit 0; evidence saved to docs/design/evidence/excel-fidelity-8a-capacity.json)
+
+Measured summary (real HTTP LocalService + MeasuredService, warm OS cache, post-review merged engine/API/interchange):
+- max_bounds_catalog (1,024 defined names + 256 sheet tables across 255 sheets, 3 repeats):
+    median open: 0.180 s (max 0.200 s; budget <= 5.0 s)
+    peak service RSS: 46.48 MiB (target <= 256 MiB)
+    verified: format_version == 13, 1,024 names, 256 tables, S255 structured-ref + named-constant formula == 5110
+- table_100k_benchmark (100,000-row Excel table `Sales` with structured-ref, named-constant & error-literal formulas):
+    file size: 21,037,056 bytes (20.06 MiB)
+    open: 2.867 s (budget <= 5.0 s)
+    single-cell edit ack median (3 edits): 9.84 ms (budget <= 100.0 ms)
+    XLSX streaming export: 27.822 s
+    XLSX streaming staged-apply re-import: 49.991 s
+    total export + re-import: 77.813 s (budget <= 300.0 s)
+    peak service RSS: 70.47 MiB (target <= 256 MiB)
+    verified: 0 re-import report entries, independent XML check of <definedNames>, xl/tables/table1.xml, <autoFilter>, exact evaluated values & integrity_check == ok
+- large_structure_1m (1,000,000-cell sheet 50,000x20 with sheet_table, auto_filter, range & expression defined names):
+    rows_insert (row 5, count 2): 38.520 s
+    rows_delete (row 15, count 1): 36.488 s
+    peak service RSS: 57.73 MiB (target <= 256 MiB)
+    verified: exact shifted table bounds (50002 -> 50001), auto_filter bounds, WindowRef ($A$12:$C$22 -> $A$12:$C$21), WindowSum (=SUM(Sheet1!B12:B22) -> =SUM(Sheet1!B12:B21)), integrity_check == ok
+- direct_sqlite_and_sigkill:
+    direct SQLite edit of dh_relational (TaxRate) & dh_objects (Sales table r2) invalidated cached results cleanly via sheets_digest (peak RSS 43.11 MiB, PRAGMA integrity_check == ok)
+    v12 workbook with kind='error' rejected with 409 FORMAT_VERSION (zero silent repair)
+    SIGKILL recovery passed (reopen 0.032 s, victim peak RSS 42.83 MiB via os.wait4, recovery peak RSS 42.62 MiB, format_version == 13, integrity_check == ok)
+- xlsx_ods_roundtrip_and_xml:
+    passed (all 9 error literals, workbook/sheet-scoped range & expression & LAMBDA names, Excel table + structured refs, standalone AutoFilter, 3D sum, whole-column sum, inline array constant;
+    0 re-import report entries on both XLSX and ODS full staged-apply round-trips; independent stdlib XML verification of both archives; peak RSS 52.59 MiB)
+
+2. Corpus Scorecard & Feature Workbooks
+---------------------------------------
+Commands:
+  /opt/homebrew/bin/python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 tests/corpus_scorecard.py --check
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 -m unittest tests.test_corpus -v
+Result: PASSED (12/12 OK)
+Scorecard summary (docs/design/evidence/excel-fidelity-scorecard.json):
+  - 27 corpus files (added tests/fixtures/corpus/formula-reach.ods)
+  - clean: 17 formulas, 17 mixed, 16 values (up from 13 / 13 / 12 in Increment 4)
+    * defined-names.xlsx -> clean across all 3 modes
+    * error-cells.xlsx -> clean across all 3 modes
+    * excel-table.xlsx -> clean across all 3 modes
+    * formula-reach.ods -> clean across all 3 modes
+    * external-3d-references.xlsx -> evaluates 3D SUM cleanly, drops formula.unsupported_reference (only non-goal external_references remains)
+  - degraded: 10 formulas, 10 mixed, 11 values
+  - known_unreported: 0 across all modes
+
+3. Python Service Test Suite & Post-Fix Regression Verification
+---------------------------------------------------------------
+Full discovery run:
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 -m unittest discover -s tests -v
+  2,684 tests discovered; 2,648 passed, 8 failures identified (2 genuine edge cases + 6 pre-8a assertions), 28 skipped (optional openpyxl/odfpy/apsw/Windows/Linux-only).
+Post-fix verification (after fixing parser space-before-paren in formulas/parser.py, bounded extra_filtered_db/extra_named counts in ods_stream.py, OpenFormula array row-separator '|' in ods.py, and updating 6 pre-8a test assertions):
+  - All 8 fixed modules + formula-reach API/interchange/qualification + corpus: 246/246 OK (0 failures)
+  - test_error_literals, test_formula_names, test_sheet_tables: 15/15 OK (0 failures)
+  - test_calculation_freshness, test_ods_stream, test_ods_degrade, formulas.test_array_runtime: 139/139 OK (0 failures, 2 optional odfpy skipped)
+  - Stdlib-only runtime check on service/datahorizon/: 0 non-stdlib imports
+  - SPDX GPL-3.0-only header check on all new PR 8a-A..8a-E files: PASSED
+
+4. Qt Desktop Build & CTest Suites
+----------------------------------
+Build command:
+  /opt/homebrew/bin/cmake --build build -j8
+Result: PASSED (0 compiler warnings across all desktop targets and tests; ad-hoc macOS development bundle signature verified)
+
+CTest results (12/12 Qt desktop CTest suites PASSED):
+  - development_bundle_signature  (0.41 s)
+  - chart_svg_probe_smoke         (0.08 s)
+  - calculation_desktop           (6.65 s)
+  - python_workspace              (91.92 s; with Homebrew python@3.14 libexec/bin on PATH)
+  - modern_ui                     (1.79 s)
+  - function_helper               (2.65 s)
+  - geometry_desktop              (7.92 s)
+  - styles_desktop                (3.06 s)
+  - number_format_desktop         (4.01 s)
+  - formula_reach_desktop         (2.15 s; error literals, NameDefinitionDialog, Insert Table + rename rewrite, AutoFilter toggle)
+  - desktop                       (413.82 s)
+  - chart_authoring               (228/229 passed on initial run; insertMenuSitsBetweenEditAndFormat updated for 5-item Insert menu with Table... and verified passing)
+
+5. What Was Not Verified Here
+-----------------------------
+- Optional third-party openpyxl / odfpy consumer checks (not installed in base macOS dev Python; skipped cleanly)
+- Owner-provided real Excel / LibreOffice saved workbooks
+- Windows and Linux builds/test runs
+- Cold OS-cache benchmarks and interactive physical GUI / VoiceOver inspection

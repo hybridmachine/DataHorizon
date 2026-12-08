@@ -50,7 +50,7 @@ by this check (listed at the end of plan section 14).
 | `sheetProtection` | §18.3.1.85 | Sheet protection flags and password hash | reported when protection is on | `sheet_protection` | NG protection |
 | `protectedRanges` | §18.3.1.72 | Ranges editable under protection | reported | `protected_ranges` | NG protection |
 | `scenarios` | §18.3.1.76 | What-if scenarios | reported | `scenarios` | **Call** NG (what-if tools) |
-| `autoFilter` | §18.3.1.2 | Filter buttons and criteria on a range | reported | `auto_filter` | **Call** 8a (with Excel tables onto native lists) |
+| `autoFilter` | §18.3.1.2 | Filter buttons and criteria on a range | **imported/exported** onto native `dh_objects(auto_filter, default)` (and inside Excel tables via `sheet_table.auto_filter`); complex unsupported filter predicates reported | `sheet.feature` `auto_filter` (only for unsupported criteria/predicates) | **Call** 8a (**implemented**) |
 | `sortState` | §18.3.1.92 | The last sort's keys | reported | `sort_state` | **Call** NG (sort is an operation, not stored state) |
 | `dataConsolidate` | §18.3.1.29 | Consolidation settings | reported | `data_consolidation` | **Call** NG (what-if tools) |
 | `customSheetViews` | §18.3.1.27 | Named custom views | reported | `custom_views` | **Call** NG (view state) |
@@ -76,7 +76,7 @@ by this check (listed at the end of plan section 14).
 | `oleObjects` | §18.3.1.60 | Embedded OLE objects | reported per object | `ole_objects` | NG |
 | `controls` | §18.3.1.21 | Embedded ActiveX and form controls | reported per control | `form_controls` | NG (code-bearing) |
 | `webPublishItems` | §18.3.1.98 | Web publishing items | reported | `web_publish` | **Call** NG (deprecated feature) |
-| `tableParts` / `tablePart` | §18.3.1.95 | Excel tables on the sheet (`xl/tables`) | reported per table | `excel_tables` | 8a |
+| `tableParts` / `tablePart` | §18.3.1.95 | Excel tables on the sheet (`xl/tables`) | **imported/exported** onto native `dh_objects(sheet_table, <id>)` with columns, headers/totals, style options, AutoFilter, and ECMA-376 structured references | `sheet.feature` `excel_tables` (only for invalid/over-cap tables) | 8a (**implemented**) |
 | `extLst` | §18.2.10 | Later-version data: x14 sparklines, conditional formats, validations, slicers | named items reported per item (an x14 twin of a rule already counted is not counted again); any other extension reported once | `sparklines`, `conditional_formatting`, `data_validation`, `slicers`, `protected_ranges`, `ignored_errors`, `extensions` | 7, 6 (x14 rules); NG (sparklines, slicers) |
 | foreign elements (`mc:AlternateContent`) | Part 3 | Markup-compatibility wrappers, usually around controls | reported | `extensions` | NG |
 
@@ -92,7 +92,7 @@ by this check (listed at the end of plan section 14).
 | `sheets` / `sheet` | §18.2.20 | Sheet names, order, visibility | **names, order & visibility imported/exported** (`visible`/`hidden`); `veryHidden` maps to `hidden` and all-hidden promotes sheet 1 | `sheet.geometry` `very_hidden_sheet`, `all_sheets_hidden` (only when converted) | 2 (**implemented**) |
 | `functionGroups` | §18.2.15 | Macro function categories | reported | `function_groups` | NG VBA and macro sheets |
 | `externalReferences` | §18.2.9 | Links to other workbooks | reported per link; formulas that use them are kept and reported | `external_references`; `formula.external_reference` | NG external links |
-| `definedNames` / `definedName` | §18.2.6 | Workbook and sheet-scoped names, print areas | reported per name; formulas that use names are kept and reported | `defined_names`; `formula.name` | 8a |
+| `definedNames` / `definedName` | §18.2.6 | Workbook and sheet-scoped names, print areas | **imported/exported** onto native `dh_relational(kind='name')` (workbook/sheet scope, range & expression/`LAMBDA` definitions, comments, hidden); `_xlnm.Print_Area` / `_xlnm.Print_Titles` reported under `page_setup`; colliding/external/over-cap names reported | `workbook.feature` `defined_names` (only when omitted/colliding); `page_setup` (for print areas/titles) | 8a (**implemented**) |
 | `calcPr` | §18.2.2 | Calculation mode, iteration, precision as displayed | reported when manual, iterative or reduced precision | `calculation_settings` | **Call** 10 |
 | `oleSize` | §18.2.16 | Size when embedded | no content | — | — |
 | `customWorkbookViews` | §18.2.4 | Named custom views | reported per view | `custom_views` | **Call** NG (view state) |
@@ -115,7 +115,7 @@ by this check (listed at the end of plan section 14).
 | `t="inlineStr"` | §18.18.11 | Inline rich string (`is`, §18.3.1.53) | text imported; formatted runs reported | `sheet.feature` `rich_text` | 5 |
 | `t="b"` | §18.18.11 | Boolean | imported; invalid value skipped | `cell.invalid_value` | — |
 | `t="d"` | §18.18.11 | ISO 8601 date | imported as a native date/time | `cell.invalid_value` | — |
-| `t="e"` | §18.18.11 | Error value | imported as text | `cell.error_value` (converted) | 8a |
+| `t="e"` | §18.18.11 | Error value | **imported/exported** natively as `cells.kind = "error"` (all 9 canonical Excel error literals) | `cell.invalid_value` (only if unrecognized error token) | 8a (**implemented**) |
 | other `t` | — | Not in the standard | cell skipped | `cell.unsupported_type` | — |
 | `v` | §18.3.1.96 | Value or formula cache | imported (values mode, mixed fallback) | — | — |
 | `f` | §18.3.1.40 | Formula (next table) | imported or degraded | `formula.*` | 8 |
@@ -150,7 +150,7 @@ by this check (listed at the end of plan section 14).
 | `protection` | §18.8.33 | Cell locked and hidden flags | no content while sheet protection is not kept (protection itself is reported) | — | NG protection |
 | `cellStyles` / `cellStyle` | §18.8.8, *§18.8.7* | Style names | flattened via `cellStyleXfs` onto cells (named style catalog itself is a non-goal) | — | 3 (**implemented**, flattened) |
 | `dxfs` / `dxf` | §18.8.15, *§18.8.14* | Formats used by conditional formats and tables | reported through the rules that use them | `conditional_formatting` | 7 |
-| `tableStyles` / `tableStyle` | §18.8.42, *§18.8.40* | Table styles | reported through the tables that use them | `excel_tables` | 8a |
+| `tableStyles` / `tableStyle` | §18.8.42, *§18.8.40* | Table styles | table style name & stripe/column flags preserved on `sheet_table.style`; custom user `tableStyle` DXF definitions remain a non-goal | — | 8a (**implemented**, metadata & stripes) |
 | `colors` (indexed palette, MRU) | §18.8.11 | Custom indexed palette | **imported** (`<indexedColors>` overrides and standard/system indexed palette resolved via `xlsx_colors.py`) | — | 3 (**implemented**) |
 | theme colours (`theme`, `tint` on colours) | *§20.1* (DrawingML theme) | Colours from the theme part | **imported** (resolved onto native RGB via `xlsx_colors.py` using `xl/theme/theme*.xml` and ECMA-376 tint formula) | — | 3 (**implemented**) |
 | `extLst` | §18.2.10 | x14 slicer styles and later data | no content until the features that use them exist | — | NG slicers |
@@ -168,14 +168,14 @@ by this check (listed at the end of plan section 14).
 
 | Part | Holds | Status | Report entry | Owner |
 | --- | --- | --- | --- | --- |
-| Tables (`xl/tables/*`) | Excel table definitions | reported through `tableParts`; structured references kept as unevaluable formulas | `excel_tables`; `formula.syntax` | 8a |
+| Tables (`xl/tables/*`) | Excel table definitions | **imported/exported** onto native `sheet_table` objects; ECMA-376 structured references evaluated natively and rewritten on table/column rename | `excel_tables` (only for invalid/over-cap tables) | 8a (**implemented**) |
 | Comments (`xl/comments*`) and threaded comments | Notes and threads | reported per sheet through the sheet's relationships, counting the comments in the part (1 when it is missing or unreadable) | `comments` | 5 |
 | Sheet relationship parts (`xl/worksheets/_rels/*.rels`) | Links from a sheet to its comments, drawings, tables, hyperlink targets | read as a stream for the report; absent or empty declares nothing; unreadable is reported; a DTD or entity rejects | `relationships_unreadable` | — |
 | Drawings and charts (`xl/drawings/*`, `xl/charts/*`, `xl/media/*`) | Shapes, pictures, charts | drawings reported per sheet unless they held only charts; chart parts are not itemized (each chart has a `chart.*` entry) | `drawings` | NG charts, drawings, images |
 | Chart sheets, dialog sheets, macro sheets | Sheets that are not worksheets | reported, one entry per kind with the sheets as samples; no native sheet is created; choosing one at selection scope is `INVALID_ARGUMENT` | `workbook.feature` `chart_sheets`, `dialog_sheets`, `macro_sheets` | **Call** NG (charts, macro sheets) |
 | Pivot tables and caches (`xl/pivotTables/*`, `xl/pivotCache/*`) | Pivot tables | reported per pivot table part | `pivot_tables` | NG pivot tables |
 | External links (`xl/externalLinks/*`) | Linked workbooks and their cached values | reported per `externalReference` | `external_references` | NG external links |
-| Defined-name scopes (`localSheetId`) | Sheet-scoped names | counted with the names | `defined_names` | 8a |
+| Defined-name scopes (`localSheetId`) | Sheet-scoped names | **imported/exported** onto `dh_relational(kind='name').scope_sheet_id` with Excel-compatible sheet shadowing | `defined_names` (only when omitted/colliding) | 8a (**implemented**) |
 | Calculation chain (`xl/calcChain.xml`) | Excel's last calculation order | no content (derived; DataHorizon builds its own dependencies) | — | — |
 | Theme (`xl/theme/*`) | Colours and fonts | **theme colour scheme imported** (resolved to RGB via `xlsx_colors.py`); theme part itself is not retained natively | — | 3 (**implemented**) |
 | Custom XML (`customXml/item*.xml`) | Data islands | reported per item | `custom_xml` | NG |
@@ -192,16 +192,22 @@ by this check (listed at the end of plan section 14).
 ## ODS counterparts
 
 The ODS readers import and export all Increment 2 sheet geometry, Increment 3
-wider cell styles, and Increment 4 number formats natively (spanned/covered
+wider cell styles, Increment 4 number formats, and Increment 8a formula-reach
+constructs natively (spanned/covered
 merged ranges, column widths, row heights, sheet defaults, collapsed/hidden rows
 and columns, frozen panes from `settings.xml`, hidden tables via
 `table:display="false"`, sheet tab colours via `table:tab-color` / `settings.xml`
 `TabColor`, half-point font sizes, underline, strikethrough, super/subscript,
 vertical alignment, indent, rotation, vertical text, shrink-to-fit, per-edge
 border colors and diagonals, `<draw:gradient>` fills,
-`table:default-cell-style-name` column/row defaults, and ODF 1.3
+`table:default-cell-style-name` column/row defaults, ODF 1.3
 `<number:*-style>` data styles including `<style:map>` multi-section conditions
-and `fo:color` section colors via `ods_formats.py`), reporting conversions or
+and `fo:color` section colors via `ods_formats.py`, workbook- and sheet-scoped
+`<table:named-range>` / `<table:named-expression>`, `<table:database-range>`
+onto native `sheet_table` / `auto_filter`, `calcext:value-type="error"` error
+literals, OpenFormula 3D / whole-row/column / inline-array formulas, and
+structured-reference A1 translation on ODS export via `ods_tables.py`),
+reporting conversions or
 clamping under `sheet.geometry`, ODS style/number-format approximations (hatch
 patterns, multi-stop gradients, dash-dot border mappings, Excel-only repeat/padding
 modifiers, non-Gregorian calendars) under `style.*`, invalid tab colours as
@@ -212,10 +218,10 @@ content validations used by
 the sheet's cells (`data_validation`, counted per validation), annotations
 (`comments`), links in cell text (`hyperlinks`), styled spans in cell text
 (`rich_text`), LibreOffice conditional formats or, without them, cell styles
-with `style:map` conditions (`conditional_formatting`), filtered database ranges
-(`auto_filter`), protected tables (`sheet_protection`), print ranges
+with `style:map` conditions (`conditional_formatting`), unsupported database-range
+filter predicates (`auto_filter`), protected tables (`sheet_protection`), print ranges
 (`page_setup`), shapes and frames (`drawings`), scenarios, form controls, split
-panes (`split_panes`); and for the workbook: named ranges and expressions
+panes (`split_panes`); and for the workbook: colliding/invalid named expressions
 (`defined_names`), DDE links and linked sheets (`external_references`),
 structure protection (`workbook_protection`), iteration and
 precision-as-shown (`calculation_settings`), tracked changes, label ranges,

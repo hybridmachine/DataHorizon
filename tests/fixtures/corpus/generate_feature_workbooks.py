@@ -386,6 +386,41 @@ def ods_wider_styles():
     return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
 
 
+def ods_formula_reach():
+    rows_ = (
+        '<table:table-row>' + ods_text("Item") + ods_text("Amount") + '</table:table-row>'
+        '<table:table-row>' + ods_text("Pens") + '<table:table-cell office:value-type="float" office:value="10"><text:p>10</text:p></table:table-cell></table:table-row>'
+        '<table:table-row>' + ods_text("Ink") + '<table:table-cell office:value-type="float" office:value="20"><text:p>20</text:p></table:table-cell></table:table-row>'
+        '<table:table-row>'
+        '<table:table-cell office:value-type="string" calcext:value-type="error" office:string-value="#N/A"><text:p>#N/A</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="float" office:value="99" table:formula="of:=IFERROR([.A4];99)"><text:p>99</text:p></table:table-cell>'
+        '</table:table-row>'
+        '<table:table-row>'
+        '<table:table-cell office:value-type="float" office:value="30" table:formula="of:=SUM(Amounts)"><text:p>30</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="float" office:value="6" table:formula="of:=SUM(Amounts)*TaxRate"><text:p>6</text:p></table:table-cell>'
+        '</table:table-row>'
+    )
+    named = (
+        '<table:named-expressions>'
+        '<table:named-range table:name="Amounts" table:base-cell-address="$Data.$A$1" table:cell-range-address="$Data.$B$2:$Data.$B$3"/>'
+        '<table:named-expression table:name="TaxRate" table:base-cell-address="$Data.$A$1" table:expression="of:=0.2"/>'
+        '</table:named-expressions>'
+    )
+    db_ranges = (
+        '<table:database-ranges>'
+        '<table:database-range table:name="Sales" table:target-range-address="$Data.$A$1:$Data.$B$3" table:display-filter-buttons="true"/>'
+        '</table:database-ranges>'
+    )
+    content = (
+        f'<office:document-content {ods_builder.NAMESPACES}>'
+        f'<office:body><office:spreadsheet>'
+        f'<table:table table:name="Data">{rows_}</table:table>'
+        f'{named}{db_ranges}'
+        f'</office:spreadsheet></office:body></office:document-content>'
+    )
+    return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
+
+
 FILES = {
     "merged-cells.xlsx": merged_cells, "layout-hidden-frozen.xlsx": layout, "number-formats.xlsx": number_formats,
     "conditional-formatting.xlsx": conditional_formatting, "data-validation.xlsx": data_validation,
@@ -395,7 +430,7 @@ FILES = {
     "external-3d-references.xlsx": external_and_3d_references, "chart-sheet.xlsx": chart_sheet,
     "wider-styles.xlsx": wider_styles,
     "merged-cells.ods": ods_merged, "number-format.ods": ods_number_format, "data-validation.ods": ods_validation,
-    "wider-styles.ods": ods_wider_styles}
+    "wider-styles.ods": ods_wider_styles, "formula-reach.ods": ods_formula_reach}
 
 
 def main(argv=None):
