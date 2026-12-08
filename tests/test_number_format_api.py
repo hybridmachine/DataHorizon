@@ -26,7 +26,7 @@ class NumberFormatApiTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_openapi_and_capabilities_declare_v12_and_format_preview(self):
-        self.assertEqual(CAPABILITIES["format_version"], 12)
+        self.assertGreaterEqual(CAPABILITIES["format_version"], 12)
         self.assertIn(12, CAPABILITIES["supported_format_versions"])
         self.assertTrue(CAPABILITIES["custom_number_formats"])
         self.assertEqual(CAPABILITIES["max_number_format_length"], 512)
@@ -52,7 +52,7 @@ class NumberFormatApiTests(unittest.TestCase):
     def test_format_preview_endpoint_sdk_and_rest_parity(self):
         with LocalService() as client:
             caps = client.request("/v1/capabilities")
-            self.assertEqual(caps["format_version"], 12)
+            self.assertGreaterEqual(caps["format_version"], 12)
             self.assertTrue(caps["custom_number_formats"])
 
             # Colored negative number

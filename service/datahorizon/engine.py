@@ -4160,8 +4160,8 @@ class Workbook(CellReader):
     def _list_rows(self, sheet, args, calc, deadline):
         r1, c1, r2, c2 = rectangle(args)
         criteria, keys = args.get("filters", []), args.get("sort", [])
-        require(isinstance(criteria, list) and len(criteria) <= 8 and isinstance(keys, list) and len(keys) <= 8,
-                "INVALID_ARGUMENT", "At most eight filters and sort keys are supported")
+        require(isinstance(criteria, list) and len(criteria) <= 64 and isinstance(keys, list) and len(keys) <= 8,
+                "INVALID_ARGUMENT", "At most 64 filters and eight sort keys are supported")
         require(all(isinstance(item,dict) for item in criteria+keys),"INVALID_ARGUMENT","Each filter and sort key must be an object")
         for criterion in criteria:
             integer(criterion.get("col"), c1, c2, "filter column")
@@ -4213,6 +4213,10 @@ class Workbook(CellReader):
                     ">": lambda: left > right, "<": lambda: left < right,
                     ">=": lambda: left >= right, "<=": lambda: left <= right}[op]()
 
+        if args.get("_empty_table_rows"):
+            out_rows = [r1] if args.get("header") else []
+            return {"rows": out_rows, "matching": 0, "total": 0, "state": self.state(),
+                    "scope": [r1, c1, r2, c2], "semantics": "presentation_only; edits target original row coordinates"}
         for row in range(first, r2+1):
             require(time.monotonic()<=deadline,"TIMEOUT","List evaluation exceeded its time budget")
             if all(accepts(row, criterion) for criterion in criteria):
@@ -4243,22 +4247,71 @@ class Workbook(CellReader):
         return {"rows": rows, "matching": count, "total": max(0, r2-first+1), "state": self.state(),
                 "scope": [r1, c1, r2, c2], "semantics": "presentation_only; edits target original row coordinates"}
 
+    def _resolve_list_args(self, sheet, args):
+        """Resolve optional ``table_id`` or ``auto_filter=True`` onto explicit list coordinates and defaults."""
+        has_af = "auto_filter" in args
+        af_flag = boolean(args["auto_filter"], "auto_filter") if has_af else False
+        if "table_id" in args:
+            require(isinstance(args["table_id"], str) and bool(args["table_id"]), "INVALID_ARGUMENT", "table_id must be a non-empty UUID string")
+            require(not af_flag, "INVALID_ARGUMENT", "Specify either table_id or auto_filter, not both")
+            for conflict in ("r1", "c1", "r2", "c2", "header"):
+                require(conflict not in args, "INVALID_ARGUMENT", f"Cannot combine {conflict} with table_id")
+            from . import sheet_tables
+            found = next(((s, p) for s, tid, p in sheet_tables.tables(self.db) if tid == args["table_id"]), None)
+            require(found is not None, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
+            tsid, tbl = found
+            if "sheet" in args and args["sheet"] is not None:
+                require(self.sheet(args["sheet"]) == tsid, "INVALID_ARGUMENT", "table_id does not belong to the specified sheet")
+            has_header = bool(tbl.get("header_row", True))
+            data_r2 = tbl["r2"] - (1 if tbl.get("totals_row", False) else 0)
+            empty_table = data_r2 < (tbl["r1"] + int(has_header))
+            resolved = {
+                "r1": tbl["r1"], "c1": tbl["c1"], "r2": max(tbl["r1"], data_r2), "c2": tbl["c2"],
+                "header": has_header,
+                "filters": args["filters"] if "filters" in args else list(tbl.get("filters", ())),
+                **({"_empty_table_rows": True} if empty_table else {}),
+                **{k: v for k, v in args.items() if k not in ("table_id", "auto_filter", "filters", "r1", "c1", "r2", "c2", "header", "sheet")},
+            }
+            return tsid, resolved
+        if af_flag:
+            for conflict in ("r1", "c1", "r2", "c2"):
+                require(conflict not in args, "INVALID_ARGUMENT", f"Cannot combine {conflict} with auto_filter")
+            from . import sheet_tables
+            sid = self.sheet(sheet)
+            found = sheet_tables.auto_filters(self.db, sid)
+            require(bool(found), "AUTO_FILTER_NOT_FOUND", "Sheet has no standalone AutoFilter", 404)
+            af = found[0][1]
+            resolved = {
+                "r1": af["r1"], "c1": af["c1"], "r2": af["r2"], "c2": af["c2"],
+                "header": args.get("header", True),
+                "filters": args["filters"] if "filters" in args else list(af.get("filters", ())),
+                **{k: v for k, v in args.items() if k not in ("table_id", "auto_filter", "filters", "r1", "c1", "r2", "c2", "header", "sheet")},
+            }
+            return sid, resolved
+        return self.sheet(sheet), args
+
     def list_view(self, sheet, args, *, cancel_event=None):
         """An explicit list is a presentation projection over stable source rows."""
         from .calculation_wait import wait_and_pin
 
-        r1, c1, r2, c2 = rectangle(args)
         deadline = time.monotonic() + 2
+        resolved_box = {}
+        def _scope(b):
+            sid, resolved = b._resolve_list_args(sheet, args)
+            r1, c1, r2, c2 = rectangle(resolved)
+            resolved_box["sid"] = sid
+            resolved_box["args"] = resolved
+            return [(sid, r1, c1, r2, c2)]
         try:
             with wait_and_pin(
                 self,
-                lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+                _scope,
                 deadline=deadline,
                 cancel_event=cancel_event,
             ) as calc:
                 read_deadline = max(deadline, time.monotonic() + 2)
                 with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
-                    return self._list_rows(self.sheet(sheet), args, calc, read_deadline)
+                    return self._list_rows(resolved_box["sid"], resolved_box["args"], calc, read_deadline)
         except FormulaError as error:
             raise EngineError("CALCULATION_ERROR", f"List evaluation blocked: {error}") from error
 
@@ -4266,31 +4319,40 @@ class Workbook(CellReader):
         """Evaluate criteria and read displayed values in the same input snapshot."""
         from .calculation_wait import wait_and_pin
 
-        r1,c1,r2,c2=rectangle(args)
         expected=args.get("expected_state")
         require(isinstance(expected,str) and bool(expected),"INVALID_ARGUMENT","List values require expected_state")
-        excluded=[]
-        for name,lower,upper in (("exclude_rows",r1,r2),("exclude_columns",c1,c2)):
-            items=args.get(name,[])
-            require(isinstance(items,list) and len(items)<=1024,"LIMIT","At most 1,024 excluded sections per axis")
-            excluded.append({integer(item,lower,upper,name) for item in items})
-        left=integer(args.get("select_c1",c1),c1,c2,"select_c1")
-        right=integer(args.get("select_c2",c2),left,c2,"select_c2")
         deadline=time.monotonic()+2
+        resolved_box = {}
+        def _scope(b):
+            sid, resolved = b._resolve_list_args(sheet, args)
+            r1, c1, r2, c2 = rectangle(resolved)
+            resolved_box["sid"] = sid
+            resolved_box["args"] = resolved
+            resolved_box["rect"] = (r1, c1, r2, c2)
+            return [(sid, r1, c1, r2, c2)]
         try:
             with wait_and_pin(
                 self,
-                lambda b: [(b.sheet(sheet), r1, c1, r2, c2)],
+                _scope,
                 deadline=deadline,
                 expected_state=expected,
                 cancel_event=cancel_event,
                 stale_message="List inputs changed; refresh and review again",
             ) as calc:
+                sid = resolved_box["sid"]
+                resolved = resolved_box["args"]
+                r1, c1, r2, c2 = resolved_box["rect"]
+                excluded=[]
+                for name,lower,upper in (("exclude_rows",r1,r2),("exclude_columns",c1,c2)):
+                    items=resolved.get(name,[])
+                    require(isinstance(items,list) and len(items)<=1024,"LIMIT","At most 1,024 excluded sections per axis")
+                    excluded.append({integer(item,lower,upper,name) for item in items})
+                left=integer(resolved.get("select_c1",c1),c1,c2,"select_c1")
+                right=integer(resolved.get("select_c2",c2),left,c2,"select_c2")
                 read_deadline = max(deadline, time.monotonic() + 2)
                 with sql_deadline(self.db, read_deadline, cancel_event=cancel_event):
-                    sid=self.sheet(sheet)
                     calc.ensure_spills(sid)
-                    result=self._list_rows(sid,args,calc,read_deadline)
+                    result=self._list_rows(sid,resolved,calc,read_deadline)
                     available=result.pop("rows")
                     first=integer(args.get("view_r1",1),1,max(1,len(available)),"view_r1")
                     last=integer(args.get("view_r2",len(available)),first if available else 0,len(available) if available else 0,"view_r2")

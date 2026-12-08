@@ -338,11 +338,13 @@ def read(book, args):
             sid = book.sheet(args["sheet"]) if "sheet" in args and args["sheet"] is not None else None
             found_tables = [describe_table(book.db, s, p) for s, _, p in tables(book.db, sid)]
             if "table_id" in args:
+                require(isinstance(args["table_id"], str) and bool(args["table_id"]), "INVALID_ARGUMENT", "table_id must be a UUID string")
                 found_tables = [t for t in found_tables if t["id"] == args["table_id"]]
-                require(found_tables, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
-            elif "name" in args:
-                needle = str(args["name"]).lower()
+            if "name" in args:
+                require(isinstance(args["name"], str) and bool(args["name"]), "INVALID_ARGUMENT", "name must be a non-empty string")
+                needle = args["name"].lower()
                 found_tables = [t for t in found_tables if t["name"].lower() == needle]
+            if "table_id" in args or "name" in args:
                 require(found_tables, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
             found_filters = [describe_auto_filter(book.db, s, p) for s, p in auto_filters(book.db, sid)]
             return dict(state=book.state(), tables=found_tables, auto_filters=found_filters)
@@ -949,15 +951,22 @@ def mutate(book, request):
         require(not (set(request) - {"action", "sheet", "operation_id", "expected_state", "label", "table_id", "name"}),
                 "INVALID_ARGUMENT", "Unsupported sheet_table_delete field")
         all_existing = tables(book.db)
-        target = None
-        if "table_id" in request:
-            target = next(((s, i, p) for s, i, p in all_existing if i == request["table_id"]), None)
-        elif "name" in request and isinstance(request["name"], str):
+        has_id = "table_id" in request
+        has_name = "name" in request
+        require(has_id or has_name, "INVALID_ARGUMENT", "Specify table_id or name to delete")
+        matches = list(all_existing)
+        if has_id:
+            require(isinstance(request["table_id"], str) and bool(request["table_id"]), "INVALID_ARGUMENT", "table_id must be a UUID string")
+            matches = [entry for entry in matches if entry[1] == request["table_id"]]
+        if has_name:
+            require(isinstance(request["name"], str) and bool(request["name"]), "INVALID_ARGUMENT", "name must be a non-empty string")
             needle = request["name"].lower()
-            target = next(((s, i, p) for s, i, p in all_existing if p["name"].lower() == needle), None)
-        else:
-            require(False, "INVALID_ARGUMENT", "Specify table_id or name to delete")
+            matches = [entry for entry in matches if entry[2]["name"].lower() == needle]
+        target = matches[0] if matches else None
         require(target is not None, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
+        if "sheet" in request and request["sheet"] is not None:
+            require(book.sheet(request["sheet"]) == target[0], "INVALID_ARGUMENT",
+                    "Sheet table does not belong to the specified sheet")
         geometry.store_object(book, SHEET_TABLE_NAMESPACE, target[0], target[1], None, require_v10=False)
         book._catalog_changed = True
         return {"table_id": target[1]}

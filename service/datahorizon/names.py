@@ -359,12 +359,15 @@ def _check_table_name_collision(book, ident, scope_sheet_id):
 
 
 def mutate(book, request):
-    allowed = {
-        "action", "sheet", "operation_id", "expected_state", "label", "name_id", "name", "reference",
-        "kind", "formula", "scope_sheet", "hidden", "comment", "base_sheet", "base_row", "base_col",
-    }
-    require(not set(request) - allowed, "INVALID_ARGUMENT", "Unsupported name operation field")
     action = request["action"]
+    if action == "name_delete":
+        allowed = {"action", "sheet", "operation_id", "expected_state", "label", "name_id"}
+    else:
+        allowed = {
+            "action", "sheet", "operation_id", "expected_state", "label", "name_id", "name", "reference",
+            "kind", "formula", "scope_sheet", "hidden", "comment", "base_sheet", "base_row", "base_col",
+        }
+    require(not set(request) - allowed, "INVALID_ARGUMENT", "Unsupported name operation field")
     current = names(book.db)
     before = None
     if "name_id" in request:
@@ -481,12 +484,14 @@ def mutate(book, request):
                     payload["base_sheet_id"] = book.sheet(request["base_sheet"])
             elif before is not None and before.get("base_sheet_id") is not None:
                 payload["base_sheet_id"] = before["base_sheet_id"]
-            if "base_row" in request and request["base_row"] is not None:
-                payload["base_row"] = integer(request["base_row"], 1, MAX_ROWS, "base_row")
+            if "base_row" in request:
+                if request["base_row"] is not None:
+                    payload["base_row"] = integer(request["base_row"], 1, MAX_ROWS, "base_row")
             elif before is not None and "base_row" in before:
                 payload["base_row"] = before["base_row"]
-            if "base_col" in request and request["base_col"] is not None:
-                payload["base_col"] = integer(request["base_col"], 1, MAX_COLS, "base_col")
+            if "base_col" in request:
+                if request["base_col"] is not None:
+                    payload["base_col"] = integer(request["base_col"], 1, MAX_COLS, "base_col")
             elif before is not None and "base_col" in before:
                 payload["base_col"] = before["base_col"]
             if hidden:
