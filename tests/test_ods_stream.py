@@ -378,8 +378,7 @@ class StreamingReaderTests(unittest.TestCase):
                   '<style:style style:name="ce1" style:family="table-cell" style:data-style-name="N99"/>')
         sink, report = self.assert_agree(workbook_bytes({'S': row(cell('true', 'boolean', style='ce1'))}, styles=styles), 'formulas')
         self.assertEqual(len(sink.sheets[0][1]), 1)
-        self.assertEqual([e['detail'] for e in report.entries()],
-                         ['Unsupported ODS number/date/currency display formats are omitted; typed values are retained.'])
+        self.assertEqual(report.entries(), [])
 
     def test_an_undefined_cell_or_parent_style_is_reported_and_the_cell_is_kept(self):
         styles = '<style:style style:name="ce1" style:family="table-cell" style:parent-style-name="Default"><style:text-properties fo:font-weight="bold"/></style:style>'
@@ -895,7 +894,7 @@ class LargeOdsServiceTests(unittest.TestCase):
         route = spec['paths']['/v1/import/ods/jobs']['post']['requestBody']['content']['application/json']['schema']
         self.assertEqual(route, {'$ref': '#/components/schemas/OdsPreparationRequest'})
         self.assertEqual([item['$ref'].rsplit('/', 1)[-1] for item in schemas['OdsPreparationRequest']['oneOf']],
-                         ['SpreadsheetPreparation', 'OdsUploadPreparation', 'OdsPathPreparation'])
+                         ['OdsInlinePreparation', 'OdsUploadPreparation', 'OdsPathPreparation'])
         export = spec['paths']['/v1/workbooks/{workbook}/export/ods/jobs']['post']
         self.assertEqual(export['requestBody']['content']['application/json']['schema'], {'$ref': '#/components/schemas/OdsExportJobRequest'})
         download = spec['paths']['/v1/exports/{export}']['get']['responses']['200']

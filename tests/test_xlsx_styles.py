@@ -44,7 +44,7 @@ class XlsxStyleTests(unittest.TestCase):
         <borders><border><bottom style="double"/></border></borders><cellXfs><xf numFmtId="14" fontId="0" fillId="0" borderId="0"><alignment horizontal="justify" textRotation="90"/></xf></cellXfs></styleSheet>'''
         result=preview(styled_fixture('<c r="A1"><v>45200</v></c>',styles))
         self.assertTrue(result["can_import"])
-        self.assertEqual(result["cells"][0]["style"],{"format":"date_iso","background":"#c0504d","border_bottom":"double","align":"justify","rotation":90})
+        self.assertEqual(result["cells"][0]["style"],{"format":"custom","number_format":"mm-dd-yy","background":"#c0504d","border_bottom":"double","align":"justify","rotation":90})
         self.assertEqual(result["cells"][0]["kind"],"date")
         # A cell style index past the end of cellXfs is read as unstyled and reported; one that is not a number rejects.
         result=preview(styled_fixture('<c r="A1" s="99"><v>7</v></c>',styles))

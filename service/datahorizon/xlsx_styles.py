@@ -15,9 +15,17 @@ from .borders import (
 )
 from .conversion_report import ConversionReport
 from .engine import EngineError, encoded, require, validate_style
-from .formats import number_format_code, simple_number_style
+from .format_codes import (
+    BUILTIN_CODE_TO_ID,
+    BUILTIN_NUM_FMTS,
+    FormatCodeError,
+    LOCALE_DEPENDENT_BUILTIN_IDS,
+    parse_format_code,
+)
+from .formats import exact_named_number_style, number_format_code
 from .interchange import R, S, TRANSITIONAL, node, read_xml
 from .styles import (
+    MAX_NUMBER_FORMAT_LENGTH,
     OOXML_TO_PATTERN,
     PATTERN_TO_OOXML,
     normalize_style,
@@ -33,13 +41,7 @@ UNDEFINED_XF = "A cell style index that the stylesheet does not define is ignore
 UNDEFINED_STYLE_XF = "A named style index (xfId) that cellStyleXfs does not define is ignored; direct formatting is mapped."
 MAX_IMPORT_TABLE_ENTRIES = 65_536
 MAX_STYLES = 64_000  # Excel's 64,000 cell-format ceiling (measured in PR 3E)
-
-_BUILTINS = {
-    "0": "General", "1": "0", "2": "0.00", "3": "#,##0", "4": "#,##0.00",
-    "9": "0%", "10": "0.00%",
-    "14": "mm-dd-yy", "15": "d-mmm-yy", "16": "d-mmm", "17": "mmm-yy",
-    "18": "h:mm AM/PM", "19": "h:mm:ss AM/PM", "20": "h:mm", "21": "h:mm:ss", "22": "m/d/yy h:mm",
-}
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _OOXML_TO_ALIGN = {
     "left": "left",
@@ -220,6 +222,31 @@ class XlsxStyles:
         self.cache[index] = result = self._resolve(index)
         self.recorded[index] = self._current
         return result
+
+    def peek_style(self, index="0"):
+        """Resolve an xf index without emitting conversion report entries."""
+        if not self.xfs:
+            return {}
+        if not (isinstance(index, str) and re.fullmatch(r"[0-9]{1,8}", index) and int(index) < len(self.xfs)):
+            return {}
+        if index in self.cache:
+            return self.cache[index]
+        from .conversion_report import ConversionReport
+        saved_where = getattr(self, "_where", (None, None))
+        saved_current = getattr(self, "_current", [])
+        saved_report = self.report
+        self.report = ConversionReport()
+        self._where = (None, None)
+        self._current = []
+        try:
+            result = self._resolve(index)
+            self.cache[index] = result
+            self.recorded[index] = self._current
+            return result
+        finally:
+            self.report = saved_report
+            self._where = saved_where
+            self._current = saved_current
 
     def _resolve_font(self, font, result):
         main = f"{{{self.ns.main}}}"
@@ -470,24 +497,54 @@ class XlsxStyles:
         result = {}
         fmt, font_id, fill_id, border_id, alignment = self._effective_xf_parts(xf)
         custom = self.formats.get(fmt)
-        if fmt == "49" or custom == "@":
-            result["format"] = "text"
+        locale_builtin = False
+        if custom is not None:
+            code = custom
+        elif re.fullmatch(r"[0-9]{1,8}", fmt) and int(fmt) in BUILTIN_NUM_FMTS:
+            num_id = int(fmt)
+            code = BUILTIN_NUM_FMTS[num_id]
+            locale_builtin = num_id in LOCALE_DEPENDENT_BUILTIN_IDS
         else:
-            code = custom if custom is not None else _BUILTINS.get(fmt, "")
-            mapped = simple_number_style(code)
-            if mapped:
+            code = None
+
+        if code is None:
+            self.loss(
+                "style.number_format",
+                f"Number format {fmt} (undefined) is omitted; numeric inputs remain numbers, including date/time serials.",
+            )
+        elif code:
+            mapped = exact_named_number_style(code)
+            if mapped is not None:
                 result.update(mapped)
-                if mapped.get("format") in ("date_iso", "date_mdy", "date_dmy", "time24", "datetime_iso") and code != number_format_code(mapped):
+                if locale_builtin:
                     self.loss(
                         "style.number_format",
-                        "Date/time display is normalized to the supported invariant format; source date/time values are retained.",
+                        f"Locale-dependent built-in number format {fmt} uses invariant fallback '{code}'.",
                         "approximated",
                     )
-            elif code != "General":
+            elif len(code) > MAX_NUMBER_FORMAT_LENGTH or _CTRL_CHAR_RE.search(code) is not None:
                 self.loss(
                     "style.number_format",
-                    f"Number format {fmt} ({custom or 'built-in'}) is omitted; numeric inputs remain numbers, including date/time serials.",
+                    f"Number format {fmt} exceeds {MAX_NUMBER_FORMAT_LENGTH} characters or contains control characters and is omitted.",
                 )
+            else:
+                result["format"] = "custom"
+                result["number_format"] = code
+                try:
+                    parsed = parse_format_code(code)
+                except FormatCodeError:
+                    self.loss(
+                        "style.number_format",
+                        "Format code could not be interpreted; kept verbatim for export and displayed as General.",
+                        "approximated",
+                    )
+                else:
+                    if locale_builtin or parsed.has_locale_tag or parsed.has_dbnum:
+                        self.loss(
+                            "style.number_format",
+                            "Locale or calendar tag in number format is ignored; display uses invariant English rules.",
+                            "approximated",
+                        )
 
         if self.fonts:
             self._resolve_font(self.index(font_id, self.fonts), result)
@@ -657,7 +714,7 @@ def stylesheet(styles, *, report=None):
     codes = {}
     for style in styles:
         code = number_format_code(style)
-        if code not in ("General", "@", "0.00", "0.00%") and code not in codes:
+        if code not in BUILTIN_CODE_TO_ID and code not in codes:
             codes[code] = str(164 + len(codes))
     if codes:
         formats = node(root, "numFmts", count=str(len(codes)))
@@ -717,7 +774,8 @@ def stylesheet(styles, *, report=None):
     xfs = node(root, "cellXfs", count=str(len(styles)))
     for style, (fid, flid, bid) in zip(styles, xf_refs):
         fmt_code = number_format_code(style)
-        num_fmt_id = {"General": "0", "@": "49", "0.00": "2", "0.00%": "10"}.get(fmt_code) or codes[fmt_code]
+        builtin_id = BUILTIN_CODE_TO_ID.get(fmt_code)
+        num_fmt_id = str(builtin_id) if builtin_id is not None else codes[fmt_code]
         xf = node(
             xfs, "xf",
             numFmtId=num_fmt_id,

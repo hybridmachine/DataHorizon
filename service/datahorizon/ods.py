@@ -23,8 +23,9 @@ from .borders import (
     ods_border_value,
     parse_ods_border_edge,
 )
+from .ods_formats import ods_data_style_to_native, write_ods_custom_data_style
 from .styles import SheetStylesIndex, normalize_style
-from .formats import numeric_spec, simple_number_style
+from .formats import numeric_spec
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
 from .formula_admission import status as formula_status
@@ -54,13 +55,6 @@ TEMPORAL_PARTS={
     "time24":("hours",":","minutes",":","seconds"),
     "datetime_iso":("year","-","month","-","day"," ","hours",":","minutes",":","seconds"),
 }
-
-
-def temporal_format(fmt):
-    if fmt.tag not in (q(N,"date-style"),q(N,"time-style")):return None
-    parts=tuple(child.text if child.tag==q(N,"text") else child.tag.removeprefix("{"+N+"}") for child in fmt)
-    if any(child.get(q(N,"textual"))=="true" for child in fmt):return None
-    return next((mode for mode,pattern in TEMPORAL_PARTS.items() if parts==pattern),None)
 
 
 def repeat(element,name,maximum):
@@ -251,15 +245,15 @@ class OdsStyles:
         fmt=self.formats.get(data_name) if data_name else None
         if data_name and fmt is None: self.loss("style.number_format",UNDEFINED_NUMBER_STYLE)
         elif data_name:
-            number=fmt.find(q(N,"number"))
-            simple_number=number is not None and re.fullmatch(r"[0-9]|1[0-5]",number.get(q(N,"decimal-places"),"")) is not None and number.get(q(N,"grouping"),"false") in ("false","true") and number.get(q(N,"min-integer-digits"),"1")=="1" and set(number.attrib)<={q(N,"decimal-places"),q(N,"min-integer-digits"),q(N,"grouping")}
-            if temporal_format(fmt):result["format"]=temporal_format(fmt)
-            elif fmt.tag==q(N,"text-style") and len(fmt)==1 and fmt[0].tag==q(N,"text-content"): result["format"]="text"
-            elif fmt.tag==q(N,"number-style") and len(fmt)==1 and simple_number: result.update(simple_number_style(("#,##0" if number.get(q(N,"grouping"))=="true" else "0")+("."+"0"*int(number.get(q(N,"decimal-places"))) if int(number.get(q(N,"decimal-places"))) else "")))
-            elif fmt.tag==q(N,"percentage-style") and len(fmt)==2 and simple_number and fmt[0].tag==q(N,"number") and fmt[1].tag==q(N,"text") and fmt[1].text=="%": result.update(simple_number_style(("#,##0" if number.get(q(N,"grouping"))=="true" else "0")+("."+"0"*int(number.get(q(N,"decimal-places"))) if int(number.get(q(N,"decimal-places"))) else "")+"%"))
-            elif fmt.tag==q(N,"currency-style") and len(fmt)==3 and simple_number and fmt[0].tag==q(N,"number") and fmt[1].tag==q(N,"text") and fmt[1].text==" " and fmt[2].tag==q(N,"currency-symbol") and re.fullmatch(r"[A-Z]{3}",fmt[2].text or ""):
-                result.update(simple_number_style(("#,##0" if number.get(q(N,"grouping"))=="true" else "0")+("."+"0"*int(number.get(q(N,"decimal-places"))) if int(number.get(q(N,"decimal-places"))) else "")+'" '+fmt[2].text+'"'))
-            else: self.loss("style.number_format","Unsupported ODS number/date/currency display formats are omitted; typed values are retained.")
+            mapped = ods_data_style_to_native(
+                fmt,
+                self.formats,
+                on_approx=lambda msg: self.loss("style.number_format", msg, "approximated"),
+            )
+            if mapped is not None:
+                result.update(mapped)
+            else:
+                self.loss("style.number_format","Unsupported ODS number/date/currency display formats are omitted; typed values are retained.")
         for prop in item:
             if prop.tag==q(Y,"text-properties"):
                 if prop.get(q(F,"font-weight"))=="bold": result["bold"]=True
@@ -684,7 +678,7 @@ class OdsStyleTable:
     Both ODS exporters name every cell style through one table, so the same cells in the same order get the
     same style names and data styles. More than MAX_EXPORT_STYLES distinct styles is LIMIT."""
     def __init__(self,automatic):
-        self.automatic=automatic; self.ids={}; self.numeric={}; self.gradients={}; self.gradient_elements=[]
+        self.automatic=automatic; self.ids={}; self.numeric={}; self.custom_formats={}; self.gradients={}; self.gradient_elements=[]
         number=node(automatic,q(N,"number-style"),**{q(Y,"name"):"N2"}); node(number,q(N,"number"),**{q(N,"decimal-places"):"2",q(N,"min-integer-digits"):"1"})
         textstyle=node(automatic,q(N,"text-style"),**{q(Y,"name"):"NT"}); node(textstyle,q(N,"text-content"))
         percentage=node(automatic,q(N,"percentage-style"),**{q(Y,"name"):"NP"})
@@ -709,6 +703,13 @@ class OdsStyleTable:
                 if part in ("-","/",":"," "):node(fmt,q(N,"text"),part)
                 else:node(fmt,q(N,part),**{q(N,"style"):"long"})
             attrs[q(Y,"data-style-name")]=data_name
+        if style.get("format") == "custom":
+            nf_code = style["number_format"]
+            if nf_code not in self.custom_formats:
+                data_name = "NC" + str(len(self.custom_formats))
+                self.custom_formats[nf_code] = write_ods_custom_data_style(automatic, data_name, nf_code, report=report)
+            if self.custom_formats[nf_code] is not None:
+                attrs[q(Y, "data-style-name")] = self.custom_formats[nf_code]
         if style.get("format") in ("fixed2","text","percent2"): attrs[q(Y,"data-style-name")]={"fixed2":"N2","text":"NT","percent2":"NP"}[style["format"]]
         spec=numeric_spec(style)
         if spec:

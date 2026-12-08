@@ -318,6 +318,19 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
     batch, deferred, tags = [], [], []
     deferred_bytes = 0
     positions = CellPositions()
+    col_defaults = []
+    cur_row_default = [None]
+    col_tag = f"{{{ns.main}}}col"
+
+    def _default_style_for(r_idx, c_idx):
+        if cur_row_default[0] is not None:
+            return cur_row_default[0]
+        for cmin, cmax, cst in reversed(col_defaults):
+            if cmin <= c_idx <= cmax:
+                return cst
+        return None
+
+    context.default_style_lookup = _default_style_for
 
     def flush():
         if batch: sink.cells(batch[:]); batch.clear()
@@ -332,16 +345,33 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
         if event == "start":
             if not tags: require(item.tag == root, "INVALID_SPREADSHEET", "Invalid worksheet")
             tags.append(item.tag)
-            if item.tag == row and len(tags) == 3 and tags[1] == sheet_data: positions.row(item)
+            if item.tag == row and len(tags) == 3 and tags[1] == sheet_data:
+                positions.row(item)
+                r_s = item.get("s")
+                if context.styles.xfs and item.get("customFormat") in ("1", "true") and r_s is not None and re.fullmatch(r"[0-9]{1,8}", r_s) and int(r_s) < len(context.styles.xfs):
+                    rst = context.styles.peek_style(r_s)
+                    cur_row_default[0] = rst if (rst and "format" in rst) else None
+                else:
+                    cur_row_default[0] = None
             continue
         tags.pop()
         depth = len(tags)
         if depth < 2 or tags[1] != sheet_data:
+            c_s = item.get("style") if item.tag == col_tag else None
+            if context.styles.xfs and c_s is not None and re.fullmatch(r"[0-9]{1,8}", c_s) and int(c_s) < len(context.styles.xfs):
+                try:
+                    cmin, cmax = int(item.get("min", "0")), int(item.get("max", "0"))
+                except ValueError:
+                    cmin, cmax = 0, -1
+                if 1 <= cmin <= cmax:
+                    cst = context.styles.peek_style(c_s)
+                    col_defaults.append((cmin, cmax, cst if (cst and "format" in cst) else None))
             features.end(tags, item)
             if geom_collector is not None: feed_xlsx_end(tags, item, ns, geom_collector)
             continue
         if depth == 2:
             if item.tag == row:
+                cur_row_default[0] = None
                 features.row(item)
                 if geom_collector is not None: geom_collector.row(item)
             continue
@@ -362,15 +392,17 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
                 deferred_bytes += size
                 require(deferred_bytes <= DEFERRED_BYTES, "LIMIT",
                         f"Shared formula members preceding their master hold more than {DEFERRED_BYTES//(1024*1024)} MiB of text in one sheet")
-                deferred.append(kept)
+                deferred.append((kept, cur_row_default[0]))
                 shared.pinned.add(key)
                 progress.step(flush, "Reading cells")
                 continue
         emit(item)
         progress.step(flush, "Reading cells")
-    for item in deferred:
+    for item, saved_row_def in deferred:
+        cur_row_default[0] = saved_row_def
         emit(item)
         progress.step(flush, "Resolving shared formulas")
+    cur_row_default[0] = None
     flush()
 
 
@@ -389,6 +421,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
     selected_mode = mode(request)
     policy = request.get("timezone_policy", "reject")
     require(policy in ("reject", "utc"), "INVALID_ARGUMENT", "Choose reject or utc timestamp policy")
+    selected_date_mode = request.get("date_mode", "native")
+    require(selected_date_mode in ("native", "serial"), "INVALID_ARGUMENT", "Choose native or serial date_mode")
     require(request.get("row", 1) == 1 and request.get("col", 1) == 1, "INVALID_ARGUMENT", "Whole-workbook import uses original coordinates")
     budget = ByteBudget(LARGE_EXPANDED)
     with open_package(path) as archive:
@@ -434,7 +468,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
             context = XlsxCellContext(mode=selected_mode, shared_strings=strings, styles=styles, date_system=system,
                                       sheet_names=names, sheet=name, report=sheet_report,
                                       shared_formulas=SharedFormulas(ns=ns, limit=SHARED_GROUPS, budget=SHARED_BYTES) if selected_mode != "values" else None,
-                                      timezone_policy=policy, ns=ns, seen=None)
+                                      timezone_policy=policy, date_mode=selected_date_mode, ns=ns, seen=None)
             part = worksheet_path(mapping, sheet, ns)
             features = SheetFeatures(ns, relationship_summary(archive, part, budget), import_geometry=True)
             geom_collector = XlsxSheetGeometryCollector(name, colors, sheet_report, merge_budget=merge_budget, visibility=visibilities[position], styles=styles)
@@ -536,7 +570,8 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
 
     for cell in cells:
         progress.cell(name)
-        cell = export_temporal_style(cell)
+        eff_fmt = style_idx.effective(cell["row"], cell["col"], cell.get("style", {}))[0].get("format", "general") if style_idx else None
+        cell = export_temporal_style(cell, effective_format=eff_fmt)
         r = cell["row"]
         if r != current:
             if current is not None: emit("</row>")

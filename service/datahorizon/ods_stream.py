@@ -279,6 +279,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink, checkpoint: Callab
     selected_mode = mode(request)
     policy = request.get("timezone_policy", "reject")
     require(policy in ("reject", "utc"), "INVALID_ARGUMENT", "Choose reject or utc timestamp policy")
+    require(request.get("date_mode", "native") == "native", "INVALID_ARGUMENT", "ODS import supports only date_mode='native'")
     require(request.get("row", 1) == 1 and request.get("col", 1) == 1, "INVALID_ARGUMENT", "Whole-workbook import uses original coordinates")
     budget = xlsx_stream.ByteBudget(xlsx_stream.LARGE_EXPANDED)
     with xlsx_stream.open_package(path) as archive:
@@ -483,7 +484,8 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None):
         open_row = None
 
     for cell in cells:
-        cell = export_temporal_style(cell)
+        eff_fmt = style_idx.effective(cell["row"], cell["col"], cell.get("style", {}))[0].get("format", "general") if style_idx else None
+        cell = export_temporal_style(cell, effective_format=eff_fmt)
         row, col = cell["row"], cell["col"]
         if row != open_row:
             close_open_row()
