@@ -3,6 +3,7 @@
 
 #include "restclient.h"
 #include "sheetstyles.h"
+#include "sheettables.h"
 #include <QAbstractTableModel>
 #include <QCache>
 #include <QSet>
@@ -41,6 +42,8 @@ public:
     }
     static QString columnName(int oneBased);
     void setHiddenSections(const QSet<int> &rows,const QSet<int> &columns);
+    void setSheetTables(const QJsonArray &tables, const QJsonObject &autoFilter);
+    const SheetTablesIndex &sheetTablesIndex() const { return m_tablesIndex; }
     void setVisibleRanges(const QList<QRect> &ranges);
     void setBackgroundEnabled(bool enabled);
     void setSuspended(bool suspended);
@@ -76,6 +79,7 @@ private:
     bool m_projected = false;
     QList<int> m_projection;
     QSet<int> m_hiddenRows, m_hiddenColumns;
+    SheetTablesIndex m_tablesIndex;
     QSet<quint64> m_visibleTiles;
     mutable QCache<quint64, Tile> m_cache{14*1024*1024};
     mutable QCache<quint64, QString> m_sources{2*1024*1024};

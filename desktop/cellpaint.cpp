@@ -244,20 +244,23 @@ QFont buildCellFont(const QFont &baseFont, const QJsonObject &style, bool applyS
     return font;
 }
 
-void paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &style) {
-    if (style.isEmpty() || !rect.isValid()) return;
+bool paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &style) {
+    if (style.isEmpty() || !rect.isValid()) return false;
     if (style.contains(QStringLiteral("fill"))) {
         const QJsonObject fill = style.value(QStringLiteral("fill")).toObject();
         const QString type = fill.value(QStringLiteral("type")).toString();
         if (type == QLatin1String("pattern")) {
             const QString pattern = fill.value(QStringLiteral("pattern")).toString();
-            if (pattern.isEmpty() || pattern == QLatin1String("none")) return;
+            if (pattern.isEmpty() || pattern == QLatin1String("none")) return false;
             const QColor fg(fill.value(QStringLiteral("fg_color")).toString());
             const QColor bg(fill.value(QStringLiteral("bg_color")).toString());
             if (pattern == QLatin1String("solid")) {
                 const QColor solid = fg.isValid() ? fg : bg;
-                if (solid.isValid()) painter->fillRect(rect, solid);
-                return;
+                if (solid.isValid()) {
+                    painter->fillRect(rect, solid);
+                    return true;
+                }
+                return false;
             }
             const QColor effectiveFg = fg.isValid() ? fg : QColor(Qt::black);
             const QImage tile = cachedPatternTile(pattern, effectiveFg, bg);
@@ -266,11 +269,11 @@ void paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &styl
             painter->setBrushOrigin(rect.topLeft());
             painter->fillRect(rect, QBrush(tile));
             painter->restore();
-            return;
+            return true;
         }
         if (type == QLatin1String("gradient")) {
             const QJsonArray stops = fill.value(QStringLiteral("stops")).toArray();
-            if (stops.size() < 2) return;
+            if (stops.size() < 2) return false;
             const QString gradType = fill.value(QStringLiteral("gradient_type")).toString(QStringLiteral("linear"));
             if (gradType == QLatin1String("path")) {
                 const double left = fill.value(QStringLiteral("left")).toDouble(0.5);
@@ -308,14 +311,18 @@ void paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &styl
                 }
                 painter->fillRect(rect, grad);
             }
-            return;
+            return true;
         }
     }
     const QString bgHex = style.value(QStringLiteral("background")).toString();
     if (!bgHex.isEmpty()) {
         const QColor bg(bgHex);
-        if (bg.isValid()) painter->fillRect(rect, bg);
+        if (bg.isValid()) {
+            painter->fillRect(rect, bg);
+            return true;
+        }
     }
+    return false;
 }
 
 bool needsCustomCellPaint(const QJsonObject &style) {
@@ -344,7 +351,8 @@ void paintCellContent(QPainter *painter,
                       const QModelIndex &index,
                       const SheetModel *model,
                       const QJsonObject &style,
-                      const QTableView *view) {
+                      const QTableView *view,
+                      const SheetTablesIndex::CellCue &tableCue) {
     painter->save();
     painter->setClipRect(option.rect);
 
@@ -353,16 +361,71 @@ void paintCellContent(QPainter *painter,
     QString text = index.data(Qt::DisplayRole).toString();
     QJsonObject textStyle = style;
 
-    // 1. Background / Pattern / Gradient fill
-    paintCellFill(painter, option.rect, style);
+    // 1. Background / Pattern / Gradient fill (with subtle Excel table fallback cues when no visible fill is painted)
+    const bool paintedExplicitFill = paintCellFill(painter, option.rect, style);
+    QColor surfaceColor = option.palette.color(QPalette::Base);
+    bool paintedTableFill = false;
+    if (!paintedExplicitFill && tableCue.inTable) {
+        const bool dark = surfaceColor.lightness() < 128;
+        if (tableCue.isHeader) {
+            surfaceColor = dark ? QColor(42, 62, 88) : QColor(232, 239, 248);
+            painter->fillRect(option.rect, surfaceColor);
+            paintedTableFill = true;
+        } else if (tableCue.isTotals) {
+            surfaceColor = dark ? QColor(36, 48, 64) : QColor(242, 245, 250);
+            painter->fillRect(option.rect, surfaceColor);
+            paintedTableFill = true;
+        } else if (tableCue.isStripedRow || tableCue.isStripedCol) {
+            surfaceColor = dark ? QColor(34, 40, 48) : QColor(246, 249, 253);
+            painter->fillRect(option.rect, surfaceColor);
+            paintedTableFill = true;
+        }
+    }
+    bool lightSelectedSurface = false;
     if (selected) {
         QColor hi = option.palette.color(QPalette::Highlight);
-        hi.setAlpha(style.contains(QStringLiteral("fill")) || style.contains(QStringLiteral("background")) ? 105 : 220);
+        const bool translucent = paintedExplicitFill || paintedTableFill;
+        hi.setAlpha(translucent ? 105 : 220);
         painter->fillRect(option.rect, hi);
+        if (translucent) {
+            const qreal a = hi.alphaF();
+            const QColor composited = QColor::fromRgbF(
+                hi.redF() * a + surfaceColor.redF() * (1.0 - a),
+                hi.greenF() * a + surfaceColor.greenF() * (1.0 - a),
+                hi.blueF() * a + surfaceColor.blueF() * (1.0 - a));
+            lightSelectedSurface = composited.lightness() >= 140;
+        }
+    }
+
+    // Subtle table structural rules (header divider, totals top rule, and outer frame)
+    if (tableCue.inTable) {
+        const QColor accent = option.palette.color(QPalette::Highlight);
+        QColor frame = accent;
+        frame.setAlpha(110);
+        painter->setPen(QPen(frame, 1.0));
+        if (tableCue.isHeader) {
+            QColor headerRule = accent;
+            headerRule.setAlpha(180);
+            painter->setPen(QPen(headerRule, 1.5));
+            painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
+            painter->setPen(QPen(frame, 1.0));
+        }
+        if (tableCue.isTotals) {
+            QColor totalsRule = accent;
+            totalsRule.setAlpha(170);
+            painter->setPen(QPen(totalsRule, 1.5));
+            painter->drawLine(option.rect.topLeft(), option.rect.topRight());
+            painter->setPen(QPen(frame, 1.0));
+        }
+        if (tableCue.topEdge && !tableCue.isTotals) painter->drawLine(option.rect.topLeft(), option.rect.topRight());
+        if (tableCue.bottomEdge && !tableCue.isHeader) painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
+        if (tableCue.leftEdge) painter->drawLine(option.rect.topLeft(), option.rect.bottomLeft());
+        if (tableCue.rightEdge) painter->drawLine(option.rect.topRight(), option.rect.bottomRight());
     }
 
     // 2. Center across selection (cross-column centering over contiguous empty center_across cells)
-    QRectF drawRect = QRectF(option.rect).adjusted(4.0, 2.0, -4.0, -2.0);
+    const qreal rightPad = tableCue.hasFilterChevron ? 20.0 : 4.0;
+    QRectF drawRect = QRectF(option.rect).adjusted(4.0, 2.0, -rightPad, -2.0);
     bool centerAcrossSpan = false;
     if (style.value(QStringLiteral("align")).toString() == QLatin1String("center_across")
         && model && !model->projected() && view && index.isValid()) {
@@ -407,19 +470,23 @@ void paintCellContent(QPainter *painter,
                 qreal totalWidth = 0.0;
                 for (int c = anchorCol; c <= endCol; ++c) totalWidth += view->columnWidth(c);
                 drawRect = QRectF(option.rect.left() - leftOffset + 4.0, option.rect.top() + 2.0,
-                                  totalWidth - 8.0, option.rect.height() - 4.0);
+                                  qMax(0.0, totalWidth - 4.0 - rightPad), option.rect.height() - 4.0);
                 centerAcrossSpan = true;
             }
         }
     }
 
-    if (text.isEmpty()) {
+    if (text.isEmpty() && !tableCue.hasFilterChevron) {
         painter->restore();
         return;
     }
 
+    if (!text.isEmpty()) {
     // 3. Ink color
-    QColor ink = option.palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
+    QColor ink = option.palette.color(selected && !lightSelectedSurface ? QPalette::HighlightedText : QPalette::Text);
+    if (selected && lightSelectedSurface && ink.lightness() > 140) {
+        ink = QColor(Qt::black);
+    }
     if (!selected) {
         if (item.contains(QStringLiteral("error"))) {
             ink = QColor(QStringLiteral("#b3261e"));
@@ -432,6 +499,9 @@ void paintCellContent(QPainter *painter,
 
     // 4. Font & Alignment
     QFont font = buildCellFont(option.font, textStyle);
+    if ((tableCue.isHeader || tableCue.isTotals) && !textStyle.contains(QStringLiteral("bold"))) {
+        font.setBold(true);
+    }
     const bool wrap = textStyle.value(QStringLiteral("wrap")).toBool();
     const int indent = textStyle.value(QStringLiteral("indent")).toInt(0);
     const int rotation = textStyle.value(QStringLiteral("rotation")).toInt(0);
@@ -498,6 +568,31 @@ void paintCellContent(QPainter *painter,
         const int flags = int(alignment) | (wrap ? Qt::TextWordWrap : 0);
         painter->drawText(drawRect, flags, text);
         drawUnderlineDecoration(painter, drawRect, font, text, alignment, underline, ink);
+    }
+    } // end if (!text.isEmpty())
+
+    // 6. AutoFilter dropdown chevron cue
+    if (tableCue.hasFilterChevron && option.rect.width() >= 18 && option.rect.height() >= 14) {
+        const int sz = qMin(13, option.rect.height() - 4);
+        const QRect badge(option.rect.right() - sz - 3, option.rect.center().y() - sz / 2, sz, sz);
+        const QColor accent = option.palette.color(QPalette::Highlight);
+        QColor bg = tableCue.hasActiveFilter ? accent : option.palette.color(QPalette::Button);
+        if (!tableCue.hasActiveFilter) bg.setAlpha(210);
+        QColor border = tableCue.hasActiveFilter ? accent : option.palette.color(QPalette::Mid);
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setPen(QPen(border, 1.0));
+        painter->setBrush(bg);
+        painter->drawRoundedRect(QRectF(badge).adjusted(0.5, 0.5, -0.5, -0.5), 2.0, 2.0);
+        const QColor triColor = tableCue.hasActiveFilter
+            ? option.palette.color(QPalette::HighlightedText)
+            : option.palette.color(QPalette::ButtonText);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(triColor);
+        const qreal cx = badge.center().x() + 0.5;
+        const qreal cy = badge.center().y() + 0.5;
+        QPolygonF tri;
+        tri << QPointF(cx - 3.0, cy - 1.5) << QPointF(cx + 3.0, cy - 1.5) << QPointF(cx, cy + 2.2);
+        painter->drawPolygon(tri);
     }
 
     painter->restore();
