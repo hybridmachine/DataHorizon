@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS_USER_DIR = REPO_ROOT / "docs" / "user"
 DEFAULT_OUT_DIR = REPO_ROOT / "build" / "docs"
 
-# Volatile functions documented in v9 calculation store contract
+# Volatile functions documented in the v9+ calculation store contract
 VOLATILE_FUNCTIONS = frozenset({
     "CELL", "INDIRECT", "NOW", "OFFSET", "RAND",
     "RANDARRAY", "RANDBETWEEN", "SHEET", "SHEETS", "TODAY",
@@ -576,7 +576,23 @@ def extract_cli_spec() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 
     def parse_add_argument(call: ast.Call) -> dict[str, Any]:
         names = [str(literal(a)) for a in call.args if literal(a) is not None]
-        kw = {k.arg: literal(k.value) for k in call.keywords if k.arg}
+        kw: dict[str, Any] = {}
+        boolean_optional = False
+        for k in call.keywords:
+            if not k.arg:
+                continue
+            if k.arg == "action" and isinstance(k.value, ast.Attribute) and k.value.attr == "BooleanOptionalAction":
+                boolean_optional = True
+                kw[k.arg] = "BooleanOptionalAction"
+            else:
+                kw[k.arg] = literal(k.value)
+        if boolean_optional:
+            expanded: list[str] = []
+            for n in names:
+                expanded.append(n)
+                if n.startswith("--") and not n.startswith("--no-"):
+                    expanded.append(f"--no-{n[2:]}")
+            names = expanded
         return {
             "names": names,
             "help": kw.get("help") or "",
@@ -725,11 +741,14 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
 
 
 def _cli_group(name: str) -> str:
-    if name in ("create", "info", "inspect", "read", "set", "apply", "calculate"):
+    if name in ("create", "info", "inspect", "read", "set", "apply", "calculate", "calculation"):
         return "Workbooks & Cells"
     if name in ("merge", "unmerge", "merges", "sheet-hide", "sheet-unhide", "sheet-tab-color",
-                "sheet-freeze", "sheet-dimensions", "sheet-styles", "set-sheet-styles"):
+                "sheet-freeze", "sheet-dimensions", "sheet-styles", "set-sheet-styles", "format-preview"):
         return "Geometry & Styles"
+    if name in ("sheet-tables", "sheet-table-save", "sheet-table-delete",
+                "auto-filter-set", "auto-filter-clear"):
+        return "Sheet Tables & AutoFilter"
     if name.startswith("table") or name in ("tables", "relationship", "query", "view"):
         return "Tables & SQL"
     if name in ("code", "names", "bindings", "macro"):
@@ -784,7 +803,7 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
             desc = a["help"] or ""
             if a.get("required"):
                 desc = (desc + " (required)").strip()
-            if a.get("default") is not None and a.get("action") != "store_true":
+            if a.get("default") is not None and a.get("action") not in ("store_true", "store_false", "append"):
                 desc = (desc + f" (default: {a['default']})").strip()
             arg_rows.append(f"<tr><td><code>{html.escape(label)}</code></td><td>{html.escape(desc)}</td></tr>")
 
@@ -847,6 +866,8 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
 
 
 def _api_domain(path: str) -> str:
+    if "/sheet-tables" in path or "/format/preview" in path:
+        return "Cells & Operations"
     if any(k in path for k in ("/tables", "/records", "/relationships")):
         return "Tables & Relationships"
     if "/queries" in path:
@@ -987,7 +1008,11 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
     """Verify zero broken relative links, missing anchors, missing images, or external assets."""
     errors: list[str] = []
     out_root = out_dir.resolve()
-    html_files = sorted(out_root.rglob("*.html"))
+    dev_root = (out_root / "dev").resolve()
+    html_files = sorted(
+        f for f in out_root.rglob("*.html")
+        if not f.resolve().is_relative_to(dev_root)
+    )
     parsed: dict[Path, _LinkAnchorCollector] = {}
 
     for f in html_files:
@@ -1020,7 +1045,7 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
                 continue
             if not target.exists():
                 errors.append(f"{rel_f}: missing target {ref}")
-            elif target.suffix == ".html" and parts.fragment:
+            elif target.suffix == ".html" and parts.fragment and not target.is_relative_to(dev_root):
                 tcol = parsed.get(target)
                 if tcol is None or parts.fragment not in tcol.ids:
                     errors.append(f"{rel_f}: broken anchor {ref}")
@@ -1032,7 +1057,7 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
             target = (out_root / parts.path).resolve()
             if not target.exists():
                 errors.append(f"search-index: missing target {url}")
-            elif target.suffix == ".html" and parts.fragment:
+            elif target.suffix == ".html" and parts.fragment and not target.is_relative_to(dev_root):
                 tcol = parsed.get(target)
                 if tcol is None or parts.fragment not in tcol.ids:
                     errors.append(f"search-index: broken anchor {url}")
@@ -1042,15 +1067,35 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
 
 # ---------- Main Site Builder ----------
 
-def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
+def build_site(
+    out_dir: Path,
+    validate: bool = True,
+    dev_docs_dir: Path | None = None,
+) -> dict[str, Any]:
     site_cfg = json.loads((DOCS_USER_DIR / "site.json").read_text(encoding="utf-8"))
     tmpl = string.Template((DOCS_USER_DIR / "templates" / "page.html").read_text(encoding="utf-8"))
     content_dir = DOCS_USER_DIR / "content"
     svg_dir = DOCS_USER_DIR / "assets" / "svg"
 
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_resolved = out_dir.resolve()
+    dev_src: Path | None = None
+    if dev_docs_dir is not None:
+        dev_src = dev_docs_dir.resolve()
+        if not (dev_src / "index.html").is_file():
+            raise FileNotFoundError(f"Doxygen HTML directory missing index.html: {dev_src}")
+        if dev_src == out_resolved or dev_src.is_relative_to(out_resolved) or out_resolved.is_relative_to(dev_src):
+            raise ValueError(
+                f"Doxygen source directory ({dev_src}) must not overlap output directory ({out_resolved})"
+            )
+
+    if out_resolved.exists():
+        shutil.rmtree(out_resolved)
+    out_resolved.mkdir(parents=True, exist_ok=True)
+
+    has_dev_docs = False
+    if dev_src is not None:
+        shutil.copytree(dev_src, out_resolved / "dev")
+        has_dev_docs = True
 
     # Copy static assets (CSS, JS, images) + DataHorizon brand icons from desktop/icons/png
     assets_src = DOCS_USER_DIR / "assets"
@@ -1088,6 +1133,8 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
             cur = ' aria-current="true"' if sec["id"] == active_section_id else ""
             label = sec.get("nav_title") or sec["title"]
             links.append(f'<a href="{root_prefix}{first_slug}.html"{cur}>{html.escape(label)}</a>')
+        if has_dev_docs:
+            links.append(f'<a href="{root_prefix}dev/index.html">Developer API</a>')
         return "\n        ".join(links)
 
     def render_sidebar(root_prefix: str, active_slug: str | None) -> str:
@@ -1104,22 +1151,47 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
                 f'{html.escape(sec["title"])}</h2>'
                 f'<ul class="nav-list">{"".join(lis)}</ul></section>'
             )
+        if has_dev_docs:
+            blocks.append(
+                f'<section class="nav-section">'
+                f'<h2 class="nav-section-title"><span class="domain-dot domain-petrol" aria-hidden="true"></span>'
+                f'Developer API</h2>'
+                f'<ul class="nav-list"><li><a href="{root_prefix}dev/index.html">C++ &amp; Python API (Doxygen)</a></li></ul></section>'
+            )
         return "\n".join(blocks)
 
-    footer_html = (
-        f'<footer class="site-footer">'
-        f'<span>DataHorizon · {html.escape(site_cfg["version_label"])}</span>'
-        f'<span>Licensed under {html.escape(site_cfg["license"])} · Self-contained offline-ready HTML</span>'
-        f"</footer>"
-    )
+    def render_footer(root_prefix: str) -> str:
+        dev_link = (
+            f' · <a href="{root_prefix}dev/index.html">Developer API (Doxygen)</a>'
+            if has_dev_docs else ""
+        )
+        return (
+            f'<footer class="site-footer">'
+            f'<span>DataHorizon · {html.escape(site_cfg["version_label"])}{dev_link}</span>'
+            f'<span>Licensed under {html.escape(site_cfg["license"])} · Self-contained offline-ready HTML</span>'
+            f"</footer>"
+        )
 
     # 1. Build Landing Page (index.html)
     index_md = (content_dir / "index.md").read_text(encoding="utf-8")
+    dev_card_html = (
+        '  <a class="feature-card" href="@root/dev/index.html">\n'
+        '    <span class="card-tag tag-petrol">Doxygen API</span>\n'
+        '    <h3>Developer API Reference</h3>\n'
+        '    <p>Unified searchable C++17 / Qt Widgets desktop and Python 3 service, engine, SDK, and CLI documentation generated with Doxygen.</p>\n'
+        '  </a>'
+        if has_dev_docs else ""
+    )
+    index_md = index_md.replace("<!-- dev-docs-card -->", dev_card_html)
+    index_md = index_md.replace(
+        '<div class="card-grid" data-ref-grid>',
+        '<div class="card-grid two-col">' if has_dev_docs else '<div class="card-grid">',
+    )
     idx_renderer = MarkdownRenderer("./", svg_dir, assets_src)
     idx_html = idx_renderer.render(index_md)
     idx_shell = (
         f'<div class="docs-shell is-landing">'
-        f'<main id="main-content" class="landing-wrap">{idx_html}{footer_html}</main>'
+        f'<main id="main-content" class="landing-wrap">{idx_html}{render_footer("./")}</main>'
         f"</div>"
     )
     (out_dir / "index.html").write_text(
@@ -1142,6 +1214,15 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
         "text": strip_html_text(idx_html)[:1500],
         "url": "index.html",
     })
+    if has_dev_docs:
+        search_items.append({
+            "kind": "page",
+            "title": "Developer API Reference (Doxygen)",
+            "section": "Developer API",
+            "summary": "Unified searchable C++17 / Qt Widgets desktop and Python 3 service, engine, SDK, and CLI API documentation.",
+            "text": "Doxygen C++ Qt Widgets desktop Python service engine SDK CLI API developer documentation classes namespaces modules",
+            "url": "dev/index.html",
+        })
 
     # 2. Build All Guide & Reference Pages
     for idx, page in enumerate(flat_pages):
@@ -1232,7 +1313,7 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
         {body_html}
       </article>
       {pager_html}
-      {footer_html}
+      {render_footer(root_prefix)}
     </div>
   </main>
   {toc_html}
@@ -1269,6 +1350,7 @@ def build_site(out_dir: Path, validate: bool = True) -> dict[str, Any]:
         "pages_built": len(flat_pages) + 1,
         "functions_indexed": len(catalog["functions"]),
         "search_entries": len(search_items),
+        "has_dev_docs": has_dev_docs,
         "errors": errors,
     }
 
@@ -1277,12 +1359,53 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build DataHorizon static HTML user documentation.")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Output directory (default: build/docs)")
     parser.add_argument("--no-validate", action="store_true", help="Skip link/anchor/portability checks")
+    dev_grp = parser.add_mutually_exclusive_group()
+    dev_grp.add_argument(
+        "--with-dev-docs",
+        action="store_true",
+        help="Also generate Doxygen developer API docs (requires doxygen) and bundle them under <out>/dev/",
+    )
+    dev_grp.add_argument(
+        "--dev-docs-dir",
+        type=Path,
+        default=None,
+        help="Path to a prebuilt Doxygen HTML directory (containing index.html) to bundle under <out>/dev/",
+    )
+    parser.add_argument(
+        "--strict-dev-docs",
+        action="store_true",
+        help="Fail the build if Doxygen emits any warnings (used with --with-dev-docs)",
+    )
     args = parser.parse_args()
+    if args.strict_dev_docs and not args.with_dev_docs:
+        parser.error("--strict-dev-docs requires --with-dev-docs")
 
-    result = build_site(args.out, validate=not args.no_validate)
+    try:
+        if args.with_dev_docs:
+            import tempfile
+            tools_dir = str(Path(__file__).resolve().parent)
+            if tools_dir not in sys.path:
+                sys.path.insert(0, tools_dir)
+            import build_dev_docs
+
+            with tempfile.TemporaryDirectory(prefix="datahorizon-dev-docs-") as tmp_dev:
+                dev_html = Path(tmp_dev) / "html"
+                dev_res = build_dev_docs.build_dev_docs(dev_html, strict=args.strict_dev_docs)
+                print(
+                    f"Built Doxygen developer docs ({dev_res['html_files']} HTML files, "
+                    f"dot={'yes' if dev_res['have_dot'] else 'no'}, warnings={len(dev_res['warnings'])})"
+                )
+                result = build_site(args.out, validate=not args.no_validate, dev_docs_dir=dev_html)
+        else:
+            result = build_site(args.out, validate=not args.no_validate, dev_docs_dir=args.dev_docs_dir)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
     print(
         f"Built {result['pages_built']} HTML pages "
-        f"({result['functions_indexed']} formula functions, {result['search_entries']} search entries) -> {result['out_dir']}"
+        f"({result['functions_indexed']} formula functions, {result['search_entries']} search entries"
+        f"{', + Doxygen /dev/' if result['has_dev_docs'] else ''}) -> {result['out_dir']}"
     )
     if result["errors"]:
         print(f"Validation failed with {len(result['errors'])} error(s):", file=sys.stderr)

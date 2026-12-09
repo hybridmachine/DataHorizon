@@ -56,6 +56,6 @@
   <text x="676" y="168" text-anchor="middle" fill="var(--ink-brand)" font-size="14" font-weight="700" font-family="var(--font-sans)">Workbook (.dhwb)</text>
   <text x="676" y="190" text-anchor="middle" fill="var(--ink-secondary)" font-size="12" font-family="var(--font-sans)">Standard SQLite Database</text>
   <text x="676" y="212" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Sheets · Tables · Queries · Charts</text>
-  <text x="676" y="230" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Inert Python · Names · v9 Calc Store</text>
+  <text x="676" y="230" text-anchor="middle" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Inert Python · Names · Calc Store</text>
   <text x="676" y="252" text-anchor="middle" fill="var(--emerald)" font-size="11" font-weight="600" font-family="var(--font-sans)">No custom SQLite extensions needed</text>
 </svg>

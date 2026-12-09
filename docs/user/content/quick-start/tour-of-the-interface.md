@@ -19,8 +19,8 @@ Instead of a tall multi-tier ribbon, DataHorizon uses a compact, task-grouped **
 | Tab | Domain Accent | Key Commands |
 | --- | --- | --- |
 | **Home** | Emerald / Neutral | Clipboard (Copy, Cut, Paste Values/Formats), Format Painter, Font (Bold, Italic, Underline, Strikethrough), Borders & Fill, Alignment, Wrap & Merge/Unmerge, Number Formats (`$`, `%`, `.00`), Fill/Clear, Sort & Filter, Find, quick Chart & Python launchers |
-| **Insert** | Violet / Emerald | Insert Chart (`Alt+F1`), Table from Selection, Insert Rows/Columns, Add Sheet, Define Name, Enter Date/Time |
-| **Formulas** | Emerald | Function Catalog (`fx`), AutoSum, Name Manager, Pick Reference, Trace Precedents/Dependents, Recalculate Selection, Calc Jobs |
+| **Insert** | Violet / Emerald | Insert Chart (`Alt+F1`), Table from Selection (SQLite), Insert Rows/Columns, Add Sheet, Define Name, Enter Date/Time |
+| **Formulas** | Emerald | Function Catalog (`fx`), AutoSum, Name Manager (range, expression & `LAMBDA` names), Pick Reference, Trace Precedents/Dependents, Recalculate Selection, Calc Jobs |
 | **Data** | Sapphire | Sort & Filter List, Named List Views, Clear List View, Tables & Queries, Relationships, SQL Workbench, Import/Export (XLSX/ODS/CSV), Refresh Stored Data, Operation Jobs |
 | **Python** | Amber | Python Workspace, Run Macro, Event Rules badge, Review & Approve (with live fingerprint status), Workbook Names, Receipts & Logs, Rule Issues |
 | **View** | Violet | Freeze Panes, Auto-Fit Columns, Show Hidden, Portable Views, Dock toggles (Workbook Navigator, Chart Panel, Issues), Band Density toggle |
@@ -38,7 +38,7 @@ Click the collapse chevron on the right of the Command Band (or press <kbd>⇧�
 3. **Focus / Auto-Hide** (header strip only; clicking any tab reveals commands transiently)
 
 > [!TIP]
-> The native OS menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) always remains available alongside the Command Band for full keyboard and screen-reader accessibility.
+> The native OS menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) and the <kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> Command Palette always remain available alongside the Command Band for full keyboard/screen-reader accessibility and menu-only actions such as **Insert → Table…** (Excel sheet tables) and **Data → AutoFilter**.
 
 ## 3. Workbook Navigator Dock
 
@@ -53,7 +53,7 @@ Docked on the left (toggleable via **View → Workbook Navigator**), the **Workb
 
 Directly above the spreadsheet grid:
 
-- **Address / Name Box:** Shows the active cell coordinate (e.g. `D6`). Type any A1 coordinate or defined **Workbook Name** and press <kbd>Enter</kbd> to jump straight there.
+- **Address / Name Box:** Shows the active cell coordinate (e.g. `D6`). Type any A1 coordinate or defined **Workbook Name** (workbook- or sheet-scoped range name) and press <kbd>Enter</kbd> to jump straight there.
 - **`fx` Button:** Opens the searchable Function Catalog.
 - **Formula Bar:** Syntax-colored editor supporting up to 64 KiB UTF-8 cell source. While editing a formula, clicking cells or dragging ranges on the grid inserts references directly with color-matched highlights, and pressing <kbd>F4</kbd> cycles relative/absolute `$` anchors.
 - **Inline Function Helper:** Appears right beneath the active cell whenever you type a function call (`=XLOOKUP(`), letting you fill parameters interactively while reading live catalog documentation.
@@ -74,3 +74,4 @@ Non-blocking **Inline Banners** appear cleanly above the grid whenever an operat
 - **Chart Panel (Dock):** Opens on the right when editing a chart so you can adjust chart type, title, categories, series sources, axes, and legend with live updates.
 - **Issues Dock:** Collects broken references, Find/Replace matches, formula errors, and Python rule rejections with clickable cell coordinates.
 - **Python Workspace (Separate Window):** Opened via **Tools → Python workspace** (or the **Python** tab). Runs as a separate top-level window you can place side-by-side with your sheet while sharing the exact same REST session, Undo stack, and live reference picking.
+- **Status Bar:** Shows the active selection summary (sum/average/count), native error-literal details when an error cell is selected, and live stored-calculation status (`Verifying stored results…` or `Calculating… N cell(s)`) while the background calculation worker runs.

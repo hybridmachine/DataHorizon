@@ -23,11 +23,11 @@
       "nav_title": "Spreadsheets",
       "domain": "emerald",
       "pages": [
-        { "slug": "guide/spreadsheets/editing-and-types", "title": "Data Entry, Types & Editing", "summary": "Explicit types, ISO dates/times, percentages, Copy/Cut/Paste, directional Fill, Undo/Redo, Find & Replace, and Clear commands." },
-        { "slug": "guide/spreadsheets/formatting-and-layout", "title": "Formatting, Views & Settings", "summary": "Number formats, borders, text wrap, Format Painter, row/column sizing, Freeze Panes, portable views, and App Settings." },
-        { "slug": "guide/spreadsheets/sheets-and-structure", "title": "Sheets, Rows & Columns", "summary": "Adding, renaming, duplicating, and deleting sheets; inserting/deleting rows and columns; automatic reference rewriting and background structural edits." },
-        { "slug": "guide/spreadsheets/lists-sort-and-filter", "title": "Lists, Sorting & Filtering", "summary": "Declared lists, non-destructive projected list views, named list views, editing through filters, and list exports." },
-        { "slug": "guide/spreadsheets/formulas-and-calculation", "title": "Formulas & Recalculation", "summary": "Clickable references, Function Helper, 495 Excel-compatible functions, Dynamic Arrays, LET/LAMBDA, v9 calculation store, and error codes." },
+        { "slug": "guide/spreadsheets/editing-and-types", "title": "Data Entry, Types & Editing", "summary": "Explicit types (including native error literals), ISO dates/times, percentages, Copy/Cut/Paste, directional Fill, Undo/Redo, Find & Replace, and Clear commands." },
+        { "slug": "guide/spreadsheets/formatting-and-layout", "title": "Formatting, Views & Settings", "summary": "Custom Excel number formats with live preview, wider cell styles, borders, text wrap, Format Painter, row/column sizing, Freeze Panes, portable views, and App Settings." },
+        { "slug": "guide/spreadsheets/sheets-and-structure", "title": "Sheets, Rows & Columns", "summary": "Adding, renaming, duplicating, and deleting sheets; inserting/deleting rows and columns; automatic reference, table, and name rewriting; and background structural edits." },
+        { "slug": "guide/spreadsheets/lists-sort-and-filter", "title": "Tables, AutoFilter, Sort & Filter", "summary": "Excel sheet tables with structured references, AutoFilter, declared lists, non-destructive projected list views, named list views, editing through filters, and list exports." },
+        { "slug": "guide/spreadsheets/formulas-and-calculation", "title": "Formulas & Recalculation", "summary": "Clickable references, Function Helper, 495 Excel-compatible functions, defined names, structured table references, Dynamic Arrays, LET/LAMBDA, stored calculation engine, and error codes." },
         { "slug": "guide/spreadsheets/charts", "title": "Charts & Visualizations", "summary": "Insert-and-adjust authoring, six chart types, sheet/table/query sources, Chart Inspector, and XLSX/ODS round-trip rules." }
       ]
     },
@@ -76,7 +76,7 @@
         { "slug": "reference/cli-reference", "title": "CLI Reference", "summary": "Auto-generated reference for all DataHorizon CLI subcommands, arguments, and flags.", "generated": "cli" },
         { "slug": "reference/rest-api-reference", "title": "REST API Reference", "summary": "Auto-generated static reference rendered from DataHorizon's OpenAPI 3.0 specification.", "generated": "openapi" },
         { "slug": "reference/keyboard-shortcuts", "title": "Keyboard Shortcuts", "summary": "Complete macOS, Windows, and Linux shortcut cheat sheet for sheets, formulas, charts, and Python workspace." },
-        { "slug": "reference/compatibility-and-limits", "title": "Compatibility & Limits", "summary": "Native format versions (v1–v9), cell/formula/chart/import budgets, and Excel/ODS/CSV feature matrix." },
+        { "slug": "reference/compatibility-and-limits", "title": "Compatibility & Limits", "summary": "Native format versions (v1–v13), cell/formula/style/table/chart/import budgets, and Excel/ODS/CSV feature matrix." },
         { "slug": "reference/glossary", "title": "Glossary", "summary": "Definitions of DataHorizon concepts and terminology." }
       ]
     }

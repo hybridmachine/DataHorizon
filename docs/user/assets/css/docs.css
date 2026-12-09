@@ -1232,6 +1232,12 @@ dialog::backdrop {
 }
 
 /* Responsive breakpoints */
+@media (max-width: 1220px) {
+  .preview-pill { display: none; }
+  .search-trigger { min-width: 150px; }
+  .top-nav a { padding: 6px 7px; font-size: 0.84rem; }
+}
+
 @media (max-width: 1180px) {
   .docs-shell {
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
@@ -1239,13 +1245,12 @@ dialog::backdrop {
   .toc-aside { display: none; }
 }
 
-@media (max-width: 1040px) {
-  .preview-pill { display: none; }
+@media (max-width: 1080px) {
+  .mobile-menu-btn { display: inline-flex; }
+  .top-nav { display: none; }
 }
 
 @media (max-width: 960px) {
-  .mobile-menu-btn { display: inline-flex; }
-  .top-nav, .preview-pill { display: none; }
   .search-trigger { min-width: 40px; padding: 0 10px; }
   .search-trigger-label, .search-trigger .kbd-hint { display: none; }
   .docs-shell, .docs-shell.is-wide { grid-template-columns: minmax(0, 1fr); }

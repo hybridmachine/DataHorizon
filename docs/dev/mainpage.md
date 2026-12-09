@@ -28,7 +28,7 @@ calculation engine, interchange layer, SDK, and managed CLI
 |  service/datahorizon/)                                            |
 |  service.py / *_api.py  -->  engine.py (SQLite workbook owner)    |
 |                          |-> formulas/ (495 Excel functions)      |
-|                          |-> calculation_*.py (v9 stored calc)    |
+|                          |-> calculation_*.py (stored calc v10)  |
 |                          |-> xlsx_*.py / ods_*.py / csv_*.py      |
 |                          +-> macro_runtime.py / hooks.py (broker) |
 +-------------------------------------------------------------------+
@@ -52,13 +52,13 @@ Use the **Modules** tab in the sidebar (or the links below) to browse the
 documented Qt Widgets / C++17 subsystems:
 
 - @ref desktop_core — Application shell, service lifecycle, path resolution, and authenticated REST client (`MainWindow`, `RestClient`, `ServicePaths`).
-- @ref desktop_grid — Virtualized bounded-tile grid model, `O(log M)` merges and RLE row/column presentation, `O(log K)` default styles, Excel tables/AutoFilter, and v11 cell painting (`SheetModel`, `SheetGeometry`, `SheetPresentation`, `SheetStyles`, `SheetTablesIndex`, `CellPaint`).
+- @ref desktop_grid — Virtualized bounded-tile grid model, `O(log M)` merges and RLE row/column presentation, `O(log K)` default styles, Excel tables/AutoFilter, and v11–v13 cell painting (`SheetModel`, `SheetGeometry`, `SheetPresentation`, `SheetStyles`, `SheetTablesIndex`, `CellPaint`).
 - @ref desktop_ui — Scoped light-first theme tokens, QSS, and responsive Command Band (`UiTheme`, `CommandBand`).
 - @ref desktop_features — Chart specification/overlay rendering, relational SQL workbench, and workbook Python workspace (`ChartSpec`, `ChartOverlay`, `RelationalWorkbench`, `PythonWorkspace`).
 
 ---
 
-## Python Service, Engine & SDK (`service/datahorizon/`)
+## Python Service, Engine & SDK (service/datahorizon/)
 
 Use the **Namespaces** or **Files** tabs to browse every Python module, class,
 and function docstring in `service/datahorizon/`:
@@ -77,24 +77,28 @@ and function docstring in `service/datahorizon/`:
 
 ## Building Developer Documentation
 
-Doxygen is integrated as an optional CMake target (`dev-docs`) so normal builds
-do not require Doxygen.
+Doxygen can be built either through CMake (`dev-docs` target) or standalone with
+Python 3.11+ (no Qt 6 or CMake required):
 
 ```sh
-# Configure (if not already configured)
-cmake -S . -B build -DCMAKE_PREFIX_PATH="/path/to/Qt/6.x/kit"
+# Standalone (no Qt 6 required) -> build/dev-docs/html/index.html
+python3 tools/build_dev_docs.py
 
-# Generate HTML developer docs -> build/dev-docs/html/index.html
+# Or combined with the User Documentation site -> build/docs/ (Doxygen at /dev/)
+python3 tools/build_docs.py --with-dev-docs
+
+# Or via CMake when Qt 6 is configured
+cmake -S . -B build -DCMAKE_PREFIX_PATH="/path/to/Qt/6.x/kit"
 cmake --build build --target dev-docs
 ```
 
-If Graphviz (`dot`) is installed on `PATH`, CMake automatically enables SVG
-class, collaboration, and include graphs.
+If Graphviz (`dot`) is installed on `PATH`, SVG class, collaboration, and include
+graphs are enabled automatically.
 
 ---
 
 ## Related Documentation
 
+- **User documentation & Quick Start**: [DataHorizon User Documentation](../index.html) *(available when served from GitHub Pages or a combined `tools/build_docs.py --with-dev-docs` site; source guide at `docs/user/README.md`)*
 - **Design specifications & plans**: `docs/design/README.md`
-- **User documentation & Quick Start**: `docs/user/README.md` (`python3 tools/build_docs.py`)
 - **Contributor & agent rules**: `AGENTS.md`

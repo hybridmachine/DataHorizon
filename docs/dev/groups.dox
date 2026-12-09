@@ -6,7 +6,7 @@
 
 /**
  * @defgroup desktop_grid Spreadsheet Grid Model, Geometry, Styles & Painting
- * @brief Bounded-tile model, O(log M) merge/RLE geometry, O(log K) style cascade, Excel tables/AutoFilter, and v11 cell rendering.
+ * @brief Bounded-tile model, O(log M) merge/RLE geometry, O(log K) style cascade, Excel tables/AutoFilter, and v11–v13 cell rendering.
  */
 
 /**

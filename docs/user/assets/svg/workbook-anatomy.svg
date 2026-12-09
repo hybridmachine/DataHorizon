@@ -1,14 +1,14 @@
 <svg viewBox="0 0 820 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Inside a native .dhwb SQLite workbook">
   <rect x="14" y="14" width="792" height="272" rx="14" fill="var(--bg-canvas)" stroke="var(--petrol)" stroke-width="2"/>
   <rect x="14" y="14" width="792" height="44" rx="14" fill="var(--petrol-soft)"/>
-  <text x="36" y="42" fill="var(--ink-brand)" font-size="15" font-weight="700" font-family="var(--font-sans)">Native DataHorizon Workbook (example.dhwb — SQLite Format v9)</text>
+  <text x="36" y="42" fill="var(--ink-brand)" font-size="15" font-weight="700" font-family="var(--font-sans)">Native DataHorizon Workbook (example.dhwb — SQLite Format v9–v13)</text>
 
   <!-- Row 1: 3 boxes -->
   <rect x="34" y="76" width="238" height="88" rx="10" fill="var(--emerald-soft)" stroke="var(--emerald)"/>
   <text x="50" y="100" fill="var(--emerald)" font-size="13" font-weight="700" font-family="var(--font-sans)">1. Freeform Sheets</text>
   <text x="50" y="120" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Sparse typed cells &amp; formulas</text>
-  <text x="50" y="138" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Direct styles, borders, formats</text>
-  <text x="50" y="154" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Declared lists &amp; portable views</text>
+  <text x="50" y="138" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Wider styles, formats &amp; geometry</text>
+  <text x="50" y="154" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Excel tables, AutoFilter &amp; views</text>
 
   <rect x="291" y="76" width="238" height="88" rx="10" fill="var(--sapphire-soft)" stroke="var(--sapphire)"/>
   <text x="307" y="100" fill="var(--sapphire)" font-size="13" font-weight="700" font-family="var(--font-sans)">2. Structured Tables &amp; SQL</text>
@@ -30,7 +30,7 @@
   <text x="50" y="258" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Approvals stay outside the file</text>
 
   <rect x="291" y="180" width="238" height="88" rx="10" fill="var(--bg-subtle)" stroke="var(--border-strong)"/>
-  <text x="307" y="204" fill="var(--ink-primary)" font-size="13" font-weight="700" font-family="var(--font-sans)">5. v9 Calculation Store</text>
+  <text x="307" y="204" fill="var(--ink-primary)" font-size="13" font-weight="700" font-family="var(--font-sans)">5. Stored Calculation Cache</text>
   <text x="307" y="224" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">Cached non-volatile results</text>
   <text x="307" y="242" fill="var(--ink-secondary)" font-size="11.5" font-family="var(--font-sans)">64-row sum-mode SHA-256 digests</text>
   <text x="307" y="258" fill="var(--ink-muted)" font-size="11" font-family="var(--font-sans)">Auto-invalidated on direct edits</text>

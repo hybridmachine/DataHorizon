@@ -1,4 +1,4 @@
-DataHorizon ships a zero-dependency formula engine implementing **495 / 532 (93.0%)** of Microsoft's published Excel worksheet function catalog—including 100% parity in 8 of 15 categories, Dynamic Arrays with spill ranges, `LET`/`LAMBDA`, matrix algebra, and a persistent v9 calculation store.
+DataHorizon ships a zero-dependency formula engine implementing **495 / 532 (93.0%)** of Microsoft's published Excel worksheet function catalog—including 100% parity in 8 of 15 categories, workbook/sheet-scoped defined names (including callable `LAMBDA` names), Excel sheet tables with ECMA-376 structured references, Dynamic Arrays with spill ranges, `LET`/`LAMBDA`, matrix algebra, and a persistent v9+ stored calculation engine (`CALCULATION_VERSION = 10`).
 
 ## Writing Formulas Faster
 
@@ -39,7 +39,17 @@ On the **Formulas** tab of the Command Band, click **Trace Precedents** or **Tra
 | **3D sheet ranges** | `Sheet1:Sheet3!B2:B10` | Aggregates across consecutive sheets in sheet tab order. |
 | **Unions & intersections** | `(A1:B2, C3:D4)`, `A1:C5 B2:D6` | Space intersection returns `#NULL!` when ranges are disjoint. |
 | **Array constants** | `{1,2;3,4}` | Comma separates columns; semicolon separates rows. |
+| **Defined names (v13)** | `=TaxRate * D2`, `=SUM(SalesData)`, `=DOUBLE(A2)` | Workbook- or sheet-scoped range, constant, expression, or callable `LAMBDA` names; sheet scope shadows workbook scope. |
+| **Structured table references (v13)** | `=SUM(Sales[Amount])`, `=[@Qty]*[@Price]`, `=Sales[#Totals]` | ECMA-376 references over native Excel sheet tables (`[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, column spans). |
 | **Dynamic spill & `@`** | `=SORT(UNIQUE(A2:A100))`, `=SUM(E2#)`, `=@A1:A5` | `A1#` references an entire spill region; `@` forces implicit scalar intersection. |
+
+## Defined Names & Name Manager (v13)
+
+Open **Formulas → Name Manager** to create, inspect, and edit up to **1,024** defined names per workbook:
+
+- **Range names:** Point to a cell or rectangular range (workbook-scoped or scoped to a specific sheet) and track structural row, column, and sheet edits automatically.
+- **Expression & callable `LAMBDA` names:** Store reusable constants (`=0.0825`), relative-anchored expressions, or named `LAMBDA` functions (e.g. `DOUBLE` defined as `=LAMBDA(x, x*2)` and called as `=DOUBLE(B2)`).
+- **Scoping, comments & visibility:** Sheet-scoped names shadow workbook-scoped names of the same identifier on that sheet. Each name supports an optional comment and `hidden` flag, and round-trips cleanly with XLSX (`<definedNames>`) and ODS (`<table:named-expressions>`).
 
 ## Dynamic Arrays, `LET` & `LAMBDA`
 
@@ -61,16 +71,17 @@ DataHorizon supports modern Excel array formulas and functional programming nati
 
 Browse all **495 implemented functions** (with live search and category filters) in the [Formula Function Reference](../../reference/functions.html).
 
-## Native v9 Calculation Store & Freshness
+## Native Stored Calculation Engine & Freshness
 
-In native format **v9**, DataHorizon persists storable formula results alongside **64-row sum-mode SHA-256 input digests** so workbooks reopen with cached values ready immediately and stay accurate even after direct external SQLite edits:
+DataHorizon persists storable formula results in `dh_calc_*` tables (`CALCULATION_VERSION = 10`, native format **v9–v13**) alongside **64-row sum-mode SHA-256 input digests** and a `sheets_digest` (covering sheet metadata, defined names, and Excel sheet tables) so workbooks reopen with cached values ready immediately and stay coherent even after direct external SQLite edits:
 
-{{svg:calculation-store-flow|Native v9 calculation store, digest delta updates, and background recalculation}}
+{{svg:calculation-store-flow|Stored calculation cache, digest delta updates, and background recalculation}}
 
-- **Managed edits:** Commit an incremental digest delta in microseconds, mark pending invalidation roots in an interval-tree dependency index, and wake the recoverable background calculation worker.
-- **Direct SQLite edits:** On Open or Refresh, DataHorizon verifies 64-row block digests and automatically clears stale results for any externally modified blocks—no triggers or SQLite callbacks required.
-- **Always evaluated on read (never stored):** Volatile functions (`CELL`, `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`, `SHEETS`, `TODAY`), dynamic-array spills, 3D references, `LAMBDA` closures, `#LIMIT!`, and `#CYCLE!` results always evaluate fresh.
-- **Background recalculation:** Select any heavy formula range and click **Data / Formulas → Recalculate selection in background…** to evaluate large spans with an extended budget and cancellation support.
+- **Stored calculation mode & read contract:** Workbook metadata (`GET /v1/workbooks/{wb}` / `POST /v1/open`) reports `"calculation": "stored"`. Range reads (`POST /v1/workbooks/{wb}/range` and CLI `read --calculation`) choose `"cached"` (returns immediately and registers the visible range) or `"fresh"` (waits up to 2 s for fresh results). A three-tier preemptive background worker prioritizes fresh waiters → visible viewports → background sheet scans, while the desktop refreshes tiles in place as the calculation generation advances and shows live progress (`Verifying stored results…`, `Calculating… N cell(s)`) in the status bar.
+- **Managed edits:** Commit an incremental digest delta in microseconds, mark pending invalidation roots in an interval-tree dependency index (up to 140,000 linked formulas with deterministic overflow handling), and wake the recoverable background calculation worker.
+- **Direct SQLite edits:** On Open or Refresh, DataHorizon verifies 64-row block digests and `sheets_digest` and automatically clears stale results for any externally modified blocks, names, or sheet tables—no triggers or SQLite callbacks required.
+- **Session-local overlay (never stored on disk):** Volatile functions (`CELL`, `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`, `SHEETS`, `TODAY`), dynamic-array spills, 3D references, `LAMBDA` closures, `#LIMIT!`, and `#CYCLE!` results evaluate fresh in a per-session overlay whose UTC clock advances on open, commit, or explicit recalculate.
+- **Status, wait & explicit background jobs:** Automation clients can poll `GET /v1/workbooks/{wb}/calculation/status` or wait up to 30 s via `POST /v1/workbooks/{wb}/calculation/wait` (CLI `calculation status` / `calculation wait`, SDK `calculation_status()` / `wait_for_calculation()`). On the desktop, select any heavy formula range and click **Data / Formulas → Recalculate selection in background…** to evaluate large spans with cancellation support.
 
 ## Formula Error Codes
 

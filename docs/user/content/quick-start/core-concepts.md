@@ -2,13 +2,13 @@ DataHorizon looks like a familiar desktop spreadsheet, but four deliberate desig
 
 ## 1. Native `.dhwb` Workbooks Are Standard SQLite Databases
 
-Every DataHorizon workbook is a real **SQLite** database file (currently **Native Format v9**). Inside one portable `.dhwb` file live:
+Every DataHorizon workbook is a real **SQLite** database file (new workbooks start at **Native Format v9** and upgrade transactionally through **v10–v13** as geometry, wider styles, custom number formats, or formula-reach features are used). Inside one portable `.dhwb` file live:
 
 {{svg:workbook-anatomy|Inside a native DataHorizon (.dhwb) SQLite workbook}}
 
 - **Automatic durable storage:** Confirmed edits commit directly into SQLite transactions with durable **operation receipts**. You do not lose committed edits if the app closes unexpectedly.
 - **Save a Copy:** Because changes commit durably, **File → Save a copy…** creates a validated consistent SQLite snapshot at a new path without overwriting an existing destination.
-- **Distinct inputs vs. derived state:** Stored cell inputs, display styles, and derived calculated values live in separate tables. Cached formula results (in native v9) can always be invalidated and recomputed without risking your source data.
+- **Distinct inputs vs. derived state:** Stored cell inputs, display styles, and derived calculated values live in separate tables. Cached formula results (in native v9+) can always be invalidated and recomputed without risking your source data.
 
 ## 2. Managed Access vs. Direct SQLite Access
 

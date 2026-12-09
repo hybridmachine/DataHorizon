@@ -1,6 +1,21 @@
-Sorting and filtering a list in traditional spreadsheets permanently reorders your stored rows—which can break row-relative formulas or make undo messy. DataHorizon uses **non-destructive projected list views**: your stored rows stay in place while the grid displays a sorted, filtered projection.
+DataHorizon supports both **native Excel sheet tables & AutoFilter** (format v13) for formula-rich worksheet ranges and **non-destructive projected list views** so sorting and filtering never permanently scramble your stored rows.
 
-## Sort & Filter a Selected List
+## Excel Sheet Tables (`Insert → Table…`)
+
+Select a rectangular range on a worksheet and choose **Insert → Table…** to define a native Excel-style sheet table (up to **256** tables per workbook):
+
+- **Visual cues on the grid:** Renders subtle header and optional totals bands, alternating row or column stripes, table borders, and AutoFilter dropdown chevrons (including across frozen panes and dark/light themes).
+- **Structured references in formulas:** Reference table columns and regions by name using standard ECMA-376 syntax—for example `=SUM(Sales[Amount])`, `=[@Quantity]*[@UnitPrice]`, `=Sales[#Totals]`, or `=Sales[[#Headers],[Item]:[Amount]]`. Renaming a table or column atomically rewrites every structured reference across the workbook.
+- **XLSX & ODS round-trip:** Exports natively as `xl/tables/table*.xml` in XLSX and `<table:database-ranges>` in ODS (with structured references translated to A1 OpenFormula for ODS compatibility).
+
+## AutoFilter (`Data → AutoFilter`)
+
+Toggle **Data → AutoFilter** on a sheet selection or inside an Excel sheet table to attach filter chevrons to the header row:
+
+- Clicking **Data → AutoFilter** inside a sheet table operates on that table's filter configuration; outside a table it manages the sheet's standalone AutoFilter range.
+- Filtering integrates cleanly with DataHorizon's non-destructive projected view contract and persists inside the `.dhwb` workbook as well as exported XLSX/ODS files.
+
+## Sort & Filter a Selected List (Projected Views)
 
 1. Select a rectangular range containing your records (for example `A1:D4` in `Supplies.dhwb`).
 2. Choose **Data → Sort / filter selected list…** (or click **Sort & Filter** on the **Home** or **Data** Command Band tab).

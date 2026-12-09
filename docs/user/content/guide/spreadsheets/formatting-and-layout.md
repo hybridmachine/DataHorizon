@@ -13,6 +13,20 @@ Open **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) or use
 | **Percentage (`%`)** | `0.125` | `12.50%` | Numeric fraction `0.125` renders as `12.50%` (and typing `12.5%` stores `0.125` automatically). |
 | **Date & Time** | `2026-12-07` | `2026-12-07` | ISO, `MM/DD/YYYY`, `DD/MM/YYYY`, 24-hour time, and ISO datetime display formats. |
 | **Text** | `00123` | `00123` | Retains leading zeros and prevents numeric reinterpretation (including when inherited from a column/row default style). |
+| **Custom (v12)** | `-1234.5` with `#,##0.00;[Red](#,##0.00)` | `(1,234.50)` *(red)* | Full Excel ECMA-376 built-in (`0–49` + CJK) and custom format codes up to 512 UTF-8 chars with multi-section rules and section colors. |
+
+### Custom Number Formats & Live Preview (v12)
+
+Select **Custom** on the **Number** tab of **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) to author or pick custom Excel number-format codes:
+
+- **11 built-in presets & freeform editor:** Choose from common accounting, currency, signed/red-negative, date/time, elapsed-time (`[h]:mm:ss`), scientific, and fraction templates, or enter any ECMA-376 format code up to `512` UTF-8 characters.
+- **Debounced live preview:** As you edit the format code, the dialog calls `POST /v1/format/preview` on the active cell's value and shows the live formatted output, resolved section color (`[Red]`, `[Blue]`, `[Color10]`, etc.), and any syntax or locale approximation notes.
+- **Multi-section codes & section colors:** Supports up to four sections (`positive;negative;zero;text`) and conditional brackets (e.g. `[>=1000]#,##0"K"`). Section colors override the effective display text color without mutating the cell's stored `text_color`.
+- **Single-section text codes (`@`):** Applying a text-only custom format keeps subsequent auto-typed entries (like `00123`) as Text.
+- **Lossless preservation:** Unrecognized custom format codes display cleanly as General while remaining preserved verbatim on XLSX/ODS round-trips.
+
+> [!TIP]
+> Custom number formats (`format: "custom"` + `number_format`) are mutually exclusive with named format options (`decimals`, `grouping`, `currency`). You can also test codes from the terminal with `datahorizon.cli <file> format-preview --code '...' --value ...`.
 
 ## Fonts, Fills, Borders & Alignment
 

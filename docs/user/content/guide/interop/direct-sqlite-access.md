@@ -28,7 +28,7 @@ The CLI output explicitly reports `"handlers": false` to remind callers that dir
 | **Zero callbacks required** | Yes — works with any SQLite client anywhere. | Managed via localhost REST service. |
 | **Python validation rules & macros** | **Not executed** during direct edits, and **not replayed** later when DataHorizon refreshes. | Executed transactionally with atomic rollback. |
 | **Foreign keys (`RESTRICT`)** | Depends on whether the external connection ran `PRAGMA foreign_keys = ON`. | Always enforced; orphans from external edits can be repaired via `--repair`. |
-| **Formula freshness (v9)** | Formulas are not recalculated during direct edits. When DataHorizon opens or refreshes the workbook, it verifies 64-row SHA-256 input digests and automatically invalidates stale cached results. | Updated incrementally inside the managed commit. |
+| **Formula freshness (v9+)** | Formulas are not recalculated during direct edits. When DataHorizon opens or refreshes the workbook, it verifies 64-row SHA-256 input digests and `sheets_digest` (covering sheets, defined names, and Excel sheet tables) and automatically invalidates stale cached results. | Updated incrementally inside the managed commit. |
 | **Undo history & operation receipts** | Not recorded in session Undo. | Full session Undo and durable receipts. |
 
 ## Refreshing After External SQLite Edits
