@@ -20,42 +20,63 @@ class QStackedWidget;
 class QTabBar;
 class QToolButton;
 
+/**
+ * @brief Responsive top command band (ribbon) with primary tabs, contextual tabs, and density modes.
+ * @ingroup desktop_ui
+ *
+ * Binds `QAction` instances owned by @ref MainWindow into grouped Home, Insert, Formulas,
+ * Data, Python, and View pages plus contextual Chart Design and Table & SQL tabs. Supports
+ * Expanded, Compact, and Hidden (transient-reveal) densities and responsive header collapsing.
+ */
 class CommandBand : public QWidget {
     Q_OBJECT
 
 public:
+    /// Visual density of the command stack below the tab header.
     enum class Density { Expanded, Compact, Hidden };
     Q_ENUM(Density)
 
+    /// Top-level workspace switcher state.
     enum class WorkspaceMode { Sheets, TablesAndSql };
     Q_ENUM(WorkspaceMode)
 
+    /// Always-visible primary tabs in the Command Band.
     enum class PrimaryTab { Home, Insert, Formulas, Data, Python, View };
     Q_ENUM(PrimaryTab)
 
+    /// Optional contextual tab surfaced for an active selection or mode.
     enum class ContextTab { None, ChartDesign, TableAndSql };
     Q_ENUM(ContextTab)
 
+    /// Map of action keys to existing `QAction` objects bound into the band.
     struct ActionSet {
         QHash<QString, QAction *> byKey;
     };
 
     explicit CommandBand(QWidget *parent = nullptr);
 
+    /// Wires @p actions into quick-access and tabbed ribbon controls.
     void bindActions(const ActionSet &actions);
+    /// Updates the workbook title, storage status pill, and read-only styling.
     void setWorkbookInfo(const QString &title, const QString &storagePill, bool readOnly);
 
+    /// Updates the segmented Sheets / Tables & SQL workspace toggle.
     void setWorkspaceMode(WorkspaceMode mode);
     WorkspaceMode workspaceMode() const;
 
+    /// Shows or hides a contextual tab, optionally switching to it immediately.
     void setContextTab(ContextTab ctx, bool autoSwitch = true);
     ContextTab contextTab() const;
 
+    /// Sets the command band density mode (Expanded, Compact, or Hidden).
     void setDensity(Density density);
     Density density() const;
+    /// Cycles through Expanded -> Compact -> Hidden -> Expanded.
     void cycleDensity();
 
+    /// Updates the Python code-approval status badge on the Python tab.
     void setPythonApprovalBadge(const QString &text, bool approved);
+    /// Updates the stored calculation freshness badge on the Formulas tab.
     void setCalculationBadge(const QString &text, bool fresh);
 
     void setChartTypeControlsEnabled(bool enabled);

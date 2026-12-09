@@ -24,78 +24,80 @@ class QShortcut;
 class QStackedWidget;
 class QTabWidget;
 
-// Separate top-level window for workbook Python. It reads the code catalog
-// through REST and routes every write through submitRequested to the owning
-// window's managed operation path; it never calls /operations itself.
-// Editor contents are local drafts until Save. Nothing here imports or runs
-// workbook code: Run asks the service to run approved, stored code through the
-// same managed operation path, and the Output tab shows its receipt.
+/**
+ * @brief Separate top-level window for authoring, approving, and running workbook Python code.
+ * @ingroup desktop_features
+ *
+ * Reads the workbook code catalog over REST and routes every write through `submitRequested`
+ * to the owning @ref MainWindow's managed operation path; never calls `/operations` directly.
+ * Editor contents stay local drafts until Save. Nothing in this window imports or executes
+ * workbook Python locally — Run invokes approved, stored code on the service and displays
+ * its terminal receipt and traceback links in the Output tab.
+ */
 class PythonWorkspace : public QMainWindow {
     Q_OBJECT
 public:
     explicit PythonWorkspace(RestClient *client,QWidget *owner);
+    /// Binds the workspace to the owning window's current workbook metadata.
     void bind(const QJsonObject &info);
-    // Locked while the owning window is busy or an earlier operation's
-    // outcome is unknown; unknown says which, so Run can explain itself.
+    /// Locks editing/running while the owning window is busy or an earlier outcome is @p unknown.
     void setLocked(bool locked,bool unknown=false);
-    // Save/Discard/Cancel for unsaved drafts. False means the caller stays
-    // open: Cancel, or Save started (its outcome arrives as a receipt).
-    // True after Discard only records the decision: the caller applies it with
-    // commitDiscard() at its point of no return, or keepDrafts() if it stops.
+    /**
+     * @brief Prompts Save/Discard/Cancel for unsaved module drafts.
+     *
+     * Returns `false` when the caller must stay open (Cancel, or Save started and awaits a
+     * receipt). Returning `true` after Discard records the user's decision; the caller then
+     * invokes commitDiscard() at its point of no return, or keepDrafts() if it aborts.
+     */
     bool resolveDrafts();
     void commitDiscard();
     void keepDrafts(){m_discardConfirmed=false;}
     bool hasDrafts() const{return !m_drafts.isEmpty();}
     void setViewStatePath(const QString &path){m_viewStatePath=path;}
     void showWorkspace();
-    // The fingerprint of the catalog currently shown; empty until it is read
-    // from the current service handle.
+    /// Fingerprint of the code catalog currently displayed; empty until read for the current handle.
     QString fingerprint() const;
     void operationAdmitted(const QString &operation);
     void operationReceipt(const QJsonObject &receipt);
-    // The "Don't ask again this session" choices last until the application
-    // exits; tests reset them between cases.
+    /// Resets "Don't ask again this session" choices (used between test cases).
     static void resetSessionChoices(){s_skipHistoryPrompt=false;}
-    // Asks before a change that clears the workbook's Undo history, honouring
-    // the session's "Don't ask again" choice. The prompt is named
-    // <name>Prompt and its check box <name>DontAsk.
+    /**
+     * @brief Prompts before an action that clears workbook Undo history, honouring the session choice.
+     *
+     * The dialog is named `<name>Prompt` and its check box `<name>DontAsk`.
+     */
     static bool confirmHistoryClear(QWidget *parent,const QJsonObject &info,const QString &text,const QString &name);
-    // The Names page lists names and asks the owning window to change them.
+    /// Returns the embedded Names panel used to manage defined names.
     NamesPanel *namesPanel() const{return m_names;}
-    // The rules in the code catalog read for the current workbook handle;
-    // ready is false (and the list empty) until that catalog has been read.
+    /// Returns the event bindings from the current catalog (empty and `*ready = false` until loaded).
     QJsonArray catalogBindings(bool *ready=nullptr) const{if(ready)*ready=m_catalogReady;return m_catalogReady?m_catalog["bindings"].toArray():QJsonArray{};}
     void setNames(const QJsonArray &names);
-    // Whether the owning window has read names for the current workbook state;
-    // scope text is never resolved against names that are still being read.
+    /// Records whether defined names have been read for the current workbook state.
     void setNamesReady(bool ready){if(ready!=m_namesReady){m_namesReady=ready;updateState();}}
-    // Picking from the sheet: the owning window arms it on
-    // pickFromSheetRequested(true), inserts through insertPickedReference while
-    // pickStillValid holds, and reports the end through pickFinished.
+    /// Inserts a cell/range @p reference picked from the grid into the active code editor.
     void insertPickedReference(const QString &reference);
     bool pickStillValid() const;
-    // Ends either pick: the editor's, or the Events tab's single-shot scope
-    // pick (armed on scopePickRequested(true), filled by insertPickedScope).
+    /// Terminates either an editor reference pick or an Events tab single-shot scope pick.
     void pickFinished(const QString &problem = {});
     void insertPickedScope(const QString &reference);
     bool scopePickStillValid() const;
-    // Review & approve: ownsService says whether the owning window started its
-    // service; grant sends one exact activation key over its private channel
-    // and returns false when nothing was sent.
+    /// Wires callbacks to check service ownership and send exact session approval keys.
     void setApprovalOwner(std::function<bool()> ownsService,std::function<bool(const QString &key)> grant){m_ownsService=std::move(ownsService);m_grant=std::move(grant);}
-    // The service process stopped: its approvals are gone with it.
+    /// Clears session approval state after the owned service process stops.
     void serviceStopped();
-    // Checks one macro argument against its declared scalar type the way the
-    // service does. Returns the problem, or an empty string with *value set.
+    /// Validates one macro argument @p text against its declared scalar @p parameter schema; returns error text or empty with `*value` populated.
     static QString argumentValue(const QJsonObject &parameter,const QString &text,QJsonValue *value);
-    // A workbook-module frame of a traceback: index is its 0-based line in
-    // the traceback text.
-    struct Frame{int index=0;QString module;int line=0;};
+    /// Parsed workbook-module frame from a Python traceback.
+    struct Frame{
+        int index = 0;  ///< 0-based line index within the traceback output.
+        QString module; ///< Workbook module name.
+        int line = 0;   ///< 1-based source line number in @ref module.
+    };
+    /// Extracts clickable workbook-module frames from @p traceback.
     static QList<Frame> tracebackFrames(const QString &traceback);
-    // The Output tab's text for a final run receipt; *tracebackLine is the
-    // output line where the traceback starts, or -1 when there is none.
+    /// Formats a macro run @p receipt for the Output tab, setting `*tracebackLine` (`-1` if none).
     static QString runOutputText(const QJsonObject &receipt,int *tracebackLine=nullptr);
-    // The text for a skipped rule's reason code, shared with the owning window.
+    /// Returns a human-readable explanation for a skipped event-rule @p code.
     static QString skippedReason(const QString &code);
 signals:
     void submitRequested(QJsonObject operation);

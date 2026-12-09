@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/**
+ * @defgroup desktop_core Desktop Core & Service Integration
+ * @brief Top-level desktop shell, service launcher path resolution, and authenticated REST transport.
+ */
+
+/**
+ * @defgroup desktop_grid Spreadsheet Grid Model, Geometry, Styles & Painting
+ * @brief Bounded-tile model, O(log M) merge/RLE geometry, O(log K) style cascade, Excel tables/AutoFilter, and v11 cell rendering.
+ */
+
+/**
+ * @defgroup desktop_ui Modern Desktop UI & Theming
+ * @brief Scoped light-first palette tokens, widget QSS, and responsive Command Band.
+ */
+
+/**
+ * @defgroup desktop_features Charts, Relational Workbench & Python Workspace
+ * @brief Chart specification helpers and overlays, structured SQLite tables/queries workbench, and workbook Python editor/runner.
+ */

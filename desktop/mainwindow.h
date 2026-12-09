@@ -46,42 +46,79 @@ class WorkbookNavigator;
 class FunctionHelperDialog;
 class AppSettingsDialog;
 
-// A destination outside the formula bar for references picked in the grid.
-// insert receives the exact-match name, or the always-quoted qualified address
-// ('Supplies'!B3, 'Supplies'!B2:B4). stillValid is asked before each insertion;
-// false ends picking without inserting.
-struct ReferencePickTarget { std::function<void(const QString &)> insert; std::function<bool()> stillValid; };
+/**
+ * @brief Destination outside the formula bar for cell/range references picked in the grid.
+ * @ingroup desktop_core
+ *
+ * @ref insert receives the exact-match defined name or always-quoted qualified address
+ * (e.g. `'Supplies'!B3`, `'Supplies'!B2:B4`). @ref stillValid is queried before each
+ * insertion; returning `false` terminates picking without inserting.
+ */
+struct ReferencePickTarget {
+    std::function<void(const QString &)> insert; ///< Callback receiving the picked reference string.
+    std::function<bool()> stillValid;            ///< Predicate checked before applying each pick.
+};
 
-struct StartupOptions { QString url, token, handler, recoveryDirectory, initialWorkbook, viewStatePath; bool automaticWorkbook = true; };
+/**
+ * @brief Command-line and test startup configuration for @ref MainWindow.
+ * @ingroup desktop_core
+ */
+struct StartupOptions {
+    QString url;               ///< Optional external service URL (`--connect`); empty launches an owned service.
+    QString token;             ///< Bearer token for an attached service (`DATAHORIZON_TOKEN`).
+    QString handler;           ///< Optional trusted `--handler` Python file path for an owned service.
+    QString recoveryDirectory; ///< Override directory for recovery workbooks and unresolved-outcome records.
+    QString initialWorkbook;   ///< Workbook path to open immediately on startup.
+    QString viewStatePath;     ///< Override path for fallback `QSettings` view-state persistence.
+    bool automaticWorkbook = true; ///< When `true` and @ref initialWorkbook is empty, creates a recoverable untitled workbook.
+};
 
+/**
+ * @brief Primary Qt desktop window coordinating workbook sessions, grid views, and REST mutations.
+ * @ingroup desktop_core
+ *
+ * `MainWindow` owns or attaches to a DataHorizon loopback REST service, binds a virtualized
+ * @ref SheetModel, synchronizes @ref SheetGeometry, @ref SheetPresentation, @ref SheetStyles,
+ * and @ref SheetTablesIndex, hosts @ref ChartLayer, @ref RelationalWorkbench, and
+ * @ref PythonWorkspace, and enforces managed operation receipts and draft-safety guards.
+ */
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(const StartupOptions &options = {}, QWidget *parent = nullptr);
     ~MainWindow() override;
+    /// Opens an existing native `.dhwb` workbook (or creates a new one when @p create is `true`).
     void openBook(const QString &path, bool create = false, bool readonly = false,bool repair=false);
-    // Sends one managed operation; returns its operation_id, or an empty
-    // string when nothing was sent.
+    /// Sends one managed operation; returns its `operation_id`, or an empty string when nothing was sent.
     QString submit(QJsonObject operation);
-    // Insert → Chart: asks the service to suggest a chart for the grid's
-    // selection, creates it with one chart_create, and selects it once the
-    // chart layer lists it.
+    /**
+     * @brief Insert -> Chart: suggests a chart for the current selection, creates it via
+     * `chart_create`, and selects it once the chart layer refreshes.
+     */
     void insertChart();
     void importCsvText(const QString &text, QJsonObject target = {});
     void importCsvBytes(const QByteArray &bytes, const QString &encoding = "utf-8-sig", const QString &delimiter = ",", QJsonObject target = {}, QJsonObject temporalSchema = {});
     void importSpreadsheetBytes(const QByteArray &bytes, const QString &format = "xlsx", const QString &mode = "formulas", int sheetIndex = 1, QJsonObject target = {});
     void inspectNativeFile(const QString &path);
     void exportSpreadsheetTo(const QString &path, const QString &format = "xlsx", const QString &mode = "formulas", QJsonObject target = {});
-    // Whole-workbook import through the large path: the file is streamed to an
-    // upload, prepared into a stage by a job, reviewed with its conversion
-    // report and applied as one workbook_import operation. target is
-    // replace_empty or add_sheets. Cancel at any stage changes nothing and
-    // releases what was created on the service.
+    /**
+     * @brief Whole-workbook import through the streaming staged-apply path.
+     *
+     * Streams @p path to an upload, prepares a stage in a background job, presents the
+     * conversion report for review, and applies one `workbook_import` operation. Cancelling
+     * at any stage changes nothing and releases server-side upload/job resources.
+     *
+     * @param path Source `.xlsx` or `.ods` file path.
+     * @param format Format identifier (`"xlsx"` or `"ods"`).
+     * @param mode Formula admission mode (`"mixed"`, `"formulas"`, or `"values"`).
+     * @param target Import destination mode (`"replace_empty"` or `"add_sheets"`).
+     * @param timezonePolicy Policy for timezone-bearing temporal values.
+     * @param dateMode XLSX serial date import mode (`"native"` or `"serial"`).
+     */
     void importWorkbookFile(const QString &path, const QString &format, const QString &mode = "mixed",
                             const QString &target = "replace_empty", const QString &timezonePolicy = "reject",
                             const QString &dateMode = "native");
-    // Whole-workbook formulas export through an export job and a streamed
-    // download into the destination's QSaveFile.
+    /// Whole-workbook formulas export through an export job and streamed download into a `QSaveFile`.
     void exportWorkbookFile(const QString &path, const QString &format);
     void exportCsvTo(const QString &path, QJsonObject target = {});
     void saveNamedListView(const QString &name,bool replace = false);
@@ -90,34 +127,41 @@ public:
     void exportListTo(const QString &path,const QString &format = "csv");
     void copyListValues(bool selectionOnly = false);
     void showList(QJsonObject scope);
+    /// Returns `true` if @p path points inside the application's recovery workbook directory.
     static bool isRecoveryPath(QString path);
+    /// Returns the active virtualized grid @ref SheetModel.
     SheetModel *model() const { return m_model; }
+    /// Returns the active sheet's merge index.
     const SheetGeometry &sheetGeometry() const { return m_sheetGeometry; }
+    /// Returns the active sheet's RLE row/column sizes, hidden ranges, and frozen panes.
     const SheetPresentation &sheetPresentation() const { return m_presentation; }
-    // The workbook's names as last read for the current handle, sorted by
-    // case-insensitive identifier. Empty until the first read lands.
+    /// The workbook's defined names as last read for the current handle, sorted case-insensitively.
     QJsonArray names() const { return m_names; }
-    // Arms picking for a target outside this window. It stays armed across
-    // picks until cancelled (Escape in either window, the caller, or a guard
-    // such as a busy window, a model reset or a reconfigured client); a sheet
-    // switch by the user keeps it. Returns false, with an issue, when picking
-    // cannot start. Starting it cancels a formula pick, and vice versa.
+    /**
+     * @brief Arms grid reference picking for an external @p target (such as @ref PythonWorkspace).
+     *
+     * Stays armed across picks until cancelled (`Escape`, caller invalidation, busy guard,
+     * model reset, or reconfigured client); switching sheets preserves picking. Starting an
+     * external pick cancels an active formula-bar pick, and vice versa.
+     */
     bool startExternalReferencePick(ReferencePickTarget target,QString *problem = nullptr);
+    /// Cancels any active external reference pick session.
     void cancelExternalReferencePick();
-    // True when this window started its service; an attached window never
-    // approves code.
+    /// `true` when this window launched its own local service; an attached window never approves code.
     bool ownsService() const { return m_options.url.isEmpty(); }
-    // Sends one {"approve": key} line over the owned service's private
-    // standard input. False, with nothing written, when attached, when the
-    // process is not running, or when the key is malformed or names another
-    // workbook than the open one. The outcome is read back from /code.
+    /**
+     * @brief Sends one `{"approve": key}` command over the owned service's private stdin channel.
+     *
+     * Returns `false` without writing when attached, when the process is not running, or when
+     * @p key is malformed or targets another workbook.
+     */
     bool grantCodeApproval(const QString &key);
-    // Requests cooperative cancellation of operation, which must be the one in
-    // flight; any other ID is refused. It is sent directly, not through submit,
-    // because the window is busy with that operation. While the service does
-    // not yet know the operation, the request is repeated every 100 ms until
-    // it is accepted, the operation finishes, or the handle changes. The final
-    // outcome still arrives as that operation's receipt.
+    /**
+     * @brief Requests cooperative cancellation of the currently in-flight operation.
+     *
+     * Sent directly rather than through submit() while the window is busy, retrying every
+     * 100 ms until accepted, completed, or the workbook handle changes.
+     */
     void cancelPendingOperation(const QString &operation);
     // A range pick for a Range or Cell source field of the chart panel, so a
     // source is chosen by selecting cells as for a formula. While it is active the grid's selection on any sheet fills

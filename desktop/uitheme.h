@@ -6,8 +6,16 @@
 
 class QWidget;
 
+/**
+ * @brief Scoped light-first theme tokens and stylesheet helpers for DataHorizon desktop UI.
+ * @ingroup desktop_ui
+ */
 namespace UiTheme {
 
+/**
+ * @brief Semantic color palette tokens for chrome, surfaces, hairlines, and typography.
+ * @ingroup desktop_ui
+ */
 struct PaletteTokens {
     QColor petrolAnchor{0x0A, 0x36, 0x44};
     QColor emerald{0x10, 0xB9, 0x81};
@@ -26,14 +34,17 @@ struct PaletteTokens {
     QColor inkMuted{0x64, 0x74, 0x8B};
 };
 
-// Returns the light-first semantic palette tokens for DataHorizon.
+/// Returns the light-first semantic palette tokens for DataHorizon.
 const PaletteTokens &light();
 
-// Returns strictly scoped QSS for named DataHorizon modern UI surfaces.
-// Never overrides SheetModel / CellDelegate custom cell colors or standard dialogs.
+/**
+ * @brief Returns strictly scoped QSS for named DataHorizon modern UI surfaces.
+ *
+ * Never overrides @ref SheetModel / custom cell paint colors or native Qt dialogs.
+ */
 QString applicationStyleSheet();
 
-// Applies the light-first QPalette and scoped QSS to the target window/widget.
+/// Applies the light-first `QPalette` and scoped QSS to @p window.
 void apply(QWidget *window);
 
 } // namespace UiTheme

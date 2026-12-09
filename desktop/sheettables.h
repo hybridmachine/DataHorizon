@@ -12,8 +12,17 @@
 #include <QSet>
 #include <QString>
 
+/**
+ * @brief Per-sheet index of Excel-style tables and AutoFilter ranges (native format v13).
+ * @ingroup desktop_grid
+ *
+ * Supplies table hit-testing, overlap checks, default naming, and per-cell @ref CellCue
+ * visual metadata (header/totals bands, row/column stripes, borders, and filter chevrons)
+ * for @ref CellPaint and @ref MainWindow.
+ */
 class SheetTablesIndex {
 public:
+    /// Parsed metadata for a single `sheet_table` object on the active sheet.
     struct TableEntry {
         QString id;
         QString name;
@@ -37,6 +46,7 @@ public:
         bool contains(int row1, int col1) const { return row1 >= r1 && row1 <= r2 && col1 >= c1 && col1 <= c2; }
     };
 
+    /// Parsed metadata for a sheet-level AutoFilter range.
     struct AutoFilterEntry {
         bool active = false;
         int r1 = 0;
@@ -49,6 +59,7 @@ public:
         bool contains(int row1, int col1) const { return active && row1 >= r1 && row1 <= r2 && col1 >= c1 && col1 <= c2; }
     };
 
+    /// Per-cell rendering cues derived from enclosing table bands and AutoFilter headers.
     struct CellCue {
         bool inTable = false;
         bool isHeader = false;
@@ -75,9 +86,13 @@ public:
     const AutoFilterEntry &autoFilter() const { return m_autoFilter; }
     bool hasAutoFilter() const { return m_autoFilter.active; }
 
+    /// Returns the table covering `(row1, col1)` (1-based), or an invalid entry if none.
     TableEntry tableAt(int row1, int col1) const;
+    /// Returns `true` if `[r1..r2] x [c1..c2]` overlaps any existing table on this sheet.
     bool overlapsAnyTable(int r1, int c1, int r2, int c2) const;
+    /// Computes visual table/AutoFilter cues for `(row1, col1)` (1-based).
     CellCue cellCue(int row1, int col1) const;
+    /// Generates the next unused default table name (`Table1`, `Table2`, ...).
     QString nextDefaultTableName(const QSet<QString> &extraUsed = {}) const;
 
 private:
@@ -85,6 +100,10 @@ private:
     AutoFilterEntry m_autoFilter;
 };
 
+/**
+ * @brief Modal dialog for creating, editing, or deleting a sheet table (`Insert -> Table...`).
+ * @ingroup desktop_grid
+ */
 class TableDialog : public QDialog {
     Q_OBJECT
 public:

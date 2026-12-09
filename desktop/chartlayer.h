@@ -17,40 +17,37 @@ class QKeyEvent;
 class QSvgRenderer;
 class QTableView;
 
-// One chart shown over the grid. It takes the mouse over its own rectangle
-// and focus on a click; ChartLayer handles its events (selection, Escape,
-// Enter, the wheel). Its accessible name is "Chart: <name>" and its
-// description the chart's type, title and series count, or the reason it
-// cannot be read or drawn. Until an image arrives it shows a placeholder with
-// the chart's name and why it is not drawn ("Loading" while one is awaited).
-// The image is the service's SVG scaled to the widget, so a previous image
-// stays, stretched, while one of a new size is rendered.
+/**
+ * @brief Floating SVG chart widget displayed over the spreadsheet grid.
+ * @ingroup desktop_features
+ *
+ * Takes pointer focus over its own rectangle while @ref ChartLayer handles selection,
+ * drag/resize, keyboard navigation, and wheel scrolling. Exposes accessible name
+ * `"Chart: <name>"` and renders either the service-produced SVG (scaled to the widget)
+ * or a diagnostic placeholder until rendering completes.
+ */
 class ChartOverlay : public QWidget {
     Q_OBJECT
 public:
     explicit ChartOverlay(const QString &chartId,QWidget *parent=nullptr);
-    // False, keeping what is shown, when svg is empty or not a readable image.
+    /// Updates the rendered SVG image; returns `false` (retaining current image) if @p svg is empty or unreadable.
     bool setSvg(const QByteArray &svg);
+    /// Displays a placeholder message with the chart's name and @p reason.
     void setPlaceholder(const QString &reason);
     bool hasImage() const { return !m_svg.isEmpty(); }
-    // The text shown while there is no image: the name and the reason, or
-    // "Loading" while no reason is set.
+    /// Returns the placeholder text shown while no SVG image is loaded (`"Loading"` if no reason is set).
     QString placeholder() const;
     QString chartId() const { return property("chartId").toString(); }
     void setChart(const QJsonObject &chart);
     QJsonObject chart() const { return m_chart; }
-    // The (state, width, height) whose render has settled: an image, a
-    // failure, or a stale answer that was already retried. Empty when none.
+    /// The `(state, width, height)` key whose render has settled, or empty if pending.
     QString renderKey() const { return m_renderKey; }
     void setRenderKey(const QString &key) { m_renderKey=key; }
-    // A selected chart paints a 2 px frame in the palette's highlight colour
-    // and eight 8 px handles at its corners and edge midpoints, all inside
-    // its own rectangle, over the image or placeholder.
+    /// Toggles selection chrome (2 px highlight border + eight 8 px corner/edge handles).
     void setSelected(bool selected);
     bool selected() const { return m_selected; }
     static constexpr int HandleSize=8;
-    // The handle under a point of the widget, numbered as ChartSpec::resized
-    // numbers them (0 top-left, clockwise); -1 elsewhere or when not selected.
+    /// Returns the resize handle under @p position (`0` top-left clockwise to `7` left), or `-1`.
     int handleAt(const QPoint &position) const;
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -63,59 +60,23 @@ private:
     bool m_selected=false;
 };
 
-// Lists the charts of the bound sheet and keeps one overlay per chart placed
-// over the cell where its anchor is shown: the frozen corner, top row or first
-// column pane when the anchor row or column is frozen, otherwise the scrolling
-// body. Overlays are hidden while the sheet is shown through a projected list
-// view, and never cover the headers or scroll bars.
-//
-// At most one chart is selected. A press on an overlay selects it and focuses
-// it; a press on any grid pane or header (except while the selection is
-// kept), or Escape on the overlay, clears the selection, and the grid takes
-// back any focus a chart had. The selection
-// survives a relist while its chart exists, and clears when the chart goes,
-// another sheet or workbook is bound, or the sheet is shown projected. The
-// wheel over an overlay scrolls the body. A chart holds the keyboard only
-// while its overlay is shown: when a focused overlay is hidden (scrolled or
-// moved out of view) the chart is deselected, and when one is hidden or
-// deleted the grid takes the focus, never another control.
-//
-// While interactive, a selected chart is moved by dragging it and resized by
-// dragging one of its handles: the overlay follows the pointer and the
-// release asks for one change (moveRequested, resizeRequested), or none when
-// nothing moved or no cell is under the chart's top-left corner. Escape
-// cancels a drag. Its keys, taken before the window's shortcuts so they never
-// act on the cells beneath: the arrows move it, Shift with them
-// resizes it, Delete or Backspace asks for its deletion, Enter or Return for
-// its editing; the menu key or Shift+F10, and a right-click, ask for its
-// context menu. The layer sends nothing itself: the window sends each request
-// as one operation and the relist that follows places the chart. A keyboard
-// move that would leave nothing of the chart in view is refused. After a
-// chart is deleted with Delete or Backspace, auto-repeated presses of that
-// key are swallowed until it is released, so a held key never clears the
-// cells the grid shows once the chart is gone.
-//
-// Charts in view are rendered by service render jobs, one at a time (the
-// service runs one chart job per workbook), lowest z first, after relayouts
-// settle. A state change re-renders them; the previous image stays until the
-// new one arrives. A render that failed is tried again when the window binds
-// the same state again (Refresh). Every job started is released: when it
-// ends, or after a cancel when its chart leaves view, the sheet, state or
-// workbook changes, or the layer is destroyed.
+/**
+ * @brief Manages @ref ChartOverlay placement, selection, drag/resize interaction, and SVG render jobs.
+ * @ingroup desktop_features
+ *
+ * Lists charts for the bound sheet and anchors each overlay to the appropriate pane
+ * (frozen corner, top row, first column, or scrolling body), hiding overlays during list
+ * projections. Coordinates at most one concurrent service render job per workbook, cancels
+ * and releases jobs cleanly on sheet/state/workbook changes, and emits mutation requests
+ * for @ref MainWindow to submit as managed operations.
+ */
 class ChartLayer : public QObject {
     Q_OBJECT
 public:
-    // At most this many render jobs of the layer are open at once: the
-    // service refuses a second chart job on a workbook (JOB_BUSY), so one
-    // more would only cost a refused start. Another client's chart job still
-    // takes the slot at times, so a refused start backs off and tries again.
-    // A relayout checks the queue this long after the last one; a running
-    // job is polled at this interval.
+    /// Concurrency cap (`1` chart job per workbook), relayout settle delay, and render-job poll interval.
     static constexpr int MaxConcurrentRenders=1,RelayoutRenderDelayMs=150,PollIntervalMs=50;
     ChartLayer(RestClient *client,QTableView *body,FrozenPanes *frozen,QWidget *gridArea,QObject *parent);
-    // workbookBase is "/v1/workbooks/{id}", empty when no workbook is open.
-    // Binding the state already bound keeps the overlays and renders again
-    // the charts whose render failed.
+    /// Binds to @p workbookBase (`"/v1/workbooks/{id}"` or empty), @p sheet, @p state, and projection status.
     void bind(const QString &workbookBase,const QString &sheet,const QString &state,bool projected);
     // True when the charts shown are the catalog listed for this workbook,
     // sheet and state: false from a bind of another key, or a failed or

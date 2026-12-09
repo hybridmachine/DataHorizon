@@ -300,3 +300,20 @@ if(APPLE AND DATAHORIZON_RUNTIME_ROOT)
     install(TARGETS datahorizon_cli_launcher RUNTIME DESTINATION DataHorizon.app/Contents/MacOS)
     install(CODE "execute_process(COMMAND \"${CMAKE_COMMAND}\" \"-DAPP_BUNDLE=\${CMAKE_INSTALL_PREFIX}/DataHorizon.app\" -P \"${CMAKE_CURRENT_SOURCE_DIR}/cmake/SignDevelopmentBundle.cmake\" COMMAND_ERROR_IS_FATAL ANY)")
 endif()
+
+find_package(Doxygen QUIET OPTIONAL_COMPONENTS dot)
+if(Doxygen_FOUND)
+    if(TARGET Doxygen::dot)
+        set(DATAHORIZON_HAVE_DOT YES)
+        get_filename_component(DATAHORIZON_DOT_PATH "${DOXYGEN_DOT_EXECUTABLE}" DIRECTORY)
+    else()
+        set(DATAHORIZON_HAVE_DOT NO)
+        set(DATAHORIZON_DOT_PATH "")
+    endif()
+    configure_file(docs/dev/Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
+    add_custom_target(dev-docs
+        COMMAND Doxygen::doxygen "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Generating developer API documentation with Doxygen"
+        VERBATIM)
+endif()
