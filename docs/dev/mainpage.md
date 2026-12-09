@@ -30,7 +30,7 @@ calculation engine, interchange layer, SDK, and managed CLI
 |                          |-> formulas/ (495 Excel functions)      |
 |                          |-> calculation_*.py (v9 stored calc)    |
 |                          |-> xlsx_*.py / ods_*.py / csv_*.py      |
-|                          +-> worker.py / hooks (spawned broker)   |
+|                          +-> macro_runtime.py / hooks.py (broker) |
 +-------------------------------------------------------------------+
                                |
                                v
@@ -65,12 +65,12 @@ and function docstring in `service/datahorizon/`:
 
 | Area | Key Modules |
 | --- | --- |
-| **Core Engine & Storage** | `engine.py`, `storage.py`, `styles.py`, `format_codes.py`, `large_structure.py`, `operations.py`, `history.py` |
+| **Core Engine & Storage** | `engine.py`, `metadata.py`, `geometry.py`, `styles.py`, `format_codes.py`, `sheet_tables.py`, `names.py`, `large_structure.py`, `recovery.py`, `staging.py` |
 | **Formula & Calculation Engine** | `formula.py`, `functions.py`, `formulas/*` (495 Excel functions), `calculation_store.py`, `calculation_index.py`, `calculation_freshness.py`, `calculation_worker.py`, `calculation_session.py`, `calculation_wait.py` |
-| **REST Service & OpenAPI** | `launch.py`, `service.py`, `openapi.py`, `styles_api.py`, `names_api.py`, `sheet_tables_api.py`, `charts_api.py`, `code_api.py`, `bindings_api.py`, `relational_api.py` |
+| **REST Service & OpenAPI** | `launch.py`, `service.py` (REST router & OpenAPI/Swagger spec), `geometry_api.py`, `styles_api.py`, `names_api.py`, `sheet_tables_api.py`, `charts_api.py`, `code_api.py`, `bindings_api.py`, `relational_api.py`, `job_api.py` |
 | **Interchange (XLSX / ODS / CSV)** | `interchange.py`, `import_stage.py`, `xlsx_stream.py`, `xlsx_styles.py`, `xlsx_colors.py`, `xlsx_tables.py`, `xlsx_charts.py`, `ods.py`, `ods_stream.py`, `ods_formats.py`, `ods_tables.py`, `csv_import.py`, `geometry_interchange.py` |
-| **Python Programmability** | `worker.py`, `hooks.py`, `code_approval.py`, `bindings.py` |
-| **Charts & Relational** | `charts.py`, `chart_resolve.py`, `chart_render.py`, `chart_sources.py`, `relational.py`, `queries.py` |
+| **Python Programmability** | `macro_runtime.py`, `macros.py`, `workbook_code.py`, `hooks.py`, `code_approval.py`, `bindings.py` |
+| **Charts & Relational** | `charts.py`, `chart_resolve.py`, `chart_render.py`, `chart_sources.py`, `relational.py`, `relationships.py`, `query_sql.py`, `query_views.py`, `query_storage.py`, `query_jobs.py` |
 | **External Clients** | `client.py` (Python SDK `LocalService`, `WorkbookClient`), `cli.py` (managed & direct CLI) |
 
 ---

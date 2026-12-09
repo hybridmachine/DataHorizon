@@ -18,7 +18,7 @@ namespace ChartSpec {
 
 /// Rebuilds an input-form spec from a catalog @p chart; returns empty (setting @p reason) if the chart has an issue or broken source.
 QJsonObject inputSpec(const QJsonObject &chart,QString *reason=nullptr);
-/// Returns `true` if @p chart references a dropped table, column, or saved query.
+/// Returns `true` if @p chart references a dropped table, column, saved query, or deleted sheet/range.
 bool hasBrokenSource(const QJsonObject &chart);
 /**
  * @brief Like inputSpec(), but preserves broken sources in stored form (`"broken": true`)

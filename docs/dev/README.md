@@ -6,7 +6,7 @@ the **Python 3 service, engine, SDK, and CLI** (`service/datahorizon/`).
 
 ## Prerequisites
 
-- **Doxygen 1.9+** on `PATH` (optional for normal builds; required only for the
+- **Doxygen 1.9.3+** on `PATH` (optional for normal builds; required only for the
   `dev-docs` target).
 - **Graphviz (`dot`)** *(optional)* — when present on `PATH`, CMake
   automatically enables interactive SVG class, collaboration, and include

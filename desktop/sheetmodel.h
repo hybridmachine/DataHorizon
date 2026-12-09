@@ -38,13 +38,13 @@ public:
     void bind(const QString &workbook, const QString &sheet, const QString &state, bool readonly);
     /// Toggles busy state while a managed mutation is in flight.
     void setBusy(bool value);
-    /// Applies a sorted/filtered list projection of 1-based source rows (empty clears projection).
+    /// Applies a sorted/filtered list projection of 0-based source row indices (an empty list projects zero rows; bind() clears projection).
     void setProjection(const QList<int> &rows);
     /// Returns `true` while a list projection is active.
     bool projected() const { return m_projected; }
-    /// Translates a 0-based view row index to its 1-based source row (or `-1` if out of range).
+    /// Translates a 0-based view row index to its 0-based source row index (or `-1` if projected and out of range).
     int sourceRow(int row) const { return m_projected ? m_projection.value(row, -1) : row; }
-    /// Translates a 1-based source row into its 0-based view row index (or `-1` if hidden by projection).
+    /// Translates a 0-based source row index into its 0-based view row index (or `-1` if hidden by projection).
     int viewRow(int row) const { return m_projected ? int(m_projection.indexOf(row)) : row; }
     /// Returns the cached cell JSON object for @p index (empty if unloaded or blank).
     QJsonObject cell(const QModelIndex &index) const;
