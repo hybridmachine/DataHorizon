@@ -14,12 +14,24 @@ class RecordInputDialog;
 class QueryWorkbench;
 class QTabWidget;
 
+/**
+ * @brief Embedded workbench for structured SQLite tables, relationships, and read-only SQL queries.
+ * @ingroup desktop_features
+ *
+ * Reads table schemas, keyset-paged records, relationships, and saved queries over
+ * @ref RestClient and forwards every write (`table_create`, `table_drop`, schema alters,
+ * record edits, relationship changes, and query saves) through submitRequested() to
+ * @ref MainWindow's managed operation pipeline.
+ */
 class RelationalWorkbench : public QWidget {
     Q_OBJECT
 public:
     explicit RelationalWorkbench(RestClient *client,QWidget *parent=nullptr);
+    /// Binds the workbench to the active workbook metadata and refreshes catalog state.
     void bind(const QJsonObject &info);
+    /// Locks interactive editing while a managed operation is in flight or unresolved.
     void setLocked(bool locked);
+    /// Reloads the structured table and relationship catalog from the service.
     void refreshCatalog();
     void openRelationshipsWhenReady();
     void selectTable(const QString &id){if(id!=m_table){m_browse={};m_projection={};}m_table=id;}
@@ -31,7 +43,9 @@ public:
     bool hasActiveEditor()const;
     QJsonObject retainedDraft()const{return m_recordDraft;}
     void restoreDraft(const QJsonObject &draft);
+    /// Releases transient page caches when returning to the spreadsheet view.
     void suspend();
+    /// Returns bounded page-cache metrics for telemetry and contract tests.
     QJsonObject cacheMetrics()const;
     bool hasQueryJob()const;
     void closeQuery(std::function<void(QString)> completion);
@@ -40,8 +54,10 @@ public:
     void discardQueryDraft();
     void exportTableTo(const QString &path,const QString &format);
 signals:
+    /// Emitted to execute a managed relational mutation via `MainWindow::submit()`.
     void submitRequested(QJsonObject operation);
     void issue(QString message);
+    /// Emitted when the user switches back to the spreadsheet sheets view.
     void sheetsRequested();
     void busyRequested(bool busy);
     void reconcileRequested();

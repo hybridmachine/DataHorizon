@@ -8,43 +8,47 @@
 #include <QSize>
 #include <QString>
 
-// Pure helpers over chart specifications as the service's catalog returns
-// them (stored form) and as chart_create / chart_update accept them (input
-// form). No widgets and no network.
+/**
+ * @brief Pure helpers over chart specifications in stored (catalog) and input (`chart_create`/`chart_update`) forms.
+ * @ingroup desktop_features
+ *
+ * Contains no widgets and performs no network I/O.
+ */
 namespace ChartSpec {
 
-// The input-form spec of a catalog chart: sources are rebuilt from ids.
-// Empty, with reason set, when the chart has an issue or a broken source.
+/// Rebuilds an input-form spec from a catalog @p chart; returns empty (setting @p reason) if the chart has an issue or broken source.
 QJsonObject inputSpec(const QJsonObject &chart,QString *reason=nullptr);
+/// Returns `true` if @p chart references a dropped table, column, or saved query.
 bool hasBrokenSource(const QJsonObject &chart);
-// As inputSpec, but a broken source stays in its stored form (with
-// "broken": true) instead of emptying the result, so the panel can show it
-// and replace it. Empty only for a chart with an issue.
+/**
+ * @brief Like inputSpec(), but preserves broken sources in stored form (`"broken": true`)
+ * so the authoring panel can display and replace them. Returns empty only on a chart issue.
+ */
 QJsonObject workingSpec(const QJsonObject &chart);
-// True when a working spec still holds a stored broken source.
+/// Returns `true` when a working spec still contains a stored broken source.
 bool holdsBrokenSource(const QJsonObject &spec);
-// Why a chart cannot be drawn; empty for a readable chart.
+/// Explains why @p chart cannot be drawn, or returns empty for a readable chart.
 QString stateReason(const QJsonObject &chart);
 
-// The spec with its type changed and the companion fields adjusted. Empty,
-// with refusal set, when the change needs an X source that is missing.
+/// Returns @p spec converted to chart @p type with companion fields adjusted, or empty (setting @p refusal) if a required X source is missing.
 QJsonObject withType(const QJsonObject &spec,const QString &type,QString *refusal=nullptr);
+/// Returns `true` if @p type accepts a grouping mode (stacked / clustered).
 bool takesGrouping(const QString &type);
 
+/// Converts a catalog stored source object into `chart_create`/`chart_update` input form.
 QJsonObject sourceToInput(const QJsonObject &storedSource);
-// "Sheet1!A2:A13", "Table.Column" or "Query.Column".
+/// Formats a stored source for display (`"Sheet1!A2:A13"`, `"Table.Column"`, or `"Query.Column"`).
 QString sourceText(const QJsonObject &storedSource,const QHash<QString,QString> &sheetNames);
-// A range source, stored or input form, as a range field shows it: the bare
-// reference ("B2:B13") on ownSheetId, sheet-qualified as sourceText otherwise;
-// empty for a broken range that keeps no rectangle.
+/// Formats a range source for a range input field (bare on @p ownSheetId, sheet-qualified otherwise; empty for a broken range without coordinates).
 QString rangeText(const QJsonObject &source,const QHash<QString,QString> &sheetNames,const QString &ownSheetId);
+/// Constructs an input-form range source JSON object for `[r1..r2] x [c1..c2]` on @p sheetId.
 QJsonObject rangeSource(const QString &sheetId,int r1,int c1,int r2,int c2);
-// Accepts "A2:A13", "Sheet1!A2:A13" and "'Q1 Sales'!$A$2:$A$13".
+/// Parses `"A2:A13"`, `"Sheet1!A2:A13"`, or `"'Q1 Sales'!$A$2:$A$13"` into an input-form @p source object.
 bool parseRange(const QString &text,const QHash<QString,QString> &sheetIdsByName,const QString &currentSheetId,QJsonObject *source);
 
+/// Clamps a chart overlay @p size to supported minimum/maximum pixel bounds.
 QSize clampSize(QSize size);
-// Handles are numbered clockwise from top-left: 0 top-left, 1 top,
-// 2 top-right, 3 right, 4 bottom-right, 5 bottom, 6 bottom-left, 7 left.
+/// Computes the resized rectangle from @p start for resize @p handle (`0` top-left, clockwise to `7` left) moved by @p delta.
 QRect resized(QRect start,int handle,QPoint delta);
 
 }

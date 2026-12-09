@@ -13,13 +13,18 @@
 
 class QTableView;
 
+/// Geometry value types shared between @ref SheetPresentation and @ref SheetGeometry.
 namespace SheetGeometryTypes {
 
+/**
+ * @brief Rectangular merged-cell span in 1-based inclusive sheet coordinates.
+ * @ingroup desktop_grid
+ */
 struct MergeRange {
-    int r1 = 0; // 1-based inclusive
-    int c1 = 0; // 1-based inclusive
-    int r2 = 0; // 1-based inclusive
-    int c2 = 0; // 1-based inclusive
+    int r1 = 0; ///< First row (1-based inclusive).
+    int c1 = 0; ///< First column (1-based inclusive).
+    int r2 = 0; ///< Last row (1-based inclusive).
+    int c2 = 0; ///< Last column (1-based inclusive).
 
     bool isValid() const {
         return r1 >= 1 && c1 >= 1 && r2 >= r1 && c2 >= c1 && (r2 > r1 || c2 > c1);
@@ -39,10 +44,14 @@ struct MergeRange {
     bool operator!=(const MergeRange &other) const { return !(*this == other); }
 };
 
+/**
+ * @brief Run-length encoded row height or column width interval (0-based inclusive).
+ * @ingroup desktop_grid
+ */
 struct SizeRange {
-    int start = 0; // 0-based inclusive
-    int end = 0;   // 0-based inclusive
-    int size = 0;  // logical px
+    int start = 0; ///< First section index (0-based inclusive).
+    int end = 0;   ///< Last section index (0-based inclusive).
+    int size = 0;  ///< Logical size in pixels.
 
     bool operator==(const SizeRange &other) const {
         return start == other.start && end == other.end && size == other.size;
@@ -50,9 +59,13 @@ struct SizeRange {
     bool operator!=(const SizeRange &other) const { return !(*this == other); }
 };
 
+/**
+ * @brief Run-length encoded hidden row or column interval (0-based inclusive).
+ * @ingroup desktop_grid
+ */
 struct IndexRange {
-    int start = 0; // 0-based inclusive
-    int end = 0;   // 0-based inclusive
+    int start = 0; ///< First hidden section index (0-based inclusive).
+    int end = 0;   ///< Last hidden section index (0-based inclusive).
 
     bool operator==(const IndexRange &other) const {
         return start == other.start && end == other.end;
@@ -66,6 +79,13 @@ using MergeRange = SheetGeometryTypes::MergeRange;
 using SizeRange = SheetGeometryTypes::SizeRange;
 using IndexRange = SheetGeometryTypes::IndexRange;
 
+/**
+ * @brief Native-format v10 RLE presentation model for row/column sizes, hidden sections, and frozen panes.
+ * @ingroup desktop_grid
+ *
+ * Mirrors `dh_objects(namespace='presentation', id='view')` with `O(log K)` binary-search
+ * lookups for section sizes, hidden status, and next visible section navigation.
+ */
 struct SheetPresentation {
     static constexpr int kDefaultRowHeight = 26;
     static constexpr int kDefaultColumnWidth = 110;
@@ -111,9 +131,9 @@ struct SheetPresentation {
     bool intersectsHidden(int r1, int c1, int r2, int c2) const; // 1-based inclusive
     bool hasHiddenRowBefore(int count) const;
     bool hasHiddenColumnBefore(int count) const;
-    // O(log K) next visible 0-based index at or beyond start0 in direction dir (-1 or +1).
-    // Returns -1 when no visible section exists in that direction.
+    /// `O(log K)` next visible 0-based row at or beyond @p start0 in direction @p dir (`-1` or `+1`), or `-1` if none.
     int nextVisibleRow(int start0, int dir, int maxRow = kMaxRows) const;
+    /// `O(log K)` next visible 0-based column at or beyond @p start0 in direction @p dir (`-1` or `+1`), or `-1` if none.
     int nextVisibleColumn(int start0, int dir, int maxCol = kMaxColumns) const;
 
     bool setRowSize(int start0, int end0, int px);
@@ -133,6 +153,10 @@ struct SheetPresentation {
     bool operator!=(const SheetPresentation &other) const { return !(*this == other); }
 };
 
+/**
+ * @brief Prefix-max indexed merged-cell store (`O(log M)` lookup) and span-aware navigation helper.
+ * @ingroup desktop_grid
+ */
 class SheetGeometry {
 public:
     static constexpr int kMaxRows = 1048576;
@@ -146,25 +170,37 @@ public:
     bool isEmpty() const { return m_merges.isEmpty(); }
     int count() const { return m_merges.size(); }
 
+    /// Returns the merged span containing `(row1, col1)` (1-based), or `std::nullopt`.
     std::optional<MergeRange> mergeContaining(int row1, int col1) const;
+    /// Redirects any covered coordinate to its merge's top-left anchor `(r1, c1)`.
     QPair<int, int> anchorFor(int row1, int col1) const;
+    /// Returns `true` if `(row1, col1)` is covered by a merge (not its top-left anchor).
     bool isCovered(int row1, int col1) const;
+    /// Returns all merged spans intersecting `[r1..r2] x [c1..c2]` (1-based inclusive).
     QList<MergeRange> mergesIntersecting(int r1, int c1, int r2, int c2) const;
+    /// Expands `[r1..r2] x [c1..c2]` to a fixed point so no merge is partially intersected.
     MergeRange expandSelection(int r1, int c1, int r2, int c2) const;
 
-    // Steps one logical move from (row1, col1) by (dRow, dCol), skipping across
-    // any merged range and optional hidden rows/columns in O(log K), landing on
-    // the next visible cell's anchor (1-based).
+    /**
+     * @brief Steps one logical cursor move from `(row1, col1)` by `(dRow, dCol)`.
+     *
+     * Skips across merged spans and optional hidden rows/columns in `O(log K)`, landing on
+     * the next visible cell's 1-based anchor.
+     */
     QPair<int, int> stepCell(int row1, int col1, int dRow, int dCol,
                              int maxRow = kMaxRows, int maxCol = kMaxColumns,
                              const SheetPresentation *presentation = nullptr) const;
-    // Steps one extending (Shift+Arrow) move from (row1, col1) by (dRow, dCol),
-    // advancing past the current merge boundary when moving out of a merge so
-    // Shift-selection never gets trapped inside a span.
+    /**
+     * @brief Steps one extending (`Shift+Arrow`) move from `(row1, col1)` by `(dRow, dCol)`.
+     *
+     * Advances past the current merge boundary when moving out of a merge so Shift-selection
+     * never gets trapped inside a span.
+     */
     QPair<int, int> stepExtend(int row1, int col1, int dRow, int dCol,
                                int maxRow = kMaxRows, int maxCol = kMaxColumns,
                                const SheetPresentation *presentation = nullptr) const;
 
+    /// Synchronizes `QTableView::setSpan` on @p view (clears spans when @p projected is `true`).
     static void applySpansToView(QTableView *view, const QList<MergeRange> &merges, bool projected);
 
 private:

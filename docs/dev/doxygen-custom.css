@@ -1,0 +1,134 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * DataHorizon brand theme overrides for Doxygen HTML output.
+ * Mirrors the petrol/emerald light-first palette in desktop/uitheme.h.
+ */
+
+:root {
+    --dh-petrol: #0A3644;
+    --dh-emerald: #10B981;
+    --dh-teal: #0F766E;
+    --dh-surface: #F8FAFC;
+    --dh-header: #F1F5F9;
+    --dh-border: #E2E8F0;
+    --dh-ink: #0F172A;
+    --dh-ink-muted: #475569;
+}
+
+body, table, div, p, dl {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--dh-ink);
+}
+
+code, pre, .fragment, .ttc, .memproto {
+    font-family: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+#titlearea {
+    background: linear-gradient(180deg, #FFFFFF 0%, var(--dh-surface) 100%);
+    border-bottom: 2px solid var(--dh-emerald);
+    padding: 6px 12px;
+}
+
+#projectname {
+    color: var(--dh-petrol);
+    font-weight: 700;
+}
+
+#projectbrief {
+    color: var(--dh-ink-muted);
+}
+
+#projectlogo img {
+    max-height: 44px;
+    padding-right: 8px;
+}
+
+.sm-dox {
+    background-image: none;
+    background-color: var(--dh-header);
+    border-bottom: 1px solid var(--dh-border);
+}
+
+.sm-dox a, .sm-dox a:focus, .sm-dox a:hover {
+    color: var(--dh-petrol);
+    text-shadow: none;
+}
+
+.sm-dox a:hover {
+    background-image: none;
+    background-color: #E6F7F4;
+    color: var(--dh-teal);
+}
+
+#nav-tree {
+    background-color: var(--dh-surface);
+}
+
+#nav-tree .selected {
+    background-image: none;
+    background-color: #E6F7F4;
+    color: var(--dh-petrol);
+    text-shadow: none;
+    border-left: 3px solid var(--dh-emerald);
+}
+
+#nav-tree .selected a {
+    color: var(--dh-petrol);
+    font-weight: 600;
+}
+
+.header {
+    background-image: none;
+    background-color: var(--dh-surface);
+    border-bottom: 1px solid var(--dh-border);
+}
+
+.headertitle .title {
+    color: var(--dh-petrol);
+}
+
+h1, h2, h3, h2.groupheader {
+    color: var(--dh-petrol);
+    border-bottom-color: var(--dh-border);
+}
+
+a {
+    color: var(--dh-teal);
+}
+
+a:hover {
+    color: var(--dh-petrol);
+}
+
+.memtitle {
+    background-image: none;
+    background-color: var(--dh-header);
+    border-color: var(--dh-border);
+}
+
+.memproto {
+    background-image: none;
+    background-color: var(--dh-surface);
+    border-color: var(--dh-border);
+}
+
+.memdoc {
+    border-color: var(--dh-border);
+    box-shadow: none;
+}
+
+table.markdownTable th {
+    background-color: var(--dh-petrol);
+    color: #FFFFFF;
+}
+
+table.markdownTable td {
+    border-color: var(--dh-border);
+}
+
+div.fragment {
+    background-color: var(--dh-surface);
+    border: 1px solid var(--dh-border);
+    border-radius: 6px;
+    padding: 8px 10px;
+}
