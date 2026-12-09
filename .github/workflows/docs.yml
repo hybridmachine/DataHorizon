@@ -9,6 +9,8 @@ on:
       - 'tools/build_docs.py'
       - 'tools/build_dev_docs.py'
       - 'tests/test_docs_build.py'
+      - 'tests/test_docs_examples.py'
+      - 'examples/**'
       - 'service/datahorizon/**'
       - 'desktop/**'
       - 'CMakeLists.txt'
@@ -20,6 +22,8 @@ on:
       - 'tools/build_docs.py'
       - 'tools/build_dev_docs.py'
       - 'tests/test_docs_build.py'
+      - 'tests/test_docs_examples.py'
+      - 'examples/**'
       - 'service/datahorizon/**'
       - 'desktop/**'
       - 'CMakeLists.txt'
@@ -51,6 +55,10 @@ jobs:
         env:
           PYTHONPATH: service
         run: python -m unittest tests.test_docs_build -v
+      - name: Run documented CLI and SDK examples
+        env:
+          PYTHONPATH: service
+        run: python -m unittest tests.test_docs_examples -v
       - name: Build Doxygen developer documentation
         run: python tools/build_dev_docs.py --out build/dev-docs/html --strict
       - name: Build combined static HTML documentation
@@ -63,6 +71,25 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: build/docs
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Verify documentation tests
+        env:
+          PYTHONPATH: service
+        run: python -m unittest tests.test_docs_build -v
+      - name: Run documented CLI and SDK examples
+        env:
+          PYTHONPATH: service
+        run: python -m unittest tests.test_docs_examples -v
 
   deploy:
     if: github.event_name != 'pull_request'

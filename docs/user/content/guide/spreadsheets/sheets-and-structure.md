@@ -1,67 +1,109 @@
-DataHorizon manages sheets, rows, and columns transactionally—automatically updating formula references, chart ranges, and workbook names, and executing large Million-cell structural edits in the background without freezing the desktop.
+DataHorizon applies sheet, row, and column changes as single operations that either complete or leave the workbook unchanged. Formula references, chart ranges, and Workbook Names are updated to match, and very large changes run in the background so the desktop stays responsive.
+
+> [!IMPORTANT]
+> Every change on this page except hiding sheets and changing tab colors **clears Undo and Redo** for the workbook, whatever its size. See [Undo & Redo](editing-and-types.html#undo-redo).
 
 ## Working with Sheets
 
-Use the **Sheet** menu, the **Insert** Command Band tab, or the **Workbook Navigator** on the left:
+Most sheet commands are on the **Sheet** menu. **Add sheet…** is also on the **Insert** tab of the Command Band, and the **Workbook** dock has an **Add sheet** button and context-menu item.
 
-- **Add sheet:** Appends a new empty worksheet to the workbook.
-- **Rename sheet:** Updates the sheet's display name and rewrites sheet-qualified formula references (including quoting sheet names containing spaces or apostrophes, e.g. `'Bob''s Sheet'!A1`).
-- **Duplicate sheet:** Copies a sheet's cells, styles, merged ranges, geometry, row/column default styles, and formulas into a new sheet.
-- **Delete sheet:** Removes the sheet after confirmation, marks any cross-sheet formulas referencing it as `#REF!`, and lists affected locations in the **Issues** dock.
-- **Hide / Unhide sheet:** Right-click any sheet tab (or use **Sheet → Hide sheet / Unhide sheet…**) to hide worksheets while keeping their data and formulas active. At least one sheet must remain visible.
-- **Sheet tab color:** Right-click a sheet tab and choose **Tab color…** (or **Clear tab color**) to color-code worksheet tabs; tab colors persist in `.dhwb` and round-trip through XLSX and ODS.
+- **Sheet → Add sheet…:** Adds a new empty sheet with the name you enter.
+- **Sheet → Rename sheet…:** Renames the active sheet and rewrites formulas that refer to it by name, quoting names that contain spaces or apostrophes (for example `'Bob''s Sheet'!A1`).
+- **Sheet → Duplicate sheet…:** Copies the active sheet's cells, formulas, styles, merged ranges, row and column sizes, and row/column styles into a new sheet.
+- **Sheet → Move sheet left:** Moves the active sheet one position to the left. There is no Move sheet right command; to move a sheet right, select the sheet to its right and choose **Move sheet left**.
+- **Sheet → Delete sheet…:** Deletes the active sheet after confirmation. Formulas on other sheets that referred to it become `#REF!`, and the affected locations are listed in the **Issues** dock.
+
+### Sheet Tab Menu: Colors and Hiding
+
+Right-click a sheet tab to open its menu:
+
+- **Tab color…** and **Clear tab color** color-code the tab. Tab colors are saved in the `.dhwb` file and kept in XLSX and ODS files.
+- **Hide sheet** hides the sheet while its data and formulas keep working. At least one sheet must stay visible.
+- **Unhide sheet…** lists hidden sheets so you can show one again.
+
+The same four commands are also on the **Sheet** menu. Renaming, duplicating, moving, and deleting sheets are only on the **Sheet** menu. Hiding a sheet and changing its tab color can be undone.
 
 ## Inserting & Deleting Rows and Columns
 
-Select a span of rows or columns (either by dragging row/column headers or selecting cells spanning the rows/columns you want) and choose from the **Sheet** menu or **Insert** tab:
+Select the rows or columns to act on (drag across the row or column headers, or select cells that span them), then choose from the **Sheet** menu. **Insert selected rows…** and **Insert selected columns…** are also on the **Insert** tab.
 
-- **Insert selected rows…** (`rows_insert`) — inserts `N` blank rows before the start of your selection.
-- **Delete selected rows…** (`rows_delete`) — deletes the entire selected row span.
-- **Insert selected columns…** (`columns_insert`) — inserts `N` blank columns before the start of your selection.
-- **Delete selected columns…** (`columns_delete`) — deletes the entire selected column span.
+- **Sheet → Insert selected rows…** inserts as many blank rows as you selected, above the first selected row.
+- **Sheet → Delete selected rows…** deletes every selected row.
+- **Sheet → Insert selected columns…** inserts as many blank columns as you selected, left of the first selected column.
+- **Sheet → Delete selected columns…** deletes every selected column.
 
 > [!NOTE]
-> Even when only a few cells in a row or column are selected, row/column insert and delete operations always act on the **full row or column span**. Clear any active projected list view before performing structural row/column edits.
+> Row and column commands always act on **whole rows or columns**, even when only a few cells are selected. Clear any active sort/filter list view (**Clear Filter**) before inserting or deleting rows or columns.
 
-### Automatic Reference Maintenance
+### How References Are Updated
 
 When you insert, delete, rename, or duplicate sheets, rows, or columns:
-1. Both **relative** (`A1`) and **absolute** (`$A$1`) formula references across all sheets shift to keep pointing at the same logical cells.
-2. Range endpoints expand when rows/columns are inserted inside the range and contract when interior members are deleted.
-3. References pointing directly to deleted rows, columns, or sheets become `#REF!` and are reported with exact coordinates in the **Issues** dock.
-4. **Merged cells, sheet geometry & row/column default styles** (`merges`, `presentation` row/column sizes & hidden spans, and `sheet_styles`) shift, expand, or contract automatically alongside the cells—on both bounded edits and large background structural jobs.
-5. **Excel sheet tables, AutoFilter ranges, defined names & chart range sources** update automatically—including atomic rewriting of ECMA-376 structured references when tables or columns are renamed or shifted, even across 1,000,000-cell background structural jobs. (Remember: raw cell address strings inside Python code such as `"'Supplies'!B3"` are **not** rewritten—use Workbook Names in Python code if you want references to follow structural moves!)
 
-## Large Structural Edits (Background Execution)
+1. Relative (`A1`) and absolute (`$A$1`) references on every sheet shift so they keep pointing at the same cells.
+2. A range grows when rows or columns are inserted inside it and shrinks when rows or columns inside it are deleted.
+3. A reference to a deleted row, column, or sheet becomes `#REF!`, and its location is listed in the **Issues** dock.
+4. Merged cells, row heights and column widths, hidden rows and columns, and row/column styles move with the cells.
+5. Excel sheet tables, AutoFilter ranges, Workbook Names, and chart ranges are updated too, including structured references such as `Sales[Amount]` when a table or column is renamed.
 
-For very large workbooks (hundreds of thousands to millions of cells), inserting/deleting rows or columns or duplicating/deleting sheets automatically escalates to a **background structural job**:
+> [!WARNING]
+> Cell addresses written as text inside Python code (for example `"'Supplies'!B3"`) are **not** rewritten. Refer to cells through a Workbook Name in Python code if the reference should follow row, column, and sheet changes.
 
-1. DataHorizon displays a confirmation dialog explaining that the edit will run in the background and clear session Undo/Redo history on commit, offering **Run in Background**.
-2. Progress phases (staging coordinates on disk, streaming formula rewrites, updating native objects, committing) appear cleanly with a **Cancel** button.
-3. Cancelling before commit rolls back cleanly with zero partial changes.
+## Large Structural Changes
+
+On large sheets (hundreds of thousands to millions of cells), inserting or deleting rows or columns, or duplicating or deleting a sheet, can exceed the size limit for an immediate edit. DataHorizon then runs it as a **background structural job**:
+
+1. A **Run large structural edit?** prompt explains that the edit will run in the background and that the workbook's Undo and Redo history will be cleared if it succeeds. Click **Run in Background** to continue.
+2. Progress is shown in the status bar with a **Cancel edit** button.
+3. Cancelling before the change is committed leaves the workbook unchanged.
+
+The Python SDK and CLI must confirm such an edit explicitly. These examples are self-contained; `confirm_large_structure` / `--confirm-large-structure` is accepted for edits of any size and is required only when an edit runs as a background job.
 
 :::tabs[sync=iface]
 === Python SDK
+<!-- doc-test: group=structure-sdk -->
 ```python
 from datahorizon.client import LocalService
 
-with LocalService() as client, client.open("/tmp/large.dhwb") as book:
-    # Ordinary or confirmed large structural edit
+with LocalService() as client, client.open("structure.dhwb", create=True) as book:
+    book.set(1, 1, "Header")
+    book.set(3, 1, "=A1")
+    # Insert two rows above row 3; the formula moves to row 5.
     receipt = book.apply(
         "rows_insert",
         sheet="Sheet1",
         start=3,
         count=2,
         confirm_large_structure=True,
-        progress=lambda st: print(st["phase"]),
+        progress=lambda status: print(status["phase"]),
     )
     print(receipt["outcome"])
+    print(book.read(r1=5, c1=1, r2=5, c2=1)["cells"][0]["source"])
 ```
 === CLI
+<!-- doc-test: group=structure-cli -->
 ```sh
+PYTHONPATH=service python3 -m datahorizon.cli structure.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli structure.dhwb set A3 "=A1"
 printf '{"action":"rows_insert","sheet":"Sheet1","start":3,"count":2}' \
-  | PYTHONPATH=service python3 -m datahorizon.cli /tmp/large.dhwb apply --confirm-large-structure
+  | PYTHONPATH=service python3 -m datahorizon.cli structure.dhwb apply --confirm-large-structure
 ```
 :::
 
-Pressing <kbd>Ctrl+C</kbd> during a confirmed CLI structural edit requests cooperative cancellation and looks up the original `operation_id` receipt so you always know whether the operation committed or rolled back.
+Pressing <kbd>Ctrl+C</kbd> while the CLI runs a confirmed structural edit requests cancellation, then looks up the operation's receipt so you know whether it was committed or rolled back.
+
+## Sheet Commands from the CLI
+
+This example creates a workbook, adds a sheet, colors and hides it, and shows it again:
+
+<!-- doc-test: group=sheets-cli -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli sheets.dhwb create
+printf '{"action":"sheet_add","name":"Archive"}' \
+  | PYTHONPATH=service python3 -m datahorizon.cli sheets.dhwb apply
+PYTHONPATH=service python3 -m datahorizon.cli sheets.dhwb sheet-tab-color Archive '#4472C4'
+PYTHONPATH=service python3 -m datahorizon.cli sheets.dhwb sheet-hide Archive
+PYTHONPATH=service python3 -m datahorizon.cli sheets.dhwb sheet-unhide Archive
+PYTHONPATH=service python3 -m datahorizon.cli sheets.dhwb info
+```
+
+Row heights, column widths, hidden rows and columns, frozen panes, and merges have their own commands (`sheet-dimensions`, `sheet-freeze`, `merge`, `unmerge`, `merges`); see [Layout from the CLI](formatting-and-layout.html#layout-from-the-cli). On Windows, see [Build & Launch](@root/quick-start/installation.html) for running these commands in PowerShell.

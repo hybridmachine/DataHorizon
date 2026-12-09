@@ -1,92 +1,133 @@
-Formatting and sheet geometry control how values and sheets appear in the desktop grid and in exported XLSX/ODS files without altering the underlying stored numbers, dates, or formulas.
+Formatting and sheet layout control how values and sheets look in the desktop grid and in exported XLSX/ODS files. Changing a format does not change stored numbers, dates, or formulas.
 
 ## Number & Display Formats
 
-Open **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) or use the quick format buttons on the **Home** tab of the Command Band:
+Use the number format buttons on the **Home** tab of the Command Band (**General**, **Two decimal places**, **Percentage (two decimal places)**, **More decimal places**, **Fewer decimal places**), the same items on the **Format** menu, or **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) for every option:
 
 | Format | Example Input | Displayed Output | Notes |
 | --- | --- | --- | --- |
-| **General / Auto** | `3.5` | `3.5` | Displays stored value cleanly without forced rounding. |
-| **Number / Two decimal places (`.00`)** | `18` | `18.00` | Supports 0–15 decimal places and thousands separator while preserving full binary64 precision. |
-| **More / Fewer decimals** | `3.14159` | `3.14` / `3.142` | Adjusts display decimal places step by step. |
-| **Currency (`USD`, `EUR`, …)** | `20.5` | `20.50 USD` | Explicit 3-letter currency label; value stays numeric. |
-| **Percentage (`%`)** | `0.125` | `12.50%` | Numeric fraction `0.125` renders as `12.50%` (and typing `12.5%` stores `0.125` automatically). |
-| **Date & Time** | `2026-12-07` | `2026-12-07` | ISO, `MM/DD/YYYY`, `DD/MM/YYYY`, 24-hour time, and ISO datetime display formats. |
-| **Text** | `00123` | `00123` | Retains leading zeros and prevents numeric reinterpretation (including when inherited from a column/row default style). |
-| **Custom (v12)** | `-1234.5` with `#,##0.00;[Red](#,##0.00)` | `(1,234.50)` *(red)* | Full Excel ECMA-376 built-in (`0–49` + CJK) and custom format codes up to 512 UTF-8 chars with multi-section rules and section colors. |
+| **General** | `3.5` | `3.5` | Shows the stored value without forced rounding. |
+| **Number / Two decimal places** | `18` | `18.00` | 0–15 decimal places and an optional thousands separator; the stored value keeps full precision. |
+| **More / Fewer decimals** | `3.14159` | `3.14` / `3.142` | Starts from the active cell's precision and changes it by one place. Percentages stay percentages. |
+| **Currency** (Format Cells only) | `20.5` | `20.50 USD` | A three-letter currency label; the value stays numeric. |
+| **Percentage** | `0.125` | `12.50%` | Displays the fraction as a percentage. Typing `12.5%` stores `0.125`. |
+| **Date & Time** | `2026-12-07` | `2026-12-07` | `YYYY-MM-DD`, `MM/DD/YYYY`, `DD/MM/YYYY`, 24-hour time, and ISO date-and-time display formats. |
+| **Text** | `00123` | `00123` | Keeps leading zeros and stops new entries from being read as numbers (also when the Text format comes from a row or column style). |
+| **Custom** | `-1234.5` with `#,##0.00;[Red](#,##0.00)` | `(1,234.50)` *(red)* | Excel built-in and custom number format codes up to 512 UTF-8 characters, with multiple sections and section colors. |
 
-### Custom Number Formats & Live Preview (v12)
+### Format Menu Quick Items
 
-Select **Custom** on the **Number** tab of **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) to author or pick custom Excel number-format codes:
+The **Format** menu applies common formats to the selection without opening the dialog. Most of these items are also buttons on the **Home** tab:
 
-- **11 built-in presets & freeform editor:** Choose from common accounting, currency, signed/red-negative, date/time, elapsed-time (`[h]:mm:ss`), scientific, and fraction templates, or enter any ECMA-376 format code up to `512` UTF-8 characters.
-- **Debounced live preview:** As you edit the format code, the dialog calls `POST /v1/format/preview` on the active cell's value and shows the live formatted output, resolved section color (`[Red]`, `[Blue]`, `[Color10]`, etc.), and any syntax or locale approximation notes.
-- **Multi-section codes & section colors:** Supports up to four sections (`positive;negative;zero;text`) and conditional brackets (e.g. `[>=1000]#,##0"K"`). Section colors override the effective display text color without mutating the cell's stored `text_color`.
-- **Single-section text codes (`@`):** Applying a text-only custom format keeps subsequent auto-typed entries (like `00123`) as Text.
-- **Lossless preservation:** Unrecognized custom format codes display cleanly as General while remaining preserved verbatim on XLSX/ODS round-trips.
+- Number formats: **General**, **Text**, **Two decimal places**, **Percentage (two decimal places)**, **More decimal places**, **Fewer decimal places**.
+- Font: **Bold**, **Italic**, **Underline**, **Strikethrough**.
+- Alignment: **Align left**, **Align center**, **Align right**, **Align top**, **Align middle**, **Align bottom**, **Wrap text**.
+- Borders and fill: **All cell borders** (thin borders on every cell edge), **Clear cell borders**, **Cell background…**.
+- **Clear formatting**, **Format painter**, and the merge commands described below.
+
+### Custom Number Formats & Live Preview
+
+Choose **Custom** in the **Category** list on the **Number** tab of **Format → Format Cells…**:
+
+- **Presets and free-form codes:** Pick one of 11 presets (red negatives, currency with red parentheses, accounting, short and long dates, 12-hour time, elapsed time `[h]:mm:ss`, fraction, scientific) or type any Excel format code up to 512 UTF-8 characters.
+- **Live preview:** As you edit the code, the **Preview** shows the active cell's value formatted with it, the section color that applies (`[Red]`, `[Blue]`, `[Color10]`, and so on), and any syntax or locale notes.
+- **Multi-section codes and section colors:** Up to four sections (`positive;negative;zero;text`) and conditions such as `[>=1000]#,##0"K"`. A section color changes only the displayed text color, not the cell's stored text color.
+- **Text-only codes (`@`):** A text-only custom format keeps later entries such as `00123` as Text.
+- **Preservation:** A code DataHorizon cannot render displays as General but is kept unchanged when you save to XLSX or ODS.
 
 > [!TIP]
-> Custom number formats (`format: "custom"` + `number_format`) are mutually exclusive with named format options (`decimals`, `grouping`, `currency`). You can also test codes from the terminal with `datahorizon.cli <file> format-preview --code '...' --value ...`.
+> A custom format code replaces the named options (decimal places, thousands separator, currency label); a cell uses one or the other. To test a code from a terminal, run `datahorizon.cli <file> format-preview --code '…' --value …`. The workbook argument is required by the command line but is not opened.
 
 ## Fonts, Fills, Borders & Alignment
 
-**Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) exposes five tabs (**Number**, **Font**, **Alignment**, **Fill**, **Border**):
+**Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) has five tabs: **Number**, **Font**, **Alignment**, **Fill**, and **Border**.
 
-- **Font:** Portable font families, half-point font sizes (`1.0` to `409.0` pt in `0.5`-pt increments), **Bold** (<kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd>), **Italic** (<kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd>), **Underline** (`Single` via <kbd>⌘U</kbd> / <kbd>Ctrl+U</kbd>, or `Double`), **Strikethrough**, **Superscript / Subscript**, and RGB text color.
-- **Alignment:** Horizontal (`Left`, `Center`, `Right`, `Justify`, `Fill`, `Center across selection`, `Distributed`), vertical (`Top`, `Middle`, `Bottom`, `Justify`, `Distributed`), **Indent** (`0–250` levels; `0–15` in the dialog), **Rotation** (`-90°` to `+90°`), **Stacked vertical text**, **Wrap text**, and **Shrink to fit**. `Center across selection` visually centers text across contiguous empty `Center across selection` cells to the right within the viewport without merging cells.
-- **Fill:** Solid RGB background fills, all **18 Excel pattern fills** (`light_grid`, `dark_down`, `light_trellis`, `gray125`, etc. with foreground/background colors), and **Linear** (`0°–360°`) or **Path (radial)** gradient fills (2–16 color stops).
-- **Borders:** All **14 Excel border line styles** (`hair`, `thin`, `medium`, `thick`, `double`, `dashed`, `dotted`, `medium_dashed`, `dash_dot`, `medium_dash_dot`, `dash_dot_dot`, `medium_dash_dot_dot`, `slant_dash_dot`), per-edge and shared RGB border colors, and independent **diagonal down (`\`)** and **diagonal up (`/`)** borders.
-- **Format Painter:** Click **Format Painter** on the **Home** tab to copy styling from a cell or range and click or drag across an exact multiple to apply it. (While Format Painter is active, clicks pass cleanly through chart overlays to reach cells underneath.)
+- **Font:** Portable font families, sizes from `1.0` to `409.0` pt in `0.5`-pt steps, **Bold** (<kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd>), **Italic** (<kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd>), **Underline** (single with <kbd>⌘U</kbd> / <kbd>Ctrl+U</kbd>, or double), **Strikethrough**, superscript or subscript, and an RGB text color.
+- **Alignment:** Horizontal (`Left`, `Center`, `Right`, `Justify`, `Fill`, `Center across selection`, `Distributed`), vertical (`Top`, `Middle`, `Bottom`, `Justify`, `Distributed`), indent (`0–15` in the dialog; imported files can use up to `250`), rotation (`-90°` to `+90°`), stacked vertical text, **Wrap text**, and shrink to fit. `Center across selection` centers text across the empty cells to its right that use the same alignment, without merging them.
+- **Fill:** A solid RGB color, one of 17 Excel pattern fills with foreground and background colors, or a gradient. In the dialog a gradient is **Linear** (with a **Linear angle** of `0°–360°`) or **Path (radial)**, defined by a **Start color** and an **End color**.
+- **Borders:** Set each edge (left, right, top, bottom) and the **Diagonal down (\\)** and **Diagonal up (/)** lines to one of 13 Excel line styles (`hair`, `thin`, `medium`, `thick`, `double`, `dashed`, `dotted`, `medium_dashed`, `dash_dot`, `medium_dash_dot`, `dash_dot_dot`, `medium_dash_dot_dot`, `slant_dash_dot`) or **None**, with a shared **Border color**.
+- **Format painter:** Choose **Format → Format painter** (also on the **Home** tab), then click a destination cell or drag across an exact multiple of the copied pattern. <kbd>Esc</kbd> cancels. While the painter is active, clicks on a chart go to the cells underneath.
 
-## Whole-Row & Whole-Column Default Styles
+> [!NOTE]
+> Gradients imported from XLSX files, or set through the REST API and Python SDK, can have **2 to 16 color stops**. XLSX export keeps every stop. ODS supports only two-color gradients, so ODS export writes the first and last stops and lists the change in the Conversion Report. Editing a gradient in the Format Cells dialog sets a two-stop gradient.
 
-When you select one or more **whole rows** or **whole columns** (by clicking or dragging row/column headers) and apply formatting—via **Format Cells…**, Command Band **Bold / Italic / Underline / Strikethrough / Fill / Borders**, or **Clear formatting**—DataHorizon updates the sheet's compact RLE default styles (`sheet_styles`) in `O(log K)` metadata rather than enumerating individual cell edits.
+## Whole-Row & Whole-Column Styles
 
-- Safe and instant even on 1,000,000-row columns (never blocked by the 10,000-cell direct edit limit).
-- Effective styles cascade property-by-property: **column default → row default → explicit cell style**. Existing cell-level overrides continue to win until cleared.
-- Formatting a whole column as **Text** ensures new auto-typed entries like `00123` are stored as text automatically.
-- Participates in single-step **Undo / Redo** without firing per-cell `on_change` Python hooks.
+Select one or more **whole rows** or **whole columns** (click or drag the row or column headers), then apply formatting with **Format Cells…**, the **Home** tab buttons, the **Format** menu, or **Clear formatting**. DataHorizon stores this as a default style for those rows or columns instead of editing each cell:
+
+- It works on very large ranges, such as a 1,000,000-row column, and is not subject to the 10,000-cell limit for direct cell edits.
+- Styles combine property by property: **column style → row style → the cell's own style**. A cell's own formatting wins until you clear it.
+- Formatting a whole column as **Text** makes new entries like `00123` stay Text.
+- Each change is a single **Undo** step and does not run per-cell Python change hooks.
 
 ## Merged Cells
 
-Select a contiguous rectangle and use **Format → Merge & Center**, **Format → Merge cells**, or **Format → Unmerge cells** (also on the **Home** Command Band tab):
+Select a rectangle and choose **Format → Merge & Center**, **Format → Merge cells**, or **Format → Unmerge cells** (**Merge & Center** and **Unmerge cells** are also on the **Home** tab):
 
-- **Data-loss protection:** If non-anchor cells in the rectangle contain values or formulas, DataHorizon asks for explicit confirmation before discarding them.
-- **Navigation & editing:** Clicking or typing on a merged area targets the top-left anchor cell; arrow/Tab navigation steps cleanly across the span.
-- **Structural safety:** Inserting or deleting rows/columns shifts, expands, or shrinks merges automatically and preserves merge integrity across Undo/Redo and XLSX/ODS round-trips.
+- **Data-loss protection:** If cells other than the top-left cell contain values or formulas, DataHorizon asks before discarding them.
+- **Navigation and editing:** Clicking or typing in a merged area edits its top-left cell, and arrow and <kbd>Tab</kbd> keys move across the merged area as one cell.
+- **Row and column changes:** Inserting or deleting rows and columns moves, expands, or shrinks merged areas to match. Merges are kept in XLSX and ODS files.
 
-## Row Heights, Column Widths, Defaults & Hiding
+## Row Heights, Column Widths & Hiding
 
-Under the **Sheet** menu and **View** Command Band tab:
+From the **Sheet** menu (the **View** tab has **Fit columns to visible text** and **Show Hidden**, which shows all hidden rows and columns):
 
-- **Row height… / Column width…:** Set explicit pixel dimensions for selected rows or columns (or drag header dividers directly).
-- **Default row height… / Default column width…:** Configure sheet-wide baseline cell dimensions.
-- **Fit columns to visible text:** Auto-sizes selected columns to fit visible cell contents.
-- **Reset row and column sizes:** Restores default sheet geometry.
-- **Hide / Show rows and columns:** Hides rows or columns without deleting stored data. Hidden rows are respected automatically by `SUBTOTAL(101–111, ...)` and `AGGREGATE(..., 5|7, ...)`.
+- **Row height… / Column width…:** Set exact pixel sizes for the selected rows or columns, or drag the header dividers.
+- **Default row height… / Default column width…:** Set the sheet-wide default sizes.
+- **Fit columns to visible text:** Resize the selected columns to fit the text currently visible in them.
+- **Reset row and column sizes:** Return to the default sizes.
+- **Hide selected rows / Hide selected columns** and **Show all hidden rows / Show all hidden columns:** Hide rows or columns without deleting their data. `SUBTOTAL(101–111, …)` and `AGGREGATE(…, 5|7, …)` skip hidden rows.
 
-## Freeze Panes (`64 × 26`)
+## Freeze Panes
 
-Keep header rows and leading label columns visible while scrolling large sheets:
+Keep header rows and label columns visible while you scroll. Use the **View** menu:
 
-- Use **View → Freeze Top Row**, **View → Freeze First Column**, or **View → Freeze Panes** (at the current cell, up to **64 frozen rows** and **26 frozen columns**).
-- Charts anchored inside a frozen row or column stay pinned in that frozen direction while scrolling cells pass beneath them.
-- Merged cells and wider cell styles render seamlessly across frozen and scrollable panes.
+- **View → Freeze top row**
+- **View → Freeze first column**
+- **View → Freeze panes above and left of active cell** (up to **64 rows** and **26 columns**)
+- **View → Unfreeze panes**
 
-## Native Sheet Geometry vs. Local Preferences
+The same four commands are on the **View** tab of the Command Band. Freezing is unavailable while a sort/filter list view is active, and **Freeze top row** / **Freeze first column** need row 1 / column A to be visible.
 
-DataHorizon automatically persists sheet geometry (column widths, row heights, sheet defaults, hidden rows/columns, frozen panes, merged cells, sheet visibility, and tab colors) inside the `.dhwb` workbook on writable v10+ workbooks:
+Charts anchored in a frozen row or column stay in place in that direction while the other cells scroll. Merged cells and cell styles display across the frozen and scrolling areas.
 
-- **Workbook-stored geometry & styles** travel with the `.dhwb` file and round-trip through XLSX and ODS automatically.
-- **Local view state** (window geometry, active dock layout, Command Band density, and presentation overrides on read-only or legacy workbooks) stays stored locally per workstation.
-- **View → Save view in workbook / Load view from workbook** remains available for explicitly transferring named list views and portable view state on legacy files.
+## Layout Stored in the Workbook vs. Local Preferences
 
-## App Settings
+- **Stored in the workbook:** Column widths, row heights, sheet default sizes, hidden rows and columns, frozen panes, merged cells, sheet visibility, and tab colors are saved in the `.dhwb` file and kept in XLSX and ODS files.
+- **Stored on this computer:** Window layout, dock positions, Command Band density, and layout changes made while a workbook is open read-only or uses an older file format.
+- **View → Save view in workbook** and **View → Load view from workbook** copy named list views and portable view settings into or out of the workbook file, for example to share them with a colleague.
 
-Open **Tools → Settings…** (on macOS, **DataHorizon → Settings…** / <kbd>⌘,</kbd>, or search `Settings` in the <kbd>⌘K</kbd> Command Palette) to configure desktop-wide preferences:
+See [Opening, Saving & Sharing Workbooks](@root/guide/interop/files-saving-and-sharing.html) for how file format versions affect older workbooks.
 
-- **General:** Shows local settings storage location and general desktop options.
+## Layout from the CLI
+
+The managed CLI can apply the same layout settings. This example is self-contained:
+
+<!-- doc-test: group=layout-cli -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb set A1 "Quarterly Report"
+# Freeze the first row and first column.
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb sheet-freeze --rows 1 --columns 1
+# Widen column A, set row 1 to 32 px, and hide column D.
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb sheet-dimensions --column-width A:220 --row-height 1:32 --hide-columns D
+# Merge A1:C1 and center the title, then list merged ranges.
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb merge A1:C1 --center
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb merges
+# Bold every cell in row 1 with a whole-row style.
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb set-sheet-styles row 1 --style-json '{"bold":true}'
+# Remove the merge again.
+PYTHONPATH=service python3 -m datahorizon.cli layout.dhwb unmerge A1:C1
+```
+
+Use `sheet-freeze --rows 0 --columns 0` to unfreeze. On Windows, see [Build & Launch](@root/quick-start/installation.html) for running these commands in PowerShell, including how to quote JSON arguments.
+
+## DataHorizon Settings
+
+Open **Tools → Settings…** (on macOS, **DataHorizon → Settings…** or <kbd>⌘,</kbd>), or search for `Settings` in the Command Palette (<kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd>). The **DataHorizon Settings** dialog has three pages. Changes apply immediately; **Reset Defaults** restores the defaults.
+
+- **General:** Explains that preferences are saved automatically in a local settings file and shows the **Preferences Storage Path**.
 - **Formulas:**
-  - **Show function helper on function edit** *(ON by default)* — controls whether the inline Function Helper opens automatically when you type a function call. Synced live with the checkbox inside the Function Helper dialog itself.
-  - **Show compact signature tooltip when helper is off** — keeps a lightweight signature hint available if you prefer disabling the full Function Helper dialog.
-- **Appearance:** Command Band density defaults and interface polish preferences.
+  - **Show function helper on function edit** *(on by default)* opens the Function Helper below the active cell when you start or edit a function call. It stays in sync with the **Show on function edit** checkbox in the Function Helper itself.
+  - **Show compact 1-line argument signature tooltip when helper is off** keeps a one-line argument hint visible while you edit formulas with the Function Helper turned off.
+- **Appearance:** Has no settings of its own. It notes that Command Band density and the Workbook dock layout are managed from the **View** tab.

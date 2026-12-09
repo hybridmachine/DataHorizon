@@ -1,50 +1,86 @@
-DataHorizon looks like a familiar desktop spreadsheet, but four deliberate design choices make it behave far more reliably than traditional file-based spreadsheets when your data grows into real applications and automated pipelines.
+DataHorizon looks like a desktop spreadsheet, but it makes four design choices that affect how your data is stored, edited, and automated. This page explains each one.
 
-## 1. Native `.dhwb` Workbooks Are Standard SQLite Databases
+## 1. A Workbook Is a SQLite Database
 
-Every DataHorizon workbook is a real **SQLite** database file (new workbooks start at **Native Format v9** and upgrade transactionally through **v10–v13** as geometry, wider styles, custom number formats, or formula-reach features are used). Inside one portable `.dhwb` file live:
+Every DataHorizon workbook (`.dhwb`) is an ordinary **SQLite** database file. One file holds:
 
 {{svg:workbook-anatomy|Inside a native DataHorizon (.dhwb) SQLite workbook}}
 
-- **Automatic durable storage:** Confirmed edits commit directly into SQLite transactions with durable **operation receipts**. You do not lose committed edits if the app closes unexpectedly.
-- **Save a Copy:** Because changes commit durably, **File → Save a copy…** creates a validated consistent SQLite snapshot at a new path without overwriting an existing destination.
-- **Distinct inputs vs. derived state:** Stored cell inputs, display styles, and derived calculated values live in separate tables. Cached formula results (in native v9+) can always be invalidated and recomputed without risking your source data.
+- **Edits are stored as you make them.** Each confirmed edit is committed to the file in a SQLite transaction, together with a durable **operation receipt**. If the app or the computer stops unexpectedly, committed edits are still in the file.
+- **Save a copy makes a snapshot.** Because edits are already stored, **File → Save a copy…** writes a checked, consistent copy of the workbook to a new path. It never overwrites an existing file. See [Opening, Saving & Sharing](@root/guide/interop/files-saving-and-sharing.html).
+- **Inputs and results are kept apart.** What you typed, how it is formatted, and the values DataHorizon calculates from it are stored separately. Calculated results can be discarded and recalculated at any time without touching your inputs.
+
+### File Format Versions
+
+Each workbook records a native format version. New workbooks start at format {{new_file_format_version}}. When you first use a feature that needs a newer format, such as custom number formats or Excel sheet tables, DataHorizon upgrades the workbook in the same transaction as the edit. This build reads and writes formats up to {{format_version}}.
+
+> [!WARNING]
+> **Editing an older workbook upgrades it.** Any managed edit to a workbook in format 1 through 8 (for example, from an earlier preview build) upgrades it to format 9 or later without asking. Undo does not reverse the upgrade. After that, builds that only understand the older format can no longer open the file.
+>
+> **Newer files do not open in older builds.** If a workbook uses a format newer than your build supports, opening it fails with the error code `FORMAT_VERSION` (HTTP `409`). Use a build at least as new as the one that last wrote the file.
+>
+> Before sharing a workbook with someone on a different build, keep a copy of the original. Version details are listed in [Compatibility & Limits](../reference/compatibility-and-limits.html).
 
 ## 2. Managed Access vs. Direct SQLite Access
 
-DataHorizon defines **two intentional access paths** with clear, honest contracts:
+DataHorizon has **two intentional ways** to reach a workbook's data:
 
 {{svg:managed-vs-direct|Managed Access (shared REST engine) vs. Direct SQLite Access (callback-free)}}
 
-| Aspect | Managed Access (Desktop GUI, REST, Managed CLI, Python SDK) | Direct SQLite Access (`sqlite3`, DB Browser, external scripts, CLI `direct-sql`) |
+| Aspect | Managed access (desktop app, REST API, managed CLI, Python SDK) | Direct SQLite access (`sqlite3`, DB Browser for SQLite, your own scripts, CLI `direct-sql`) |
 | --- | --- | --- |
-| **Shared engine** | Always passes through the DataHorizon localhost REST engine. | Opens the `.dhwb` SQLite file directly; DataHorizon does not need to be running. |
-| **Python hooks & rules** | Runs all configured workbook event rules and `--handler` hooks transactionally. | **Never runs** DataHorizon Python handlers—ordinary SQLite tools need zero custom extensions or callbacks. |
-| **Formulas & digests** | Automatically updates 64-row input digests, marks stale dependents, and recalculates. | Does not recalculate formulas. When DataHorizon next opens or refreshes the file, digest verification detects changed blocks and invalidates stale results automatically. |
-| **Skipped handler replay** | N/A (hooks run live in the transaction). | **Never replayed retrospectively.** Refreshing externally edited data refreshes stored values and recalculates formulas; it never tries to "catch up" skipped historical change handlers. |
-| **Undo & receipts** | Participates in session Undo/Redo and durable operation receipts. | Outside DataHorizon session Undo/Redo history. |
+| **Shared engine** | Every read and write goes through the DataHorizon service on your machine. | Opens the `.dhwb` file directly. DataHorizon does not need to be running. |
+| **Python rules and handlers** | Runs the workbook's approved event rules and any `--handler` hooks inside the edit's transaction. | **Never runs** DataHorizon Python code. Ordinary SQLite tools need no extensions or callbacks. |
+| **Formulas** | Marks dependent formulas out of date and recalculates them. | Does not recalculate. When DataHorizon next opens or refreshes the file, it detects which stored inputs changed and recalculates the formulas that depend on them. |
+| **Skipped handlers** | Not applicable: handlers run during the edit. | **Never replayed later.** Refreshing externally edited data reloads stored values and recalculates formulas. It does not try to run the change handlers that the external edit skipped. |
+| **Undo and receipts** | Adds the edit to the workbook's Undo history and writes an operation receipt. | Not part of Undo history. When DataHorizon detects the external edit, it clears the existing Undo and Redo history. |
 
 > [!IMPORTANT]
-> Think of direct SQLite access like editing an `.xlsx` file with a Python library outside Excel: it is an intentional interoperability strength, not a substitute for managed validation rules. If your workflow requires Python rules to enforce invariants, perform writes through the Desktop GUI, Managed CLI, Python SDK, or REST API.
+> Direct SQLite access is like editing an `.xlsx` file with a Python library while Excel is closed: it is a deliberate interoperability path, not a way around validation. If your workflow depends on Python rules to keep data valid, make those writes through the desktop app, the managed CLI, the Python SDK, or the REST API. See [Direct SQLite Access](../guide/interop/direct-sqlite-access.html).
 
-## 3. Explicit Stored Value Types vs. Display Formatting
+### Undo and Redo
 
-Traditional spreadsheets often silently convert `00123` into `123` or misparse `3-4` as March 4th. DataHorizon keeps **stored value kind** strictly separate from **display formatting**:
+Undo history belongs to the open workbook in the service, not to one window:
 
-- **Leading-zero text stays Text:** Entering `'00123` or formatting/importing as Text preserves the exact string `"00123"`.
-- **Dates and times are explicit:** Ordinary typing keeps date-looking strings as Text unless you enter an explicit ISO date/time/datetime via **Edit → Enter date/time…**, CSV column typing review, or the API/CLI `--kind date`.
-- **NULL vs. empty text vs. absent cells:** DataHorizon distinguishes a missing cell, an explicit empty text cell `""`, and a database `NULL` value—essential when working with structured tables and SQL.
-- **Formatting never mutates values:** Applying Two Decimal Places, Currency, or Percentage formats changes presentation while preserving full stored precision.
+- **It is shared.** Every client attached to the same service (desktop windows, the Python workspace, CLI commands with `--url`, SDK programs) sees and changes the same Undo and Redo history for that workbook.
+- **It is bounded.** DataHorizon keeps up to 100 steps, and drops the oldest steps when the history grows past 16 MiB.
+- **Structural changes clear it.** Undo and Redo history is cleared, regardless of size, after you:
+  - insert or delete rows or columns;
+  - add, rename, reorder, duplicate, or delete a sheet;
+  - save or delete a Workbook Name;
+  - create, change, or delete an Excel sheet table or AutoFilter;
+  - create, change, or drop a structured table, index, or relationship, or run a relationship repair;
+  - save, rename, or delete a saved query definition;
+  - import an Excel or OpenDocument workbook's sheets;
+  - save or delete a Python module or event binding.
+- **External edits clear it.** When DataHorizon detects that another program changed the file, the history is cleared.
 
-## 4. Inert-by-Default Python & Explicit Approval
+The cell and record edits made by an approved macro are undone together as one step.
 
-A `.dhwb` workbook can carry embedded Python modules, typed macro declarations, workbook names, and event bindings—but **opening, reading, or copying a workbook never imports or executes a single line of Python**.
+## 3. Stored Value Types Are Separate From Formatting
+
+Many spreadsheets turn `00123` into `123`, or read `3-4` as March 4. DataHorizon keeps the **stored value type** separate from the **display format**:
+
+- **Leading zeros stay.** Entering `'00123`, or importing or formatting a column as Text, keeps the exact text `00123`.
+- **Dates and times are explicit.** Typing a date-like string stores text. To store a date, time, or date-time, use **Edit → Enter date/time…**, choose a date type when you review a CSV import, or pass `--kind date` (and similar) in the CLI or API.
+- **Missing, empty, and NULL differ.** DataHorizon distinguishes a cell with no value, a cell containing empty text `""`, and a database `NULL`. This matters when you work with structured tables and SQL.
+- **Formatting does not change values.** Two decimal places, currency, and percentage formats change only the display. The stored number keeps its full precision.
+
+## 4. Python Code Is Inert Until You Approve It
+
+A workbook can contain Python modules, macro declarations, Workbook Names, and event bindings. **Opening, reading, or copying a workbook never imports or runs any of that Python code.**
 
 {{svg:python-approval-transaction|Inert-by-default Python approval and atomic transaction rollback}}
 
-- **Cryptographic code fingerprint:** Every module + declaration + binding set produces a SHA-256 hash paired with the workbook UUID (`<workbook-UUID>:<SHA256>`), called the **activation key**.
-- **Approvals never travel in the file:** You explicitly approve that exact key in the desktop **Review & approve** dialog (over a private owner channel) or via service startup `--approve-code`. Editing even one character of Python invalidates approval until you review and approve the new fingerprint.
-- **Atomic rollback:** Approved macros and event rules run in a brokered worker inside the parent SQLite transaction. If a rule raises an error, hits a timeout, or exceeds recursion limits, **every cell and table edit in the operation rolls back atomically** and the failure is shown clearly—never silently bypassed.
+- **Activation key:** DataHorizon computes a SHA-256 fingerprint of all the workbook's modules, declarations, and bindings and pairs it with the workbook's ID as `<workbook-ID>:<fingerprint>`. This is the **activation key**.
+- **Approval stays on your machine.** You approve a specific activation key in the desktop **Review & Approve** dialog, or when starting a service with `--approve-code`. The approval is not stored in the workbook, so a workbook you send to someone else arrives unapproved. Changing even one character of the code produces a new key, which needs a new approval.
+- **Failures roll back the whole edit.** Approved macros and event rules run inside the edit's SQLite transaction. If a rule raises an error, runs past its time limit, or recurses too deeply, every cell and table change in that operation is rolled back and the error is shown.
 
 > [!WARNING]
-> Python workers are **transactional boundaries, not OS security sandboxes**. Only approve workbook Python code that you wrote or reviewed and trust, and avoid performing external network/filesystem side effects inside transactional hooks (since a database rollback cannot undo external side effects).
+> The Python worker provides transactions, not an operating-system security sandbox. Only approve code you wrote or have reviewed and trust. Avoid network calls and file writes inside event rules: a database rollback cannot undo them.
+
+## Next Steps
+
+- [Opening, Saving & Sharing Workbooks](@root/guide/interop/files-saving-and-sharing.html)
+- [Python Workspace & Macros](../guide/python/python-workspace.html)
+- [Glossary](../reference/glossary.html)

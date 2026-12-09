@@ -1,77 +1,111 @@
-DataHorizon's desktop application is built natively with **Qt 6 Widgets (C++)** using a clean, light-first visual design that keeps your data, charts, and formulas in focus while putting structured tables, SQL, and Python one click away.
+DataHorizon's desktop app is a native Qt Widgets application. This page walks through the main window. The numbers on the screenshot match the section numbers below.
 
-![DataHorizon main window anatomy showing Header Strip, Command Band, Workbook Navigator, Formula Bar, Grid, and Status Bar](@root/assets/img/workspace-supplies.png)
+<!-- raw-html -->
+<figure class="annotated-shot">
+  <img src="@root/assets/img/workspace-supplies.png" width="2720" height="1560" alt="DataHorizon main window with the Supplies workbook open. Numbered markers point to the header strip, the Command Band, the Workbook dock, the formula bar, the Command Palette button, and the status bar.">
+  <ol class="shot-callouts">
+    <li style="--x:34%;--y:4.8%"><span>1</span></li>
+    <li style="--x:68.2%;--y:10.6%"><span>2</span></li>
+    <li style="--x:13%;--y:18.4%"><span>3</span></li>
+    <li style="--x:55%;--y:16.9%"><span>4</span></li>
+    <li style="--x:75%;--y:4.8%"><span>5</span></li>
+    <li style="--x:31%;--y:98.2%"><span>6</span></li>
+  </ol>
+  <figcaption>1 Header strip · 2 Command Band · 3 Workbook dock · 4 Formula bar · 5 Command Palette button · 6 Status bar</figcaption>
+</figure>
+<!-- /raw-html -->
 
-## 1. Unified Header Strip
+## 1. Header Strip
 
-Running across the top beneath the native OS menu bar:
+The header strip runs across the top of the window, below the menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**):
 
-- **Quick Access buttons:** Save, Undo, and Redo.
-- **Workbook title & storage badge:** Displays the current `.dhwb` filename and `SQLite • Managed` status.
-- **Task tabs:** Six primary tabs (**Home**, **Insert**, **Formulas**, **Data**, **Python**, **View**) plus two contextual tabs (**Chart Design** and **Table & SQL**).
-- **Command Palette trigger (<kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd>):** Search and invoke any desktop command from the keyboard without hunting through menus.
-- **Workspace mode switcher (`Sheets | Tables & SQL`):** Flip instantly between the freeform spreadsheet grid and the relational table & SQL workbench.
+- **Quick access buttons:** Save, Undo, and Redo.
+- **Workbook title and storage badge:** the file name, followed by a badge that tells you how the workbook is stored:
 
-## 2. The Command Band & Density Modes
+  | Badge | Meaning |
+  | --- | --- |
+  | **SQLite · Auto-saved** | A saved workbook. Every confirmed edit is written to its file. |
+  | **SQLite · Draft** | An untitled workbook kept in DataHorizon's recovery folder. Use **File → Save** to give it a file name. |
+  | **SQLite · Read-only** | Opened with **File → Open read-only…**. Edits are disabled. |
+  | **SQLite · Repair** | Opened with **File → Open for relationship repair…**. Only relationship repair is allowed. |
+  | **Local SQLite** | No workbook is open. |
 
-Instead of a tall multi-tier ribbon, DataHorizon uses a compact, task-grouped **Command Band** with semantic color-coded icons:
+- **Task tabs:** six tabs (**Home**, **Insert**, **Formulas**, **Data**, **Python**, **View**) plus two contextual tabs (**Chart Design** and **Table & SQL**) that appear when they apply.
+- **Quick command button:** opens the Command Palette (section 5).
+- **Workspace switcher (`Sheets | Tables & SQL`):** switches between the spreadsheet grid and the structured-table and SQL workspace.
+- **Density chevron:** changes the Command Band density (see below).
 
-| Tab | Domain Accent | Key Commands |
-| --- | --- | --- |
-| **Home** | Emerald / Neutral | Clipboard (Copy, Cut, Paste Values/Formats), Format Painter, Font (Bold, Italic, Underline, Strikethrough), Borders & Fill, Alignment, Wrap & Merge/Unmerge, Number Formats (`$`, `%`, `.00`), Fill/Clear, Sort & Filter, Find, quick Chart & Python launchers |
-| **Insert** | Violet / Emerald | Insert Chart (`Alt+F1`), Table from Selection (SQLite), Insert Rows/Columns, Add Sheet, Define Name, Enter Date/Time |
-| **Formulas** | Emerald | Function Catalog (`fx`), AutoSum, Name Manager (range, expression & `LAMBDA` names), Pick Reference, Trace Precedents/Dependents, Recalculate Selection, Calc Jobs |
-| **Data** | Sapphire | Sort & Filter List, Named List Views, Clear List View, Tables & Queries, Relationships, SQL Workbench, Import/Export (XLSX/ODS/CSV), Refresh Stored Data, Operation Jobs |
-| **Python** | Amber | Python Workspace, Run Macro, Event Rules badge, Review & Approve (with live fingerprint status), Workbook Names, Receipts & Logs, Rule Issues |
-| **View** | Violet | Freeze Panes, Auto-Fit Columns, Show Hidden, Portable Views, Dock toggles (Workbook Navigator, Chart Panel, Issues), Band Density toggle |
+## 2. The Command Band
+
+The Command Band shows the commands for the selected tab. Each button runs the same command as the menu item with the same name.
+
+| Tab | Commands |
+| --- | --- |
+| **Home** | Paste, Copy, Cut, Format painter · Bold, Italic, Underline, Strikethrough, All cell borders, Cell background · Align left, Align center, Align right, Wrap text, Merge & Center, Unmerge cells · General, Two decimal places, Percentage (two decimal places), More decimal places, Fewer decimal places · Fill down, Clear contents · Sort / filter selected list…, Find in selection…, Chart, Python workspace |
+| **Insert** | Chart, Create table from selection…, Insert selected rows…, Insert selected columns…, Add sheet…, Name manager…, Enter date/time… |
+| **Formulas** | Formula functions…, Name manager…, Pick formula reference, Trace precedents…, Trace dependents…, Recalculate selection in background…, Operation jobs…, and a calculation status badge |
+| **Data** | Sort / filter selected list…, Save named list view…, Apply named list view…, Clear list view · Tables and queries…, Create table from selection…, Relationships · Import…, Export… · Refresh stored data, Operation jobs… |
+| **Python** | Python workspace, Run Macro, Review & Approve, a Python approval status badge (**Python: Approved** or **Python: Approval required**), Name manager…, Operation jobs…, Issues |
+| **View** | Freeze top row, Freeze first column, Freeze panes above and left of active cell, Unfreeze panes, Fit columns to visible text, Show Hidden · Save view in workbook, Load view from workbook · Workbook, Chart, Issues (show or hide those panels) · Band Density |
+
+Some commands are only in the menus. For example: **Edit → Paste values only**, **Edit → Paste formats only**, **Edit → Fill right**, **Edit → Fill numeric series…**, **Edit → Clear all (contents and formats)**, **Format → Clear formatting**, **Insert → Table…** (Excel sheet tables), and **Data → AutoFilter**.
 
 ### Contextual Tabs
 
-- **Chart Design** *(violet tint)* appears automatically whenever a chart is selected on a sheet.
-- **Table & SQL** *(sapphire tint)* appears whenever you switch to a native structured table or saved SQL query—and hides the sheet formula bar because structured tables store typed database records rather than sheet formulas.
+- **Chart Design** *(violet)* appears while a chart on the sheet is selected. It has the chart types (Column, Bar, Line, Area, Pie, Scatter), **Edit Chart**, **Bring to Front**, **Send to Back**, **Select Previous Chart**, **Select Next Chart**, and **Delete**.
+- **Table & SQL** *(sapphire)* appears in the Tables & SQL workspace. It has **Tables and queries…**, **Relationships**, **Export…**, **Refresh stored data**, and **Operation jobs…**.
 
-### Three Density Modes
+### Density
 
-Click the collapse chevron on the right of the Command Band (or press <kbd>⇧⌘R</kbd> / <kbd>Ctrl+Shift+R</kbd>) to cycle between:
-1. **Expanded** (~58 px, icon + label — default)
-2. **Compact** (~36 px, single icon row for taller grid viewports)
-3. **Focus / Auto-Hide** (header strip only; clicking any tab reveals commands transiently)
+Click the chevron at the right end of the header, click **Band Density** on the **View** tab, or press <kbd>⇧⌘R</kbd> (macOS) / <kbd>Ctrl+Shift+R</kbd> (Windows/Linux) to cycle through three densities:
 
-> [!TIP]
-> The native OS menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) and the <kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> Command Palette always remain available alongside the Command Band for full keyboard/screen-reader accessibility and menu-only actions such as **Insert → Table…** (Excel sheet tables) and **Data → AutoFilter**.
+1. **Expanded** (default): icons with labels.
+2. **Compact:** a single row of smaller buttons, leaving more room for the grid.
+3. **Hidden:** only the header strip shows. Clicking a tab shows its commands temporarily.
 
-## 3. Workbook Navigator Dock
+The menu bar and the Command Palette stay available in every density.
 
-Docked on the left (toggleable via **View → Workbook Navigator**), the **Workbook Navigator** provides a unified tree of every object inside the active `.dhwb` workbook:
+## 3. Workbook Dock
 
-- **Sheets** — click to switch sheets, rename, duplicate, add, hide/unhide, or assign colored sheet tabs.
-- **Tables** — native SQLite structured tables with column counts.
-- **Saved Queries** — parameterized read-only SQL views (opening a saved query shows its definition without auto-executing it).
-- **Python Modules** — stored workbook code modules (always inert until explicitly approved).
+The **Workbook** dock on the left is the workbook navigator. It lists every object in the open workbook. Show or hide it with **View → Workbook** or the **Workbook** button on the **View** tab.
 
-## 4. Formula Bar, Address Box & Function Helper
+- **Header buttons:** **Add sheet**, **New saved query**, and a button that collapses the dock.
+- **Sheets (n):** click a sheet to open it. Hidden sheets are listed with `(hidden)` after the name.
+- **SQLite Tables (n):** structured tables. Expand a table to see its columns.
+- **Saved Queries (n):** saved query definitions. Opening one shows its SQL without running it.
+- **Python Modules (n):** workbook Python modules, each marked **Approved** or **Unapproved**. Expand a module to see its event rules and macros.
 
-Directly above the spreadsheet grid:
+Right-click an item for **Open**, **Add sheet**, and **New saved query**. To rename, duplicate, move, or delete a sheet, use the **Sheet** menu. To change a sheet's tab color or hide and unhide sheets, right-click its tab at the bottom of the grid (**Tab color…**, **Clear tab color**, **Hide sheet**, **Unhide sheet…**). See [Sheets, Rows & Columns](../guide/spreadsheets/sheets-and-structure.html).
 
-- **Address / Name Box:** Shows the active cell coordinate (e.g. `D6`). Type any A1 coordinate or defined **Workbook Name** (workbook- or sheet-scoped range name) and press <kbd>Enter</kbd> to jump straight there.
-- **`fx` Button:** Opens the searchable Function Catalog.
-- **Formula Bar:** Syntax-colored editor supporting up to 64 KiB UTF-8 cell source. While editing a formula, clicking cells or dragging ranges on the grid inserts references directly with color-matched highlights, and pressing <kbd>F4</kbd> cycles relative/absolute `$` anchors.
-- **Inline Function Helper:** Appears right beneath the active cell whenever you type a function call (`=XLOOKUP(`), letting you fill parameters interactively while reading live catalog documentation.
+## 4. Formula Bar and Function Helper
 
-## 5. Command Palette & Inline Banners
+The formula bar sits directly above the grid:
 
-Press <kbd>⌘K</kbd> (macOS) or <kbd>Ctrl+K</kbd> (Windows/Linux) to open the **Command Palette** and fuzzy-search commands, sheets, and actions.
+- **Address box:** shows the active cell (for example `D6`), or its Workbook Name if it has one. Type a cell, a range such as `B2:D20`, or a Workbook Name and press <kbd>Enter</kbd> to go there.
+- **`fx` button:** opens **Formula functions…**, the searchable function catalog.
+- **Formula editor:** edits the cell's value or formula (up to 64 KiB of UTF-8 text). While you edit a formula, click a cell or drag a range on the grid to insert a reference. <kbd>F4</kbd> cycles a reference through `$A$1`, `A$1`, `$A1`, and `A1`.
+- **Pick reference** and **Other sheet…:** insert a reference by clicking cells on this sheet or on another sheet.
+- **Reference line:** below the editor, a line such as `References: D2:D4 • Matching parentheses at 5 and 11` describes the formula being edited.
+- **Function Helper:** opens below the active cell when you type a function call such as `=XLOOKUP(`. Fill in parameters in its fields while reading the function's documentation.
 
-![Command Palette and active projected list filter banner](@root/assets/img/command-palette-filter.png)
+## 5. Command Palette and Banners
 
-Non-blocking **Inline Banners** appear cleanly above the grid whenever an operational mode is active—for example:
-- **Projected List View** (blue banner with one-click **Clear list view**)
-- **Python Reference Picking** (amber banner showing `Picking a reference for Python · Esc to cancel`)
-- **Rule Rejections / External SQLite Refresh notices** (coral/amber banners linking directly to the **Issues** dock)
+Press <kbd>⌘K</kbd> (macOS) or <kbd>Ctrl+K</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
 
-## 6. Side-by-Side Windows & Docks
+![Command Palette and an active list filter banner](@root/assets/img/command-palette-filter.png)
 
-- **Chart Panel (Dock):** Opens on the right when editing a chart so you can adjust chart type, title, categories, series sources, axes, and legend with live updates.
-- **Issues Dock:** Collects broken references, Find/Replace matches, formula errors, and Python rule rejections with clickable cell coordinates.
-- **Python Workspace (Separate Window):** Opened via **Tools → Python workspace** (or the **Python** tab). Runs as a separate top-level window you can place side-by-side with your sheet while sharing the exact same REST session, Undo stack, and live reference picking.
-- **Status Bar:** Shows the active selection summary (sum/average/count), native error-literal details when an error cell is selected, and live stored-calculation status (`Verifying stored results…` or `Calculating… N cell(s)`) while the background calculation worker runs.
+Banners appear above the grid while something needs your attention. They do not block editing:
+
+- **List filter:** summarizes the active sort and filter criteria, with **Edit Criteria…** and **Clear Filter**.
+- **Python reference picking:** `Picking a cell or range reference for Python · Click or drag cells · Esc to cancel`, with **Cancel**.
+- **Rule rejection:** shows why a Python event rule rejected an edit, with **Inspect Rule** (opens the Python workspace) and **Dismiss**.
+- **External change:** `Independent changes detected in SQLite. Stored inputs refreshed; prior Undo history is unavailable.`, with **Dismiss**.
+
+## 6. Panels, Windows, and the Status Bar
+
+- **Chart panel:** opens on the right when you edit a chart (**View → Chart**). Change the chart type, title, categories, series, axes, and legend.
+- **Issues dock:** lists operation and calculation issues, such as rejected edits and formula problems (**View → Issues**).
+- **Python workspace:** a separate window (**Tools → Python workspace**, or **Python workspace** on the **Python** tab). Place it beside the grid; it works on the same open workbook and shares its Undo history.
+- **Status bar:** the left side shows storage and calculation status, such as `Stored automatically • Visible formulas calculate in background`, `Verifying stored results…`, or `Calculating… 12 cells`. The right side summarizes the selection, for example `Count 1 • Sum 18 • Average 18`.
+
+For keyboard-only use and screen readers, see [Keyboard & Screen-Reader Accessibility](@root/guide/spreadsheets/accessibility.html) and the [Keyboard Shortcuts](../reference/keyboard-shortcuts.html) reference.

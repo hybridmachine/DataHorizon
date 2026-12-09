@@ -3,22 +3,30 @@
 """Zero-dependency static HTML documentation generator for DataHorizon.
 
 Reads Markdown guides from ``docs/user/content/`` plus live codebase metadata
-from ``service/datahorizon/`` (495 formula functions, CLI parser, OpenAPI 3.0
-specification) and emits a self-contained static HTML site with relative links,
-client-side search, light/dark theme support, and link/portability validation.
+from ``service/datahorizon/`` (the live formula function catalog, CLI parser,
+OpenAPI 3.0 specification, and Python client SDK) and emits a self-contained
+static HTML site with relative links, client-side search, light/dark theme
+support, and link/portability validation.
+
+Counts and versions that would otherwise drift (function totals, CLI command
+count, format versions, ...) are written as ``{{count:functions}}``-style build
+tokens in Markdown, ``site.json`` and the page template; see ``doc_tokens()``.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import datetime
 import html
+import inspect
 import json
 import os
 import re
 import shutil
 import string
 import struct
+import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -28,12 +36,14 @@ from urllib.parse import urlsplit
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS_USER_DIR = REPO_ROOT / "docs" / "user"
 DEFAULT_OUT_DIR = REPO_ROOT / "build" / "docs"
+SERVICE_DIR = REPO_ROOT / "service"
+DESKTOP_DIR = REPO_ROOT / "desktop"
 
-# Volatile functions documented in the v9+ calculation store contract
-VOLATILE_FUNCTIONS = frozenset({
-    "CELL", "INDIRECT", "NOW", "OFFSET", "RAND",
-    "RANDARRAY", "RANDBETWEEN", "SHEET", "SHEETS", "TODAY",
-})
+if str(SERVICE_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVICE_DIR))
+
+# Live volatile-function registry (v9+ calculation store contract); never hand-copied.
+from datahorizon.formulas import VOLATILE_FUNCTIONS  # noqa: E402
 
 DYNAMIC_ARRAY_FUNCTIONS = frozenset({
     "FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE", "RANDARRAY",
@@ -67,12 +77,340 @@ UNMATCHED_EXCEL_GROUPS: list[tuple[str, list[str], str]] = [
      "Depends on host OS DBCS code-page sniffing; DataHorizon uses locale-independent UTF-8 code-point functions (FIND, LEFT, LEN, MID, REPLACE, RIGHT, SEARCH)."),
 ]
 
+# ---------- Excel category mapping (docs only) ----------
+#
+# The engine's ``category`` strings stay unchanged because the desktop Function
+# Helper displays them. The documentation maps them onto the 15 categories of
+# Microsoft's "Excel functions (by category)" page so filter chips and parity
+# prose agree. See docs/design/evidence/excel-function-parity-audit.txt.
+
+EXCEL_CATEGORIES: tuple[str, ...] = (
+    "Compatibility",
+    "Cube",
+    "Database",
+    "Date and time",
+    "Dot functions",
+    "Engineering",
+    "Financial",
+    "Information",
+    "Logical",
+    "Lookup and reference",
+    "Math and trigonometry",
+    "Statistical",
+    "Text",
+    "User defined (add-in)",
+    "Web",
+)
+
+ENGINE_TO_EXCEL_CATEGORY: dict[str, str] = {
+    "Add-in": "User defined (add-in)",
+    "Aggregate": "Math and trigonometry",
+    "Compatibility": "Compatibility",
+    "Conditional": "Math and trigonometry",
+    "Database": "Database",
+    "Date/time": "Date and time",
+    "Engineering": "Engineering",
+    "Financial": "Financial",
+    "Information": "Information",
+    "Inspection": "Information",
+    "Logical": "Logical",
+    "Lookup": "Lookup and reference",
+    "Lookup and reference": "Lookup and reference",
+    "Math": "Math and trigonometry",
+    "Math and trigonometry": "Math and trigonometry",
+    "Numeric": "Math and trigonometry",
+    "Statistical": "Statistical",
+    "Text": "Text",
+    "Web": "Web",
+}
+
+# Per-function exceptions where Microsoft files a function differently from the
+# engine group (Aggregate/Conditional mix Math and Statistical functions), or
+# lists it in two categories (counted once, under Compatibility).
+EXCEL_CATEGORY_OVERRIDES: dict[str, str] = {
+    "AVERAGE": "Statistical",
+    "COUNT": "Statistical",
+    "COUNTA": "Statistical",
+    "COUNTIF": "Statistical",
+    "COUNTIFS": "Statistical",
+    "MAX": "Statistical",
+    "MIN": "Statistical",
+    "CONCATENATE": "Compatibility",
+    "FLOOR": "Compatibility",
+    "FORECAST": "Compatibility",
+}
+
+# Microsoft category of every unimplemented function in UNMATCHED_EXCEL_GROUPS.
+UNMATCHED_EXCEL_CATEGORY: dict[str, str] = {
+    **{fn: "Cube" for fn in ("CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER",
+                             "CUBESET", "CUBESETCOUNT", "CUBEVALUE")},
+    **{fn: "Dot functions" for fn in (".GetFieldNames()", ".GetFields()", ".GetFieldValues()", ".HasField()",
+                                      ".RemoveFields()", ".SetEntityText()", ".SetFields()", ".SetIcon()",
+                                      ".SetNumberFormat()")},
+    **{fn: "Text" for fn in ("FINDB", "LEFTB", "LENB", "MIDB", "REPLACEB", "RIGHTB", "SEARCHB",
+                             "PHONETIC", "DETECTLANGUAGE", "TRANSLATE", "FORMATNUMBER")},
+    **{fn: "Lookup and reference" for fn in ("FIELDVALUE", "GETPIVOTDATA", "IMAGE", "RTD", "STOCKHISTORY")},
+    "ENTITY": "Information",
+    "INFO": "Information",
+    "CALL": "User defined (add-in)",
+    "REGISTER.ID": "User defined (add-in)",
+    "WEBSERVICE": "Web",
+}
+
+
+def excel_category(name: str, engine_category: str | None) -> str:
+    """Map one live catalog function onto Microsoft's published Excel category."""
+    if name in EXCEL_CATEGORY_OVERRIDES:
+        return EXCEL_CATEGORY_OVERRIDES[name]
+    cat = engine_category or ""
+    if cat not in ENGINE_TO_EXCEL_CATEGORY:
+        raise ValueError(
+            f"Formula function {name!r} has engine category {cat!r} with no Excel category mapping; "
+            "add it to ENGINE_TO_EXCEL_CATEGORY in tools/build_docs.py"
+        )
+    return ENGINE_TO_EXCEL_CATEGORY[cat]
+
+
+def unmatched_function_count() -> int:
+    return sum(len(fns) for _, fns, _ in UNMATCHED_EXCEL_GROUPS)
+
+
+def excel_category_stats(catalog: dict[str, Any]) -> list[dict[str, Any]]:
+    """Implemented / unimplemented counts per Excel category, in EXCEL_CATEGORIES order."""
+    stats = {c: {"category": c, "implemented": 0, "unmatched": 0} for c in EXCEL_CATEGORIES}
+    for fn in catalog["functions"]:
+        stats[excel_category(fn["name"], fn.get("category"))]["implemented"] += 1
+    for _, fns, _ in UNMATCHED_EXCEL_GROUPS:
+        for fn in fns:
+            if fn not in UNMATCHED_EXCEL_CATEGORY:
+                raise ValueError(f"Unimplemented Excel function {fn!r} has no Excel category in UNMATCHED_EXCEL_CATEGORY")
+            stats[UNMATCHED_EXCEL_CATEGORY[fn]]["unmatched"] += 1
+    rows = []
+    for c in EXCEL_CATEGORIES:
+        row = stats[c]
+        row["total"] = row["implemented"] + row["unmatched"]
+        row["full_parity"] = row["implemented"] > 0 and row["unmatched"] == 0
+        rows.append(row)
+    return rows
+
+
+# ---------- Build-time documentation tokens ----------
+
+# ``{{name}}`` or ``{{namespace:name}}`` (lower-case snake case). ``{{svg:…}}`` diagrams are
+# handled by the Markdown renderer and never treated as value tokens.
+TOKEN_RE = re.compile(r"\{\{([a-z][a-z_]*)(?::([a-z][a-z_]*))?\}\}")
+UNRESOLVED_TOKEN_RE = re.compile(r"\{\{(?:[a-z][a-z_]*(?::[^{}\s|]*)?|(?:count|pct|table):[^{}]*)\}\}")
+
+
+def doc_tokens(catalog: dict[str, Any] | None = None, spec: dict[str, Any] | None = None) -> dict[str, str]:
+    """Compute every documentation token from live code (counts, percentages, versions)."""
+    from datahorizon.calculation_freshness import CALCULATION_VERSION
+    from datahorizon.service import CAPABILITIES
+
+    if catalog is None or spec is None:
+        live_catalog, live_spec = load_service_modules()
+        catalog = catalog if catalog is not None else live_catalog
+        spec = spec if spec is not None else live_spec
+    functions = len(catalog["functions"])
+    unmatched = unmatched_function_count()
+    excel_total = functions + unmatched
+    cat_rows = excel_category_stats(catalog)
+    _, cli_commands = extract_cli_spec()
+    api_ops = sum(
+        1 for methods in spec.get("paths", {}).values() for m in methods
+        if m.lower() in ("get", "post", "put", "patch", "delete")
+    )
+    return {
+        "count:functions": f"{functions:,}",
+        "count:unmatched_functions": f"{unmatched:,}",
+        "count:excel_catalog": f"{excel_total:,}",
+        "pct:excel_parity": f"{100.0 * functions / excel_total:.1f}%",
+        "count:full_parity_categories": str(sum(1 for r in cat_rows if r["full_parity"])),
+        "count:excel_categories": str(len(EXCEL_CATEGORIES)),
+        "count:cli_commands": str(len(cli_commands)),
+        "count:api_endpoints": str(api_ops),
+        "format_version": str(CAPABILITIES["format_version"]),
+        "new_file_format_version": str(CAPABILITIES["new_file_format_version"]),
+        "calculation_version": str(CALCULATION_VERSION),
+    }
+
+
+def expand_tokens(text: str, tokens: dict[str, str], where: str = "documentation") -> str:
+    """Replace ``{{…}}`` build tokens; unknown tokens fail the build (``{{svg:…}}`` is left alone)."""
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group(1) == "svg":
+            return m.group(0)
+        key = m.group(1) if m.group(2) is None else f"{m.group(1)}:{m.group(2)}"
+        if key not in tokens:
+            known = ", ".join("{{" + k + "}}" for k in sorted(tokens))
+            raise ValueError(f"{where}: unknown documentation token {m.group(0)} (known tokens: {known})")
+        return tokens[key]
+
+    return TOKEN_RE.sub(repl, text)
+
+
+def expand_tokens_deep(value: Any, tokens: dict[str, str], where: str) -> Any:
+    if isinstance(value, str):
+        return expand_tokens(value, tokens, where)
+    if isinstance(value, list):
+        return [expand_tokens_deep(v, tokens, where) for v in value]
+    if isinstance(value, dict):
+        return {k: expand_tokens_deep(v, tokens, where) for k, v in value.items()}
+    return value
+
+
+def find_unresolved_tokens(text: str) -> list[str]:
+    return [m.group(0) for m in UNRESOLVED_TOKEN_RE.finditer(text) if not m.group(0).startswith("{{svg:")]
+
+
+# ---------- Build stamp ----------
+
+def build_stamp() -> dict[str, str]:
+    """Short git SHA (graceful fallback) and UTC build date for the footer."""
+    sha = ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        sha = ""
+    if not re.fullmatch(r"[0-9a-f]{4,40}", sha):
+        env_sha = os.environ.get("GITHUB_SHA", "")
+        sha = env_sha[:7] if re.fullmatch(r"[0-9a-f]{7,40}", env_sha) else "unknown"
+    epoch = os.environ.get("SOURCE_DATE_EPOCH", "")
+    if epoch.isdigit():
+        when = datetime.datetime.fromtimestamp(int(epoch), tz=datetime.timezone.utc)
+    else:
+        when = datetime.datetime.now(tz=datetime.timezone.utc)
+    return {"sha": sha, "date": when.strftime("%Y-%m-%d")}
+
+
+# ---------- Static desktop UI-label lint ----------
+
+# Top-level menus (and the macOS application menu) are always valid first segments.
+UI_TOP_LEVEL_MENUS = frozenset({
+    "file", "edit", "insert", "format", "sheet", "data", "tools", "view", "help", "datahorizon",
+})
+# Bold "A → B" segments that are deliberately not literal Qt labels (keep this list small).
+UI_LABEL_ALLOWLIST = frozenset({
+    "settings",      # macOS application menu item generated by Qt's PreferencesRole
+    "preferences",   # same item on older macOS wording
+    "right-click",   # gesture, not a label
+    "right-click a sheet tab",
+    "double-click",
+})
+
+_CPP_LABEL_RE = re.compile(
+    r"""(?:\b(?:QObject::|QCoreApplication::)?tr|QStringLiteral|QLatin1String|QString::fromUtf8)\s*\(\s*"((?:[^"\\\n]|\\.)*)"(?:\s*\)|\s*,)"""
+    r"""|QCoreApplication::translate\s*\(\s*"(?:[^"\\\n]|\\.)*"\s*,\s*"((?:[^"\\\n]|\\.)*)\""""
+)
+
+
+def _cpp_unescape(raw: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        s = m.group(0)
+        if s.startswith(("\\u", "\\U")):
+            return chr(int(s[2:], 16))
+        if s.startswith("\\x"):
+            return chr(int(s[2:], 16))
+        return {"\\n": "\n", "\\t": "\t", '\\"': '"', "\\'": "'", "\\\\": "\\"}.get(s, s[1:])
+
+    return re.sub(r"\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}|\\x[0-9a-fA-F]{1,2}|\\.", repl, raw)
+
+
+def normalize_ui_label(label: str) -> str:
+    """Normalise a label for comparison: drop accelerators, trailing ellipses, shortcut hints, case."""
+    s = label.replace("&&", "\x00").replace("&", "").replace("\x00", "&")
+    s = s.split("\t", 1)[0]
+    s = re.sub(r"<[^>]+>", "", s)
+    s = s.replace("`", "").replace("\u00a0", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"(?:…|\.\.\.)$", "", s).strip()
+    return s.casefold()
+
+
+def extract_desktop_ui_labels(desktop_dir: Path | None = None) -> tuple[set[str], list[re.Pattern[str]]]:
+    """Collect normalised label literals from desktop/*.cpp|*.h (exact labels plus %N patterns)."""
+    root = desktop_dir or DESKTOP_DIR
+    exact: set[str] = set()
+    patterns: list[re.Pattern[str]] = []
+    for path in sorted(list(root.glob("*.cpp")) + list(root.glob("*.h"))):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for m in _CPP_LABEL_RE.finditer(text):
+            raw = m.group(1) if m.group(1) is not None else m.group(2)
+            label = normalize_ui_label(_cpp_unescape(raw))
+            if not label:
+                continue
+            if re.search(r"%\d", label):
+                pieces = re.split(r"%\d", label)
+                patterns.append(re.compile("^" + ".+".join(re.escape(p) for p in pieces) + "$"))
+            else:
+                exact.add(label)
+                # Labels such as "Freeze panes above and left of active cell (Ctrl+Alt+F)" or
+                # "Workbook: name" also match on their leading part.
+                for sep in (" (", ": "):
+                    if sep in label:
+                        exact.add(label.split(sep, 1)[0].strip())
+    return exact, patterns
+
+
+def lint_ui_label_paths(
+    content_dir: Path | None = None,
+    labels: tuple[set[str], list[re.Pattern[str]]] | None = None,
+) -> list[str]:
+    """Report bold menu paths (``**File → Save a copy…**``) whose segments are not desktop labels."""
+    root = content_dir or (DOCS_USER_DIR / "content")
+    exact, patterns = labels or extract_desktop_ui_labels()
+    offenders: list[str] = []
+    bold_re = re.compile(r"\*\*([^*\n]+?)\*\*")
+    for md in sorted(root.rglob("*.md")):
+        rel = md.relative_to(root).as_posix()
+        in_fence = False
+        for lineno, line in enumerate(md.read_text(encoding="utf-8").splitlines(), start=1):
+            if re.match(r"^\s*(`{3,}|~{3,})", line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            for m in bold_re.finditer(line):
+                inner = m.group(1)
+                if "→" not in inner:
+                    continue
+                segments = [seg for seg in (s.strip() for s in inner.split("→")) if seg]
+                for pos, seg in enumerate(segments):
+                    norm = normalize_ui_label(seg)
+                    if not norm or norm in UI_LABEL_ALLOWLIST:
+                        continue
+                    if pos == 0 and norm in UI_TOP_LEVEL_MENUS:
+                        continue
+                    if norm in exact or any(p.match(norm) for p in patterns):
+                        continue
+                    offenders.append(f"{rel}:{lineno}: '{seg}' in **{inner}**")
+    return offenders
+
 
 def slugify(text: str) -> str:
     s = re.sub(r"<[^>]+>", "", text)
     s = html.unescape(s).strip().lower()
     s = re.sub(r"[^a-z0-9]+", "-", s)
     return s.strip("-") or "section"
+
+
+_RAW_HTML_MARKERS = frozenset({"<!-- raw-html -->", "<!-- /raw-html -->"})
+
+
+def is_comment_line(stripped: str) -> bool:
+    """True for a standalone single-line HTML comment other than the raw-html block markers."""
+    return (
+        stripped.startswith("<!--")
+        and stripped.endswith("-->")
+        and "-->" not in stripped[4:-3]
+        and stripped not in _RAW_HTML_MARKERS
+    )
 
 
 def png_dimensions(path: Path) -> tuple[int, int] | None:
@@ -128,7 +466,20 @@ def highlight_code(code: str, lang: str) -> str:
             r"|(?P<kw>\b(?:true|false|null)\b)"
             r"|(?P<num>-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)"
         )
-    elif lang in ("sh", "bash", "shell", "zsh", "powershell", "cmd"):
+    elif lang in ("powershell", "pwsh", "ps1", "ps"):
+        kws = (
+            "if|elseif|else|foreach|for|while|do|switch|function|param|return|try|catch|finally|"
+            "throw|exit|in|begin|process|end"
+        )
+        pattern = re.compile(
+            r"(?P<com><#[\s\S]*?#>|(?:^|(?<=\s))#[^\n]*)"
+            r"|(?P<str>'(?:''|[^'])*'|\"(?:`.|\"\"|[^\"`])*\")"
+            r"|(?P<var>\$(?:env:[A-Za-z_][A-Za-z0-9_]*|\{[^}\n]+\}|[A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)?|[?^$_]))"
+            r"|(?P<fn>\b[A-Z][a-z]+[A-Za-z]*-[A-Z][A-Za-z0-9]+\b)"
+            r"|(?P<kw>(?<![\w$.-])(?i:" + kws + r"|py|python3?|pwsh|cmake|ctest|git|curl\.exe|sqlite3|cd|ls)\b(?![\w-]))"
+            r"|(?P<num>(?<![\w$.-])\d+(?:\.\d+)?\b)"
+        )
+    elif lang in ("sh", "bash", "shell", "zsh", "cmd"):
         pattern = re.compile(
             r"(?P<com>(?:^|(?<=\s))#[^\n]*)"
             r"|(?P<str>'[^'\n]*'|\"(?:\\.|[^\"\\\n])*\")"
@@ -295,6 +646,12 @@ class MarkdownRenderer:
                     i += 1
                 i += 1
                 out.append("\n".join(raw_lines))
+                continue
+
+            # Standalone single-line HTML comments (e.g. <!-- doc-test: group=x -->) are directives
+            # for tooling and never render.
+            if is_comment_line(stripped):
+                i += 1
                 continue
 
             # Inline SVG embed {{svg:filename}}
@@ -495,6 +852,8 @@ class MarkdownRenderer:
                             continue
                         if item_pat.match(cur) or re.match(r"^(#{1,4}\s|```|:::|>|\s*[-*+]\s|\s*\d+\.\s)", cur):
                             break
+                        if is_comment_line(cur.strip()):
+                            break
                         item_text.append(cur.strip())
                         i += 1
                     nested_html = self._render_blocks(nested_lines) if nested_lines else ""
@@ -511,6 +870,7 @@ class MarkdownRenderer:
                 if (
                     not nxt
                     or nxt.startswith(("#", "```", ":::", ">", "<!-- raw-html -->", "{{svg:"))
+                    or is_comment_line(nxt)
                     or re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", nxt)
                     or re.match(r"^[-*+]\s+", nxt)
                     or re.match(r"^\d+\.\s+", nxt)
@@ -632,36 +992,56 @@ def extract_cli_spec() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return global_opts, commands
 
 
+def _heading(level: int, hid: str, text_html: str) -> str:
+    return (
+        f'<h{level} id="{hid}">{text_html} '
+        f'<a class="heading-anchor" href="#{hid}" aria-label="Link to section">#</a></h{level}>'
+    )
+
+
 def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
     funcs = catalog["functions"]
     notes = catalog.get("notes", [])
-    categories = sorted({f.get("category") or "Other" for f in funcs})
-    cat_counts = {c: sum(1 for f in funcs if (f.get("category") or "Other") == c) for c in categories}
+    cat_rows = excel_category_stats(catalog)
+    unmatched_total = unmatched_function_count()
+    excel_total = len(funcs) + unmatched_total
+    parity_pct = f"{100.0 * len(funcs) / excel_total:.1f}%"
+    full_parity = [r["category"] for r in cat_rows if r["full_parity"]]
+    fn_cats = {fn["name"]: excel_category(fn["name"], fn.get("category")) for fn in funcs}
+    shown_cats = [r for r in cat_rows if r["implemented"]]
 
     toc = [
         {"level": 2, "id": "catalog-explorer", "text": f"Implemented Functions ({len(funcs)})"},
+        {"level": 2, "id": "category-parity", "text": "Parity by Excel Category"},
         {"level": 2, "id": "catalog-notes", "text": "Evaluation Notes & Budgets"},
-        {"level": 2, "id": "not-implemented", "text": "Unimplemented Excel Functions (37)"},
+        {"level": 2, "id": "not-implemented", "text": f"Unimplemented Excel Functions ({unmatched_total})"},
     ]
 
     pills = [f'<button type="button" class="filter-pill active" aria-pressed="true" data-filter-cat="all">All ({len(funcs)})</button>']
-    for cat in categories:
+    for row in shown_cats:
+        cat = row["category"]
         pills.append(
             f'<button type="button" class="filter-pill" aria-pressed="false" data-filter-cat="{html.escape(cat.lower(), quote=True)}">'
-            f"{html.escape(cat)} ({cat_counts[cat]})</button>"
+            f"{html.escape(cat)} ({row['implemented']})</button>"
         )
 
     cards_html: list[str] = []
     for fn in funcs:
         name = fn["name"]
         sig = fn.get("signature") or f"{name}()"
-        cat = fn.get("category") or "Other"
+        engine_cat = fn.get("category") or ""
+        cat = fn_cats[name]
         summary = fn.get("summary") or ""
         rules = fn.get("rules") or ""
         examples = fn.get("examples") or []
         fn_id = "fn-" + slugify(name)
 
         badges = [f'<span class="card-tag tag-emerald">{html.escape(cat)}</span>']
+        if engine_cat and engine_cat.casefold() != cat.casefold():
+            badges.append(
+                f'<span class="card-tag tag-petrol" title="Group shown in the desktop Function Helper">'
+                f"Helper: {html.escape(engine_cat)}</span>"
+            )
         if name in VOLATILE_FUNCTIONS:
             badges.append('<span class="card-tag tag-amber">Volatile</span>')
         if name in DYNAMIC_ARRAY_FUNCTIONS:
@@ -678,7 +1058,7 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
                 )
             ex_html = f'<div class="fn-examples">{"".join(ex_parts)}</div>'
 
-        search_blob = f"{name} {sig} {cat} {summary} {rules}"
+        search_blob = f"{name} {sig} {cat} {engine_cat} {summary} {rules}"
         rules_html = f'<p class="fn-rules">{html.escape(rules)}</p>' if rules else ""
         cards_html.append(
             f'<article class="fn-card" id="{fn_id}" data-filter-item '
@@ -699,23 +1079,41 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
             "url": f"reference/functions.html#{fn_id}",
         })
 
+    parity_rows = []
+    for row in cat_rows:
+        pct = f"{100.0 * row['implemented'] / row['total']:.1f}%" if row["total"] else "—"
+        mark = ' <span class="card-tag tag-emerald">Full parity</span>' if row["full_parity"] else ""
+        parity_rows.append(
+            f"<tr><td>{html.escape(row['category'])}{mark}</td><td>{row['implemented']}</td>"
+            f"<td>{row['unmatched']}</td><td>{row['total']}</td><td>{pct}</td></tr>"
+        )
+    parity_rows.append(
+        f"<tr><td><strong>Total</strong></td><td><strong>{len(funcs)}</strong></td><td><strong>{unmatched_total}</strong></td>"
+        f"<td><strong>{excel_total}</strong></td><td><strong>{parity_pct}</strong></td></tr>"
+    )
+
     unmatched_rows = []
     for grp, fns, reason in UNMATCHED_EXCEL_GROUPS:
         fn_list = ", ".join(f"<code>{html.escape(x)}</code>" for x in fns)
+        grp_cats = sorted({UNMATCHED_EXCEL_CATEGORY[x] for x in fns}, key=EXCEL_CATEGORIES.index)
         unmatched_rows.append(
-            f"<tr><td><strong>{html.escape(grp)}</strong></td><td>{len(fns)}</td><td>{fn_list}</td><td>{html.escape(reason)}</td></tr>"
+            f"<tr><td><strong>{html.escape(grp)}</strong></td><td>{html.escape(', '.join(grp_cats))}</td><td>{len(fns)}</td>"
+            f"<td>{fn_list}</td><td>{html.escape(reason)}</td></tr>"
         )
 
     notes_li = "".join(f"<li>{html.escape(n)}</li>" for n in notes)
+    full_parity_names = ", ".join(html.escape(c) for c in full_parity)
 
     body = f"""
 <div class="callout callout-tip" role="note">
   <div class="callout-title">Auto-Generated From Live Engine</div>
   <p>This page is generated directly from DataHorizon's live formula registry (<code>service/datahorizon/formulas/</code>):
-  <strong>{len(funcs)}</strong> implemented worksheet functions (93.0% of Microsoft's 532-function Excel category catalog, with 100% parity in 8 of 15 categories).</p>
+  <strong>{len(funcs)}</strong> implemented worksheet functions, {parity_pct} of the {excel_total} unique functions on Microsoft's
+  <em>Excel functions (by category)</em> page, with full parity in {len(full_parity)} of its {len(EXCEL_CATEGORIES)} categories.</p>
+  <p>Filter chips use Microsoft's Excel categories. The desktop <strong>Function Helper</strong> groups functions by engine group; where that group differs it is shown on the card as <em>Helper: …</em>.</p>
 </div>
 
-<h2 id="catalog-explorer">Implemented Functions ({len(funcs)}) <a class="heading-anchor" href="#catalog-explorer" aria-label="Link to section">#</a></h2>
+{_heading(2, "catalog-explorer", f"Implemented Functions ({len(funcs)})")}
 <div data-filter-root>
   <div class="filter-toolbar">
     <input type="search" class="filter-input" data-filter-input placeholder="Filter by function name, signature, or description (e.g. XLOOKUP, LAMBDA, IRR, STDEV)…" aria-label="Filter formula functions">
@@ -725,14 +1123,23 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
   {"".join(cards_html)}
 </div>
 
-<h2 id="catalog-notes">Evaluation Notes &amp; Budgets <a class="heading-anchor" href="#catalog-notes" aria-label="Link to section">#</a></h2>
-<ul>{notes_li}</ul>
-
-<h2 id="not-implemented">Unimplemented Excel Functions (37) <a class="heading-anchor" href="#not-implemented" aria-label="Link to section">#</a></h2>
-<p>DataHorizon follows a <strong>degrade-never-block</strong> guarantee for XLSX import/export: workbooks containing any of the 37 functions below still open cleanly, preserve formula text and cached values (in <code>mixed</code> mode), maintain cell references during structural edits, and itemize each function in the Conversion Report.</p>
+{_heading(2, "category-parity", "Parity by Excel Category")}
+<p>Counts per category of Microsoft's published catalog. Functions that Microsoft lists in two categories are counted once. Categories at full parity: {full_parity_names}.</p>
 <div class="table-wrap">
   <table>
-    <thead><tr><th>Group</th><th>Count</th><th>Functions</th><th>Reason &amp; DataHorizon Alternative</th></tr></thead>
+    <thead><tr><th>Excel category</th><th>Implemented</th><th>Not implemented</th><th>Total</th><th>Parity</th></tr></thead>
+    <tbody>{"".join(parity_rows)}</tbody>
+  </table>
+</div>
+
+{_heading(2, "catalog-notes", "Evaluation Notes &amp; Budgets")}
+<ul>{notes_li}</ul>
+
+{_heading(2, "not-implemented", f"Unimplemented Excel Functions ({unmatched_total})")}
+<p>DataHorizon follows a <strong>degrade-never-block</strong> guarantee for XLSX import/export: workbooks containing any of the {unmatched_total} functions below still open cleanly, preserve formula text and cached values (in <code>mixed</code> mode), maintain cell references during structural edits, and itemize each function in the Conversion Report.</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Group</th><th>Excel category</th><th>Count</th><th>Functions</th><th>Reason &amp; DataHorizon Alternative</th></tr></thead>
     <tbody>{"".join(unmatched_rows)}</tbody>
   </table>
 </div>
@@ -758,6 +1165,105 @@ def _cli_group(name: str) -> str:
     if name in ("import-spreadsheet", "export-spreadsheet", "direct-sql"):
         return "Interchange & Direct SQL"
     return "Jobs & Recovery"
+
+
+# Copy-pasteable example per CLI subcommand (POSIX shell form, run from the repository root
+# with PYTHONPATH=service). ``<placeholders>`` stand for IDs printed by an earlier command.
+_DH = "python3 -m datahorizon.cli"
+CLI_EXAMPLES: dict[str, str] = {
+    "create": f"{_DH} demo.dhwb create",
+    "info": f"{_DH} demo.dhwb info",
+    "code": f"{_DH} demo.dhwb code read",
+    "names": f"{_DH} demo.dhwb names save --name TaxRate --reference 'Sheet1!$B$1'\n{_DH} demo.dhwb names read",
+    "sheet-tables": f"{_DH} demo.dhwb sheet-tables --sheet Sheet1",
+    "sheet-table-save": f"{_DH} demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:D10",
+    "sheet-table-delete": f"{_DH} demo.dhwb sheet-table-delete --name Sales",
+    "auto-filter-set": f"{_DH} demo.dhwb auto-filter-set F1:H10 --sheet Sheet1",
+    "auto-filter-clear": f"{_DH} demo.dhwb auto-filter-clear --sheet Sheet1",
+    "charts": (
+        f"{_DH} demo.dhwb charts suggest --sheet Sheet1 --r1 1 --c1 1 --r2 5 --c2 2 --type column\n"
+        f"{_DH} demo.dhwb charts list"
+    ),
+    "bindings": f"{_DH} demo.dhwb bindings read",
+    "merge": f"{_DH} demo.dhwb merge E1:G1 --center",
+    "unmerge": f"{_DH} demo.dhwb unmerge E1:G1",
+    "merges": f"{_DH} demo.dhwb merges --sheet Sheet1",
+    "sheet-hide": f"{_DH} demo.dhwb sheet-hide Sheet2",
+    "sheet-unhide": f"{_DH} demo.dhwb sheet-unhide Sheet2",
+    "sheet-tab-color": f"{_DH} demo.dhwb sheet-tab-color Sheet1 '#2563EB'",
+    "sheet-freeze": f"{_DH} demo.dhwb sheet-freeze --sheet Sheet1 --rows 1",
+    "sheet-dimensions": f"{_DH} demo.dhwb sheet-dimensions --sheet Sheet1 --column-width B:160 --row-height 1:28",
+    "sheet-styles": f"{_DH} demo.dhwb sheet-styles --sheet Sheet1",
+    "set-sheet-styles": f"{_DH} demo.dhwb set-sheet-styles column A:B --style-json '{{\"bold\":true}}'",
+    "format-preview": f"{_DH} demo.dhwb format-preview --code '#,##0.00;[Red](#,##0.00)' --value -1234.5",
+    "macro": (
+        "printf '{\"value\": 21}' \\\n"
+        f"  | {_DH} --approve-code '<workbook-uuid>:<code-sha256>' demo.dhwb macro Tools double_value --fingerprint <fingerprint>"
+    ),
+    "query": (
+        "printf '{\"sql\":\"SELECT Name FROM Customers ORDER BY Name\"}' \\\n"
+        f"  | {_DH} demo.dhwb query run"
+    ),
+    "view": f"{_DH} demo.dhwb view list",
+    "table-export": f"{_DH} demo.dhwb table-export Customers csv --output customers.csv --overwrite",
+    "tables": f"{_DH} demo.dhwb tables",
+    "table-create": (
+        "printf '[{\"name\":\"CustomerId\",\"type\":\"integer\",\"required\":true,\"unique\":true},"
+        "{\"name\":\"Name\",\"type\":\"text\",\"required\":true}]' \\\n"
+        f"  | {_DH} demo.dhwb table-create Customers"
+    ),
+    "table-drop": f"{_DH} demo.dhwb table-drop Customers --allow-data-loss",
+    "table-schema": (
+        "printf '{\"columns\":[{\"id\":\"<column-id>\",\"name\":\"Name\",\"type\":\"text\"}]}' \\\n"
+        f"  | {_DH} demo.dhwb table-schema Customers"
+    ),
+    "table-records": (
+        "printf '[{\"CustomerId\":101,\"Name\":\"Northwind Studio\"}]' \\\n"
+        f"  | {_DH} demo.dhwb table-records Customers insert\n"
+        f"{_DH} demo.dhwb table-records Customers read --limit 50"
+    ),
+    "relationship": (
+        "printf '{\"parent_table\":\"Customers\",\"parent_column\":\"CustomerId\",\"child_table\":\"Orders\",\"child_column\":\"CustomerId\"}' \\\n"
+        f"  | {_DH} demo.dhwb relationship create OrdersByCustomer\n"
+        f"{_DH} demo.dhwb relationship inspect"
+    ),
+    "table-browse": (
+        "printf '{\"limit\":50}' \\\n"
+        f"  | {_DH} demo.dhwb table-browse Customers"
+    ),
+    "table-index": (
+        "printf '{\"table\":\"Customers\",\"columns\":[{\"column\":\"<column-id>\",\"direction\":\"asc\"}]}' \\\n"
+        f"  | {_DH} demo.dhwb table-index create CustomersByName"
+    ),
+    "table-from-range": (
+        "printf '{\"sheet\":\"Sheet1\",\"r1\":1,\"c1\":1,\"r2\":5,\"c2\":2,\"header\":true}' \\\n"
+        f"  | {_DH} demo.dhwb table-from-range Prices --apply"
+    ),
+    "inspect": f"{_DH} demo.dhwb inspect",
+    "read": f"{_DH} demo.dhwb read B2",
+    "set": f"{_DH} demo.dhwb set B2 '=SUM(10, 25.5)'\n{_DH} demo.dhwb set C2 2026-11-07 --kind date",
+    "apply": (
+        "printf '{\"action\":\"edit\",\"cells\":[{\"row\":1,\"col\":1,\"source\":\"Item\"},{\"row\":1,\"col\":2,\"source\":\"Qty\"}]}' \\\n"
+        f"  | {_DH} demo.dhwb apply"
+    ),
+    "outcome": f"{_DH} demo.dhwb outcome <operation-id>",
+    "operation-status": f"{_DH} demo.dhwb operation-status <operation-id>",
+    "cancel-operation": f"{_DH} --url http://127.0.0.1:<PORT> demo.dhwb cancel-operation <operation-id> --handle <handle-id>",
+    "calculation": f"{_DH} demo.dhwb calculation wait --timeout 5",
+    "calculate": f"{_DH} demo.dhwb calculate --sheet Sheet1 --r1 1 --c1 1 --r2 20 --c2 5",
+    "job": f"{_DH} demo.dhwb job status --job-id <job-id>",
+    "import-spreadsheet": f"{_DH} demo.dhwb import-spreadsheet input.xlsx --mode mixed --yes",
+    "export-spreadsheet": f"{_DH} demo.dhwb export-spreadsheet demo.xlsx --overwrite",
+    "direct-sql": f"{_DH} demo.dhwb direct-sql 'SELECT name, type FROM sqlite_master ORDER BY name'",
+}
+
+
+def _code_block(code: str, lang: str = "sh") -> str:
+    return (
+        f'<div class="code-block"><div class="code-block-header"><span>{html.escape(lang)}</span>'
+        f'<button type="button" class="copy-btn">Copy</button></div>'
+        f"<pre><code>{highlight_code(code, lang)}</code></pre></div>"
+    )
 
 
 def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
@@ -812,6 +1318,10 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
             f'<tbody>{"".join(arg_rows)}</tbody></table></div>'
             if arg_rows else ""
         )
+        example = CLI_EXAMPLES.get(name, "")
+        example_html = (
+            f'<p class="cli-example-label">Example</p>{_code_block(example, "sh")}' if example else ""
+        )
         search_blob = f"{name} {grp} {cmd['help']} " + " ".join(" ".join(a["names"]) for a in cmd["args"])
         help_html = f'<p class="fn-summary">{html.escape(cmd["help"])}</p>' if cmd["help"] else ""
         cards.append(
@@ -822,7 +1332,7 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
             f'<span class="card-tag tag-petrol">{html.escape(grp)}</span></div>'
             f"{help_html}"
             f'<p class="fn-rules"><code>{html.escape(" ".join(usage_parts))}</code></p>'
-            f"{arg_table}</article>"
+            f"{arg_table}{example_html}</article>"
         )
 
         search_items.append({
@@ -834,25 +1344,38 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
             "url": f"reference/cli-reference.html#{cid}",
         })
 
+    invocation = _code_block(
+        "PYTHONPATH=service python3 -m datahorizon.cli [GLOBAL FLAGS] <workbook.dhwb> <command> [ARGS]", "sh"
+    )
+    ps_setup = _code_block(
+        '$env:PYTHONPATH = "service"\n'
+        "py -3 -m datahorizon.cli demo.dhwb create\n"
+        "'{\"sql\":\"SELECT 1 AS answer\"}' | py -3 -m datahorizon.cli demo.dhwb query run",
+        "powershell",
+    )
+
     body = f"""
 <div class="callout callout-tip" role="note">
   <div class="callout-title">Auto-Generated From Live CLI Parser</div>
-  <p>Extracted directly from <code>service/datahorizon/cli.py</code>. See the <a href="../guide/interop/cli-guide.html">Command-Line Interface Guide</a> for workflow examples and scripting patterns.</p>
+  <p>Extracted directly from <code>service/datahorizon/cli.py</code> ({len(commands)} subcommands). See the <a href="../guide/interop/cli-guide.html">Command-Line Interface Guide</a> for workflow examples and scripting patterns.</p>
 </div>
 
-<h2 id="invocation">Invocation &amp; Global Flags <a class="heading-anchor" href="#invocation" aria-label="Link to section">#</a></h2>
-<div class="code-block">
-  <div class="code-block-header"><span>sh</span><button type="button" class="copy-btn">Copy</button></div>
-  <pre><code>PYTHONPATH=service python3 -m datahorizon.cli [GLOBAL FLAGS] &lt;workbook.dhwb&gt; &lt;command&gt; [ARGS]</code></pre>
-</div>
+{_heading(2, "invocation", "Invocation &amp; Global Flags")}
+{invocation}
 <div class="table-wrap">
   <table>
     <thead><tr><th>Global Option</th><th>Purpose</th></tr></thead>
     <tbody>{"".join(g_rows)}</tbody>
   </table>
 </div>
+<p>Every example below uses the macOS / Linux shell form and a workbook named <code>demo.dhwb</code> in the current directory. Run them from the repository root after <code>export PYTHONPATH=service</code>. Values in <code>&lt;angle brackets&gt;</code> are IDs printed by an earlier command. Exit code <code>0</code> means success, <code>1</code> a rejected or failed request (structured JSON on stderr), and <code>2</code> a confirmation requirement or usage error.</p>
+<div class="callout callout-note" role="note">
+  <div class="callout-title">Windows PowerShell</div>
+  <p>Set the module path with <code>$env:PYTHONPATH = "service"</code>, run <code>py -3</code> (or <code>python</code>) instead of <code>python3</code>, and pipe JSON with a single-quoted string instead of <code>printf</code>. Use PowerShell 7 (<code>pwsh</code>): Windows PowerShell 5.1 mangles double quotes inside native-command arguments such as <code>--style-json</code>.</p>
+  {ps_setup}
+</div>
 
-<h2 id="subcommands">Subcommands ({len(commands)}) <a class="heading-anchor" href="#subcommands" aria-label="Link to section">#</a></h2>
+{_heading(2, "subcommands", f"Subcommands ({len(commands)})")}
 <div data-filter-root>
   <div class="filter-toolbar">
     <input type="search" class="filter-input" data-filter-input placeholder="Filter CLI subcommands and flags (e.g. import-spreadsheet, charts, query, macro)…" aria-label="Filter CLI subcommands">
@@ -887,6 +1410,281 @@ def _api_domain(path: str) -> str:
     return "Workbooks & Service"
 
 
+# --- OpenAPI schema rendering helpers (stdlib-only, $ref resolved against components.schemas) ---
+
+_COMMON_OPERATION_FIELDS = ("operation_id", "expected_state", "label", "action")
+_REQ_YES = '<span class="req-yes">required</span>'
+_REQ_NO = '<span class="req-no">optional</span>'
+
+
+def _ref_name(schema: dict[str, Any]) -> str | None:
+    ref = schema.get("$ref") if isinstance(schema, dict) else None
+    return ref.rsplit("/", 1)[-1] if isinstance(ref, str) else None
+
+
+def _resolve_schema(spec: dict[str, Any], schema: Any) -> dict[str, Any]:
+    seen: set[str] = set()
+    while isinstance(schema, dict) and "$ref" in schema:
+        name = _ref_name(schema) or ""
+        if name in seen:
+            break
+        seen.add(name)
+        target = spec.get("components", {}).get("schemas", {}).get(name)
+        if target is None:
+            raise ValueError(f"OpenAPI $ref target missing: {schema['$ref']}")
+        extra = {k: v for k, v in schema.items() if k != "$ref"}
+        schema = {**target, **extra} if extra else target
+    return schema if isinstance(schema, dict) else {}
+
+
+def _merged_object(spec: dict[str, Any], schema: Any) -> dict[str, Any]:
+    """Resolve $ref and merge allOf members into a single object schema."""
+    sch = _resolve_schema(spec, schema)
+    if "allOf" not in sch:
+        return sch
+    merged: dict[str, Any] = {k: v for k, v in sch.items() if k != "allOf"}
+    props: dict[str, Any] = dict(merged.get("properties", {}))
+    required: list[str] = list(merged.get("required", []))
+    for part in sch["allOf"]:
+        sub = _merged_object(spec, part)
+        props.update(sub.get("properties", {}))
+        required.extend(r for r in sub.get("required", []) if r not in required)
+        for k in ("description", "example", "type"):
+            if k in sub and k not in merged:
+                merged[k] = sub[k]
+    if props:
+        merged["properties"] = props
+    if required:
+        merged["required"] = required
+    return merged
+
+
+def _type_label(spec: dict[str, Any], schema: Any) -> str:
+    if not isinstance(schema, dict):
+        return "any"
+    name = _ref_name(schema)
+    if name:
+        target = _resolve_schema(spec, schema)
+        if target.get("type") in ("string", "integer", "number", "boolean") and "properties" not in target:
+            return f"{target['type']} ({name})"
+        return name
+    if "oneOf" in schema or "anyOf" in schema:
+        alts = schema.get("oneOf") or schema.get("anyOf") or []
+        labels = [_type_label(spec, a) for a in alts if isinstance(a, dict) and ("$ref" in a or "type" in a)]
+        if labels:
+            return " | ".join(dict.fromkeys(labels))
+    if "allOf" in schema:
+        labels = [_type_label(spec, a) for a in schema["allOf"]]
+        return " & ".join(lbl for lbl in labels if lbl != "any") or "object"
+    typ = schema.get("type")
+    if isinstance(typ, list):
+        typ = " | ".join(str(t) for t in typ)
+    if typ == "array":
+        return f"array of {_type_label(spec, schema.get('items', {}))}"
+    if typ is None:
+        if "properties" in schema:
+            return "object"
+        if "enum" in schema:
+            return "enum"
+        return "any"
+    if schema.get("nullable"):
+        typ = f"{typ} | null"
+    fmt = schema.get("format")
+    return f"{typ} ({fmt})" if fmt else str(typ)
+
+
+def _constraint_notes(schema: dict[str, Any]) -> list[str]:
+    notes: list[str] = []
+    if "enum" in schema:
+        notes.append("One of: " + ", ".join(f"<code>{html.escape(json.dumps(v))}</code>" for v in schema["enum"]))
+    if "default" in schema:
+        notes.append(f"Default: <code>{html.escape(json.dumps(schema['default'], ensure_ascii=False))}</code>")
+    for lo_key, hi_key, label in (("minimum", "maximum", "Range"), ("minLength", "maxLength", "Length"),
+                                  ("minItems", "maxItems", "Items")):
+        lo, hi = schema.get(lo_key), schema.get(hi_key)
+        if lo is not None and hi is not None:
+            notes.append(f"{label}: {lo}–{hi}")
+        elif lo is not None:
+            notes.append(f"{label}: ≥ {lo}")
+        elif hi is not None:
+            notes.append(f"{label}: ≤ {hi}")
+    if schema.get("pattern"):
+        notes.append(f"Pattern: <code>{html.escape(json.dumps(schema['pattern'], ensure_ascii=False)[1:-1])}</code>")
+    return notes
+
+
+def _alternatives_note(schema: dict[str, Any]) -> str:
+    """Describe constraint-only oneOf/anyOf branches (e.g. 'exactly one of sql or query')."""
+    parts = []
+    for key, verb in (("oneOf", "Exactly one of"), ("anyOf", "At least one of")):
+        alts = schema.get(key) or []
+        if alts and all(isinstance(a, dict) and "$ref" not in a and "properties" not in a for a in alts):
+            options = []
+            for a in alts:
+                req = a.get("required") or []
+                title = a.get("title")
+                if req:
+                    options.append(" + ".join(f"<code>{html.escape(r)}</code>" for r in req))
+                elif title:
+                    options.append(html.escape(title))
+            if options:
+                parts.append(f"{verb}: {' | '.join(options)}.")
+    return " ".join(parts)
+
+
+def _fields_table(spec: dict[str, Any], schema: Any, skip: tuple[str, ...] = ()) -> str:
+    obj = _merged_object(spec, schema)
+    props: dict[str, Any] = obj.get("properties") or {}
+    required = set(obj.get("required") or [])
+    rows = []
+    for field, raw in props.items():
+        if field in skip:
+            continue
+        fs = raw if isinstance(raw, dict) else {}
+        resolved = _resolve_schema(spec, fs) if "$ref" in fs else fs
+        desc_parts = []
+        desc = fs.get("description") or (resolved.get("description") if "$ref" in fs else None)
+        if desc:
+            desc_parts.append(html.escape(str(desc)))
+        desc_parts.extend(_constraint_notes(fs if "$ref" not in fs else {**resolved, **fs}))
+        req_html = _REQ_YES if field in required else _REQ_NO
+        rows.append(
+            f"<tr><td><code>{html.escape(field)}</code></td>"
+            f"<td><code>{html.escape(_type_label(spec, fs))}</code></td>"
+            f"<td>{req_html}</td><td>{'<br>'.join(desc_parts)}</td></tr>"
+        )
+    if not rows:
+        return ""
+    return (
+        '<div class="table-wrap"><table class="schema-table"><thead><tr><th>Field</th><th>Type</th>'
+        f'<th>Required</th><th>Description</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+    )
+
+
+def _schema_block(spec: dict[str, Any], schema: Any, depth: int = 0) -> str:
+    """Field table for an object schema, or variant tables for $ref oneOf/anyOf compositions."""
+    sch = _merged_object(spec, schema)
+    parts: list[str] = []
+    if sch.get("description") and depth == 0:
+        parts.append(f'<p class="schema-desc">{html.escape(sch["description"])}</p>')
+    table = _fields_table(spec, sch)
+    if table:
+        parts.append(table)
+    note = _alternatives_note(sch)
+    if note:
+        parts.append(f'<p class="schema-note">{note}</p>')
+    variants = [v for v in (sch.get("oneOf") or sch.get("anyOf") or []) if isinstance(v, dict) and ("$ref" in v or "properties" in v or "allOf" in v)]
+    if variants and depth < 1:
+        verb = "One of" if "oneOf" in sch else "Any of"
+        parts.append(f'<p class="schema-note">{verb} {len(variants)} shapes:</p>')
+        for idx, variant in enumerate(variants, start=1):
+            title = _ref_name(variant) or _resolve_schema(spec, variant).get("title") or f"Variant {idx}"
+            inner = _schema_block(spec, variant, depth + 1) or '<p class="schema-note">No fields.</p>'
+            parts.append(f'<div class="schema-variant"><p class="schema-variant-title"><code>{html.escape(title)}</code></p>{inner}</div>')
+    if not parts and sch.get("type") and sch.get("type") != "object":
+        parts.append(f'<p class="schema-note">Body type: <code>{html.escape(_type_label(spec, sch))}</code>.</p>')
+    return "".join(parts)
+
+
+def _op_group(action: str) -> str:
+    if action in ("edit", "paste", "fill", "move", "replace_all", "undo", "redo"):
+        return "Cells & History"
+    if action.startswith(("sheet_table", "auto_filter")):
+        return "Sheet Tables & AutoFilter"
+    if action.startswith(("sheet_", "rows_", "columns_", "merge", "unmerge")) or action == "workbook_import":
+        return "Sheets & Structure"
+    if action.startswith(("list_", "metadata_")):
+        return "Lists & Metadata"
+    if action.startswith(("table_", "index_", "relationship_")):
+        return "Tables & Relationships"
+    if action.startswith("query_"):
+        return "Saved Queries"
+    if action.startswith(("module_", "macro_", "binding_", "name_")):
+        return "Python & Names"
+    if action.startswith("chart_"):
+        return "Charts"
+    return "Other"
+
+
+def _operations_catalog(spec: dict[str, Any], search_items: list[dict[str, Any]]) -> tuple[str, int]:
+    schemas = spec.get("components", {}).get("schemas", {})
+    op_req = schemas.get("OperationRequest") or {}
+    mapping: dict[str, str] = (op_req.get("discriminator") or {}).get("mapping") or {}
+    if not mapping:
+        return "", 0
+    groups = sorted({_op_group(a) for a in mapping})
+    pills = [f'<button type="button" class="filter-pill active" aria-pressed="true" data-filter-cat="all">All ({len(mapping)})</button>']
+    for grp in groups:
+        cnt = sum(1 for a in mapping if _op_group(a) == grp)
+        pills.append(
+            f'<button type="button" class="filter-pill" aria-pressed="false" data-filter-cat="{html.escape(grp.lower(), quote=True)}">'
+            f"{html.escape(grp)} ({cnt})</button>"
+        )
+    cards = []
+    for action, ref in mapping.items():
+        schema_name = ref.rsplit("/", 1)[-1]
+        sch = _merged_object(spec, {"$ref": ref})
+        grp = _op_group(action)
+        oid = "op-" + slugify(action)
+        req = [r for r in (sch.get("required") or []) if r not in _COMMON_OPERATION_FIELDS]
+        props = sch.get("properties") or {}
+        opt = [p for p in props if p not in req and p not in _COMMON_OPERATION_FIELDS]
+        desc = sch.get("description") or ""
+        example = sch.get("example")
+        if example is None:
+            for alt in sch.get("oneOf") or []:
+                if isinstance(alt, dict) and "example" in alt:
+                    example = alt["example"]
+                    break
+        req_html = ", ".join(f"<code>{html.escape(r)}</code>" for r in req) or "<em>none beyond the common fields</em>"
+        opt_html = ", ".join(f"<code>{html.escape(o)}</code>" for o in opt) or "<em>none</em>"
+        note = _alternatives_note(sch)
+        example_html = _code_block(json.dumps(example, indent=2, ensure_ascii=False), "json") if example is not None else ""
+        fields = _fields_table(spec, sch, skip=_COMMON_OPERATION_FIELDS)
+        details = (
+            f'<details class="api-details"><summary>Fields ({len(req) + len(opt)})</summary>{fields}</details>'
+            if fields else ""
+        )
+        search_blob = f"{action} {schema_name} {grp} {desc} " + " ".join(props)
+        cards.append(
+            f'<article class="action-card" id="{oid}" data-filter-item '
+            f'data-cat="{html.escape(grp.lower(), quote=True)}" data-search="{html.escape(search_blob, quote=True)}">'
+            f'<div class="api-head"><span class="fn-sig">{html.escape(action)}</span>'
+            f'<span class="card-tag tag-petrol">{html.escape(grp)}</span>'
+            f'<span class="card-tag tag-sapphire">{html.escape(schema_name)}</span></div>'
+            + (f'<p class="fn-summary">{html.escape(desc)}</p>' if desc else "")
+            + f'<p class="fn-rules"><strong>Required:</strong> {req_html}<br><strong>Optional:</strong> {opt_html}</p>'
+            + (f'<p class="schema-note">{note}</p>' if note else "")
+            + f"{details}{example_html}</article>"
+        )
+        search_items.append({
+            "kind": "api",
+            "title": f"operation {action}",
+            "section": f"REST · Operations · {grp}",
+            "summary": desc or f"POST /v1/workbooks/{{workbook}}/operations with action \"{action}\"",
+            "text": search_blob,
+            "url": f"reference/rest-api-reference.html#{oid}",
+        })
+    first_ref = {"$ref": next(iter(mapping.values()))}
+    first_props = _merged_object(spec, first_ref).get("properties") or {}
+    common = _fields_table(spec, first_ref, skip=tuple(
+        p for p in first_props if p not in _COMMON_OPERATION_FIELDS or p == "action"
+    ))
+    body = f"""
+<p>Every managed edit is a <code>POST /v1/workbooks/{{workbook}}/operations</code> request whose required <code>action</code> field selects one of the {len(mapping)} operation shapes below (OpenAPI schema <code>OperationRequest</code>). These common fields apply to every action:</p>
+{common}
+<div data-filter-root>
+  <div class="filter-toolbar">
+    <input type="search" class="filter-input" data-filter-input placeholder="Filter operation actions and fields (e.g. edit, sheet_add, table_insert, chart)…" aria-label="Filter operation actions">
+    <span class="filter-count" data-filter-count aria-live="polite">Showing {len(mapping)} of {len(mapping)}</span>
+    <div class="pill-row">{"".join(pills)}</div>
+  </div>
+  {"".join(cards)}
+</div>
+"""
+    return body, len(mapping)
+
+
 def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
     paths: dict[str, Any] = spec.get("paths", {})
     endpoints: list[dict[str, Any]] = []
@@ -900,13 +1698,15 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
                 "summary": meta.get("summary") or meta.get("description") or "",
                 "description": meta.get("description") or "",
                 "domain": _api_domain(path),
-                "has_body": "requestBody" in meta,
+                "request_body": meta.get("requestBody"),
                 "params": meta.get("parameters") or [],
+                "responses": meta.get("responses") or {},
             })
 
     domains = sorted({e["domain"] for e in endpoints})
     toc = [
         {"level": 2, "id": "api-overview", "text": "Authentication & Live Explorer"},
+        {"level": 2, "id": "api-error-envelope", "text": "Error Envelope"},
         {"level": 2, "id": "api-endpoints", "text": f"Endpoints ({len(endpoints)})"},
     ]
 
@@ -918,17 +1718,94 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
             f"{html.escape(dom)} ({cnt})</button>"
         )
 
+    ops_path = "/v1/workbooks/{workbook}/operations"
     cards = []
     for ep in endpoints:
         eid = "api-" + slugify(f"{ep['method']}-{ep['path']}")
         m_cls = f"method-{ep['method'].lower()}"
-        param_str = ""
+
+        param_html = ""
         if ep["params"]:
-            p_names = ", ".join(f"<code>{html.escape(p.get('name', ''))}</code> ({html.escape(p.get('in', ''))})" for p in ep["params"])
-            param_str = f'<p class="fn-rules"><strong>Parameters:</strong> {p_names}</p>'
-        body_note = '<span class="card-tag tag-sapphire">JSON body</span>' if ep["has_body"] else ""
+            p_rows = []
+            for p in ep["params"]:
+                ps = p.get("schema") or {}
+                notes = ([html.escape(p["description"])] if p.get("description") else []) + _constraint_notes(ps)
+                p_rows.append(
+                    f"<tr><td><code>{html.escape(p.get('name', ''))}</code></td><td>{html.escape(p.get('in', ''))}</td>"
+                    f"<td><code>{html.escape(_type_label(spec, ps))}</code></td>"
+                    f"<td>{_REQ_YES if p.get('required') else _REQ_NO}</td>"
+                    f"<td>{'<br>'.join(notes)}</td></tr>"
+                )
+            param_html = (
+                '<div class="table-wrap"><table class="schema-table"><thead><tr><th>Parameter</th><th>In</th><th>Type</th>'
+                f'<th>Required</th><th>Description</th></tr></thead><tbody>{"".join(p_rows)}</tbody></table></div>'
+            )
+
+        body_html = ""
+        body_tag = ""
+        rb = ep["request_body"]
+        if rb:
+            content = rb.get("content") or {}
+            blocks = []
+            for ctype, cval in content.items():
+                schema = cval.get("schema") or {}
+                sname = _ref_name(schema)
+                label = f"<code>{html.escape(ctype)}</code>" + (f" · <code>{html.escape(sname)}</code>" if sname else "")
+                if ep["path"] == ops_path and sname == "OperationRequest":
+                    inner = ('<p class="schema-note">One of the operation shapes listed in the '
+                             '<a href="#operations-catalog">Operations Action Catalog</a>, selected by <code>action</code>.</p>')
+                else:
+                    inner = _schema_block(spec, schema)
+                blocks.append(f'<p class="schema-variant-title">{label}</p>{inner}')
+            req_word = "required" if rb.get("required") else "optional"
+            body_html = (
+                f'<details class="api-details"><summary>Request body ({req_word})</summary>{"".join(blocks)}</details>'
+            )
+            body_tag = '<span class="card-tag tag-sapphire">JSON body</span>' if "application/json" in content else (
+                '<span class="card-tag tag-sapphire">Binary body</span>')
+
+        resp_rows = []
+        resp_details = []
+        for status_code, resp in sorted(ep["responses"].items(), key=lambda kv: str(kv[0])):
+            content = (resp or {}).get("content") or {}
+            schema_labels = []
+            for ctype, cval in content.items():
+                schema = cval.get("schema") or {}
+                sname = _ref_name(schema)
+                if sname == "Error":
+                    schema_labels.append('<a href="#api-error-envelope"><code>Error</code></a>')
+                else:
+                    schema_labels.append(f"<code>{html.escape(sname or _type_label(spec, schema))}</code>"
+                                         + ("" if ctype == "application/json" else f" ({html.escape(ctype)})"))
+                if str(status_code).startswith("2") and ctype == "application/json":
+                    block = _schema_block(spec, schema)
+                    if block:
+                        resp_details.append(
+                            f'<p class="schema-variant-title">{html.escape(str(status_code))} · '
+                            f'<code>{html.escape(sname or "response")}</code></p>{block}'
+                        )
+            resp_rows.append(
+                f"<tr><td><code>{html.escape(str(status_code))}</code></td>"
+                f"<td>{html.escape((resp or {}).get('description', ''))}</td><td>{', '.join(schema_labels) or '—'}</td></tr>"
+            )
+        resp_html = ""
+        if resp_rows:
+            resp_html = (
+                f'<details class="api-details"><summary>Responses ({len(resp_rows)})</summary>'
+                '<div class="table-wrap"><table class="schema-table"><thead><tr><th>Status</th><th>Meaning</th><th>Schema</th></tr></thead>'
+                f'<tbody>{"".join(resp_rows)}</tbody></table></div>{"".join(resp_details)}</details>'
+            )
+
         search_blob = f"{ep['method']} {ep['path']} {ep['domain']} {ep['summary']} {ep['description']}"
         summary_html = f'<p class="fn-summary">{html.escape(ep["summary"])}</p>' if ep["summary"] else ""
+        desc_html = (
+            f'<p class="fn-rules">{html.escape(ep["description"])}</p>'
+            if ep["description"] and ep["description"] != ep["summary"] else ""
+        )
+        ops_link = (
+            '<p class="fn-rules">See the <a href="#operations-catalog">Operations Action Catalog</a> for every <code>action</code>.</p>'
+            if ep["path"] == ops_path else ""
+        )
         cards.append(
             f'<article class="api-card" id="{eid}" data-filter-item '
             f'data-cat="{html.escape(ep["domain"].lower(), quote=True)}" '
@@ -937,9 +1814,9 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
             f'<span class="http-method {m_cls}">{ep["method"]}</span>'
             f'<span class="fn-sig">{html.escape(ep["path"])}</span>'
             f'<span class="card-tag tag-petrol">{html.escape(ep["domain"])}</span>'
-            f"{body_note}</div>"
-            f"{summary_html}"
-            f"{param_str}</article>"
+            f"{body_tag}</div>"
+            f"{summary_html}{desc_html}{ops_link}"
+            f"{param_html}{body_html}{resp_html}</article>"
         )
 
         search_items.append({
@@ -951,21 +1828,31 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
             "url": f"reference/rest-api-reference.html#{eid}",
         })
 
+    ops_html, ops_count = _operations_catalog(spec, search_items)
+    if ops_count:
+        toc.append({"level": 2, "id": "operations-catalog", "text": f"Operations Action Catalog ({ops_count})"})
+    error_schema = spec.get("components", {}).get("schemas", {}).get("Error")
+    error_html = _schema_block(spec, {"$ref": "#/components/schemas/Error"}) if error_schema else ""
+
     info = spec.get("info", {})
     body = f"""
 <div class="callout callout-tip" role="note">
-  <div class="callout-title">Auto-Generated From OpenAPI 3.0 Spec</div>
-  <p>Rendered directly from <code>datahorizon.service.openapi()</code> (<strong>{html.escape(info.get('title', 'DataHorizon API'))}</strong> v{html.escape(info.get('version', '0.1.0'))}, <strong>{len(endpoints)}</strong> operations across <strong>{len(paths)}</strong> routes). For live request schemas and interactive try-it-out calls, open <code>/docs</code> on a running local service.</p>
+  <div class="callout-title">Auto-Generated From OpenAPI {html.escape(str(spec.get('openapi', '3.0')))} Spec</div>
+  <p>Rendered directly from <code>datahorizon.service.openapi()</code> (<strong>{html.escape(info.get('title', 'DataHorizon API'))}</strong> v{html.escape(str(info.get('version', '0.1.0')))}, <strong>{len(endpoints)}</strong> operations across <strong>{len(paths)}</strong> routes). Expand <em>Request body</em> and <em>Responses</em> on any endpoint for field-level schemas. For interactive try-it-out calls, open <code>/docs</code> on a running local service.</p>
 </div>
 
-<h2 id="api-overview">Authentication &amp; Live Explorer <a class="heading-anchor" href="#api-overview" aria-label="Link to section">#</a></h2>
+{_heading(2, "api-overview", "Authentication &amp; Live Explorer")}
 <ul>
   <li><strong>Base URL:</strong> Loopback-only <code>http://127.0.0.1:&lt;PORT&gt;</code> printed on stdout at service launch.</li>
   <li><strong>Authentication:</strong> Send <code>Authorization: Bearer &lt;TOKEN&gt;</code> on every <code>/v1/*</code> request.</li>
   <li><strong>Interactive Docs:</strong> <code>GET /docs</code> (Swagger-style explorer) and <code>GET /openapi.json</code> (full JSON schema).</li>
 </ul>
 
-<h2 id="api-endpoints">Endpoints ({len(endpoints)}) <a class="heading-anchor" href="#api-endpoints" aria-label="Link to section">#</a></h2>
+{_heading(2, "api-error-envelope", "Error Envelope")}
+<p>Every non-2xx JSON response uses this <code>Error</code> shape. Check <code>outcome</code> before retrying: <code>rejected</code> and <code>rolled_back</code> mean nothing was committed; <code>unknown</code> means you must look up <code>operation_id</code> first. See <a href="error-codes.html">Error Codes</a> for every <code>code</code>.</p>
+{error_html}
+
+{_heading(2, "api-endpoints", f"Endpoints ({len(endpoints)})")}
 <div data-filter-root>
   <div class="filter-toolbar">
     <input type="search" class="filter-input" data-filter-input placeholder="Filter REST routes by path, method, or topic (e.g. charts, operations, queries, export)…" aria-label="Filter REST API endpoints">
@@ -973,6 +1860,365 @@ def generate_openapi_page(spec: dict[str, Any], search_items: list[dict[str, Any
     <div class="pill-row">{"".join(pills)}</div>
   </div>
   {"".join(cards)}
+</div>
+"""
+    if ops_count:
+        body += f"""
+{_heading(2, "operations-catalog", f"Operations Action Catalog ({ops_count})")}
+{ops_html}
+"""
+    return body, toc
+
+
+# ---------- Python SDK reference (introspected from service/datahorizon/client.py) ----------
+
+SDK_CLASS_SUMMARIES: dict[str, str] = {
+    "LocalService": "Starts a private local DataHorizon service as a child process for this script and stops it on close. Use it as a context manager: `with LocalService() as client:` yields a ready `Client`.",
+    "Client": "Connection to a running service (URL plus bearer token). Service-wide calls live here; `open()` returns a `WorkbookClient` for one workbook handle.",
+    "WorkbookClient": "One open workbook handle. Reads, managed operations, tables, queries, charts, code and jobs. `info` holds the open metadata and `state` the current state token sent as `expected_state`.",
+}
+
+# One-line summaries for public SDK members that have no docstring of their own.
+SDK_SUMMARIES: dict[str, str] = {
+    "LocalService.close": "Stop the child service this object started (external services are never stopped).",
+    "Client.request": "Send one authenticated REST request (GET without a body, POST with a JSON body) and return the decoded JSON.",
+    "Client.capabilities": "Return `GET /v1/capabilities`: format versions, limits, and supported operations.",
+    "Client.release_upload": "Release a staged upload before it expires.",
+    "Client.release_export": "Release a completed export snapshot on the service.",
+    "Client.functions": "Return the live formula function catalog.",
+    "Client.inspect_native": "Inspect a native workbook file read-only, without activating code or repairing it.",
+    "Client.convert_value": "Convert a localized value (for example a German date or decimal) into a typed cell source.",
+    "Client.prepare_csv": "Prepare CSV/TSV text for import and return the typed preview.",
+    "Client.prepare_spreadsheet": "Prepare in-memory XLSX/ODS bytes for import and return the preview.",
+    "Client.preparation": "Read, cancel, or release a preparation job by ID.",
+    "Client.open": "Open (or with `create=True` create) a workbook and return a `WorkbookClient`. `readonly=True` refuses writes; `repair=True` opens the restricted relationship-repair handle.",
+    "WorkbookClient.refresh": "Reload workbook metadata and the current state token after external changes or a refresh-required error.",
+    "WorkbookClient.read": "Read a rectangular range of cells (inputs, values and display text).",
+    "WorkbookClient.read_styles": "Read the effective styles of a range.",
+    "WorkbookClient.calculation_status": "Return the stored-calculation status for the workbook.",
+    "WorkbookClient.wait_for_calculation": "Wait (bounded) until stored calculation for the workbook or a range is current.",
+    "WorkbookClient.calculate": "Start a background calculation job for one bounded range.",
+    "WorkbookClient.create_job": "Create a durable reviewed operation job (staged bulk edits).",
+    "WorkbookClient.operation_job": "Append to, seal, start, resume, cancel, release, or read the status of an operation job.",
+    "WorkbookClient.declare_list": "Declare a sheet range as a list (`list_declare` operation).",
+    "WorkbookClient.code": "Read workbook Python modules, bindings, and the activation key and fingerprint used for approval.",
+    "WorkbookClient.save_module": "Create or replace a workbook Python module and its macro declarations.",
+    "WorkbookClient.delete_module": "Delete a workbook Python module.",
+    "WorkbookClient.names": "List defined names (Workbook Names), optionally one name or one scope.",
+    "WorkbookClient.save_name": "Create or update a defined name (range or expression; workbook or sheet scope).",
+    "WorkbookClient.delete_name": "Delete a defined name by ID.",
+    "WorkbookClient.sheet_tables": "List Excel sheet tables and standalone AutoFilters.",
+    "WorkbookClient.save_sheet_table": "Create, update or rename an Excel sheet table.",
+    "WorkbookClient.delete_sheet_table": "Delete an Excel sheet table by ID or name.",
+    "WorkbookClient.set_auto_filter": "Set or update a standalone worksheet AutoFilter range and criteria.",
+    "WorkbookClient.clear_auto_filter": "Remove the standalone AutoFilter from a sheet.",
+    "WorkbookClient.charts": "List charts, optionally on one sheet or one chart ID.",
+    "WorkbookClient.create_chart": "Create a chart from a chart spec.",
+    "WorkbookClient.update_chart": "Change a chart's spec, name, anchor, offset or size.",
+    "WorkbookClient.delete_chart": "Delete a chart.",
+    "WorkbookClient.suggest_chart": "Suggest a chart spec for a range or structured table.",
+    "WorkbookClient.chart_job": "Start a chart resolve or render job.",
+    "WorkbookClient.chart_job_status": "Read, cancel or release a chart job.",
+    "WorkbookClient.resolve_chart": "Resolve a chart's data series (waits for the job).",
+    "WorkbookClient.render_chart": "Render a chart to SVG at the given size (waits for the job).",
+    "WorkbookClient.save_binding": "Bind a workbook Python function to a cell or table change event.",
+    "WorkbookClient.delete_binding": "Delete an event binding.",
+    "WorkbookClient.run_macro": "Run one approved workbook macro atomically with JSON arguments.",
+    "WorkbookClient.tables": "List structured tables, relationships, indexes and saved queries.",
+    "WorkbookClient.create_table": "Create a structured table from column definitions.",
+    "WorkbookClient.drop_table": "Drop a structured table (populated tables need `allow_data_loss=True`).",
+    "WorkbookClient.preview_table_schema": "Preview a column change for a structured table; pass the result to `alter_table`.",
+    "WorkbookClient.alter_table": "Apply a reviewed schema preview as one atomic rebuild.",
+    "WorkbookClient.preview_table": "Preview creating a structured table from a sheet range; pass the result to `promote_table`.",
+    "WorkbookClient.promote_table": "Create the reviewed table snapshot from a `preview_table` result.",
+    "WorkbookClient.read_table": "Read a page of table records with optional sort, filters and column projection (values keyed by column ID).",
+    "WorkbookClient.create_relationship": "Create a RESTRICT foreign-key relationship between two tables.",
+    "WorkbookClient.drop_relationship": "Drop a relationship by name or ID.",
+    "WorkbookClient.inspect_relationships": "List relationships and any orphaned child records.",
+    "WorkbookClient.preview_orphan_repair": "Preview repairing orphans (`update` or `delete` mode); requires a repair handle.",
+    "WorkbookClient.apply_orphan_repair": "Apply a reviewed orphan-repair preview.",
+    "WorkbookClient.create_index": "Create a (optionally unique) index on table columns, given column IDs and directions.",
+    "WorkbookClient.drop_index": "Drop an index by name or ID.",
+    "WorkbookClient.insert_records": "Insert table records atomically.",
+    "WorkbookClient.update_records": "Update table records atomically.",
+    "WorkbookClient.delete_records": "Delete table records atomically.",
+    "WorkbookClient.preview_record_edits": "Preview record edits with input conversion before applying them.",
+    "WorkbookClient.apply_record_preview": "Apply a reviewed record-edit preview.",
+    "WorkbookClient.records": "Read records of a declared sheet list.",
+    "WorkbookClient.copy_records": "Copy records of a declared sheet list as clipboard data.",
+    "WorkbookClient.edit_records": "Edit records of a declared sheet list (`list_edit` operation).",
+    "WorkbookClient.export_records": "Export the records of a declared sheet list.",
+    "WorkbookClient.reconcile_list": "Reconcile a declared list after its source range changed.",
+    "WorkbookClient.metadata": "Read sheet metadata entries.",
+    "WorkbookClient.set_metadata": "Write a sheet metadata entry in a namespace.",
+    "WorkbookClient.merges": "List merged ranges, optionally intersecting a range.",
+    "WorkbookClient.merge_cells": "Merge a range (`confirm_discard=True` clears populated covered cells).",
+    "WorkbookClient.unmerge_cells": "Unmerge merged ranges intersecting a range.",
+    "WorkbookClient.set_sheet_properties": "Set sheet visibility and/or tab colour.",
+    "WorkbookClient.get_presentation": "Read a sheet's presentation (sizes, hidden rows/columns, frozen panes).",
+    "WorkbookClient.set_presentation": "Replace a sheet's presentation.",
+    "WorkbookClient.sheet_styles": "Read row and column default styles.",
+    "WorkbookClient.set_sheet_styles": "Set or replace row/column default styles.",
+    "WorkbookClient.calculation": "Read, cancel or release a calculation job.",
+    "WorkbookClient.run_query": "Run a read-only SQL query as a job; poll with `query()`.",
+    "WorkbookClient.preview_query": "Preview a saved query definition; pass the result to `save_query`.",
+    "WorkbookClient.save_query": "Save a reviewed query definition in the workbook.",
+    "WorkbookClient.query_definition": "Read a saved query definition.",
+    "WorkbookClient.rename_query": "Rename a saved query.",
+    "WorkbookClient.delete_query": "Delete a saved query definition.",
+    "WorkbookClient.run_saved_query": "Run a saved query with parameter values as a job; poll with `query()`.",
+    "WorkbookClient.export_table": "Export a complete table or filtered scope (bounded) to CSV, XLSX or ODS.",
+    "WorkbookClient.export_query": "Export a completed query job's result.",
+    "WorkbookClient.publish_export": "Write an export snapshot to a local file path.",
+    "WorkbookClient.query": "Read a query job's status, or page/cancel/release it.",
+    "WorkbookClient.trace": "Trace a cell's formula precedents or dependents.",
+    "WorkbookClient.find": "Find text in a sheet or range.",
+    "WorkbookClient.export_list": "Export list-view result values.",
+    "WorkbookClient.list_values": "Read list-view result values.",
+    "WorkbookClient.navigate": "Compute a Ctrl+Arrow style data-boundary move from a cell.",
+    "WorkbookClient.summary": "Summarize a range (count, sum, average, minimum, maximum).",
+    "WorkbookClient.export_spreadsheet": "Start a whole-workbook XLSX/ODS export job.",
+    "WorkbookClient.import_prepared": "Import a prepared CSV/spreadsheet preview into a sheet.",
+    "WorkbookClient.set_localized": "Set a cell from a localized value after conversion.",
+    "WorkbookClient.outcome": "Look up the durable outcome of an operation ID (use after `UnknownOutcome`).",
+    "WorkbookClient.validate_receipt": "Check that a receipt matches the operation ID (and optionally committed).",
+    "WorkbookClient.close": "Close the workbook handle on the service.",
+}
+
+SDK_EXCEPTIONS: tuple[str, ...] = ("APIError", "UnknownOutcome", "MetadataRefreshError", "CleanupError", "IntegrityError")
+SDK_EXCEPTION_SUMMARIES: dict[str, str] = {
+    "APIError": "The service rejected a request. `status` is the HTTP status and `body` the structured error (`code`, `message`, `outcome`, …).",
+    "UnknownOutcome": "The acknowledgement for a mutation was lost. `operation_id` identifies it; call `outcome(operation_id)` before sending another mutation. `body['code']` is `OUTCOME_UNKNOWN`.",
+}
+
+SDK_GROUPS: list[tuple[str, tuple[str, ...]]] = [
+    ("Cells & Operations", ("read", "read_styles", "set", "set_localized", "apply", "outcome", "validate_receipt",
+                            "operation_status", "cancel_operation", "find", "trace", "navigate", "summary", "refresh", "close")),
+    ("Calculation", ("calculation_status", "wait_for_calculation", "calculate", "calculation")),
+    ("Sheets, Styles & Merges", ("merges", "merge_cells", "unmerge_cells", "set_sheet_properties", "get_presentation",
+                                 "set_presentation", "sheet_styles", "set_sheet_styles", "metadata", "set_metadata")),
+    ("Sheet Tables, AutoFilter & Lists", ("sheet_tables", "save_sheet_table", "delete_sheet_table", "set_auto_filter",
+                                          "clear_auto_filter", "declare_list", "records", "copy_records", "edit_records",
+                                          "export_records", "reconcile_list", "export_list", "list_values")),
+    ("Structured Tables & Relationships", ("tables", "create_table", "drop_table", "preview_table_schema", "alter_table",
+                                           "preview_table", "promote_table", "read_table", "insert_records", "update_records",
+                                           "delete_records", "preview_record_edits", "apply_record_preview", "create_relationship",
+                                           "drop_relationship", "inspect_relationships", "preview_orphan_repair",
+                                           "apply_orphan_repair", "create_index", "drop_index", "export_table")),
+    ("SQL Queries", ("run_query", "run_saved_query", "query", "preview_query", "save_query", "query_definition",
+                     "rename_query", "delete_query", "export_query", "publish_export")),
+    ("Charts", ("charts", "create_chart", "update_chart", "delete_chart", "suggest_chart", "chart_job", "chart_job_status",
+                "resolve_chart", "render_chart")),
+    ("Python Code, Names & Macros", ("code", "save_module", "delete_module", "save_binding", "delete_binding", "run_macro",
+                                     "names", "save_name", "delete_name")),
+    ("Import, Export & Jobs", ("export_spreadsheet", "export_spreadsheet_file", "import_staged", "import_prepared",
+                               "create_job", "operation_job")),
+]
+
+
+def _inline_code_html(text: str) -> str:
+    """HTML-escape plain text and render `backtick` spans as <code>."""
+    return re.sub(r"`([^`]+)`", r"<code></code>", html.escape(text))
+
+
+def _sdk_signature(fn: Any, owner: str, name: str) -> str:
+    try:
+        sig = str(inspect.signature(fn))
+    except (TypeError, ValueError):
+        sig = "(…)"
+    sig = re.sub(r"<object object at 0x[0-9A-Fa-f]+>", "<unset>", sig)
+    sig = re.sub(r"^\(self,\s*", "(", sig).replace("(self)", "()")
+    if name == "__init__":
+        return f"{owner}{sig}"
+    return f"{name}{sig}"
+
+
+def _own_doc(obj: Any) -> str:
+    doc = getattr(obj, "__doc__", None)
+    return inspect.cleandoc(doc) if isinstance(doc, str) and doc.strip() else ""
+
+
+def _sdk_endpoints(fn: Any, spec: dict[str, Any]) -> tuple[list[tuple[str, str]], list[str]]:
+    """Best-effort REST routes and operation actions a client method wraps (from its source)."""
+    try:
+        src = inspect.getsource(fn)
+    except (OSError, TypeError):
+        return [], []
+    paths = spec.get("paths", {})
+    routes: list[tuple[str, str]] = []
+    for m in re.finditer(r"self\.base\s*\+\s*['\"]([^'\"]+)['\"]", src):
+        full = "/v1/workbooks/{workbook}" + m.group(1)
+        if full in paths:
+            method = next(iter(paths[full])).upper()
+            if (method, full) not in routes:
+                routes.append((method, full))
+    for m in re.finditer(r"request\(\s*['\"](/v1/[^'\"]+)['\"]", src):
+        if m.group(1) in paths:
+            method = next(iter(paths[m.group(1)])).upper()
+            if (method, m.group(1)) not in routes:
+                routes.append((method, m.group(1)))
+    actions = []
+    for m in re.finditer(r"self\.apply\(\s*['\"]([a-z_]+)['\"]", src):
+        if m.group(1) not in actions:
+            actions.append(m.group(1))
+    return routes, actions
+
+
+def generate_sdk_page(spec: dict[str, Any], search_items: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    from datahorizon import client as sdk
+
+    op_actions = set(((spec.get("components", {}).get("schemas", {}).get("OperationRequest") or {})
+                      .get("discriminator") or {}).get("mapping") or {})
+    toc: list[dict[str, Any]] = []
+    sections: list[str] = []
+    total_methods = 0
+
+    def method_card(cls_name: str, name: str, fn: Any, cat: str) -> str:
+        key = f"{cls_name}.{name}"
+        mid = "sdk-" + slugify(f"{cls_name}-{name}")
+        sig = _sdk_signature(fn, cls_name, name)
+        doc = _own_doc(fn)
+        summary = SDK_SUMMARIES.get(key, "")
+        first = doc.split("\n\n", 1)[0].replace("\n", " ") if doc else ""
+        text = first or summary
+        routes, actions = _sdk_endpoints(fn, spec)
+        wraps = []
+        for method, path in routes:
+            aid = "api-" + slugify(f"{method}-{path}")
+            wraps.append(f'<a href="rest-api-reference.html#{aid}"><code>{html.escape(method)} {html.escape(path)}</code></a>')
+        for action in actions:
+            if action in op_actions:
+                wraps.append(f'<a href="rest-api-reference.html#op-{slugify(action)}">operation <code>{html.escape(action)}</code></a>')
+            else:
+                wraps.append(f"operation <code>{html.escape(action)}</code>")
+        wraps_html = f'<p class="fn-rules"><strong>Wraps:</strong> {", ".join(wraps)}</p>' if wraps else ""
+        rest = doc.split("\n\n", 1)[1] if doc and "\n\n" in doc else ""
+        rest_html = f'<p class="fn-rules">{_inline_code_html(rest)}</p>' if rest else ""
+        search_blob = f"{cls_name} {name} {sig} {text} {cat}"
+        search_items.append({
+            "kind": "sdk",
+            "title": f"{cls_name}.{name}" if name != "__init__" else cls_name,
+            "section": f"Python SDK · {cat}",
+            "summary": text or sig,
+            "text": search_blob,
+            "url": f"reference/python-sdk-reference.html#{mid}",
+        })
+        return (
+            f'<article class="sdk-card" id="{mid}" data-filter-item data-cat="{html.escape(cat.lower(), quote=True)}" '
+            f'data-search="{html.escape(search_blob, quote=True)}">'
+            f'<div class="api-head"><span class="fn-sig">{html.escape(sig)}</span>'
+            f'<span class="card-tag tag-amber">{html.escape(cls_name)}</span></div>'
+            + (f'<p class="fn-summary">{_inline_code_html(text)}</p>' if text else "")
+            + f"{rest_html}{wraps_html}</article>"
+        )
+
+    def public_methods(cls: type) -> list[tuple[str, Any]]:
+        out = []
+        for name, member in vars(cls).items():
+            if name.startswith("_") and name != "__init__":
+                continue
+            if isinstance(member, (staticmethod, classmethod)):
+                member = member.__func__
+            if callable(member):
+                out.append((name, member))
+        return out
+
+    # Classes: LocalService, Client (flat lists), WorkbookClient (grouped)
+    for cls_name in ("LocalService", "Client", "WorkbookClient"):
+        cls = getattr(sdk, cls_name)
+        cid = "sdk-" + slugify(cls_name)
+        toc.append({"level": 2, "id": cid, "text": cls_name})
+        methods = public_methods(cls)
+        total_methods += sum(1 for n, _ in methods if n != "__init__")
+        intro = SDK_CLASS_SUMMARIES.get(cls_name, "") or _own_doc(cls)
+        cards: list[str] = []
+        if cls_name == "WorkbookClient":
+            by_name = dict(methods)
+            grouped: set[str] = set()
+            group_html = []
+            for grp, names in SDK_GROUPS:
+                present = [n for n in names if n in by_name]
+                grouped.update(present)
+                if not present:
+                    continue
+                group_html.append(
+                    f'<h3 class="sdk-group">{html.escape(grp)}</h3>'
+                    + "".join(method_card(cls_name, n, by_name[n], grp) for n in present)
+                )
+            leftovers = [n for n, _ in methods if n not in grouped and n != "__init__"]
+            if leftovers:
+                group_html.append(
+                    '<h3 class="sdk-group">Other</h3>'
+                    + "".join(method_card(cls_name, n, by_name[n], "Other") for n in leftovers)
+                )
+            cards.extend(group_html)
+        else:
+            for name, fn in methods:
+                if name == "__init__":
+                    cards.insert(0, method_card(cls_name, name, fn, cls_name))
+                else:
+                    cards.append(method_card(cls_name, name, fn, cls_name))
+        sections.append(
+            f"{_heading(2, cid, html.escape(cls_name))}"
+            f'<p>{_inline_code_html(intro)}</p>{"".join(cards)}'
+        )
+
+    # Exceptions
+    exc_cards = []
+    for exc_name in SDK_EXCEPTIONS:
+        exc = getattr(sdk, exc_name, None)
+        if exc is None:
+            continue
+        eid = "sdk-" + slugify(exc_name)
+        base = exc.__mro__[1].__name__
+        text = _own_doc(exc) or SDK_EXCEPTION_SUMMARIES.get(exc_name, "")
+        sig = _sdk_signature(exc.__init__, exc_name, "__init__")
+        search_blob = f"{exc_name} {base} exception {text}"
+        search_items.append({
+            "kind": "sdk",
+            "title": exc_name,
+            "section": "Python SDK · Exceptions",
+            "summary": text or f"Exception derived from {base}",
+            "text": search_blob,
+            "url": f"reference/python-sdk-reference.html#{eid}",
+        })
+        exc_cards.append(
+            f'<article class="sdk-card" id="{eid}" data-filter-item data-cat="exceptions" '
+            f'data-search="{html.escape(search_blob, quote=True)}">'
+            f'<div class="api-head"><span class="fn-sig">{html.escape(sig)}</span>'
+            f'<span class="card-tag tag-violet">{html.escape(base)}</span></div>'
+            + (f'<p class="fn-summary">{_inline_code_html(text)}</p>' if text else "")
+            + "</article>"
+        )
+    toc.append({"level": 2, "id": "sdk-exceptions", "text": "Exceptions"})
+    sections.append(
+        f'{_heading(2, "sdk-exceptions", "Exceptions")}'
+        "<p>Every SDK exception carries a structured <code>body</code> dictionary with a <code>code</code>, so scripts can branch without parsing messages.</p>"
+        + "".join(exc_cards)
+    )
+
+    example = _code_block(
+        "from datahorizon.client import LocalService\n\n"
+        "with LocalService() as client:\n"
+        '    with client.open("demo.dhwb", create=True) as book:\n'
+        '        book.set(1, 1, "Item")\n'
+        '        book.set(1, 2, "=SUM(10, 25.5)")\n'
+        '        print(book.read("Sheet1", 1, 1, 1, 2))',
+        "python",
+    )
+    body = f"""
+<div class="callout callout-tip" role="note">
+  <div class="callout-title">Auto-Generated From The Python SDK</div>
+  <p>Generated by introspecting <code>service/datahorizon/client.py</code> ({total_methods} public methods across <code>LocalService</code>, <code>Client</code> and <code>WorkbookClient</code>). Signatures come from <code>inspect.signature</code>; <em>Wraps</em> links show the REST route or managed operation each method calls. For task-oriented examples see the <a href="../guide/python/python-sdk.html">Python Client SDK guide</a>.</p>
+</div>
+<p>The SDK uses only the Python standard library. Run scripts from the repository root with <code>PYTHONPATH=service</code> (PowerShell: <code>$env:PYTHONPATH = "service"</code>).</p>
+{example}
+<div data-filter-root>
+  <div class="filter-toolbar">
+    <input type="search" class="filter-input" data-filter-input placeholder="Filter SDK methods (e.g. read_table, run_query, outcome, chart)…" aria-label="Filter Python SDK methods">
+    <span class="filter-count" data-filter-count aria-live="polite"></span>
+  </div>
+  {"".join(sections)}
 </div>
 """
     return body, toc
@@ -1018,10 +2264,13 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
     for f in html_files:
         rf = f.resolve()
         col = _LinkAnchorCollector()
-        col.feed(rf.read_text(encoding="utf-8"))
+        page_text = rf.read_text(encoding="utf-8")
+        col.feed(page_text)
         parsed[rf] = col
         for ext in col.ext_assets:
             errors.append(f"{rf.relative_to(out_root)}: external asset dependency not allowed: {ext}")
+        for tok in find_unresolved_tokens(page_text):
+            errors.append(f"{rf.relative_to(out_root)}: unresolved documentation token {tok}")
 
     for rf, col in parsed.items():
         rel_f = rf.relative_to(out_root)
@@ -1052,6 +2301,9 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
 
     if search_items:
         for item in search_items:
+            for field in ("title", "summary", "text"):
+                for tok in find_unresolved_tokens(str(item.get(field, ""))):
+                    errors.append(f"search-index: unresolved documentation token {tok} in {item.get('url', '')}")
             url = item.get("url", "")
             parts = urlsplit(url)
             target = (out_root / parts.path).resolve()
@@ -1072,10 +2324,35 @@ def build_site(
     validate: bool = True,
     dev_docs_dir: Path | None = None,
 ) -> dict[str, Any]:
-    site_cfg = json.loads((DOCS_USER_DIR / "site.json").read_text(encoding="utf-8"))
-    tmpl = string.Template((DOCS_USER_DIR / "templates" / "page.html").read_text(encoding="utf-8"))
     content_dir = DOCS_USER_DIR / "content"
     svg_dir = DOCS_USER_DIR / "assets" / "svg"
+
+    # Load live service catalogs once and compute build tokens before touching the output dir
+    catalog, openapi_spec = load_service_modules()
+    tokens = doc_tokens(catalog, openapi_spec)
+    site_cfg = expand_tokens_deep(
+        json.loads((DOCS_USER_DIR / "site.json").read_text(encoding="utf-8")), tokens, "docs/user/site.json"
+    )
+    tmpl = string.Template(expand_tokens(
+        (DOCS_USER_DIR / "templates" / "page.html").read_text(encoding="utf-8"), tokens, "docs/user/templates/page.html"
+    ))
+    stamp = build_stamp()
+
+    missing_pages = [
+        p["slug"] for sec in site_cfg["sections"] for p in sec["pages"]
+        if not p.get("generated") and not (content_dir / f"{p['slug']}.md").is_file()
+    ]
+    if missing_pages:
+        raise FileNotFoundError(
+            "site.json lists pages without Markdown sources: "
+            + ", ".join(f"docs/user/content/{slug}.md" for slug in missing_pages)
+        )
+    unknown_generated = [
+        p["slug"] for sec in site_cfg["sections"] for p in sec["pages"]
+        if p.get("generated") and p["generated"] not in ("functions", "cli", "openapi", "sdk")
+    ]
+    if unknown_generated:
+        raise ValueError(f"site.json pages with unknown 'generated' kind: {', '.join(unknown_generated)}")
 
     out_resolved = out_dir.resolve()
     dev_src: Path | None = None
@@ -1121,9 +2398,6 @@ def build_site(
         for p in sec["pages"]:
             flat_pages.append({**p, "section_id": sec["id"], "section_title": sec["title"], "domain": sec["domain"]})
 
-    # Load live service catalogs once
-    catalog, openapi_spec = load_service_modules()
-
     search_items: list[dict[str, Any]] = []
 
     def render_top_nav(root_prefix: str, active_section_id: str | None) -> str:
@@ -1167,7 +2441,9 @@ def build_site(
         )
         return (
             f'<footer class="site-footer">'
-            f'<span>DataHorizon · {html.escape(site_cfg["version_label"])}{dev_link}</span>'
+            f'<span>DataHorizon · {html.escape(site_cfg["version_label"])}'
+            f' · <span class="build-stamp" title="Git commit and UTC build date">Build '
+            f'<code>{html.escape(stamp["sha"])}</code> · {html.escape(stamp["date"])} UTC</span>{dev_link}</span>'
             f'<span>Licensed under {html.escape(site_cfg["license"])} · Self-contained offline-ready HTML</span>'
             f"</footer>"
         )
@@ -1182,6 +2458,7 @@ def build_site(
         '  </a>'
         if has_dev_docs else ""
     )
+    index_md = expand_tokens(index_md, tokens, "docs/user/content/index.md")
     index_md = index_md.replace("<!-- dev-docs-card -->", dev_card_html)
     index_md = index_md.replace(
         '<div class="card-grid" data-ref-grid>',
@@ -1238,12 +2515,17 @@ def build_site(
             body_html, toc = generate_cli_page(search_items)
         elif gen_kind == "openapi":
             body_html, toc = generate_openapi_page(openapi_spec, search_items)
+        elif gen_kind == "sdk":
+            body_html, toc = generate_sdk_page(openapi_spec, search_items)
         else:
             md_path = content_dir / f"{slug}.md"
-            md_text = md_path.read_text(encoding="utf-8")
+            md_text = expand_tokens(md_path.read_text(encoding="utf-8"), tokens, f"docs/user/content/{slug}.md")
             renderer = MarkdownRenderer(root_prefix, svg_dir, assets_src)
             body_html = renderer.render(md_text)
             toc = renderer.toc
+
+        if gen_kind:
+            body_html = expand_tokens(body_html, tokens, f"generated page {slug}")
 
         # Add page to search index
         search_items.append({

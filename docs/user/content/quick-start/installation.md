@@ -1,94 +1,228 @@
-DataHorizon is currently distributed as a **local development preview** built from source. Both the C++ Qt 6 desktop application and the Python 3 service runtime require **zero third-party pip packages**.
+DataHorizon is a **local development preview** that you build from source. It is not a signed or notarized release. The desktop app, service, CLI, and Python SDK need no third-party `pip` packages.
+
+## Supported Platforms
+
+| Platform | Status in this preview |
+| --- | --- |
+| **macOS** | macOS 15 or later. The build sets a macOS 15.0 deployment target (`CMakeLists.txt`). The development disk image (below) targets Apple Silicon (ARM64) only. |
+| **Windows** | Windows 10 or 11, x64, with the Qt 6.8+ MSVC 2022 64-bit kit. DataHorizon declares no stricter minimum of its own. Optional CI builds run on Windows Server 2022. |
+| **Linux** | A distribution where Qt 6.8+ and Python 3.11+ are available. DataHorizon declares no glibc or distribution minimum. Optional CI builds run on Ubuntu 24.04. |
+
+> [!NOTE]
+> Only the macOS build is checked on every change. Windows and Linux builds run in CI on request, and neither platform has release qualification yet. See [Compatibility & Limits](../reference/compatibility-and-limits.html) for the preview tiers.
 
 ## Prerequisites
 
-| Dependency | Minimum Version | Notes |
+| Dependency | Minimum version | Notes |
 | --- | --- | --- |
-| **Python** | 3.11+ (with stdlib `sqlite3`) | Powers the shared localhost REST service, CLI, Python SDK, and formula engine. No `pip` packages needed. |
-| **Qt 6** | 6.8+ (`Widgets`, `Network`, `Svg`, `Test`) | Powers the native cross-platform C++ desktop GUI. Verified locally with Qt 6.12.0 and in CI with Qt 6.8.3. |
-| **CMake** | 3.24+ | Configures and builds the desktop executable and CTest suites. |
-| **C++ Compiler** | C++17 (Apple Clang, MSVC, or GCC) | Compiles the Qt Widgets desktop target. |
+| **Python** | 3.11+ (with the standard-library `sqlite3` module) | Runs the localhost REST service, CLI, Python SDK, and formula engine. No `pip` packages are needed. CI tests Python 3.11 and 3.13. |
+| **Qt 6** | 6.8+ (`Widgets`, `Network`, `Svg`, `Test`) | Needed only for the desktop app. CI builds with Qt 6.8.3. |
+| **CMake** | 3.24+ | Configures and builds the desktop app and its tests. |
+| **C++ compiler** | C++17 (Apple Clang, MSVC 2022, or GCC) | Compiles the Qt Widgets desktop app. |
 
 > [!TIP]
-> **Only need the CLI, Python SDK, or REST service?** You do not need Qt or CMake. Python 3.11+ alone runs the service, CLI, and Python client straight from the repository's `service/` directory.
+> **Only need the CLI, Python SDK, or REST service?** You do not need Qt, CMake, or a compiler. Python 3.11+ runs the service, CLI, and SDK directly from the repository's `service/` directory. See [Run the CLI](#run-the-cli-no-build-required).
 
 ## Build & Run the Desktop App
 
+Run these commands from the repository root.
+
 :::tabs[sync=os]
 === macOS
+<!-- doc-test: skip reason="builds and launches the desktop app" -->
 ```sh
-cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.0/macos" -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos" -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 open build/DataHorizon.app
 ```
-Replace `6.12.0` with your installed Qt 6.8+ version under `~/Qt`.
+Replace `6.8.3` with the Qt 6.8+ version installed under `~/Qt`.
 === Windows
+<!-- doc-test: skip reason="builds and launches the desktop app" -->
 ```powershell
 cmake -S . -B build -DCMAKE_PREFIX_PATH="C:\Qt\6.8.3\msvc2022_64"
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 .\build\Release\DataHorizon.exe
 ```
-Ensure Python 3.11+ is on `PATH` or pass `-DPython3_EXECUTABLE=...` to CMake.
+If CMake picks the wrong Python, add `-DPython3_EXECUTABLE="C:\Path\To\python.exe"` to the first command. If Windows reports a missing `Qt6*.dll` when you start the app, add `C:\Qt\6.8.3\msvc2022_64\bin` to `PATH` or run Qt's `windeployqt` on the executable.
 === Linux
+<!-- doc-test: skip reason="builds and launches the desktop app" -->
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/gcc_64" -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ./build/DataHorizon
 ```
-On headless Linux test environments, run GUI tests under `xvfb-run -a`.
+On a headless Linux machine, run the GUI tests under `xvfb-run -a`.
 :::
 
 ### Selecting the Python Interpreter
 
-When launched normally, the desktop app starts a private, authenticated loopback service using the Python interpreter discovered at CMake configure time in isolated mode (`python3 -I -B -X utf8`). To override the interpreter at runtime (for example, to use an environment that contains libraries your own workbook Python macros import), set `DATAHORIZON_PYTHON`:
+When the desktop app starts, it launches a private, authenticated localhost service with Python in isolated mode (`-I -B -X utf8`). It chooses the interpreter in this order:
 
+1. **`DATAHORIZON_PYTHON`**, if set. This overrides every other choice.
+2. **A bundled runtime** installed beside the service (`DataHorizon.app/Contents/Resources/runtime` in a runtime-staged macOS app).
+3. **A development build** (the app runs from its `build` directory) uses the interpreter CMake found at configure time.
+4. **Any other installed build** uses `python3` from `PATH`. On Windows only, it then tries `python`.
+
+Set `DATAHORIZON_PYTHON` when your workbook macros import libraries from a particular Python environment:
+
+:::tabs[sync=os]
+=== macOS
+<!-- doc-test: skip reason="launches the desktop app" -->
 ```sh
-DATAHORIZON_PYTHON=/path/to/python3 open build/DataHorizon.app
+DATAHORIZON_PYTHON=/path/to/python3 ./build/DataHorizon.app/Contents/MacOS/DataHorizon
 ```
+=== Windows
+<!-- doc-test: skip reason="launches the desktop app" -->
+```powershell
+$env:DATAHORIZON_PYTHON = "C:\Path\To\python.exe"
+.\build\Release\DataHorizon.exe
+```
+=== Linux
+<!-- doc-test: skip reason="launches the desktop app" -->
+```sh
+DATAHORIZON_PYTHON=/path/to/python3 ./build/DataHorizon
+```
+:::
+
+> [!WARNING]
+> **Windows: avoid the Microsoft Store `python3` alias.** On many Windows systems, `python3` on `PATH` is an App Execution Alias that opens the Microsoft Store instead of running Python. An installed (non-development) build tries `python3` first and can pick up that alias. Set `DATAHORIZON_PYTHON` to a real `python.exe`, or turn off the `python3.exe` alias in the Windows Settings app (Apps, then Advanced app settings, then App execution aliases). At a prompt, use `py -3` or `python` rather than `python3`. See [Troubleshooting](@root/guide/interop/troubleshooting.html).
 
 ## Run the CLI (No Build Required)
 
-From the repository root, run the managed CLI directly with Python 3.11+:
+From the repository root, run the managed CLI with Python 3.11+. These commands create `demo.dhwb` in the current directory, store a formula, and read it back:
 
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=install-cli -->
 ```sh
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/example.dhwb create
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/example.dhwb set A1 '=SUM(7,13.5)'
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/example.dhwb read A1
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb set A1 '=SUM(7,13.5)'
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb read A1
 ```
+=== Windows (PowerShell)
+<!-- doc-test: group=install-cli -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli demo.dhwb create
+python -m datahorizon.cli demo.dhwb set A1 '=SUM(7,13.5)'
+python -m datahorizon.cli demo.dhwb read A1
+```
+:::
 
-In file mode, each CLI command automatically starts an owned loopback service, runs through the same managed REST engine as the desktop app, and shuts down cleanly when finished.
+The `read` output includes `"display": "20.5"`.
+
+In file mode, each CLI command starts its own localhost service, runs the command through the same managed engine as the desktop app, and stops the service when the command finishes.
+
+### Using the CLI on Windows
+
+- **Set `PYTHONPATH` once per session** with `$env:PYTHONPATH = "service"` (PowerShell) or `set PYTHONPATH=service` (Command Prompt). The bash form `PYTHONPATH=service python3 …` does not work in either shell.
+- **Run Python as `python` or `py -3`.** `python3` may be the Microsoft Store alias described above.
+- **Use PowerShell 7 (`pwsh`) for JSON arguments.** Windows PowerShell 5.1 strips the inner double quotes from single-quoted arguments such as `--style-json '{"bold":true}'`. PowerShell 7 passes them unchanged. Commands that read JSON from standard input, such as `apply`, work in both versions when you pipe the JSON to them.
+- **Use relative or full Windows paths** such as `demo.dhwb` or `C:\Work\demo.dhwb`. Git Bash rewrites `/tmp/…` arguments to your temp folder, while Python code treats `/tmp/…` as `C:\tmp\…`, so the same `/tmp` path can name two different files.
+- **Set other variables the same way:** `$env:DATAHORIZON_TOKEN = "<printed-token>"` and `$env:DATAHORIZON_PYTHON = "C:\Path\To\python.exe"`.
 
 ## Run a Standalone REST Service
 
-You can also start a persistent loopback REST service and attach the desktop GUI, CLI, Python SDK, or your own tools to it:
+You can start a long-running localhost REST service and attach the desktop app, the CLI, the Python SDK, or your own tools to it:
 
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: skip reason="starts a long-running service" -->
 ```sh
 python3 -I -B -X utf8 "$PWD/service/datahorizon/launch.py"
 ```
+=== Windows (PowerShell)
+<!-- doc-test: skip reason="starts a long-running service" -->
+```powershell
+python -I -B -X utf8 "$PWD\service\datahorizon\launch.py"
+```
+:::
 
-The first line printed to `stdout` contains JSON with the private loopback `url` (`http://127.0.0.1:<PORT>`) and bearer `token`. Keep the token private.
+The first line the service prints is JSON with the localhost `url` (`http://127.0.0.1:<PORT>`), a bearer `token`, and the `api_version`. Keep the token private.
 
 - Open `http://127.0.0.1:<PORT>/docs` in a browser for the interactive OpenAPI explorer.
-- Attach the desktop GUI to a running service:
+- Attach the desktop app to the running service. Set the token first; the app reads it from `DATAHORIZON_TOKEN`:
 
+:::tabs[sync=os]
+=== macOS
+<!-- doc-test: skip reason="needs a running service and launches the desktop app" -->
 ```sh
 export DATAHORIZON_TOKEN="<printed-token>"
-./build/DataHorizon.app/Contents/MacOS/DataHorizon --connect http://127.0.0.1:<PORT> /tmp/example.dhwb
+./build/DataHorizon.app/Contents/MacOS/DataHorizon --connect http://127.0.0.1:<PORT> demo.dhwb
 ```
+=== Windows
+<!-- doc-test: skip reason="needs a running service and launches the desktop app" -->
+```powershell
+$env:DATAHORIZON_TOKEN = "<printed-token>"
+.\build\Release\DataHorizon.exe --connect http://127.0.0.1:<PORT> demo.dhwb
+```
+=== Linux
+<!-- doc-test: skip reason="needs a running service and launches the desktop app" -->
+```sh
+export DATAHORIZON_TOKEN="<printed-token>"
+./build/DataHorizon --connect http://127.0.0.1:<PORT> demo.dhwb
+```
+:::
 
 > [!IMPORTANT]
-> External network binding is disabled in the current local development preview. The service binds strictly to `127.0.0.1` (loopback) and clients disable HTTP proxies and reject redirects to protect tokens and workbook payloads.
+> External network binding is not available in this preview. The service listens only on `127.0.0.1`. DataHorizon clients ignore HTTP proxy settings and refuse redirects so the token and workbook data stay on your machine.
 
 ## Local Install Package (Optional)
 
-To stage a self-contained local development install (deploying Qt libraries and copying the service Python sources), provide an **absolute** install prefix:
+To stage a local development install (Qt libraries deployed beside the app, service Python sources copied in), give an **absolute** install prefix:
 
+<!-- doc-test: skip reason="needs a completed desktop build" -->
 ```sh
 cmake --install build --prefix "$PWD/build/package"
 python3 tests/package_smoke.py build/package
 ```
 
-Python remains a separate host dependency rather than a bundled runtime.
+On Windows and Linux, and on macOS unless you stage a runtime, the installed app still uses a Python 3.11+ that you install separately (see [Selecting the Python Interpreter](#selecting-the-python-interpreter)).
+
+### macOS: Bundled Runtime and Development Disk Image
+
+On macOS 15+ with Apple Silicon you can build an app that carries its own Python:
+
+1. Stage the pinned, checksum-verified CPython runtime with `tools/stage_runtime.py`.
+2. Pass its location to CMake with `-DDATAHORIZON_RUNTIME_ROOT=<runtime-dir>`, then build and install.
+3. Optionally package the installed app as a development disk image with `tools/macos_installer.py`.
+
+<!-- doc-test: skip reason="macOS packaging; needs Qt, a trusted runtime archive and dependency sources" -->
+```sh
+python3 tools/stage_runtime.py --archive /trusted/download.tar.gz --destination /new/runtime
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos" -DDATAHORIZON_RUNTIME_ROOT=/new/runtime -DCMAKE_INSTALL_PREFIX=/new/package
+cmake --build build --parallel
+cmake --install build
+python3 tools/macos_installer.py --prefix /new/package --output /new/artifacts --dependency-dir /trusted/downloads
+```
+
+A runtime-staged app differs from a plain build in three ways:
+
+- **No separate Python is needed.** The app uses `DataHorizon.app/Contents/Resources/runtime/bin/python3` unless `DATAHORIZON_PYTHON` is set.
+- **It includes a CLI launcher.** `DataHorizon.app/Contents/MacOS/datahorizon-cli` runs the managed CLI with the bundled runtime. It takes the same arguments as `python3 -m datahorizon.cli`, for example `/Applications/DataHorizon.app/Contents/MacOS/datahorizon-cli demo.dhwb info`.
+- **It is ad-hoc signed only.** The disk image is not Developer ID signed or notarized, so Gatekeeper may block the first launch. Install it by copying `DataHorizon.app` to `Applications`.
+
+## Uninstall & Clean Up
+
+DataHorizon has no system installer. To remove it:
+
+1. **Remove the app.** Delete the `build` directory and any install prefix you created. If you installed from the disk image, delete `DataHorizon.app` from `Applications`. A Linux install also adds `share/applications/datahorizon.desktop` and icons under its prefix.
+2. **Remove per-user data**, if you no longer need it. Close DataHorizon first.
+
+| Data | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Desktop view state and **DataHorizon Settings** (`views.ini`, `views.ini.ui.ini`) | `~/Library/Preferences/DataHorizon/DataHorizon/` | `%LOCALAPPDATA%\DataHorizon\DataHorizon\` | `~/.config/DataHorizon/DataHorizon/` |
+| Untitled and recovery workbooks (`untitled-*.dhwb`), unresolved-operation records (`operation-*.json`), and unresolved-job records (`job-*.json`) | `~/Library/Application Support/DataHorizon/DataHorizon/recovery/` | `%APPDATA%\DataHorizon\DataHorizon\recovery\` | `~/.local/share/DataHorizon/DataHorizon/recovery/` |
+
+Two more kinds of files can remain:
+
+- **Background job journals** live in a hidden folder beside the workbook, named `.<workbook file name>.dhjobs` (for example `.Supplies.dhwb.dhjobs`). Delete one only when you no longer need its job history.
+- **Saved query results** are spooled to `datahorizon-query-*` folders in the system temporary directory. The service deletes them when it stops normally.
+
+> [!CAUTION]
+> The `recovery` folder can hold your only copy of work in an untitled workbook. Open anything you need with **File → Recovery workbooks…** and save it with **File → Save** before you delete the folder.
+
+The Windows paths were checked on a Windows 11 development machine. The macOS and Linux paths follow Qt's standard locations for the `DataHorizon` organization and application names. To reset preferences without deleting files, use **Reset Defaults** in **DataHorizon Settings** (**Tools → Settings…**; on macOS the item moves to the application menu).

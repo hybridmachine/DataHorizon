@@ -1,44 +1,107 @@
-Every `.dhwb` workbook is a standard **SQLite 3** database file. Direct SQLite access is a first-class, intentional capability of DataHorizon—you can inspect, query, back up, or transform stored data with `sqlite3`, DB Browser for SQLite, DuckDB, Python's `sqlite3` module, or BI tools without installing any custom SQLite extension or Python callback.
+Every `.dhwb` workbook is an ordinary **SQLite 3** database file. You can inspect, query, back up, or transform stored data with the `sqlite3` shell, DB Browser for SQLite, DuckDB, Python's built-in `sqlite3` module, or BI tools, without installing a DataHorizon extension or registering Python callbacks.
 
 {{svg:managed-vs-direct|Direct SQLite access runs outside the engine and never replays skipped Python handlers}}
 
-## Reading or Editing with Standard SQLite Tools
+Direct access works on stored data only: it does not run Python rules or macros (and DataHorizon does not replay them later), does not recalculate formulas or record Undo history, and enforces foreign keys only if your connection enables them. See [Managed Access vs. Direct SQLite Access](@root/quick-start/core-concepts.html) for the full comparison.
 
+## Example Workbook
+
+The examples on this page read a `Customers` [structured table](../relational/structured-tables.html). Create it in `store.dhwb` first:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=direct-sql -->
 ```sh
-sqlite3 /tmp/CustomersOrders.dhwb ".tables"
-sqlite3 /tmp/CustomersOrders.dhwb "SELECT * FROM sqlite_master WHERE type='table';"
+PYTHONPATH=service python3 -m datahorizon.cli store.dhwb create
+printf '[{"name":"CustomerId","type":"integer","required":true,"unique":true},{"name":"Name","type":"text","required":true},{"name":"Region","type":"text"}]' \
+  | PYTHONPATH=service python3 -m datahorizon.cli store.dhwb table-create Customers
+printf '[{"CustomerId":101,"Name":"Northwind Studio","Region":"West"},{"CustomerId":102,"Name":"Harbor Press","Region":"East"}]' \
+  | PYTHONPATH=service python3 -m datahorizon.cli store.dhwb table-records Customers insert
+```
+=== Windows (PowerShell)
+<!-- doc-test: group=direct-sql -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli store.dhwb create
+'[{"name":"CustomerId","type":"integer","required":true,"unique":true},{"name":"Name","type":"text","required":true},{"name":"Region","type":"text"}]' |
+  python -m datahorizon.cli store.dhwb table-create Customers
+'[{"CustomerId":101,"Name":"Northwind Studio","Region":"West"},{"CustomerId":102,"Name":"Harbor Press","Region":"East"}]' |
+  python -m datahorizon.cli store.dhwb table-records Customers insert
+```
+:::
+
+Each structured table is a real SQLite table with the same name, so external tools can query `Customers` directly.
+
+## Reading with Standard SQLite Tools
+
+The `sqlite3` command-line shell ships with macOS and most Linux distributions but is not installed on Windows. Python's standard library includes `sqlite3` on every platform, so the PowerShell tab uses a Python one-liner instead:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: skip reason="requires the sqlite3 command-line shell" -->
+```sh
+sqlite3 store.dhwb ".tables"
+sqlite3 store.dhwb "SELECT Name, Region FROM Customers ORDER BY Name;"
+```
+=== Windows (PowerShell)
+<!-- doc-test: group=direct-sql -->
+```powershell
+python -c "import sqlite3; db = sqlite3.connect('file:store.dhwb?mode=ro', uri=True); print(db.execute('SELECT Name, Region FROM Customers ORDER BY Name').fetchall()); db.close()"
+```
+:::
+
+The same read as a short Python script, which works on every platform:
+
+<!-- doc-test: group=direct-sql -->
+```python
+import sqlite3
+from contextlib import closing
+
+with closing(sqlite3.connect("file:store.dhwb?mode=ro", uri=True)) as db:
+    tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+    print(tables)
+    print(db.execute("SELECT Name, Region FROM Customers ORDER BY Name").fetchall())
 ```
 
-You can also use DataHorizon's explicit `direct-sql` CLI subcommand when you want structured JSON output from direct SQLite access:
+Besides your structured tables, the file contains DataHorizon's own tables (`cells`, `sheets`, `operations`, and tables whose names start with `dh_`). Read them freely, but see the warning [below](#refreshing-after-external-sqlite-edits) before changing them.
 
+## The `direct-sql` CLI Subcommand
+
+`direct-sql` runs one SQL statement directly against the file and prints the rows as JSON. It does not start a DataHorizon service:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=direct-sql -->
 ```sh
-PYTHONPATH=service python3 -m datahorizon.cli --readonly /tmp/CustomersOrders.dhwb \
+PYTHONPATH=service python3 -m datahorizon.cli --readonly store.dhwb \
   direct-sql "SELECT Name, Region FROM Customers ORDER BY Name"
 ```
+=== Windows (PowerShell)
+<!-- doc-test: group=direct-sql -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli --readonly store.dhwb direct-sql "SELECT Name, Region FROM Customers ORDER BY Name"
+```
+:::
 
-The CLI output explicitly reports `"handlers": false` to remind callers that direct SQLite access bypasses managed rules and formulas.
+The output is `{"mode": "direct", "handlers": false, "rows": [["Harbor Press", "East"], ["Northwind Studio", "West"]]}`. `"mode": "direct"` and `"handlers": false` record that the statement bypassed managed rules and formulas. `--readonly` opens the file read-only; without it, `direct-sql` can also run `INSERT`, `UPDATE`, `DELETE`, and DDL statements, committed in one transaction.
 
 > [!NOTE]
-> The CLI `direct-sql` wrapper manages transactions automatically and intentionally rejects `PRAGMA`, `ATTACH`, `DETACH`, `VACUUM`, and manual `BEGIN`/`COMMIT` statements (`UNSUPPORTED_DIRECT_SQL`). Use ordinary `sqlite3` directly whenever you need those commands.
-
-## What Direct Access Does—and Does Not—Promise
-
-| Behavior | Direct SQLite Edit | Managed Edit (GUI / CLI / SDK / REST) |
-| --- | --- | --- |
-| **Zero callbacks required** | Yes — works with any SQLite client anywhere. | Managed via localhost REST service. |
-| **Python validation rules & macros** | **Not executed** during direct edits, and **not replayed** later when DataHorizon refreshes. | Executed transactionally with atomic rollback. |
-| **Foreign keys (`RESTRICT`)** | Depends on whether the external connection ran `PRAGMA foreign_keys = ON`. | Always enforced; orphans from external edits can be repaired via `--repair`. |
-| **Formula freshness (v9+)** | Formulas are not recalculated during direct edits. When DataHorizon opens or refreshes the workbook, it verifies 64-row SHA-256 input digests and `sheets_digest` (covering sheets, defined names, and Excel sheet tables) and automatically invalidates stale cached results. | Updated incrementally inside the managed commit. |
-| **Undo history & operation receipts** | Not recorded in session Undo. | Full session Undo and durable receipts. |
+> `direct-sql` owns its transaction, so it rejects these statements with `UNSUPPORTED_DIRECT_SQL` (exit code `1`):
+>
+> - transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`)
+> - savepoints (`SAVEPOINT`, `RELEASE`)
+> - `PRAGMA`, `ATTACH`, and `DETACH`
+>
+> `VACUUM` is not in that list, but it cannot run inside a transaction. It currently fails with `CLIENT_ERROR` and SQLite's message `cannot VACUUM from within a transaction`. Run `VACUUM`, `PRAGMA`, and the other blocked commands with the `sqlite3` shell or Python's `sqlite3` module instead, ideally while no DataHorizon window or service has the workbook open.
 
 ## Refreshing After External SQLite Edits
 
-If a workbook is already open in the DataHorizon desktop app while an external script updates the `.dhwb` file:
+If the workbook is open in the desktop app while another tool changes the `.dhwb` file:
 
-1. Click **Refresh Stored Data** on the **Data** Command Band tab (or press refresh in the workbench).
-2. DataHorizon checks the SQLite data version and verifies 64-row block digests (within a bounded deadline).
-3. Any changed cells refresh cleanly in the grid and affected cached formula results clear and recalculate automatically—without replaying skipped change handlers.
-4. If external edits introduced foreign-key orphans in structured tables, use [Relationships & Orphan Repair](../relational/relationships-and-integrity.html) to inspect and repair them cleanly.
+1. Choose **Edit → Refresh stored data** (`F5` on Windows and Linux, `⌘R` on macOS), or click the same command, **Refresh stored data**, on the **Data** tab of the Command Band.
+2. DataHorizon detects that the file changed, reloads the stored values, and recalculates formulas whose inputs changed. It does not run the Python rules that the external edit skipped.
+3. If the external edit left structured-table records without a matching parent record, ordinary editing is blocked with `DATA_REPAIR_REQUIRED`. Use [Relationships & Orphan Repair](../relational/relationships-and-integrity.html) to inspect and repair them.
 
 > [!WARNING]
-> **Avoid mutating internal `dh_*` metadata or `dh_calc_*` derived tables directly** unless you are intentionally following the documented native format specification (`docs/design/native-format-v1.md`). Read freely, and prefer managed operations whenever you need DataHorizon's validation, history, or formula-reference maintenance.
+> **Do not change DataHorizon's internal tables** (`cells`, `sheets`, `operations`, and tables whose names start with `dh_`) from an external tool unless you are following the native format specification in `docs/design/`. DataHorizon validates these tables when it opens a file, and unexpected changes can stop the workbook from opening. To change cell values, formulas, or formatting, use the desktop app, CLI, SDK, or REST API.

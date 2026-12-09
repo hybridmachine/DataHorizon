@@ -669,6 +669,7 @@ a:hover {
 .tok-num { color: var(--syn-num); }
 .tok-com { color: var(--syn-com); font-style: italic; }
 .tok-fn { color: var(--syn-fn); }
+.tok-var { color: var(--syn-num); }
 
 /* Tables */
 .table-wrap {
@@ -1053,14 +1054,14 @@ a:hover {
   color: var(--ink-on-accent);
 }
 
-.fn-card, .api-card, .cli-card {
+.fn-card, .api-card, .cli-card, .action-card, .sdk-card {
   margin: 0 0 12px;
   padding: 14px 16px;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-canvas);
 }
-.fn-card[hidden], .api-card[hidden], .cli-card[hidden] { display: none; }
+.fn-card[hidden], .api-card[hidden], .cli-card[hidden], .action-card[hidden], .sdk-card[hidden] { display: none; }
 .fn-head, .api-head {
   display: flex;
   flex-wrap: wrap;
@@ -1229,6 +1230,128 @@ dialog::backdrop {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
+}
+
+/* Generated reference details: schemas, action catalog, SDK, CLI examples */
+.api-details {
+  margin: 8px 0 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+.api-details > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  list-style-position: inside;
+}
+.api-details > summary:hover { color: var(--ink-primary); }
+.api-details[open] > summary { border-bottom: 1px solid var(--border-hairline); }
+.api-details > :not(summary) { margin-left: 10px; margin-right: 10px; }
+.api-details > :last-child { margin-bottom: 10px; }
+.schema-table { font-size: 0.84rem; }
+.schema-table code { word-break: normal; overflow-wrap: normal; }
+.schema-table td:nth-child(-n+2) code { white-space: nowrap; }
+.schema-table td { vertical-align: top; }
+.req-yes, .req-no {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.req-yes { color: var(--coral); }
+.req-no { color: var(--ink-muted); }
+.schema-desc, .schema-note { margin: 8px 0; font-size: 0.86rem; color: var(--ink-secondary); }
+.schema-variant {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--border-strong);
+}
+.schema-variant-title { margin: 10px 0 4px; font-size: 0.85rem; font-weight: 600; color: var(--ink-primary); }
+.cli-example-label {
+  margin: 10px 0 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+}
+.cli-card .code-block, .action-card .code-block, .callout .code-block { margin: 6px 0 2px; }
+.sdk-group {
+  margin: 1.4rem 0 0.6rem;
+  font-size: 1rem;
+  color: var(--ink-secondary);
+}
+.build-stamp code {
+  font-size: 0.78rem;
+  padding: 1px 5px;
+}
+
+/* Annotated screenshot with numbered callouts (Tour page) */
+.annotated-shot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 1.4rem 0 1.6rem;
+  padding: 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+.annotated-shot > img,
+.annotated-shot > .shot-callouts {
+  grid-area: 1 / 1;
+}
+.annotated-shot > img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: #fff;
+}
+.annotated-shot > .shot-callouts {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: none;
+}
+.shot-callouts > li {
+  position: absolute;
+  left: var(--x, 0%);
+  top: var(--y, 0%);
+  margin: 0;
+  padding: 0;
+  transform: translate(-50%, -50%);
+}
+.shot-callouts > li > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: clamp(18px, 2.6vw, 28px);
+  height: clamp(18px, 2.6vw, 28px);
+  border-radius: 50%;
+  background: var(--coral-bright);
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+  font-family: var(--font-sans);
+  font-size: clamp(0.62rem, 1.3vw, 0.82rem);
+  font-weight: 700;
+  line-height: 1;
+}
+.annotated-shot > figcaption {
+  grid-area: 2 / 1;
+  margin-top: 10px;
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+  text-align: center;
+}
+@media (forced-colors: active) {
+  .shot-callouts > li > span { border-color: CanvasText; background: Canvas; color: CanvasText; }
 }
 
 /* Responsive breakpoints */

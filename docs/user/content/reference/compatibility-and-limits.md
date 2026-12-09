@@ -1,62 +1,113 @@
-This page summarizes DataHorizon's **Local Development Preview** compatibility surface, native SQLite format versions, measured budgets, and documented preview boundaries.
+This page lists what the **Local Development Preview** can read and write, its size and time limits, how it exchanges data with Excel, OpenDocument, and CSV, and what it does not support yet. For differences in formula results compared with Excel, see [Differences from Excel](@root/guide/spreadsheets/formulas-and-calculation.html#differences-from-excel).
 
-## Native SQLite Format Versions (v1 – v13)
+## Native File Format Versions
 
-New workbooks start at **native format v9** and upgrade transactionally to **v10**, **v11**, **v12**, or **v13** on the first managed write that uses sheet geometry (v10), wider cell styles / row-column default styles (v11), custom number formats (v12), or formula-reach objects such as error-literal cells, extended defined names, Excel sheet tables, or AutoFilter (v13). Undo never downgrades a format version. Read-only opens on older formats use a private temporary calculation store deleted on close without writing the file.
+This build reads and writes native format versions 1 through {{format_version}}. New workbooks start at version {{new_file_format_version}}. A workbook moves to a newer version on the first managed write that uses a feature that version introduced, as the table below shows. The upgrade happens inside that write's transaction, and Undo never moves a workbook back to an older version.
 
-| Format Version | Capabilities Introduced |
+> [!WARNING]
+> **Writing to an older workbook upgrades it without asking.** Any managed write (from the desktop app, CLI, SDK, or REST API) to a version 1–8 workbook upgrades it to version 9 or later. After that, builds that only support older versions cannot open it. Opening a workbook whose version this build does not support, for example one saved by a newer build, fails with `FORMAT_VERSION` (HTTP `409`). To look at a file without upgrading it, use **File → Open read-only…** or the CLI `inspect` command. See [Opening, Saving & Sharing Workbooks](@root/guide/interop/files-saving-and-sharing.html) before sharing files with people who use other builds.
+
+| Version | What it adds |
 | --- | --- |
-| **v1** | Sparse typed cells, formulas, direct cell styles, sheets, durable operation receipts |
-| **v2** | Native explicit ISO `date`, `time`, and `datetime` input kinds |
-| **v3** | Declared list scopes and portable workbook view metadata (`dh_objects`) |
-| **v4** | Structured SQLite tables, constraints, relationships, indexes, and saved read-only SQL views |
-| **v5** | Stored inert Python modules and typed scalar macro declarations |
-| **v6** | Workbook Names and Python event bindings |
-| **v7** | Unmaintained cell-reference tracking for degraded imported formulas |
-| **v8** | Native Chart objects (6 types, sheet/table/query sources, anchor/size/z-order) |
-| **v9** | Persistent derived calculation store (`dh_calc_*`), 64-row sum-mode SHA-256 input digests, and recoverable background calculation worker |
-| **v10** | Native sheet geometry in `dh_objects`: merged cells (`merges`), RLE row/column sizes, sheet defaults, hidden rows/columns (`SUBTOTAL`/`AGGREGATE`-aware), `64×26` frozen panes, sheet visibility, and tab colors |
-| **v11** | Wider cell styles (`1–409` pt half-point sizes, underline/strike/super/subscript, 18 pattern & linear/path gradient fills, all 14 border styles + per-edge colors + diagonals, extended alignments, indent, rotation, stacked text, shrink-to-fit) and per-sheet RLE row/column default styles (`sheet_styles`) |
-| **v12** | Custom Excel number-format engine (`format: "custom"` + `number_format` up to 512 chars), ECMA-376 built-ins `0–49` + CJK built-ins, multi-section codes & section colors, `POST /v1/format/preview`, and explicit XLSX import `date_mode` (`native` / `serial`) |
-| **v13** *(current)* | Native error-literal cells (`cells.kind = "error"`, all 9 canonical Excel error literals), extended workbook/sheet-scoped range & expression/`LAMBDA` defined names (`MAX_NAMES = 1,024`), native Excel sheet tables (`sheet_table`, up to `256`) with ECMA-376 structured references, sheet/table `auto_filter`, and `CALCULATION_VERSION = 10` |
+| **1** | Typed cells, formulas, cell styles, sheets, operation receipts |
+| **2** | Native ISO `date`, `time`, and `datetime` values |
+| **3** | Declared lists and portable view settings |
+| **4** | Structured tables, constraints, relationships, indexes, and saved query definitions |
+| **5** | Stored Python modules and typed macro declarations |
+| **6** | Workbook Names and Python event rules |
+| **7** | Tracking for imported formulas DataHorizon cannot maintain |
+| **8** | Charts (6 types, sheet/table/query sources) |
+| **9** | Stored formula results, kept up to date between sessions |
+| **10** | Sheet layout: merged cells, row and column sizes, hidden rows and columns, frozen panes, hidden sheets, tab colors |
+| **11** | More cell styles (font sizes, underline and strike styles, pattern and gradient fills, 13 border line styles, per-edge border colors, diagonals, rotation, indent, shrink-to-fit) and default styles for whole rows and columns |
+| **12** | Custom Excel number formats |
+| **13** | Error values as cell inputs, extended defined names (sheet-scoped, expression, and `LAMBDA` names), Excel sheet tables with structured references, and AutoFilter |
 
-## Documented Size & Execution Budgets
+## Limits
 
-| Subsystem | Current Limit / Budget |
+### Machine-readable limits: `GET /v1/capabilities`
+
+A running service reports its limits and supported features at `GET /v1/capabilities`. That response is the authoritative source for scripts and integrations; the tables below describe the same values for this build. Key fields:
+
+| Capability field | Value | Meaning |
+| --- | --- | --- |
+| `format_version` / `supported_format_versions` / `new_file_format_version` | {{format_version}} / 1–{{format_version}} / {{new_file_format_version}} | Native format versions written, read, and used for new files |
+| `max_operation_cells` | 10,000 | Cells one ordinary operation can change |
+| `max_viewport_cells` | 4,096 | Cells one `range` read returns |
+| `max_clipboard_cells` | 10,000 | Cells one copy can read |
+| `max_request_bytes` | 4 MiB | Largest JSON request body |
+| `query_result_rows` / `query_result_values` / `query_spool_bytes` | 100,000 / 1,000,000 / 64 MiB | Largest SQL query result |
+| `max_bindings` | 16 | Python event rules per workbook |
+| `macro_worker_seconds` | 2 | Time budget for one macro run |
+| `max_names` | 1,024 | Defined names per workbook |
+| `max_sheet_tables` | 256 | Excel sheet tables per workbook |
+| `max_charts` | 64 | Charts per workbook |
+| `max_upload_bytes` | 48 MiB | Largest uploaded XLSX/ODS file |
+| `max_import_cells` / `max_export_cells` | 1,000,000 | Cells in one whole-workbook import or export |
+| `max_open_workbooks` / `max_open_handles` | 8 / 128 | Workbooks and handles one service keeps open |
+| `max_merges_per_sheet` / `max_merges_per_workbook` | 10,000 / 65,536 | Merged ranges |
+| `max_frozen_rows` / `max_frozen_columns` | 64 / 26 | Frozen panes |
+
+### Size and time limits
+
+| Area | Limit |
 | --- | --- |
-| **Single cell source (text or formula)** | Up to **64 KiB** UTF-8 |
-| **Formula parser** | Up to **1,024 tokens** and **128** syntax nesting depth |
-| **Formula evaluation** | Up to **4,194,304** stored cells read per formula; **8 MiB** one-at-a-time input budget; bounded by calling operation's time budget (`0.25 s` default read / `2 s` extended / background jobs) |
-| **v9+ stored calculation index** | Up to **140,000** linked formulas in memory (`CALCULATION_VERSION = 10`; deterministic overflow handling beyond 140k without stuck pending states) |
-| **Sheet geometry (v10)** | Up to **10,000 merges/sheet** (**65,536/workbook**), **16,384** RLE size/hidden ranges per axis, **64 × 26** frozen panes, **2,048** `dh_objects` rows (**16 MiB** aggregate) |
-| **Wider styles & `sheet_styles` (v11)** | Up to **4,096** distinct palette styles and **16,384** RLE style ranges per axis per sheet (**512 KiB** per object); **65,536** XLSX/ODS import style table entries; **64,000** distinct XLSX export `cellXfs` (measured under `10 s` and `256 MiB` RSS) |
-| **Custom number formats (v12)** | Up to **512** UTF-8 characters per format code (no C0 control chars); **63,999** distinct custom `<numFmt>` / **64,000** `cellXfs` XLSX round-trip verified under `20 s` and `256 MiB` RSS |
-| **Formula reach: names, sheet tables & AutoFilter (v13)** | Up to **1,024** defined names and **256** Excel sheet tables per workbook; **100,000**-row Excel tables and **1,000,000**-cell structural maintenance verified under `256 MiB` RSS |
-| **Clipboard (Copy / Cut / Paste)** | Up to **10,000 cells** and **4 MiB** JSON payload (3 MiB plain-text record paste) |
-| **CSV preview** | Up to **10,000 records**, **10,000 fields**, **3 MiB** raw/decoded UTF-8, **4 MiB** JSON payload |
-| **Inline JSON requests / responses** | **4 MiB** maximum payload (use staged upload/export jobs for whole-workbook XLSX/ODS) |
-| **Charts** | `64 × 48` px to `4096 × 4096` px; up to **64 charts** imported per workbook, **64 series** per chart, **1,000 slices** per pie chart, and **30 s** resolve/render job budget |
-| **Python workbook code** | Up to **16 modules**, **32 macros** per module, **32 parameters** per macro; **128 KiB** per module source, **256 KiB** serialized module, **2 MiB** total code metadata; **4,096 cells** per `ctx.values()` call |
-| **Relational table/query export** | Up to **10,000 values** (including headers) and **4 MiB** response in the initial relational export tier |
+| **Cell content** | Up to 64 KiB of UTF-8 text or formula per cell |
+| **Formulas** | Up to 1,024 tokens and 128 levels of nesting; one formula can read up to 4,194,304 stored cells |
+| **Sheet layout** | Up to 10,000 merges per sheet (65,536 per workbook); up to 64 frozen rows and 26 frozen columns |
+| **Cell styles** | Up to 4,096 distinct styles and 16,384 row or column style ranges per sheet; XLSX export of up to 64,000 distinct cell formats |
+| **Custom number formats** | Up to 512 characters per format code |
+| **Defined names and sheet tables** | Up to 1,024 defined names and 256 Excel sheet tables per workbook |
+| **Clipboard** | Up to 10,000 cells and 4 MiB per copy or paste (3 MiB for pasted plain text) |
+| **CSV import** | Up to 10,000 records **and** 10,000 cells in total (1,000 records × 11 fields is rejected); 3 MiB of text; 64 KiB per cell |
+| **XLSX / ODS import and export** | Files up to 48 MiB to upload; up to 1,000,000 cells per whole-workbook import or export; whole-workbook export reads native files up to 2 GiB |
+| **Charts** | 64 charts per **workbook** (not per import); 64 series per chart; 1,000 slices per pie chart; 64 × 48 to 4,096 × 4,096 pixels; 30 seconds to resolve or render |
+| **Python code** | Up to 16 modules, 32 macros per module, 32 parameters per macro, 128 KiB of source per module, 2 MiB of code in total; 16 event rules; 2 seconds per macro or rule run; 128 KiB of macro arguments; 4,096 cells per `ctx.values()` call |
+| **SQL queries** | SQL text up to 64 KiB; up to 64 `:name` parameters; results up to 100,000 rows, 1,000,000 values, and a 64 MiB result spool |
+| **Table and query export** | Up to 10,000 values (including headers) and 4 MiB per export |
+| **Save a copy** | The whole copy and its validation must finish within 5 seconds, or it fails with `TIMEOUT`. Copy large closed workbooks with your file manager instead. |
+| **Inline JSON requests** | 4 MiB per request; use the staged upload and export jobs for whole XLSX/ODS workbooks |
 
-## Feature & Interchange Matrix
+## Interchange Feature Matrix
 
 | Feature | Native `.dhwb` | XLSX | ODS | CSV |
 | --- | --- | --- | --- | --- |
-| **495 Excel worksheet functions** | Full | Full (`_xlfn.` mapped) | Mapped (`COM.MICROSOFT.*` / OpenFormula) | Values only |
-| **37 unimplemented Excel functions** | Preserved verbatim (`#NAME?` if evaluated) | Preserved with `_xlfn.`; `mixed` keeps cached value | Preserved / cached by mode | Values only |
-| **Dynamic Arrays & `LET`/`LAMBDA`** | Session overlay (evaluated fresh, unstorable on disk) | `_xlfn.` formula export | Mapped where supported; reported otherwise | Values only |
-| **Defined names, Excel sheet tables, AutoFilter & error literals (v13)** | Full (`1,024` names, `256` tables, structured refs, 9 error literals) | Full round-trip (`<definedNames>`, `xl/tables/table*.xml`, `<autoFilter>`, `t="e"`) | Full round-trip (`<table:named-expressions>`, `<table:database-ranges>`, structured refs translated to A1) | Values only |
-| **Custom number formats & `date_mode` (v12)** | Full (built-ins `0–49` + custom codes + section colors) | Full round-trip (`numFmtId` built-ins & `>= 164`; `native`/`serial` date mode) | Full ODF 1.3 `<number:*-style>` round-trip | Omitted |
-| **Wider cell styles & row/col defaults (v11)** | Full | Full round-trip (theme/indexed RGB resolved, named styles flattened) | Full ODF 1.3 equivalents (patterns/dash-dot approximations reported) | Omitted |
-| **Sheet geometry (merges, sizes, hidden, frozen, tab colors, v10)** | Full | Full round-trip | Full round-trip | Omitted |
-| **Charts (sheet ranges)** | Full (6 types) | Native DrawingML | Native ODS chart object | Omitted |
-| **Charts (table / query sources)** | Full | Skipped (`chart.skipped`) | Skipped (`chart.skipped`) | Omitted |
-| **Structured SQLite tables, relationships & SQL views** | Full | Omitted & reported | Omitted & reported | Omitted |
-| **Python modules, macros & event bindings** | Full (inert until approved) | Omitted & reported | Omitted & reported | Omitted |
+| **{{count:functions}} implemented worksheet functions** | Full | Full (`_xlfn.` names mapped) | Mapped (`COM.MICROSOFT.*` / OpenFormula) | Values only |
+| **{{count:unmatched_functions}} Excel functions not implemented yet** | Kept as written (`#NAME?` when calculated) | Kept with `_xlfn.`; `mixed` import keeps Excel's last value | Kept or replaced by the last value, depending on the import mode | Values only |
+| **Dynamic arrays and `LET` / `LAMBDA`** | Calculated each session; results are not stored in the file | Exported as `_xlfn.` formulas | Mapped where supported; otherwise reported | Values only |
+| **Defined names, Excel sheet tables, AutoFilter, error values** | Full (1,024 names, 256 tables) | Full round-trip | Full round-trip (structured references become A1 references) | Values only |
+| **Custom number formats and serial date import** | Full | Full round-trip (`native` or `serial` date import) | Full round-trip | Omitted |
+| **Cell styles and row/column default styles** | Full | Full round-trip (theme colors resolved, named styles flattened) | Full round-trip (some patterns and dash styles approximated and reported) | Omitted |
+| **Sheet layout (merges, sizes, hidden rows/columns, frozen panes, tab colors)** | Full | Full round-trip | Full round-trip | Omitted |
+| **Charts from sheet ranges** | Full (6 types) | Native Excel chart | Native ODS chart | Omitted |
+| **Charts from tables or queries** | Full | Skipped and reported | Skipped and reported | Omitted |
+| **Structured tables, relationships, saved query definitions** | Full | Omitted and reported | Omitted and reported | Omitted |
+| **Python modules, macros, and event rules** | Full (inactive until approved) | Omitted and reported | Omitted and reported | Omitted |
 
-## Explicit Preview Caveats & Open Roadmap
+## Known Differences and Preview Caveats
 
-- **Excel calendar & UTC clock:** DataHorizon uses the real Gregorian calendar (serial 60 / `1900-02-29` returns `#NUM!`; exact parity with Excel for all dates ≥ `1900-03-01`) and a UTC snapshot clock for `TODAY()` / `NOW()`. Both `1900` and `1904` XLSX workbook date epochs are handled during import.
-- **Locale-invariant parsing:** Formula functions (`DATEVALUE`, `TIMEVALUE`, `VALUE`, `DOLLAR`, `TEXT`) use invariant English / UTF-8 formatting rather than sniffing host OS locales.
-- **Not yet in this preview:** Cell comments/notes and hyperlinks, data validation rules, conditional formatting, legacy CSE / Microsoft 365 dynamic-array interchange (`cm` metadata), custom Python worksheet functions (UDFs), managed SQL write statements (`INSERT`/`UPDATE`/`DELETE` via SQL), opt-in network binding (TLS/mTLS), multi-user concurrent editing, and signed cross-platform release installers.
+- **Formula semantics:** Some operators and comparisons behave differently from Excel (operator precedence, case-sensitive `=`, and blank or mixed-type comparisons). See [Differences from Excel](@root/guide/spreadsheets/formulas-and-calculation.html#differences-from-excel).
+- **Calendar and clock:** DataHorizon uses the real Gregorian calendar, so serial 60 (`1900-02-29`, which Excel treats as a valid date) returns `#NUM!`; results match Excel for dates from `1900-03-01` on. `TODAY()` and `NOW()` use UTC. XLSX files that use the `1904` date system import correctly.
+- **No locale guessing:** `DATEVALUE`, `TIMEVALUE`, `VALUE`, `DOLLAR`, and `TEXT` use invariant English formatting rather than your operating system's locale.
+
+### Not supported
+
+These features are not available in this preview:
+
+- **Printing and page setup** (print areas, headers and footers, page breaks, print preview). Export to XLSX or ODS and print from another application.
+- Cell comments and notes, and hyperlinks.
+- Data validation rules and conditional formatting. Imported files that use them are reported in the Conversion Report.
+- Legacy array (CSE) formulas and Microsoft 365 dynamic-array metadata in XLSX interchange.
+- Custom Python worksheet functions (UDFs).
+- Writing data with SQL through DataHorizon (`INSERT`, `UPDATE`, `DELETE`); managed SQL is read-only. [Direct SQLite access](@root/guide/interop/direct-sqlite-access.html) can write, without DataHorizon's rules.
+- Network access from other computers (TLS, mTLS, password authentication), several people editing at once over a network, and signed installers.
+
+## Technical Details
+
+This section describes how DataHorizon stores calculation results. You do not need it for everyday work.
+
+- **Stored results (format version 9 and later):** Formula results are stored in derived tables whose names start with `dh_calc_`, together with calculation version {{calculation_version}}. When a workbook is opened or refreshed, DataHorizon compares 64-row SHA-256 digests of the stored inputs, and a `sheets_digest` that covers sheets, defined names, and Excel sheet tables, with the stored values. Results whose inputs changed, for example through a direct SQLite edit, are marked out of date and recalculated. Python rules skipped by the external edit are not run.
+- **Background calculation:** A background worker recalculates out-of-date results and stores them. The calculation index tracks up to 140,000 linked formulas; formulas beyond that are calculated for the session when needed instead of being stored, and the calculation status reports `index_cap_reached`.
+- **Session-only results:** Results that cannot be stored, such as dynamic arrays, `LET` / `LAMBDA`, formulas that exceed a time budget, and values over the 8 MiB result cache, are calculated for the current session only.
+- **Read-only opens of older files:** Opening a version 1–8 workbook read-only uses a private temporary calculation store that is deleted when the workbook closes, so the file is not changed.
+- **Layout and style storage:** Row and column sizes, hidden ranges, and default styles are stored as run-length ranges in `dh_objects`, which is limited to 2,048 rows and 16 MiB in total per workbook.
