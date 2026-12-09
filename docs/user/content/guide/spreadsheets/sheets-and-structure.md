@@ -30,7 +30,7 @@ When you insert, delete, rename, or duplicate sheets, rows, or columns:
 2. Range endpoints expand when rows/columns are inserted inside the range and contract when interior members are deleted.
 3. References pointing directly to deleted rows, columns, or sheets become `#REF!` and are reported with exact coordinates in the **Issues** dock.
 4. **Merged cells, sheet geometry & row/column default styles** (`merges`, `presentation` row/column sizes & hidden spans, and `sheet_styles`) shift, expand, or contract automatically alongside the cells—on both bounded edits and large background structural jobs.
-5. **Workbook Names** and **Chart range sources** update automatically. (Remember: raw cell address strings inside Python code such as `"'Supplies'!B3"` are **not** rewritten—use Workbook Names in Python code if you want references to follow structural moves!)
+5. **Excel sheet tables, AutoFilter ranges, defined names & chart range sources** update automatically—including atomic rewriting of ECMA-376 structured references when tables or columns are renamed or shifted, even across 1,000,000-cell background structural jobs. (Remember: raw cell address strings inside Python code such as `"'Supplies'!B3"` are **not** rewritten—use Workbook Names in Python code if you want references to follow structural moves!)
 
 ## Large Structural Edits (Background Execution)
 

@@ -1,14 +1,17 @@
-name: Deploy User Documentation
+name: Deploy Documentation
 
 on:
   push:
     branches: [main]
     paths:
       - 'docs/user/**'
+      - 'docs/dev/**'
       - 'tools/build_docs.py'
+      - 'tools/build_dev_docs.py'
       - 'tests/test_docs_build.py'
       - 'service/datahorizon/**'
-      - 'desktop/icons/png/**'
+      - 'desktop/**'
+      - 'CMakeLists.txt'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -29,12 +32,16 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Install Doxygen and Graphviz
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen graphviz
       - name: Verify documentation tests
         env:
           PYTHONPATH: service
         run: python -m unittest tests.test_docs_build -v
-      - name: Build static HTML documentation
-        run: python tools/build_docs.py --out build/docs
+      - name: Build static HTML user and Doxygen developer documentation
+        run: python tools/build_docs.py --out build/docs --with-dev-docs --strict-dev-docs
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact

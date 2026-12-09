@@ -12,10 +12,11 @@ python3 tools/build_docs.py
 
 By default, the static HTML site is written to `build/docs/` and automatically validated (checking for zero broken relative links, zero missing `#anchor` targets, zero missing images, and zero external CDN/script/font dependencies).
 
-Use `--out` to build into a custom deployment folder:
+Use `--out` to build into a custom deployment folder, and `--with-dev-docs` (requires Doxygen on `PATH`, plus optional Graphviz `dot`) to bundle the Doxygen Developer API site under `dev/`:
 
 ```sh
 python3 tools/build_docs.py --out dist/docs
+python3 tools/build_docs.py --out dist/docs --with-dev-docs
 ```
 
 ## Preview Locally
@@ -26,13 +27,13 @@ Serve the built site with Python's built-in HTTP server:
 python3 -m http.server --directory build/docs 8080
 ```
 
-Then open `http://127.0.0.1:8080/` in your browser. Because every link is strictly relative and the search index ships in both JSON and JS (`assets/search-index.js`), you can also open `build/docs/index.html` directly via `file://` for offline viewing.
+Then open `http://127.0.0.1:8080/` in your browser (and `/dev/` if built with `--with-dev-docs`). Because every link is strictly relative and the search index ships in both JSON and JS (`assets/search-index.js`), you can also open `build/docs/index.html` directly via `file://` for offline viewing.
 
 ## Hosting Online
 
 The generated `build/docs/` folder is a 100% self-contained static website:
 
-- **GitHub Pages:** Publish the contents of `build/docs/` to a `gh-pages` branch or deploy via a GitHub Actions Pages artifact. All links are relative, so both root domains (`https://docs.example.com/`) and project subpaths (`https://<user>.github.io/DataHorizon/`) work without configuration changes.
+- **GitHub Pages:** `.github/workflows/docs.yml` builds and publishes both the User Documentation (at `/`) and the Doxygen Developer API Documentation (at `/dev/`) on pushes to `main`. All links are relative, so both root domains (`https://docs.example.com/`) and project subpaths (`https://<user>.github.io/DataHorizon/`) work without configuration changes.
 - **Static Web Hosts / CDNs:** Upload `build/docs/` directly to Netlify, Cloudflare Pages, Amazon S3, Nginx, Apache, or Caddy.
 
 ## Refreshing Desktop Screenshots

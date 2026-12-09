@@ -1,4 +1,4 @@
-The DataHorizon CLI (`python3 -m datahorizon.cli`) exposes **42 subcommands** emitting structured JSON on `stdout`—designed equally for people at the terminal, shell scripts, CI pipelines, and AI agents.
+The DataHorizon CLI (`python3 -m datahorizon.cli`) exposes **48 subcommands** emitting structured JSON on `stdout`—designed equally for people at the terminal, shell scripts, CI pipelines, and AI agents.
 
 ## Two Operating Modes
 
@@ -53,6 +53,15 @@ PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb merge A1:C1 --cente
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-tab-color Sheet1 "#2563EB"
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set-sheet-styles column A:B --style-json '{"bold":true,"background":"#f1f5f9"}'
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-styles --sheet Sheet1
+
+# Preview a custom Excel number format without opening a workbook
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb format-preview --code '#,##0.00;[Red](#,##0.00)' --value -1234.5
+
+# Define a native Excel sheet table, AutoFilter, and inspect stored calculation status
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:D10
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb auto-filter-set A1:D10 --sheet Sheet1
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb calculation status
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb calculation wait --timeout 5
 
 # Reconcile an operation receipt by ID
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb outcome <operation-uuid>

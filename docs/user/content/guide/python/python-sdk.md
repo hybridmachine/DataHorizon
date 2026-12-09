@@ -28,17 +28,18 @@ with client.open("/tmp/example.dhwb") as book:
     print(book.info["state"])
 ```
 
-## Key `WorkbookClient` Capabilities
+## Key `WorkbookClient` & `Client` Capabilities
 
 | Area | Representative Methods |
 | --- | --- |
-| **Cells & Edits** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `find()`, `trace()`, `summary()`, `navigate()` |
-| **Geometry & Styles** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()` |
-| **Tables & Relationships** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `create_relationship()`, `inspect_relationships()`, `create_index()` |
+| **Cells, Edits & Calculation** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `calculation_status()`, `wait_for_calculation()`, `find()`, `trace()`, `summary()`, `navigate()` |
+| **Geometry, Styles & Formats** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()`, `Client.preview_number_format()` |
+| **Excel Sheet Tables & AutoFilter** | `sheet_tables()`, `save_sheet_table()`, `delete_sheet_table()`, `set_auto_filter()`, `clear_auto_filter()` |
+| **Structured Tables & Relationships** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `create_relationship()`, `inspect_relationships()`, `create_index()` |
 | **SQL Queries & Views** | `run_query()`, `preview_query()`, `save_query()`, `query_definition()`, `run_saved_query()`, `export_query()` |
 | **Charts** | `charts()`, `suggest_chart()`, `create_chart()`, `update_chart()`, `delete_chart()`, `resolve_chart()`, `render_chart()` |
-| **Python Code, Names & Macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()`, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |
-| **Interchange & Jobs** | `import_staged()`, `import_prepared()`, `export_spreadsheet()`, `export_spreadsheet_file()`, `create_job()`, `operation_job()`, `outcome()`, `cancel_operation()` |
+| **Python Code, Names & Macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()` *(workbook/sheet scope, range/expression/`LAMBDA`)*, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |
+| **Interchange & Jobs** | `Client.prepare_spreadsheet()` / `prepare_spreadsheet_file()` *(with `date_mode`)*, `import_staged()`, `import_prepared()`, `export_spreadsheet()`, `export_spreadsheet_file()`, `create_job()`, `operation_job()`, `outcome()`, `cancel_operation()` |
 
 ## Approving & Running Workbook Macros
 

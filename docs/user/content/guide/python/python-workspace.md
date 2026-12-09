@@ -54,7 +54,7 @@ Inside any macro or event handler, `ctx` operates directly in the parent SQLite 
 ## Pick From Sheet & Workbook Names
 
 - **Pick from sheet:** Place your cursor inside the Python editor and click **Pick from sheet**. Both windows show an amber banner (`Picking a reference for Python · Esc to cancel`). Click any cell or drag any range on the sheet to insert its quoted address—or its matching **Workbook Name** automatically if one matches that exact rectangle.
-- **Workbook Names:** Open the **Names** panel (or **Formulas → Name Manager**) to define, rename, or delete friendly names pointing to single cells or ranges. Names resolve in Python `ctx.*`, event binding scopes, and the grid Address Box. *(Note: names are not yet supported inside worksheet formulas in this preview.)*
+- **Workbook Names:** Open the **Names** panel (or **Formulas → Name Manager**) to define, rename, or delete up to 1,024 workbook- or sheet-scoped names pointing to cells, ranges, expressions, or callable `LAMBDA` formulas. Defined names resolve in **worksheet formulas**, Python `ctx.*`, event binding scopes, and the grid Address Box.
 
 ## Review & Approve, Then Run
 

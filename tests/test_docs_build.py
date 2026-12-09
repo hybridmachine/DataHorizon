@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -17,9 +18,10 @@ for p in (str(TOOLS_DIR), str(SERVICE_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import build_dev_docs  # noqa: E402
 import build_docs  # noqa: E402
 from datahorizon.functions import function_catalog  # noqa: E402
-from datahorizon.service import openapi  # noqa: E402
+from datahorizon.service import CAPABILITIES, openapi  # noqa: E402
 
 
 class DocsBuildTests(unittest.TestCase):
@@ -37,21 +39,39 @@ class DocsBuildTests(unittest.TestCase):
             for sample in ("SUM", "XLOOKUP", "LAMBDA", "LET", "STDEV.S", "FILTER", "GROUPBY"):
                 self.assertIn(f'id="fn-{build_docs.slugify(sample)}"', fn_html)
 
-            # Verify live CLI subcommand extraction matches cli.py and accurate flag descriptions
+            # Verify live CLI subcommand extraction matches cli.py, groups, and documented counts
             _, cli_cmds = build_docs.extract_cli_spec()
-            self.assertGreaterEqual(len(cli_cmds), 30)
+            self.assertGreaterEqual(len(cli_cmds), 48)
             cli_html = (out_dir / "reference" / "cli-reference.html").read_text(encoding="utf-8")
-            for cmd in ("create", "apply", "charts", "query", "import-spreadsheet", "direct-sql"):
+            for cmd in ("create", "apply", "charts", "query", "import-spreadsheet", "direct-sql",
+                        "format-preview", "sheet-tables", "sheet-table-save", "auto-filter-set", "calculation"):
                 self.assertIn(f'id="cli-{cmd}"', cli_html)
+            self.assertEqual(build_docs._cli_group("format-preview"), "Geometry & Styles")
+            self.assertEqual(build_docs._cli_group("sheet-table-save"), "Sheet Tables & AutoFilter")
+            self.assertEqual(build_docs._cli_group("auto-filter-set"), "Sheet Tables & AutoFilter")
+            self.assertEqual(build_docs._cli_group("calculation"), "Workbooks & Cells")
+            self.assertIn("--no-header-row", cli_html)
             self.assertNotIn("<code>--readonly</code></td><td>Positional workbook file path", cli_html)
             self.assertIn("datahorizon.cli WORKBOOK macro module name --fingerprint", cli_html)
 
-            # Verify live OpenAPI routes rendered
+            # Verify documented CLI count and format version stay in sync with live code
+            index_html = (out_dir / "index.html").read_text(encoding="utf-8")
+            cli_guide_html = (out_dir / "guide" / "interop" / "cli-guide.html").read_text(encoding="utf-8")
+            compat_html = (out_dir / "reference" / "compatibility-and-limits.html").read_text(encoding="utf-8")
+            self.assertIn(f"All {len(cli_cmds)} subcommands", index_html)
+            self.assertIn(f"<strong>{len(cli_cmds)} subcommands</strong>", cli_guide_html)
+            self.assertIn(f"v{CAPABILITIES['format_version']}", compat_html)
+
+            # Verify live OpenAPI routes rendered and categorized cleanly
             spec = openapi()
             api_html = (out_dir / "reference" / "rest-api-reference.html").read_text(encoding="utf-8")
             self.assertIn("/v1/functions", api_html)
             self.assertIn("/v1/workbooks/{workbook}/operations", api_html)
-            self.assertGreaterEqual(len(spec["paths"]), 80)
+            self.assertIn("/v1/format/preview", api_html)
+            self.assertIn("/v1/workbooks/{workbook}/sheet-tables", api_html)
+            self.assertEqual(build_docs._api_domain("/v1/format/preview"), "Cells & Operations")
+            self.assertEqual(build_docs._api_domain("/v1/workbooks/{workbook}/sheet-tables"), "Cells & Operations")
+            self.assertGreaterEqual(len(spec["paths"]), 90)
 
             # Verify no corrupted &#x27; shell comment spans in any generated HTML page
             for html_file in out_dir.rglob("*.html"):
@@ -108,6 +128,53 @@ class DocsBuildTests(unittest.TestCase):
             (root / "b.html").write_text('<!DOCTYPE html><h1 id="real">B</h1>', encoding="utf-8")
             errs = build_docs.validate_site(root)
             self.assertTrue(any("broken anchor b.html#does-not-exist" in e for e in errs), errs)
+
+    def test_bundling_dev_docs_links_and_validates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_dev = tmp_path / "doxygen-html"
+            fake_dev.mkdir()
+            # Mirror Doxygen's search-widget javascript: href to verify validate_site skips internal Doxygen HTML
+            (fake_dev / "index.html").write_text(
+                '<!DOCTYPE html><html><body>'
+                '<a id="MSearchClose" href="javascript:searchBox.CloseResultsWindow()">x</a>'
+                '<h1>DataHorizon Developer API</h1></body></html>',
+                encoding="utf-8",
+            )
+            out_dir = tmp_path / "site"
+            result = build_docs.build_site(out_dir, validate=True, dev_docs_dir=fake_dev)
+            self.assertEqual(result["errors"], [], f"Validation errors with dev docs: {result['errors']}")
+            self.assertTrue(result["has_dev_docs"])
+            self.assertTrue((out_dir / "dev" / "index.html").is_file())
+
+            index_html = (out_dir / "index.html").read_text(encoding="utf-8")
+            nested_html = (out_dir / "reference" / "cli-reference.html").read_text(encoding="utf-8")
+            self.assertIn('href="./dev/index.html"', index_html)
+            self.assertIn("Developer API Reference", index_html)
+            self.assertIn('href="../dev/index.html"', nested_html)
+
+    def test_render_doxyfile_substitutes_all_cmake_variables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rendered = build_dev_docs.render_doxyfile(Path(tmp), dot_executable=None)
+            for placeholder in (
+                "@PROJECT_VERSION@",
+                "@CMAKE_CURRENT_SOURCE_DIR@",
+                "@CMAKE_CURRENT_BINARY_DIR@",
+                "@DATAHORIZON_HAVE_DOT@",
+                "@DATAHORIZON_DOT_PATH@",
+            ):
+                self.assertNotIn(placeholder, rendered)
+            self.assertIn(f'PROJECT_NUMBER         = "{build_dev_docs.read_project_version()}"', rendered)
+            self.assertIn("HAVE_DOT               = NO", rendered)
+
+    @unittest.skipUnless(shutil.which("doxygen"), "doxygen not installed on PATH")
+    def test_doxygen_builds_cleanly_with_zero_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "dev-html"
+            res = build_dev_docs.build_dev_docs(out_dir, strict=True)
+            self.assertEqual(res["warnings"], [])
+            self.assertGreater(res["html_files"], 100)
+            self.assertTrue((out_dir / "index.html").is_file())
 
 
 if __name__ == "__main__":

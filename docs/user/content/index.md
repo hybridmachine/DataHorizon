@@ -26,7 +26,7 @@
   <a class="feature-card" href="@root/guide/spreadsheets/formulas-and-calculation.html">
     <span class="card-tag tag-emerald">Spreadsheets &amp; Formulas</span>
     <h3>Familiar Grid + 495 Excel Functions</h3>
-    <p>Typed cells, clickable formula references, inline Function Helper, Dynamic Arrays, <code>LET</code>/<code>LAMBDA</code>, charts, sheet geometry, wider cell styles, and a native stored calculation engine.</p>
+    <p>Typed cells, clickable formula references, inline Function Helper, Dynamic Arrays, <code>LET</code>/<code>LAMBDA</code>, defined names, Excel tables &amp; structured references, AutoFilter, custom number formats, wider cell styles, sheet geometry, charts, and a native stored calculation engine.</p>
   </a>
   <a class="feature-card" href="@root/guide/relational/structured-tables.html">
     <span class="card-tag tag-sapphire">Tables &amp; SQL</span>
@@ -71,7 +71,7 @@
 ## Quick Reference Jumps
 
 <!-- raw-html -->
-<div class="card-grid">
+<div class="card-grid" data-ref-grid>
   <a class="feature-card" href="@root/reference/functions.html">
     <span class="card-tag tag-emerald">Auto-Generated</span>
     <h3>Formula Function Catalog (495)</h3>
@@ -80,12 +80,13 @@
   <a class="feature-card" href="@root/reference/cli-reference.html">
     <span class="card-tag tag-petrol">Auto-Generated</span>
     <h3>CLI Command Reference</h3>
-    <p>All 42 subcommands for managed file mode, attached service mode, geometry &amp; styles, JSON bulk scripting, charts, tables, and <code>direct-sql</code>.</p>
+    <p>All 48 subcommands for managed file mode, attached service mode, geometry &amp; styles, sheet tables &amp; AutoFilter, custom format previews, JSON bulk scripting, charts, tables, and <code>direct-sql</code>.</p>
   </a>
   <a class="feature-card" href="@root/reference/rest-api-reference.html">
     <span class="card-tag tag-violet">Auto-Generated</span>
     <h3>REST API Reference</h3>
     <p>Static reference generated straight from DataHorizon's OpenAPI 3.0 specification, complementing the live <code>/docs</code> explorer.</p>
   </a>
+<!-- dev-docs-card -->
 </div>
 <!-- /raw-html -->

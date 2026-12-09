@@ -14,18 +14,46 @@ the **Python 3 service, engine, SDK, and CLI** (`service/datahorizon/`).
 
 ## Generating the docs
 
+### Standalone (no Qt 6 or CMake required)
+
+Requires **Python 3.11+** and **Doxygen 1.9.3+** on `PATH` (Graphviz `dot` is
+detected automatically):
+
+```sh
+python3 tools/build_dev_docs.py --strict
+```
+
+To build the combined User Documentation + Doxygen Developer API site (matching
+what is published to GitHub Pages, with Doxygen at `/dev/`):
+
+```sh
+python3 tools/build_docs.py --out build/docs --with-dev-docs --strict-dev-docs
+```
+
+### Via CMake
+
 Configure CMake as usual, then build the `dev-docs` target:
 
 ```sh
 cmake --build build --target dev-docs
 ```
 
-The generated site is written to `build/dev-docs/html/index.html` (gitignored),
-and any Doxygen warnings are written to `build/dev-docs-warnings.log`.
+The standalone and CMake builds write the HTML site to
+`build/dev-docs/html/index.html` (gitignored); CMake writes any Doxygen
+warnings to `build/dev-docs-warnings.log`.
 
 - **Windows (PowerShell):** `Start-Process .\build\dev-docs\html\index.html`
 - **macOS:** `open build/dev-docs/html/index.html`
 - **Linux:** `xdg-open build/dev-docs/html/index.html`
+
+## GitHub Pages Publishing
+
+`.github/workflows/docs.yml` installs Doxygen and Graphviz on Ubuntu, runs
+`tools/build_docs.py --out build/docs --with-dev-docs --strict-dev-docs`, and
+publishes the combined static site to GitHub Pages:
+
+- **User documentation:** `/`
+- **Developer API documentation (Doxygen):** `/dev/`
 
 ## Writing doc comments
 

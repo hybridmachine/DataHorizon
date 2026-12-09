@@ -9,6 +9,7 @@ DataHorizon keeps your **stored cell value types** explicit and separate from di
 | **Percent entry** | Type a number with a trailing `%` (e.g. `12.5%`) | Stored numerically as the fraction (`0.125`) with percentage presentation (`12.50%`), preserving full precision in formulas. |
 | **Boolean** | Type `TRUE` or `FALSE` | Stored as native Boolean; distinct from numbers `1`/`0` in strict comparisons. |
 | **Date / Time / Datetime** | Choose **Edit → Enter date/time…** (or CLI `--kind date\|time\|datetime`) | Explicit ISO values (`YYYY-MM-DD`, `HH:MM:SS[.ffffff]`, `YYYY-MM-DDTHH:MM:SS[.ffffff]`, no timezone offset). Ordinary typing keeps date-looking strings as Text. |
+| **Error literal** | Enter a canonical Excel error literal (`#DIV/0!`, `#N/A`, `#NAME?`, `#NULL!`, `#NUM!`, `#REF!`, `#VALUE!`, `#SPILL!`, `#CALC!`) or CLI `--kind error` | Stored natively as `kind = "error"` (native format v13), propagates through formulas like Excel error values, and displays contextual tooltips/status hints in the grid. |
 | **Formula** | Start with `=` (e.g. `=SUM(D2:D4)`) | Preserves editable formula source (up to 64 KiB) alongside evaluated value. |
 | **Blank vs. Empty Text vs. NULL** | Clear a cell for absent/blank; enter explicit `""` for empty text; set `NULL` via API/tables | Stored distinctly so relational workflows and `ISBLANK` behave predictably. |
 

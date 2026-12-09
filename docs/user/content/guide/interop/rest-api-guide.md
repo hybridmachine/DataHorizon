@@ -20,11 +20,11 @@ Send `Authorization: Bearer <token>` on every `/v1/*` request.
 ## Core Request Lifecycle
 
 1. **Open a workbook handle:** `POST /v1/open` with `{"path": "/tmp/demo.dhwb", "create": true}`. Returns a handle ID (`workbook`), current `state` token, sheet list, and metadata.
-2. **Read cells or metadata:** `POST /v1/workbooks/{workbook}/range` (returning sparse cells with `effective_style` and viewport-scoped `sheet_styles`), `POST /v1/workbooks/{workbook}/merges`, `POST /v1/workbooks/{workbook}/sheet-styles`, `GET /v1/workbooks/{workbook}`, `GET /v1/functions`, `GET /v1/workbooks/{workbook}/tables`, `GET /v1/workbooks/{workbook}/charts`.
+2. **Read cells, calculation status, or metadata:** `POST /v1/workbooks/{workbook}/range` (returning sparse cells with `effective_style`, viewport-scoped `sheet_styles`, and `calculation_generation`), `GET /v1/workbooks/{workbook}/calculation/status`, `POST /v1/workbooks/{workbook}/calculation/wait`, `POST /v1/workbooks/{workbook}/merges`, `POST /v1/workbooks/{workbook}/sheet-styles`, `POST /v1/workbooks/{workbook}/sheet-tables`, `POST /v1/workbooks/{workbook}/names`, `POST /v1/format/preview` (stateless custom number format preview), `GET /v1/workbooks/{workbook}`, `GET /v1/functions`, `POST /v1/workbooks/{workbook}/tables`, and `POST /v1/workbooks/{workbook}/charts`.
 3. **Commit mutations with optimistic concurrency:** `POST /v1/workbooks/{workbook}/operations` with:
    - `operation_id` — caller-generated UUID (used for durable receipt lookup and idempotent reconciliation),
    - `expected_state` — the latest reviewed `state` token (prevents blind overwrites if another client modified the workbook), and
-   - `action` + action-specific payload (`edit`, `sheet_styles_set`, `merge_cells`, `unmerge_cells`, `sheet_properties_set`, `rows_insert`, `chart_create`, `table_insert`, `macro_run`, `undo`, `redo`, etc.).
+   - `action` + action-specific payload (`edit`, `sheet_styles_set`, `merge_cells`, `unmerge_cells`, `sheet_properties_set`, `name_save`, `sheet_table_save`, `sheet_table_delete`, `auto_filter_set`, `auto_filter_clear`, `rows_insert`, `chart_create`, `table_insert`, `macro_run`, `undo`, `redo`, etc.).
 4. **Close handle:** `POST /v1/workbooks/{workbook}/close` releases the server-side handle cleanly without terminating an independent service.
 
 ```sh

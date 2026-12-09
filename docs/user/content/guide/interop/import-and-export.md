@@ -15,7 +15,10 @@ DataHorizon detects the format from the filename extension automatically and sho
    - **Formulas where possible, values otherwise (`mixed`, default):** Keeps every formula DataHorizon can evaluate (all 495 implemented functions) and substitutes Excel's cached value for unsupported functions while preserving the formula report.
    - **Keep every formula (`formulas`):** Preserves all formulas verbatim (even the 37 unimplemented Excel functions, restoring `_xlfn.` prefixes on re-export).
    - **Values only (`values`):** Imports evaluated values without formulas.
-3. **Review the Conversion Report:** Grouped by severity (*formulas kept but not calculated*, *left out*, *approximated*, *converted*) with exact sheet names and cell counts—click **Apply** once reviewed, or **Cancel** to release staged uploads cleanly without touching the workbook.
+3. **Choose XLSX serial date mode (`date_mode`, XLSX only):**
+   - **Native ISO dates (`native`, default):** Converts date/time-formatted Excel serial numbers (respecting both `1900` and `1904` workbook date epochs and row/column default date formats) into native DataHorizon `date`, `time`, and `datetime` cells while leaving elapsed durations (`[h]:mm:ss`) numeric.
+   - **Numeric serials (`serial`):** Keeps raw Excel serial numbers with their number-format codes intact.
+4. **Review the Conversion Report:** Grouped by severity (*formulas kept but not calculated*, *left out*, *approximated*, *converted*) with exact sheet names and cell counts—click **Apply** once reviewed, or **Cancel** to release staged uploads cleanly without touching the workbook.
 
 ### Strict CSV / TSV / TXT Review
 
@@ -39,18 +42,19 @@ Choose **File → Export…** and pick **XLSX**, **ODS**, or **CSV** from the Fo
 | Feature | Native `.dhwb` | XLSX / ODS | CSV |
 | --- | --- | --- | --- |
 | Typed values & leading zeros | Preserved | Preserved | Untyped text; NULL/empty/blank collapse to empty field |
-| Formulas (495 functions) | Preserved & calculated | Preserved (`_xlfn.` & OpenFormula mapped) | Evaluated values only |
-| Supported direct & row/column styles | Preserved (format v11) | Full v11 round-trip (theme/indexed RGB resolved, named styles flattened, patterns/gradients, 14 borders + colors + diagonals, row/col defaults, up to `64,000` styles; ODS approximations reported) | Omitted |
+| Formulas (495 functions) | Preserved & calculated | Preserved (`_xlfn.` & OpenFormula mapped; 3D spans, whole-row/col refs, array constants) | Evaluated values only |
+| Error literals, defined names, Excel sheet tables & AutoFilter | Preserved (format v13) | Full round-trip (`t="e"`, `<definedNames>`, `xl/tables/table*.xml`, `<autoFilter>`; ODS `<table:named-expressions>`, `<table:database-ranges>`, structured refs translated to A1) | Values only |
+| Supported direct styles, row/column defaults & custom number formats | Preserved (formats v11–v12) | Full round-trip (theme/indexed RGB resolved, named styles flattened, patterns/gradients, 14 borders + colors + diagonals, ECMA-376 built-ins `0–49` & custom `numFmtId >= 164`, ODF 1.3 `<number:*-style>`, up to `64,000` styles; approximations reported) | Omitted |
 | Sheet geometry (merges, row/col sizes, defaults, hidden rows/cols, frozen panes, hidden sheets, tab colors) | Preserved (format v10+) | Native XLSX & ODS round-trip | Omitted |
 | Sheet-range charts (6 types) | Preserved | Native DrawingML / ODS charts | Omitted |
 | Table/Query-sourced charts | Preserved | Skipped & listed in Conversion Report | Omitted |
-| Python modules, bindings, names, tables, SQL views, relationships | Preserved | Omitted & itemized in Conversion Report (never executed on import) | Omitted |
+| Python modules, bindings, structured SQLite tables, SQL views & relationships | Preserved | Omitted & itemized in Conversion Report (never executed on import) | Omitted |
 
 ## CLI Whole-Workbook Interchange
 
 ```sh
-# Import an Excel workbook with conversion report confirmation
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/report.dhwb import-spreadsheet input.xlsx --mode mixed
+# Import an Excel workbook with conversion report confirmation (and explicit date mode)
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/report.dhwb import-spreadsheet input.xlsx --mode mixed --date-mode native
 
 # Export the whole workbook back to XLSX or ODS
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/report.dhwb export-spreadsheet output.xlsx --overwrite
