@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS_USER_DIR = REPO_ROOT / "docs" / "user"
 DEFAULT_OUT_DIR = REPO_ROOT / "build" / "docs"
 
-# Volatile functions documented in v9 calculation store contract
+# Volatile functions documented in the v9+ calculation store contract
 VOLATILE_FUNCTIONS = frozenset({
     "CELL", "INDIRECT", "NOW", "OFFSET", "RAND",
     "RANDARRAY", "RANDBETWEEN", "SHEET", "SHEETS", "TODAY",
@@ -803,7 +803,7 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
             desc = a["help"] or ""
             if a.get("required"):
                 desc = (desc + " (required)").strip()
-            if a.get("default") is not None and a.get("action") != "store_true":
+            if a.get("default") is not None and a.get("action") not in ("store_true", "store_false", "append"):
                 desc = (desc + f" (default: {a['default']})").strip()
             arg_rows.append(f"<tr><td><code>{html.escape(label)}</code></td><td>{html.escape(desc)}</td></tr>")
 
@@ -1045,7 +1045,7 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
                 continue
             if not target.exists():
                 errors.append(f"{rel_f}: missing target {ref}")
-            elif target.suffix == ".html" and parts.fragment:
+            elif target.suffix == ".html" and parts.fragment and not target.is_relative_to(dev_root):
                 tcol = parsed.get(target)
                 if tcol is None or parts.fragment not in tcol.ids:
                     errors.append(f"{rel_f}: broken anchor {ref}")
@@ -1057,7 +1057,7 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
             target = (out_root / parts.path).resolve()
             if not target.exists():
                 errors.append(f"search-index: missing target {url}")
-            elif target.suffix == ".html" and parts.fragment:
+            elif target.suffix == ".html" and parts.fragment and not target.is_relative_to(dev_root):
                 tcol = parsed.get(target)
                 if tcol is None or parts.fragment not in tcol.ids:
                     errors.append(f"search-index: broken anchor {url}")
@@ -1077,19 +1077,24 @@ def build_site(
     content_dir = DOCS_USER_DIR / "content"
     svg_dir = DOCS_USER_DIR / "assets" / "svg"
 
+    out_resolved = out_dir.resolve()
     dev_src: Path | None = None
     if dev_docs_dir is not None:
         dev_src = dev_docs_dir.resolve()
         if not (dev_src / "index.html").is_file():
             raise FileNotFoundError(f"Doxygen HTML directory missing index.html: {dev_src}")
+        if dev_src == out_resolved or dev_src.is_relative_to(out_resolved) or out_resolved.is_relative_to(dev_src):
+            raise ValueError(
+                f"Doxygen source directory ({dev_src}) must not overlap output directory ({out_resolved})"
+            )
 
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if out_resolved.exists():
+        shutil.rmtree(out_resolved)
+    out_resolved.mkdir(parents=True, exist_ok=True)
 
     has_dev_docs = False
     if dev_src is not None:
-        shutil.copytree(dev_src, out_dir / "dev")
+        shutil.copytree(dev_src, out_resolved / "dev")
         has_dev_docs = True
 
     # Copy static assets (CSS, JS, images) + DataHorizon brand icons from desktop/icons/png
@@ -1372,24 +1377,30 @@ def main() -> int:
         help="Fail the build if Doxygen emits any warnings (used with --with-dev-docs)",
     )
     args = parser.parse_args()
+    if args.strict_dev_docs and not args.with_dev_docs:
+        parser.error("--strict-dev-docs requires --with-dev-docs")
 
-    if args.with_dev_docs:
-        import tempfile
-        tools_dir = str(Path(__file__).resolve().parent)
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        import build_dev_docs
+    try:
+        if args.with_dev_docs:
+            import tempfile
+            tools_dir = str(Path(__file__).resolve().parent)
+            if tools_dir not in sys.path:
+                sys.path.insert(0, tools_dir)
+            import build_dev_docs
 
-        with tempfile.TemporaryDirectory(prefix="datahorizon-dev-docs-") as tmp_dev:
-            dev_html = Path(tmp_dev) / "html"
-            dev_res = build_dev_docs.build_dev_docs(dev_html, strict=args.strict_dev_docs)
-            print(
-                f"Built Doxygen developer docs ({dev_res['html_files']} HTML files, "
-                f"dot={'yes' if dev_res['have_dot'] else 'no'}, warnings={len(dev_res['warnings'])})"
-            )
-            result = build_site(args.out, validate=not args.no_validate, dev_docs_dir=dev_html)
-    else:
-        result = build_site(args.out, validate=not args.no_validate, dev_docs_dir=args.dev_docs_dir)
+            with tempfile.TemporaryDirectory(prefix="datahorizon-dev-docs-") as tmp_dev:
+                dev_html = Path(tmp_dev) / "html"
+                dev_res = build_dev_docs.build_dev_docs(dev_html, strict=args.strict_dev_docs)
+                print(
+                    f"Built Doxygen developer docs ({dev_res['html_files']} HTML files, "
+                    f"dot={'yes' if dev_res['have_dot'] else 'no'}, warnings={len(dev_res['warnings'])})"
+                )
+                result = build_site(args.out, validate=not args.no_validate, dev_docs_dir=dev_html)
+        else:
+            result = build_site(args.out, validate=not args.no_validate, dev_docs_dir=args.dev_docs_dir)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     print(
         f"Built {result['pages_built']} HTML pages "

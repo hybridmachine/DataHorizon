@@ -57,9 +57,9 @@ PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-styles --shee
 # Preview a custom Excel number format without opening a workbook
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb format-preview --code '#,##0.00;[Red](#,##0.00)' --value -1234.5
 
-# Define a native Excel sheet table, AutoFilter, and inspect stored calculation status
+# Define a native Excel sheet table, a standalone AutoFilter on another range, and check stored calculation status
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:D10
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb auto-filter-set A1:D10 --sheet Sheet1
+PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb auto-filter-set F1:H10 --sheet Sheet1
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb calculation status
 PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb calculation wait --timeout 5
 

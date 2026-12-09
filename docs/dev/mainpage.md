@@ -99,6 +99,6 @@ graphs are enabled automatically.
 
 ## Related Documentation
 
-- **User documentation & Quick Start**: [DataHorizon User Documentation](../index.html) (`docs/user/README.md`, built with `python3 tools/build_docs.py`)
+- **User documentation & Quick Start**: [DataHorizon User Documentation](../index.html) *(available when served from GitHub Pages or a combined `tools/build_docs.py --with-dev-docs` site; source guide at `docs/user/README.md`)*
 - **Design specifications & plans**: `docs/design/README.md`
 - **Contributor & agent rules**: `AGENTS.md`

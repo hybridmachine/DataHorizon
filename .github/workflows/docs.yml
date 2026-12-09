@@ -13,6 +13,17 @@ on:
       - 'desktop/**'
       - 'CMakeLists.txt'
       - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/user/**'
+      - 'docs/dev/**'
+      - 'tools/build_docs.py'
+      - 'tools/build_dev_docs.py'
+      - 'tests/test_docs_build.py'
+      - 'service/datahorizon/**'
+      - 'desktop/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/docs.yml'
   workflow_dispatch:
 
 permissions:
@@ -21,8 +32,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: pages-${{ github.event_name == 'pull_request' && github.head_ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -40,16 +51,21 @@ jobs:
         env:
           PYTHONPATH: service
         run: python -m unittest tests.test_docs_build -v
-      - name: Build static HTML user and Doxygen developer documentation
-        run: python tools/build_docs.py --out build/docs --with-dev-docs --strict-dev-docs
+      - name: Build Doxygen developer documentation
+        run: python tools/build_dev_docs.py --out build/dev-docs/html --strict
+      - name: Build combined static HTML documentation
+        run: python tools/build_docs.py --out build/docs --dev-docs-dir build/dev-docs/html
       - name: Setup Pages
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: build/docs
 
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

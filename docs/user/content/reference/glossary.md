@@ -5,7 +5,7 @@ Clear definitions of core DataHorizon concepts used throughout the guides and re
 - **Activation key:** A cryptographic string formatted as `<workbook-UUID>:<SHA256>` that uniquely identifies a workbook together with the exact hash of all its stored Python modules, macro declarations, and event bindings. Approving this key permits the local service to execute that exact snapshot of workbook code for the current session.
 - **Command Band:** DataHorizon's compact, task-grouped top command surface (`Home`, `Insert`, `Formulas`, `Data`, `Python`, `View`, plus contextual `Chart Design` and `Table & SQL` tabs) with Expanded, Compact, and Focus/Auto-Hide density modes.
 - **Conversion Report:** A severity-grouped summary returned before applying an XLSX, ODS, or CSV import (and after exports) listing every converted, approximated, degraded, or omitted feature by sheet and cell count.
-- **Derived state:** Calculated formula values, dependency indexes, and caches (such as the v9 `dh_calc_*` tables) that can be invalidated and recomputed from stored inputs without losing user data.
+- **Derived state:** Calculated formula values, dependency indexes, and caches (such as the v9+ `dh_calc_*` tables) that can be invalidated and recomputed from stored inputs without losing user data.
 - **Direct SQLite access (Direct operation):** Opening and reading or editing a `.dhwb` file using an independent SQLite tool (`sqlite3`, DB Browser, Python's `sqlite3`, or CLI `direct-sql`) outside DataHorizon's managed engine. Direct edits never execute Python handlers and never trigger retrospective handler replay.
 
 ## E–M

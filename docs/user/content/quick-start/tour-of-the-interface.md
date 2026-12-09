@@ -19,9 +19,9 @@ Instead of a tall multi-tier ribbon, DataHorizon uses a compact, task-grouped **
 | Tab | Domain Accent | Key Commands |
 | --- | --- | --- |
 | **Home** | Emerald / Neutral | Clipboard (Copy, Cut, Paste Values/Formats), Format Painter, Font (Bold, Italic, Underline, Strikethrough), Borders & Fill, Alignment, Wrap & Merge/Unmerge, Number Formats (`$`, `%`, `.00`), Fill/Clear, Sort & Filter, Find, quick Chart & Python launchers |
-| **Insert** | Violet / Emerald | Insert Chart (`Alt+F1`), Insert Table (Excel sheet table), Table from Selection (SQLite), Insert Rows/Columns, Add Sheet, Define Name, Enter Date/Time |
+| **Insert** | Violet / Emerald | Insert Chart (`Alt+F1`), Table from Selection (SQLite), Insert Rows/Columns, Add Sheet, Define Name, Enter Date/Time |
 | **Formulas** | Emerald | Function Catalog (`fx`), AutoSum, Name Manager (range, expression & `LAMBDA` names), Pick Reference, Trace Precedents/Dependents, Recalculate Selection, Calc Jobs |
-| **Data** | Sapphire | AutoFilter, Sort & Filter List, Named List Views, Clear List View, Tables & Queries, Relationships, SQL Workbench, Import/Export (XLSX/ODS/CSV), Refresh Stored Data, Operation Jobs |
+| **Data** | Sapphire | Sort & Filter List, Named List Views, Clear List View, Tables & Queries, Relationships, SQL Workbench, Import/Export (XLSX/ODS/CSV), Refresh Stored Data, Operation Jobs |
 | **Python** | Amber | Python Workspace, Run Macro, Event Rules badge, Review & Approve (with live fingerprint status), Workbook Names, Receipts & Logs, Rule Issues |
 | **View** | Violet | Freeze Panes, Auto-Fit Columns, Show Hidden, Portable Views, Dock toggles (Workbook Navigator, Chart Panel, Issues), Band Density toggle |
 
@@ -38,7 +38,7 @@ Click the collapse chevron on the right of the Command Band (or press <kbd>⇧�
 3. **Focus / Auto-Hide** (header strip only; clicking any tab reveals commands transiently)
 
 > [!TIP]
-> The native OS menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) always remains available alongside the Command Band for full keyboard and screen-reader accessibility.
+> The native OS menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) and the <kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> Command Palette always remain available alongside the Command Band for full keyboard/screen-reader accessibility and menu-only actions such as **Insert → Table…** (Excel sheet tables) and **Data → AutoFilter**.
 
 ## 3. Workbook Navigator Dock
 

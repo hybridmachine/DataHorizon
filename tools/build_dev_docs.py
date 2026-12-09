@@ -84,10 +84,25 @@ def build_dev_docs(
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         warn_log = tmp_dir / "dev-docs-warnings.log"
-        warnings_text = warn_log.read_text(encoding="utf-8") if warn_log.exists() else ""
-        warning_lines = [line for line in warnings_text.splitlines() if line.strip()]
+        warnings_text = warn_log.read_text(encoding="utf-8", errors="replace") if warn_log.exists() else ""
+        warning_lines: list[str] = []
+        seen_warnings: set[str] = set()
+        for raw_line in warnings_text.splitlines():
+            line = raw_line.strip()
+            if line and line not in seen_warnings:
+                seen_warnings.add(line)
+                warning_lines.append(line)
+        # Doxygen emits configuration-file warnings (e.g. obsolete tags) to stderr
+        # before WARN_LOGFILE is opened; capture those too.
+        for raw_line in (proc.stderr or "").splitlines():
+            line = raw_line.strip()
+            if line and ("warning:" in line.lower() or "error:" in line.lower()) and line not in seen_warnings:
+                seen_warnings.add(line)
+                warning_lines.append(line)
 
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()

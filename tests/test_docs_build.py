@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -51,8 +53,12 @@ class DocsBuildTests(unittest.TestCase):
             self.assertEqual(build_docs._cli_group("auto-filter-set"), "Sheet Tables & AutoFilter")
             self.assertEqual(build_docs._cli_group("calculation"), "Workbooks & Cells")
             self.assertIn("--no-header-row", cli_html)
+            self.assertNotIn("(default: [])", cli_html)
             self.assertNotIn("<code>--readonly</code></td><td>Positional workbook file path", cli_html)
             self.assertIn("datahorizon.cli WORKBOOK macro module name --fingerprint", cli_html)
+            # Every CLI subcommand should belong to its intended group (only real job/receipt commands in Jobs & Recovery)
+            jobs_cmds = {c["name"] for c in cli_cmds if build_docs._cli_group(c["name"]) == "Jobs & Recovery"}
+            self.assertEqual(jobs_cmds, {"outcome", "operation-status", "cancel-operation", "job"})
 
             # Verify documented CLI count and format version stay in sync with live code
             index_html = (out_dir / "index.html").read_text(encoding="utf-8")
@@ -151,11 +157,35 @@ class DocsBuildTests(unittest.TestCase):
             nested_html = (out_dir / "reference" / "cli-reference.html").read_text(encoding="utf-8")
             self.assertIn('href="./dev/index.html"', index_html)
             self.assertIn("Developer API Reference", index_html)
+            self.assertIn('<div class="card-grid two-col">', index_html)
             self.assertIn('href="../dev/index.html"', nested_html)
+
+    def test_dev_docs_dir_validation_and_overlap_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            empty_dev = tmp_path / "empty-dev"
+            empty_dev.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                build_docs.build_site(tmp_path / "out", validate=True, dev_docs_dir=empty_dev)
+
+            # Nested dev_docs_dir inside out_dir must fail before rmtree deletes dev_docs_dir
+            parent_out = tmp_path / "build"
+            nested_dev = parent_out / "dev-docs" / "html"
+            nested_dev.mkdir(parents=True)
+            sentinel = nested_dev / "index.html"
+            sentinel.write_text("<!DOCTYPE html><h1>Dev</h1>", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_docs.build_site(parent_out, validate=True, dev_docs_dir=nested_dev)
+            self.assertTrue(sentinel.is_file(), "Overlapping dev_docs_dir must not be deleted")
+
+            # out_dir inside dev_docs_dir must also fail
+            with self.assertRaises(ValueError):
+                build_docs.build_site(nested_dev / "subout", validate=True, dev_docs_dir=nested_dev)
 
     def test_render_doxyfile_substitutes_all_cmake_variables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            rendered = build_dev_docs.render_doxyfile(Path(tmp), dot_executable=None)
+            tmp_path = Path(tmp)
+            rendered = build_dev_docs.render_doxyfile(tmp_path, dot_executable=None)
             for placeholder in (
                 "@PROJECT_VERSION@",
                 "@CMAKE_CURRENT_SOURCE_DIR@",
@@ -166,8 +196,34 @@ class DocsBuildTests(unittest.TestCase):
                 self.assertNotIn(placeholder, rendered)
             self.assertIn(f'PROJECT_NUMBER         = "{build_dev_docs.read_project_version()}"', rendered)
             self.assertIn("HAVE_DOT               = NO", rendered)
+            self.assertNotIn("HTML_TIMESTAMP", rendered)
+            self.assertNotIn("DOT_MULTI_TARGETS", rendered)
 
-    @unittest.skipUnless(shutil.which("doxygen"), "doxygen not installed on PATH")
+            fake_dot = tmp_path / "graphviz" / "bin" / "dot"
+            rendered_dot = build_dev_docs.render_doxyfile(tmp_path, dot_executable=str(fake_dot))
+            self.assertIn("HAVE_DOT               = YES", rendered_dot)
+            self.assertIn(f'DOT_PATH               = "{fake_dot.resolve().parent.as_posix()}"', rendered_dot)
+
+    def test_build_dev_docs_strict_fails_on_stderr_or_log_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "dev-html"
+
+            def fake_run(cmd, **_kwargs):
+                doxy_dir = Path(cmd[1]).parent
+                html_dir = doxy_dir / "dev-docs" / "html"
+                html_dir.mkdir(parents=True, exist_ok=True)
+                (html_dir / "index.html").write_text("<!DOCTYPE html><h1>API</h1>", encoding="utf-8")
+                return mock.Mock(returncode=0, stdout="", stderr="warning: Tag 'FOO' has become obsolete.\n")
+
+            with mock.patch.object(build_dev_docs.subprocess, "run", side_effect=fake_run):
+                with self.assertRaises(RuntimeError) as ctx:
+                    build_dev_docs.build_dev_docs(out_dir, doxygen_executable="doxygen", strict=True)
+                self.assertIn("warning", str(ctx.exception).lower())
+
+    @unittest.skipUnless(
+        os.environ.get("DATAHORIZON_RUN_DOXYGEN_TESTS") == "1" and shutil.which("doxygen"),
+        "set DATAHORIZON_RUN_DOXYGEN_TESTS=1 with doxygen on PATH to run full Doxygen build test",
+    )
     def test_doxygen_builds_cleanly_with_zero_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "dev-html"

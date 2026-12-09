@@ -48,9 +48,12 @@ warnings to `build/dev-docs-warnings.log`.
 
 ## GitHub Pages Publishing
 
-`.github/workflows/docs.yml` installs Doxygen and Graphviz on Ubuntu, runs
-`tools/build_docs.py --out build/docs --with-dev-docs --strict-dev-docs`, and
-publishes the combined static site to GitHub Pages:
+`.github/workflows/docs.yml` installs Doxygen and Graphviz on Ubuntu, builds
+Doxygen via `tools/build_dev_docs.py --out build/dev-docs/html --strict`,
+bundles it with the user docs via
+`tools/build_docs.py --out build/docs --dev-docs-dir build/dev-docs/html`, and
+publishes the combined static site to GitHub Pages (validating on pull requests
+and deploying on pushes to `main`):
 
 - **User documentation:** `/`
 - **Developer API documentation (Doxygen):** `/dev/`
