@@ -169,13 +169,13 @@ def broadcast_map(
     *,
     pass_errors: bool = False,
 ) -> ArrayValue:
-    """Broadcast ``arrays`` according to Excel rules and apply ``fn`` element-wise.
+    """Broadcast `arrays` according to Excel rules and apply `fn` element-wise.
 
-    Non-unit dimension mismatches fill ``FormulaError("#N/A")`` at out-of-bounds positions.
-    When ``pass_errors=False`` (default), any ``CELL_ERRORS`` element propagates directly
-    into the output cell without calling ``fn``; ``#CYCLE!`` and ``#LIMIT!`` always raise.
-    When ``pass_errors=True``, ``CELL_ERRORS`` elements are passed to ``fn`` (needed by
-    error-inspecting functions such as ``ISERROR``, ``ISNA``, ``IFERROR``, ``TYPE``).
+    Non-unit dimension mismatches fill `FormulaError("#N/A")` at out-of-bounds positions.
+    When `pass_errors=False` (default), any `CELL_ERRORS` element propagates directly
+    into the output cell without calling `fn`; `#CYCLE!` and `#LIMIT!` always raise.
+    When `pass_errors=True`, `CELL_ERRORS` elements are passed to `fn` (needed by
+    error-inspecting functions such as `ISERROR`, `ISNA`, `IFERROR`, `TYPE`).
     """
     if not arrays:
         raise FormulaError("#CALC!", "Empty array is not supported")
