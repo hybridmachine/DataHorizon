@@ -432,7 +432,7 @@ QListWidget#commandPaletteList::item:selected {
     background-color: #E6F7F4;
     color: #0A3644;
 }
-
+)QSS") + QStringLiteral(R"QSS(
 /* --- Sheet Tab Bar --- */
 QTabBar#sheets {
     background-color: #F8FAFC;
