@@ -141,7 +141,7 @@ QJsonObject SheetStyles::mergeStyle(const QJsonObject &base, const QJsonObject &
         merged.remove(QStringLiteral("number_format"));
     }
 
-    for (auto it = overlay.cbegin(); it != overlay.cend(); ++it) {
+    for (auto it = overlay.constBegin(); it != overlay.constEnd(); ++it) {
         merged.insert(it.key(), it.value());
     }
 
