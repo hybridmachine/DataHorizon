@@ -14,12 +14,13 @@ class SheetModel;
 class QTableView;
 
 /**
- * @brief Custom cell font, fill, alignment, rotation, and table-cue rendering helpers.
+ * @brief Custom cell font, fill, alignment, rotation, table-cue, and attachment rendering helpers.
  * @ingroup desktop_grid
  *
- * Implements native format v11–v13 cell painting (half-point fonts, double underline,
+ * Implements native format v11–v14 cell painting (half-point fonts, double underline,
  * strikethrough, super/subscript, 18 pattern fills, linear/path gradients, rotated/stacked
- * text, shrink-to-fit, center-across-selection, and subtle Excel table / AutoFilter cues).
+ * text, shrink-to-fit, center-across-selection, subtle Excel table / AutoFilter cues,
+ * QTextLayout rich-text runs, hyperlink default styling, and comment corner triangles).
  */
 namespace CellPaint {
 
@@ -32,7 +33,10 @@ bool paintCellFill(QPainter *painter, const QRect &rect, const QJsonObject &styl
 /// Returns `true` when @p style requires custom rendering beyond Qt's default item delegate paint.
 bool needsCustomCellPaint(const QJsonObject &style);
 
-/// Renders complete cell background, table bands, AutoFilter chevron, and styled text for @p index.
+/// Returns `true` when @p style or v14 cell attachments (`hyperlink`, `comment`, `rich_text`) require custom rendering.
+bool needsCustomCellPaint(const QJsonObject &style, const QJsonObject &cell);
+
+/// Renders complete cell background, table bands, AutoFilter chevron, styled/rich text, hyperlink cue, and comment indicator for @p index.
 void paintCellContent(QPainter *painter,
                       const QStyleOptionViewItem &option,
                       const QModelIndex &index,

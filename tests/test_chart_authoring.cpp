@@ -701,18 +701,20 @@ private slots:
         auto *menu=window.findChild<QMenu *>("insertMenu");QVERIFY(menu);QCOMPARE(menu->title(),QString("&Insert"));
         QStringList titles;for(auto *action:window.menuBar()->actions())titles.append(action->text());
         QCOMPARE(titles,(QStringList{"&File","&Edit","&Insert","F&ormat","&Sheet","&Data","&Tools","&View","&Help"}));
-        const auto actions=menu->actions();QCOMPARE(actions.size(),5);
+        const auto actions=menu->actions();QCOMPARE(actions.size(),7);
         QCOMPARE(actions[0]->objectName(),QString("insertTableAction"));QCOMPARE(actions[0]->text(),QString("Table…"));
         QCOMPARE(actions[1]->objectName(),QString("insertChartAction"));QCOMPARE(actions[1]->text(),QString("Chart"));QCOMPARE(actions[1]->shortcut(),QKeySequence("Alt+F1"));
-        QVERIFY(actions[2]->isSeparator());
-        QCOMPARE(actions[3]->objectName(),QString("selectNextChartAction"));QCOMPARE(actions[3]->text(),QString("Select Next Chart"));QCOMPARE(actions[3]->shortcut(),QKeySequence("Ctrl+Alt+C"));
-        QCOMPARE(actions[4]->objectName(),QString("selectPreviousChartAction"));QCOMPARE(actions[4]->text(),QString("Select Previous Chart"));QCOMPARE(actions[4]->shortcut(),QKeySequence("Ctrl+Alt+Shift+C"));
+        QCOMPARE(actions[2]->objectName(),QString("insertLinkAction"));QCOMPARE(actions[2]->text(),QString("Link…"));QCOMPARE(actions[2]->shortcut(),QKeySequence("Ctrl+K"));
+        QCOMPARE(actions[3]->objectName(),QString("insertCommentAction"));QCOMPARE(actions[3]->text(),QString("Comment"));QCOMPARE(actions[3]->shortcut(),QKeySequence("Shift+F2"));
+        QVERIFY(actions[4]->isSeparator());
+        QCOMPARE(actions[5]->objectName(),QString("selectNextChartAction"));QCOMPARE(actions[5]->text(),QString("Select Next Chart"));QCOMPARE(actions[5]->shortcut(),QKeySequence("Ctrl+Alt+C"));
+        QCOMPARE(actions[6]->objectName(),QString("selectPreviousChartAction"));QCOMPARE(actions[6]->text(),QString("Select Previous Chart"));QCOMPARE(actions[6]->shortcut(),QKeySequence("Ctrl+Alt+Shift+C"));
         // A workbook with no charts: Chart works, the Select commands do not.
-        QVERIFY(actions[1]->isEnabled());QVERIFY(!actions[3]->isEnabled());QVERIFY(!actions[4]->isEnabled());
+        QVERIFY(actions[1]->isEnabled());QVERIFY(!actions[5]->isEnabled());QVERIFY(!actions[6]->isEnabled());
         QVERIFY(addChart(window,opened,"One",2,4));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
-        QTRY_VERIFY_WITH_TIMEOUT(actions[3]->isEnabled() && actions[4]->isEnabled(),5000);
-        actions[3]->trigger();QCOMPARE(layer->selectedChart(),layer->overlays().first()->chartId());QCOMPARE(window.focusWidget(),layer->overlays().first());
-        layer->select({});actions[4]->trigger();QCOMPARE(layer->selectedChart(),layer->overlays().first()->chartId());
+        QTRY_VERIFY_WITH_TIMEOUT(actions[5]->isEnabled() && actions[6]->isEnabled(),5000);
+        actions[5]->trigger();QCOMPARE(layer->selectedChart(),layer->overlays().first()->chartId());QCOMPARE(window.focusWidget(),layer->overlays().first());
+        layer->select({});actions[6]->trigger();QCOMPARE(layer->selectedChart(),layer->overlays().first()->chartId());
     }
     void insertChartCreatesASelectedChart() {
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));

@@ -332,9 +332,9 @@ void CommandBand::buildHeader()
     m_paletteButton->setFocusPolicy(Qt::StrongFocus);
     m_paletteButton->setCursor(Qt::PointingHandCursor);
 #ifdef Q_OS_MACOS
-    const QString shortcutHint = QString(QChar(0x2318)) + QStringLiteral("K");
+    const QString shortcutHint = QString(QChar(0x2318)) + QString(QChar(0x21E7)) + QStringLiteral("P");
 #else
-    const QString shortcutHint = QStringLiteral("Ctrl+K");
+    const QString shortcutHint = QStringLiteral("Ctrl+Shift+P");
 #endif
     m_paletteFullText =
         tr("Quick command%1 %2").arg(QChar(0x2026)).arg(shortcutHint);
@@ -672,6 +672,13 @@ void CommandBand::buildPages()
             addPrimaryAction(g, p, {QStringLiteral("nameManager"), QStringLiteral("names"), tr("Define Name")});
             addPrimaryAction(g, p, {QStringLiteral("enterTemporal"), QStringLiteral("calendar"), tr("Date & Time")});
         }
+        {
+            auto &g = addGroup(p, content, layout, true);
+            addSecondaryPair(g, p, {
+                {QStringLiteral("insertLink"), QStringLiteral("relations"), tr("Link")},
+                {QStringLiteral("insertComment"), QStringLiteral("issues"), tr("Comment")},
+            });
+        }
         layout->addStretch(1);
     }
 
@@ -821,8 +828,9 @@ void CommandBand::buildPages()
             addPrimaryAction(g, p, {QStringLiteral("navigatorToggle"), QStringLiteral("panels"), tr("Navigator")});
             addSecondaryPair(g, p, {
                 {QStringLiteral("chartDockToggle"), QStringLiteral("chart_col"), tr("Chart Panel")},
-                {QStringLiteral("issuesDockToggle"), QStringLiteral("issues"), tr("Issues")},
+                {QStringLiteral("commentsDockToggle"), QStringLiteral("issues"), tr("Comments")},
             });
+            addPrimaryAction(g, p, {QStringLiteral("issuesDockToggle"), QStringLiteral("issues"), tr("Issues")});
         }
         {
             auto &g = addGroup(p, content, layout, true);

@@ -18,6 +18,7 @@
 #include "formatcellsdialog.h"
 #include "cellborders.h"
 #include "cellpaint.h"
+#include "cellattachments.h"
 #include "sheettables.h"
 #include "formatpainter.h"
 #include <QListWidget>
@@ -233,7 +234,8 @@ public:
         if (model && !model->projected() && !model->sheetTablesIndex().isEmpty()) {
             tableCue = model->sheetTablesIndex().cellCue(model->sourceRow(index.row()) + 1, index.column() + 1);
         }
-        if (CellPaint::needsCustomCellPaint(style) || tableCue.hasVisualCue()) {
+        const auto cell = index.data(SheetModel::CellRole).toJsonObject();
+        if (CellPaint::needsCustomCellPaint(style, cell) || tableCue.hasVisualCue()) {
             QStyleOptionViewItem opt = option;
             initStyleOption(&opt, index);
             const auto *view = qobject_cast<const QTableView *>(option.widget ? option.widget : parent());
@@ -339,6 +341,21 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
         QJsonObject cell{{"row", row}, {"col", col}};
         const auto index=m_model->index(m_model->viewRow(row-1),col-1);
         const auto original=m_model->cell(index);
+        const bool hasRichText = original.contains(QStringLiteral("rich_text"))
+            && !original.value(QStringLiteral("rich_text")).toObject().value(QStringLiteral("runs")).toArray().isEmpty();
+        const bool textChanged = (!m_model->sourceReady(index) || source!=original["source"].toString());
+        if (hasRichText && textChanged) {
+            if (!confirmRichTextEdit(row, col)) {
+                syncSource();
+                return;
+            }
+            if (m_busy || m_unknown || target["workbook"]!=m_info["id"]
+                || target["sheet"].toString()!=m_model->sheet() || target["state"]!=m_info["state"]) {
+                issue(tr("Edit target changed while confirming rich-text edit."));
+                syncSource();
+                return;
+            }
+        }
         if (!m_model->sourceReady(index) || source!=original["source"].toString() || kind!=original["input_kind"].toString("auto")) {
             cell["source"]=source; cell["kind"]=kind;
         }
@@ -383,6 +400,7 @@ MainWindow::~MainWindow() {
     // changing as they go.
     if (m_chartPanel) m_chartPanel->disconnect(this);
     if (m_chartDock) m_chartDock->disconnect(this);
+    if (m_commentsPanel) m_commentsPanel->disconnect(this);
     if (m_navigatorDock) m_navigatorDock->disconnect(this);
     if (m_functionHelper) {
         m_functionHelper->disconnect(this);
@@ -810,7 +828,7 @@ void MainWindow::buildUi() {
     auto *workspace=tools->addAction(tr("Python workspace"));workspace->setObjectName("pythonWorkspaceAction");workspace->setIcon(UiIcons::icon(QStringLiteral("python")));connect(workspace,&QAction::triggered,this,&MainWindow::showPythonWorkspace);
     m_commandPaletteAction=tools->addAction(UiIcons::icon(QStringLiteral("search")),tr("Quick command palette…"));
     m_commandPaletteAction->setObjectName("commandPaletteAction");
-    m_commandPaletteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+    m_commandPaletteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
     connect(m_commandPaletteAction,&QAction::triggered,this,&MainWindow::showCommandPalette);
     m_summonFunctionHelperAction=tools->addAction(UiIcons::icon(QStringLiteral("fx")),tr("Function helper"));
     m_summonFunctionHelperAction->setObjectName("functionHelperAction");
@@ -926,6 +944,8 @@ void MainWindow::buildUi() {
     add(edit, tr("Reconcile unknown operation"), {}, [this] { reconcile(); })->setObjectName("reconcileAction");
     m_insertTableAction=add(insertMenu,tr("Table…"),{},[this]{insertOrEditTable();});m_insertTableAction->setObjectName("insertTableAction");m_insertTableAction->setIcon(UiIcons::icon(QStringLiteral("table")));
     m_insertChartAction=add(insertMenu,tr("Chart"),QKeySequence(tr("Alt+F1")),[this]{insertChart();});m_insertChartAction->setObjectName("insertChartAction");m_insertChartAction->setIcon(UiIcons::icon(QStringLiteral("chart_col")));
+    m_insertLinkAction=add(insertMenu,tr("Link…"),QKeySequence(QStringLiteral("Ctrl+K")),[this]{insertOrEditHyperlink();});m_insertLinkAction->setObjectName("insertLinkAction");m_insertLinkAction->setIcon(UiIcons::icon(QStringLiteral("relations")));
+    m_insertCommentAction=add(insertMenu,tr("Comment"),QKeySequence(QStringLiteral("Shift+F2")),[this]{openCommentsForActiveCell(true);});m_insertCommentAction->setObjectName("insertCommentAction");m_insertCommentAction->setIcon(UiIcons::icon(QStringLiteral("issues")));
     insertMenu->addSeparator();
     m_selectNextChartAction=add(insertMenu,tr("Select Next Chart"),QKeySequence(tr("Ctrl+Alt+C")),[this]{m_charts->selectNext(1);});m_selectNextChartAction->setObjectName("selectNextChartAction");
     m_selectPreviousChartAction=add(insertMenu,tr("Select Previous Chart"),QKeySequence(tr("Ctrl+Alt+Shift+C")),[this]{m_charts->selectNext(-1);});m_selectPreviousChartAction->setObjectName("selectPreviousChartAction");
@@ -1198,6 +1218,8 @@ void MainWindow::buildUi() {
     layout->addWidget(m_refreshBanner);
     connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::updateListSummary);
     m_grid = new KeyboardGridView; m_grid->setObjectName("grid"); m_grid->setAccessibleName(tr("Spreadsheet")); m_grid->setModel(m_model);
+    m_grid->viewport()->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_grid->viewport(), &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) { showCellContextMenu(m_grid, pos); });
     auto wireCellDelegate=[this](CellDelegate *delegate){
         delegate->sheetModel=m_model;
         delegate->functionCatalog=[this]{return m_functionCatalog;};
@@ -1382,6 +1404,8 @@ void MainWindow::buildUi() {
         auto *delegate=new CellDelegate(pane);
         wireCellDelegate(delegate);
         pane->setItemDelegate(delegate);
+        pane->viewport()->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(pane->viewport(), &QWidget::customContextMenuRequested, this, [this, pane](const QPoint &pos) { showCellContextMenu(pane, pos); });
     }
     gridLayout->addWidget(m_frozenTop,0,1);gridLayout->addWidget(m_frozenTop->cornerView(),0,0);
     gridLayout->addWidget(m_frozenTop->leftWidget(),1,0);gridLayout->addWidget(m_grid,1,1);
@@ -1430,6 +1454,8 @@ void MainWindow::buildUi() {
     connect(m_client,&RestClient::configured,this,[this]{
         m_chartSuggesting=false;m_pendingChartSelect.clear();m_chartToSelect.clear();m_chartInsertTarget={};
         m_chartPlacement.clear();m_queryReads.clear();
+        m_pendingCommentAddOp.clear();
+        if (m_commentsPanel) m_commentsPanel->clear();
         ++m_chartSourcesGeneration;m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();
         if (m_ruleBanner) m_ruleBanner->clearBanner();
         if (m_refreshBanner) m_refreshBanner->clearBanner();
@@ -1642,6 +1668,10 @@ void MainWindow::buildUi() {
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::queueSummary);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateAddress);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateTableActions);
+    connect(m_grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &, const QModelIndex &) {
+        syncCommentsPanel(false);
+        updateAttachmentActions();
+    });
     connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::queueSummary);
     connect(m_client,&RestClient::configured,this,[this]{
         ++m_summaryFlight;m_summaryInFlight=false;m_summaryKey={};queueSummary();
@@ -1663,6 +1693,54 @@ void MainWindow::buildUi() {
     m_chartDock->toggleViewAction()->setIcon(UiIcons::icon(QStringLiteral("chart_col")));
     addDockWidget(Qt::RightDockWidgetArea,m_chartDock);m_chartDock->hide();view->addAction(m_chartDock->toggleViewAction());
     connect(m_chartDock,&QDockWidget::visibilityChanged,this,[this](bool visible){if(visible)readChartSources();else cancelChartPick();});
+    m_commentsPanel = new CommentsPanel(m_client, this);
+    m_commentsPanel->toggleViewAction()->setIcon(UiIcons::icon(QStringLiteral("issues")));
+    addDockWidget(Qt::RightDockWidgetArea, m_commentsPanel);
+    m_commentsPanel->hide();
+    view->addAction(m_commentsPanel->toggleViewAction());
+    connect(m_commentsPanel, &CommentsPanel::navigateToCell, this, [this](int row1, int col1) {
+        if (m_relationalActive) showRelational(false);
+        if (m_model->projected()) {
+            const int vr = m_model->viewRow(row1 - 1);
+            if (vr < 0) {
+                issue(tr("Cell %1%2 is hidden by the active filter.").arg(SheetModel::columnName(col1)).arg(row1));
+                return;
+            }
+            const auto idx = m_model->index(vr, col1 - 1);
+            m_grid->setCurrentIndex(idx);
+            m_grid->scrollTo(idx);
+            m_frozenTop->focusCurrent();
+            return;
+        }
+        goToRange(row1, col1, row1, col1, row1, col1);
+    });
+    connect(m_commentsPanel, &CommentsPanel::operationRequested, this, [this](QJsonObject op) {
+        if (m_busy || m_unknown || m_relationalActive
+            || m_formulaCrossSheet || m_externalPicking || chartPickActive()
+            || !m_model || op.value(QStringLiteral("sheet")).toString() != m_model->sheet()) {
+            return;
+        }
+        const QString action = op.value(QStringLiteral("action")).toString();
+        const QString opId = submit(std::move(op));
+        if (!opId.isEmpty() && action == QLatin1String("comment_add")) {
+            m_pendingCommentAddOp = opId;
+        }
+    });
+    connect(m_commentsPanel, &CommentsPanel::staleState, this, [this] {
+        if (!m_busy && !m_refreshing) emit m_model->externalChange();
+    });
+    connect(this, &MainWindow::operationReceipt, this, [this](const QJsonObject &receipt) {
+        if (m_pendingCommentAddOp.isEmpty()
+            || receipt.value(QStringLiteral("operation_id")).toString() != m_pendingCommentAddOp) {
+            return;
+        }
+        const QString outcome = receipt.value(QStringLiteral("outcome")).toString();
+        if (outcome == QLatin1String("unknown")) return;
+        m_pendingCommentAddOp.clear();
+        if (outcome == QLatin1String("committed") && m_commentsPanel) {
+            m_commentsPanel->clearComposer();
+        }
+    });
     m_chartPanel->installEventFilter(this);
     connect(m_chartPanel,&ChartPanel::queryColumnsWanted,this,&MainWindow::readQueryColumns);
     connect(m_chartPanel,&ChartPanel::pickRequested,this,&MainWindow::beginChartPick);
@@ -1896,6 +1974,8 @@ void MainWindow::buildUi() {
     bandActions.byKey.insert(QStringLiteral("sortFilter"), listCriteriaAction);
     bandActions.byKey.insert(QStringLiteral("find"), findAction);
     bandActions.byKey.insert(QStringLiteral("insertChart"), m_insertChartAction);
+    bandActions.byKey.insert(QStringLiteral("insertLink"), m_insertLinkAction);
+    bandActions.byKey.insert(QStringLiteral("insertComment"), m_insertCommentAction);
     bandActions.byKey.insert(QStringLiteral("pythonWorkspace"), workspace);
     bandActions.byKey.insert(QStringLiteral("tableFromSelection"), promote);
     bandActions.byKey.insert(QStringLiteral("insertRows"), insertRowsAction);
@@ -1930,6 +2010,7 @@ void MainWindow::buildUi() {
     bandActions.byKey.insert(QStringLiteral("loadPortableView"), loadPortable);
     bandActions.byKey.insert(QStringLiteral("navigatorToggle"), m_navigatorDock->toggleViewAction());
     bandActions.byKey.insert(QStringLiteral("chartDockToggle"), m_chartDock->toggleViewAction());
+    bandActions.byKey.insert(QStringLiteral("commentsDockToggle"), m_commentsPanel->toggleViewAction());
     bandActions.byKey.insert(QStringLiteral("issuesDockToggle"), issuesDock->toggleViewAction());
     bandActions.byKey.insert(QStringLiteral("editChart"), m_editChartAction);
     bandActions.byKey.insert(QStringLiteral("chartToFront"), m_chartToFrontAction);
@@ -4908,7 +4989,7 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         m_hadNativePresentation=false;m_lastNativePresentation={};m_nativePresentationKeys.clear();
         m_geometryWorkbook.clear();m_geometrySheet.clear();
         m_sheetGeometry.clear();applySheetSpans();m_viewKey.clear();
-        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
+        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();if(m_commentsPanel)m_commentsPanel->clear();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
     }
     keepDrafts.dismiss();
     setBusy(true, "Opening workbook…");
@@ -4985,6 +5066,7 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     setEditingEnabled(m_redo,info["redo"].isString() && !info["readonly"].toBool());
     setWindowTitle(QFileInfo(info["path"].toString()).fileName() + " — DataHorizon development preview");
     syncSource();
+    syncCommentsPanel(true);
     readChartSources();
     updateNavigatorSnapshot();
     updateStatusPillTone();
@@ -5813,6 +5895,7 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     }
     if(m_relational)m_relational->setLocked(m_busy || m_unknown);
     if(m_workspace)m_workspace->setLocked(m_busy || m_unknown,m_unknown);
+    if(m_commentsPanel)m_commentsPanel->setBusy(m_busy || m_unknown || m_relationalActive || m_formulaCrossSheet || m_externalPicking || chartPickActive());
     if(m_workspace)updateNameControls();
     if(m_freezePanesAction)m_freezePanesAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected());
     if(m_unfreezePanesAction)m_unfreezePanesAction->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && (m_frozenRows>0 || m_frozenColumns>0));
@@ -5823,7 +5906,7 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     updateCommandBandInfo();
     updateStatusPillTone();
     updateSheetTabActions();
-    queueSummary();updateListSummary();updateChartActions();updateTableActions();
+    queueSummary();updateListSummary();updateChartActions();updateTableActions();updateAttachmentActions();
 }
 
 void MainWindow::issue(const QString &message) {
@@ -5959,6 +6042,26 @@ void MainWindow::submitDraft(bool advance, int direction) {
     const auto original=sameSheet ? m_model->cell(index) : QJsonObject{};
     const auto inputKind=draft["input_kind"].toString("auto");
     const bool sameSource=sameSheet && m_model->sourceReady(index) && source==original["source"].toString();
+    const bool hasRichText = sameSheet && original.contains(QStringLiteral("rich_text"))
+        && !original.value(QStringLiteral("rich_text")).toObject().value(QStringLiteral("runs")).toArray().isEmpty();
+    if (hasRichText && !sameSource) {
+        if (!confirmRichTextEdit(targetRow1, targetCol1)) {
+            m_source->setModified(false);
+            clearRecoveredDraft();
+            syncSource();
+            m_frozenTop->focusCurrent();
+            return;
+        }
+        if (m_busy || m_unknown || draft["workbook"] != m_info["id"]
+            || draft["sheet"].toString() != m_model->sheet()
+            || draft["state"] != m_info["state"]) {
+            issue(tr("Edit target changed while confirming rich-text edit."));
+            m_source->setModified(false);
+            clearRecoveredDraft();
+            syncSource();
+            return;
+        }
+    }
     if (inputKind=="unmaintained") {
         cell["source"]=source; cell["kind"]=QString("auto"); // Re-entering clears the unmaintained state.
     } else if (!sameSource || inputKind!=original["input_kind"].toString("auto")) {
@@ -5978,6 +6081,7 @@ void MainWindow::submitDraft(bool advance, int direction) {
         restoreViewState();
         fetchSheetGeometry();
         updateSheetTabActions();
+        syncCommentsPanel(true);
     }
     submit({{"action","edit"},{"label","Edit cell"},{"cells",QJsonArray{cell}},
             {"workbook",draft["workbook"]},{"sheet",draft["sheet"]},{"expected_state",draft["state"]}});
@@ -6135,6 +6239,7 @@ void MainWindow::changeSheet(int index) {
         updateSheetTabActions();
     }
     m_grid->setCurrentIndex(m_model->index(0, 0)); syncSource();
+    syncCommentsPanel(true);
     updateNavigatorSnapshot();
 }
 
@@ -6313,6 +6418,7 @@ void MainWindow::updateChartPassThrough() {
     if(m_charts)m_charts->setPassThrough(m_pickingReference || m_externalPicking || m_painterPending || !m_painterRows.isEmpty() || chartPickActive() || formulaPointingEligible() || m_pointDragging);
     // Only a chart range pick keeps the chart selected through a click on the grid.
     if(m_charts)m_charts->setKeepSelection(chartPickActive());
+    if(m_commentsPanel)m_commentsPanel->setBusy(m_busy || m_unknown || m_relationalActive || m_formulaCrossSheet || m_externalPicking || chartPickActive());
 }
 
 bool MainWindow::chartPickActive() const { return !m_chartPickField.isEmpty(); }
@@ -7276,7 +7382,7 @@ void MainWindow::applyList() {
         setBusy(false, tr("List view • %1 / %2 records • Edits target original source rows • Clear list view to restore sheet")
             .arg(result["matching"].toInt()).arg(result["total"].toInt()));
         applyEnterNavigation();
-        syncSource(); emit workbookReady();
+        syncSource(); syncCommentsPanel(false); emit workbookReady();
     });
 }
 
@@ -7686,6 +7792,12 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
     if(!m_pickingReference && !m_externalPicking && !chartPickActive()
        && !m_painterPending && m_painterRows.isEmpty()
        && formulaPointMouseEvent(object,event)) {
+        return true;
+    }
+    if(!m_pickingReference && !m_externalPicking && !chartPickActive()
+       && !m_painterPending && m_painterRows.isEmpty()
+       && !m_relationalActive && !m_busy && !activeCellEditor() && !m_sourceFormulaEditing
+       && hyperlinkClickEvent(object, event)) {
         return true;
     }
     if (object == m_source && event->type() == QEvent::KeyPress) {
@@ -8468,8 +8580,9 @@ void MainWindow::updateTableActions() {
         QSignalBlocker block(m_toggleAutoFilterAction);
         bool checked = false;
         if (sheet) {
-            const auto range = selectedRange();
-            const auto tbl = !range.isEmpty()
+            QJsonObject range;
+            const bool rangeOk = selectionProblem(&range).isEmpty() && !range.isEmpty();
+            const auto tbl = rangeOk
                 ? m_model->sheetTablesIndex().tableAt(range["r1"].toInt(), range["c1"].toInt())
                 : SheetTablesIndex::TableEntry{};
             checked = tbl.isValid() ? tbl.autoFilter : m_model->sheetTablesIndex().hasAutoFilter();
@@ -8619,5 +8732,397 @@ void MainWindow::toggleAutoFilter() {
     }).isEmpty()) {
         updateTableActions();
     }
+}
+
+void MainWindow::updateAttachmentActions() {
+    const bool hasSheet = !m_info.isEmpty() && !m_relationalActive && m_model != nullptr;
+    const bool readOnly = !m_info.isEmpty() && m_info.value(QStringLiteral("readonly")).toBool();
+    const bool editable = hasSheet && !m_busy && !m_unknown && !readOnly;
+    if (m_insertLinkAction) setEditingEnabled(m_insertLinkAction, editable);
+    if (m_insertCommentAction) setEditingEnabled(m_insertCommentAction, editable);
+}
+
+void MainWindow::syncCommentsPanel(bool bindNow) {
+    if (!m_commentsPanel) return;
+    if (m_info.isEmpty() || !m_model || m_model->workbook().isEmpty() || m_model->sheet().isEmpty()) {
+        m_commentsPanel->clear();
+        return;
+    }
+    if (bindNow) {
+        m_commentsPanel->bind(
+            m_info.value(QStringLiteral("id")).toString(),
+            m_model->sheet(),
+            sheetNameForId(m_model->sheet()),
+            m_info.value(QStringLiteral("state")).toString(),
+            m_info.value(QStringLiteral("readonly")).toBool());
+    }
+    m_commentsPanel->setBusy(m_busy || m_unknown || m_relationalActive || m_formulaCrossSheet || m_externalPicking || chartPickActive());
+    const QModelIndex cur = m_grid ? m_grid->currentIndex() : QModelIndex{};
+    if (cur.isValid()) {
+        int row1 = m_model->sourceRow(cur.row()) + 1;
+        int col1 = cur.column() + 1;
+        if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+            const auto anchor = m_sheetGeometry.anchorFor(row1, col1);
+            row1 = anchor.first;
+            col1 = anchor.second;
+        }
+        if (row1 >= 1 && col1 >= 1) {
+            m_commentsPanel->setActiveCell(row1, col1);
+        }
+    }
+}
+
+bool MainWindow::confirmRichTextEdit(int row1, int col1) {
+    Q_UNUSED(row1);
+    Q_UNUSED(col1);
+    QMessageBox box(QMessageBox::Warning,
+                    tr("Edit Rich-Text Cell"),
+                    tr("This cell contains rich-text formatting. Editing its text will remove character-level formatting. Continue?"),
+                    QMessageBox::Yes | QMessageBox::Cancel,
+                    this);
+    box.setObjectName(QStringLiteral("richTextEditConfirmDialog"));
+    box.setOption(QMessageBox::Option::DontUseNativeDialog, true);
+    box.setTextFormat(Qt::PlainText);
+    box.setDefaultButton(QMessageBox::Cancel);
+    return box.exec() == QMessageBox::Yes;
+}
+
+void MainWindow::insertOrEditHyperlink() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value(QStringLiteral("readonly")).toBool() || m_relationalActive) return;
+    const QModelIndex cur = m_grid ? m_grid->currentIndex() : QModelIndex{};
+    if (!cur.isValid()) return;
+    int row1 = m_model->sourceRow(cur.row()) + 1;
+    int col1 = cur.column() + 1;
+    if (row1 < 1 || col1 < 1) return;
+    if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto anchor = m_sheetGeometry.anchorFor(row1, col1);
+        row1 = anchor.first;
+        col1 = anchor.second;
+    }
+    const auto target = targetContext({{QStringLiteral("row"), row1}, {QStringLiteral("col"), col1}});
+    captureGridDraft(false);
+    if (!resolveDraft() || !matchesTarget(target)) return;
+
+    const int viewR = m_model->viewRow(row1 - 1);
+    const QModelIndex anchorIdx = viewR >= 0 ? m_model->index(viewR, col1 - 1) : cur;
+    const QJsonObject cell = m_model->cell(anchorIdx);
+    const QJsonObject existing = cell.value(QStringLiteral("hyperlink")).toObject();
+    const bool cellIsBlank = !cell.value(QStringLiteral("source_omitted")).toBool()
+        && (cell.isEmpty()
+            || cell.value(QStringLiteral("kind")).toString() == QLatin1String("blank")
+            || cell.value(QStringLiteral("source")).toString().isEmpty());
+    const QString addr = SheetModel::columnName(col1) + QString::number(row1);
+
+    HyperlinkDialog dlg(addr, existing, cellIsBlank, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (!matchesTarget(target)) return;
+
+    QJsonObject op = dlg.savePayload(m_model->sheet(), row1, col1);
+    op.insert(QStringLiteral("workbook"), target.value(QStringLiteral("workbook")));
+    op.insert(QStringLiteral("expected_state"), target.value(QStringLiteral("expected_state")));
+    submit(std::move(op));
+}
+
+void MainWindow::removeHyperlink() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value(QStringLiteral("readonly")).toBool() || m_relationalActive) return;
+    const QModelIndex cur = m_grid ? m_grid->currentIndex() : QModelIndex{};
+    if (!cur.isValid()) return;
+    int row1 = m_model->sourceRow(cur.row()) + 1;
+    int col1 = cur.column() + 1;
+    if (row1 < 1 || col1 < 1) return;
+    if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto anchor = m_sheetGeometry.anchorFor(row1, col1);
+        row1 = anchor.first;
+        col1 = anchor.second;
+    }
+    const auto target = targetContext({{QStringLiteral("row"), row1}, {QStringLiteral("col"), col1}});
+    captureGridDraft(false);
+    if (!resolveDraft() || !matchesTarget(target)) return;
+    submit({
+        {QStringLiteral("action"), QStringLiteral("hyperlink_delete")},
+        {QStringLiteral("sheet"), m_model->sheet()},
+        {QStringLiteral("row"), row1},
+        {QStringLiteral("col"), col1},
+        {QStringLiteral("workbook"), target.value(QStringLiteral("workbook"))},
+        {QStringLiteral("expected_state"), target.value(QStringLiteral("expected_state"))},
+    });
+}
+
+void MainWindow::openCellHyperlink(int row1, int col1, const QJsonObject &hyperlink) {
+    Q_UNUSED(row1);
+    Q_UNUSED(col1);
+    if (hyperlink.isEmpty()) return;
+    const QString kind = hyperlink.value(QStringLiteral("target_kind")).toString();
+    const QString target = hyperlink.value(QStringLiteral("target")).toString();
+    if (target.isEmpty()) return;
+
+    if (kind == QLatin1String("url") || kind == QLatin1String("mailto")) {
+        CellAttachments::confirmAndOpenExternalLink(this, kind, target);
+        return;
+    }
+    if (kind == QLatin1String("file")) {
+        CellAttachments::showFileLinkSafetyNotice(this, target);
+        return;
+    }
+    if (kind == QLatin1String("location")) {
+        navigateToInternalLocation(target);
+        return;
+    }
+}
+
+void MainWindow::navigateToInternalLocation(const QString &target) {
+    auto reportMissing = [this](const QString &message) {
+        if (m_status) m_status->setText(message);
+        if (m_refreshBanner) {
+            m_refreshBanner->showBanner(
+                InlineBanner::Tone::Warning,
+                QStringLiteral("issues"),
+                message);
+        } else {
+            issue(message);
+        }
+    };
+
+    const auto parsed = CellAttachments::parseInternalLocation(target);
+    if (parsed.isRange) {
+        if (!parsed.sheetName.isEmpty()) {
+            int targetTab = -1;
+            for (int i = 0; i < m_tabs->count(); ++i) {
+                if (m_tabs->tabText(i).compare(parsed.sheetName, Qt::CaseInsensitive) == 0) {
+                    targetTab = i;
+                    break;
+                }
+            }
+            if (targetTab < 0) {
+                reportMissing(tr("Hyperlink target sheet \"%1\" does not exist or is hidden.").arg(parsed.sheetName));
+                return;
+            }
+            if (m_tabs->tabData(targetTab).toString() != m_model->sheet()) {
+                captureGridDraft(false);
+                if (!resolveDraft()) return;
+                m_tabs->setCurrentIndex(targetTab);
+                if (m_tabs->currentIndex() != targetTab) return;
+            }
+        }
+        if (m_model->projected()) {
+            if (parsed.r1 == parsed.r2 && parsed.c1 == parsed.c2) {
+                const int vr = m_model->viewRow(parsed.r1 - 1);
+                if (vr < 0) {
+                    reportMissing(tr("Hyperlink target %1%2 is hidden by the active filter.")
+                                      .arg(SheetModel::columnName(parsed.c1)).arg(parsed.r1));
+                    return;
+                }
+                const auto idx = m_model->index(vr, parsed.c1 - 1);
+                m_grid->setCurrentIndex(idx);
+                m_grid->scrollTo(idx);
+                m_frozenTop->focusCurrent();
+                return;
+            }
+            reportMissing(tr("Clear the list view before navigating to multi-cell range \"%1\".").arg(target));
+            return;
+        }
+        goToRange(parsed.r1, parsed.c1, parsed.r2, parsed.c2, parsed.r1, parsed.c1);
+        return;
+    }
+
+    if (!m_namesReady) {
+        reportMissing(tr("Defined names are still loading. Try opening \"%1\" again in a moment.").arg(target));
+        return;
+    }
+    const QJsonObject name = nameByText(parsed.definedName);
+    if (name.isEmpty()) {
+        reportMissing(tr("Hyperlink target \"%1\" was not found in this workbook.").arg(target));
+        return;
+    }
+    if (name.value(QStringLiteral("broken")).toBool()) {
+        reportMissing(tr("Hyperlink target name \"%1\" no longer refers to valid cells.").arg(parsed.definedName));
+        return;
+    }
+    if (m_model->projected() && name.value(QStringLiteral("sheet_id")).toString() == m_model->sheet()) {
+        const bool isRangeName = name.value(QStringLiteral("kind")).toString(QStringLiteral("range")) == QLatin1String("range");
+        const int r1 = name.value(QStringLiteral("row1")).toInt();
+        const int c1 = name.value(QStringLiteral("col1")).toInt();
+        const int r2 = name.value(QStringLiteral("row2")).toInt();
+        const int c2 = name.value(QStringLiteral("col2")).toInt();
+        if (isRangeName && r1 >= 1 && r1 == r2 && c1 >= 1 && c1 == c2) {
+            const int vr = m_model->viewRow(r1 - 1);
+            if (vr < 0) {
+                reportMissing(tr("Hyperlink target \"%1\" is hidden by the active filter.").arg(parsed.definedName));
+                return;
+            }
+            const auto idx = m_model->index(vr, c1 - 1);
+            m_grid->setCurrentIndex(idx);
+            m_grid->scrollTo(idx);
+            m_frozenTop->focusCurrent();
+            return;
+        }
+        reportMissing(tr("Clear the list view before navigating to \"%1\".").arg(parsed.definedName));
+        return;
+    }
+    goToName(name);
+}
+
+void MainWindow::openCommentsForActiveCell(bool focusComposer) {
+    if (!m_commentsPanel || m_info.isEmpty() || m_relationalActive) return;
+    m_commentsPanel->show();
+    m_commentsPanel->raise();
+    syncCommentsPanel(true);
+    if (focusComposer) {
+        m_commentsPanel->focusComposer();
+    }
+}
+
+void MainWindow::deleteActiveComment() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info.value(QStringLiteral("readonly")).toBool() || m_relationalActive) return;
+    const QModelIndex cur = m_grid ? m_grid->currentIndex() : QModelIndex{};
+    if (!cur.isValid()) return;
+    int row1 = m_model->sourceRow(cur.row()) + 1;
+    int col1 = cur.column() + 1;
+    if (row1 < 1 || col1 < 1) return;
+    if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto anchor = m_sheetGeometry.anchorFor(row1, col1);
+        row1 = anchor.first;
+        col1 = anchor.second;
+    }
+    const auto target = targetContext({{QStringLiteral("row"), row1}, {QStringLiteral("col"), col1}});
+    captureGridDraft(false);
+    if (!resolveDraft() || !matchesTarget(target)) return;
+    submit({
+        {QStringLiteral("action"), QStringLiteral("comment_delete")},
+        {QStringLiteral("sheet"), m_model->sheet()},
+        {QStringLiteral("row"), row1},
+        {QStringLiteral("col"), col1},
+        {QStringLiteral("workbook"), target.value(QStringLiteral("workbook"))},
+        {QStringLiteral("expected_state"), target.value(QStringLiteral("expected_state"))},
+    });
+}
+
+void MainWindow::showCellContextMenu(QTableView *view, const QPoint &pos) {
+    if (!view || m_info.isEmpty() || m_relationalActive || !m_model
+        || m_pickingReference || m_externalPicking || chartPickActive()
+        || m_painterPending || !m_painterRows.isEmpty()
+        || m_formulaCrossSheet || activeCellEditor()) {
+        return;
+    }
+    const QModelIndex clicked = view->indexAt(pos);
+    if (clicked.isValid()) {
+        const QModelIndex srcIdx = m_model->index(clicked.row(), clicked.column());
+        if (srcIdx.isValid() && !m_grid->selectionModel()->isSelected(srcIdx)) {
+            m_grid->setCurrentIndex(srcIdx);
+        }
+    }
+    const QModelIndex cur = m_grid->currentIndex();
+    if (!cur.isValid()) return;
+
+    int row1 = m_model->sourceRow(cur.row()) + 1;
+    int col1 = cur.column() + 1;
+    if (row1 < 1 || col1 < 1) return;
+    if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto anchor = m_sheetGeometry.anchorFor(row1, col1);
+        row1 = anchor.first;
+        col1 = anchor.second;
+    }
+    const int viewR = m_model->viewRow(row1 - 1);
+    const QModelIndex anchorIdx = viewR >= 0 ? m_model->index(viewR, col1 - 1) : cur;
+    const QJsonObject cell = m_model->cell(anchorIdx);
+    const QJsonObject hl = cell.value(QStringLiteral("hyperlink")).toObject();
+    const bool hasLink = cell.contains(QStringLiteral("hyperlink")) && !hl.isEmpty();
+    const bool hasComment = cell.contains(QStringLiteral("comment")) && !cell.value(QStringLiteral("comment")).toObject().isEmpty();
+    const bool editable = !m_busy && !m_unknown && !m_info.value(QStringLiteral("readonly")).toBool();
+
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("cellContextMenu"));
+
+    if (hasLink) {
+        auto *openLink = menu.addAction(tr("Open Link…"));
+        openLink->setObjectName(QStringLiteral("contextOpenLinkAction"));
+        connect(openLink, &QAction::triggered, this, [this, row1, col1, hl] {
+            openCellHyperlink(row1, col1, hl);
+        });
+    }
+    auto *editLink = menu.addAction(hasLink ? tr("Edit Link…") : tr("Insert Link…"));
+    editLink->setObjectName(QStringLiteral("contextEditLinkAction"));
+    editLink->setEnabled(editable);
+    connect(editLink, &QAction::triggered, this, &MainWindow::insertOrEditHyperlink);
+
+    if (hasLink) {
+        auto *rmLink = menu.addAction(tr("Remove Link"));
+        rmLink->setObjectName(QStringLiteral("contextRemoveLinkAction"));
+        rmLink->setEnabled(editable);
+        connect(rmLink, &QAction::triggered, this, &MainWindow::removeHyperlink);
+    }
+
+    menu.addSeparator();
+
+    auto *commentAct = menu.addAction(hasComment ? tr("View / Reply Comment…") : tr("Add Comment"));
+    commentAct->setObjectName(QStringLiteral("contextCommentAction"));
+    commentAct->setEnabled(hasComment || editable);
+    connect(commentAct, &QAction::triggered, this, [this, editable] {
+        openCommentsForActiveCell(editable);
+    });
+
+    if (hasComment) {
+        auto *delComment = menu.addAction(tr("Delete Comment"));
+        delComment->setObjectName(QStringLiteral("contextDeleteCommentAction"));
+        delComment->setEnabled(editable);
+        connect(delComment, &QAction::triggered, this, &MainWindow::deleteActiveComment);
+    }
+
+    menu.exec(view->viewport()->mapToGlobal(pos));
+}
+
+bool MainWindow::hyperlinkClickEvent(QObject *object, QEvent *event) {
+    if (event->type() != QEvent::MouseButtonPress) return false;
+    const auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() != Qt::LeftButton || mouse->modifiers() != Qt::ControlModifier) return false;
+
+    QTableView *targetView = nullptr;
+    if (m_grid && object == m_grid->viewport()) {
+        targetView = m_grid;
+    } else if (m_frozenTop) {
+        for (QTableView *pane : m_frozenTop->views()) {
+            if (pane && object == pane->viewport()) {
+                targetView = pane;
+                break;
+            }
+        }
+    }
+    if (!targetView || !m_model) return false;
+
+    const QModelIndex clicked = targetView->indexAt(mouse->position().toPoint());
+    if (!clicked.isValid()) return false;
+    QModelIndex idx = m_model->index(clicked.row(), clicked.column());
+    if (!idx.isValid()) return false;
+
+    int row1 = m_model->sourceRow(idx.row()) + 1;
+    int col1 = idx.column() + 1;
+    if (row1 < 1 || col1 < 1) return false;
+    if (!m_model->projected() && !m_sheetGeometry.isEmpty()) {
+        const auto anchor = m_sheetGeometry.anchorFor(row1, col1);
+        row1 = anchor.first;
+        col1 = anchor.second;
+        const int vr = m_model->viewRow(row1 - 1);
+        if (vr >= 0) idx = m_model->index(vr, col1 - 1);
+    }
+    if (!m_model->loaded(idx)) return false;
+
+    const QJsonObject item = m_model->cell(idx);
+    const QJsonObject hl = item.value(QStringLiteral("hyperlink")).toObject();
+    if (!item.contains(QStringLiteral("hyperlink")) || hl.isEmpty()) return false;
+
+    const auto target = targetContext({{QStringLiteral("row"), row1}, {QStringLiteral("col"), col1}});
+    captureGridDraft(false);
+    if (!resolveDraft() || m_busy || !matchesTarget(target)) return true;
+
+    const int verifiedViewRow = m_model->viewRow(row1 - 1);
+    if (verifiedViewRow < 0) return true;
+    const QModelIndex verifiedIdx = m_model->index(verifiedViewRow, col1 - 1);
+    if (!verifiedIdx.isValid() || !m_model->loaded(verifiedIdx)) return true;
+    const QJsonObject verifiedHl = m_model->cell(verifiedIdx).value(QStringLiteral("hyperlink")).toObject();
+    if (verifiedHl.isEmpty()) return true;
+
+    m_grid->setCurrentIndex(verifiedIdx);
+    openCellHyperlink(row1, col1, verifiedHl);
+    return true;
 }
 

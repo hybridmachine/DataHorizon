@@ -47,6 +47,7 @@ add_library(datahorizon_desktop STATIC
     desktop/sheetstyles.cpp desktop/sheetstyles.h
     desktop/sheettables.cpp desktop/sheettables.h
     desktop/cellpaint.cpp desktop/cellpaint.h
+    desktop/cellattachments.cpp desktop/cellattachments.h
     desktop/mainwindow.cpp desktop/mainwindow.h desktop/frozentoprow.h desktop/conversionreportview.h desktop/englishplurals.h)
 target_sources(datahorizon_desktop PRIVATE desktop/relationalworkbench.cpp desktop/relationalworkbench.h)
 target_sources(datahorizon_desktop PRIVATE desktop/tablerecordeditor.cpp desktop/recordinputdialog.h)
@@ -252,6 +253,11 @@ if(BUILD_TESTING)
     target_compile_definitions(formula_reach_desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME formula_reach_desktop COMMAND formula_reach_desktop_tests -o formula-reach-desktop-tests.txt,txt)
     set_tests_properties(formula_reach_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-formula-reach-desktop.ini" TIMEOUT 300)
+    add_executable(attachments_desktop_tests tests/test_attachments_desktop.cpp)
+    target_link_libraries(attachments_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    target_compile_definitions(attachments_desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME attachments_desktop COMMAND attachments_desktop_tests -o attachments-desktop-tests.txt,txt)
+    set_tests_properties(attachments_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-attachments-desktop.ini" TIMEOUT 300)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # The full service suite can exceed ten minutes on a hosted macOS runner.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
