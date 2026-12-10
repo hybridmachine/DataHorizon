@@ -20,7 +20,7 @@ def inspect_inputs(book):
     whose references the lenient scanner reads (as imports store by design), and a cell of kind unmaintained are valid
     inputs counted under unevaluable_formulas and unmaintained_formulas; a formula source that cannot even be scanned
     is an issue."""
-    result={"checked_cells":0,"checked_bytes":0,"complete":True,"issue_count":0,"issues":[],
+    result={"checked_cells":0,"checked_attachments":0,"checked_bytes":0,"complete":True,"issue_count":0,"issues":[],
             "unevaluable_formulas":{"count":0,"samples":[]},"unmaintained_formulas":{"count":0,"samples":[]},
             "max_cells":INSPECTION_CELLS,"max_bytes":INSPECTION_BYTES,"formula_check":"syntax and evaluability only; no evaluation"}
     def issue(code,message,location=None):
@@ -89,6 +89,32 @@ def inspect_inputs(book):
                             counted("unevaluable_formulas",location,reason=problem[0])
                     except (EngineError,FormulaError,ValueError,TypeError,UnicodeError,RecursionError) as error:
                         issue(error.body["code"] if isinstance(error,EngineError) else "INVALID_FORMULA" if isinstance(error,FormulaError) else "INVALID_INPUT",error,location)
+                if result["complete"] and format_version>=14:
+                    from . import attachments
+                    def _reject_constant(token):
+                        raise ValueError(f"Non-standard JSON constant: {token}")
+                    att_limit=max(0,INSPECTION_CELLS-result["checked_cells"])+1
+                    att_rows=book.db.execute(
+                        "SELECT s.name,a.row,a.col,a.kind,a.payload FROM dh_cell_attachments a "
+                        "JOIN sheets s ON s.id=a.sheet_id ORDER BY a.sheet_id,a.row,a.col,a.kind LIMIT ?",
+                        (att_limit,),
+                    )
+                    for name,row,col,att_kind,payload in att_rows:
+                        if result["checked_cells"]+result["checked_attachments"]>=INSPECTION_CELLS:
+                            result.update(complete=False,stop_reason="cell_limit"); break
+                        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                        size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (att_kind,payload))
+                        if result["checked_bytes"]+size>INSPECTION_BYTES:
+                            result.update(complete=False,stop_reason="byte_limit"); break
+                        result["checked_attachments"]+=1; result["checked_bytes"]+=size
+                        location={"sheet":name,"row":row,"col":col,"attachment_kind":att_kind}
+                        try:
+                            require(isinstance(payload,str) and len(payload.encode())<=attachments.MAX_ATTACHMENT_PAYLOAD_BYTES,
+                                    "INVALID_FORMAT","Attachment payload must be text no larger than 64 KiB",409)
+                            parsed=json.loads(payload,parse_constant=_reject_constant)
+                            attachments.validate_attachment(att_kind,parsed,stored=True)
+                        except (EngineError,ValueError,TypeError,UnicodeError) as error:
+                            issue(error.body["code"] if isinstance(error,EngineError) else "INVALID_FORMAT",error,location)
             book.verify_file()
         except EngineError as error:
             if error.body["code"]!="TIMEOUT": raise

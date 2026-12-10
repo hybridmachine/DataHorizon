@@ -72,6 +72,8 @@ def copy(book,request,*,cancel_event=None):
             if mode!='formats':
                 calc.ensure_spills(result['sheet'])
             rec_style_idx=sheet_styles_index(book.db,result['sheet']) if mode!='formats' else None
+            from . import attachments
+            att_map=attachments.cell_attachments_in(book.db,result['sheet'],rows,min(cols),max(cols),deadline) if (mode=='all' and rows and cols) else {}
             matrix=[];size=len(encoded(result).encode())
             for row in rows:
                 line=[]
@@ -79,6 +81,7 @@ def copy(book,request,*,cancel_event=None):
                     require(time.monotonic()<=deadline,'TIMEOUT','Record copy exceeded its budget')
                     raw=book.raw(result['sheet'],row,col)
                     spilled=calc.spilled_cells.get((result['sheet'],row,col)) if mode!='formats' else None
+                    cell_atts=att_map.get((row,col)) if mode=='all' else None
                     if raw is None:
                         if spilled is not None:
                             _,ar,ac=spilled[0];sp_val=spilled[1]
@@ -90,6 +93,12 @@ def copy(book,request,*,cancel_event=None):
                                 sp_eff=rec_style_idx.effective(row,col,{})[0] if rec_style_idx is not None else {}
                                 cell.update(value=sp_val,display=display(sp_val,sp_eff),calculation='current')
                                 if isinstance(sp_val,Temporal):cell['value_kind']=sp_val.kind
+                            if cell_atts:
+                                attachments.attach_to_cell(cell,cell_atts,preview=False,full_text_len=0)
+                        elif cell_atts:
+                            cell=dict(row=row,col=col,source='',input_kind='auto',kind='blank',style={},value=None,display='',calculation='current')
+                            if not attachments.attach_to_cell(cell,cell_atts,preview=False,full_text_len=0):
+                                cell={}
                         else:
                             cell={}
                     else:
@@ -115,6 +124,9 @@ def copy(book,request,*,cancel_event=None):
                                 except FormulaError as error:
                                     require(mode!='values','CALCULATION_ERROR','Values copy cannot discard formula errors')
                                     cell.update(value=None,display=error.code,calculation='error')
+                        if cell_atts:
+                            full_len=len(item['value']) if item['kind']=='text' else 0
+                            attachments.attach_to_cell(cell,cell_atts,preview=False,full_text_len=full_len)
                     size+=len(encoded(cell).encode());require(size<=4*1024*1024,'READ_LIMIT','Record copy exceeds 4 MiB');line.append(cell)
                 matrix.append(line)
             result.update(rows=matrix,source_rows=rows,source_columns=cols)
@@ -133,6 +145,7 @@ def edit(book,request):
     matrix=request.get('rows',[]);repeat=request.get('repeat',False);require(type(repeat) is bool,'INVALID_ARGUMENT','repeat must be Boolean')
     if mode!='clear':require(isinstance(matrix,list) and len(matrix)==(1 if repeat else len(ids)) and all(isinstance(row,list) and len(row)==len(cols) for row in matrix),'INVALID_ARGUMENT','Clipboard dimensions must match reviewed records/columns')
     edits=[]
+    att_targets=[]
     for index,identifier in enumerate(ids):
         row=lookup[identifier]
         for offset,col in enumerate(cols):
@@ -142,8 +155,10 @@ def edit(book,request):
                 cell.update({'clear':True} if scope=='all' else {'style':{},'replace_style':True} if scope=='formats' else {'clear_input':True})
             else:
                 value=matrix[0 if repeat else index][offset];require(isinstance(value,dict),'INVALID_ARGUMENT','Clipboard cells must be objects')
+                if mode=='all':
+                    att_targets.append((row,col,value))
                 if mode=='all' and not value:cell['clear']=True
-                elif mode=='values' and not value:cell['clear_input']=True
+                elif mode=='values' and (not value or value.get('kind')=='blank'):cell['clear_input']=True
                 else:
                     if mode!='formats':
                         require(not value.get('source_omitted') and not value.get('value_omitted'),'INCOMPLETE_CLIPBOARD','Full source/value cells are required')
@@ -160,11 +175,15 @@ def edit(book,request):
                         elif kind in ('auto','formula') and isinstance(source,str) and source.startswith('='):
                             origin_row=integer(value.get('row',row),1,1048576,'origin row');origin_col=integer(value.get('col',col),1,16384,'origin column')
                             source=copied_formula(source,row-origin_row,col-origin_col)
-                        if kind=='blank':cell['clear_input']=True
+                        if value.get('kind')=='blank' or kind=='blank':cell['clear_input']=True
                         else:cell.update(source=source,kind=kind)
                     if mode!='values':cell.update(style=value.get('style',{}),replace_style=True)
             edits.append(cell)
-    book.apply_edit(sheet,edits,preserve_inputs=True,copied=True)
+    att_mode='edit' if mode=='clear' else 'values' if mode=='values' else 'none'
+    rt_cleared=book.apply_edit(sheet,edits,preserve_inputs=True,copied=True,attachment_mode=att_mode)
+    if mode=='all' and att_targets:
+        book._apply_paste_attachments(sheet,att_targets)
+    return {'rich_text_cleared':rt_cleared} if rt_cleared else {}
 
 
 def _projected_formula(source,sheet,rows,cols,sheet_id=None):
