@@ -63,6 +63,8 @@ def node(parent, tag, text=None, **attrs):
 
 
 def xml(root):
+    if isinstance(root,(bytes,bytearray)):
+        return bytes(root)
     return ET.tostring(root,encoding="utf-8",xml_declaration=True)
 
 
@@ -476,6 +478,9 @@ class XlsxCellContext:
     default_style_lookup: object = None
     defined_names: object = None
     sheet_tables: object = None
+    shared_string_runs: object = None
+    color_resolver: object = None
+    on_rich_text: object = None
 
 
 class CellPositions:
@@ -531,6 +536,7 @@ def convert_xlsx_cell(cell,*,context):
     cached=value is not None and kind!="e" and (kind=="str" or value.strip()!="")
     noted=[]
     item=None
+    rich_text_payload=None
     if formula is not None:
         formula_type=formula.get("t","normal")
         require(formula_type in ("normal","shared","array","dataTable"),"INVALID_SPREADSHEET","Unknown formula type")
@@ -570,10 +576,32 @@ def convert_xlsx_cell(cell,*,context):
                 else:
                     item={"source":value,"kind":"text"}
                     noted.append(("cell.error_value","converted",""))
-            elif kind=="inlineStr": item={"source":xlsx_text(cell.find(f"{{{context.ns.main}}}is"),context.ns),"kind":"text"}
+            elif kind=="inlineStr":
+                inline_el=cell.find(f"{{{context.ns.main}}}is")
+                if context.on_rich_text is not None:
+                    from .xlsx_attachments import parse_xlsx_rich_text
+                    plain_text,rich_text_payload=parse_xlsx_rich_text(
+                        inline_el,context.ns,context.color_resolver,
+                        report=report,sheet=sheet,cell=location,
+                    )
+                    item={"source":plain_text,"kind":"text"}
+                else:
+                    item={"source":xlsx_text(inline_el,context.ns),"kind":"text"}
             elif kind=="s":
                 require(value is not None and re.fullmatch(r"[0-9]+",value) is not None and int(value)<len(context.shared_strings),"INVALID_SPREADSHEET","Invalid shared string index")
-                item={"source":context.shared_strings[int(value)],"kind":"text"}
+                s_idx=int(value)
+                get_entry=getattr(context.shared_strings,"get_entry",None)
+                if get_entry is not None and context.on_rich_text is not None:
+                    s_text,raw_rt=get_entry(s_idx)
+                    item={"source":s_text,"kind":"text"}
+                    if raw_rt is not None:
+                        rich_text_payload=json.loads(raw_rt) if isinstance(raw_rt,str) else raw_rt
+                else:
+                    item={"source":context.shared_strings[s_idx],"kind":"text"}
+                    if context.on_rich_text is not None and context.shared_string_runs is not None:
+                        raw_rt=context.shared_string_runs[s_idx]
+                        if raw_rt is not None:
+                            rich_text_payload=json.loads(raw_rt) if isinstance(raw_rt,str) else raw_rt
             elif kind=="d":
                 if value is None: skip("cell.invalid_value","missing value"); return None
                 temporal=import_temporal(value,"datetime" if "T" in value or " " in value else "date" if "-" in value else "time",context.timezone_policy)
@@ -641,6 +669,8 @@ def convert_xlsx_cell(cell,*,context):
     item.update(style=style,replace_style=True)
     typed(item)
     for category,severity,detail in noted: report.add(category,severity,detail,sheet=sheet,cell=location)
+    if rich_text_payload is not None and item["kind"]=="text" and item["source"] and context.on_rich_text is not None:
+        context.on_rich_text(row,col,rich_text_payload)
     return {"row":row,"col":col,**item}
 
 
@@ -657,6 +687,8 @@ class XlsxBook:
     kinds: list
     shared: list
     report: ConversionReport
+    shared_runs: list = field(default_factory=list)
+    colors: object = None
 
     def worksheets(self):
         """(1-based sheet index, name) of each worksheet, in workbook order."""
@@ -667,6 +699,8 @@ class XlsxBook:
 
 
 def read_book(archive,*,import_geometry=False):
+    from .xlsx_attachments import parse_xlsx_rich_text
+    from .xlsx_colors import ColorResolver
     from .xlsx_features import StringFeatures, sheet_kinds, workbook_features
     workbook=read_xml(archive,"xl/workbook.xml")
     ns=namespaces(workbook)
@@ -674,18 +708,25 @@ def read_book(archive,*,import_geometry=False):
     relationships=read_xml(archive,"xl/_rels/workbook.xml.rels")
     mapping={item.get("Id"):item for item in relationships}
     kinds=sheet_kinds(sheets,mapping,ns)
+    style_part=styles_path(archive,relationships,ns)
+    styles_root=read_xml(archive,style_part,max_elements=1_000_000) if style_part in archive.namelist() else None
+    colors=ColorResolver.from_archive(archive,relationships,ns,styles_root=styles_root)
     shared=[]
+    shared_runs=[]
     strings=StringFeatures(ns)
+    wb_report=ConversionReport()
     shared_path=shared_strings_path(archive,relationships,ns)
     if shared_path:
         table=read_xml(archive,shared_path)
         require(table.tag==f"{{{ns.main}}}sst","INVALID_SPREADSHEET","Shared strings part does not match the workbook's namespaces")
         for item in table:
-            shared.append(xlsx_text(item,ns))
+            plain,rt=parse_xlsx_rich_text(item,ns,colors,report=wb_report)
+            shared.append(plain)
+            shared_runs.append(rt)
             strings.string(item)
             require(len(shared)<=MAX_CELLS,"LIMIT","Shared strings exceed 10,000 entries")
-    book=XlsxBook(workbook,ns,relationships,mapping,sheets,kinds,shared,ConversionReport())
-    workbook_features(book.report,workbook,ns,archive.namelist(),strings,book.skipped(),import_geometry=import_geometry)
+    book=XlsxBook(workbook,ns,relationships,mapping,sheets,kinds,shared,wb_report,shared_runs=shared_runs,colors=colors)
+    workbook_features(book.report,workbook,ns,archive.namelist(),strings,book.skipped(),import_geometry=import_geometry,import_attachments=True)
     return book
 
 
@@ -713,7 +754,15 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         require(kind is None,"INVALID_ARGUMENT",f"Sheet {sheets[selected-1].get('name','')!r} is {KIND_NAMES.get(kind)} and cannot be imported; choose a worksheet")
         root=read_xml(archive,worksheet_path(mapping,sheets[selected-1],ns))
         require(root.tag==f"{{{ns.main}}}worksheet","INVALID_SPREADSHEET","Invalid worksheet")
-        from .xlsx_features import SheetFeatures, relationship_summary, scan_tree
+        from .xlsx_attachments import (
+            XlsxHyperlinkCollector,
+            read_sheet_attachment_rels,
+            read_sheet_comments,
+            read_xlsx_persons,
+            resolve_sheet_hyperlinks,
+        )
+        from . import attachments as att_mod
+        from .xlsx_features import Relationships, SheetFeatures, scan_tree
         from .xlsx_stream import ByteBudget
         from .xlsx_styles import XlsxStyles
         from .xlsx_tables import XlsxAutoFilterCollector, visible_names_for_sheet
@@ -722,8 +771,18 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         conversions=ConversionReport()
         if sheet_names is None: conversions.merge(wide)
         part=worksheet_path(mapping,sheets[selected-1],ns)
-        sheet_features=SheetFeatures(ns,relationship_summary(archive,part,ByteBudget(MAX_EXPANDED)),import_geometry=import_geometry)
-        styles=XlsxStyles(archive,styles_path(archive,relationships,ns),conversions,ns,relationships=relationships)
+        styles=XlsxStyles(archive,styles_path(archive,relationships,ns),conversions,ns,colors=book.colors,relationships=relationships)
+        att_cap=MAX_CELLS if sheet_names is None else att_mod.MAX_ATTACHMENTS_PER_SHEET
+        hl_collector=XlsxHyperlinkCollector(ns,max_items=att_cap)
+        hl_collector.feed_tree(root)
+        att_budget=(workbook_context.get("budget") if workbook_context is not None else None) or ByteBudget(MAX_EXPANDED)
+        rel_info=read_sheet_attachment_rels(archive,part,att_budget,hl_collector.needed_rids)
+        sheet_features=SheetFeatures(
+            ns,
+            Relationships(comments=1 if rel_info.has_comments else 0,unreadable=rel_info.unreadable),
+            import_geometry=import_geometry,
+            import_attachments=True,
+        )
         edits,issues=[],[]
         shift=(integer(request.get("row",1),1,1048576,"row")-1,integer(request.get("col",1),1,16384,"col")-1)
         sheet_label=sheets[selected-1].get("name","")
@@ -779,18 +838,47 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
                     return cst
             return None
 
+        rich_text_by_coord={}
         context=XlsxCellContext(mode=selected_mode,shared_strings=shared,styles=styles,date_system=system,
                                 sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                 shared_formulas=shared_formulas,timezone_policy=request.get("timezone_policy","reject"),
                                 date_mode=request.get("date_mode","native"),shift=shift,ns=ns,
                                 default_style_lookup=_default_style_for if (row_defaults or col_defaults) else None,
-                                defined_names=visible_names,sheet_tables=table_map)
+                                defined_names=visible_names,sheet_tables=table_map,
+                                shared_string_runs=book.shared_runs,color_resolver=styles.colors,
+                                on_rich_text=lambda r,c,p:rich_text_by_coord.__setitem__((r,c),p))
         for cell in stored:
             count+=1; checkpoint(count,"Reading cells")
             require(count<=MAX_CELLS,"LIMIT","Import exceeds 10,000 stored cells")
             edit=convert_xlsx_cell(cell,context=context)
             if edit is not None: edits.append(edit)
         scan_tree(root,sheet_features)
+        hyperlinks_by_coord=resolve_sheet_hyperlinks(
+            hl_collector,rel_info.hyperlink_rels,sheet=sheet_label,report=conversions,max_attachments=att_cap,
+        )
+        sheet_features.hyperlinks_imported=True
+        sheet_features.rich_text_imported=True
+        comments_by_coord={}
+        if rel_info.has_comments:
+            persons=(workbook_context.get("persons") if workbook_context is not None else None)
+            if persons is None:
+                persons=read_xlsx_persons(archive,relationships,ns,att_budget)
+            comments_by_coord,comments_ok,unreadable_cm=read_sheet_comments(
+                archive,rel_info,persons,ns,att_budget,sheet=sheet_label,report=conversions,max_attachments=att_cap,
+            )
+            if comments_ok:
+                sheet_features.comments_imported=True
+            else:
+                sheet_features.relationships.comments=max(1,unreadable_cm)
+        sheet_attachments=[]
+        for coord in sorted(hyperlinks_by_coord.keys() | comments_by_coord.keys() | rich_text_by_coord.keys()):
+            r,c=coord
+            for akind,amap in (("comment",comments_by_coord),("hyperlink",hyperlinks_by_coord),("rich_text",rich_text_by_coord)):
+                if coord in amap:
+                    if len(sheet_attachments)<att_cap:
+                        sheet_attachments.append({"row":r,"col":c,"kind":akind,"payload":amap[coord]})
+                    else:
+                        conversions.add(f"sheet.{akind}","omitted","Attachments exceed the per-sheet limit",sheet=sheet_label)
         # A whole-workbook preparation carries the sheet's charts, read by the streaming reader's rules, against the
         # shared allowance and workbook limit. A selection reads this sheet's charts alone, then rebases and shifts them.
         from .xlsx_charts import worksheet_drafts
@@ -841,17 +929,26 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
         scope=list(report)
         def build(charts):
             # The report is read after the charts are fitted, so it names each chart left out for room.
-            built={"cells":edits,"can_import":bool(edits),"issues":issues,
+            built={"cells":edits,"can_import":bool(edits) or bool(sheet_attachments),"issues":issues,
                    "sheet":sheet_label,"sheets":[s.get("name","") for s in sheets],"report":scope+conversions.lines(),"scope_lines":scope,
                    "report_entries":conversions.entries(),"totals":conversions.totals(),"stored_cells":count}
-            if sheet_names is None: built["charts"]=charts
+            if sheet_names is None:
+                built["charts"]=charts
+                if sheet_attachments:
+                    built["attachments"]=sheet_attachments
             return built
         # A selection's records are already rebased to sheet 0, the selected sheet.
         result=fit_charts(build,records,[sheet_label],conversions,_apply_cells(edits,request)) if sheet_names is None else build(records)
-        require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","Spreadsheet preview exceeds 4 MiB")
         if result["can_import"]:
-            result["cells"]=import_edits(result,integer(request.get("row",1),1,1048576,"row"),integer(request.get("col",1),1,16384,"col"))
-        if sheet_names is not None: result["_conversions"]=conversions; result["_workbook"]=wide; result["_charts"]=records; result["_geometry"]=geom
+            dest_r=integer(request.get("row",1),1,1048576,"row")
+            dest_c=integer(request.get("col",1),1,16384,"col")
+            result["cells"]=import_edits(result,dest_r,dest_c)
+            if sheet_names is None and result.get("attachments"):
+                result["attachments"]=import_attachments(result["attachments"],dest_r,dest_c)
+        require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","Spreadsheet preview exceeds 4 MiB")
+        if sheet_names is not None:
+            result["_conversions"]=conversions; result["_workbook"]=wide; result["_charts"]=records; result["_geometry"]=geom
+            result["_attachments"]=sheet_attachments
         return result
 
 
@@ -926,12 +1023,18 @@ def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None,defi
         elif type(value) in (int,float): node(out,"v",str(value))
         elif value is not None:
             require(len(value.encode("utf-16-le"))//2<=32767,"LIMIT","XLSX text exceeds Excel's 32,767-character cell limit")
-            out.set("t","inlineStr"); inline=node(out,"is")
-            node(inline,"t",text_encode(value),**{"xml:space":"preserve"})
+            out.set("t","inlineStr")
+            rt=cell.get("rich_text") if cell.get("kind")=="text" else None
+            if rt:
+                from .xlsx_attachments import xlsx_inline_string_element
+                out.append(xlsx_inline_string_element(value,rt))
+            else:
+                inline=node(out,"is")
+                node(inline,"t",text_encode(value),**{"xml:space":"preserve"})
     return out
 
 
-def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names=None):
+def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names=None,workbook_rels=(),default_types=()):
     """The content types, package relationships, workbook and workbook relationships of an export of sheets `names`,
     then the `extra` (name, element) parts, whose content types `overrides` lists as (part name, content type).
 
@@ -954,11 +1057,15 @@ def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names
     relationships=ET.Element("Relationships",xmlns=P)
     for index in range(1,len(names)+1): node(relationships,"Relationship",Id="rId"+str(index),Type=R+"/worksheet",Target=f"worksheets/sheet{index}.xml")
     node(relationships,"Relationship",Id="styles",Type=R+"/styles",Target="styles.xml")
+    for rid,rel_type,target in workbook_rels:
+        node(relationships,"Relationship",Id=rid,Type=rel_type,Target=target)
     mainrels=ET.Element("Relationships",xmlns=P)
     node(mainrels,"Relationship",Id="rId1",Type=R+"/officeDocument",Target="xl/workbook.xml")
     types=ET.Element("Types",xmlns="http://schemas.openxmlformats.org/package/2006/content-types")
     node(types,"Default",Extension="rels",ContentType="application/vnd.openxmlformats-package.relationships+xml")
     node(types,"Default",Extension="xml",ContentType="application/xml")
+    for ext,ctype in default_types:
+        node(types,"Default",Extension=ext,ContentType=ctype)
     node(types,"Override",PartName="/xl/workbook.xml",ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml")
     for index in range(1,len(names)+1): node(types,"Override",PartName=f"/xl/worksheets/sheet{index}.xml",ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
     node(types,"Override",PartName="/xl/styles.xml",ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml")
@@ -1009,16 +1116,25 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
         if sc is not None: scoped_defined_map.setdefault(fold_name(sc),set()).add(fold_name(d["name"]))
     report=export_report(head,snapshot,selected_mode=="formulas" and any(uses_future_prefix(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                          chart_lines(len(written),left_out),include_names=not whole)
+    from .xlsx_attachments import XlsxAttachmentsWriter
     from .xlsx_styles import StyleTable, stylesheet
     from .styles import SheetStylesIndex
     from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
     style_table=StyleTable(report=conversions)
+    att_writer=XlsxAttachmentsWriter(all_extra)
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     hidden_sheets=[(g.get("properties") or {}).get("visibility")=="hidden" for g in geometries] if whole else None
     worksheets=[]
     estimated_row_bytes=0
     for index,(sheet,geom) in enumerate(zip(snapshots,geometries),1):
-        need_rel=index in drawings or index in table_rids
+        sheet_hyperlinks=[]
+        sheet_comments=[]
+        for cell in sheet["cells"]:
+            if "hyperlink" in cell: sheet_hyperlinks.append((cell["row"],cell["col"],cell["hyperlink"]))
+            if "comment" in cell: sheet_comments.append((cell["row"],cell["col"],cell["comment"]))
+        hl_el,legacy_rid=att_writer.finish_sheet(index,sheet_hyperlinks,sheet_comments)
+        need_rel=(index in drawings or index in table_rids or legacy_rid is not None
+                  or any(hl["target_kind"]!="location" for _,_,hl in sheet_hyperlinks))
         root=ET.Element("worksheet",xmlns=S,**({"xmlns:r":R} if need_rel else {}))
         for prefix_el in xlsx_sheet_prefix_elements(geom,style_table=style_table):
             root.append(prefix_el)
@@ -1031,6 +1147,8 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
         row=None
         for cell in sheet["cells"]:
             if selected_mode=="formulas" and cell.get("kind")=="spilled":
+                continue
+            if cell.get("kind")=="blank" and not cell.get("style"):
                 continue
             r=cell["row"]
             if r!=current:
@@ -1069,15 +1187,21 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
         if af is not None: root.append(xlsx_auto_filter_element(af))
         merge_el=xlsx_merge_cells_element(geom.get("merges"))
         if merge_el is not None: root.append(merge_el)
+        if hl_el is not None: root.append(hl_el)
         if index in drawings: node(root,"drawing",**{"r:id":drawings[index]})
+        if legacy_rid is not None: node(root,"legacyDrawing",**{"r:id":legacy_rid})
         tp_el=xlsx_table_parts_element(table_rids.get(index))
         if tp_el is not None: root.append(tp_el)
         worksheets.append(root)
+    att_parts,att_overrides,wb_rels,default_types=att_writer.finalize()
+    all_extra=all_extra+att_parts
+    all_overrides=all_overrides+att_overrides
     styles=stylesheet(style_table.styles,report=conversions)
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
-        # The chart and table parts count against the expanded size with every other part.
-        parts=package_parts(names,all_extra,all_overrides,hidden_sheets=hidden_sheets,defined_names=defined_names)+[("xl/styles.xml",styles)]
+        # The chart, table and attachment parts count against the expanded size with every other part.
+        parts=package_parts(names,all_extra,all_overrides,hidden_sheets=hidden_sheets,defined_names=defined_names,
+                            workbook_rels=wb_rels,default_types=default_types)+[("xl/styles.xml",styles)]
         parts.extend((f"xl/worksheets/sheet{index}.xml",part) for index,part in enumerate(worksheets,1))
         payload=[(name,xml(part)) for name,part in parts]
         require(sum(len(data) for _,data in payload)<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
@@ -1102,6 +1226,17 @@ def import_edits(preview,row=1,col=1):
         typed({**item,"style":{}})
         edits.append(item)
     return edits
+
+
+def import_attachments(items,row=1,col=1):
+    """Offset reviewed selection-scope attachments by (row-1, col-1), validating destination coordinates."""
+    shifted=[]
+    dr,dc=row-1,col-1
+    for item in items:
+        r=integer(item["row"]+dr,1,1048576,"destination row")
+        c=integer(item["col"]+dc,1,16384,"destination column")
+        shifted.append({**item,"row":r,"col":c})
+    return shifted
 
 
 def fold_name(name):
@@ -1204,16 +1339,20 @@ def prepare_workbook(request,checkpoint,names,prepare,indexes=None,scope=(),*,wo
         part=prepare({**request,"scope":"selection","sheet_index":indexes[index-1] if indexes else index},checkpoint,**kwargs)
         result["workbook_charts"]+=part.pop("_charts")
         geom=part.pop("_geometry",{})
+        sheet_atts=part.pop("_attachments",[])
         # Every sheet's preparation reads the same workbook features; they are reported once, first.
         wide=part.pop("_workbook")
         if index==1: first=wide
         conversions.merge(part.pop("_conversions"))
         result["stored_cells"]+=part["stored_cells"]
         require(result["stored_cells"]<=MAX_CELLS,"LIMIT","Whole-workbook import exceeds 10,000 stored cells")
-        size+=len(encoded(part["cells"]).encode())+(len(encoded(geom).encode()) if geom else 0)
+        size+=(len(encoded(part["cells"]).encode())
+               +(len(encoded(geom).encode()) if geom else 0)
+               +(len(encoded(sheet_atts).encode()) if sheet_atts else 0))
         require(size<=3*1024*1024,"READ_LIMIT","Workbook input payload exceeds 3 MiB")
         sheet_entry={"name":name,"cells":part["cells"]}
         if geom: sheet_entry["geometry"]=geom
+        if sheet_atts: sheet_entry["attachments"]=sheet_atts
         result["workbook_sheets"].append(sheet_entry)
     # An ODS preparation gives its workbook features as a function, read once every sheet's charts have been.
     conversions.merge(first() if callable(first) else first)
@@ -1247,8 +1386,11 @@ def xlsx_preview(request,checkpoint=lambda completed,phase:None):
         wb_report=ConversionReport()
         defined_names,_=parse_xlsx_defined_names(book.workbook,book.ns,ws_names,ws_index_map,wb_report)
         sheet_parts=[worksheet_path(book.mapping,book.sheets[index-1],book.ns) for index in ws_indexes]
+        wb_budget=ByteBudget(MAX_EXPANDED)
+        from .xlsx_attachments import read_xlsx_persons
+        persons=read_xlsx_persons(archive,book.relationships,book.ns,wb_budget)
         tables_by_sheet_rid,table_map=read_xlsx_workbook_tables(
-            archive,sheet_parts,book.ns,ByteBudget(MAX_EXPANDED),ws_names,defined_names,wb_report,
+            archive,sheet_parts,book.ns,wb_budget,ws_names,defined_names,wb_report,
         )
-    wb_ctx={"defined_names":defined_names,"tables_by_sheet_rid":tables_by_sheet_rid,"table_map":table_map}
+    wb_ctx={"defined_names":defined_names,"tables_by_sheet_rid":tables_by_sheet_rid,"table_map":table_map,"persons":persons,"budget":wb_budget}
     return prepare_workbook(request,checkpoint,ws_names,_xlsx_preview,ws_indexes,workbook_context=wb_ctx,extra_report=wb_report)

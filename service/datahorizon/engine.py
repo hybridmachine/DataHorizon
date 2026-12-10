@@ -664,10 +664,17 @@ class WorkbookStream:
 
     def __init__(self, db, state, catalog, native):
         self.db, self.state, self.catalog, self.native = db, state, catalog, native
+        from . import attachments
         from .geometry_interchange import read_sheet_geometry
         from .xlsx_tables import collect_export_catalog
         self.geometries = [read_sheet_geometry(db, identity) for identity, _ in catalog]
         self.export_catalog = collect_export_catalog(db, catalog)
+        if attachments.has_table(db):
+            att_sheets = {sid for (sid,) in db.execute("SELECT DISTINCT sheet_id FROM dh_cell_attachments")}
+        else:
+            att_sheets = set()
+        self._att_sheets = att_sheets
+        self.sheet_has_attachments = [identity in att_sheets for identity, _ in catalog]
         # Formulas store sheet identities; one search finds which of them a source mentions.
         self._identities = re.compile("|".join(re.escape(identity) for identity, _ in catalog))
 
@@ -675,24 +682,71 @@ class WorkbookStream:
         for identity, name in self.catalog:
             yield name, self._cells(identity, name)
 
+    def _iter_sheet_attachments_grouped(self, sheet):
+        """Yield ((row, col), {kind: payload}) in ascending (row, col) order for one sheet."""
+        cur_coord = None
+        cur_map = {}
+        for row, col, kind, payload in self.db.execute(
+            "SELECT row, col, kind, payload FROM dh_cell_attachments WHERE sheet_id=? ORDER BY row, col, kind",
+            (sheet,),
+        ):
+            coord = (row, col)
+            if cur_coord is not None and coord != cur_coord:
+                yield cur_coord, cur_map
+                cur_map = {}
+            cur_coord = coord
+            cur_map[kind] = json.loads(payload)
+        if cur_coord is not None:
+            yield cur_coord, cur_map
+
+    def _build_cell(self, row, col, source, kind, style):
+        item = typed({"source": source, "kind": kind, "style": json.loads(style)})
+        cell = {"row": row, "col": col, "source": source, "kind": item["kind"], "style": item["style"]}
+        if item["kind"] == "formula":
+            # Most formulas name no sheet; the rest are renamed exactly as read_workbook renames them.
+            # A source no transform can read keeps the identity as stored; the exporter reports it as untokenizable.
+            for identity, name in (self.catalog if self._identities.search(source) else ()):
+                if identity not in cell["source"]: continue
+                try: cell["source"] = rename_sheet_references(cell["source"], identity, name)
+                except FormulaError: pass
+        elif item["kind"] == "error":
+            cell.update(value=None, display=item["source"], error=item["source"], calculation="current")
+        elif item["kind"] not in EVALUATED:
+            cell.update(value=item["value"], calculation="current")
+            if isinstance(item["value"], Temporal): cell["value_kind"] = item["value"].kind
+        return cell
+
     def _cells(self, sheet, sheet_name):
         rows = self.db.execute("SELECT row,col,source,kind,style FROM cells WHERE sheet_id=? ORDER BY row,col", (sheet,))
+        if sheet not in self._att_sheets:
+            for row, col, source, kind, style in rows:
+                yield self._build_cell(row, col, source, kind, style)
+            return
+        from . import attachments
+        att_iter = self._iter_sheet_attachments_grouped(sheet)
+        next_att = next(att_iter, None)
         for row, col, source, kind, style in rows:
-            item = typed({"source": source, "kind": kind, "style": json.loads(style)})
-            cell = {"row": row, "col": col, "source": source, "kind": item["kind"], "style": item["style"]}
-            if item["kind"] == "formula":
-                # Most formulas name no sheet; the rest are renamed exactly as read_workbook renames them.
-                # A source no transform can read keeps the identity as stored; the exporter reports it as untokenizable.
-                for identity, name in (self.catalog if self._identities.search(source) else ()):
-                    if identity not in cell["source"]: continue
-                    try: cell["source"] = rename_sheet_references(cell["source"], identity, name)
-                    except FormulaError: pass
-            elif item["kind"] == "error":
-                cell.update(value=None, display=item["source"], error=item["source"], calculation="current")
-            elif item["kind"] not in EVALUATED:
-                cell.update(value=item["value"], calculation="current")
-                if isinstance(item["value"], Temporal): cell["value_kind"] = item["value"].kind
+            coord = (row, col)
+            while next_att is not None and next_att[0] < coord:
+                att_coord, att_map = next_att
+                blank_cell = {"row": att_coord[0], "col": att_coord[1], "source": "", "kind": "blank",
+                              "style": {}, "value": None, "calculation": "current"}
+                if attachments.attach_to_cell(blank_cell, att_map, preview=False, full_text_len=0):
+                    yield blank_cell
+                next_att = next(att_iter, None)
+            cell = self._build_cell(row, col, source, kind, style)
+            if next_att is not None and next_att[0] == coord:
+                text_len = len(cell["value"]) if cell["kind"] == "text" and isinstance(cell.get("value"), str) else 0
+                attachments.attach_to_cell(cell, next_att[1], preview=False, full_text_len=text_len)
+                next_att = next(att_iter, None)
             yield cell
+        while next_att is not None:
+            att_coord, att_map = next_att
+            blank_cell = {"row": att_coord[0], "col": att_coord[1], "source": "", "kind": "blank",
+                          "style": {}, "value": None, "calculation": "current"}
+            if attachments.attach_to_cell(blank_cell, att_map, preview=False, full_text_len=0):
+                yield blank_cell
+            next_att = next(att_iter, None)
 
 
 _SKIP_SQLITE_CODES = {
@@ -2945,6 +2999,46 @@ class Workbook(CellReader):
                             dirty_sheets.add(sp_sheet)
                     for sp_sheet in dirty_sheets:
                         targets[sp_sheet].sort(key=lambda c: (c["row"], c["col"]))
+                from . import attachments
+                if attachments.has_table(self.db):
+                    att_by_sheet = {}
+                    for att_sid, att_r, att_c, att_k, att_raw in self.db.execute(
+                        "SELECT sheet_id, row, col, kind, payload FROM dh_cell_attachments ORDER BY sheet_id, row, col, kind"
+                    ):
+                        require(time.monotonic() <= read_deadline, "TIMEOUT", "Workbook export exceeded its time budget")
+                        if att_sid not in targets:
+                            continue
+                        att_by_sheet.setdefault(att_sid, {}).setdefault((att_r, att_c), {})[att_k] = json.loads(att_raw)
+                    for att_sid, coord_map in att_by_sheet.items():
+                        sheet_cells = targets[att_sid]
+                        by_coord = {(c["row"], c["col"]): c for c in sheet_cells}
+                        added_blank = False
+                        for (att_r, att_c), cell_atts in sorted(coord_map.items()):
+                            require(time.monotonic() <= read_deadline, "TIMEOUT", "Workbook export exceeded its time budget")
+                            existing_cell = by_coord.get((att_r, att_c))
+                            if existing_cell is not None:
+                                old_len = len(encoded(existing_cell).encode())
+                                text_len = len(existing_cell["value"]) if existing_cell["kind"] == "text" and isinstance(existing_cell.get("value"), str) else 0
+                                attachments.attach_to_cell(existing_cell, cell_atts, preview=False, full_text_len=text_len)
+                                size += len(encoded(existing_cell).encode()) - old_len
+                                require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                            else:
+                                blank_entry = {
+                                    "row": att_r,
+                                    "col": att_c,
+                                    "source": "",
+                                    "kind": "blank",
+                                    "style": {},
+                                    "value": None,
+                                    "calculation": "current",
+                                }
+                                if attachments.attach_to_cell(blank_entry, cell_atts, preview=False, full_text_len=0):
+                                    size += len(encoded(blank_entry).encode())
+                                    require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                                    sheet_cells.append(blank_entry)
+                                    added_blank = True
+                        if added_blank:
+                            sheet_cells.sort(key=lambda c: (c["row"], c["col"]))
                 # As in read: the stored charts are attached after the cells are sized.
                 result.update(self.native_catalog(charts=True))
                 from .geometry_interchange import read_sheet_geometry
@@ -3068,13 +3162,31 @@ class Workbook(CellReader):
             validate_sheet_names([s.get("name") for s in sheets])
             require(all(isinstance(s.get("cells"),list) for s in sheets),"INVALID_ARGUMENT","Each sheet needs cells")
             require(sum(len(s["cells"]) for s in sheets)<=MAX_CELLS,"LIMIT","Workbook import exceeds 10,000 stored cells")
+            from . import attachments
             from .geometry_interchange import validate_import_geometry
             from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(s.get("geometry")) for s in sheets]
             defined_names=validate_import_defined_names(request.get("defined_names"),len(sheets))
+            sheet_attachments=[]
+            total_att=0
+            for s in sheets:
+                raw_atts=s.get("attachments") or []
+                require(isinstance(raw_atts,list),"INVALID_ARGUMENT","Sheet attachments must be an array")
+                require(len(raw_atts)<=attachments.MAX_ATTACHMENTS_PER_SHEET,"LIMIT",f"Sheet cell attachments exceed {attachments.MAX_ATTACHMENTS_PER_SHEET:,}")
+                total_att+=len(raw_atts)
+                require(total_att<=attachments.MAX_ATTACHMENTS_PER_WORKBOOK,"LIMIT",f"Workbook cell attachments exceed {attachments.MAX_ATTACHMENTS_PER_WORKBOOK:,}")
+                norm_atts=[]
+                for a in raw_atts:
+                    require(isinstance(a,dict) and set(a)=={"row","col","kind","payload"},"INVALID_ARGUMENT","Each attachment must contain only row, col, kind, and payload")
+                    ar=integer(a.get("row"),1,MAX_ROWS,"attachment row")
+                    ac=integer(a.get("col"),1,MAX_COLS,"attachment col")
+                    ak=a.get("kind")
+                    ap=attachments.validate_attachment(ak,a.get("payload"))
+                    norm_atts.append((ar,ac,ak,ap))
+                sheet_attachments.append(norm_atts)
             # Reviewed chart records name their sheets by position among the imported sheets.
             charts=check_records(request.get("charts",[]),len(sheets))
-            return {"target":target,"sheets":sheets,"stage":None,"names":[s["name"] for s in sheets],"counts":[len(s["cells"]) for s in sheets],"charts":charts,"geometries":geometries,"defined_names":defined_names}
+            return {"target":target,"sheets":sheets,"stage":None,"names":[s["name"] for s in sheets],"counts":[len(s["cells"]) for s in sheets],"charts":charts,"geometries":geometries,"defined_names":defined_names,"attachments":sheet_attachments}
         require("sheets" not in request,"INVALID_ARGUMENT","Supply sheets or stage_id, not both")
         require("charts" not in request,"INVALID_ARGUMENT","charts come with sheets; a prepared stage holds its own")
         require("defined_names" not in request,"INVALID_ARGUMENT","defined_names come with sheets; a prepared stage holds its own")
@@ -3155,6 +3267,28 @@ class Workbook(CellReader):
             for index,(identity,sheet) in enumerate(zip(identities,plan["sheets"])):
                 self.db.execute("INSERT INTO sheets VALUES(?,?,?)",(identity,sheet["name"],start+index))
                 if sheet["cells"]: self.apply_edit(identity,sheet["cells"])
+            plan_atts=plan.get("attachments") or ()
+            if any(plan_atts):
+                from . import attachments
+                self.ensure_v14()
+                for identity,norm_atts in zip(identities,plan_atts):
+                    if not norm_atts: continue
+                    rows_to_insert=[]
+                    for ar,ac,ak,ap in norm_atts:
+                        if ak=="rich_text":
+                            dest_raw=self.raw(identity,ar,ac)
+                            dest_typed=typed(dest_raw) if dest_raw is not None else None
+                            require(dest_typed is not None and dest_typed["kind"]=="text",
+                                    "INVALID_RICH_TEXT","Rich text requires a plain text cell")
+                            ap=attachments.validate_rich_text(ap,max_len=len(dest_typed["value"]))
+                        rows_to_insert.append((identity,ar,ac,ak,encoded(ap)))
+                    self.db.executemany(
+                        "INSERT INTO dh_cell_attachments(sheet_id, row, col, kind, payload) VALUES (?,?,?,?,?) "
+                        "ON CONFLICT(sheet_id, row, col, kind) DO UPDATE SET payload=excluded.payload",
+                        rows_to_insert,
+                    )
+                    attachments.check_bounds(self.db,identity)
+                attachments.check_bounds(self.db)
             # Imported cells are new structure, not edits: no change events, as for a staged import.
             fresh=set(identities)
             self.pending={key:change for key,change in self.pending.items() if key[0] not in fresh}
@@ -3190,7 +3324,37 @@ class Workbook(CellReader):
                     unmaintained=unmaintained or any(row[3]=="unmaintained" for row in rows)
                     has_error=has_error or any(row[3]=="error" for row in rows)
             self.check_operation()
-        if has_error:
+        has_v14=stage.has_v14_features()
+        if has_v14:
+            from . import attachments
+            self.ensure_v14()
+            wb_att_count,wb_att_bytes=self.db.execute(
+                "SELECT count(*), coalesce(sum(length(CAST(payload AS BLOB))), 0) FROM dh_cell_attachments"
+            ).fetchone()
+            with sql_deadline(self.db,self.deadline,cancel_event=self.cancel_event),sql_deadline(stage.db,self.deadline,cancel_event=self.cancel_event):
+                for position,identity in enumerate(identities):
+                    sheet_att_count=0
+                    for rows in stage.iter_attachments(position,batch=STAGE_BATCH):
+                        self.check_operation()
+                        batch_bytes=sum(len(p.encode("utf-8")) for _,_,_,p in rows)
+                        sheet_att_count+=len(rows)
+                        wb_att_count+=len(rows)
+                        wb_att_bytes+=batch_bytes
+                        require(sheet_att_count<=attachments.MAX_ATTACHMENTS_PER_SHEET,"LIMIT",
+                                f"Sheet cell attachments exceed {attachments.MAX_ATTACHMENTS_PER_SHEET:,}")
+                        require(wb_att_count<=attachments.MAX_ATTACHMENTS_PER_WORKBOOK,"LIMIT",
+                                f"Workbook cell attachments exceed {attachments.MAX_ATTACHMENTS_PER_WORKBOOK:,}")
+                        require(wb_att_bytes<=attachments.MAX_ATTACHMENTS_TOTAL_BYTES,"LIMIT",
+                                f"Workbook cell attachments exceed {attachments.MAX_ATTACHMENTS_TOTAL_BYTES//(1024*1024)} MiB")
+                        self.db.executemany(
+                            "INSERT INTO dh_cell_attachments(sheet_id, row, col, kind, payload) VALUES (?,?,?,?,?) "
+                            "ON CONFLICT(sheet_id, row, col, kind) DO UPDATE SET payload=excluded.payload",
+                            [(identity,r,c,k,p) for r,c,k,p in rows],
+                        )
+                    if sheet_att_count:
+                        attachments.check_bounds(self.db,identity)
+                attachments.check_bounds(self.db)
+        elif has_error:
             self.ensure_v13()
         elif stage.has_v12_styles():
             self.ensure_v12()
@@ -3603,9 +3767,41 @@ class Workbook(CellReader):
                     else:
                         geometry.store_object(self,namespace,identity,identifier,None,require_v10=False)
                 elif kind == "edit":
-                    rt_cleared = self.apply_edit(sheet, request.get("cells"))
-                    if rt_cleared:
-                        reference_report["rich_text_cleared"] = rt_cleared
+                    raw_cells = request.get("cells")
+                    raw_atts = request.get("attachments")
+                    if raw_atts is not None:
+                        require(isinstance(raw_atts, list) and len(raw_atts) <= MAX_CELLS,
+                                "LIMIT", "Attachments in edit must be an array of at most 10,000 items")
+                    if raw_cells or raw_atts is None:
+                        rt_cleared = self.apply_edit(sheet, raw_cells)
+                        if rt_cleared:
+                            reference_report["rich_text_cleared"] = rt_cleared
+                    else:
+                        require(isinstance(raw_cells, list) and len(raw_atts) > 0,
+                                "LIMIT", "Provide 1 to 10,000 edits")
+                    if raw_atts:
+                        att_coords = []
+                        att_parsed = []
+                        for a in raw_atts:
+                            require(isinstance(a, dict) and set(a) == {"row", "col", "kind", "payload"},
+                                    "INVALID_ARGUMENT", "Each attachment must contain only row, col, kind, and payload")
+                            ar = integer(a.get("row"), 1, MAX_ROWS, "row")
+                            ac = integer(a.get("col"), 1, MAX_COLS, "col")
+                            ak = a.get("kind")
+                            att_coords.append((ar, ac))
+                            att_parsed.append((ar, ac, ak, a.get("payload")))
+                        geometry.check_cell_targets(self.db, sheet, att_coords)
+                        for ar, ac, ak, ap in att_parsed:
+                            if ak == "rich_text":
+                                dest_raw = self.raw(sheet, ar, ac)
+                                dest_typed = typed(dest_raw) if dest_raw is not None else None
+                                require(dest_typed is not None and dest_typed["kind"] == "text",
+                                        "INVALID_RICH_TEXT", "Rich text requires a plain text cell")
+                                validated = attachments.validate_rich_text(ap, max_len=len(dest_typed["value"]))
+                            else:
+                                validated = attachments.validate_attachment(ak, ap)
+                            attachments.store(self, sheet, ar, ac, ak, validated, check_budget=False)
+                        attachments.check_bounds(self.db, sheet)
                     if "charts" in request:
                         # A one-sheet import's charts join the edit's operation: one undo step, one rollback.
                         from .import_charts import check_records, create

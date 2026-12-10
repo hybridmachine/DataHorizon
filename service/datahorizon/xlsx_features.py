@@ -154,12 +154,16 @@ IMPORTED_SHEET_GEOMETRY = frozenset((
 
 class SheetFeatures:
     """Counts the unimported features of one worksheet as its elements end, then reports them."""
-    def __init__(self, ns, relationships=None, *, import_geometry=False):
+    def __init__(self, ns, relationships=None, *, import_geometry=False, import_attachments=False):
         """`relationships` is what relationship_summary returns for the sheet part."""
         self.main = "{" + ns.main + "}"
         self.counts = {}
         self.relationships = relationships or Relationships()
         self.import_geometry = import_geometry
+        self.import_attachments = import_attachments
+        self.hyperlinks_imported = False
+        self.comments_imported = False
+        self.rich_text_imported = False
         self.zero_height = False
         self.tab_colour_resolved = False
         self.auto_filter_imported = False
@@ -340,6 +344,9 @@ class SheetFeatures:
         self.settle()
         for feature in SHEET_FEATURES:
             if feature == "drawings" and self.charts_only: continue
+            if feature == "hyperlinks" and (self.hyperlinks_imported or self.import_attachments): continue
+            if feature == "comments" and self.comments_imported: continue
+            if feature == "rich_text" and (self.rich_text_imported or self.import_attachments): continue
             if self.import_geometry:
                 if feature in IMPORTED_SHEET_GEOMETRY: continue
                 if feature == "tab_colour" and self.tab_colour_resolved: continue
@@ -481,7 +488,7 @@ class StringFeatures:
         if phonetic(item, self.main): self.phonetic += 1
 
 
-def workbook_features(report, workbook, ns, package_names, strings=None, skipped=(), *, import_geometry=False):
+def workbook_features(report, workbook, ns, package_names, strings=None, skipped=(), *, import_geometry=False, import_attachments=False):
     """Add the omitted workbook.feature entries of a parsed <workbook>, its package parts and its shared strings.
 
     `skipped` lists (sheet name, feature id) for the sheets that are not worksheets. Samples stop at MAX_SAMPLES."""
@@ -529,7 +536,9 @@ def workbook_features(report, workbook, ns, package_names, strings=None, skipped
                 if not found and not any(local(item.tag) in WORKBOOK_EXTENSION_SILENT for item in ext): add("extensions")
         # fileVersion, workbookPr (date1904 is imported), bookViews, oleSize, fileRecoveryPr: nothing to lose.
     if strings is not None:
-        add("rich_text", strings.rich); add("phonetic", strings.phonetic)
+        if not import_attachments:
+            add("rich_text", strings.rich)
+        add("phonetic", strings.phonetic)
     for feature, pattern in PACKAGE_PARTS:
         add(feature, sum(1 for part in package_names if pattern.fullmatch(part)))
     for feature in WORKBOOK_FEATURES:

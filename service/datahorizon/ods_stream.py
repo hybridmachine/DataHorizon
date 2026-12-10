@@ -23,7 +23,7 @@ from typing import BinaryIO, Callable
 
 from . import xlsx_stream
 from .conversion_report import ConversionReport
-from .engine import EngineError, require
+from .engine import EngineError, encoded, require
 from .formula import address
 from .interchange import fold_name, mode, validate_sheet_names, workbook_report, xml
 from .ods import (CACHE_CATEGORY, CACHE_DETAIL, CALCEXT_NS, F, M, MIME, N, O, OF, STYLE_DEFINITION_TAGS, T, WORKBOOK_IMPORT_LINE, WHOLE_FORMULA_LINE, X, Y, OdsCellContext, external_cache_table,
@@ -181,10 +181,16 @@ def _survey(archive, budget, checkpoint):
 
 class _SheetReader:
     """Converts the cells of one sheet as the tree reader does, emitting them to the sink in row-major order."""
-    def __init__(self, sink, context, progress, geom_collector=None, header_cols_by_row=None):
+    def __init__(self, sink, context, progress, geom_collector=None, header_cols_by_row=None, *, sheet_pos=0, wb_att_state=None):
         self.sink, self.context, self.progress, self.geom_collector = sink, context, progress, geom_collector
         self.header_cols_by_row = header_cols_by_row or {}
         self.header_cells = {}
+        self.sheet_pos = sheet_pos
+        self.has_att_sink = hasattr(sink, "put_attachment")
+        self.wb_att_state = wb_att_state if wb_att_state is not None else [0, 0]
+        self.sheet_att_count = 0
+        self.att_over_cap = 0
+        self.had_rich_in_comment = False
         self.batch = []
         self.row = 1
 
@@ -197,11 +203,46 @@ class _SheetReader:
         if len(self.batch) == xlsx_stream.BATCH: self.flush()
         self.progress.step(self.flush, "Reading cells")
 
+    def _att_capacity_exhausted(self):
+        from . import attachments as att_mod
+        return (
+            self.sheet_att_count >= att_mod.MAX_ATTACHMENTS_PER_SHEET
+            or self.wb_att_state[0] >= att_mod.MAX_ATTACHMENTS_PER_WORKBOOK
+            or self.wb_att_state[1] >= att_mod.MAX_ATTACHMENTS_TOTAL_BYTES
+        )
+
+    def _emit_attachments(self, r, c_start, c_cnt, serialized_items):
+        if not self.has_att_sink:
+            return True
+        from . import attachments as att_mod
+        total_items = c_cnt * len(serialized_items)
+        if self._att_capacity_exhausted():
+            self.att_over_cap += total_items
+            return False
+        emitted = 0
+        for offset in range(c_cnt):
+            cc = c_start + offset
+            for akind, pjson, pbytes in serialized_items:
+                if (
+                    self.sheet_att_count >= att_mod.MAX_ATTACHMENTS_PER_SHEET
+                    or self.wb_att_state[0] >= att_mod.MAX_ATTACHMENTS_PER_WORKBOOK
+                    or self.wb_att_state[1] + pbytes > att_mod.MAX_ATTACHMENTS_TOTAL_BYTES
+                ):
+                    self.att_over_cap += total_items - emitted
+                    return False
+                self.sink.put_attachment(self.sheet_pos, r, cc, akind, pjson)
+                self.sheet_att_count += 1
+                self.wb_att_state[0] += 1
+                self.wb_att_state[1] += pbytes
+                emitted += 1
+        return True
+
     def start_row(self, element):
         self.repeats = repeat(element, "number-rows-repeated", MAX_ROW)
         self.col, self.stored, self.before = 1, 0, self.progress.cells
         # The stored cells of a repeated row, as (first column, column count, edit) runs, and the input they hold.
         self.template, self.template_bytes = [], 0
+        self.att_template = []
         if self.geom_collector is not None:
             self.geom_collector.row(self.row, self.repeats, element.get(q(T, "style-name")), element.get(q(T, "visibility")),
                                     element.get(q(T, "default-cell-style-name")))
@@ -214,44 +255,86 @@ class _SheetReader:
             cs = _repeats(element, "number-columns-spanned")
             if rs > 1 or cs > 1:
                 self.geom_collector.merge_repeated(self.row, col, self.repeats, count, rs, cs)
+        has_annotation = element.tag == CELL and element.find(q(O, "annotation")) is not None
         meaningful = (element.get(q(O, "value-type")) is not None or element.get(q(T, "formula")) is not None
                       or element.get(q(T, "style-name")) is not None or element.find(q(X, "p")) is not None)
-        if element.tag != CELL or not meaningful: return
+        if element.tag != CELL or (not meaningful and not has_annotation): return
         # Only a cell that may be stored must lie on the grid; empty runs past its edge store nothing.
         require(self.row+self.repeats-1 <= MAX_ROW, "LIMIT", "ODS rows exceed the native grid")
         require(col+count-1 <= MAX_COL, "LIMIT", "ODS columns exceed the native grid")
         context = self.context
-        context.row, context.col, context.count = self.row, col, self.repeats*count
-        edit = convert_ods_cell(element, context=context)
-        if edit is None: return
-        # Checked before any copy is made: a repeat is never materialised past the limit.
-        require(self.before+self.repeats*(self.stored+count) <= xlsx_stream.LARGE_CELLS, "LIMIT",
-                f"Repeated ODS cells exceed {xlsx_stream.LARGE_CELLS:,} stored cells")
-        self.stored += count
-        if self.repeats > 1:
-            self.template.append((col, count, edit))
-            self.template_bytes += xlsx_stream.DEFERRED_OVERHEAD+xlsx_stream._utf8(edit["source"])
-            require(self.template_bytes <= REPEATED_ROW_BYTES, "LIMIT",
-                    f"A repeated ODS row holds more than {REPEATED_ROW_BYTES//(1024*1024)} MiB of cell input")
-        for offset in range(count): self.emit({**edit, "col": col+offset})
-        if self.header_cols_by_row:
-            from .sheet_tables import MAX_COLUMN_NAME_CHARS
-            src_text = str(edit.get("source", ""))
-            if len(src_text) <= MAX_COLUMN_NAME_CHARS:
-                c_end = col + count - 1
-                for hr, spans in self.header_cols_by_row.items():
-                    if self.row <= hr < self.row + self.repeats:
-                        for c1, c2 in spans:
-                            lo = max(col, c1)
-                            hi = min(c_end, c2)
-                            if lo <= hi:
-                                for c_idx in range(lo, hi + 1):
-                                    self.header_cells[(hr, c_idx)] = src_text
+        edit = None
+        if meaningful:
+            context.row, context.col, context.count = self.row, col, self.repeats*count
+            edit = convert_ods_cell(element, context=context)
+            if edit is not None and not (edit["kind"] == "auto" and edit["source"] == "" and not edit["style"]):
+                # Checked before any copy is made: a repeat is never materialised past the limit.
+                require(self.before+self.repeats*(self.stored+count) <= xlsx_stream.LARGE_CELLS, "LIMIT",
+                        f"Repeated ODS cells exceed {xlsx_stream.LARGE_CELLS:,} stored cells")
+                self.stored += count
+                if self.repeats > 1:
+                    self.template.append((col, count, edit))
+                    self.template_bytes += xlsx_stream.DEFERRED_OVERHEAD+xlsx_stream._utf8(edit["source"])
+                    require(self.template_bytes <= REPEATED_ROW_BYTES, "LIMIT",
+                            f"A repeated ODS row holds more than {REPEATED_ROW_BYTES//(1024*1024)} MiB of cell input")
+                for offset in range(count): self.emit({**edit, "col": col+offset})
+                if self.header_cols_by_row:
+                    from .sheet_tables import MAX_COLUMN_NAME_CHARS
+                    src_text = str(edit.get("source", ""))
+                    if len(src_text) <= MAX_COLUMN_NAME_CHARS:
+                        c_end = col + count - 1
+                        for hr, spans in self.header_cols_by_row.items():
+                            if self.row <= hr < self.row + self.repeats:
+                                for c1, c2 in spans:
+                                    lo = max(col, c1)
+                                    hi = min(c_end, c2)
+                                    if lo <= hi:
+                                        for c_idx in range(lo, hi + 1):
+                                            self.header_cells[(hr, c_idx)] = src_text
+        from .ods_attachments import extract_ods_cell_attachments
+        is_text = bool(edit is not None and edit["kind"] == "text")
+        cell_atts, rich_cm = extract_ods_cell_attachments(
+            element, context.styles,
+            plain_text=edit["source"] if is_text else None,
+            is_text_cell=is_text,
+            report=context.report, sheet=context.sheet, cell_addr=address(self.row, col), count=self.repeats * count,
+        )
+        if rich_cm:
+            self.had_rich_in_comment = True
+        if cell_atts:
+            ser = [
+                (ak, pjson, len(pjson.encode("utf-8")))
+                for ak in ("comment", "hyperlink", "rich_text")
+                if ak in cell_atts
+                for pjson in (encoded(cell_atts[ak]),)
+            ]
+            self._emit_attachments(self.row, col, count, ser)
+            if self.repeats > 1:
+                self.template_bytes += xlsx_stream.DEFERRED_OVERHEAD + sum(pb for _, _, pb in ser)
+                require(self.template_bytes <= REPEATED_ROW_BYTES, "LIMIT",
+                        f"A repeated ODS row holds more than {REPEATED_ROW_BYTES//(1024*1024)} MiB of cell input")
+                self.att_template.append((col, count, ser))
 
     def end_row(self):
         for offset in range(1, self.repeats if self.template else 1):
             for col, count, edit in self.template:
                 for column in range(col, col+count): self.emit({**edit, "row": self.row+offset, "col": column})
+        if self.att_template and self.repeats > 1:
+            total_per_row = sum(c_cnt * len(ser) for _, c_cnt, ser in self.att_template)
+            exhausted = False
+            for offset in range(1, self.repeats):
+                if self._att_capacity_exhausted():
+                    self.att_over_cap += (self.repeats - offset) * total_per_row
+                    break
+                rr = self.row + offset
+                for idx, (col, count, ser) in enumerate(self.att_template):
+                    if not self._emit_attachments(rr, col, count, ser):
+                        rem_in_row = sum(c_cnt * len(s) for _, c_cnt, s in self.att_template[idx + 1:])
+                        self.att_over_cap += rem_in_row + (self.repeats - offset - 1) * total_per_row
+                        exhausted = True
+                        break
+                if exhausted:
+                    break
         self.row += self.repeats
 
 
@@ -273,6 +356,7 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
     sheet_tables_list = []
     row_depth = None
     index = 0
+    wb_att_state = [0, 0]
     charts = Collector()
     chart_parts = ChartParts(collector=charts, sheet_names=names, checkpoint=lambda: progress.checkpoint(progress.cells, "Reading charts"))
     budget = xlsx_stream.ByteBudget(xlsx_stream.LARGE_EXPANDED)  # the same bytes the first pass already bounded
@@ -303,11 +387,12 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                 for _t in sheet_tables_list:
                     if _t.get("header_row", True):
                         header_cols.setdefault(_t["r1"], []).append((_t["c1"], _t["c2"]))
-                reader = _SheetReader(sink, context, progress, geom_collector, header_cols_by_row=header_cols)
+                reader = _SheetReader(sink, context, progress, geom_collector, header_cols_by_row=header_cols,
+                                      sheet_pos=pos, wb_att_state=wb_att_state)
                 frames = SheetFrames(archive, pos, name, chart_parts, sheet)
                 pane_mode = panes_detail[name][0] if name in panes_detail else None
                 features = OdsSheetFeatures(layout, mapped, pane_mode, frames.charts,
-                                            import_geometry=True, tab_color_state=tab_color_state)
+                                            import_geometry=True, tab_color_state=tab_color_state, import_attachments=True)
             elif (item.tag == COLUMN and geom_collector is not None and row_depth is None and len(tags) >= 5 and tags[:4] == SHEET_PATH
                   and all(tag in COL_GROUPS for tag in tags[4:-1])):
                 geom_collector.column(item.get(q(T, "style-name")), item.get(q(T, "visibility")), _repeats(item, "number-columns-repeated"),
@@ -334,6 +419,10 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
         elif item.tag == TABLE and tags == SHEET_PATH[:3] and reader is not None:
             reader.flush()
             pos = index - 1
+            if reader.had_rich_in_comment:
+                sheet.add("sheet.comment", "approximated", "rich_text_in_comments", sheet=name)
+            if reader.att_over_cap:
+                sheet.add("sheet.attachment", "omitted", "Attachments exceed workbook/sheet limit", sheet=name, count=reader.att_over_cap)
             extra_feats = []
             if omitted_af_by_pos.get(pos): extra_feats.append(("auto_filter", omitted_af_by_pos[pos]))
             if omitted_tbl_by_pos.get(pos): extra_feats.append(("excel_tables", omitted_tbl_by_pos[pos]))
@@ -615,11 +704,15 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
         # Skip stored cells covered by a merge (ODF requires <table:covered-table-cell/> there).
         if any(cs <= col <= ce for cs, ce in row_covered):
             continue
-        progress.cell(name)
+        is_blank_carrier = cell.get("kind") == "blank" and not cell.get("style")
+        if not is_blank_carrier:
+            progress.cell(name)
         if sc_idx < len(special_cols) and special_cols[sc_idx] == col:
             sc_idx += 1
         raw_style = cell.get("style", {})
-        if style_idx:
+        if is_blank_carrier:
+            sname = None
+        elif style_idx:
             r_def = style_idx.row_style(row)
             c_def = style_idx.col_style(col)
             if not raw_style and not (r_def and c_def):
@@ -631,7 +724,8 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
             sname = context["styles"].name(raw_style, report=context["report"])
         element, _ = export_ods_cell(cell, sname, sheet=name, mode="formulas",
                                      report=context["report"], whole=True, names=context["names"], caches=False,
-                                     defined_names=visible_names, sheet_tables=table_map)
+                                     defined_names=visible_names, sheet_tables=table_map,
+                                     text_styles=context["text_styles"], flags=context["flags"])
         # A formula that does not translate is written empty (reported by export_ods_cell), so only a written
         # formula counts and lacks a cache.
         if cell["kind"] == "formula" and q(T, "formula") in element.attrib:
@@ -700,6 +794,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
         if geometries is None:
             geometries = [{} for _ in names]
         from .geometry_interchange import OdsLayoutStyles, ods_settings_element
+        from .ods_attachments import DC, OdsTextStyleTable
         from .ods_tables import ods_database_ranges_element, ods_named_expressions_element
         table_admission_map = {fold_name(t["name"]): {**t, "sheet": sname} for sname, tbls in sheet_tables_map.items() for t in tbls}
         wb_defined_set = {fold_name(d["name"]) for d in defined_names if d.get("scope_sheet") is None}
@@ -710,6 +805,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 scoped_defined_map.setdefault(fold_name(sc), set()).add(fold_name(d["name"]))
         automatic = ET.Element(q(O, "automatic-styles"))
         context = {"styles": OdsStyleTable(automatic), "layout_styles": OdsLayoutStyles(automatic),
+                   "text_styles": OdsTextStyleTable(automatic), "flags": {"xlink": False, "dc": False},
                    "report": report, "names": names, "modern": False, "formulas": 0, "unevaluated": 0}
         expanded, progress = xlsx_stream._Expanded("ODS"), xlsx_stream._WriteProgress(checkpoint)
         from .export_charts import build, package as package_charts
@@ -745,7 +841,16 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             out.emit("</office:spreadsheet></office:body></office:document-content>")
             out.flush()
         checkpoint(progress.cells, "Writing workbook")
-        head = xlsx_stream._DECLARATION+((_CHART_ROOT if (frames or context["styles"].has_gradients) else _ROOT)+_markup(automatic)).encode("utf-8")
+        root_tag = _CHART_ROOT if (frames or context["styles"].has_gradients) else _ROOT
+        suffix = ' office:version="1.3">'
+        extra_ns = ""
+        if context["flags"]["xlink"] and "xmlns:xlink=" not in root_tag:
+            extra_ns += f' xmlns:xlink="{XLINK}"'
+        if context["flags"]["dc"] and "xmlns:dc=" not in root_tag:
+            extra_ns += f' xmlns:dc="{DC}"'
+        if extra_ns:
+            root_tag = root_tag[:-len(suffix)] + extra_ns + suffix
+        head = xlsx_stream._DECLARATION+(root_tag+_markup(automatic)).encode("utf-8")
         expanded.charge(len(head))
         extra_parts = list(objects); extra_manifest = list(entries)
         settings_el = ods_settings_element(names, geometries)

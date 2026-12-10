@@ -29,7 +29,7 @@ from .formats import numeric_spec
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
 from .formula_admission import status as formula_status
-from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, unmaintained_formula, validate_sheet_names, workbook_report
+from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_attachments, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, unmaintained_formula, validate_sheet_names, workbook_report
 
 O="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 T="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
@@ -228,25 +228,26 @@ def external_cache_table(name):
 
 class OdsStyles:
     def __init__(self,roots,report=None):
-        self.styles={}; self.formats={}; self.fonts={}; self.gradients={}; self.cache={}; self.recorded={}
+        self.styles={}; self.text_styles={}; self.formats={}; self.fonts={}; self.gradients={}; self.cache={}; self.recorded={}
         self.report=report if report is not None else ConversionReport()
         self._where=(None,None); self._count=1; self._current=[]
         for root in roots:
             for item in root.iter(): self.add(item)
-        require(len(self.styles)<=MAX_ODS_STYLE_TABLES and len(self.formats)<=MAX_ODS_STYLE_TABLES and len(self.fonts)<=MAX_ODS_STYLE_TABLES and len(self.gradients)<=MAX_ODS_STYLE_TABLES,
+        require(len(self.styles)<=MAX_ODS_STYLE_TABLES and len(self.text_styles)<=MAX_ODS_STYLE_TABLES and len(self.formats)<=MAX_ODS_STYLE_TABLES and len(self.fonts)<=MAX_ODS_STYLE_TABLES and len(self.gradients)<=MAX_ODS_STYLE_TABLES,
                 "LIMIT",f"ODS styles exceed {MAX_ODS_STYLE_TABLES:,} entries")
 
     def add(self,item):
-        """Keep one font face, cell style, gradient, or data style definition; return whether `item` is one."""
+        """Keep one font face, cell style, text style, gradient, or data style definition; return whether `item` is one."""
         if item.tag==q(Y,"font-face"):self.fonts[item.get(q(Y,"name"))]=item.get("{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}font-family","")
         elif item.tag==q(Y,"style") and item.get(q(Y,"family"))=="table-cell": self.styles[item.get(q(Y,"name"))]=item
+        elif item.tag==q(Y,"style") and item.get(q(Y,"family"))=="text": self.text_styles[item.get(q(Y,"name"))]=item
         elif item.tag==q(DRAW_NS,"gradient"): self.gradients[item.get(q(DRAW_NS,"name"))]=item
         elif item.tag in DATA_STYLE_TAGS: self.formats[item.get(q(Y,"name"))]=item
         else: return False
         return True
 
     def definitions(self):
-        return len(self.styles)+len(self.formats)+len(self.fonts)+len(self.gradients)
+        return len(self.styles)+len(self.text_styles)+len(self.formats)+len(self.fonts)+len(self.gradients)
 
     def loss(self,category,detail,severity="omitted"):
         """Record one style loss for the cell being resolved (and for later cells sharing the style)."""
@@ -493,12 +494,14 @@ def _stored_value(cell,kind,formula,timezone_policy):
         except (ValueError,OverflowError): raise _Unusable("cell.invalid_value","date/time") from None
         return {"source":str(temporal),"kind":temporal.kind},False
     if kind not in (None,"void","string"): raise _Unusable("cell.unsupported_type",kind[:32])
-    if kind=="string" or cell.findall(q(X,"p")):
+    marker=any(key.rsplit("}",1)[-1]=="value-type" and value=="error" for key,value in cell.attrib.items())
+    if kind=="string" or ((formula is None or marker) and cell.findall(q(X,"p"))):
         try: text=ods_text(cell)
         except EngineError as error:
             if error.body["code"]!="LIMIT": raise
             raise _Unusable("cell.text_too_long") from None
-        marker=any(key.rsplit("}",1)[-1]=="value-type" and value=="error" for key,value in cell.attrib.items())
+        if kind is None and formula is None and text=="" and not marker:
+            return {"source":"","kind":"auto"},False
         return {"source":text,"kind":"text"},marker or (formula is not None and text in ODS_ERRORS)
     if formula is not None: raise _Unusable("cell.missing_cache")
     return {"source":"","kind":"auto"},False
@@ -649,6 +652,10 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             for col_el in cols_iter(sheets[selected-1]):
                 geom_collector.column(col_el.get(q(T,"style-name")),col_el.get(q(T,"visibility")),_repeats(col_el,"number-columns-repeated"),
                                       col_el.get(q(T,"default-cell-style-name")))
+        from . import attachments as att_mod
+        from .ods_attachments import extract_ods_cell_attachments
+        att_cap=MAX_CELLS if sheet_names is None else att_mod.MAX_ATTACHMENTS_PER_SHEET
+        sheet_attachments=[]; had_rich_in_comment=False; att_over_cap=0
         context=OdsCellContext(mode=selected_mode,styles=styles,sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                timezone_policy=request.get("timezone_policy","reject"),shift=shift,
                                defined_names=vis_names,sheet_tables=table_map)
@@ -662,7 +669,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             if geom_collector is not None:
                 geom_collector.row(row,row_count,record.get(q(T,"style-name")),record.get(q(T,"visibility")),
                                    record.get(q(T,"default-cell-style-name")))
-            col=1; template=[]
+            col=1; template=[]; att_template=[]
             for cell in record:
                 if cell.tag not in (q(T,"table-cell"),q(T,"covered-table-cell")): continue
                 count=repeat(cell,"number-columns-repeated",16384)
@@ -672,12 +679,14 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                     rs=_repeats(cell,"number-rows-spanned"); cs=_repeats(cell,"number-columns-spanned")
                     if rs>1 or cs>1:
                         geom_collector.merge_repeated(row,col,row_count,count,rs,cs)
+                has_annotation=cell.tag==q(T,"table-cell") and cell.find(q(O,"annotation")) is not None
                 meaningful=(cell.get(q(O,"value-type")) is not None or cell.get(q(T,"formula")) is not None
                             or cell.get(q(T,"style-name")) is not None or bool(cell.findall(q(X,"p"))))
+                edit=None
                 if cell.tag==q(T,"table-cell") and meaningful:
                     context.row,context.col,context.count=row,col,row_count*count
                     edit=convert_ods_cell(cell,context=context)
-                    if edit is not None:
+                    if edit is not None and not (edit["kind"]=="auto" and edit["source"]=="" and not edit["style"]):
                         require(len(edits)+row_count*(len(template)+count)<=MAX_CELLS,"LIMIT","Repeated stored cells exceed 10,000")
                         staged_bytes+=row_count*count*(len(encoded(edit).encode())+40)
                         require(staged_bytes<=3*1024*1024,"READ_LIMIT","Repeated ODS input payload exceeds 3 MiB")
@@ -693,9 +702,54 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                                             c_idx=col+offset
                                             if any(c1<=c_idx<=c2 for c1,c2 in spans):
                                                 header_cells[(hr,c_idx)]=src_text
+                if cell.tag==q(T,"table-cell") and (meaningful or has_annotation):
+                    is_text=bool(edit is not None and edit["kind"]=="text")
+                    cell_atts,rich_cm=extract_ods_cell_attachments(
+                        cell,styles,
+                        plain_text=edit["source"] if is_text else None,
+                        is_text_cell=is_text,
+                        report=conversions,sheet=sheet_label,cell_addr=address(row,col),count=row_count*count,
+                    )
+                    if rich_cm: had_rich_in_comment=True
+                    if cell_atts:
+                        att_template.append((col,count,cell_atts))
                 col+=count
             for offset in range(row_count if template else 0): edits.extend({**item,"row":row+offset} for item in template)
+            if att_template:
+                att_items=[]
+                total_per_row=0
+                for c_start,c_cnt,cell_atts in att_template:
+                    kinds=[(ak,cell_atts[ak],len(encoded(cell_atts[ak]).encode("utf-8"))+48)
+                           for ak in ("comment","hyperlink","rich_text") if ak in cell_atts]
+                    if kinds:
+                        att_items.append((c_start,c_cnt,kinds))
+                        total_per_row+=c_cnt*len(kinds)
+                total_in_row_run=row_count*total_per_row
+                if len(sheet_attachments)>=att_cap or staged_bytes>=3*1024*1024:
+                    att_over_cap+=total_in_row_run
+                else:
+                    emitted=0; exhausted=False
+                    for r_off in range(row_count):
+                        rr=row+r_off
+                        for c_start,c_cnt,kinds in att_items:
+                            for c_off in range(c_cnt):
+                                cc=c_start+c_off
+                                for akind,payload,item_bytes in kinds:
+                                    if len(sheet_attachments)>=att_cap or staged_bytes+item_bytes>3*1024*1024:
+                                        exhausted=True; break
+                                    sheet_attachments.append({"row":rr,"col":cc,"kind":akind,"payload":payload})
+                                    staged_bytes+=item_bytes; emitted+=1
+                                if exhausted: break
+                            if exhausted: break
+                        if exhausted: break
+                    if exhausted:
+                        att_over_cap+=total_in_row_run-emitted
             row+=row_count
+        if had_rich_in_comment:
+            conversions.add("sheet.comment","approximated","rich_text_in_comments",sheet=sheet_label)
+        if att_over_cap:
+            conversions.add("sheet.attachment","omitted","Attachments exceed the per-sheet limit",sheet=sheet_label,count=att_over_cap)
+        sheet_attachments.sort(key=lambda a:(a["row"],a["col"],a["kind"]))
         # A whole-workbook preparation carries the sheet's charts, read by the streaming reader's rules, against the
         # shared allowance and workbook limit. A selection reads this sheet's charts alone, then rebases and shifts them.
         # The frames are read before the sheet's features are scanned: a frame that is a chart is not a drawing left out.
@@ -711,7 +765,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             return wide
         if sheet_names is None: conversions.merge(workbook_wide())
         sheet_features=OdsSheetFeatures(layout,mapped_styles(styles.styles),panes.get(sheet_label),frames.charts,
-                                        import_geometry=import_geometry,tab_color_state=tab_color_state)
+                                        import_geometry=import_geometry,tab_color_state=tab_color_state,import_attachments=True)
         scan_table(sheets[selected-1],sheet_features)
         extra_feats=[]
         if import_geometry and workbook_context is not None:
@@ -734,16 +788,26 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         lines=list(report)
         def build(charts):
             # The report is read after the charts are fitted, so it names each chart left out for room.
-            built={"cells":edits,"stored_cells":len(edits),"can_import":bool(edits),"issues":[],"sheet":sheet_label,
+            built={"cells":edits,"stored_cells":len(edits),"can_import":bool(edits) or bool(sheet_attachments),"issues":[],"sheet":sheet_label,
                    "sheets":[s.get(q(T,"name"),"") for s in sheets],"report":lines+conversions.lines(),"scope_lines":scope,
                    "report_entries":conversions.entries(),"totals":conversions.totals()}
-            if sheet_names is None: built["charts"]=charts
+            if sheet_names is None:
+                built["charts"]=charts
+                if sheet_attachments:
+                    built["attachments"]=sheet_attachments
             return built
         # A selection's records are already rebased to sheet 0, the selected sheet.
         result=fit_charts(build,records,[sheet_label],conversions,_apply_cells(edits,request)) if sheet_names is None else build(records)
-        if result["can_import"]: result["cells"]=import_edits(result,integer(request.get("row",1),1,1048576,"row"),integer(request.get("col",1),1,16384,"col"))
+        if result["can_import"]:
+            dest_r=integer(request.get("row",1),1,1048576,"row")
+            dest_c=integer(request.get("col",1),1,16384,"col")
+            result["cells"]=import_edits(result,dest_r,dest_c)
+            if sheet_names is None and result.get("attachments"):
+                result["attachments"]=import_attachments(result["attachments"],dest_r,dest_c)
         require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","ODS preview exceeds 4 MiB")
-        if sheet_names is not None: result["_conversions"]=conversions; result["_workbook"]=workbook_wide; result["_charts"]=records; result["_geometry"]=geom
+        if sheet_names is not None:
+            result["_conversions"]=conversions; result["_workbook"]=workbook_wide; result["_charts"]=records; result["_geometry"]=geom
+            result["_attachments"]=sheet_attachments
         return result
 
 
@@ -907,7 +971,7 @@ CACHE_DETAIL="result not evaluated; written without a cached value, so the targe
 CACHE_ERROR_DETAIL="no error-free current result; written without a cached value, so the target must recalculate it"
 
 
-def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=None,caches=True,defined_names=None,sheet_tables=None):
+def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=None,caches=True,defined_names=None,sheet_tables=None,text_styles=None,flags=None):
     """The table:table-cell element of one native cell with style `style_name`, and how many whitespace elements
     its text holds. Both ODS exporters write exactly this element.
 
@@ -917,13 +981,31 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     does not translate to OpenFormula is written as its current value, or empty without one (UNTRANSLATED_FORMULA),
     and a translated formula without a current value is written without a cache (CACHE_CATEGORY)."""
     out=ET.Element(q(T,"table-cell"),{q(T,"style-name"):style_name} if style_name is not None else {}); text_nodes=0
-    if cell.get("kind")=="spilled" and mode=="formulas":
-        return out,0
+    hyperlink=cell.get("hyperlink")
+    comment=cell.get("comment")
+    rich_text=cell.get("rich_text") if cell.get("kind")=="text" else None
+    if comment is not None:
+        from .ods_attachments import append_ods_annotation
+        if append_ods_annotation(out,comment,report=report,sheet=sheet,cell_addr=address(cell["row"],cell["col"])):
+            if flags is not None: flags["dc"]=True
+    if cell.get("kind")=="blank" or (cell.get("kind")=="spilled" and mode=="formulas"):
+        if hyperlink is not None:
+            from .ods_attachments import build_ods_text_paragraph
+            p_el,ws,used_xlink=build_ods_text_paragraph("",hyperlink=hyperlink)
+            out.append(p_el); text_nodes+=ws
+            if used_xlink and flags is not None: flags["xlink"]=True
+        return out,text_nodes
     if cell["kind"]=="error":
         out.set(q(O,"value-type"),"string")
         out.set(q(CALCEXT_NS,"value-type"),"error")
-        node(out,q(X,"p"),cell["source"])
-        return out,0
+        if hyperlink is not None:
+            from .ods_attachments import build_ods_text_paragraph
+            p_el,ws,used_xlink=build_ods_text_paragraph(cell["source"],hyperlink=hyperlink)
+            out.append(p_el); text_nodes+=ws
+            if used_xlink and flags is not None: flags["xlink"]=True
+        else:
+            node(out,q(X,"p"),cell["source"])
+        return out,text_nodes
     value=cell.get("value")
     current=cell.get("calculation")=="current"
     if cell["kind"]=="unmaintained" and mode=="formulas":
@@ -954,6 +1036,7 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     else:
         require(current,"CALCULATION_ERROR","ODS export requires error-free current values")
     temporal_kind=cell.get("value_kind",cell.get("kind"))
+    wrote_paragraph=False
     if isinstance(value,Temporal) or temporal_kind in ("date","time","datetime"):
         value=Temporal(str(value),value.kind if isinstance(value,Temporal) else temporal_kind)
         clock=value.kind=="time"
@@ -966,19 +1049,32 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     elif value is not None:
         require(not any((ord(c)<32 and c not in "\t\n\r") or ord(c) in (65534,65535) for c in value),"UNSUPPORTED_CELL","ODS cannot represent this cell's XML control characters")
         out.set(q(O,"value-type"),"string"); out.set(q(O,"string-value"),value)
-        paragraph=node(out,q(X,"p"))
-        # Explicit whitespace elements preserve presentation as well as the typed value.
-        for segment in re.split(r"([ \t\r\n]+)",value):
-            if not segment: continue
-            if segment[0] in " \t\r\n":
-                for run in re.findall(r" +|[^ ]",segment):
-                    text_nodes+=1
-                    if run[0]==" ": node(paragraph,q(X,"s"),**{q(X,"c"):str(len(run))})
-                    elif run=="\t": node(paragraph,q(X,"tab"))
-                    else: node(paragraph,q(X,"line-break"))
-            else:
-                if len(paragraph): paragraph[-1].tail=(paragraph[-1].tail or "")+segment
-                else: paragraph.text=(paragraph.text or "")+segment
+        if rich_text is not None or hyperlink is not None:
+            from .ods_attachments import build_ods_text_paragraph
+            p_el,ws,used_xlink=build_ods_text_paragraph(value,rich_text=rich_text,hyperlink=hyperlink,text_styles=text_styles)
+            out.append(p_el); text_nodes+=ws
+            if used_xlink and flags is not None: flags["xlink"]=True
+        else:
+            paragraph=node(out,q(X,"p"))
+            # Explicit whitespace elements preserve presentation as well as the typed value.
+            for segment in re.split(r"([ \t\r\n]+)",value):
+                if not segment: continue
+                if segment[0] in " \t\r\n":
+                    for run in re.findall(r" +|[^ ]",segment):
+                        text_nodes+=1
+                        if run[0]==" ": node(paragraph,q(X,"s"),**{q(X,"c"):str(len(run))})
+                        elif run=="\t": node(paragraph,q(X,"tab"))
+                        else: node(paragraph,q(X,"line-break"))
+                else:
+                    if len(paragraph): paragraph[-1].tail=(paragraph[-1].tail or "")+segment
+                    else: paragraph.text=(paragraph.text or "")+segment
+        wrote_paragraph=True
+    if hyperlink is not None and not wrote_paragraph:
+        from .ods_attachments import build_ods_text_paragraph
+        label=hyperlink.get("display") if hyperlink.get("display") else (str(value) if value is not None else "")
+        p_el,ws,used_xlink=build_ods_text_paragraph(label,hyperlink=hyperlink)
+        out.append(p_el); text_nodes+=ws
+        if used_xlink and flags is not None: flags["xlink"]=True
     return out,text_nodes
 
 
@@ -1036,11 +1132,14 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                         chart_lines(len(written),left_out),include_names=not whole)
     from .geometry_interchange import (OdsLayoutStyles, OdsMergeTracker, OdsRowMetaHelper,
                                        ods_column_elements, ods_covered_elements, ods_row_attrs, ods_settings_element)
+    from .ods_attachments import OdsTextStyleTable
     # The chart frames carry prefixed names without declarations; the document declares their namespaces.
     root=ET.Element(q(O,"document-content"),{q(O,"version"):"1.3","xmlns:of":OF,**({"xmlns:draw":DRAW,"xmlns:svg":SVG,"xmlns:xlink":XLINK} if frames else {})})
     automatic=node(root,q(O,"automatic-styles"))
     style_table=OdsStyleTable(automatic)
+    text_styles=OdsTextStyleTable(automatic)
     layout_styles=OdsLayoutStyles(automatic)
+    export_flags={"xlink":False,"dc":False}
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     body=node(root,q(O,"body")); spreadsheet=node(body,q(O,"spreadsheet")); text_nodes=0
     for sheet,geom in zip(snapshots,geometries):
@@ -1060,7 +1159,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         for row,col,frame in frames.get(sheet["name"],()): placed.setdefault((row,col),[]).append(frame)
         stored_by_row={}
         for cell in sheet["cells"]:
-            if selected_mode=="formulas" and cell.get("kind")=="spilled": continue
+            if selected_mode=="formulas" and cell.get("kind")=="spilled" and "hyperlink" not in cell and "comment" not in cell: continue
             stored_by_row.setdefault(cell["row"],{})[cell["col"]]=cell
         placed_by_row={}
         for (row,col),frs in placed.items():
@@ -1099,7 +1198,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                     if cell is None: out=ET.Element(q(T,"table-cell"))
                     else:
                         raw_style=cell.get("style",{})
-                        if not whole:
+                        if (cell.get("kind")=="blank" or (cell.get("kind")=="spilled" and selected_mode=="formulas")) and not raw_style:
+                            sname=None
+                        elif not whole:
                             sname=style_table.name(cell.get("effective_style",raw_style),report=conversions)
                         elif style_idx:
                             r_def=style_idx.row_style(row); c_def=style_idx.col_style(col)
@@ -1112,7 +1213,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                             sname=style_table.name(raw_style,report=conversions)
                         out,whitespace=export_ods_cell(cell,sname,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                                        whole=whole,bounds=sheet.get("range"),names=names,
-                                                       defined_names=vis_names,sheet_tables=table_admission_map)
+                                                       defined_names=vis_names,sheet_tables=table_admission_map,
+                                                       text_styles=text_styles,flags=export_flags)
                         text_nodes+=whitespace
                         require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
                     if col in anchors:
@@ -1144,6 +1246,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         if wb_ne is not None: spreadsheet.append(wb_ne)
         db_el=ods_database_ranges_element(sheet_tables_map,auto_filters_map,names)
         if db_el is not None: spreadsheet.append(db_el)
+    if export_flags["xlink"] and "xmlns:xlink" in root.attrib:
+        # ElementTree emits xmlns:xlink automatically because Clark-notated {XLINK}href is present; avoid duplicate attribute.
+        del root.attrib["xmlns:xlink"]
     extra_parts=list(objects); extra_manifest=list(entries)
     settings_el=ods_settings_element(names,geometries) if whole else None
     if settings_el is not None:
