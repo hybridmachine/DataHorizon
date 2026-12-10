@@ -138,7 +138,7 @@ printf '{"delta":3}' | PYTHONPATH=service python3 -m datahorizon.cli \
 
 A change that the handler rejects rolls back with `HOOK_FAILED` (exit code 1):
 
-<!-- doc-test: group=handler-cli expect=1 -->
+<!-- doc-test: group=handler-cli expect=1 expect-code=HOOK_FAILED -->
 ```sh
 KEY=$(python3 -c 'import json; print(json.load(open("automation.json"))["activation_key"])')
 FINGERPRINT=$(python3 -c 'import json; print(json.load(open("automation.json"))["fingerprint"])')

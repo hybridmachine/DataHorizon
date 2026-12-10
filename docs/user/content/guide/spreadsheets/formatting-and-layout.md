@@ -56,7 +56,7 @@ Choose **Custom** in the **Category** list on the **Number** tab of **Format →
 Select one or more **whole rows** or **whole columns** (click or drag the row or column headers), then apply formatting with **Format Cells…**, the **Home** tab buttons, the **Format** menu, or **Clear formatting**. DataHorizon stores this as a default style for those rows or columns instead of editing each cell:
 
 - It works on very large ranges, such as a 1,000,000-row column, and is not subject to the 10,000-cell limit for direct cell edits.
-- Styles combine property by property: **column style → row style → the cell's own style**. A cell's own formatting wins until you clear it.
+- Styles combine property by property: column style, then row style, then the cell's own style. A cell's own formatting wins until you clear it.
 - Formatting a whole column as **Text** makes new entries like `00123` stay Text.
 - Each change is a single **Undo** step and does not run per-cell Python change hooks.
 

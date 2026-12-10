@@ -98,7 +98,8 @@ python3 -m datahorizon.cli store.dhwb create
 ````
 
 - The directive applies to the **next fenced block**, including a block inside a `:::tabs` panel.
-- `<!-- doc-test: group=<name> expect=2 -->` asserts that block exits with that non-zero code (for example `2` for a confirmation requirement).
+- `<!-- doc-test: group=<name> expect=2 expect-code=CONFIRMATION_REQUIRED -->` asserts that the block exits with that non-zero status **and** prints that structured error code. A non-zero `expect` requires `expect-code`, so an unrelated failure with the same status (a traceback or usage error) can't pass.
+- `skip-os=windows|posix reason="…"` skips one block on that OS family. The skip is reported in the test output while the rest of the group still runs.
 - Blocks run in document order per group, in one fresh temporary directory per group. A group name is scoped to its page.
 - Only `sh` (run with `bash`) and `python` blocks run. `powershell` blocks run only when `pwsh` is on `PATH`. Untagged blocks never run.
 - The runner sets an absolute `PYTHONPATH` to `service/`, strips a leading `PYTHONPATH=service ` prefix, and maps `python3` to the test interpreter, so write examples exactly as a user copies them from the repository root. Use relative workbook names (`demo.dhwb`), never `/tmp/…`.

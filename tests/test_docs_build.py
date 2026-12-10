@@ -369,6 +369,9 @@ class DocsBuildTests(unittest.TestCase):
         for exc in ("UnknownOutcome", "MetadataRefreshError", "CleanupError"):
             self.assertIn(f'id="sdk-{build_docs.slugify(exc)}"', body)
         self.assertNotIn("<object object at", body)
+        # Backtick spans in docstrings must render as their text, not as an empty control-byte span.
+        self.assertIn("<code>Client</code>", body)
+        self.assertIsNone(re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", body))
         self.assertIn('href="rest-api-reference.html#api-post-v1-workbooks-workbook-range"', body)
         self.assertTrue(all(i["url"].startswith("reference/python-sdk-reference.html#") for i in items))
         self.assertEqual([t["id"] for t in toc][:3], ["sdk-localservice", "sdk-client", "sdk-workbookclient"])
@@ -395,13 +398,18 @@ class DocsBuildTests(unittest.TestCase):
             (root / "w.cpp").write_text(
                 'add(file, tr("Save a &copy\\u2026"), {});\n'
                 'auto *a = QStringLiteral("Clear Filter");\n'
-                'label(QObject::tr("Pick %1 on the grid"));\n',
+                'label(QObject::tr("Pick %1 on the grid"));\n'
+                'html(tr("<p>%1</p>"));\n'
+                'pair(tr("%1 %2"));\n',
                 encoding="utf-8",
             )
             exact, patterns = build_docs.extract_desktop_ui_labels(root)
             self.assertIn("save a copy", exact)
             self.assertIn("clear filter", exact)
             self.assertTrue(any(p.match("pick range on the grid") for p in patterns))
+            # Bare "%1" / "%1 %2" literals must not become catch-all patterns.
+            self.assertFalse(any(p.match("make coffee") for p in patterns))
+            self.assertEqual(build_docs.normalize_ui_label("Add sheet…:"), "add sheet")
             content = root / "content"
             content.mkdir()
             (content / "a.md").write_text(

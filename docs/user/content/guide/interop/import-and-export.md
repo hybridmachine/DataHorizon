@@ -110,7 +110,7 @@ python -m datahorizon.cli imported.dhwb read B1
 
 Without `--yes`, the CLI asks `Import 2 cells into 1 sheet? [y/N]` on `stderr`. If standard input has no answer (as in most scripts), nothing is imported, the CLI prints `CONFIRMATION_REQUIRED` and exits with code `2`:
 
-<!-- doc-test: group=interchange-cli expect=2 -->
+<!-- doc-test: group=interchange-cli expect=2 expect-code=CONFIRMATION_REQUIRED -->
 ```sh
 PYTHONPATH=service python3 -m datahorizon.cli imported.dhwb import-spreadsheet report.xlsx --add-sheets < /dev/null
 ```

@@ -22,7 +22,7 @@ Every error has the same core fields:
 - **`rolled_back`**: a write started, failed, and was undone completely. The failure is stored as the receipt for its `operation_id`.
 - **`unknown`**: DataHorizon cannot confirm whether the write committed. Look up the `operation_id` (CLI `outcome`, SDK `book.outcome()`, desktop **Edit → Reconcile unknown operation**) before retrying. See [Recovery, Receipts & Reliability](@root/guide/interop/recovery-and-reliability.html).
 
-The same code can be `rejected` or `rolled_back`, depending on whether the problem was found before or during the write. The tables below show the usual outcome.
+Any error from a submitted write, including validation failures such as `STALE_STATE` or `INVALID_INPUT`, is stored as that `operation_id`'s receipt with outcome `rolled_back`: the write started, failed, and nothing changed. `rejected` is used for reads and for requests refused before an operation starts, such as handle, authentication, and request-size errors, `LARGE_STRUCTURE_CONFIRMATION_REQUIRED`, and stale state in calculation or chart jobs. The tables below show the usual outcome.
 
 ## Files, Handles, and the Service
 
@@ -50,17 +50,17 @@ The same code can be `rejected` or `rolled_back`, depending on whether the probl
 
 | Code | HTTP | Usual outcome | Cause | What to do |
 | --- | --- | --- | --- | --- |
-| `STALE_STATE` | 409 | rejected | The workbook changed after the state your request was based on (`expected_state`), for example because another client wrote to it. | Read the workbook again and resubmit. |
+| `STALE_STATE` | 409 | rolled_back (writes); rejected (jobs) | The workbook changed after the state your request was based on (`expected_state`), for example because another client wrote to it. | Read the workbook again and resubmit. |
 | `OUTCOME_UNKNOWN` | 404, 409, or 500 | unknown | No receipt exists for the `operation_id`, or the commit or rollback could not be confirmed. | Do not assume a rollback. Inspect the data before retrying with a new `operation_id`. |
 | `OPERATION_ID_REUSED` | 409 | rejected | The `operation_id` was already used for a different request. | Generate a new UUID for each new write. |
 | `LARGE_STRUCTURE_CONFIRMATION_REQUIRED` | 409 | rejected | A row, column, or sheet change is large enough to run in the background, and it clears Undo and Redo. | Resubmit with `confirm_large_structure` (CLI `--confirm-large-structure`) if that is acceptable. |
 | `MERGE_DISCARD_REQUIRED` | 409 | rolled_back | Merging would discard data in cells other than the top-left cell. `samples` lists them. | Move the data, or resubmit with `confirm_discard` (CLI `--confirm-discard`). |
-| `LAST_VISIBLE_SHEET` | 400 | rejected | The change would hide or delete the last visible sheet. | Keep at least one sheet visible. |
-| `NO_HISTORY` | 400 | rejected | There is nothing to undo or redo. | — |
-| `HISTORY_CONFLICT` | 409 | rejected | The data an Undo step would restore has changed. | Undo is not available for that step; edit the data directly. |
-| `LIMIT` | 400 | rejected or rolled_back | A size limit was exceeded, for example more than 10,000 cells in one edit or a CSV larger than its limits. | Reduce the request; see [Compatibility & Limits](@root/reference/compatibility-and-limits.html). |
-| `LIMIT_CHARTS` | 400 | rejected | The workbook already has 64 charts. | Delete charts you no longer need. |
-| `INVALID_INPUT` | 400 | rejected | A cell value is invalid, for example larger than 64 KiB. | Correct the value. |
+| `LAST_VISIBLE_SHEET` | 400 | rolled_back | The change would hide or delete the last visible sheet. | Keep at least one sheet visible. |
+| `NO_HISTORY` | 400 | rolled_back | There is nothing to undo or redo. | — |
+| `HISTORY_CONFLICT` | 409 | rolled_back | The data an Undo step would restore has changed. | Undo is not available for that step; edit the data directly. |
+| `LIMIT` | 400 | rolled_back (writes); rejected (reads) | A size limit was exceeded, for example more than 10,000 cells in one edit or a CSV larger than its limits. | Reduce the request; see [Compatibility & Limits](@root/reference/compatibility-and-limits.html). |
+| `LIMIT_CHARTS` | 400 | rolled_back | The workbook already has 64 charts. | Delete charts you no longer need. |
+| `INVALID_INPUT` | 400 | rolled_back | A cell value is invalid, for example larger than 64 KiB. | Correct the value. |
 | `CANCELLED` | 409 | rejected or rolled_back | The operation or job was cancelled. | Check the outcome, then retry if needed. |
 | `TIMEOUT` | 400, 408, or 409 | rejected or rolled_back | The operation ran past its time budget, for example **Save a copy** taking more than 5 seconds. | Retry with less work, or use a background job. For a large workbook, copy the closed file with your file manager. |
 | `SNAPSHOT_FAILED` | 409 | rejected | Save a copy could not write the copy, for example because the destination already exists. | Choose a new path. Inspect any partial destination file. |
@@ -70,16 +70,17 @@ The same code can be `rejected` or `rolled_back`, depending on whether the probl
 
 | Code | HTTP | Usual outcome | Cause | What to do |
 | --- | --- | --- | --- | --- |
-| `BINDING_NOT_APPROVED` | 403 | rejected | A required Python rule covers the edited cells or table, but the workbook code is not approved in this service. | Review and approve the code, or make the rule optional. |
+| `BINDING_NOT_APPROVED` | 403 | rolled_back | A required Python rule covers the edited cells or table, but the workbook code is not approved in this service. | Review and approve the code, or make the rule optional. |
 | `BINDING_FAILED` | 409 | rolled_back | A Python rule raised an exception, or a `ctx` call it made failed. `binding` names the rule. | Fix the rule's code. The edit was undone. |
 | `BINDING_UNAVAILABLE` | 409 | rolled_back | A required rule's module failed to load. Optional rules are skipped with a notice instead. | Fix the module so it imports. |
-| `BINDING_TIMEOUT` | 408 | rolled_back | A rule ran for more than 2 seconds. | Make the rule faster. |
+| `BINDING_TIMEOUT` | 408 | rolled_back | The rules in one round ran for more than 2 seconds in total. All rule calls in a round share one worker and one 2-second budget. | Make the rules do less work per round. |
 | `HOOK_RECURSION` | 400 | rolled_back | Rules and handlers kept changing cells for more than 16 rounds. | Stop the rules from re-triggering each other. |
-| `HOOK_FAILED` | 409 | rolled_back | An external `--handler` file raised an exception. | Fix the handler. |
+| `HOOK_FAILED` | 409 | rolled_back | An external `--handler` file raised an exception, has no `on_change` function, or ran longer than 2 seconds. | Fix the handler. |
 | `MACRO_TIMEOUT` | 409 | rolled_back | A macro ran for more than 2 seconds. | Make the macro faster. See [Troubleshooting](@root/guide/interop/troubleshooting.html#macros-time-out). |
 | `MACRO_FAILED` | 409 | rolled_back | A macro raised an exception. | Read the traceback in the macro log and fix the code. |
-| `CODE_CHANGED` | 409 | rejected | The workbook code changed since you reviewed it. | Review the current code again. |
-| `REFERENCE_NOT_FOUND` | 404 | rejected | A `ctx` reference without `!` was not a defined name. | Use `Sheet1!B3`, or define the name. See the [Python API reference](@root/reference/python-api.html). |
+| `CODE_CHANGED` | 409 | rolled_back | The workbook code changed since you reviewed it. | Review the current code again. |
+
+Errors from `ctx` calls inside a macro or rule don't reach the caller under their own code. They arrive as `MACRO_CONTEXT`, `BINDING_FAILED`, or `HOOK_FAILED`, with the underlying code in `macro.context_code` or `binding.context_code`. For example, `REFERENCE_NOT_FOUND` means a reference without `!` matched no Workbook Name, or the named sheet doesn't exist. The [Python API reference](@root/reference/python-api.html) lists these codes.
 
 ## Structured Tables, Relationships, and SQL
 

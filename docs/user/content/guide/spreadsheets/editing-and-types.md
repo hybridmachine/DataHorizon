@@ -41,7 +41,7 @@ Select a rectangular range (up to **10,000 cells** and 4 MiB of data) for clipbo
 - **Copy (<kbd>⌘C</kbd> / <kbd>Ctrl+C</kbd>):** Keeps formulas and value types for pasting inside DataHorizon, and also places the displayed values on the system clipboard as tab-separated text for other applications. Copying a blank cell pastes a blank cell.
 - **Cut (<kbd>⌘X</kbd> / <kbd>Ctrl+X</kbd>):** Leaves the source cells in place until you **Paste**, then moves them in one operation. Formulas on the same sheet that refer to the cut cells are updated to follow them. Cut supports a full paste only; use Copy for values-only or formats-only paste.
 - **Paste (<kbd>⌘V</kbd> / <kbd>Ctrl+V</kbd>):** Adjusts relative references (`A1`) and keeps absolute parts (`$A$1`, `$A1`, `A$1`) and text inside quotes unchanged.
-- **Edit → Paste values only (<kbd>⇧⌘V</kbd> / <kbd>Ctrl+Shift+V</kbd>):** Pastes formula results while keeping the destination cell styles. It refuses to paste formula errors or results that are still calculating, so an error is not stored as plain text.
+- **Edit → Paste values only** (<kbd>⇧⌘V</kbd> / <kbd>Ctrl+Shift+V</kbd>): Pastes formula results while keeping the destination cell styles. It refuses to paste formula errors or results that are still calculating, so an error is not stored as plain text.
 - **Edit → Paste formats only:** Copies display styles (number format, font, alignment, wrap, borders, fill) without changing stored values or formulas.
 
 ## Fill & Numeric Series

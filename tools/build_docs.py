@@ -329,6 +329,7 @@ def normalize_ui_label(label: str) -> str:
     s = re.sub(r"<[^>]+>", "", s)
     s = s.replace("`", "").replace("\u00a0", " ")
     s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"(?:…|\.\.\.)?:?$", "", s).strip()
     s = re.sub(r"(?:…|\.\.\.)$", "", s).strip()
     return s.casefold()
 
@@ -347,6 +348,10 @@ def extract_desktop_ui_labels(desktop_dir: Path | None = None) -> tuple[set[str]
                 continue
             if re.search(r"%\d", label):
                 pieces = re.split(r"%\d", label)
+                # A literal such as "%1" or "%1 %2" would compile to a catch-all pattern that
+                # matches any documented segment; only keep patterns with real fixed text.
+                if len("".join(pieces).strip()) < 3:
+                    continue
                 patterns.append(re.compile("^" + ".+".join(re.escape(p) for p in pieces) + "$"))
             else:
                 exact.add(label)
@@ -2018,7 +2023,7 @@ SDK_GROUPS: list[tuple[str, tuple[str, ...]]] = [
 
 def _inline_code_html(text: str) -> str:
     """HTML-escape plain text and render `backtick` spans as <code>."""
-    return re.sub(r"`([^`]+)`", r"<code></code>", html.escape(text))
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", html.escape(text))
 
 
 def _sdk_signature(fn: Any, owner: str, name: str) -> str:
@@ -2271,6 +2276,11 @@ def validate_site(out_dir: Path, search_items: list[dict[str, Any]] | None = Non
             errors.append(f"{rf.relative_to(out_root)}: external asset dependency not allowed: {ext}")
         for tok in find_unresolved_tokens(page_text):
             errors.append(f"{rf.relative_to(out_root)}: unresolved documentation token {tok}")
+        ctrl = re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", page_text)
+        if ctrl:
+            errors.append(
+                f"{rf.relative_to(out_root)}: control character U+{ord(ctrl.group(0)):04X} in generated HTML"
+            )
 
     for rf, col in parsed.items():
         rel_f = rf.relative_to(out_root)

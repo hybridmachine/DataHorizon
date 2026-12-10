@@ -361,7 +361,12 @@
 
   /* Collapsed reference details: reveal hash targets and print everything */
   function openHashTarget() {
-    const id = decodeURIComponent(window.location.hash.slice(1));
+    let id = '';
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch (err) {
+      return; // malformed percent-encoding: ignore rather than abort the rest of the page script
+    }
     const target = id ? document.getElementById(id) : null;
     if (target) openDetailsAround(target);
   }

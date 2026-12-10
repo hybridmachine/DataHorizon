@@ -4,14 +4,16 @@
 A fenced code block in ``docs/user/content/**/*.md`` runs only when an HTML comment
 directive precedes it (blank lines, ``:::tabs`` and ``=== Label`` lines may sit between):
 
-    <!-- doc-test: group=<name>[ expect=<int>][ skip-os=windows|posix][ reason="..."] -->
+    <!-- doc-test: group=<name>[ expect=<int> expect-code=<CODE>][ skip-os=windows|posix][ reason="..."] -->
     <!-- doc-test: skip reason="..." -->
 
 * ``group`` blocks with the same name on one page run in document order in one fresh
   temporary working directory. ``sh``/``bash`` and ``python`` blocks share a directory
   (family "posix"); ``powershell`` blocks form a separate family ("pwsh") and run only
   when ``pwsh`` is on PATH. A failing block stops its group.
-* ``expect`` is the exit status the block must finish with (default 0). Shell blocks run
+* ``expect`` is the exit status the block must finish with (default 0). A non-zero ``expect``
+  requires ``expect-code``: the structured error code (``"code": "<CODE>"``) that must appear
+  in the block's output, so an unrelated failure with the same status cannot pass. Shell blocks run
   under ``set -euo pipefail``, so the first failing command ends the block.
 * ``skip-os`` skips that block (not the group) on Windows or on POSIX systems.
 * ``skip`` marks a block as intentionally not executed (desktop launches, long-running
@@ -87,6 +89,7 @@ class Directive:
     line: int
     group: str | None = None
     expect: int = 0
+    expect_code: str | None = None
     skip_os: str | None = None
     skip: bool = False
     reason: str = ""
@@ -121,7 +124,7 @@ def parse_directive(body: str, line: int) -> tuple[Directive | None, str | None]
             return None, f"duplicate doc-test key {key!r}"
         fields[key] = value
         position = match.end()
-    unknown = set(fields) - {"group", "expect", "skip-os", "reason", "skip"}
+    unknown = set(fields) - {"group", "expect", "expect-code", "skip-os", "reason", "skip"}
     if unknown:
         return None, f"unknown doc-test key(s) {sorted(unknown)}"
     if "skip" in fields:
@@ -136,12 +139,21 @@ def parse_directive(body: str, line: int) -> tuple[Directive | None, str | None]
     expect = fields.get("expect")
     if expect is not None and not re.fullmatch(r"\d+", expect):
         return None, f"expect must be a non-negative integer, got {expect!r}"
+    expect_code = fields.get("expect-code")
+    if "expect-code" in fields and not (expect_code and re.fullmatch(r"[A-Z][A-Z0-9_]+", expect_code)):
+        return None, f"expect-code must be an error code such as CONFIRMATION_REQUIRED, got {expect_code!r}"
+    if expect_code and not int(expect or 0):
+        return None, "expect-code needs a non-zero expect=<status>"
+    if int(expect or 0) and not expect_code:
+        return None, ("a non-zero expect=<status> needs expect-code=<CODE>, so an unrelated failure "
+                      "(a traceback or usage error) cannot pass")
     skip_os = fields.get("skip-os")
     if "skip-os" in fields and skip_os not in ("windows", "posix"):
         return None, f"skip-os must be windows or posix, got {skip_os!r}"
     if "reason" in fields and not fields["reason"]:
         return None, "reason must not be empty"
-    return Directive(line, group=group, expect=int(expect or 0), skip_os=skip_os, reason=fields.get("reason") or ""), None
+    return Directive(line, group=group, expect=int(expect or 0), expect_code=expect_code, skip_os=skip_os,
+                     reason=fields.get("reason") or ""), None
 
 
 def parse_page(text: str, page: str) -> tuple[list[Block], list[str]]:
@@ -299,6 +311,9 @@ def run_group(blocks: list[Block], *, bash: str | None, pwsh: str | None) -> lis
     """Run one group in a fresh working directory. Returns notes about blocks skipped by skip-os;
     raises AssertionError on the first failing block and GroupSkipped when nothing can run."""
     root = REPO_ROOT.as_posix()
+    if re.search(r"\s", root):
+        raise GroupSkipped(f"repository path {root!r} contains whitespace; example path rewriting would split "
+                           "it into several arguments. Run the examples from a checkout without spaces.")
     runnable = [block for block in blocks if not skipped_on_this_os(block.directive)]
     notes = [f"{block.where} skipped on this OS ({block.directive.skip_os}): {block.directive.reason or 'no reason given'}"
              for block in blocks if skipped_on_this_os(block.directive)]
@@ -331,10 +346,15 @@ def run_group(blocks: list[Block], *, bash: str | None, pwsh: str | None) -> lis
                 command = [sys.executable, str(script)]
                 block_env = env
             status, stdout, stderr = run_command(command, work, block_env)
-            if status != block.directive.expect:
+            expected_code = block.directive.expect_code
+            output = stdout.decode("utf-8", "replace") + stderr.decode("utf-8", "replace")
+            code_seen = expected_code is None or re.search(
+                r'"code"\s*:\s*"' + re.escape(expected_code) + '"', output) is not None
+            if status != block.directive.expect or not code_seen:
+                missing_code = "" if code_seen else f" and error code {expected_code} (not found in output)"
                 raise AssertionError(
                     f"{block.where} ```{block.language} block (group {block.directive.group!r}) "
-                    f"exited with {status}, expected {block.directive.expect}\n"
+                    f"exited with {status}, expected {block.directive.expect}{missing_code}\n"
                     f"--- block as run ---\n{source}"
                     f"--- stdout ---\n{tail(stdout.decode('utf-8', 'replace'))}\n"
                     f"--- stderr ---\n{tail(stderr.decode('utf-8', 'replace'))}")
@@ -357,11 +377,16 @@ class DocumentationExamplesTest(unittest.TestCase):
     def test_examples_execute(self):
         bash, pwsh = find_bash(), shutil.which("pwsh")
         for (page, group, family), blocks in sorted(groups_of(self.blocks).items()):
+            notes: list[str] = []
             with self.subTest(page=page, group=group, family=family):
                 try:
-                    run_group(blocks, bash=bash, pwsh=pwsh)
+                    notes = run_group(blocks, bash=bash, pwsh=pwsh)
                 except GroupSkipped as skipped:
                     self.skipTest(str(skipped))
+            # Report blocks skipped by skip-os even when the rest of their group ran.
+            for note in notes:
+                with self.subTest(page=page, group=group, skipped_block=note):
+                    self.skipTest(note)
 
 
 class DocTestRunnerSelfTest(unittest.TestCase):
@@ -391,8 +416,9 @@ class DocTestRunnerSelfTest(unittest.TestCase):
         "'{}' | py -3 -c \"import json, sys; assert json.load(sys.stdin) == {}\"\n"
         "```\n"
         ":::\n\n"
-        "<!-- doc-test: group=demo expect=2 -->\n"
+        "<!-- doc-test: group=demo expect=2 expect-code=DEMO_CODE -->\n"
         "```bash\n"
+        "echo '{\"code\": \"DEMO_CODE\"}'\n"
         "echo '{}' | PYTHONPATH=service python -c \"import sys; sys.exit(2)\"\n"
         "```\n\n"
         "<!-- doc-test: skip reason=\"starts the desktop app\" -->\n"
@@ -456,6 +482,17 @@ class DocTestRunnerSelfTest(unittest.TestCase):
         self.assertIn("exited with 3, expected 0", message)
         self.assertIn("raise SystemExit(3)", message)
         self.assertIn("visible output", message)
+
+    def test_expected_failure_must_carry_the_expected_error_code(self):
+        # An unrelated failure with the same exit status (a traceback exits 1) must not pass.
+        block = Block("p.md", 1, "python", "import missing_module_for_doc_test\n",
+                      Directive(1, group="g", expect=1, expect_code="DATA_REPAIR_REQUIRED"))
+        with self.assertRaises(AssertionError) as caught:
+            run_group([block], bash=None, pwsh=None)
+        self.assertIn("error code DATA_REPAIR_REQUIRED (not found in output)", str(caught.exception))
+        self.assertEqual(parse_directive("group=g expect=1", 1)[1],
+                         "a non-zero expect=<status> needs expect-code=<CODE>, so an unrelated failure "
+                         "(a traceback or usage error) cannot pass")
 
     def test_a_hung_block_times_out(self):
         global BLOCK_TIMEOUT_SECONDS

@@ -88,7 +88,7 @@ Macros and event rules receive `ctx`. Its calls run inside the operation's own S
 | `ctx.table_delete(table, row_id)` | Deletes a record. Returns `None`. |
 
 > [!IMPORTANT]
-> **A reference without `!` is looked up only as a Workbook Name.** `ctx.value("B3")` fails with `REFERENCE_NOT_FOUND`. Write `ctx.value("Supplies!B3")`, use the `(sheet, row, col)` form, or define a name. Names that hold an expression or formula (rather than a range) are rejected.
+> **A reference without `!` is looked up only as a Workbook Name.** `ctx.value("B3")` fails, and the macro reports `MACRO_CONTEXT` with `context_code` `REFERENCE_NOT_FOUND`. Write `ctx.value("Supplies!B3")`, use the `(sheet, row, col)` form, or define a name. Names that hold an expression or formula (rather than a range) are rejected.
 
 If a `ctx` call is rejected, the whole operation fails, even if your code catches the exception. For every argument form, return shape, and limit, see the [Python API reference](@root/reference/python-api.html).
 

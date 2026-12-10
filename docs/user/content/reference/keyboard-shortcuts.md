@@ -14,7 +14,7 @@ Many shortcuts are Qt *standard keys*, which Qt maps to each platform's conventi
 | Save (on an untitled workbook, asks for a file name) | <kbd>⌘S</kbd> | <kbd>Ctrl+S</kbd> | <kbd>Ctrl+S</kbd> |
 | Save a copy… | <kbd>⇧⌘S</kbd> | <kbd>Ctrl+Shift+S</kbd> | <kbd>Ctrl+Shift+S</kbd> |
 | Close | <kbd>⌘W</kbd> | <kbd>Ctrl+W</kbd> or <kbd>Ctrl+F4</kbd> | <kbd>Ctrl+W</kbd> |
-| Settings… (DataHorizon Settings) | <kbd>⌘,</kbd> | — | KDE: <kbd>Ctrl+Shift+,</kbd> · GNOME: — |
+| Settings… (DataHorizon Settings) | <kbd>⌘,</kbd> | — | — (some desktop themes may add one) |
 | Quick command palette… | <kbd>⌘K</kbd> | <kbd>Ctrl+K</kbd> | <kbd>Ctrl+K</kbd> |
 | Function helper | <kbd>⇧⌘A</kbd> | <kbd>Ctrl+Shift+A</kbd> | <kbd>Ctrl+Shift+A</kbd> |
 | Cycle Command Band density | <kbd>⇧⌘R</kbd> | <kbd>Ctrl+Shift+R</kbd> | <kbd>Ctrl+Shift+R</kbd> |

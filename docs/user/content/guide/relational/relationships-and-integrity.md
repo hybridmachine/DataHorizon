@@ -120,7 +120,7 @@ PYTHONPATH=service python3 -m datahorizon.cli store-cli.dhwb direct-sql \
 
 An ordinary open now fails with `DATA_REPAIR_REQUIRED` (exit code 1):
 
-<!-- doc-test: group=rel-cli expect=1 -->
+<!-- doc-test: group=rel-cli expect=1 expect-code=DATA_REPAIR_REQUIRED -->
 ```sh
 PYTHONPATH=service python3 -m datahorizon.cli store-cli.dhwb relationship inspect
 ```

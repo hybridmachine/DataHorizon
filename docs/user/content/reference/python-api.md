@@ -270,4 +270,4 @@ The time limits include starting a Python worker process, which typically takes 
 - **Fresh process per run.** Each macro run, each round of rules, and each handler call starts a new worker and loads the code again. Nothing persists between runs except what you write to the workbook.
 - **Not a sandbox.** Workers run with your account's access to files and the network, and a rollback can't undo their effects outside the workbook.
 
-For every error code mentioned here, see [Error Codes](@root/reference/error-codes.html). If a macro times out or the wrong interpreter starts, see [Troubleshooting](@root/guide/interop/troubleshooting.html).
+Codes that reach a client are listed in [Error Codes](@root/reference/error-codes.html). Macro- and `ctx`-specific codes are described on this page. If a macro times out or the wrong interpreter starts, see [Troubleshooting](@root/guide/interop/troubleshooting.html).
