@@ -1,56 +1,99 @@
-The **DataHorizon Python SDK** (`service/datahorizon/client.py`) lets external scripts, data pipelines, and AI agents automate workbooks using the exact same managed REST engine as the desktop app—requiring **zero third-party pip dependencies**.
+The **Python client SDK** (`datahorizon.client`) lets scripts, data pipelines, and AI agents work with workbooks through the same managed service the desktop app uses. Edits made through the SDK run the same calculations and Python rules as desktop edits. The SDK uses only the Python standard library.
+
+Run the examples from the repository root with `PYTHONPATH=service`. On Windows, see [Build & Launch](@root/quick-start/installation.html) for PowerShell and Git Bash setup.
 
 ## Quick Example (`LocalService`)
 
-`LocalService` spawns a private, authenticated loopback service in isolated Python mode, yields a `Client`, and shuts the service down cleanly on exit:
+`LocalService` starts a private, authenticated service on the loopback interface, gives you a `Client`, and stops the service when the `with` block ends. The service runs with the same Python interpreter as your script, in isolated mode (`-I`).
 
+<!-- doc-test: group=sdk-quick -->
 ```python
 from datahorizon.client import LocalService
 
 with LocalService() as client:
-    with client.open("/tmp/example.dhwb", create=True) as book:
+    with client.open("example.dhwb", create=True) as book:
         book.set(1, 1, "Item")
         book.set(1, 2, "Total")
         book.set(2, 1, "00123", kind="text")
         book.set(2, 2, "=SUM(7, 13.5)")
         rows = book.read(r1=1, c1=1, r2=2, c2=2)
-        print(rows)
+        for cell in rows["cells"]:
+            print(cell["row"], cell["col"], cell["value"])
 ```
 
-To connect to an already-running local service instead of spawning one:
+`client.open(path)` expects an existing workbook; pass `create=True` to create one. It also accepts `readonly=True`, and `repair=True` for [relationship repair](@root/guide/relational/relationships-and-integrity.html).
 
+`LocalService` options:
+
+| Option | Effect |
+| --- | --- |
+| `LocalService(handler="rules.py")` | Activates a trusted [service handler](@root/guide/python/event-rules-and-hooks.html) for this service. |
+| `approved_code=[activation_key, …]` | Approves workbook code for this service session (Option A below). |
+| `owner_channel=True` | Lets this script approve code later with `svc.approve(key)` (Option B below). |
+
+To connect to a service that is already running, pass its URL and token:
+
+<!-- doc-test: skip reason="requires an already running service and its DATAHORIZON_TOKEN" -->
 ```python
 import os
 from datahorizon.client import Client
 
 client = Client("http://127.0.0.1:PORT", os.environ["DATAHORIZON_TOKEN"])
-with client.open("/tmp/example.dhwb") as book:
+with client.open("example.dhwb") as book:
     print(book.info["state"])
 ```
 
-## Key `WorkbookClient` & `Client` Capabilities
+## `WorkbookClient` and `Client` Methods
 
-| Area | Representative Methods |
+Read methods return the service's JSON as Python dictionaries. Write methods return a receipt with `outcome` and `operation_id`. The [Python SDK reference](@root/reference/python-sdk-reference.html) lists every method with its signature.
+
+| Area | Methods |
 | --- | --- |
-| **Cells, Edits & Calculation** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `calculation_status()`, `wait_for_calculation()`, `find()`, `trace()`, `summary()`, `navigate()` |
-| **Geometry, Styles & Formats** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()`, `Client.preview_number_format()` |
-| **Excel Sheet Tables & AutoFilter** | `sheet_tables()`, `save_sheet_table()`, `delete_sheet_table()`, `set_auto_filter()`, `clear_auto_filter()` |
-| **Structured Tables & Relationships** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `create_relationship()`, `inspect_relationships()`, `create_index()` |
-| **SQL Queries & Views** | `run_query()`, `preview_query()`, `save_query()`, `query_definition()`, `run_saved_query()`, `export_query()` |
+| **Workbook handle** | `refresh()`, `close()`, `info`, `state` |
+| **Cells, edits & calculation** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `calculation_status()`, `wait_for_calculation()`, `find()`, `trace()`, `summary()`, `navigate()` |
+| **Geometry, styles & formats** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()` |
+| **Excel sheet tables & AutoFilter** | `sheet_tables()`, `save_sheet_table()`, `delete_sheet_table()`, `set_auto_filter()`, `clear_auto_filter()` |
+| **Structured tables** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `preview_record_edits()`, `apply_record_preview()`, `create_index()`, `drop_index()`, `export_table()` |
+| **Relationships** | `create_relationship()`, `drop_relationship()`, `inspect_relationships()`, `preview_orphan_repair()`, `apply_orphan_repair()` |
+| **SQL queries & saved definitions** | `run_query()`, `query()` (status, pages, cancel, release), `preview_query()`, `save_query()`, `query_definition()`, `rename_query()`, `delete_query()`, `run_saved_query()`, `export_query()` |
 | **Charts** | `charts()`, `suggest_chart()`, `create_chart()`, `update_chart()`, `delete_chart()`, `resolve_chart()`, `render_chart()` |
-| **Python Code, Names & Macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()` *(workbook/sheet scope, range/expression/`LAMBDA`)*, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |
-| **Interchange & Jobs** | `Client.prepare_spreadsheet()` / `prepare_spreadsheet_file()` *(with `date_mode`)*, `import_staged()`, `import_prepared()`, `export_spreadsheet()`, `export_spreadsheet_file()`, `create_job()`, `operation_job()`, `outcome()`, `cancel_operation()` |
+| **Python code, names & macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()`, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |
+| **Interchange, jobs & outcomes** | `import_staged()`, `import_prepared()`, `export_spreadsheet()`, `export_spreadsheet_file()`, `create_job()`, `operation_job()`, `operation_status()`, `cancel_operation()`, `outcome()` |
+| **`Client` (no workbook needed)** | `open()`, `capabilities()`, `functions()`, `inspect_native()`, `convert_value()`, `preview_number_format()`, `prepare_csv()`, `prepare_spreadsheet()`, `prepare_spreadsheet_file()` |
+
+Structured-table reads return values keyed by column ID; see [Structured Tables & Records](@root/guide/relational/structured-tables.html). Query jobs run in the background; see [SQL Queries & Saved Views](@root/guide/relational/sql-queries-and-views.html) for polling and page reads.
 
 ## Approving & Running Workbook Macros
 
-You can pass reviewed activation keys at startup or dynamically over the private **owner channel**:
+Workbook code runs only after its activation key is approved for the service session. You can approve it when the service starts (Option A), or while it runs over a private owner channel (Option B). No REST endpoint or request field can approve code.
 
+These examples use the Supplies workbook from [Python Workspace & Macros](@root/guide/python/python-workspace.html). Create it first:
+
+<!-- doc-test: group=sdk-approve -->
+```sh
+PYTHONPATH=service python3 examples/supplies_workspace.py create Supplies.dhwb
+```
+
+### Option A: approve at startup
+
+Read the code and its activation key without running anything, review it, then start a service that approves that key:
+
+<!-- doc-test: group=sdk-approve -->
 ```python
-import time
 from datahorizon.client import LocalService
 
-# Option A: Startup grant
-with LocalService(approved_code=[activation_key]) as client, client.open("/tmp/Supplies.dhwb") as book:
+# 1. Inspect the stored code. Opening and reading never runs it.
+with LocalService() as client, client.open("Supplies.dhwb") as book:
+    code = book.code()
+    for module in code["modules"]:
+        print("module", module["name"])
+        print(module["source"])
+    for rule in code["bindings"]:
+        print("rule", rule["event"], rule["reference"], "->", rule["module"] + "." + rule["function"])
+    activation_key = code["activation_key"]
+
+# 2. After reviewing it, start a service that approves exactly this code.
+with LocalService(approved_code=[activation_key]) as client, client.open("Supplies.dhwb") as book:
     code = book.code()
     receipt = book.run_macro(
         "supplies",
@@ -58,13 +101,25 @@ with LocalService(approved_code=[activation_key]) as client, client.open("/tmp/S
         fingerprint=code["fingerprint"],
         arguments={"extra": 2},
     )
-    print(receipt["macro_result"])
+    print(receipt["macro_result"], receipt["macro"]["logs"])
+```
 
-# Option B: Dynamic owner-channel grant (no HTTP endpoint can grant approval)
+If the code changes after you read the key, the key no longer matches and `run_macro` fails with `CODE_NOT_APPROVED`. A fingerprint that no longer matches the stored code fails with `CODE_CHANGED`.
+
+### Option B: approve over the owner channel
+
+> [!WARNING]
+> **Known issue on Windows:** with `owner_channel=True`, macros currently fail with `MACRO_TIMEOUT` on Windows. Use Option A there. See [Troubleshooting](@root/guide/interop/troubleshooting.html).
+
+<!-- doc-test: group=sdk-approve skip-os=windows reason="Owner-channel macro execution times out with MACRO_TIMEOUT on Windows (known issue)" -->
+```python
+import time
+from datahorizon.client import LocalService
+
 svc = LocalService(owner_channel=True)
-with svc as client, client.open("/tmp/Supplies.dhwb") as book:
+with svc as client, client.open("Supplies.dhwb") as book:
     code = book.code()
-    # Review code["modules"] and code["bindings"] before approving!
+    # Review code["modules"] and code["bindings"] before approving.
     svc.approve(code["activation_key"])
     while not book.code()["approved"]:
         time.sleep(0.02)
@@ -72,11 +127,14 @@ with svc as client, client.open("/tmp/Supplies.dhwb") as book:
     print(receipt["macro_result"])
 ```
 
-## Safe Error Handling & Durable Receipts
+A failed macro raises `APIError`. Its `body` holds the error `code` (for example `MACRO_FAILED`, `MACRO_CONTEXT`, or `MACRO_TIMEOUT`) and a `macro` object with the traceback and printed output. See the [Python API reference](@root/reference/python-api.html) for the macro error codes.
 
-Because network or process interruptions can happen right after a write commits on the server, the SDK never silently retries mutations. Instead, it enforces explicit reconciliation:
+## Error Handling & Receipts
 
-- **`UnknownOutcome`:** Raised if a mutation's acknowledgement is lost. Carries `err.operation_id` and blocks further writes on that handle until you call `book.outcome(err.operation_id)` to learn whether the operation committed or rolled back.
-- **`MetadataRefreshError`:** Raised if the operation receipt confirmed, but refreshing the workbook header afterward failed. Your `err.receipt` remains valid—call `book.refresh()` or `book.outcome(op_id)` to resume.
-- **`CleanupError`:** Raised if the body of a `with` block succeeded, then closing the handle or stopping the service failed (`err.body["last_operation"]` preserves your last confirmed receipt).
-- **Proxy & redirect safety:** The SDK disables ambient HTTP proxies (`*_proxy`) and rejects HTTP redirects so bearer tokens and workbook data are never forwarded to another endpoint.
+A network or process failure can happen just after the service commits a write. The SDK never retries a write on its own; it tells you when the outcome is unknown:
+
+- **`APIError`:** the service rejected or rolled back the request. `err.status` is the HTTP status and `err.body` holds `code`, `message`, and `outcome`. See [Error Codes](@root/reference/error-codes.html).
+- **`UnknownOutcome`:** the acknowledgement of a write was lost. It carries `err.operation_id`, and further writes on that handle are blocked until you call `book.outcome(err.operation_id)` to learn whether the write committed or rolled back.
+- **`MetadataRefreshError`:** the write's receipt confirmed the outcome, but refreshing the workbook information afterwards failed. `err.receipt` is valid; call `book.refresh()` to continue.
+- **`CleanupError`:** the `with` block's body succeeded, but closing the handle or stopping the service failed. `err.body["last_operation"]` keeps the last confirmed receipt.
+- **Proxies and redirects:** the SDK ignores `*_proxy` environment variables and rejects HTTP redirects, so the token and workbook data go only to the service you named.

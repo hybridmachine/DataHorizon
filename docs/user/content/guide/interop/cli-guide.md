@@ -1,76 +1,263 @@
-The DataHorizon CLI (`python3 -m datahorizon.cli`) exposes **48 subcommands** emitting structured JSON on `stdout`—designed equally for people at the terminal, shell scripts, CI pipelines, and AI agents.
+Use the DataHorizon CLI to do from a terminal, a script, or a CI job what you do in the desktop app: create workbooks, enter values and formulas, apply many edits at once, import and export Excel and ODS files, run read-only SQL, and check what happened to a write. The CLI goes through the same managed engine as the desktop app, so Python rules, formulas, and Undo history behave the same way. Many guide pages also show the CLI command for the task they describe.
 
-## Two Operating Modes
+Each command prints one JSON result on `stdout`. Errors print one JSON object on `stderr` and set a non-zero [exit code](#exit-codes). The CLI currently has {{count:cli_commands}} subcommands; the [CLI Reference](../../reference/cli-reference.html) lists every subcommand, flag, and default.
 
-### 1. Managed File Mode (Default)
-Pass any `.dhwb` file path directly. The CLI spawns a private loopback service, runs your command through the shared REST engine (firing applicable hooks and recording durable receipts), prints JSON, and shuts the service down cleanly:
+## Running the CLI
 
+Run the CLI from the repository root with Python 3.11 or newer. Workbook paths are relative to the current directory, so `demo.dhwb` below is created in the repository root.
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=cli-basics -->
 ```sh
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb create
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set A1 "Quarter"
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set B1 "2026-11-07" --kind date
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set B2 '=SUM(10, 25.5)'
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb read B2
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb set A1 "Quarter"
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb set B1 "2026-11-07" --kind date
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb set B2 '=SUM(10, 25.5)'
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb read B2
 ```
+=== Windows (PowerShell)
+<!-- doc-test: group=cli-basics -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli demo.dhwb create
+python -m datahorizon.cli demo.dhwb set A1 "Quarter"
+python -m datahorizon.cli demo.dhwb set B1 "2026-11-07" --kind date
+python -m datahorizon.cli demo.dhwb set B2 "=SUM(10, 25.5)"
+python -m datahorizon.cli demo.dhwb read B2
+```
+:::
 
-### 2. Attached Service Mode (`--url` + `DATAHORIZON_TOKEN`)
-Attach to an already-running local service (for example, one shared with the desktop GUI so CLI actions appear in the GUI's Undo/Redo stack):
+The `read` result reports the stored `source` (`=SUM(10, 25.5)`), the calculated `value` (`35.5`), and the `display` text.
 
+> [!TIP]
+> **On Windows**, run `python` or `py -3` rather than `python3`: `python3` can resolve to the Microsoft Store alias, which opens the Store instead of running Python. `$env:PYTHONPATH = "service"` lasts for the current PowerShell session. Windows PowerShell 5.1 removes the double quotes inside single-quoted JSON arguments such as `--style-json '{"bold":true}'`; pipe JSON on standard input instead (as the examples on this page do), or use PowerShell 7 (`pwsh`).
+
+> [!NOTE]
+> In Git Bash on Windows, a `/tmp/...` argument is rewritten to your `%TEMP%` folder, but the same `/tmp/...` text inside JSON or Python code means `C:\tmp\...`. Use relative workbook paths such as `demo.dhwb` so every shell and the Python SDK refer to the same file.
+
+## CLI Cheat Sheet by Task
+
+| Task | Command (after `python3 -m datahorizon.cli <workbook>`) |
+| --- | --- |
+| Create a new workbook | `create` |
+| Show workbook state, sheets, and format version | `info` |
+| Enter a value or formula | `set A1 "Quarter"`, `set B2 '=SUM(10, 25.5)'` |
+| Read a cell | `read B2` |
+| Apply many cell edits in one step | `apply` (operation JSON on stdin) |
+| Check a file without changing it | `inspect` |
+| Import a whole `.xlsx` / `.ods` file | `import-spreadsheet input.xlsx --yes` |
+| Export the whole workbook | `export-spreadsheet output.xlsx` |
+| Merge cells, freeze panes, set sizes | `merge`, `unmerge`, `sheet-freeze`, `sheet-dimensions` |
+| Hide, unhide, or color sheet tabs | `sheet-hide`, `sheet-unhide`, `sheet-tab-color` |
+| Default row and column styles | `set-sheet-styles`, `sheet-styles` |
+| Defined names | `names read`, `names save`, `names delete` |
+| Excel sheet tables and AutoFilter | `sheet-table-save`, `sheet-tables`, `auto-filter-set`, `auto-filter-clear` |
+| Structured tables and records | `tables`, `table-create`, `table-records`, `table-export` |
+| Read-only SQL and saved query definitions | `query run`, `view` |
+| Charts | `charts list`, `charts suggest`, `charts render` |
+| Wait for calculation | `calculation status`, `calculation wait` |
+| Check what happened to a write | `outcome <operation-id>`, `operation-status <operation-id>` |
+| Query the SQLite file directly (no rules or formulas) | `direct-sql "SELECT …"` |
+
+## Two Ways to Run Commands
+
+### Managed file mode (default)
+
+Pass a `.dhwb` path, as in the examples above. Each command starts a private local service, runs through the managed engine (including applicable Python rules and durable operation receipts), prints JSON, and stops the service.
+
+### Attached service mode (`--url`)
+
+Attach to a service that is already running, for example one shared with the desktop app so CLI edits appear in the same Undo history. Start the service as described in the [REST API guide](rest-api-guide.html#launching-the-service), then pass its URL and token:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: skip reason="needs a running service and its token" -->
 ```sh
-export DATAHORIZON_TOKEN="<token-from-service-stdout>"
-PYTHONPATH=service python3 -m datahorizon.cli --url http://127.0.0.1:<PORT> /tmp/demo.dhwb info
+export DATAHORIZON_TOKEN="<token from the service startup line>"
+PYTHONPATH=service python3 -m datahorizon.cli --url http://127.0.0.1:8765 demo.dhwb info
 ```
+=== Windows (PowerShell)
+<!-- doc-test: skip reason="needs a running service and its token" -->
+```powershell
+$env:PYTHONPATH = "service"
+$env:DATAHORIZON_TOKEN = "<token from the service startup line>"
+python -m datahorizon.cli --url http://127.0.0.1:8765 demo.dhwb info
+```
+:::
+
+Replace `8765` with the port in the service's startup line. `--url` requires the `DATAHORIZON_TOKEN` environment variable. If it is missing, the CLI currently reports only `{"code": "CLIENT_ERROR", "message": "'DATAHORIZON_TOKEN'", …}`; set the variable and run the command again.
 
 > [!IMPORTANT]
-> `--approve-code` and `--handler` configure an **owned** local service only. When attaching via `--url`, approval and handler policies belong to the operator who launched that service.
+> `--approve-code` and `--handler` configure a service that the CLI starts itself. With `--url`, code approval and handlers belong to whoever started that service.
 
-## Bulk Scripting with `apply`
+## Applying Many Edits with `apply`
 
-Pipe any managed operation JSON object into `apply` on `stdin`:
+Pipe one managed operation JSON object into `apply`. This example continues in `demo.dhwb` from [Running the CLI](#running-the-cli):
 
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=cli-basics -->
 ```sh
 printf '{"action":"edit","sheet":"Sheet1","cells":[{"row":1,"col":1,"source":"Item"},{"row":1,"col":2,"source":"Qty"},{"row":2,"col":1,"source":"Pen"},{"row":2,"col":2,"source":"6"}]}' \
-  | PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb apply
+  | PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb apply
 ```
+=== Windows (PowerShell)
+<!-- doc-test: group=cli-basics -->
+```powershell
+$env:PYTHONPATH = "service"
+'{"action":"edit","sheet":"Sheet1","cells":[{"row":1,"col":1,"source":"Item"},{"row":1,"col":2,"source":"Qty"},{"row":2,"col":1,"source":"Pen"},{"row":2,"col":2,"source":"6"}]}' |
+  python -m datahorizon.cli demo.dhwb apply
+```
+:::
 
-For large structural edits (`rows_insert`, `rows_delete`, `columns_insert`, `columns_delete`, sheet duplicate/delete), pass `--confirm-large-structure` to approve background execution and clearing session history.
+An ordinary operation can change up to 10,000 cells. Row, column, and sheet structure changes always clear Undo and Redo. Structure changes too large for one ordinary operation run in the background; the CLI rejects them with `LARGE_STRUCTURE_CONFIRMATION_REQUIRED` until you add `--confirm-large-structure`.
 
-## Common Everyday Recipes
+## Everyday Recipes
 
+These recipes continue in `demo.dhwb`.
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=cli-basics -->
 ```sh
-# Read-only integrity & metadata inspection (never activates code or repairs)
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb inspect
+# Add a title in A4, then merge A4:C4 and center it
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb set A4 "Supplies summary"
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb merge A4:C4 --center
 
-# Run a read-only SQL query and export results to XLSX
-printf '{"sql":"SELECT Name, Region FROM Customers"}' \
-  | PYTHONPATH=service python3 -m datahorizon.cli /tmp/store.dhwb query run --export xlsx --output /tmp/customers.xlsx --overwrite
+# Tab color, bold default style for columns A:B, frozen header row, wider column A
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb sheet-tab-color Sheet1 "#2563EB"
+printf '{"bold":true,"background":"#f1f5f9"}' \
+  | PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb set-sheet-styles column A:B
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb sheet-freeze --rows 1
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb sheet-dimensions --column-width A:160
 
-# Render a native chart to SVG
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/charts.dhwb charts render CHART_ID --width 800 --height 500 --svg-out /tmp/chart.svg --overwrite
+# Turn A1:B2 into an Excel sheet table and add an AutoFilter to F1:H10
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:B2
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb auto-filter-set F1:H10 --sheet Sheet1
 
-# Merge cells, set tab color, and format whole columns/rows with default styles
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb merge A1:C1 --center
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-tab-color Sheet1 "#2563EB"
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb set-sheet-styles column A:B --style-json '{"bold":true,"background":"#f1f5f9"}'
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-styles --sheet Sheet1
-
-# Preview a custom Excel number format without opening a workbook
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb format-preview --code '#,##0.00;[Red](#,##0.00)' --value -1234.5
-
-# Define a native Excel sheet table, a standalone AutoFilter on another range, and check stored calculation status
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:D10
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb auto-filter-set F1:H10 --sheet Sheet1
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb calculation status
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb calculation wait --timeout 5
-
-# Reconcile an operation receipt by ID
-PYTHONPATH=service python3 -m datahorizon.cli /tmp/demo.dhwb outcome <operation-uuid>
+# Check calculation, and inspect the file without changing it
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb calculation wait --timeout 5
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb inspect
 ```
+=== Windows (PowerShell)
+<!-- doc-test: group=cli-basics -->
+```powershell
+$env:PYTHONPATH = "service"
+# Add a title in A4, then merge A4:C4 and center it
+python -m datahorizon.cli demo.dhwb set A4 "Supplies summary"
+python -m datahorizon.cli demo.dhwb merge A4:C4 --center
 
-## Diagnostics, Exit Codes & Recovery
+# Tab color, bold default style for columns A:B, frozen header row, wider column A
+python -m datahorizon.cli demo.dhwb sheet-tab-color Sheet1 "#2563EB"
+'{"bold":true,"background":"#f1f5f9"}' | python -m datahorizon.cli demo.dhwb set-sheet-styles column A:B
+python -m datahorizon.cli demo.dhwb sheet-freeze --rows 1
+python -m datahorizon.cli demo.dhwb sheet-dimensions --column-width A:160
 
-- **Structured errors:** Failures print structured JSON diagnostics so scripts can branch deterministically without fragile text scraping.
-- **Cleanup separation:** Once a command has a confirmed result, a subsequent cleanup error does **not** erase the result—the CLI returns the original JSON result on `stdout` and emits a separate `CLEANUP_FAILED` diagnostic on `stderr` retaining `operation_id` and `operation_outcome`.
-- **Unknown outcomes:** If a mutation reply is interrupted before acknowledgement, the CLI exits nonzero with the `operation_id`. Reconcile with `outcome <operation_id>` before retrying so scripts never double-apply a write.
+# Turn A1:B2 into an Excel sheet table and add an AutoFilter to F1:H10
+python -m datahorizon.cli demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:B2
+python -m datahorizon.cli demo.dhwb auto-filter-set F1:H10 --sheet Sheet1
 
-See the auto-generated [CLI Command Reference](../../reference/cli-reference.html) for every subcommand, flag, and default.
+# Check calculation, and inspect the file without changing it
+python -m datahorizon.cli demo.dhwb calculation wait --timeout 5
+python -m datahorizon.cli demo.dhwb inspect
+```
+:::
+
+> [!NOTE]
+> `merge` keeps only the top-left cell's content. If other cells in the range hold data, the merge is rolled back with `MERGE_DISCARD_REQUIRED` and lists the cells it would discard. Rerun with `--confirm-discard` only if you want that data removed.
+
+### Previewing a number format
+
+`format-preview` checks an Excel custom number format against a sample value:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=cli-format -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli any-name.dhwb format-preview --code '#,##0.00;[Red](#,##0.00)' --value -1234.5
+```
+=== Windows (PowerShell)
+<!-- doc-test: group=cli-format -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli any-name.dhwb format-preview --code '#,##0.00;[Red](#,##0.00)' --value -1234.5
+```
+:::
+
+The result shows `"display": "(1,234.50)"` and `"text_color": "#ff0000"`. The CLI requires a workbook path before every subcommand, but `format-preview` never opens or creates it, so any placeholder name works.
+
+### Running a read-only SQL query
+
+SQL queries read [structured tables](../relational/structured-tables.html), not sheet cells. This recipe creates a small `Customers` table in `store.dhwb` and exports a query result to XLSX:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=cli-query -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli store.dhwb create
+printf '[{"name":"CustomerId","type":"integer","required":true,"unique":true},{"name":"Name","type":"text","required":true},{"name":"Region","type":"text"}]' \
+  | PYTHONPATH=service python3 -m datahorizon.cli store.dhwb table-create Customers
+printf '[{"CustomerId":101,"Name":"Northwind Studio","Region":"West"},{"CustomerId":102,"Name":"Harbor Press","Region":"East"}]' \
+  | PYTHONPATH=service python3 -m datahorizon.cli store.dhwb table-records Customers insert
+printf '{"sql":"SELECT Name, Region FROM Customers ORDER BY Name"}' \
+  | PYTHONPATH=service python3 -m datahorizon.cli store.dhwb query run --export xlsx --output customers.xlsx --overwrite
+```
+=== Windows (PowerShell)
+<!-- doc-test: group=cli-query -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli store.dhwb create
+'[{"name":"CustomerId","type":"integer","required":true,"unique":true},{"name":"Name","type":"text","required":true},{"name":"Region","type":"text"}]' |
+  python -m datahorizon.cli store.dhwb table-create Customers
+'[{"CustomerId":101,"Name":"Northwind Studio","Region":"West"},{"CustomerId":102,"Name":"Harbor Press","Region":"East"}]' |
+  python -m datahorizon.cli store.dhwb table-records Customers insert
+'{"sql":"SELECT Name, Region FROM Customers ORDER BY Name"}' |
+  python -m datahorizon.cli store.dhwb query run --export xlsx --output customers.xlsx --overwrite
+```
+:::
+
+Without `--export`, `query run` prints every result row in the JSON output.
+
+### Checking what happened to a write
+
+Every write returns an `operation_id`. Look it up later with `outcome`, or with `operation-status` for a large background structural edit:
+
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=cli-query -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli store.dhwb set A1 "Checked" > receipt.json
+OPERATION_ID=$(python3 -c "import json; print(json.load(open('receipt.json'))['operation_id'])")
+PYTHONPATH=service python3 -m datahorizon.cli store.dhwb outcome "$OPERATION_ID"
+PYTHONPATH=service python3 -m datahorizon.cli store.dhwb operation-status "$OPERATION_ID"
+```
+=== Windows (PowerShell)
+<!-- doc-test: group=cli-query -->
+```powershell
+$env:PYTHONPATH = "service"
+$receipt = python -m datahorizon.cli store.dhwb set A1 "Checked" | ConvertFrom-Json
+python -m datahorizon.cli store.dhwb outcome $receipt.operation_id
+python -m datahorizon.cli store.dhwb operation-status $receipt.operation_id
+```
+:::
+
+See [Recovery, Receipts & Reliability](recovery-and-reliability.html#durable-operation-receipts-unknown-outcomes) for how to act on each outcome.
+
+## Exit Codes
+
+| Exit code | Meaning | Where the details are |
+| --- | --- | --- |
+| `0` | Success. | Result JSON on `stdout`. |
+| `1` | The request was rejected, rolled back, or its outcome is unknown, or the CLI itself failed (for example `NOT_FOUND`, `STALE_STATE`, `OUTCOME_UNKNOWN`, `CLIENT_ERROR`). | One JSON object on `stderr` with `code`, `message`, and `outcome`. |
+| `2` | Confirmation required: `import-spreadsheet` without `--yes` and with nothing to read on standard input (`CONFIRMATION_REQUIRED`). Also used by `argparse` for usage errors such as a missing argument. | JSON on `stderr`, or the usage message. |
+| `128+N` | Interrupted by signal `N`, for example `143` for `SIGTERM`. | — |
+
+> [!WARNING]
+> **Known exception:** `query run` with SQL that passes the read-only check but fails while running (for example a missing table or column) exits `0`. Its `stdout` JSON has `"status": "failed"` and an `error` object such as `{"code": "QUERY_FAILED", …}`. Check `status` in scripts. SQL that is not a single read-only `SELECT` is rejected before it runs (`SQL_DENIED`, exit `1`).
+
+Other diagnostics:
+
+- **Error codes:** The [Error Codes](../../reference/error-codes.html) reference explains each `code` and what to do about it. Codes produced only by the CLI include `CLIENT_ERROR` (a local problem such as a missing file or environment variable), `INVALID_ADDRESS` (a malformed cell address), `CONFIRMATION_REQUIRED`, and `DECLINED` (you answered no to the import prompt).
+- **Cleanup failures:** If a command succeeds but stopping its private service fails, the CLI still prints the result on `stdout`, exits `0`, and writes a separate `CLEANUP_FAILED` diagnostic on `stderr` that keeps the `operation_id` and `operation_outcome`.
+- **Unknown outcomes:** If the reply to a write is lost, the CLI exits `1` with `OUTCOME_UNKNOWN` and the `operation_id`. Run `outcome <operation-id>` before retrying, so the write is not applied twice.

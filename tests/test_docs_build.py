@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -22,8 +24,25 @@ for p in (str(TOOLS_DIR), str(SERVICE_DIR)):
 
 import build_dev_docs  # noqa: E402
 import build_docs  # noqa: E402
+from datahorizon import client as sdk_client  # noqa: E402
+from datahorizon.calculation_freshness import CALCULATION_VERSION  # noqa: E402
+from datahorizon.formulas import registry as formula_registry  # noqa: E402
 from datahorizon.functions import function_catalog  # noqa: E402
 from datahorizon.service import CAPABILITIES, openapi  # noqa: E402
+
+CONTENT_DIR = build_docs.DOCS_USER_DIR / "content"
+
+# Microsoft's "Excel functions (by category)" page, reconciled to 532 unique functions
+# (docs/design/evidence/excel-function-parity-audit.txt).
+MICROSOFT_CATEGORY_TOTALS = {
+    "Compatibility": 41, "Cube": 7, "Database": 12, "Date and time": 25, "Dot functions": 9,
+    "Engineering": 54, "Financial": 55, "Information": 22, "Logical": 19, "Lookup and reference": 42,
+    "Math and trigonometry": 81, "Statistical": 110, "Text": 49, "User defined (add-in)": 3, "Web": 3,
+}
+
+
+def _renderer() -> build_docs.MarkdownRenderer:
+    return build_docs.MarkdownRenderer("./", build_docs.DOCS_USER_DIR / "assets" / "svg", build_docs.DOCS_USER_DIR / "assets")
 
 
 class DocsBuildTests(unittest.TestCase):
@@ -32,16 +51,25 @@ class DocsBuildTests(unittest.TestCase):
             out_dir = Path(tmp) / "site"
             result = build_docs.build_site(out_dir, validate=True)
             self.assertEqual(result["errors"], [], f"Site validation errors: {result['errors']}")
-            self.assertGreaterEqual(result["pages_built"], 27)
+            site_cfg = json.loads((build_docs.DOCS_USER_DIR / "site.json").read_text(encoding="utf-8"))
+            page_count = sum(len(sec["pages"]) for sec in site_cfg["sections"])
+            self.assertEqual(result["pages_built"], page_count + 1)
+            self.assertGreaterEqual(result["pages_built"], 34)
+            for slug in ("guide/spreadsheets/accessibility", "guide/interop/files-saving-and-sharing",
+                         "guide/interop/troubleshooting", "reference/python-api",
+                         "reference/python-sdk-reference", "reference/error-codes"):
+                self.assertTrue((out_dir / f"{slug}.html").is_file(), slug)
 
-            # Verify live 495-function parity catalog sync
+            # Live function catalog sync
             live_funcs = function_catalog()["functions"]
             self.assertEqual(result["functions_indexed"], len(live_funcs))
             fn_html = (out_dir / "reference" / "functions.html").read_text(encoding="utf-8")
             for sample in ("SUM", "XLOOKUP", "LAMBDA", "LET", "STDEV.S", "FILTER", "GROUPBY"):
                 self.assertIn(f'id="fn-{build_docs.slugify(sample)}"', fn_html)
+            self.assertIn('id="category-parity"', fn_html)
+            self.assertIn(f"Unimplemented Excel Functions ({build_docs.unmatched_function_count()})", fn_html)
 
-            # Verify live CLI subcommand extraction matches cli.py, groups, and documented counts
+            # Live CLI subcommand extraction, groups, and examples
             _, cli_cmds = build_docs.extract_cli_spec()
             self.assertGreaterEqual(len(cli_cmds), 48)
             cli_html = (out_dir / "reference" / "cli-reference.html").read_text(encoding="utf-8")
@@ -56,56 +84,86 @@ class DocsBuildTests(unittest.TestCase):
             self.assertNotIn("(default: [])", cli_html)
             self.assertNotIn("<code>--readonly</code></td><td>Positional workbook file path", cli_html)
             self.assertIn("datahorizon.cli WORKBOOK macro module name --fingerprint", cli_html)
-            # Every CLI subcommand should belong to its intended group (only real job/receipt commands in Jobs & Recovery)
+            self.assertEqual(cli_html.count('class="cli-example-label"'), len(cli_cmds))
+            self.assertIn('<span class="tok-var">$env:PYTHONPATH</span>', cli_html)
             jobs_cmds = {c["name"] for c in cli_cmds if build_docs._cli_group(c["name"]) == "Jobs & Recovery"}
             self.assertEqual(jobs_cmds, {"outcome", "operation-status", "cancel-operation", "job"})
 
-            # Verify documented CLI count and format version stay in sync with live code
+            # Documented counts and versions come from live code through tokens
             index_html = (out_dir / "index.html").read_text(encoding="utf-8")
-            cli_guide_html = (out_dir / "guide" / "interop" / "cli-guide.html").read_text(encoding="utf-8")
             compat_html = (out_dir / "reference" / "compatibility-and-limits.html").read_text(encoding="utf-8")
-            self.assertIn(f"All {len(cli_cmds)} subcommands", index_html)
-            self.assertIn(f"<strong>{len(cli_cmds)} subcommands</strong>", cli_guide_html)
+            self.assertIn(f"Subcommands ({len(cli_cmds)})", cli_html)
             self.assertIn(f"v{CAPABILITIES['format_version']}", compat_html)
+            self.assertIn(f"Formula Functions ({len(live_funcs)})", index_html)
 
-            # Verify live OpenAPI routes rendered and categorized cleanly
+            # Live OpenAPI routes, schemas, and the operations action catalog
             spec = openapi()
             api_html = (out_dir / "reference" / "rest-api-reference.html").read_text(encoding="utf-8")
             self.assertIn("/v1/functions", api_html)
             self.assertIn("/v1/workbooks/{workbook}/operations", api_html)
             self.assertIn("/v1/format/preview", api_html)
             self.assertIn("/v1/workbooks/{workbook}/sheet-tables", api_html)
+            self.assertIn('id="operations-catalog"', api_html)
+            self.assertIn('id="api-error-envelope"', api_html)
             self.assertEqual(build_docs._api_domain("/v1/format/preview"), "Cells & Operations")
             self.assertEqual(build_docs._api_domain("/v1/workbooks/{workbook}/sheet-tables"), "Cells & Operations")
             self.assertGreaterEqual(len(spec["paths"]), 90)
 
-            # Verify no corrupted &#x27; shell comment spans in any generated HTML page
+            # Python SDK reference
+            sdk_html = (out_dir / "reference" / "python-sdk-reference.html").read_text(encoding="utf-8")
+            self.assertIn('id="sdk-workbookclient-read-table"', sdk_html)
+            self.assertIn('id="sdk-unknownoutcome"', sdk_html)
+
+            # Every generated page: no unresolved tokens, no rendered directives, no corrupted entities,
+            # one h1, and a build stamp in the footer
             for html_file in out_dir.rglob("*.html"):
                 body = html_file.read_text(encoding="utf-8")
-                self.assertNotIn('&<span class="tok-com">#x27;', body, f"Corrupted entity in {html_file}")
-                self.assertNotIn("<h1 class=\"sr-only\"", body, f"Duplicate h1 in {html_file}")
+                rel = html_file.relative_to(out_dir)
+                self.assertEqual(build_docs.find_unresolved_tokens(body), [], f"Unresolved tokens in {rel}")
+                self.assertNotIn("&lt;!--", body, f"HTML comment directive rendered as text in {rel}")
+                self.assertNotIn("doc-test:", body, f"doc-test directive leaked into {rel}")
+                self.assertNotIn('&<span class="tok-com">#x27;', body, f"Corrupted entity in {rel}")
+                self.assertNotIn("<h1 class=\"sr-only\"", body, f"Duplicate h1 in {rel}")
+                self.assertNotIn("\x00", body, f"NUL character in {rel}")
+                self.assertIn('class="build-stamp"', body, f"Missing footer build stamp in {rel}")
 
-            # Verify single-character bold **×** renders cleanly on formulas page
-            formulas_html = (out_dir / "guide" / "spreadsheets" / "formulas-and-calculation.html").read_text(encoding="utf-8")
-            self.assertIn("Click <strong>×</strong>", formulas_html)
-            self.assertIn("<strong>Show on function edit</strong>", formulas_html)
-            self.assertNotIn("×**", formulas_html)
+            # Prev/next pager still renders on guide pages
+            tour_html = (out_dir / "quick-start" / "tour-of-the-interface.html").read_text(encoding="utf-8")
+            self.assertIn('<nav class="page-pager"', tour_html)
+            self.assertIn('class="pager-card prev"', tour_html)
+            self.assertIn('class="pager-card next"', tour_html)
 
-            # Verify <title> HTML-escapes ampersands
+            # <title> HTML-escapes ampersands
             charts_html = (out_dir / "guide" / "spreadsheets" / "charts.html").read_text(encoding="utf-8")
             self.assertIn("<title>Charts &amp; Visualizations", charts_html)
 
-            # Verify dual search index (JSON + file://-friendly JS) and .nojekyll
+            # Dual search index (JSON + file://-friendly JS) and .nojekyll
             search_json = json.loads((out_dir / "assets" / "search-index.json").read_text(encoding="utf-8"))
             search_js = (out_dir / "assets" / "search-index.js").read_text(encoding="utf-8")
-            self.assertGreater(len(search_json), 550)
+            self.assertGreater(len(search_json), 700)
+            self.assertTrue(any(i["kind"] == "sdk" for i in search_json))
+            self.assertTrue(any(i["url"].startswith("reference/rest-api-reference.html#op-") for i in search_json))
+            self.assertEqual(build_docs.find_unresolved_tokens(json.dumps(search_json, ensure_ascii=False)), [])
             self.assertTrue(search_js.startswith("window.DH_SEARCH_INDEX="))
             self.assertTrue((out_dir / ".nojekyll").exists())
 
-            # Verify offline-ready assets exist
+            # Offline-ready assets
             self.assertTrue((out_dir / "assets" / "css" / "docs.css").exists())
             self.assertTrue((out_dir / "assets" / "js" / "docs.js").exists())
             self.assertTrue((out_dir / "assets" / "img" / "datahorizon-32.png").exists())
+
+    def test_site_json_pages_have_sources(self) -> None:
+        site_cfg = json.loads((build_docs.DOCS_USER_DIR / "site.json").read_text(encoding="utf-8"))
+        missing = [
+            p["slug"] for sec in site_cfg["sections"] for p in sec["pages"]
+            if not p.get("generated") and not (CONTENT_DIR / f"{p['slug']}.md").is_file()
+        ]
+        self.assertEqual(missing, [], "site.json pages without docs/user/content/<slug>.md")
+        kinds = {p.get("generated") for sec in site_cfg["sections"] for p in sec["pages"]} - {None}
+        self.assertEqual(kinds, {"functions", "cli", "openapi", "sdk"})
+        interop = next(sec for sec in site_cfg["sections"] if sec["id"] == "interop")
+        self.assertEqual(interop["pages"][0]["slug"], "guide/interop/files-saving-and-sharing")
+        self.assertEqual(interop["pages"][-1]["slug"], "guide/interop/troubleshooting")
 
     def test_highlight_code_preserves_quotes_and_special_chars(self) -> None:
         sh_out = build_docs.highlight_code("printf '{\"a\":\"<1>\"}' # note", "sh")
@@ -117,8 +175,27 @@ class DocsBuildTests(unittest.TestCase):
         self.assertIn('<span class="tok-str">&#x27;#REF!&#x27;</span>', py_out)
         self.assertIn('<span class="tok-com"># error literal</span>', py_out)
 
+    def test_highlight_powershell(self) -> None:
+        code = (
+            '$env:PYTHONPATH = "service"  # module path\n'
+            "$body = '{\"sql\":\"SELECT 1\"}'\n"
+            "Invoke-RestMethod -Uri \"http://127.0.0.1:$port/v1/capabilities\" | ConvertTo-Json\n"
+            "py -3 -m datahorizon.cli demo.dhwb info\n"
+            "<# block\ncomment #>"
+        )
+        out = build_docs.highlight_code(code, "powershell")
+        self.assertIn('<span class="tok-var">$env:PYTHONPATH</span>', out)
+        self.assertIn('<span class="tok-var">$body</span>', out)
+        self.assertIn('<span class="tok-com"># module path</span>', out)
+        self.assertIn('<span class="tok-fn">Invoke-RestMethod</span>', out)
+        self.assertIn('<span class="tok-fn">ConvertTo-Json</span>', out)
+        self.assertIn('<span class="tok-kw">py</span>', out)
+        self.assertIn('<span class="tok-str">&#x27;{&quot;sql&quot;:&quot;SELECT 1&quot;}&#x27;</span>', out)
+        self.assertIn('<span class="tok-com">&lt;# block\ncomment #&gt;</span>', out)
+        self.assertNotIn('<span class="tok-fn">datahorizon', out)
+
     def test_markdown_nested_lists_ol_start_and_disallowed_schemes(self) -> None:
-        r = build_docs.MarkdownRenderer("./", build_docs.DOCS_USER_DIR / "assets" / "svg", build_docs.DOCS_USER_DIR / "assets")
+        r = _renderer()
         md = "1. First\n   - Sub A\n   - Sub B\n2. Second\n\n```sh\necho hi\n```\n\n3. Third\n"
         out = r.render(md)
         self.assertIn("<ul><li>Sub A</li><li>Sub B</li></ul>", out)
@@ -126,6 +203,248 @@ class DocsBuildTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             r.render("[bad](javascript:alert(1))")
+
+    def test_markdown_single_char_bold_and_inline_markup(self) -> None:
+        out = _renderer().render("Click **×** to dismiss, then **Show on function edit**.")
+        self.assertIn("Click <strong>×</strong>", out)
+        self.assertIn("<strong>Show on function edit</strong>", out)
+        self.assertNotIn("×**", out)
+
+    def test_markdown_drops_comment_directives_but_keeps_raw_html(self) -> None:
+        md = (
+            "Intro paragraph\n"
+            "<!-- doc-test: group=demo -->\n"
+            "```sh\necho one\n```\n\n"
+            "- item one\n"
+            "<!-- doc-test: group=demo expect=2 -->\n\n"
+            ":::tabs[sync=shell]\n"
+            "=== macOS / Linux (bash)\n"
+            "<!-- doc-test: group=demo -->\n"
+            "```sh\necho two\n```\n"
+            "=== Windows (PowerShell)\n"
+            "<!-- doc-test: group=demo -->\n"
+            "```powershell\nWrite-Output two\n```\n"
+            ":::\n\n"
+            "<!-- raw-html -->\n"
+            "<div class=\"keep\"><!-- inner comment kept --></div>\n"
+            "<!-- /raw-html -->\n"
+        )
+        out = _renderer().render(md)
+        self.assertNotIn("doc-test", out)
+        self.assertNotIn("&lt;!--", out)
+        self.assertIn("<p>Intro paragraph</p>", out)
+        self.assertIn("<li>item one</li>", out)
+        self.assertIn('<div class="keep"><!-- inner comment kept --></div>', out)
+        self.assertEqual(out.count('class="code-block"'), 3)
+        self.assertIn('data-tab="Windows (PowerShell)"', out)
+        self.assertTrue(build_docs.is_comment_line("<!-- doc-test: group=x expect=2 -->"))
+        self.assertFalse(build_docs.is_comment_line("<!-- raw-html -->"))
+        self.assertFalse(build_docs.is_comment_line("<!-- a --> text <!-- b -->"))
+
+    def test_tokens_expand_from_live_code_and_reject_unknown_names(self) -> None:
+        catalog = function_catalog()
+        spec = openapi()
+        tokens = build_docs.doc_tokens(catalog, spec)
+        _, cli_cmds = build_docs.extract_cli_spec()
+        n_funcs = len(catalog["functions"])
+        n_unmatched = build_docs.unmatched_function_count()
+        n_ops = sum(1 for methods in spec["paths"].values() for m in methods if m in ("get", "post", "put", "patch", "delete"))
+        self.assertEqual(tokens["count:functions"], f"{n_funcs:,}")
+        self.assertEqual(tokens["count:unmatched_functions"], str(n_unmatched))
+        self.assertEqual(tokens["count:excel_catalog"], f"{n_funcs + n_unmatched:,}")
+        self.assertEqual(tokens["pct:excel_parity"], f"{100.0 * n_funcs / (n_funcs + n_unmatched):.1f}%")
+        self.assertEqual(tokens["count:excel_categories"], "15")
+        self.assertEqual(tokens["count:cli_commands"], str(len(cli_cmds)))
+        self.assertEqual(tokens["count:api_endpoints"], str(n_ops))
+        self.assertEqual(tokens["format_version"], str(CAPABILITIES["format_version"]))
+        self.assertEqual(tokens["new_file_format_version"], str(CAPABILITIES["new_file_format_version"]))
+        self.assertEqual(tokens["calculation_version"], str(CALCULATION_VERSION))
+        full = sum(1 for r in build_docs.excel_category_stats(catalog) if r["full_parity"])
+        self.assertEqual(tokens["count:full_parity_categories"], str(full))
+
+        text = "{{count:functions}} functions, v{{format_version}}, {{svg:diagram|Caption}}"
+        expanded = build_docs.expand_tokens(text, tokens)
+        self.assertEqual(expanded, f"{n_funcs:,} functions, v{CAPABILITIES['format_version']}, {{{{svg:diagram|Caption}}}}")
+        with self.assertRaisesRegex(ValueError, "unknown documentation token"):
+            build_docs.expand_tokens("{{count:functons}}", tokens, "test.md")
+        self.assertEqual(build_docs.find_unresolved_tokens("a {{count:x}} b {{pct:y}} {{svg:ok}}"), ["{{count:x}}", "{{pct:y}}"])
+
+    def test_validate_site_reports_unresolved_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.html").write_text("<!DOCTYPE html><p>{{count:functions}} functions</p>", encoding="utf-8")
+            errs = build_docs.validate_site(root)
+            self.assertTrue(any("unresolved documentation token {{count:functions}}" in e for e in errs), errs)
+
+    def test_no_stale_hard_coded_counts_where_tokens_are_required(self) -> None:
+        tokens = build_docs.doc_tokens()
+        site_text = (build_docs.DOCS_USER_DIR / "site.json").read_text(encoding="utf-8")
+        template = (build_docs.DOCS_USER_DIR / "templates" / "page.html").read_text(encoding="utf-8")
+        for literal in (tokens["count:functions"], tokens["pct:excel_parity"], tokens["count:excel_catalog"]):
+            self.assertNotIn(literal, site_text, f"site.json hard-codes {literal}; use a token")
+            self.assertNotIn(literal, template, f"page.html hard-codes {literal}; use a token")
+        src = (TOOLS_DIR / "build_docs.py").read_text(encoding="utf-8")
+        for stale in ("93.0%", "532-function", "8 of 15", "Functions (37)", "(495"):
+            self.assertNotIn(stale, src, f"build_docs.py hard-codes {stale!r}")
+
+    def test_volatile_functions_come_from_live_registry(self) -> None:
+        self.assertIs(build_docs.VOLATILE_FUNCTIONS, formula_registry.VOLATILE_FUNCTIONS)
+        self.assertIn("TODAY", build_docs.VOLATILE_FUNCTIONS)
+
+    def test_every_engine_category_maps_to_an_excel_category(self) -> None:
+        catalog = function_catalog()
+        unmapped = sorted({
+            f.get("category") or "" for f in catalog["functions"]
+            if f["name"] not in build_docs.EXCEL_CATEGORY_OVERRIDES
+            and (f.get("category") or "") not in build_docs.ENGINE_TO_EXCEL_CATEGORY
+        })
+        self.assertEqual(unmapped, [], "Add these engine categories to ENGINE_TO_EXCEL_CATEGORY")
+        self.assertEqual(set(build_docs.ENGINE_TO_EXCEL_CATEGORY.values()) - set(build_docs.EXCEL_CATEGORIES), set())
+        self.assertEqual(len(build_docs.EXCEL_CATEGORIES), 15)
+
+        unmatched = [fn for _, fns, _ in build_docs.UNMATCHED_EXCEL_GROUPS for fn in fns]
+        self.assertEqual(sorted(unmatched), sorted(build_docs.UNMATCHED_EXCEL_CATEGORY))
+        implemented = {f["name"] for f in catalog["functions"]}
+        self.assertEqual(implemented & set(unmatched), set(), "Implemented functions still listed as unimplemented")
+
+        rows = build_docs.excel_category_stats(catalog)
+        self.assertEqual({r["category"]: r["total"] for r in rows}, MICROSOFT_CATEGORY_TOTALS)
+        self.assertEqual(sum(r["total"] for r in rows), 532)
+        with self.assertRaises(ValueError):
+            build_docs.excel_category("NEWFN", "Brand-new engine group")
+
+    def test_functions_page_filters_use_excel_categories(self) -> None:
+        body, _ = build_docs.generate_functions_page(function_catalog(), [])
+        pills = set(re.findall(r'data-filter-cat="([^"]+)"', body)) - {"all"}
+        cards = set(re.findall(r'class="fn-card"[^>]*data-cat="([^"]+)"', body))
+        allowed = {c.lower() for c in build_docs.EXCEL_CATEGORIES}
+        self.assertTrue(pills <= allowed, pills - allowed)
+        self.assertEqual(cards, pills)
+
+    def test_cli_subcommands_and_arguments_have_help(self) -> None:
+        global_opts, commands = build_docs.extract_cli_spec()
+        missing = [f"subcommand {c['name']}" for c in commands if not str(c["help"]).strip()]
+        missing += [
+            f"{c['name']} {'/'.join(a['names'])}" for c in commands for a in c["args"] if not str(a["help"]).strip()
+        ]
+        missing += [f"global {'/'.join(o['names'])}" for o in global_opts if not str(o["help"]).strip()]
+        self.assertEqual(missing, [], f"{len(missing)} CLI subcommands/arguments without help= in service/datahorizon/cli.py")
+
+    def test_cli_examples_cover_every_subcommand(self) -> None:
+        _, commands = build_docs.extract_cli_spec()
+        names = {c["name"] for c in commands}
+        self.assertEqual(set(build_docs.CLI_EXAMPLES) - names, set(), "CLI_EXAMPLES for removed subcommands")
+        self.assertEqual(names - set(build_docs.CLI_EXAMPLES), set(), "Subcommands without a CLI_EXAMPLES entry")
+        for name, example in build_docs.CLI_EXAMPLES.items():
+            self.assertRegex(example, rf"datahorizon\.cli .*\b{re.escape(name)}\b", name)
+            self.assertNotIn("/tmp/", example, f"{name}: use relative workbook paths")
+
+    def test_rest_reference_renders_schemas_and_operations_catalog(self) -> None:
+        spec = openapi()
+        items: list[dict] = []
+        body, toc = build_docs.generate_openapi_page(spec, items)
+        mapping = spec["components"]["schemas"]["OperationRequest"]["discriminator"]["mapping"]
+        for action in mapping:
+            self.assertIn(f'id="op-{build_docs.slugify(action)}"', body)
+        self.assertEqual(len([i for i in items if i["url"].split("#")[1].startswith("op-")]), len(mapping))
+        n_bodies = sum(1 for m in spec["paths"].values() for meta in m.values() if "requestBody" in meta)
+        self.assertEqual(body.count("<summary>Request body"), n_bodies)
+        n_ops = sum(1 for m in spec["paths"].values() for _ in m)
+        self.assertEqual(body.count("<summary>Responses"), n_ops)
+        # Field-level request schema ($ref resolved), enums, and the shared error envelope
+        self.assertIn("<code>calculation</code>", body)
+        self.assertIn("<code>&quot;fresh&quot;</code>", body)
+        self.assertIn('<span class="req-yes">required</span>', body)
+        self.assertIn('href="#api-error-envelope"', body)
+        self.assertIn("operations-catalog", {t["id"] for t in toc})
+
+    def test_sdk_reference_covers_public_client_api(self) -> None:
+        items: list[dict] = []
+        body, toc = build_docs.generate_sdk_page(openapi(), items)
+        for cls in (sdk_client.LocalService, sdk_client.Client, sdk_client.WorkbookClient):
+            for name, member in vars(cls).items():
+                if name.startswith("_") or not callable(member if not isinstance(member, staticmethod) else member.__func__):
+                    continue
+                self.assertIn(f'id="sdk-{build_docs.slugify(cls.__name__ + "-" + name)}"', body, f"{cls.__name__}.{name}")
+        for exc in ("UnknownOutcome", "MetadataRefreshError", "CleanupError"):
+            self.assertIn(f'id="sdk-{build_docs.slugify(exc)}"', body)
+        self.assertNotIn("<object object at", body)
+        # Backtick spans in docstrings must render as their text, not as an empty control-byte span.
+        self.assertIn("<code>Client</code>", body)
+        self.assertIsNone(re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", body))
+        self.assertIn('href="rest-api-reference.html#api-post-v1-workbooks-workbook-range"', body)
+        self.assertTrue(all(i["url"].startswith("reference/python-sdk-reference.html#") for i in items))
+        self.assertEqual([t["id"] for t in toc][:3], ["sdk-localservice", "sdk-client", "sdk-workbookclient"])
+        documented = {k for k in build_docs.SDK_SUMMARIES}
+        for key in documented:
+            cls_name, meth = key.split(".", 1)
+            self.assertTrue(hasattr(getattr(sdk_client, cls_name), meth), f"SDK_SUMMARIES lists missing {key}")
+
+    def test_footer_build_stamp(self) -> None:
+        with mock.patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1796774400"}):
+            stamp = build_docs.build_stamp()
+        self.assertEqual(stamp["date"], "2026-12-09")
+        self.assertRegex(stamp["sha"], r"^(?:[0-9a-f]{4,40}|unknown)$")
+        with mock.patch.object(build_docs.subprocess, "run", side_effect=OSError("no git")), \
+                mock.patch.dict(os.environ, {"GITHUB_SHA": ""}):
+            self.assertEqual(build_docs.build_stamp()["sha"], "unknown")
+
+    def test_ui_label_normalization_and_extraction(self) -> None:
+        self.assertEqual(build_docs.normalize_ui_label("Save a &copy…"), "save a copy")
+        self.assertEqual(build_docs.normalize_ui_label("F&ormat"), "format")
+        self.assertEqual(build_docs.normalize_ui_label("Tables && Queries..."), "tables & queries")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "w.cpp").write_text(
+                'add(file, tr("Save a &copy\\u2026"), {});\n'
+                'auto *a = QStringLiteral("Clear Filter");\n'
+                'label(QObject::tr("Pick %1 on the grid"));\n'
+                'html(tr("<p>%1</p>"));\n'
+                'pair(tr("%1 %2"));\n',
+                encoding="utf-8",
+            )
+            exact, patterns = build_docs.extract_desktop_ui_labels(root)
+            self.assertIn("save a copy", exact)
+            self.assertIn("clear filter", exact)
+            self.assertTrue(any(p.match("pick range on the grid") for p in patterns))
+            # Bare "%1" / "%1 %2" literals must not become catch-all patterns.
+            self.assertFalse(any(p.match("make coffee") for p in patterns))
+            self.assertEqual(build_docs.normalize_ui_label("Add sheet…:"), "add sheet")
+            content = root / "content"
+            content.mkdir()
+            (content / "a.md").write_text(
+                "Choose **File → Save a copy…** then **Data → Clear Filter**.\n"
+                "Then **Data → Make Coffee** and **Bold → not a path?** no arrow here **Plain**.\n"
+                "```\n**File → Ignored in code**\n```\n",
+                encoding="utf-8",
+            )
+            offenders = build_docs.lint_ui_label_paths(content, (exact, patterns))
+            self.assertEqual(len(offenders), 3, offenders)
+            self.assertTrue(offenders[0].startswith("a.md:2: 'Make Coffee'"), offenders)
+
+    def test_documented_menu_paths_match_desktop_labels(self) -> None:
+        offenders = build_docs.lint_ui_label_paths()
+        self.assertEqual(
+            offenders, [],
+            "Bold menu paths whose segments are not desktop tr()/QStringLiteral labels "
+            "(fix the doc, or add a deliberate exception to UI_LABEL_ALLOWLIST):\n  " + "\n  ".join(offenders),
+        )
+
+    def test_error_codes_page_documents_only_existing_codes(self) -> None:
+        page = CONTENT_DIR / "reference" / "error-codes.md"
+        if not page.is_file():
+            self.skipTest("reference/error-codes.md not written yet")
+        documented: dict[str, int] = {}
+        for lineno, line in enumerate(page.read_text(encoding="utf-8").splitlines(), start=1):
+            m = re.match(r"^\s*\|\s*`([A-Z][A-Z0-9_]{2,})`\s*\|", line)
+            if m:
+                documented.setdefault(m.group(1), lineno)
+        self.assertTrue(documented, "error-codes.md has no `CODE` table rows")
+        literals: set[str] = set()
+        for py in (SERVICE_DIR / "datahorizon").rglob("*.py"):
+            literals.update(re.findall(r"""["']([A-Z][A-Z0-9_]{2,})["']""", py.read_text(encoding="utf-8")))
+        stale = [f"{code} (error-codes.md:{ln})" for code, ln in sorted(documented.items()) if code not in literals]
+        self.assertEqual(stale, [], "error-codes.md documents codes that no longer exist in service/datahorizon")
 
     def test_validate_site_catches_cross_page_broken_anchor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

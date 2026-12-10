@@ -162,11 +162,18 @@
     ).join('');
   }
 
+  function openDetailsAround(target) {
+    for (let el = target; el; el = el.parentElement) {
+      if (el.tagName === 'DETAILS') el.open = true;
+    }
+  }
+
   function revealTargetIfFiltered(href) {
     const hashIdx = href.indexOf('#');
     if (hashIdx < 0) return;
     const id = href.slice(hashIdx + 1);
     const target = id ? document.getElementById(id) : null;
+    if (target) openDetailsAround(target);
     if (!target || !target.hidden) return;
     const root = target.closest('[data-filter-root]');
     if (!root) return;
@@ -351,6 +358,23 @@
     }
     applyFilter();
   }
+
+  /* Collapsed reference details: reveal hash targets and print everything */
+  function openHashTarget() {
+    let id = '';
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch (err) {
+      return; // malformed percent-encoding: ignore rather than abort the rest of the page script
+    }
+    const target = id ? document.getElementById(id) : null;
+    if (target) openDetailsAround(target);
+  }
+  window.addEventListener('hashchange', openHashTarget);
+  openHashTarget();
+  window.addEventListener('beforeprint', () => {
+    for (const d of document.querySelectorAll('details')) d.open = true;
+  });
 
   /* ---------- 8. Right-Sidebar TOC Scroll Spy ---------- */
   const tocLinks = Array.from(document.querySelectorAll('.toc-list a'));

@@ -1,59 +1,64 @@
-DataHorizon ships a zero-dependency formula engine implementing **495 / 532 (93.0%)** of Microsoft's published Excel worksheet function catalog—including 100% parity in 8 of 15 categories, workbook/sheet-scoped defined names (including callable `LAMBDA` names), Excel sheet tables with ECMA-376 structured references, Dynamic Arrays with spill ranges, `LET`/`LAMBDA`, matrix algebra, and a persistent v9+ stored calculation engine (`CALCULATION_VERSION = 10`).
+DataHorizon's formula engine implements **{{count:functions}} of {{count:excel_catalog}}** ({{pct:excel_parity}}) functions in Microsoft's published Excel worksheet function list, with every function implemented in {{count:full_parity_categories}} of {{count:excel_categories}} categories. It supports Workbook Names (including callable `LAMBDA` names), Excel sheet tables with structured references, Dynamic Arrays with spill ranges, `LET`/`LAMBDA`, and matrix functions. Formula results are saved in the workbook so files reopen with their last results.
+
+> [!WARNING]
+> A few operators behave differently from Excel, and the differences can change results in imported workbooks. Read [Differences from Excel](#differences-from-excel) before relying on `-x^2`, text comparisons, or comparisons with blank cells.
 
 ## Writing Formulas Faster
 
-### 1. Clickable Cell & Range References
+### Clickable Cell & Range References
 
-Start a cell with `=` and click any cell or drag across a range on the current sheet (or another sheet) to insert its reference directly into your formula:
+Start a cell with `=`, then click a cell or drag across a range on the current sheet or another sheet to insert its reference into your formula:
 
 ![Formula editing with color-coded cell reference highlights on the grid](@root/assets/img/formula-pointing.png)
 
-- Each referenced cell or range is outlined on the grid with a matching syntax highlight color in the formula bar.
-- Press <kbd>F4</kbd> while your cursor is on or adjacent to a cell reference to cycle through `A1` → `$A$1` → `A$1` → `$A1`.
-- Clicks pass cleanly through floating chart overlays while formula reference pointing is active.
+- Each referenced cell or range is outlined on the grid in the same color as its reference in the formula bar.
+- Press <kbd>F4</kbd> with the cursor on or next to a reference to cycle through `A1` → `$A$1` → `A$1` → `$A1`.
+- While you are pointing at references, clicks on a chart go to the cells underneath.
 
-### 2. Inline Function Helper Dialog
+### Function Helper
 
-Whenever you type a function name followed by `(` (for example `=XLOOKUP(` or `=SUM(`) or accept a function from autocomplete, the non-modal **Function Helper** dialog opens directly below the active cell:
+When you type a function name followed by `(` (for example `=XLOOKUP(` or `=SUM(`), or accept a function from autocomplete, the **Function Helper** opens below the active cell. You can also open it with **Tools → Function helper** (<kbd>Ctrl+Shift+A</kbd>) or the **fx** button beside the Address Box.
 
-![Inline Function Helper dialog showing synchronized parameter fields and catalog docs](@root/assets/img/function-helper.png)
+![Function Helper showing parameter fields and function documentation](@root/assets/img/function-helper.png)
 
-- **Live synchronized parameter fields:** Type values into the parameter boxes or click/drag ranges on the grid—both the cell editor and the formula bar update live.
-- **Built-in documentation pane:** Shows the function's signature, summary, coercion rules, and executable examples straight from the live `/v1/functions` catalog.
-- **Dismiss or toggle anytime:** Click **×** (top right) to hide the helper for the current edit without cancelling your formula. Uncheck **Show on function edit** to disable auto-opening, or toggle it back on later in **App Settings → Formulas**.
+- **Parameter fields:** Type values into the parameter boxes or click and drag ranges on the grid. The cell editor and the formula bar update as you type.
+- **Documentation:** The helper shows the function's signature, summary, type rules, and examples from the service's function catalog.
+- **Closing and turning it off:** Click **×** to close the helper for the current edit without cancelling your formula. Clear **Show on function edit** to stop it opening automatically; turn it back on in **DataHorizon Settings → Formulas** (see [DataHorizon Settings](formatting-and-layout.html#datahorizon-settings)).
 
-### 3. Trace Precedents & Dependents
+To browse every function, choose **Help → Formula functions…**, which opens a searchable list of implemented functions with signatures, rules, and examples. The same list is published as the [Formula Function Reference](@root/reference/functions.html).
 
-On the **Formulas** tab of the Command Band, click **Trace Precedents** or **Trace Dependents** to inspect which cells feed into (or depend on) the active cell, with clickable navigation through the dependency chain.
+### Trace Precedents & Dependents
+
+Choose **Edit → Trace precedents…** or **Edit → Trace dependents…** (also on the **Formulas** tab) to list the cells that the active cell uses, or the cells that use it. Choose an entry in the list to go to that cell.
 
 ## Formula Syntax, Operators & References
 
 | Feature | Syntax Examples | Notes |
 | --- | --- | --- |
-| **Arithmetic & power** | `+`, `-`, `*`, `/`, `^`, unary `+`/`-` | Power `^` is right-associative and binds tighter than unary minus (`-2^2` = `-4`). |
-| **Postfix percent** | `=200*15%`, `=50%+25%` | Divides the preceding operand by 100 (`15%` → `0.15`). |
-| **Text concatenation** | `=A2 & " (" & B2 & ")"` | Scalar text joining. |
-| **Comparisons** | `=`, `<>`, `<`, `>`, `<=`, `>=` | Text comparisons are case-sensitive in base comparisons; strict type rules avoid silent text-to-number guesses. |
-| **Cell & rectangle ranges** | `A1`, `$A$1`, `D2:D100`, `'Q1 Sales'!B2:C50` | Sheet names with spaces or apostrophes use single quotes (doubling internal `'`). |
-| **Whole-column & whole-row** | `A:C`, `1:10` | Sparse streaming—only stored cells are scanned. |
-| **3D sheet ranges** | `Sheet1:Sheet3!B2:B10` | Aggregates across consecutive sheets in sheet tab order. |
-| **Unions & intersections** | `(A1:B2, C3:D4)`, `A1:C5 B2:D6` | Space intersection returns `#NULL!` when ranges are disjoint. |
-| **Array constants** | `{1,2;3,4}` | Comma separates columns; semicolon separates rows. |
-| **Defined names (v13)** | `=TaxRate * D2`, `=SUM(SalesData)`, `=DOUBLE(A2)` | Workbook- or sheet-scoped range, constant, expression, or callable `LAMBDA` names; sheet scope shadows workbook scope. |
-| **Structured table references (v13)** | `=SUM(Sales[Amount])`, `=[@Qty]*[@Price]`, `=Sales[#Totals]` | ECMA-376 references over native Excel sheet tables (`[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, column spans). |
-| **Dynamic spill & `@`** | `=SORT(UNIQUE(A2:A100))`, `=SUM(E2#)`, `=@A1:A5` | `A1#` references an entire spill region; `@` forces implicit scalar intersection. |
+| **Arithmetic & power** | `+`, `-`, `*`, `/`, `^`, unary `+`/`-` | `^` binds tighter than unary minus and groups right to left. See [Differences from Excel](#differences-from-excel). |
+| **Postfix percent** | `=200*15%`, `=50%+25%` | Divides the value before it by 100 (`15%` → `0.15`). |
+| **Text concatenation** | `=A2 & " (" & B2 & ")"` | Joins text. |
+| **Comparisons** | `=`, `<>`, `<`, `>`, `<=`, `>=` | Text comparisons are case-sensitive, and comparing values of different types returns `#VALUE!`. See [Differences from Excel](#differences-from-excel). |
+| **Cell & rectangle ranges** | `A1`, `$A$1`, `D2:D100`, `'Q1 Sales'!B2:C50` | Quote sheet names that contain spaces or apostrophes, and double any apostrophe inside the name. |
+| **Whole columns & rows** | `A:C`, `1:10` | Only cells that contain data are read. |
+| **3D sheet ranges** | `Sheet1:Sheet3!B2:B10` | Covers the sheets between the two names, in sheet tab order. |
+| **Unions & intersections** | `(A1:B2, C3:D4)`, `A1:C5 B2:D6` | A space intersects two ranges; it returns `#NULL!` when they do not overlap. |
+| **Array constants** | `{1,2;3,4}` | Commas separate columns; semicolons separate rows. |
+| **Workbook Names** | `=TaxRate * D2`, `=SUM(SalesData)`, `=DOUBLE(A2)` | Range, constant, formula, or callable `LAMBDA` names, scoped to the workbook or one sheet. A sheet-scoped name hides a workbook-scoped name with the same name on that sheet. |
+| **Structured table references** | `=SUM(Sales[Amount])`, `=[@Qty]*[@Price]`, `=Sales[#Totals]` | References to Excel sheet tables (`[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, and column ranges). |
+| **Dynamic spill & `@`** | `=SORT(UNIQUE(A2:A100))`, `=SUM(E2#)`, `=@A1:A5` | `A1#` refers to the whole spill range of `A1`; `@` returns a single value from a range. |
 
-## Defined Names & Name Manager (v13)
+## Workbook Names & the Name Manager
 
-Open **Formulas → Name Manager** to create, inspect, and edit up to **1,024** defined names per workbook:
+Choose **Data → Name manager…** (also on the **Insert**, **Formulas**, and **Python** tabs) to open the **Name manager** dialog. A workbook can hold up to **1,024** names.
 
-- **Range names:** Point to a cell or rectangular range (workbook-scoped or scoped to a specific sheet) and track structural row, column, and sheet edits automatically.
-- **Expression & callable `LAMBDA` names:** Store reusable constants (`=0.0825`), relative-anchored expressions, or named `LAMBDA` functions (e.g. `DOUBLE` defined as `=LAMBDA(x, x*2)` and called as `=DOUBLE(B2)`).
-- **Scoping, comments & visibility:** Sheet-scoped names shadow workbook-scoped names of the same identifier on that sheet. Each name supports an optional comment and `hidden` flag, and round-trips cleanly with XLSX (`<definedNames>`) and ODS (`<table:named-expressions>`).
+- **Range names** point to a cell or rectangle, scoped to the workbook or to one sheet, and follow row, column, and sheet changes.
+- **Formula and `LAMBDA` names** store constants (`=0.0825`), formulas with relative references, or functions such as `DOUBLE` defined as `=LAMBDA(x, x*2)` and called as `=DOUBLE(B2)`.
+- **Comments and hidden names:** Each name can have a comment and can be hidden. Names are kept in XLSX and ODS files.
+
+Saving or deleting a name clears Undo and Redo.
 
 ## Dynamic Arrays, `LET` & `LAMBDA`
-
-DataHorizon supports modern Excel array formulas and functional programming natively:
 
 ```formula
 =LET(
@@ -66,38 +71,109 @@ DataHorizon supports modern Excel array formulas and functional programming nati
 =MAP(B2:B10, C2:C10, LAMBDA(qty, price, qty * price))
 ```
 
-- **Spill ranges:** Formulas returning multi-cell arrays spill into adjacent empty cells. If any destination cell is occupied or out of grid bounds, the formula reports `#SPILL!` without overwriting existing data.
-- **Helper functions:** Full support for `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `TEXTSPLIT`, `HSTACK`, `VSTACK`, `TAKE`, `DROP`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `GROUPBY`, `PIVOTBY`, `MAP`, `BYROW`, `BYCOL`, `SCAN`, `REDUCE`, `MAKEARRAY`, `ISOMITTED`, and matrix math (`MMULT`, `MINVERSE`, `MDETERM`, `LINEST`).
+- **Spill ranges:** A formula that returns several values fills the empty cells next to it. If any of those cells is occupied or the result would extend past the edge of the sheet, the formula shows `#SPILL!` and no existing data is overwritten.
+- **Array functions:** `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `TEXTSPLIT`, `HSTACK`, `VSTACK`, `TAKE`, `DROP`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `GROUPBY`, `PIVOTBY`, `MAP`, `BYROW`, `BYCOL`, `SCAN`, `REDUCE`, `MAKEARRAY`, `ISOMITTED`, and matrix functions (`MMULT`, `MINVERSE`, `MDETERM`, `LINEST`).
 
-Browse all **495 implemented functions** (with live search and category filters) in the [Formula Function Reference](../../reference/functions.html).
+Browse all {{count:functions}} implemented functions, with search and category filters, in the [Formula Function Reference](@root/reference/functions.html).
 
-## Native Stored Calculation Engine & Freshness
+## Recalculation & Stored Results
 
-DataHorizon persists storable formula results in `dh_calc_*` tables (`CALCULATION_VERSION = 10`, native format **v9–v13**) alongside **64-row sum-mode SHA-256 input digests** and a `sheets_digest` (covering sheet metadata, defined names, and Excel sheet tables) so workbooks reopen with cached values ready immediately and stay coherent even after direct external SQLite edits:
+### How Stored Results Work
 
-{{svg:calculation-store-flow|Stored calculation cache, digest delta updates, and background recalculation}}
+DataHorizon saves formula results in the workbook file, so a workbook shows its last results as soon as it opens. When you edit a cell, DataHorizon marks the formulas that depend on it and recalculates them in the background, starting with the cells you can see. When a workbook is opened or refreshed after another program changed it directly with SQLite, DataHorizon detects which parts changed and recalculates the affected formulas; it does not rely on triggers inside the file. For the technical details, see [Compatibility & Limits](@root/reference/compatibility-and-limits.html).
 
-- **Stored calculation mode & read contract:** Workbook metadata (`GET /v1/workbooks/{wb}` / `POST /v1/open`) reports `"calculation": "stored"`. Range reads (`POST /v1/workbooks/{wb}/range` and CLI `read --calculation`) choose `"cached"` (returns immediately and registers the visible range) or `"fresh"` (waits up to 2 s for fresh results). A three-tier preemptive background worker prioritizes fresh waiters → visible viewports → background sheet scans, while the desktop refreshes tiles in place as the calculation generation advances and shows live progress (`Verifying stored results…`, `Calculating… N cell(s)`) in the status bar.
-- **Managed edits:** Commit an incremental digest delta in microseconds, mark pending invalidation roots in an interval-tree dependency index (up to 140,000 linked formulas with deterministic overflow handling), and wake the recoverable background calculation worker.
-- **Direct SQLite edits:** On Open or Refresh, DataHorizon verifies 64-row block digests and `sheets_digest` and automatically clears stale results for any externally modified blocks, names, or sheet tables—no triggers or SQLite callbacks required.
-- **Session-local overlay (never stored on disk):** Volatile functions (`CELL`, `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`, `SHEETS`, `TODAY`), dynamic-array spills, 3D references, `LAMBDA` closures, `#LIMIT!`, and `#CYCLE!` results evaluate fresh in a per-session overlay whose UTC clock advances on open, commit, or explicit recalculate.
-- **Status, wait & explicit background jobs:** Automation clients can poll `GET /v1/workbooks/{wb}/calculation/status` or wait up to 30 s via `POST /v1/workbooks/{wb}/calculation/wait` (CLI `calculation status` / `calculation wait`, SDK `calculation_status()` / `wait_for_calculation()`). On the desktop, select any heavy formula range and click **Data / Formulas → Recalculate selection in background…** to evaluate large spans with cancellation support.
+Some results are calculated for your session only and are not saved in the file:
 
-## Formula Error Codes
+- volatile functions (`CELL`, `INDIRECT`, `NOW`, `OFFSET`, `RAND`, `RANDARRAY`, `RANDBETWEEN`, `SHEET`, `SHEETS`, `TODAY`);
+- `SUBTOTAL` and `AGGREGATE`, whose results depend on which rows are hidden;
+- database functions (`DSUM`, `DCOUNT`, `DGET`, and the others in that group), whose ranges are decided while the formula runs;
+- Dynamic Array results and their spill ranges (including `#SPILL!`), formulas that use `LET` or `LAMBDA`, callable `LAMBDA` names, and the `@` and `#` operators;
+- results that could not be finished, such as a formula that ran out of time while you were reading it.
+
+Circular references (`#CYCLE!`) and formulas that always exceed a fixed work limit (`#LIMIT!`) **are** saved like other results. The session clock used by `NOW` and `TODAY` advances when you open the workbook, when an edit is committed, and when you ask for a recalculation.
+
+### Calculation Status on the Desktop
+
+The **Formulas** tab shows a calculation badge:
+
+| Badge | Meaning |
+| --- | --- |
+| **Calc: Background** | Results are calculated in the background as needed. |
+| **Calculating…** | An operation is in progress. |
+| **Reconcile needed** | The result of an earlier operation is unknown; use **Edit → Reconcile unknown operation**. |
+
+While results are being checked or calculated, the status bar shows progress such as `Verifying stored results…` or `Calculating… N cell(s)`, and visible cells update as results arrive.
+
+To calculate a large range ahead of time, select it and choose **Data → Recalculate selection in background…** (also on the **Formulas** tab). The job can be cancelled; **Data → Operation jobs…** (also on the **Formulas** and **Data** tabs) lists running jobs. **Help → Preview capabilities** shows a short summary of this development preview.
+
+### Calculation from the CLI & Python SDK
+
+Reads can return stored results immediately (`cached`) or wait up to 2 seconds for current results (`fresh`). Scripts can check calculation status, wait up to 30 seconds for pending work, or run an explicit background calculation. These examples are self-contained:
+
+:::tabs[sync=iface]
+=== Python SDK
+<!-- doc-test: group=calc-sdk -->
+```python
+from datahorizon.client import LocalService
+
+with LocalService() as client, client.open("calc.dhwb", create=True) as book:
+    book.set(1, 1, "40")
+    book.set(2, 1, "2")
+    book.set(3, 1, "=A1+A2")
+    print(book.calculation_status())
+    book.wait_for_calculation()
+    print(book.read(r1=3, c1=1, r2=3, c2=1, calculation="fresh")["cells"][0]["display"])
+```
+=== CLI
+<!-- doc-test: group=calc-cli -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb set A1 40
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb set A2 2
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb set A3 "=A1+A2"
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb calculation status
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb calculation wait --timeout 10
+# Calculate rows 1-3 of column A as a background job and wait for it.
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb calculate --r1 1 --c1 1 --r2 3 --c2 1
+PYTHONPATH=service python3 -m datahorizon.cli calc.dhwb read A3 --calculation fresh
+```
+:::
+
+`calculation wait --recalculate` also advances the session clock and rechecks volatile formulas. On Windows, see [Build & Launch](@root/quick-start/installation.html) for running these commands in PowerShell.
+
+## Differences from Excel
+
+> [!WARNING]
+> **These operators and functions do not behave like Excel today.** Formulas typed in DataHorizon and formulas imported from XLSX or ODS files are evaluated with the rules below, and the Conversion Report does not flag them. Use the alternatives in the table when you need Excel's result.
+>
+> | Formula | DataHorizon | Excel | Alternative that works in DataHorizon |
+> | --- | --- | --- | --- |
+> | `=-2^2` | `-4` (`^` is applied before unary minus) | `4` | `=(-2)^2` gives `4` |
+> | `=2^3^2` | `512` (`^` groups right to left) | `64` | `=(2^3)^2` gives `64` |
+> | `="a"="A"` | `FALSE` (`=`, `<>`, `<`, `>` compare text case-sensitively) | `TRUE` | `=LOWER(A2)=LOWER("ABC")` for a case-insensitive test; `=EXACT(A2,"abc")` for an explicit case-sensitive test |
+> | `=A1=""` with `A1` blank | `#VALUE!` | `TRUE` | `=LEN(A1)=0` (TRUE for blank cells and empty text) or `=ISBLANK(A1)` (TRUE only for blank cells) |
+> | `=IF(A1="","empty","has")` | `#VALUE!` | `"empty"` | `=IF(LEN(A1)=0,"empty","has")` or `=IF(ISBLANK(A1),"empty","has")` |
+> | `="a"=1`, `=1=TRUE`, `=A2=5` with text in `A2` | `#VALUE!` (values of different types cannot be compared) | `FALSE` | `=IF(ISNUMBER(A2),A2=5,FALSE)` or `=IFERROR(A2=5,FALSE)` |
+> | `="1"+1` | `#VALUE!` (text is not converted to a number) | `2` | `=VALUE("1")+1` gives `2` |
+> | `=ERROR.TYPE(x)` where `x` is `#SPILL!` or `#CALC!` | `#N/A` | `9` / `14` | Test with `=ISERROR(x)` or `=ISERR(x)`, which return `TRUE` for these errors |
+>
+> Lookup and criteria functions such as `MATCH`, `XLOOKUP`, and `COUNTIF` compare text case-insensitively, as Excel does. Comparing a blank cell with a number treats the blank as `0` (`=A1=0` is `TRUE`). `AND` evaluates all of its arguments, so `=AND(ISNUMBER(A2),A2=5)` still returns `#VALUE!` when `A2` holds text; use `IF` as shown above.
+
+## Formula Error Values
 
 | Error | Meaning |
 | --- | --- |
-| `#DIV/0!` | Division by zero or modulo by zero. |
-| `#VALUE!` | Wrong operand/argument type or invalid syntax/coercion. |
-| `#REF!` | Deleted sheet, row, or column, or out-of-grid address. |
-| `#NAME?` | Unrecognized function name, wrong arity, or unsupported identifier. |
-| `#NUM!` | Non-finite numeric overflow, invalid domain (e.g. `SQRT(-1)`), or invalid Gregorian date (e.g. serial 60 / `1900-02-29`). |
-| `#N/A` | Lookup found no match (e.g. `VLOOKUP`, `MATCH`, `XLOOKUP` without fallback). |
-| `#NULL!` | Disjoint range intersection (space operator). |
-| `#SPILL!` | Dynamic array spill area is blocked by existing cells or extends off-grid. |
-| `#CALC!` | Empty array, nested array, or invalid `LAMBDA` evaluation. |
-| `#CYCLE!` | Circular formula dependency detected. |
-| `#LIMIT!` | Formula exceeded the read time budget, AST work cap, or 4,194,304 streamed-cell budget. |
+| `#DIV/0!` | Division or `MOD` by zero. |
+| `#VALUE!` | An operand or argument has the wrong type, or a value cannot be converted. |
+| `#REF!` | A deleted sheet, row, or column, or an address outside the grid. |
+| `#NAME?` | An unknown function or name, the wrong number of arguments, or an unsupported identifier. |
+| `#NUM!` | A number too large to represent, an invalid input (for example `SQRT(-1)`), or an invalid date (for example serial 60, `1900-02-29`). |
+| `#N/A` | A lookup found no match (for example `VLOOKUP`, `MATCH`, or `XLOOKUP` without a fallback). |
+| `#NULL!` | Two ranges joined with the space (intersection) operator do not overlap. |
+| `#SPILL!` | A Dynamic Array result is blocked by existing cells or would extend past the edge of the sheet. |
+| `#CALC!` | An empty array, a nested array, or an invalid `LAMBDA` call. |
+| `#CYCLE!` | The formula depends on itself (a circular reference). |
+| `#LIMIT!` | The formula exceeded the time limit for a read, the formula work limit, or the 4,194,304-cell limit for cells read by one formula. |
 
 > [!NOTE]
-> Formula errors always keep your original editable formula source intact—they never replace your formula with an invented value. Note that values-only CSV/range exports block while selected cells contain formula errors so errors are not silently exported.
+> A formula that returns an error keeps its formula text, so you can correct it. Values-only CSV and range exports stop when the selected cells contain formula errors, so errors are not exported as plain text. For errors returned by the service, CLI, and API (such as `STALE_STATE`), see [Error Codes](@root/reference/error-codes.html).

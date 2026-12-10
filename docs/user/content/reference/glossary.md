@@ -1,33 +1,49 @@
-Clear definitions of core DataHorizon concepts used throughout the guides and reference pages.
+Definitions of the DataHorizon terms used in these guides and reference pages.
 
 ## A–D
 
-- **Activation key:** A cryptographic string formatted as `<workbook-UUID>:<SHA256>` that uniquely identifies a workbook together with the exact hash of all its stored Python modules, macro declarations, and event bindings. Approving this key permits the local service to execute that exact snapshot of workbook code for the current session.
-- **Command Band:** DataHorizon's compact, task-grouped top command surface (`Home`, `Insert`, `Formulas`, `Data`, `Python`, `View`, plus contextual `Chart Design` and `Table & SQL` tabs) with Expanded, Compact, and Focus/Auto-Hide density modes.
-- **Conversion Report:** A severity-grouped summary returned before applying an XLSX, ODS, or CSV import (and after exports) listing every converted, approximated, degraded, or omitted feature by sheet and cell count.
-- **Derived state:** Calculated formula values, dependency indexes, and caches (such as the v9+ `dh_calc_*` tables) that can be invalidated and recomputed from stored inputs without losing user data.
-- **Direct SQLite access (Direct operation):** Opening and reading or editing a `.dhwb` file using an independent SQLite tool (`sqlite3`, DB Browser, Python's `sqlite3`, or CLI `direct-sql`) outside DataHorizon's managed engine. Direct edits never execute Python handlers and never trigger retrospective handler replay.
+- **Activation key:** The string `<workbook-ID>:<fingerprint>` that identifies one workbook together with one exact version of its Python code. You approve an activation key, not a file. Compare **Fingerprint**.
+- **Binding (event binding, event rule):** A workbook setting that runs a Python function when a managed edit changes cells in a range (`cell_change`) or records in a structured table (`table_change`). A binding is **required** unless it is marked `required: false`:
+  - A **required** binding that is not approved blocks edits in its scope with `BINDING_NOT_APPROVED`.
+  - An **optional** binding is skipped, with a notice, only when it is unapproved or its code fails to load.
+  - Once a binding runs, an uncaught exception rolls back the whole edit (`BINDING_FAILED`), whether the binding is required or optional.
 
-## E–M
+  See [Event Rules & Service Handlers](../guide/python/event-rules-and-hooks.html).
+- **Chart panel:** The **Chart** dock on the right of the main window (**View → Chart**) where you edit the selected chart's type, title, data, axes, and legend.
+- **Command Band:** The tabbed command area below the header (**Home**, **Insert**, **Formulas**, **Data**, **Python**, **View**, plus the contextual **Chart Design** and **Table & SQL** tabs). It has three densities: Expanded, Compact, and Hidden.
+- **Conversion Report:** The summary shown before an XLSX, ODS, or CSV import is applied (and after an export). It lists, by sheet and cell count, every feature that was converted, approximated, degraded, or omitted.
+- **Derived state:** Values DataHorizon calculates from your inputs, such as formula results and dependency information. Derived state can be discarded and recalculated without losing any input.
+- **Direct SQLite access:** Reading or editing a `.dhwb` file with an independent SQLite tool (`sqlite3`, DB Browser for SQLite, Python's `sqlite3` module, or CLI `direct-sql`) instead of through DataHorizon. Direct edits do not run Python handlers or recalculate formulas. See [Managed vs. Direct SQLite Access](../quick-start/core-concepts.html#2-managed-access-vs-direct-sqlite-access).
 
-- **Event binding (Rule / Handler):** A Python function attached to a workbook event (such as cell changes on a range or table mutations) that runs transactionally whenever a managed operation touches that scope.
-- **Excel sheet table (`sheet_table`):** A named rectangular range on a worksheet (native format v13) with header/totals rows, visual striping, optional AutoFilter chevrons, and ECMA-376 structured references (`Table1[Column]`, `[@Column]`) usable directly in worksheet formulas. Distinct from a **Structured table** (a strict relational SQLite table in the Table & SQL workbench).
-- **Function Helper:** The compact, non-modal dialog that opens directly below an active cell when editing a formula function, combining live-synchronized parameter inputs with documentation from the 495-function catalog.
-- **Macro:** An explicitly declared, top-level Python function inside a workbook module (`def my_macro(ctx, ...):`) invoked on demand through the Python Workspace, CLI, Python SDK, or REST API.
-- **Managed operation:** Any read or write executed through DataHorizon's shared localhost REST engine (via Desktop GUI, Managed CLI, Python SDK, or REST API), participating in calculation freshness, Undo/Redo, durable receipts, and applicable Python hooks.
+## E–H
 
-## N–R
+- **Excel sheet table:** A named rectangular range on a worksheet with a header row, optional totals row, banded styling, optional AutoFilter buttons, and structured references such as `Table1[Column]` and `[@Column]`. Created with **Insert → Table…**. Not the same as a **Structured table**.
+- **Fingerprint:** The SHA-256 hash of all of a workbook's Python modules, macro declarations, and bindings. Any change to the code changes the fingerprint. The fingerprint is the second half of the **Activation key**.
+- **Function Helper:** The panel that opens below the active cell while you type a function call. It has a field for each parameter and shows the function's documentation from the catalog of {{count:functions}} functions.
+- **Handle:** The ID a client receives when it opens a workbook through the REST API (`POST /v1/open` returns it as `id`). Later requests name the workbook by its handle. One service allows up to 128 open handles across up to 8 open workbooks.
 
-- **Operation receipt:** A durable record stored inside the `.dhwb` workbook keyed by a caller-supplied `operation_id` UUID confirming whether a managed mutation committed or rolled back—used to reconcile lost replies safely without duplicate writes.
-- **Owner channel:** A private stdin pipe (`--owner-channel`) between a process that launched an owned DataHorizon service (such as the Desktop GUI or `LocalService(owner_channel=True)`) and that service, allowing explicit code approvals without exposing any HTTP approval endpoint.
-- **Projected list view:** A non-destructive sort and filter overlay on a freeform sheet that displays matching rows in sorted order while leaving stored cell rows untouched and keeping original row numbers on row headers.
-- **Recovery workbook:** An automatically managed untitled `.dhwb` file or preserved recovery record stored in your application-data directory so confirmed work is never lost if a window or service closes unexpectedly.
+## I–O
+
+- **Macro:** A declared, top-level Python function in a workbook module (`def my_macro(ctx, …):`) that you run on request from the Python workspace, CLI, Python SDK, or REST API.
+- **Managed operation:** A read or write made through DataHorizon's service (desktop app, managed CLI, Python SDK, or REST API). Managed operations recalculate formulas, take part in Undo and Redo, write operation receipts, and run applicable Python rules.
+- **Operation receipt:** A record stored in the workbook, keyed by the caller's `operation_id`, that says whether a managed change committed or rolled back. Use it to find out what happened to a request whose reply was lost, without repeating the change.
+- **Owner channel:** A private pipe between a program and the DataHorizon service it started (the desktop app, or `LocalService(owner_channel=True)` in the SDK). It lets that program approve an activation key during the session, as the desktop **Review & Approve** dialog does, without any HTTP approval endpoint. Compare `--approve-code`, which approves keys when a service starts (CLI `--approve-code`, SDK `LocalService(approved_code=[…])`). In this preview, running macros after an owner-channel approval times out on Windows; see [Troubleshooting](@root/guide/interop/troubleshooting.html).
+
+## P–R
+
+- **Projected list view (projection):** The result of **Data → Sort / filter selected list…** on a freeform range. The grid shows the matching rows in sorted order while the stored rows stay where they are, and row headers keep the stored row numbers.
+- **Recovery workbook:** An untitled workbook, or a record of an unresolved operation, that DataHorizon keeps in your per-user application data folder so confirmed work survives a closed window or stopped service. Open one with **File → Recovery workbooks…**. Folder locations are listed under [Uninstall & Clean Up](../quick-start/installation.html#uninstall-clean-up).
+- **Repair mode:** A restricted way of opening a workbook (**File → Open for relationship repair…**, CLI `--repair`, or SDK `open(…, repair=True)`) that allows only relationship inspection and orphan repair. You need it when an ordinary open fails with `DATA_REPAIR_REQUIRED`, usually after a direct SQLite edit left records that break a relationship. The storage badge reads **SQLite · Repair**.
 
 ## S–W
 
-- **Saved query view:** A named, parameterized, read-only SQLite `SELECT` definition stored inside a `.dhwb` workbook. Opening a saved query displays its definition without executing it; running it executes on a private snapshot.
-- **State token (`expected_state`):** An opaque revision token representing the current committed state of a workbook. Managed writes check `expected_state` to prevent blind overwrites when multiple clients share a service.
-- **Structured reference:** An ECMA-376 formula reference targeting an Excel sheet table by table and column name (for example `Sales[Amount]`, `Sales[@Qty]`, `[@Qty]`, or `Sales[#Totals]`) that automatically updates when tables or columns are renamed or shifted.
-- **Structured table:** A native typed SQLite table managed by DataHorizon inside a `.dhwb` workbook with strict column types, `required`/`unique` constraints, stable row/column IDs, indexes, and optional `RESTRICT` foreign-key relationships.
-- **Workbook (`.dhwb`):** A single native DataHorizon SQLite database file holding sheets, cells, styles, custom number formats, Excel sheet tables, AutoFilters, structured SQLite tables, relationships, saved SQL queries, native charts, defined names, inert Python code, operation receipts, and v9+ derived calculation caches.
-- **Workbook Name (Defined Name):** A workbook- or sheet-scoped identifier (native format v6/v13) defining a cell/range reference, constant, expression, or callable `LAMBDA` that automatically tracks structural edits and resolves in worksheet formulas, Python `ctx.*`, event binding scopes, and the grid Address Box.
+- **Saved query definition:** A named, parameterized, read-only SQLite `SELECT` stored in a workbook. Opening one shows its SQL without running it; running it reads a private snapshot of the workbook's structured tables.
+- **Session overlay:** Formula results that DataHorizon keeps in memory for the current session instead of storing them in the workbook. This covers results it cannot store, such as calculations that ran out of time or exceeded the 8 MiB result cache, and some formula features, including dynamic arrays and `LET`/`LAMBDA`. Overlay results are recalculated when the workbook is opened again.
+- **Staged job (operation job):** A large edit or import that DataHorizon prepares in steps and then applies in batches, keeping a journal beside the workbook so the job can be inspected, resumed, or cancelled. See **Data → Operation jobs…**.
+- **State token (`expected_state`):** An opaque value that identifies a workbook's current committed state. A managed write that includes `expected_state` is rejected with `STALE_STATE` if another client changed the workbook first.
+- **Storage badge:** The label next to the workbook title in the header: **SQLite · Auto-saved** (saved file), **SQLite · Draft** (untitled workbook), **SQLite · Read-only**, **SQLite · Repair**, or **Local SQLite** (no workbook open). See [Tour of the Interface](../quick-start/tour-of-the-interface.html#1-header-strip).
+- **Structured reference:** A formula reference to an Excel sheet table by table and column name, such as `Sales[Amount]`, `Sales[@Qty]`, `[@Qty]`, or `Sales[#Totals]`. It follows the table when the table or its columns are renamed or moved.
+- **Structured table:** A typed SQLite table that DataHorizon manages inside a workbook, with strict column types, `required` and `unique` constraints, stable row and column IDs, indexes, and optional `RESTRICT` relationships. You work with it in the Tables & SQL workspace. Not the same as an **Excel sheet table**.
+- **Workbook (`.dhwb`):** One DataHorizon SQLite database file. It holds sheets, cells, formatting, Excel sheet tables, AutoFilters, structured tables, relationships, saved query definitions, charts, Workbook Names, Python code (inactive until approved), and operation receipts.
+- **Workbook dock:** The **Workbook** panel on the left of the main window, which works as the workbook navigator. It lists sheets, SQLite tables, saved queries, and Python modules (**View → Workbook**).
+- **Workbook Name (defined name):** A workbook- or sheet-scoped name for a cell or range reference, a constant, an expression, or a callable `LAMBDA`. Workbook Names follow structural edits and work in formulas, Python `ctx` calls, binding scopes, and the address box. Manage them with **Data → Name manager…**.

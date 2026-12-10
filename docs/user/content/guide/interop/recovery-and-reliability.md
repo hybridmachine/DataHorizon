@@ -1,48 +1,95 @@
-DataHorizon is designed so you never have to guess whether an edit saved, whether a background job committed, or whether an external tool damaged a workbook.
+DataHorizon stores every accepted edit in the workbook file as soon as it commits, records the result of each write, and gives you tools to check a file or an interrupted write without changing anything. This page covers what to do when something goes wrong. For everyday opening, saving, and sharing, see [Opening, Saving & Sharing Workbooks](files-saving-and-sharing.html).
 
-## Automatic Durable Saves & Recovery Workbooks
+## Untitled Workbooks and Recovery Files
 
-- **Untitled workbooks are recoverable:** Choosing **File → New** creates a recoverable untitled native `.dhwb` file in your application-data recovery directory. Every submitted edit commits directly to SQLite.
-- **First Save & Save a Copy:** Choosing **File → Save a copy…** writes a validated SQLite snapshot (verifying catalog and relationship integrity within a 5-second cooperative budget) to a brand-new path. Existing destinations are never overwritten silently.
-- **Finding recovery files:** Open **File → Recovery workbooks** to access untitled workbooks or retained recovery copies.
+- **New workbooks are stored immediately.** **File → New workbook** creates an untitled `.dhwb` file in your recovery folder (see [Troubleshooting](troubleshooting.html#where-datahorizon-keeps-files) for the location on each operating system). The storage badge shows **SQLite · Draft**. Every edit you submit commits to that file.
+- **Giving an untitled workbook a name:** **File → Save** on an untitled workbook asks for a new file name, writes a validated copy there, and switches the window to the new file. The untitled file stays in the recovery folder.
+- **Finding recovery files:** **File → Recovery workbooks…** opens the recovery folder so you can reopen an untitled workbook from an earlier session.
 
-## Inspecting a Workbook Safely (`inspect`)
+## Save a Copy: Time and Size Limits
 
-Need to check a `.dhwb` file's format version, schema integrity, tables, code presence, or receipts without modifying a single byte or activating Python code?
+**File → Save a copy…** writes a consistent copy of the open workbook to a new path, checks the copy's structure and integrity, and keeps the window on the original workbook.
 
-- **Desktop:** Choose **File → Inspect native workbook…**
+- The path must not exist yet. Save a copy never replaces an existing file; choosing one fails with `SNAPSHOT_FAILED`.
+- The **whole** copy, including validation, must finish within **5 seconds**. If it takes longer, Save a copy fails with `TIMEOUT` and leaves the partial destination file in place for you to inspect or delete. The original workbook is not changed.
+- Large workbooks can exceed the 5-second budget. To back up or duplicate a large workbook, close it in DataHorizon (and stop any service that has it open), then copy the `.dhwb` file with your operating system's file manager or `cp` / `Copy-Item`.
+
+Whole-workbook XLSX and ODS export has a separate limit: it reads native files up to 2 GiB (2,048 MiB); a larger file fails with `LIMIT`.
+
+## Checking a File Without Changing It (`inspect`)
+
+To check a `.dhwb` file's format version, structure, tables, Python code, and operation receipts without modifying it or running any Python code:
+
+- **Desktop:** Choose **File → Inspect native/recovery file…**
 - **CLI:**
 
+<!-- doc-test: group=recovery-inspect -->
 ```sh
-PYTHONPATH=service python3 -m datahorizon.cli /path/to/book.dhwb inspect
+PYTHONPATH=service python3 -m datahorizon.cli book.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli book.dhwb inspect
 ```
 
-`inspect` is strictly read-only: it never upgrades format versions, never repairs records, and never imports workbook Python.
+`inspect` is read-only: it never upgrades the format version, never repairs records, and never loads workbook Python code. It checks up to 10,000 stored cells (8 MiB) and reports whether the check was complete.
 
-## Restarting a Local Service & Unsubmitted Drafts
+## Opening a Workbook Read-Only or for Repair
 
-If the desktop's owned local service stops unexpectedly:
+- **File → Open read-only…** opens a workbook without allowing edits. The badge shows **SQLite · Read-only**. Use it to look at a file you do not want to change, for example one written by a newer build or one another person is editing.
+- **File → Open for relationship repair…** opens a workbook whose structured tables have orphan records (for example after an external SQLite edit). Ordinary opens of such a file reject edits with `DATA_REPAIR_REQUIRED`; the repair mode only allows the reviewed orphan repairs described in [Relationships & Orphan Repair](../relational/relationships-and-integrity.html). The badge shows **SQLite · Repair**.
+
+A service holds each workbook in one mode at a time. Opening the same file read-only while it is open for editing (or the reverse) fails with `OPEN_MODE_CONFLICT`; close the other window or handle first.
+
+## Restarting the Local Service
+
+If the desktop app's local service stops unexpectedly, the status bar reads `Service stopped • Restart local service or close the window`. Then:
 
 1. Choose **File → Restart local service**.
-2. DataHorizon reopens your current workbook's stored inputs and looks up any pending `operation_id` receipt **without re-running hooks or replaying writes**.
-3. Any unsubmitted in-cell or formula-bar draft survives at its original sheet and coordinates so you can review it against the reopened workbook before choosing whether to submit or discard it.
+2. DataHorizon reopens your workbook from its stored data. If a write was waiting for a reply, it looks up that write's receipt without running Python rules again or repeating the write.
+3. An unsubmitted edit in a cell or the formula bar is kept at its original sheet and cell, so you can compare it with the reopened workbook before you submit or discard it.
 
 ## Durable Operation Receipts & Unknown Outcomes
 
-Every managed mutation carries a unique `operation_id` UUID whose terminal outcome (`committed` or `rejected` / rolled back) is stored durably inside the `.dhwb` workbook.
+Every managed write has an `operation_id`. Its result (`committed`, `rejected`, or `rolled_back`) is stored in the `.dhwb` file, so you can look it up later from any client.
 
-If a connection drops or a process exits after sending a write but before receiving the reply:
+If a connection drops or a process exits after a write was sent but before the reply arrived, the outcome is **unknown**:
 
-1. **Writes pause safely:** Desktop and SDK handles refuse new writes until the pending `operation_id` is reconciled—preventing accidental duplicate writes.
+1. **Writes pause.** The desktop app and SDK refuse new writes on that workbook until the pending `operation_id` is resolved, so the same write is not sent twice.
 2. **Look up the receipt:**
-   - **CLI:** `PYTHONPATH=service python3 -m datahorizon.cli /path/to/book.dhwb outcome <operation-uuid>`
-   - **SDK:** `book.outcome(operation_id)`
-   - **Desktop:** Closing a window with an unresolved operation saves a private `job-*.json` / recovery record containing the workbook path and `operation_id` so you can inspect it after reopening.
-3. **Interpret honestly:**
-   - **Committed receipt found:** Your edit succeeded—do not retry.
-   - **Rejected receipt found:** Your edit rolled back cleanly—safe to fix and retry with a fresh `operation_id`.
-   - **No receipt found:** The outcome remains genuinely unknown until you inspect the stored data; DataHorizon never fabricates a rollback claim.
+   - **Desktop:** Choose **Edit → Reconcile unknown operation**. If the service stops or you close the window first, DataHorizon writes a private `operation-*.json` record (workbook path and `operation_id`) to the recovery folder and shows its path, so you can look the ID up after reopening.
+   - **CLI:** `outcome <operation-id>` reads the stored receipt. `operation-status <operation-id>` also reports the progress of a large background structural edit.
+   - **SDK:** `book.outcome(operation_id)` or `book.operation_status(operation_id)`.
+3. **Act on the result:**
+   - **`committed`:** The write succeeded. Do not repeat it.
+   - **`rejected` or `rolled_back`:** Nothing was changed. Fix the cause and retry with a new `operation_id`.
+   - **No receipt (`OUTCOME_UNKNOWN`):** DataHorizon cannot tell whether the write happened. Check the data before deciding whether to retry; DataHorizon does not assume a rollback.
 
-## Closing a Window with an Active Background Job
+The CLI example below writes a cell, then reads that write's receipt with both commands:
 
-If you close the desktop window while a calculation, import/export, or durable operation job is running, DataHorizon requests cooperative cancellation asynchronously, waits for terminal status confirmation, and only then releases its workbook handle and stops an owned service. Already-committed batches remain safely committed, and unresolved cancellations preserve a private recovery record for inspection.
+:::tabs[sync=shell]
+=== macOS / Linux (bash)
+<!-- doc-test: group=recovery-receipts -->
+```sh
+PYTHONPATH=service python3 -m datahorizon.cli book.dhwb create
+PYTHONPATH=service python3 -m datahorizon.cli book.dhwb set A1 "Checked" > receipt.json
+OPERATION_ID=$(python3 -c "import json; print(json.load(open('receipt.json'))['operation_id'])")
+PYTHONPATH=service python3 -m datahorizon.cli book.dhwb outcome "$OPERATION_ID"
+PYTHONPATH=service python3 -m datahorizon.cli book.dhwb operation-status "$OPERATION_ID"
+```
+=== Windows (PowerShell)
+<!-- doc-test: group=recovery-receipts -->
+```powershell
+$env:PYTHONPATH = "service"
+python -m datahorizon.cli book.dhwb create
+$receipt = python -m datahorizon.cli book.dhwb set A1 "Checked" | ConvertFrom-Json
+python -m datahorizon.cli book.dhwb outcome $receipt.operation_id
+python -m datahorizon.cli book.dhwb operation-status $receipt.operation_id
+```
+:::
+
+### Cancelling a running operation or job
+
+- `cancel-operation <operation-id> --url <service-url> --handle <handle-id>` asks a running service to cancel a large background structural edit. It needs the service URL and the handle that started the edit, because it must not open the workbook again. Cancellation is cooperative: afterwards, check `outcome` to see whether the edit committed.
+- `job` manages durable reviewed operation jobs (`create`, `append`, `seal`, `status`, `start`, `resume`, `cancel`, `release`). Batches that already committed stay committed when a job is cancelled. See the [CLI Reference](../../reference/cli-reference.html) for the arguments.
+
+## Closing a Window While a Job Is Running
+
+If you close the desktop window while a calculation, import, export, or operation job is running, DataHorizon asks the job to cancel, waits for it to confirm, and then releases the workbook and stops its own service. Batches that already committed stay committed. If cancellation or release cannot be confirmed, DataHorizon writes a private `job-*.json` record to the recovery folder with the workbook path, job ID, and last known status, and asks before closing. Inspect the job after reopening.

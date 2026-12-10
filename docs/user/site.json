@@ -11,10 +11,10 @@
       "nav_title": "Quick Start",
       "domain": "emerald",
       "pages": [
-        { "slug": "quick-start/installation", "title": "Build & Launch", "summary": "Prerequisites, CMake build steps, desktop launch, standalone service, and CLI setup on macOS, Windows, and Linux." },
-        { "slug": "quick-start/first-workbook", "title": "First Workbook in 10 Minutes", "summary": "Build the Supplies workbook step by step: typed data, formulas, Function Helper, formatting, sorting, filtering, and a chart." },
-        { "slug": "quick-start/tour-of-the-interface", "title": "Tour of the Interface", "summary": "Guided visual tour of the Command Band, Workbook Navigator, Formula Bar, Contextual tabs, Command Palette, and Issues dock." },
-        { "slug": "quick-start/core-concepts", "title": "How DataHorizon Works", "summary": "Native .dhwb SQLite storage, Managed vs. Direct SQLite access, explicit cell types, and safe Python approval." }
+        { "slug": "quick-start/installation", "title": "Build & Launch", "summary": "Prerequisites, CMake build steps, desktop launch, the standalone service, and CLI setup on macOS, Windows (PowerShell), and Linux." },
+        { "slug": "quick-start/first-workbook", "title": "First Workbook in 10 Minutes", "summary": "Build the Supplies workbook step by step: typed data, formulas, Function Helper, number formats, sorting, filtering, and a chart." },
+        { "slug": "quick-start/tour-of-the-interface", "title": "Tour of the Interface", "summary": "Guided visual tour of the Command Band, Workbook dock, Formula bar, contextual tabs, Command Palette, storage badge, and Issues dock." },
+        { "slug": "quick-start/core-concepts", "title": "How DataHorizon Works", "summary": "Native .dhwb SQLite storage, managed vs. direct SQLite access, explicit cell types, and safe Python approval." }
       ]
     },
     {
@@ -23,12 +23,13 @@
       "nav_title": "Spreadsheets",
       "domain": "emerald",
       "pages": [
-        { "slug": "guide/spreadsheets/editing-and-types", "title": "Data Entry, Types & Editing", "summary": "Explicit types (including native error literals), ISO dates/times, percentages, Copy/Cut/Paste, directional Fill, Undo/Redo, Find & Replace, and Clear commands." },
-        { "slug": "guide/spreadsheets/formatting-and-layout", "title": "Formatting, Views & Settings", "summary": "Custom Excel number formats with live preview, wider cell styles, borders, text wrap, Format Painter, row/column sizing, Freeze Panes, portable views, and App Settings." },
-        { "slug": "guide/spreadsheets/sheets-and-structure", "title": "Sheets, Rows & Columns", "summary": "Adding, renaming, duplicating, and deleting sheets; inserting/deleting rows and columns; automatic reference, table, and name rewriting; and background structural edits." },
-        { "slug": "guide/spreadsheets/lists-sort-and-filter", "title": "Tables, AutoFilter, Sort & Filter", "summary": "Excel sheet tables with structured references, AutoFilter, declared lists, non-destructive projected list views, named list views, editing through filters, and list exports." },
-        { "slug": "guide/spreadsheets/formulas-and-calculation", "title": "Formulas & Recalculation", "summary": "Clickable references, Function Helper, 495 Excel-compatible functions, defined names, structured table references, Dynamic Arrays, LET/LAMBDA, stored calculation engine, and error codes." },
-        { "slug": "guide/spreadsheets/charts", "title": "Charts & Visualizations", "summary": "Insert-and-adjust authoring, six chart types, sheet/table/query sources, Chart Inspector, and XLSX/ODS round-trip rules." }
+        { "slug": "guide/spreadsheets/editing-and-types", "title": "Data Entry, Types & Editing", "summary": "Explicit types (including native error literals), ISO dates and times, percentages, Copy/Cut/Paste, Fill down and right, Undo/Redo and what clears history, Find and Replace, and the Clear commands." },
+        { "slug": "guide/spreadsheets/formatting-and-layout", "title": "Formatting, Views & Settings", "summary": "Number formats including custom Excel codes with live preview, cell styles, borders, text wrap, Format Painter, row and column sizing, freeze panes, portable views, and DataHorizon Settings." },
+        { "slug": "guide/spreadsheets/sheets-and-structure", "title": "Sheets, Rows & Columns", "summary": "Adding, renaming, duplicating, hiding, and deleting sheets; inserting and deleting rows and columns; automatic reference, table, and name rewriting; and background structural edits." },
+        { "slug": "guide/spreadsheets/lists-sort-and-filter", "title": "Tables, AutoFilter, Sort & Filter", "summary": "Excel sheet tables with structured references, AutoFilter, declared lists, non-destructive list views, named list views, editing through filters, Clear Filter, and list exports." },
+        { "slug": "guide/spreadsheets/formulas-and-calculation", "title": "Formulas & Recalculation", "summary": "Clickable references, Function Helper, {{count:functions}} Excel-compatible functions, defined names, structured table references, dynamic arrays, LET/LAMBDA, the stored calculation engine, differences from Excel, and error values." },
+        { "slug": "guide/spreadsheets/charts", "title": "Charts & Visualizations", "summary": "Insert-and-adjust authoring, six chart types, sheet, table, and query sources, the Chart panel, and XLSX/ODS round-trip rules." },
+        { "slug": "guide/spreadsheets/accessibility", "title": "Keyboard & Screen-Reader Accessibility", "summary": "Read current cell, accessible cell-state announcements, keyboard-only chart authoring, Command Palette navigation, and current VoiceOver, NVDA, and Orca qualification status." }
       ]
     },
     {
@@ -37,9 +38,9 @@
       "nav_title": "Tables & SQL",
       "domain": "sapphire",
       "pages": [
-        { "slug": "guide/relational/structured-tables", "title": "Structured Tables & Records", "summary": "Create tables or promote sheet ranges, evolve schemas atomically, enforce required/unique constraints, index columns, and browse records." },
-        { "slug": "guide/relational/relationships-and-integrity", "title": "Relationships & Orphan Repair", "summary": "Native RESTRICT foreign keys, inspecting integrity, and repairing orphans after external SQLite edits." },
-        { "slug": "guide/relational/sql-queries-and-views", "title": "SQL Queries & Saved Views", "summary": "Read-only SQLite SELECT queries, CTEs, joins, typed parameters, saved query views, exports, and charting query columns." }
+        { "slug": "guide/relational/structured-tables", "title": "Structured Tables & Records", "summary": "Create tables or promote sheet ranges, evolve schemas atomically, enforce required and unique constraints, index columns, and browse and edit records." },
+        { "slug": "guide/relational/relationships-and-integrity", "title": "Relationships & Orphan Repair", "summary": "Native RESTRICT foreign keys, inspecting relationship violations, and repairing orphans after external SQLite edits." },
+        { "slug": "guide/relational/sql-queries-and-views", "title": "SQL Queries & Saved Views", "summary": "Read-only SQLite SELECT queries, CTEs, joins, typed parameters, saved query definitions, exports, and charting query columns." }
       ]
     },
     {
@@ -48,8 +49,8 @@
       "nav_title": "Python",
       "domain": "amber",
       "pages": [
-        { "slug": "guide/python/python-workspace", "title": "Python Workspace & Macros", "summary": "Side-by-side editor, typed macro declarations, Pick from sheet, Workbook Names, the ctx API, and Review & approve." },
-        { "slug": "guide/python/event-rules-and-hooks", "title": "Event Rules & Service Handlers", "summary": "Binding rules to cell and table edits, transactional rounds, atomic rollback, external --handler scripts, and non-replay semantics." },
+        { "slug": "guide/python/python-workspace", "title": "Python Workspace & Macros", "summary": "Side-by-side editor, typed macro declarations, Pick Reference, Workbook Names, the ctx API, and Review & Approve." },
+        { "slug": "guide/python/event-rules-and-hooks", "title": "Event Rules & Service Handlers", "summary": "Binding rules to cell and table edits, required and optional bindings, transactional rounds and execution order, atomic rollback, timeouts, external --handler scripts, and non-replay semantics." },
         { "slug": "guide/python/python-sdk", "title": "Python Client SDK", "summary": "Automating DataHorizon with LocalService, Client, and WorkbookClient, including owner-channel approval and durable receipt recovery." }
       ]
     },
@@ -59,11 +60,13 @@
       "nav_title": "CLI & API",
       "domain": "violet",
       "pages": [
+        { "slug": "guide/interop/files-saving-and-sharing", "title": "Opening, Saving & Sharing Workbooks", "summary": "Open modes, the auto-commit save model, Save a copy, format upgrades, sharing and backups, and what happens when several programs open the same workbook." },
         { "slug": "guide/interop/import-and-export", "title": "Excel, ODS & CSV Interchange", "summary": "XLSX, ODS, and CSV/TSV import and export, formula modes, strict CSV column typing, large staged jobs, and Conversion Reports." },
-        { "slug": "guide/interop/direct-sqlite-access", "title": "Direct SQLite Access", "summary": "Inspecting and editing .dhwb files directly with sqlite3 or external tools, refreshing safely, and CLI direct-sql." },
-        { "slug": "guide/interop/cli-guide", "title": "Command-Line Interface", "summary": "Managed file mode vs. attached service mode, JSON piping, bulk apply, inspect, and scriptable receipt checks." },
-        { "slug": "guide/interop/rest-api-guide", "title": "REST API & OpenAPI Explorer", "summary": "Running the loopback REST service, bearer tokens, /docs explorer, state tokens, and asynchronous job lifecycles." },
-        { "slug": "guide/interop/recovery-and-reliability", "title": "Recovery, Receipts & Reliability", "summary": "Automatic durable storage, Recovery workbooks, Save a Copy, restarting the local service, inspect, and UnknownOutcome reconciliation." }
+        { "slug": "guide/interop/direct-sqlite-access", "title": "Direct SQLite Access", "summary": "Inspecting and editing .dhwb files directly with sqlite3, Python, or other external tools, refreshing safely, and CLI direct-sql." },
+        { "slug": "guide/interop/cli-guide", "title": "Command-Line Interface", "summary": "Managed file mode vs. attached service mode, JSON piping, bulk apply, inspect, exit codes, and scriptable receipt checks in bash and PowerShell." },
+        { "slug": "guide/interop/rest-api-guide", "title": "REST API & OpenAPI Explorer", "summary": "Running the loopback REST service, bearer tokens, the /docs explorer, state tokens, and asynchronous job lifecycles." },
+        { "slug": "guide/interop/recovery-and-reliability", "title": "Recovery, Receipts & Reliability", "summary": "Automatic durable storage, recovery workbooks, Save a copy limits, restarting the local service, inspect, and UnknownOutcome reconciliation." },
+        { "slug": "guide/interop/troubleshooting", "title": "Troubleshooting", "summary": "Fixes for service start-up and Python selection problems, missing workbook paths, stale state, repair-required and format-version errors, macro timeouts, Save a copy failures, and where logs and recovery files live." }
       ]
     },
     {
@@ -72,11 +75,14 @@
       "nav_title": "Reference",
       "domain": "petrol",
       "pages": [
-        { "slug": "reference/functions", "title": "Formula Functions (495)", "summary": "Complete searchable catalog of all 495 implemented Excel-compatible worksheet functions plus the 37-function exclusion appendix.", "generated": "functions" },
-        { "slug": "reference/cli-reference", "title": "CLI Reference", "summary": "Auto-generated reference for all DataHorizon CLI subcommands, arguments, and flags.", "generated": "cli" },
-        { "slug": "reference/rest-api-reference", "title": "REST API Reference", "summary": "Auto-generated static reference rendered from DataHorizon's OpenAPI 3.0 specification.", "generated": "openapi" },
-        { "slug": "reference/keyboard-shortcuts", "title": "Keyboard Shortcuts", "summary": "Complete macOS, Windows, and Linux shortcut cheat sheet for sheets, formulas, charts, and Python workspace." },
-        { "slug": "reference/compatibility-and-limits", "title": "Compatibility & Limits", "summary": "Native format versions (v1–v13), cell/formula/style/table/chart/import budgets, and Excel/ODS/CSV feature matrix." },
+        { "slug": "reference/functions", "title": "Formula Functions ({{count:functions}})", "summary": "Searchable catalog of all {{count:functions}} implemented Excel-compatible worksheet functions ({{pct:excel_parity}} of Microsoft's {{count:excel_catalog}}-function catalog) with per-category parity and the {{count:unmatched_functions}}-function exclusion appendix.", "generated": "functions" },
+        { "slug": "reference/cli-reference", "title": "CLI Reference", "summary": "Auto-generated reference for all {{count:cli_commands}} DataHorizon CLI subcommands, with arguments, flags, and a copy-pasteable example for each.", "generated": "cli" },
+        { "slug": "reference/rest-api-reference", "title": "REST API Reference", "summary": "Auto-generated reference for all {{count:api_endpoints}} REST endpoints, with parameters, request and response schemas, and the managed operations action catalog.", "generated": "openapi" },
+        { "slug": "reference/python-sdk-reference", "title": "Python SDK Reference", "summary": "Auto-generated reference for LocalService, Client, WorkbookClient, and SDK exceptions, with signatures and the REST routes each method wraps.", "generated": "sdk" },
+        { "slug": "reference/python-api", "title": "Python API: ctx, Macros & Handlers", "summary": "The ctx methods available to macros and event handlers, change-item and structure-event payloads, execution order, limits and timeouts, macro declarations, and the external --handler contract." },
+        { "slug": "reference/error-codes", "title": "Error Codes", "summary": "The structured error envelope and every documented error code with its HTTP status, outcome, cause, and recovery action." },
+        { "slug": "reference/keyboard-shortcuts", "title": "Keyboard Shortcuts", "summary": "macOS, Windows, and Linux shortcuts for sheets, formulas, charts, and the Python workspace, including where platforms differ." },
+        { "slug": "reference/compatibility-and-limits", "title": "Compatibility & Limits", "summary": "Native format versions (v1–v{{format_version}}), cell, formula, style, table, chart, and import budgets, unsupported features, and the Excel/ODS/CSV feature matrix." },
         { "slug": "reference/glossary", "title": "Glossary", "summary": "Definitions of DataHorizon concepts and terminology." }
       ]
     }
