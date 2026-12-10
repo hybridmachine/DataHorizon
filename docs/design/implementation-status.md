@@ -4,6 +4,88 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 5 (Cell Attachments, Native Format v14) — December 10, 2026
+
+Increment 5 ([plan & approved design rulings](excel-fidelity-increment-5-plan.md),
+[native format v14 spec](native-format-v1.md#cell-attachments-format-v14),
+[capacity, 100k-catalog & 1M-structure evidence](evidence/excel-fidelity-5-capacity.json),
+[corpus scorecard](evidence/excel-fidelity-scorecard.json),
+[verification ledger](evidence/excel-fidelity-5-verification.txt)) landed across
+five sequentially reviewed local stacked branches (`excel-fidelity-5a-attachments-engine`
+through `excel-fidelity-5e-attachments-qualification`, off `main` at `c166207`):
+
+- **Native format v14 cell attachments engine, DDL, Undo & structural maintenance (5A, `a0f1fd7`):**
+  Added plain SQLite `dh_cell_attachments(sheet_id, row, col, kind, payload)` (`WITHOUT ROWID`,
+  `ON DELETE CASCADE`, `CHECK` constraints, zero triggers/virtual tables/secondary indexes/callbacks)
+  with transactional `v1–v13 → v14` auto-upgrade (`Workbook.ensure_v14()`, never downgraded on Undo),
+  strict `< v14` schema gating (`409 SCHEMA_CHANGED`), and single-pass opening/recovery validation
+  (`64 KiB`/row, `65,536`/sheet, `100,000`/workbook, `32 MiB` total). Implemented `hyperlink`
+  (`url`, `mailto`, internal `location` with automatic rename/structural rewriting, stored-only `file`/UNC,
+  unsafe URI scheme rejection), unified `comment` threads (`resolved`, `1..100` UUID-keyed entries),
+  and `rich_text` (`1..512` sorted non-overlapping `[start, end)` v11 character font runs; direct-SQLite
+  out-of-range clamping without silent repair). Wired sparse `/range` delivery (including blank cells
+  carrying attachments and bounded `preview=True` summaries), atomic `dh_attachment` Undo/Redo, the full
+  edit/paste/cut/fill/clear/replace_all/merge/sort matrix, bounded + 1M-cell `large_structure.py`
+  maintenance, and zero `dh_calc_*` invalidation (`CALCULATION_VERSION` stays `10`).
+- **REST, OpenAPI v14, Python SDK & Managed CLI (5B, `48de0b6`):**
+  Added `service/datahorizon/attachments_api.py`, `POST /v1/workbooks/{id}/attachments` (cursor-paginated
+  filtering by sheet, kind, range, and resolved state), all 8 attachment operations (`hyperlink_set`,
+  `hyperlink_delete`, `comment_add`, `comment_edit`, `comment_delete`, `comment_resolve`, `rich_text_set`,
+  `rich_text_clear`), updated `CAPABILITIES` (`format_version: 14`), extended `WorkbookClient` (9 SDK
+  methods + `read(preview=...)`) and Managed CLI (9 subcommands), and updated `tools/build_docs.py`.
+- **XLSX & ODS interchange (`ImportStage` v6) & selection scope (5C, `9aa5c05`):**
+  Added `service/datahorizon/xlsx_attachments.py` (hyperlinks + `.rels`, legacy `xl/comments*.xml` +
+  minimal VML + Excel 365 `xl/threadedComments/` + `xl/persons/person.xml` with `[Threaded comment]`
+  fallback deduplication, `<si>`/`<is>` rich-text runs via `xlsx_colors.ColorResolver`, DoS/zip-bomb
+  bounds, per-sheet streaming flush) and `service/datahorizon/ods_attachments.py` (`<text:a>`,
+  `<office:annotation>`, `<text:span>` text styles, ODF internal anchor translation); bumped
+  `import_stage.py` to `VERSION = 6` (`attachments` table + `strings.runs` for $O(1)$-RAM streaming
+  shared strings); wired bounded, streaming, and selection-scope import/export and `add_sheets` internal
+  hyperlink rewriting across `interchange.py`, `xlsx_stream.py`, `ods.py`, `ods_stream.py`, and
+  `engine.py`. Confirmed phonetic guides (`rPh`/`ph`) remain an explicit non-goal (`omitted`).
+- **Qt desktop rendering, hyperlink safety, Comments panel & authoring (5D, `690170c`):**
+  Added `desktop/cellattachments.{h,cpp}` (`HyperlinkDialog`, `CommentsPanel` dock with sheet listing,
+  active-cell thread CRUD, resolve/filter, jump-to-cell, and external link confirmation + `file`/UNC
+  safety notice); extended `desktop/cellpaint.{h,cpp}` (`QTextLayout` rich-text runs incl. UTF-16
+  surrogates, double underline, superscript/subscript, hyperlink blue+underline defaults, and 6 px
+  comment corner triangles across body & `FrozenPanes`) and `desktop/sheetmodel.cpp` (escaped tooltips
+  & accessibility); wired Ctrl/Cmd+Click, viewport cell context menus, **Insert → Link…** (`Ctrl/Cmd+K`),
+  **Insert → Comment** (`Shift+F2`), **View → Comments**, projected-view navigation/sync, and the
+  rich-text edit confirmation guard into `desktop/mainwindow.{h,cpp}` and `desktop/commandband.cpp`;
+  added `attachments_desktop` Qt Test suite (`tests/test_attachments_desktop.cpp`).
+- **Qualification, benchmarks, corpus scorecard & docs (5E):**
+  Added `tests/qualify_attachments.py`, `tests/test_attachments_qualification.py`,
+  `tests/fixtures/corpus/attachments-rich-threaded.xlsx`, and `tests/fixtures/corpus/attachments.ods`;
+  regenerated `excel-fidelity-scorecard.json` (`20` clean in `formulas`/`mixed`, `19` clean in `values`,
+  `0` `known_unreported` across all `29` corpus files; `hyperlink-comment.xlsx` moved to `clean`);
+  updated `native-format-v1.md`, `compatibility-v0.md`, `excel-spec-coverage.md`, `docs/design/README.md`,
+  and verification evidence.
+
+Measured end-to-end through `LocalService` on Apple Silicon (macOS 26.6.2, Python
+3.14.10, SQLite 3.54.1, Qt 6.12.0, warm OS cache):
+- **Max-bounds attachment catalog (`100,000` attachments across 3 sheets, `65,536` on Sheet1, `19.65 MB`):**
+  open `1.378 s` median (max `1.395 s`, ≤ `5.0 s`), viewport read `3 ms` median (max `4 ms`, ≤ `150 ms`),
+  peak RSS `46.08 MiB` (≤ `256 MiB`).
+- **50,000 attached cells XLSX streaming round-trip (`16,667` hyperlinks, `16,667` comments, `16,666` rich text):**
+  open `0.767 s`, XLSX streaming export `1.662 s`, staged-apply re-import `3.961 s`, total `5.623 s`
+  (≤ `300 s`), `0` re-import report entries, peak RSS `134.94 MiB` (≤ `256 MiB`).
+- **1,000,000-cell sheet (`50,000 × 20`) with attachments & internal `location` hyperlinks under `large_structure.py`:**
+  `rows_insert` `8.079 s`, `rows_delete` `7.916 s`, peak RSS `62.14 MiB` (≤ `256 MiB`), exact shifted
+  coordinates & rewritten internal targets verified.
+- **Direct SQLite coherence, zero calc invalidation, `SIGKILL` crash safety, and XLSX/ODS full round-trip:**
+  all passed (zero `calculation_generation` bump or `dh_calc_*` modification on attachment-only edits;
+  direct-SQLite rich-text clamping with zero silent repair; v13 + `dh_cell_attachments` rejected with
+  `409 SCHEMA_CHANGED`; `SIGKILL` reopen `0.008 s` / `42.52 MiB`; `0` XLSX export/re-import report
+  entries and `0` ODS re-import entries; `PRAGMA integrity_check == ok`).
+
+Qualification: **Full Python service suite `2,786` tests (`2,748` passed, `0` failures,
+`0` errors, `38` skipped for optional third-party/platform checks; `0` non-stdlib imports
+in `service/datahorizon/`)**; **all `13/13` Qt desktop CTest suites verified passing**
+with `0` compiler warnings (`development_bundle_signature`, `chart_svg_probe_smoke`,
+`desktop`, `calculation_desktop`, `python_workspace`, `chart_authoring`, `modern_ui`,
+`function_helper`, `geometry_desktop`, `styles_desktop`, `number_format_desktop`,
+`formula_reach_desktop`, and `attachments_desktop`).
+
 ## Excel Fidelity Increment 8a (Formula Reach, Native Format v13) — December 8, 2026
 
 Increment 8a ([plan & design rulings](excel-fidelity-increment-8a-plan.md),

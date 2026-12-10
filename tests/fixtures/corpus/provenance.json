@@ -426,5 +426,38 @@
     "sha256": "36e6cae3659bf57be3d4e50ba47d3356ff23118b391fc8b6dc808016f1c50611",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
     "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "rich text in shared strings and inline strings (bold, italic, underline, strike, color, superscript, subscript, bold=false override)",
+      "threaded comments with persons list and legacy fallback deduplication",
+      "legacy cell note",
+      "external and internal sheet hyperlinks"
+    ],
+    "file": "tests/fixtures/corpus/attachments-rich-threaded.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-10",
+    "sha256": "48447639e7b7093e2b46f88f6300ebe4919438053377abbfa7caebe2d1c54132",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "ODF external and internal (#Sheet2.A1) text:a hyperlinks",
+      "ODF office:annotation with dc:creator, dc:date, and resolved flag",
+      "ODF text:span rich text with automatic text styles"
+    ],
+    "file": "tests/fixtures/corpus/attachments.ods",
+    "format": "ods",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-10",
+    "sha256": "e59441f4fcd4b07169c98b8bc4ce8d27a5c76f7927c2ad37cdce65a6e80f3cfb",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
+    "unsupported_features": []
   }
 ]

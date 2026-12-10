@@ -421,6 +421,162 @@ def ods_formula_reach():
     return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
 
 
+def attachments_rich_threaded():
+    """Shared & inline rich text, threaded comments + persons + legacy fallback dedup, and external/internal hyperlinks."""
+    threaded_ns = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"
+    threaded_rel = "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment"
+    person_rel = "http://schemas.microsoft.com/office/2017/10/relationships/person"
+    sst = (
+        f'<sst xmlns="{MAIN}" count="2" uniqueCount="2">'
+        '<si>'
+        '<r><rPr><b/><rFont val="Georgia"/><sz val="12.5"/><color rgb="FF1E40AF"/></rPr><t>Bold</t></r>'
+        '<r><t xml:space="preserve"> </t></r>'
+        '<r><rPr><i/><u val="double"/><strike/></rPr><t>Italic</t></r>'
+        '<r><t xml:space="preserve"> </t></r>'
+        '<r><rPr><vertAlign val="superscript"/><color rgb="FF047857"/></rPr><t>Super</t></r>'
+        '</si>'
+        '<si><t>Project Docs</t></si>'
+        '</sst>'
+    )
+    cells_main = rows(
+        [
+            '<c r="A1" t="s"><v>0</v></c>',
+            '<c r="B1" t="inlineStr"><is>'
+            '<r><rPr><b/><i/><u/><color rgb="FF991B1B"/></rPr><t>Inline</t></r>'
+            '<r><t xml:space="preserve"> </t></r>'
+            '<r><rPr><b val="0"/><vertAlign val="subscript"/></rPr><t>Sub</t></r>'
+            '</is></c>',
+            '<c r="C1" t="s"><v>1</v></c>',
+            s("D1", "Go Summary"),
+        ],
+        [n("A2", 10), n("B2", 20), f("C2", "SUM(A2:B2)", 30)],
+    )
+    cells_summary = rows([s("A1", "Summary Total"), n("B1", 42)])
+    after = (
+        '<hyperlinks>'
+        '<hyperlink ref="C1" r:id="rIdHl1" display="Project Docs" tooltip="Open documentation"/>'
+        '<hyperlink ref="D1" location="Summary!A1" tooltip="Jump to Summary"/>'
+        '</hyperlinks>'
+        '<legacyDrawing r:id="rIdVml"/>'
+    )
+    rels = sheet_rels(
+        f'<Relationship Id="rIdHl1" Type="{RELS}/hyperlink" Target="https://example.com/docs" TargetMode="External"/>',
+        f'<Relationship Id="rIdVml" Type="{RELS}/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/>',
+        f'<Relationship Id="rIdCm" Type="{RELS}/comments" Target="../comments1.xml"/>',
+        f'<Relationship Id="rIdTc" Type="{threaded_rel}" Target="../threadedComments/threadedComment1.xml"/>',
+    )
+    persons = (
+        f'<personList xmlns="{threaded_ns}">'
+        '<person displayName="Alice" id="{11111111-1111-4111-8111-111111111111}" userId="alice" providerId="None"/>'
+        '<person displayName="Bob" id="{22222222-2222-4222-8222-222222222222}" userId="bob" providerId="None"/>'
+        '</personList>'
+    )
+    threaded = (
+        f'<ThreadedComments xmlns="{threaded_ns}">'
+        '<threadedComment ref="A1" dT="2026-12-09T10:00:00Z" '
+        'personId="{11111111-1111-4111-8111-111111111111}" '
+        'id="{AAAAAAAA-1111-4111-8111-111111111111}" done="1">'
+        '<text>Initial review</text></threadedComment>'
+        '<threadedComment ref="A1" dT="2026-12-09T11:30:00Z" '
+        'personId="{22222222-2222-4222-8222-222222222222}" '
+        'id="{BBBBBBBB-2222-4222-8222-222222222222}" '
+        'parentId="{AAAAAAAA-1111-4111-8111-111111111111}">'
+        '<text>Verified and resolved</text></threadedComment>'
+        '</ThreadedComments>'
+    )
+    comments = (
+        f'<comments xmlns="{MAIN}"><authors><author>tc={{AAAAAAAA}}</author><author>Carol</author></authors><commentList>'
+        '<comment ref="A1" authorId="0"><text><t>[Threaded comment]\n\nFallback note</t></text></comment>'
+        '<comment ref="B1" authorId="1"><text><r><t>Legacy review note.</t></r></text></comment>'
+        '</commentList></comments>'
+    )
+    vml = (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">'
+        '<v:shape id="_x0000_s1025" type="#_x0000_t202" style="position:absolute;visibility:hidden">'
+        '<x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape>'
+        '<v:shape id="_x0000_s1026" type="#_x0000_t202" style="position:absolute;visibility:hidden">'
+        '<x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>1</x:Column></x:ClientData></v:shape></xml>'
+    )
+    wb_rels = [
+        f'<Relationship Id="rIdSst" Type="{RELS}/sharedStrings" Target="sharedStrings.xml"/>',
+        f'<Relationship Id="rIdPersons" Type="{person_rel}" Target="persons/person.xml"/>',
+    ]
+    parts = {
+        "xl/sharedStrings.xml": sst,
+        "xl/persons/person.xml": persons,
+        "xl/worksheets/_rels/sheet1.xml.rels": rels,
+        "xl/comments1.xml": comments,
+        "xl/threadedComments/threadedComment1.xml": threaded,
+        "xl/drawings/vmlDrawing1.vml": vml,
+    }
+    overrides = {
+        "/xl/sharedStrings.xml": "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
+        "/xl/comments1.xml": "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml",
+        "/xl/threadedComments/threadedComment1.xml": "application/vnd.ms-excel.threadedcomments+xml",
+        "/xl/persons/person.xml": "application/vnd.ms-excel.person+xml",
+    }
+    return book(
+        {"Attachments": cells_main, "Summary": cells_summary},
+        sheet_after={"Attachments": after},
+        workbook_rels=wb_rels,
+        parts=parts,
+        defaults=[("vml", "application/vnd.openxmlformats-officedocument.vmlDrawing")],
+        overrides=overrides,
+    )
+
+
+def ods_attachments():
+    """ODF hyperlinks (external & internal #Sheet2.A1), annotations (creator/date/text), and rich-text spans."""
+    extra_ns = 'xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    text_styles = (
+        '<style:style style:name="T_rich" style:family="text">'
+        '<style:text-properties fo:font-weight="bold" fo:font-style="italic" '
+        'fo:font-family="Georgia" fo:font-size="12.5pt" fo:color="#1e40af" '
+        'style:text-underline-style="solid" style:text-underline-type="double" '
+        'style:text-line-through-style="solid" style:text-position="super 58%"/>'
+        '</style:style>'
+        '<style:style style:name="T_sub" style:family="text">'
+        '<style:text-properties fo:font-weight="normal" fo:color="#047857" style:text-position="sub 58%"/>'
+        '</style:style>'
+    )
+    sheet1_rows = (
+        '<table:table-row>'
+        '<table:table-cell office:value-type="string" office:string-value="Project Docs">'
+        '<office:annotation office:resolved="true">'
+        '<dc:creator>Alice</dc:creator><dc:date>2026-12-09T12:00:00Z</dc:date>'
+        '<text:p>Verified link and formatting.</text:p>'
+        '</office:annotation>'
+        '<text:p><text:a xlink:href="https://example.com/" office:title="Project site">'
+        '<text:span text:style-name="T_rich">Project</text:span> '
+        '<text:span text:style-name="T_sub">Docs</text:span>'
+        '</text:a></text:p>'
+        '</table:table-cell>'
+        '<table:table-cell office:value-type="string" office:string-value="Jump">'
+        '<text:p><text:a xlink:href="#Sheet2.A1" office:title="Go to Sheet2">Jump</text:a></text:p>'
+        '</table:table-cell>'
+        '</table:table-row>'
+        '<table:table-row>'
+        '<table:table-cell office:value-type="float" office:value="42">'
+        '<office:annotation>'
+        '<dc:creator>Bob</dc:creator><dc:date>2026-12-09T13:15:00Z</dc:date>'
+        '<text:p>Check figure.</text:p>'
+        '</office:annotation>'
+        '<text:p>42</text:p>'
+        '</table:table-cell>'
+        '</table:table-row>'
+    )
+    sheet2_rows = '<table:table-row>' + ods_text("Target cell") + ods_cell(100) + '</table:table-row>'
+    content = (
+        f'<office:document-content {ods_builder.NAMESPACES} {extra_ns}>'
+        f'<office:automatic-styles>{text_styles}</office:automatic-styles>'
+        '<office:body><office:spreadsheet>'
+        f'<table:table table:name="Sheet1">{sheet1_rows}</table:table>'
+        f'<table:table table:name="Sheet2">{sheet2_rows}</table:table>'
+        '</office:spreadsheet></office:body></office:document-content>'
+    )
+    return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
+
+
 FILES = {
     "merged-cells.xlsx": merged_cells, "layout-hidden-frozen.xlsx": layout, "number-formats.xlsx": number_formats,
     "conditional-formatting.xlsx": conditional_formatting, "data-validation.xlsx": data_validation,
@@ -428,9 +584,10 @@ FILES = {
     "array-data-table.xlsx": array_and_data_table, "excel-table.xlsx": excel_table, "theme-colours.xlsx": theme_colours,
     "strict-namespace.xlsx": strict_namespace, "shared-formulas.xlsx": shared_formulas, "error-cells.xlsx": error_cells,
     "external-3d-references.xlsx": external_and_3d_references, "chart-sheet.xlsx": chart_sheet,
-    "wider-styles.xlsx": wider_styles,
+    "wider-styles.xlsx": wider_styles, "attachments-rich-threaded.xlsx": attachments_rich_threaded,
     "merged-cells.ods": ods_merged, "number-format.ods": ods_number_format, "data-validation.ods": ods_validation,
-    "wider-styles.ods": ods_wider_styles, "formula-reach.ods": ods_formula_reach}
+    "wider-styles.ods": ods_wider_styles, "formula-reach.ods": ods_formula_reach,
+    "attachments.ods": ods_attachments}
 
 
 def main(argv=None):

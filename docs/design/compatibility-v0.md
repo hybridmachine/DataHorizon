@@ -496,8 +496,11 @@ end of their sheet.
 | `style.*` | Formatting outside the native style tier: `number_format`, `font`, `fill`, `border`, `alignment`, `named_style` |
 | `sheet.geometry` | A sheet-geometry conversion, clamp, or skipped invalid/over-cap item during import: `row_height_clamped`, `column_width_clamped`, `frozen_panes_clamped`, `very_hidden_sheet`, `all_sheets_hidden`, `invalid_merge_range`, `overlapping_merge_range`, `merges_limit_exceeded`, `size_ranges_limit_exceeded`, `hidden_ranges_limit_exceeded` |
 | `sheet.auto_filter` | An AutoFilter criterion or predicate approximated on import (unsupported OOXML `top10`/`dynamicFilter`/`colorFilter`/`iconFilter`, `sortState`, multi-value or OR criteria, or > 64 criteria) |
-| `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks`, `comments`, `excel_tables` (only when invalid/over-cap), `auto_filter` (only when omitted/unparseable/over-cap), `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
-| `workbook.feature` | A workbook feature or package part not imported: `defined_names` (only when invalid/colliding/over-cap), `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `rich_text` and others |
+| `sheet.hyperlink` | A cell hyperlink omitted (unsafe/unsupported URI scheme, malformed `ref`, unresolvable target, or over-cap) or approximated (multiple links in one ODS cell collapsed to the first link) |
+| `sheet.comment` | A cell comment approximated (rich formatting inside comment flattened to plain text, truncated text/entries, or multi-entry comment thread flattened on ODS export) or omitted (over per-sheet attachment cap) |
+| `sheet.rich_text` | Per-cell rich-text runs approximated or omitted (over-cap or invalid spans) |
+| `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks` (only when unimported/over-cap), `comments` (only when unreadable/unimported), `excel_tables` (only when invalid/over-cap), `auto_filter` (only when omitted/unparseable/over-cap), `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `phonetic`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
+| `workbook.feature` | A workbook feature or package part not imported: `defined_names` (only when invalid/colliding/over-cap), `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `phonetic`, `rich_text` (only when unimported) and others |
 | `chart.*` | A chart converted or skipped on import: `chart.converted` and `chart.skipped`, see [Charts](#charts) |
 | `report.truncated` | Further distinct entries beyond 200, counted but not itemized |
 
@@ -933,3 +936,66 @@ shrink-to-fit, and per-sheet RLE row/column default styles (`sheet_styles` via
 in ODS) round-trip cleanly with deduplicated XLSX stylesheet tables up to the
 measured `64,000` `cellXfs` export ceiling (`65,536` import table cap). Reading
 order (RTL) remains reported as outside this tier.
+
+### Cell attachments: hyperlinks, comments & rich text (native format v14)
+
+Excel Fidelity Increment 5 ([plan](excel-fidelity-increment-5-plan.md),
+[native format v14](native-format-v1.md#cell-attachments-format-v14),
+[capacity evidence](evidence/excel-fidelity-5-capacity.json)) adds native
+per-cell attachments in `dh_cell_attachments` (up to `65,536` per sheet,
+`100,000` per workbook, `64 KiB` per row, `32 MiB` total) with bounded,
+streaming (`ImportStage` v6), and selection-scope XLSX/ODS interchange, full
+bounded and 1M-cell structural maintenance, atomic Undo/Redo, REST/OpenAPI/SDK/CLI
+parity, and Qt desktop rendering and authoring, without changing
+`CALCULATION_VERSION` (`10`) or invalidating `dh_calc_*` on attachment-only edits:
+
+- **Hyperlinks (`kind = "hyperlink"`):** Supports external `http`/`https` URLs
+  (`url`), `mailto:` (`mailto`), internal workbook references (`location`:
+  sheet-qualified A1 cell/range or defined name, rewritten automatically on
+  sheet rename/duplication and structural edits), and stored-only `file`/UNC
+  paths (`file`), with optional `display` and `tooltip`. Round-trips via XLSX
+  `<hyperlinks>` + sheet `.rels` and ODS `<text:a xlink:href="..." office:title="...">`
+  (multiple links in a single ODS cell approximate to the first link and report
+  `sheet.hyperlink` `approximated`).
+  - **Security & safety rules:** Unsafe URI schemes (`javascript:`, `vbscript:`,
+    `data:`, etc.) reject with `INVALID_HYPERLINK` on managed authoring and are
+    omitted with a `sheet.hyperlink` report entry on import. `file://`, relative,
+    and UNC targets are preserved verbatim on round-trip for fidelity but
+    **never** launched from the desktop (showing an informational safety notice
+    instead). In the Qt desktop, plain click selects the cell; **Ctrl+Click**
+    (Windows/Linux) / **Cmd+Click** (macOS) or **Open Link…** jumps directly for
+    internal `location` targets and requires an explicit full-target confirmation
+    dialog before launching external `http`/`https`/`mailto` URLs.
+- **Comments & threaded comments (`kind = "comment"`):** Stores one unified
+  thread per cell (`resolved` flag + `1..100` entries with UUID `id`, `author`,
+  `created_at`, `updated_at`, and plain `text`). Imports both Excel legacy notes
+  (`xl/comments*.xml`) and Excel 365 threaded comments
+  (`xl/threadedComments/threadedComment*.xml` + `xl/persons/person.xml`,
+  deduplicating Excel's synthetic `[Threaded comment]` legacy fallback note) as
+  well as ODS `<office:annotation>`. Rich formatting inside comments, comment
+  mentions, and VML box geometry/colors are flattened to plain text and reported
+  as `sheet.comment` `approximated` (`rich_text_in_comments`). XLSX export writes
+  legacy `xl/comments*.xml` + minimal VML for all comments and adds
+  `xl/threadedComments/` + `xl/persons/person.xml` when a sheet has multi-entry,
+  timestamped, or resolved threads.
+  - **ODS multi-entry thread flattening:** Because ODF 1.3 `<office:annotation>`
+    supports a single note body per cell, exporting a multi-entry comment thread
+    to ODS flattens replies into chronological `Author (timestamp): text`
+    paragraphs inside `<office:annotation>` and emits a `sheet.comment`
+    `approximated` report entry.
+- **Rich-text runs (`kind = "rich_text"`):** Stores `1..512` sorted,
+  non-overlapping `[start, end)` Unicode codepoint spans carrying v11
+  character-level font properties (`font_family`, `font_size`, `bold`, `italic`,
+  `underline`, `strike`, `text_color`, `vert_align`) beside plain text in
+  `cells.source`, preserving exact plain-text semantics for SQL, formulas, and
+  search. Round-trips via XLSX `<si>`/`<is>` `<r><rPr><t>` (with theme/indexed/tinted
+  color resolution) and ODS `<text:span>` text styles (including nested spans
+  inside `<text:a>`). Rendered in the Qt grid via `QTextLayout`; in-grid
+  character-span editing remains a non-goal (editing a rich-text cell's text
+  prompts for confirmation before dropping runs, reversible via Undo), and
+  direct SQLite edits to `cells.source` clamp runs safely on read/render without
+  silent repair on open.
+- **Explicit non-goal — phonetic guides (`rPh` / `ph`):** East Asian ruby
+  phonetic guides remain explicitly out of scope (owner ruling, December 9, 2026);
+  phonetic text continues to be excluded from cell strings and reported under
+  `sheet.feature` / `workbook.feature` `phonetic` (`omitted`).

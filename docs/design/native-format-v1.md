@@ -1,4 +1,4 @@
-# Development native formats v1 through v13
+# Development native formats v1 through v14
 
 ## Sheet geometry format v10
 
@@ -699,3 +699,47 @@ Excel Fidelity Increment 8a introduces native format version `13` with **zero DD
 - ECMA-376 §18.2.3 structured references (`Table[Col]`, `Table[@Col]`, `[@Col]`, `[#All]`, `[#Data]`, `[#Headers]`, `[#Totals]`, `[#This Row]`, column spans, escaped names) resolve dynamically to sheet ranges; renaming a table or column atomically rewrites dependent formulas across the workbook.
 - Stored calculation freshness bumps to `CALCULATION_VERSION = 10` and extends `sheets_digest` to cover `dh_relational(kind='name')` and `dh_objects(namespace IN ('sheet_table','auto_filter'))`, invalidating cached results automatically on direct SQLite edits while allowing static range/constant defined names and structured references to store & reuse verified precedents.
 - See [excel-fidelity-increment-8a-plan.md](excel-fidelity-increment-8a-plan.md) and [excel-fidelity-8a-capacity.json](evidence/excel-fidelity-8a-capacity.json) for full contracts and measured bounds.
+
+## Cell attachments (format v14)
+
+Excel Fidelity Increment 5 introduces native format version `14`, adding one plain SQLite table (`dh_cell_attachments`) for per-cell **hyperlinks**, **comment threads**, and **rich-text runs** while preserving callback-free direct SQLite access (zero triggers, zero virtual tables, zero secondary indexes, and zero Python SQLite callbacks). New workbooks continue to start at v9; a writable workbook at v1–v13 upgrades transactionally to v14 via `Workbook.ensure_v14()` (upgrading through v13, creating `dh_cell_attachments`, and setting `format_version = 14`) on the first managed write of any cell attachment. Undo never downgrades `format_version`. Workbooks at `< v14` containing `dh_cell_attachments`, or v14 workbooks missing or altering `dh_cell_attachments`, reject on open/copy/refresh with `409 SCHEMA_CHANGED` (`relational.validate_schema`) without silent repair.
+
+### SQLite table (`dh_cell_attachments`)
+
+```sql
+CREATE TABLE dh_cell_attachments (
+    sheet_id TEXT NOT NULL REFERENCES sheets(id) ON DELETE CASCADE,
+    row INTEGER NOT NULL CHECK(row BETWEEN 1 AND 1048576),
+    col INTEGER NOT NULL CHECK(col BETWEEN 1 AND 16384),
+    kind TEXT NOT NULL CHECK(kind IN ('hyperlink', 'comment', 'rich_text')),
+    payload TEXT NOT NULL,
+    PRIMARY KEY(sheet_id, row, col, kind)
+) WITHOUT ROWID;
+```
+
+- Deleting a sheet cascades deletion of its attachments automatically via `REFERENCES sheets(id) ON DELETE CASCADE`.
+- **Bounds & opening validation:** Single-pass SQL + JSON schema validation plus `PRAGMA foreign_key_check(dh_cell_attachments)` runs on open/refresh when `format_version >= 14` within the 5-second opening deadline (and under bounded `recovery.inspect_inputs` scans):
+  - `64 KiB` (`65,536` UTF-8 bytes) maximum `payload` per row.
+  - `65,536` maximum attachments per sheet.
+  - `100,000` maximum attachments per workbook.
+  - `32 MiB` (`33,554,432` UTF-8 bytes) maximum aggregate `payload` bytes per workbook.
+
+### Attachment payload schemas (`payload` UTF-8 JSON)
+
+- **`kind = 'hyperlink'`:** `{"target": <str>, "target_kind": "url" | "mailto" | "location" | "file", "display"?: <str>, "tooltip"?: <str>}`
+  - `target`: `1..4,096` non-whitespace chars, no C0 controls (`url` requires `http://` or `https://` with non-empty host; `mailto` requires `mailto:`; `location` holds a canonical internal sheet/cell/range or defined-name target; `file` stores `file://`, relative, or UNC paths inertly). Unsafe URI schemes (`javascript:`, `vbscript:`, `data:`, etc.) are rejected (`INVALID_HYPERLINK`).
+  - `display`: optional `0..4,096` chars (omitted when `null`). `tooltip`: optional `0..1,024` chars, no C0 controls (omitted when `null`).
+  - Internal `location` targets rewrite automatically on `sheet_rename`, `sheet_duplicate`, and bounded/1M-cell `rows_*`/`columns_*` structural edits.
+- **`kind = 'comment'`:** `{"resolved": <bool>, "entries": [{"id": <uuid>, "author": <str>, "created_at": <iso-utc|null>, "updated_at": <iso-utc|null>, "text": <str>}, ...]}`
+  - One unified thread per `(sheet_id, row, col)` with `1..100` entries ordered oldest-to-newest and unique canonical lowercase UUID `id`s per thread.
+  - `author`: `0..256` chars, no C0 controls; `text`: `0..16,384` chars (`\r\n`/`\r` normalized to `\n`, no other C0 controls except `\t`/`\n`); `created_at` / `updated_at`: ISO-8601 UTC string or `null`.
+- **`kind = 'rich_text'`:** `{"runs": [{"start": <int>, "end": <int>, "style": {...}}, ...]}`
+  - `1..512` strictly sorted, non-overlapping half-open Unicode codepoint spans (`0 <= start < end <= 65,536`, `runs[i].end <= runs[i+1].start`), stored beside plain text in `cells.source` so SQL queries, formulas, and search continue to read plain text unchanged.
+  - Each `style` is a non-empty subset of v11 character font keys: `font_family`, `font_size` (`1..409` pt in `0.5`-pt steps), `bold`, `italic`, `underline` (`"single" | "double"`), `strike`, `text_color` (`"#rrggbb"`), and `vert_align` (`"superscript" | "subscript"`). Gaps between runs inherit the cell's effective font style.
+  - Managed writes validate `end <= len(plain_text)` on text cells; managed text edits (`edit`, `replace_all`, values `paste`, `clear`) drop `rich_text` automatically (reversible via atomic Undo).
+
+### Direct-SQLite policy & calculation store isolation
+
+- **Direct-SQLite out-of-range rich-text clamping:** External SQLite tools may edit `cells.source` or `dh_cell_attachments` without DataHorizon callbacks. Invalid `dh_cell_attachments` schemas, out-of-grid coordinates, or unsafe hyperlink schemes are rejected on open without silent repair. Direct SQLite edits that shorten or change `cells.source` beneath an existing valid `rich_text` row are **never** silently repaired or rejected on open; at read/render time, runs are clamped/clipped safely to `len(display_text)`.
+- **Zero `dh_calc_*` invalidation (`CALCULATION_VERSION` stays `10`):** Formulas read only `cells.source`, never `dh_cell_attachments`. Neither `dh_calc_digests` nor `sheets_digest` includes `dh_cell_attachments`, so creating, editing, or deleting hyperlinks, comments, or rich-text runs never invalidates stored formula results or wakes the calculation worker. (When `hyperlink_set` with `write_display_if_blank=true` writes text into a blank cell, that `cells` mutation invalidates dependents normally.)
+- See [excel-fidelity-increment-5-plan.md](excel-fidelity-increment-5-plan.md) and [excel-fidelity-5-capacity.json](evidence/excel-fidelity-5-capacity.json) for full contracts and measured bounds.

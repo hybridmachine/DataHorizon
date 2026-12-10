@@ -1,0 +1,79 @@
+{
+  "budgets": {
+    "open_seconds": 5,
+    "roundtrip_seconds": 300.0,
+    "service_rss_mib": 256.0,
+    "viewport_read_seconds": 0.15
+  },
+  "calculation_version": 10,
+  "direct_sqlite_and_sigkill": {
+    "direct_peak_rss_mib": 42.92,
+    "direct_sqlite_clamping_passed": true,
+    "passed": true,
+    "sigkill_recovery_rss_mib": 42.52,
+    "sigkill_reopen_s": 0.008,
+    "sigkill_victim_rss_mib": 42.59,
+    "v13_schema_reject_passed": true,
+    "zero_calc_invalidation_passed": true,
+    "zero_silent_repair_passed": true
+  },
+  "format_version": 14,
+  "host": {
+    "machine": "arm64",
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "python": "3.14.10",
+    "rss_supported": true,
+    "sqlite": "3.54.1"
+  },
+  "increment": "Excel Fidelity Increment 5 (Cell Attachments, Native Format v14)",
+  "large_structure_1m": {
+    "final_last_row": 50001,
+    "initial_cells": 1000000,
+    "passed": true,
+    "peak_rss_mib": 62.14,
+    "rows_delete_s": 7.916,
+    "rows_insert_s": 8.079
+  },
+  "max_bounds_attachments": {
+    "file_bytes": 19652608,
+    "open_max_s": 1.395,
+    "open_median_s": 1.378,
+    "passed": true,
+    "peak_rss_mib": 46.08,
+    "sheet1_attachments": 65536,
+    "sheet2_attachments": 17232,
+    "sheet3_attachments": 17232,
+    "sheets": 3,
+    "total_attachments": 100000,
+    "viewport_read_max_s": 0.004,
+    "viewport_read_median_s": 0.003
+  },
+  "streaming_roundtrip_50k": {
+    "attached_cells": 50000,
+    "comments": 16667,
+    "export_s": 1.662,
+    "file_bytes": 13180928,
+    "hyperlinks": 16667,
+    "open_s": 0.767,
+    "passed": true,
+    "peak_rss_mib": 134.94,
+    "reimport_report_entries": 0,
+    "reimport_s": 3.961,
+    "reimported_attachments": 50000,
+    "rich_text": 16666,
+    "roundtrip_total_s": 5.623,
+    "xlsx_bytes": 983572,
+    "xml_comments": 16667,
+    "xml_hyperlinks": 16667,
+    "xml_rich_runs": 16666
+  },
+  "timestamp_utc": "2026-12-10T05:00:30.540743+00:00",
+  "xlsx_ods_full_roundtrip_and_xml": {
+    "ods_export_report_entries": 1,
+    "ods_reimport_report_entries": 0,
+    "passed": true,
+    "peak_rss_mib": 44.12,
+    "xlsx_export_report_entries": 0,
+    "xlsx_reimport_report_entries": 0
+  }
+}
