@@ -372,6 +372,54 @@ def main():
     afset_cmd.add_argument('--filters-json',help='JSON array of AutoFilter column criteria')
     afclr_cmd=commands.add_parser('auto-filter-clear',help='Clear the standalone worksheet AutoFilter on a sheet')
     afclr_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    att_cmd=commands.add_parser('attachments',help='List cell attachments (hyperlinks, comment threads, rich text) with pagination')
+    att_cmd.add_argument('--sheet',default=None,help='Only attachments on this sheet (required with --range)')
+    att_cmd.add_argument('--kind',choices=['hyperlink','comment','rich_text'],default=None,help='Only attachments of this kind')
+    att_cmd.add_argument('--range',default=None,help='Only attachments inside this 1-based A1 cell or range, such as A1:C5 (requires --sheet)')
+    att_res_group=att_cmd.add_mutually_exclusive_group()
+    att_res_group.add_argument('--resolved',dest='resolved_only',action='store_true',help='Only resolved comment threads')
+    att_res_group.add_argument('--unresolved',dest='unresolved_only',action='store_true',help='Only unresolved comment threads')
+    att_cmd.add_argument('--limit',type=int,default=200,help='Maximum attachments per page (1-1000, default 200)')
+    att_cmd.add_argument('--after',default=None,help='JSON cursor object copied from a previous page next_cursor')
+    hlset_cmd=commands.add_parser('hyperlink-set',help='Set or update a hyperlink on a cell')
+    hlset_cmd.add_argument('cell',help='1-based A1 cell address, such as A1')
+    hlset_cmd.add_argument('target',help='Hyperlink target (http/https URL, mailto:, internal location, or stored-only file/UNC path)')
+    hlset_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    hlset_cmd.add_argument('--target-kind',choices=['url','mailto','location','file'],default=None,help='Explicit target kind (inferred when omitted)')
+    hlset_cmd.add_argument('--display',default=None,help='Optional display text metadata')
+    hlset_cmd.add_argument('--tooltip',default=None,help='Optional hover tooltip text')
+    hlset_cmd.add_argument('--write-display-if-blank',action='store_true',help='Write display (or target) into the cell if it is blank')
+    hldel_cmd=commands.add_parser('hyperlink-delete',help='Delete hyperlinks on a cell or range (A1 or A1:C5)')
+    hldel_cmd.add_argument('target',help='1-based A1 cell or range, such as A1 or A1:C5')
+    hldel_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    cadd_cmd=commands.add_parser('comment-add',help='Add a comment (or append a reply) on a cell')
+    cadd_cmd.add_argument('cell',help='1-based A1 cell address, such as A1')
+    cadd_cmd.add_argument('text',help='Comment text')
+    cadd_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    cadd_cmd.add_argument('--author',default='',help='Author display name')
+    cadd_cmd.add_argument('--reply',action='store_true',help='Require an existing thread and append a reply')
+    cedit_cmd=commands.add_parser('comment-edit',help='Edit an existing comment entry on a cell')
+    cedit_cmd.add_argument('cell',help='1-based A1 cell address, such as A1')
+    cedit_cmd.add_argument('entry_id',help='UUID of the comment entry to edit')
+    cedit_cmd.add_argument('text',help='Replacement comment text')
+    cedit_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    cdel_cmd=commands.add_parser('comment-delete',help='Delete a comment thread or single entry on a cell')
+    cdel_cmd.add_argument('cell',help='1-based A1 cell address, such as A1')
+    cdel_cmd.add_argument('--entry-id',default=None,help='UUID of one entry to delete (omit to delete the whole thread)')
+    cdel_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    cres_cmd=commands.add_parser('comment-resolve',help='Resolve or reopen a comment thread on a cell')
+    cres_cmd.add_argument('cell',help='1-based A1 cell address, such as A1')
+    cres_group=cres_cmd.add_mutually_exclusive_group()
+    cres_group.add_argument('--resolved',dest='resolved',action='store_true',default=True,help='Mark the comment thread resolved (default)')
+    cres_group.add_argument('--reopen',dest='resolved',action='store_false',help='Reopen a resolved comment thread')
+    cres_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    rtset_cmd=commands.add_parser('rich-text-set',help='Set character-level rich-text runs on a plain text cell')
+    rtset_cmd.add_argument('cell',help='1-based A1 cell address, such as A1')
+    rtset_cmd.add_argument('--runs',required=True,help='JSON array of runs [{start, end, style}, ...]')
+    rtset_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    rtclr_cmd=commands.add_parser('rich-text-clear',help='Clear rich-text runs on a cell or range (A1 or A1:C5)')
+    rtclr_cmd.add_argument('target',help='1-based A1 cell or range, such as A1 or A1:C5')
+    rtclr_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
     charts=commands.add_parser('charts',help='Charts: list, create/update read JSON from stdin, delete, suggest, resolve, render')
     charts.add_argument('charts_action',choices=['list','create','update','delete','suggest','resolve','render'],help='list charts; create or update from stdin JSON; delete; suggest a chart for a range or table; resolve chart data; render to SVG')
     charts.add_argument('chart_id',nargs='?',help='Chart ID; required for update, delete, resolve and render; filters list')
@@ -575,6 +623,29 @@ def main():
             st_range = parse_a1_range(args.range, allow_single=True)
         elif args.command == "auto-filter-set":
             af_range = parse_a1_range(args.range, allow_single=True)
+        elif args.command in ("hyperlink-set", "comment-add", "comment-edit", "comment-delete", "comment-resolve", "rich-text-set"):
+            row, col = coordinates(args.cell)
+            if args.command == "rich-text-set":
+                rt_runs = json.loads(args.runs, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(f"Non-finite JSON constant: {tok}")))
+                if not isinstance(rt_runs, list):
+                    raise ValueError("--runs must be a JSON array")
+        elif args.command in ("hyperlink-delete", "rich-text-clear"):
+            att_target_range = parse_a1_range(args.target, allow_single=True)
+        elif args.command == "attachments":
+            if (args.resolved_only or args.unresolved_only) and args.kind not in (None, "comment"):
+                raise ValueError("--resolved/--unresolved applies only to comments")
+            if args.range is not None:
+                if args.sheet is None:
+                    raise ValueError("attachments --range requires --sheet")
+                att_filter_range = parse_a1_range(args.range, allow_single=True)
+            else:
+                att_filter_range = None
+            att_after = (
+                json.loads(args.after, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(f"Non-finite JSON constant: {tok}")))
+                if args.after is not None else None
+            )
+            if att_after is not None and not isinstance(att_after, dict):
+                raise ValueError("--after must be a JSON object")
         elif args.command == "sheet-freeze":
             if args.rows is None and args.columns is None:
                 raise ValueError("sheet-freeze requires --rows and/or --columns")
@@ -668,7 +739,7 @@ def main():
                 output = json.dumps(result, allow_nan=False)
                 releasing = True
             else:
-                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
@@ -739,6 +810,31 @@ def main():
                         result=book.set_auto_filter(r1,c1,r2,c2,sheet=args.sheet,filters=filters)
                     elif args.command=='auto-filter-clear':
                         result=book.clear_auto_filter(args.sheet)
+                    elif args.command=='attachments':
+                        att_kw=dict(kind=args.kind,limit=args.limit,after=att_after)
+                        if att_filter_range is not None:
+                            att_kw['r1'],att_kw['c1'],att_kw['r2'],att_kw['c2']=att_filter_range
+                        if args.resolved_only:att_kw['resolved']=True
+                        elif args.unresolved_only:att_kw['resolved']=False
+                        result=book.attachments(args.sheet,**att_kw)
+                    elif args.command=='hyperlink-set':
+                        result=book.set_hyperlink(row,col,args.target,sheet=args.sheet,target_kind=args.target_kind,display=args.display,tooltip=args.tooltip,write_display_if_blank=args.write_display_if_blank)
+                    elif args.command=='hyperlink-delete':
+                        r1,c1,r2,c2=att_target_range
+                        result=book.delete_hyperlink(r1,c1,sheet=args.sheet,r2=r2,c2=c2) if ':' in args.target else book.delete_hyperlink(r1,c1,sheet=args.sheet)
+                    elif args.command=='comment-add':
+                        result=book.add_comment(row,col,args.text,sheet=args.sheet,author=args.author,reply=args.reply)
+                    elif args.command=='comment-edit':
+                        result=book.edit_comment(row,col,args.entry_id,args.text,sheet=args.sheet)
+                    elif args.command=='comment-delete':
+                        result=book.delete_comment(row,col,entry_id=args.entry_id,sheet=args.sheet)
+                    elif args.command=='comment-resolve':
+                        result=book.resolve_comment(row,col,resolved=args.resolved,sheet=args.sheet)
+                    elif args.command=='rich-text-set':
+                        result=book.set_rich_text(row,col,rt_runs,sheet=args.sheet)
+                    elif args.command=='rich-text-clear':
+                        r1,c1,r2,c2=att_target_range
+                        result=book.clear_rich_text(r1,c1,sheet=args.sheet,r2=r2,c2=c2) if ':' in args.target else book.clear_rich_text(r1,c1,sheet=args.sheet)
                     elif args.command=='charts':
                         action=args.charts_action
                         if action=='list':result=dict(state=book.state,charts=book.charts(args.sheet,args.chart_id))
