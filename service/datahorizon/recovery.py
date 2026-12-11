@@ -115,6 +115,39 @@ def inspect_inputs(book):
                             attachments.validate_attachment(att_kind,parsed,stored=True)
                         except (EngineError,ValueError,TypeError,UnicodeError) as error:
                             issue(error.body["code"] if isinstance(error,EngineError) else "INVALID_FORMAT",error,location)
+                if result["complete"] and format_version>=15:
+                    from . import validations
+                    def _reject_val_constant(token):
+                        raise ValueError(f"Non-standard JSON constant: {token}")
+                    seen_val_ids=set()
+                    total_val_rules=0
+                    val_rows=book.db.execute(
+                        "SELECT s.name,o.id,o.payload FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
+                        "WHERE o.namespace=? ORDER BY o.sheet_id,o.id",
+                        (validations.NAMESPACE,),
+                    )
+                    for name,obj_id,payload in val_rows:
+                        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                        size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (obj_id,payload))
+                        if result["checked_bytes"]+size>INSPECTION_BYTES:
+                            result.update(complete=False,stop_reason="byte_limit"); break
+                        result["checked_bytes"]+=size
+                        location={"sheet":name,"object_id":obj_id,"namespace":validations.NAMESPACE}
+                        try:
+                            require(obj_id==validations.OBJECT_ID,"INVALID_FORMAT","Invalid data validation identity",409)
+                            require(isinstance(payload,str) and len(payload.encode())<=validations.MAX_PAYLOAD_BYTES,
+                                    "INVALID_FORMAT","Data validation payload exceeds 512 KiB",409)
+                            parsed=json.loads(payload,parse_constant=_reject_val_constant)
+                            validated=validations.validate_sheet_payload(parsed,check_bytes=False)
+                            for rule in validated["rules"]:
+                                rid=rule["id"]
+                                require(rid not in seen_val_ids,"INVALID_FORMAT",f"Duplicate validation rule id across sheets: {rid}",409)
+                                seen_val_ids.add(rid)
+                                total_val_rules+=1
+                                require(total_val_rules<=validations.MAX_RULES_PER_WORKBOOK,"LIMIT",
+                                        f"Workbook exceeds {validations.MAX_RULES_PER_WORKBOOK:,} data validation rules")
+                        except (EngineError,ValueError,TypeError,UnicodeError) as error:
+                            issue(error.body["code"] if isinstance(error,EngineError) else "INVALID_FORMAT",error,location)
             book.verify_file()
         except EngineError as error:
             if error.body["code"]!="TIMEOUT": raise

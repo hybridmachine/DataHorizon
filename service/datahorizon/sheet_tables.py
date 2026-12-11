@@ -823,6 +823,9 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
                 original = book.changes[key][0] if key in book.changes else copy.deepcopy(item)
                 relational.store(book, "name", after_item)
                 book.changes[key] = [original, copy.deepcopy(after_item)]
+    if version >= 15:
+        from . import validations
+        validations.rewrite_table_refs(book, old_name, new_name, col_renames)
 
 
 def mutate(book, request):

@@ -161,7 +161,7 @@ class FormatV9Tests(unittest.TestCase):
         book = Workbook(self.path, create=True)
         book.close()
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute("UPDATE dh_meta SET format_version=15")
+            db.execute("UPDATE dh_meta SET format_version=16")
             db.commit()
         with self.assertRaises(EngineError) as raised:
             Workbook(self.path)
