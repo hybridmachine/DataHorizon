@@ -972,9 +972,10 @@ parity, and Qt desktop rendering and authoring, without changing
   (`xl/comments*.xml`) and Excel 365 threaded comments
   (`xl/threadedComments/threadedComment*.xml` + `xl/persons/person.xml`,
   deduplicating Excel's synthetic `[Threaded comment]` legacy fallback note) as
-  well as ODS `<office:annotation>`. Rich formatting inside comments, comment
-  mentions, and VML box geometry/colors are flattened to plain text and reported
-  as `sheet.comment` `approximated` (`rich_text_in_comments`). XLSX export writes
+  well as ODS `<office:annotation>`. Rich formatting inside comments is
+  flattened to plain text and reported as `sheet.comment` `approximated`
+  (`rich_text_in_comments`); comment mentions and VML box geometry/colors are
+  omitted. XLSX export writes
   legacy `xl/comments*.xml` + minimal VML for all comments and adds
   `xl/threadedComments/` + `xl/persons/person.xml` when a sheet has multi-entry,
   timestamped, or resolved threads.

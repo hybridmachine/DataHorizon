@@ -150,7 +150,7 @@ def _build_max_bounds_attachments(
     sheet1_count: int = MAX_ATTACHMENTS_PER_SHEET,
     total_count: int = MAX_ATTACHMENTS_PER_WORKBOOK,
 ) -> dict:
-    assert 1 <= sheet1_count <= total_count <= MAX_ATTACHMENTS_PER_WORKBOOK
+    assert 3 <= sheet1_count <= total_count <= MAX_ATTACHMENTS_PER_WORKBOOK
     assert sheet1_count <= MAX_ATTACHMENTS_PER_SHEET
     rem = total_count - sheet1_count
     sheet2_count = rem // 2
@@ -237,6 +237,7 @@ def qualify_max_bounds_attachments(
     *,
     sheet1_count: int = MAX_ATTACHMENTS_PER_SHEET,
     total_count: int = MAX_ATTACHMENTS_PER_WORKBOOK,
+    enforce_timing: bool = True,
 ) -> dict:
     wb_path = work / f"att-max-bounds-{total_count}.dhwb"
     built = _build_max_bounds_attachments(wb_path, sheet1_count=sheet1_count, total_count=total_count)
@@ -285,10 +286,11 @@ def qualify_max_bounds_attachments(
 
     open_med = round(statistics.median(open_times), 4)
     vp_med = round(statistics.median(viewport_times), 4)
-    assert open_med <= OPENING_BUDGET_SECONDS, f"Max attachments median open {open_med}s > {OPENING_BUDGET_SECONDS}s"
-    assert vp_med <= VIEWPORT_READ_BUDGET_SECONDS, (
-        f"Max attachments viewport /range median {vp_med}s > {VIEWPORT_READ_BUDGET_SECONDS}s"
-    )
+    if enforce_timing:
+        assert open_med <= OPENING_BUDGET_SECONDS, f"Max attachments median open {open_med}s > {OPENING_BUDGET_SECONDS}s"
+        assert vp_med <= VIEWPORT_READ_BUDGET_SECONDS, (
+            f"Max attachments viewport /range median {vp_med}s > {VIEWPORT_READ_BUDGET_SECONDS}s"
+        )
     _assert_rss_budget(peak_bytes, "max-bounds-attachments")
     return {
         **built,
@@ -1262,6 +1264,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=50_000,
         help="Rows (x20 cols) for large_structure benchmark",
     )
+    parser.add_argument(
+        "--skip-timing-budgets",
+        action="store_true",
+        help="Skip strict wall-clock timing assertions (for single-sample CI smoke runs)",
+    )
     parser.add_argument("--write-evidence", type=Path, help="Optional path to write JSON evidence report")
     return parser
 
@@ -1294,6 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
                 repeats=args.repeats,
                 sheet1_count=args.max_sheet1,
                 total_count=args.max_total,
+                enforce_timing=not args.skip_timing_budgets,
             ),
             "streaming_roundtrip_50k": qualify_streaming_roundtrip_50k(work, attached_cells=args.stream_cells),
             "large_structure_1m": qualify_large_structure_1m(work, rows=args.large_rows, cols=20),

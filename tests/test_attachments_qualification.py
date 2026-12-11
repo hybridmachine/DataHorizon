@@ -139,6 +139,7 @@ class AttachmentsQualificationTests(unittest.TestCase):
                     "--max-total", "450",
                     "--stream-cells", "300",
                     "--large-rows", "100",
+                    "--skip-timing-budgets",
                     "--write-evidence", str(evidence_out),
                 ])
             self.assertEqual(rc, 0)

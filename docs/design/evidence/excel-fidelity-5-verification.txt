@@ -5,8 +5,8 @@ Environment: Apple Silicon (arm64, 8 CPUs), macOS 26.6.2, Python 3.14.10, SQLite
 Sequentially Reviewed Local Stacked Branches (off main @ c166207):
   - 5A: excel-fidelity-5a-attachments-engine         (a0f1fd7; 8 adversarial review findings fixed)
   - 5B: excel-fidelity-5b-attachments-api            (48de0b6; 5 adversarial review findings fixed)
-  - 5C: excel-fidelity-5c-attachments-interchange    (9aa5c05; 11 adversarial review findings fixed)
-  - 5D: excel-fidelity-5d-attachments-desktop        (690170c; 8 adversarial review findings fixed)
+  - 5C: excel-fidelity-5c-attachments-interchange    (cf48d1e; 15 adversarial review findings fixed across 2 passes)
+  - 5D: excel-fidelity-5d-attachments-desktop        (5554471; 11 adversarial review findings fixed across 2 passes)
   - 5E: excel-fidelity-5e-attachments-qualification  (HEAD)
 
 1. Capacity, 100k-Attachment Catalog, 50k Streaming Round-Trip, 1M-Cell Structure & Crash Safety

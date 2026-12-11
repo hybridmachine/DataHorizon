@@ -33,7 +33,7 @@ through `excel-fidelity-5e-attachments-qualification`, off `main` at `c166207`):
   `hyperlink_delete`, `comment_add`, `comment_edit`, `comment_delete`, `comment_resolve`, `rich_text_set`,
   `rich_text_clear`), updated `CAPABILITIES` (`format_version: 14`), extended `WorkbookClient` (9 SDK
   methods + `read(preview=...)`) and Managed CLI (9 subcommands), and updated `tools/build_docs.py`.
-- **XLSX & ODS interchange (`ImportStage` v6) & selection scope (5C, `9aa5c05`):**
+- **XLSX & ODS interchange (`ImportStage` v6) & selection scope (5C, `cf48d1e`):**
   Added `service/datahorizon/xlsx_attachments.py` (hyperlinks + `.rels`, legacy `xl/comments*.xml` +
   minimal VML + Excel 365 `xl/threadedComments/` + `xl/persons/person.xml` with `[Threaded comment]`
   fallback deduplication, `<si>`/`<is>` rich-text runs via `xlsx_colors.ColorResolver`, DoS/zip-bomb
@@ -43,7 +43,7 @@ through `excel-fidelity-5e-attachments-qualification`, off `main` at `c166207`):
   shared strings); wired bounded, streaming, and selection-scope import/export and `add_sheets` internal
   hyperlink rewriting across `interchange.py`, `xlsx_stream.py`, `ods.py`, `ods_stream.py`, and
   `engine.py`. Confirmed phonetic guides (`rPh`/`ph`) remain an explicit non-goal (`omitted`).
-- **Qt desktop rendering, hyperlink safety, Comments panel & authoring (5D, `690170c`):**
+- **Qt desktop rendering, hyperlink safety, Comments panel & authoring (5D, `5554471`):**
   Added `desktop/cellattachments.{h,cpp}` (`HyperlinkDialog`, `CommentsPanel` dock with sheet listing,
   active-cell thread CRUD, resolve/filter, jump-to-cell, and external link confirmation + `file`/UNC
   safety notice); extended `desktop/cellpaint.{h,cpp}` (`QTextLayout` rich-text runs incl. UTF-16
