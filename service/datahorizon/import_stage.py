@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 5  # 5: v13 error cells, defined_names table, and sheet_tables/auto_filter in sheet_geometry
+VERSION = 6  # 6: v14 cell attachments table and strings.runs for streaming rich text
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -32,12 +32,19 @@ CREATE TABLE sheets(position INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE styles(id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE cells(sheet INTEGER NOT NULL, row INTEGER NOT NULL, col INTEGER NOT NULL, source TEXT NOT NULL,
                    kind TEXT NOT NULL, style_id INTEGER NOT NULL, PRIMARY KEY(sheet, row, col)) WITHOUT ROWID;
-CREATE TABLE strings(idx INTEGER PRIMARY KEY, text TEXT NOT NULL);
+CREATE TABLE strings(idx INTEGER PRIMARY KEY, text TEXT NOT NULL, runs TEXT);
 CREATE TABLE charts(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE sheet_geometry(sheet INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-CREATE TABLE defined_names(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);"""
+CREATE TABLE defined_names(position INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+CREATE TABLE attachments(sheet INTEGER NOT NULL, row INTEGER NOT NULL, col INTEGER NOT NULL, kind TEXT NOT NULL,
+                         payload TEXT NOT NULL, PRIMARY KEY(sheet, row, col, kind)) WITHOUT ROWID;"""
 SELECT_CELLS = ("SELECT cells.row, cells.col, cells.source, cells.kind, styles.payload FROM cells "
                 "JOIN styles ON styles.id = cells.style_id WHERE cells.sheet = ? ORDER BY cells.row, cells.col")
+SELECT_ATTACHMENTS = "SELECT row, col, kind, payload FROM attachments WHERE sheet = ? ORDER BY row, col, kind"
+ATTACHMENT_KINDS = ("hyperlink", "comment", "rich_text")
+MAX_ATTACHMENT_PAYLOAD_BYTES = 64 * 1024
+MAX_ATTACHMENTS_PER_WORKBOOK = 100_000
+MAX_ATTACHMENTS_TOTAL_BYTES = 32 * 1024 * 1024
 
 
 class StageReader:
@@ -124,6 +131,21 @@ class StageReader:
                 return True
         return False
 
+    def _flush_pending(self):
+        """Hook overridden by ImportStage to flush buffered attachments before reads."""
+
+    def has_v14_features(self):
+        self._flush_pending()
+        return self.db.execute("SELECT 1 FROM attachments LIMIT 1").fetchone() is not None
+
+    def iter_attachments(self, sheet_position, batch=10_000):
+        """Yield lists of (row, col, kind, payload_json) for one sheet in primary-key order."""
+        require(type(batch) is int and batch >= 1, "INVALID_ARGUMENT", "Batch size must be a positive integer")
+        self._flush_pending()
+        cursor = self.db.execute(SELECT_ATTACHMENTS, (sheet_position,))
+        while rows := cursor.fetchmany(batch):
+            yield rows
+
     def iter_cells(self, sheet_position, batch=10_000):
         """Yield lists of (row, col, source, kind, style_json) for one sheet in row-major order."""
         require(type(batch) is int and batch >= 1, "INVALID_ARGUMENT", "Batch size must be a positive integer")
@@ -132,7 +154,7 @@ class StageReader:
             yield rows
 
     def digest(self):
-        """SHA-256 over the sheet names in order, every cell in primary-key order, with resolved styles, chart records, and sheet geometries."""
+        """SHA-256 over the sheet names in order, every cell in primary-key order, with resolved styles, chart records, sheet geometries, defined names, and cell attachments."""
         hasher = hashlib.sha256(encoded(self.sheets()).encode())
         for position in range(len(self.sheets())):
             for rows in self.iter_cells(position):
@@ -141,6 +163,10 @@ class StageReader:
         hasher.update(b"\n"+encoded(self.chart_records()).encode())
         hasher.update(b"\n"+encoded(self.sheet_geometries()).encode())
         hasher.update(b"\n"+encoded(self.defined_names()).encode())
+        for position in range(len(self.sheets())):
+            for rows in self.iter_attachments(position):
+                for row in rows:
+                    hasher.update(b"\nA"+json.dumps([position, *row], separators=(",", ":")).encode())
         return hasher.hexdigest()
 
     def sample(self, per_sheet=100, *, source_limit=None):
@@ -193,26 +219,36 @@ def open_readonly(path):
 
 
 class _Strings:
-    """The shared string table; entries are buffered and written in bulk."""
+    """The shared string table; entries (with optional rich-text runs JSON) are buffered and written in bulk."""
     def __init__(self, stage):
         self.stage, self.pending = stage, []
+        self.has_runs = False
 
-    def put(self, index, text):
+    def put(self, index, text, runs=None):
         self.stage._writable()
-        self.pending.append((index, text))
+        runs_json = None if runs is None else (runs if isinstance(runs, str) else encoded(runs))
+        if runs_json is not None:
+            self.has_runs = True
+        self.pending.append((index, text, runs_json))
         if len(self.pending) >= 1000: self.flush()
 
     def flush(self):
         if self.pending:
-            self.stage._execute_many("INSERT INTO strings(idx, text) VALUES (?, ?)", self.pending)
+            self.stage._execute_many("INSERT INTO strings(idx, text, runs) VALUES (?, ?, ?)", self.pending)
             self.pending = []
 
     def get(self, index):
+        return self.get_entry(index)[0]
+
+    def get_entry(self, index):
         self.stage._writable()
         self.flush()
-        row = self.stage.db.execute("SELECT text FROM strings WHERE idx = ?", (index,)).fetchone()
+        row = self.stage.db.execute("SELECT text, runs FROM strings WHERE idx = ?", (index,)).fetchone()
         if row is None: raise IndexError(index)
-        return row[0]
+        return row[0], row[1]
+
+    def get_runs(self, index):
+        return self.get_entry(index)[1]
 
 
 class ImportStage(StageReader):
@@ -229,6 +265,7 @@ class ImportStage(StageReader):
             db.execute("PRAGMA synchronous = OFF")
             db.execute("PRAGMA cache_size = -16384")
             self._strings = _Strings(self)
+            self._pending_attachments = []
             db.execute("BEGIN")
             if path.stat().st_size == 0:
                 for statement in SCHEMA.split(";\n"):
@@ -238,6 +275,11 @@ class ImportStage(StageReader):
             self._styles = {payload: ident for ident, payload in db.execute("SELECT id, payload FROM styles")}
             self._sheet_count = db.execute("SELECT count(*) FROM sheets").fetchone()[0]
             self._count = self.count()
+            att_count, att_bytes = db.execute(
+                "SELECT count(*), coalesce(sum(length(CAST(payload AS BLOB))), 0) FROM attachments"
+            ).fetchone()
+            self._attachment_count = att_count
+            self._attachment_bytes = att_bytes
         except (sqlite3.Error, ValueError) as error:
             db.close()
             raise EngineError("INVALID_STAGE", "The file is not a usable import stage database", 409) from error
@@ -311,6 +353,40 @@ class ImportStage(StageReader):
             (position, encoded(payload)),
         )
 
+    def _flush_pending(self):
+        if getattr(self, "_pending_attachments", None):
+            self.db.executemany(
+                "INSERT INTO attachments(sheet, row, col, kind, payload) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(sheet, row, col, kind) DO UPDATE SET payload = excluded.payload",
+                self._pending_attachments,
+            )
+            self._pending_attachments = []
+
+    def put_string(self, index, text, runs=None):
+        """Write one shared-string entry (with optional rich-text runs payload) to the stage."""
+        self._strings.put(index, text, runs=runs)
+
+    def put_attachment(self, sheet, row, col, kind, payload):
+        """Buffer one validated cell attachment (hyperlink, comment, or rich_text) for sheet `sheet`."""
+        self._writable()
+        require(type(sheet) is int and 0 <= sheet < self._sheet_count, "INVALID_SPREADSHEET", "Invalid attachment sheet position")
+        require(type(row) is int and type(col) is int and 1 <= row <= MAX_ROW and 1 <= col <= MAX_COL,
+                "INVALID_SPREADSHEET", "Attachment coordinates are outside the sheet")
+        require(kind in ATTACHMENT_KINDS, "INVALID_SPREADSHEET", "Unsupported attachment kind")
+        text = payload if isinstance(payload, str) else encoded(payload)
+        payload_bytes = len(text.encode("utf-8"))
+        require(payload_bytes <= MAX_ATTACHMENT_PAYLOAD_BYTES,
+                "LIMIT", f"Cell attachment payload exceeds {MAX_ATTACHMENT_PAYLOAD_BYTES // 1024} KiB")
+        require(self._attachment_count < MAX_ATTACHMENTS_PER_WORKBOOK,
+                "LIMIT", f"Workbook cell attachments exceed {MAX_ATTACHMENTS_PER_WORKBOOK:,}")
+        require(self._attachment_bytes + payload_bytes <= MAX_ATTACHMENTS_TOTAL_BYTES,
+                "LIMIT", f"Workbook cell attachments exceed {MAX_ATTACHMENTS_TOTAL_BYTES // (1024 * 1024)} MiB")
+        self._attachment_count += 1
+        self._attachment_bytes += payload_bytes
+        self._pending_attachments.append((sheet, row, col, kind, text))
+        if len(self._pending_attachments) >= 1000:
+            self._flush_pending()
+
     def put_defined_names(self, records):
         """Store the import's defined-name records, once."""
         self._writable()
@@ -330,6 +406,7 @@ class ImportStage(StageReader):
         self._writable()
         try:
             self._strings.flush()
+            self._flush_pending()
             fixed = scope_lines({}) if scope is None else list(scope)
             summary = {"scope": "workbook", "stage_id": self.stage_id(), "stage_digest": None, "sheets": [],
                        "stored_cells": self._count, "report": fixed+report.lines(), "scope_lines": fixed,

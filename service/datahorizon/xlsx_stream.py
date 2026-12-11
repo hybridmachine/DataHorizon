@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Protocol
 
 from .conversion_report import ConversionReport
-from .engine import EngineError, require
+from .engine import EngineError, encoded, require
 from .interchange import (CellPositions, normalise_part_names, MAX_EXPANDED, R, S, WHOLE_EXPORT_CACHES, SharedFormulas, XlsxCellContext, convert_xlsx_cell,
                           date_system, export_cell, export_report, mode, namespaces, package_parts, read_xml,
                           shared_strings_path, styles_path, uses_future_prefix, validate_sheet_names, workbook_report,
@@ -240,6 +240,14 @@ class _SpooledStrings:
 
     def __getitem__(self, index): return self.store.get(index)
 
+    def get_entry(self, index):
+        if not getattr(self.store, "has_runs", False):
+            return self.store.get(index), None
+        getter = getattr(self.store, "get_entry", None)
+        if getter is not None:
+            return getter(index)
+        return self.store.get(index), None
+
 
 class _Progress:
     """Stored cells read so far, and units of work (a cell read, or a deferred cell resolved) between checkpoints."""
@@ -291,7 +299,8 @@ def _deferred_copy(cell):
     return copy, size
 
 
-def _read_shared_strings(archive, path, budget, ns, store, checkpoint, features):
+def _read_shared_strings(archive, path, budget, ns, store, checkpoint, features, *, color_resolver=None, report=None):
+    from .xlsx_attachments import parse_xlsx_rich_text
     count = depth = 0
     for event, item in read_part(archive, path, budget, record_depth=2):
         if event == "start":
@@ -302,14 +311,18 @@ def _read_shared_strings(archive, path, budget, ns, store, checkpoint, features)
         if depth == 1:
             # Like the tree reader, every child of <sst> takes an index.
             require(count < LARGE_CELLS, "LIMIT", f"Shared strings exceed {LARGE_CELLS:,} entries")
-            store.put(count, xlsx_text(item, ns))
+            plain, rt = parse_xlsx_rich_text(item, ns, color_resolver, report=report)
+            try:
+                store.put(count, plain, runs=rt)
+            except TypeError:
+                store.put(count, plain)
             features.string(item)
             count += 1
             if count % BATCH == 0: checkpoint(0, "Reading shared strings")
     return count
 
 
-def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None):
+def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None, hl_collector=None):
     """Convert one worksheet's cells into the sink; every other element ending is passed to `features` and `geom_collector`."""
     from .geometry_interchange import feed_xlsx_end
     ns = context.ns
@@ -369,6 +382,7 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
             features.end(tags, item)
             if geom_collector is not None: feed_xlsx_end(tags, item, ns, geom_collector)
             if af_collector is not None: af_collector.end(tags, item)
+            if hl_collector is not None: hl_collector.end(tags, item)
             continue
         if depth == 2:
             if item.tag == row:
@@ -444,17 +458,34 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
         skipped = [(sheet.get("name", ""), kind) for sheet, kind in zip(every, kinds) if kind is not None]
         names = [s.get("name", "") for s in sheets]
         if names or not skipped: names = validate_sheet_names(names, LARGE_SHEETS)
-        shared_path = shared_strings_path(archive, relationships, ns)
-        string_features = StringFeatures(ns)
-        count = _read_shared_strings(archive, shared_path, budget, ns, sink.strings, checkpoint, string_features) if shared_path else 0
-        strings = _SpooledStrings(sink.strings, count)
         style_path = styles_path(archive, relationships, ns)
         if style_path in archive.namelist(): _admit_whole(archive, style_path, budget)
         styles = XlsxStyles(archive, style_path, ConversionReport(), ns, relationships=relationships, budget=budget)
         conversions = ConversionReport()
-        workbook_features(conversions, workbook, ns, archive.namelist(), string_features, skipped, import_geometry=True)
+        shared_path = shared_strings_path(archive, relationships, ns)
+        string_features = StringFeatures(ns)
+        count = (
+            _read_shared_strings(
+                archive, shared_path, budget, ns, sink.strings, checkpoint, string_features,
+                color_resolver=styles.colors, report=conversions,
+            )
+            if shared_path else 0
+        )
+        strings = _SpooledStrings(sink.strings, count)
+        workbook_features(conversions, workbook, ns, archive.namelist(), string_features, skipped,
+                          import_geometry=True, import_attachments=True)
+        from . import attachments as att_mod
+        from .xlsx_attachments import (
+            XlsxHyperlinkCollector,
+            read_sheet_attachment_rels,
+            read_sheet_comments,
+            read_xlsx_persons,
+            resolve_sheet_hyperlinks,
+        )
+        from .xlsx_features import Relationships
         from .xlsx_tables import (XlsxAutoFilterCollector, parse_xlsx_defined_names,
                                   read_xlsx_workbook_tables, visible_names_for_sheet)
+        persons = read_xlsx_persons(archive, relationships, ns, budget)
         ws_index_map = {orig_idx: pos for pos, orig_idx in enumerate(i for i, k in enumerate(kinds) if k is None)}
         defined_names, _ = parse_xlsx_defined_names(workbook, ns, names, ws_index_map, conversions)
         sheet_parts = [worksheet_path(mapping, sheet, ns) for sheet in sheets]
@@ -470,21 +501,98 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
         from .xlsx_charts import worksheet_drafts
         charts = Collector()
         chart_parts = ChartParts(collector=charts, sheet_names=names, checkpoint=lambda: checkpoint(progress.cells, "Reading charts"))
+        has_att_sink = hasattr(sink, "put_attachment")
+        wb_att_count = 0
+        wb_att_bytes = 0
         for position, (sheet, name, part) in enumerate(zip(sheets, names, sheet_parts)):
             checkpoint(progress.cells, "Reading sheet "+name)
             # One report per sheet, merged as the tree reader merges them; styles report into the open sheet.
             sheet_report = styles.report = ConversionReport()
             vis_names = visible_names_for_sheet(defined_names, position)
+            sheet_att_count = [0]
+            rt_over_cap = [0]
+
+            def _emit_rich_text(r, c, payload):
+                nonlocal wb_att_count, wb_att_bytes
+                if not has_att_sink:
+                    return
+                pjson = encoded(payload)
+                pbytes = len(pjson.encode("utf-8"))
+                if (
+                    sheet_att_count[0] >= att_mod.MAX_ATTACHMENTS_PER_SHEET
+                    or wb_att_count >= att_mod.MAX_ATTACHMENTS_PER_WORKBOOK
+                    or wb_att_bytes + pbytes > att_mod.MAX_ATTACHMENTS_TOTAL_BYTES
+                ):
+                    rt_over_cap[0] += 1
+                    return
+                sink.put_attachment(position, r, c, "rich_text", pjson)
+                sheet_att_count[0] += 1
+                wb_att_count += 1
+                wb_att_bytes += pbytes
+
             context = XlsxCellContext(mode=selected_mode, shared_strings=strings, styles=styles, date_system=system,
                                       sheet_names=names, sheet=name, report=sheet_report,
                                       shared_formulas=SharedFormulas(ns=ns, limit=SHARED_GROUPS, budget=SHARED_BYTES) if selected_mode != "values" else None,
                                       timezone_policy=policy, date_mode=selected_date_mode, ns=ns, seen=None,
-                                      defined_names=vis_names, sheet_tables=table_map)
-            features = SheetFeatures(ns, relationship_summary(archive, part, budget), import_geometry=True)
+                                      defined_names=vis_names, sheet_tables=table_map,
+                                      color_resolver=colors,
+                                      on_rich_text=_emit_rich_text)
+            features = SheetFeatures(ns, Relationships(), import_geometry=True, import_attachments=True)
             geom_collector = XlsxSheetGeometryCollector(name, colors, sheet_report, merge_budget=merge_budget, visibility=visibilities[position], styles=styles)
             af_collector = XlsxAutoFilterCollector(ns)
+            hl_collector = XlsxHyperlinkCollector(ns)
             sink.sheet(name)
-            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector)
+            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector, hl_collector)
+            if rt_over_cap[0]:
+                sheet_report.add("sheet.rich_text", "omitted", "Rich-text attachments exceed workbook/sheet limit",
+                                 sheet=name, count=rt_over_cap[0])
+            rel_info = read_sheet_attachment_rels(archive, part, budget, hl_collector.needed_rids)
+            features.relationships = Relationships(comments=1 if rel_info.has_comments else 0, unreadable=rel_info.unreadable)
+            hl_budget = max(0, min(att_mod.MAX_ATTACHMENTS_PER_SHEET - sheet_att_count[0], att_mod.MAX_ATTACHMENTS_PER_WORKBOOK - wb_att_count))
+            hyperlinks_by_coord = resolve_sheet_hyperlinks(
+                hl_collector, rel_info.hyperlink_rels, sheet=name, report=sheet_report, max_attachments=hl_budget,
+            )
+            if has_att_sink:
+                hl_over_bytes = 0
+                for (r, c), hl_payload in sorted(hyperlinks_by_coord.items()):
+                    pjson = encoded(hl_payload)
+                    pbytes = len(pjson.encode("utf-8"))
+                    if wb_att_bytes + pbytes > att_mod.MAX_ATTACHMENTS_TOTAL_BYTES:
+                        hl_over_bytes += 1
+                        continue
+                    sink.put_attachment(position, r, c, "hyperlink", pjson)
+                    sheet_att_count[0] += 1
+                    wb_att_count += 1
+                    wb_att_bytes += pbytes
+                if hl_over_bytes:
+                    sheet_report.add("sheet.hyperlink", "omitted", "Hyperlinks exceed workbook attachment byte limit",
+                                     sheet=name, count=hl_over_bytes)
+            features.hyperlinks_imported = True
+            features.rich_text_imported = True
+            if rel_info.has_comments:
+                cm_budget = max(0, min(att_mod.MAX_ATTACHMENTS_PER_SHEET - sheet_att_count[0], att_mod.MAX_ATTACHMENTS_PER_WORKBOOK - wb_att_count))
+                comments_by_coord, comments_ok, unreadable_cm = read_sheet_comments(
+                    archive, rel_info, persons, ns, budget, sheet=name, report=sheet_report, max_attachments=cm_budget,
+                )
+                if has_att_sink:
+                    cm_over_bytes = 0
+                    for (r, c), cm_payload in sorted(comments_by_coord.items()):
+                        pjson = encoded(cm_payload)
+                        pbytes = len(pjson.encode("utf-8"))
+                        if wb_att_bytes + pbytes > att_mod.MAX_ATTACHMENTS_TOTAL_BYTES:
+                            cm_over_bytes += 1
+                            continue
+                        sink.put_attachment(position, r, c, "comment", pjson)
+                        sheet_att_count[0] += 1
+                        wb_att_count += 1
+                        wb_att_bytes += pbytes
+                    if cm_over_bytes:
+                        sheet_report.add("sheet.comment", "omitted", "Comments exceed workbook attachment byte limit",
+                                         sheet=name, count=cm_over_bytes)
+                if comments_ok:
+                    features.comments_imported = True
+                else:
+                    features.relationships.comments = max(1, unreadable_cm)
             features.tab_colour_resolved = geom_collector.tab_color_resolved
             geom = geom_collector.finish()
             af = af_collector.finish(ns, sheet_report, name)
@@ -556,7 +664,8 @@ class _Expanded:
 
 
 def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, geom=None, *,
-                 auto_filter=None, table_rids=None, visible_names=None, table_map=None):
+                 auto_filter=None, table_rids=None, visible_names=None, table_map=None,
+                 sheet_index=1, att_writer=None, has_attachments=False, emit_att_part=None):
     """Write one worksheet part cell by cell; only a bounded buffer of XML text is held. `drawing` is the relationship
     id of the sheet's chart drawing, written after the cells as the bounded export writes it."""
     from .geometry_interchange import (xlsx_emit_merge_cells, xlsx_iter_row_meta,
@@ -581,7 +690,7 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
 
     expanded.charge(len(_DECLARATION))
     part.write(_DECLARATION)
-    emit(f'<worksheet xmlns="{S}" xmlns:r="{R}">' if (drawing or table_rids) else f'<worksheet xmlns="{S}">')
+    emit(f'<worksheet xmlns="{S}" xmlns:r="{R}">' if (drawing or table_rids or has_attachments) else f'<worksheet xmlns="{S}">')
     prefix = xlsx_sheet_prefix_xml(geom, style_table=context["styles"])
     if prefix: emit(prefix)
     from .styles import SheetStylesIndex
@@ -591,6 +700,8 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
     opened_data = False
     current = None
     empty_meta = 0
+    sheet_hyperlinks = []
+    sheet_comments = []
 
     def ensure_data():
         nonlocal opened_data
@@ -606,6 +717,12 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
             progress.checkpoint(progress.cells, "Writing sheet " + name)
 
     for cell in cells:
+        if "hyperlink" in cell:
+            sheet_hyperlinks.append((cell["row"], cell["col"], cell["hyperlink"]))
+        if "comment" in cell:
+            sheet_comments.append((cell["row"], cell["col"], cell["comment"]))
+        if cell.get("kind") == "blank" and not cell.get("style"):
+            continue
         progress.cell(name)
         eff_fmt = style_idx.effective(cell["row"], cell["col"], cell.get("style", {}))[0].get("format", "general") if style_idx else None
         cell = export_temporal_style(cell, effective_format=eff_fmt)
@@ -651,7 +768,13 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
     emit("</sheetData>" if opened_data else "<sheetData />")
     if auto_filter is not None: emit(xlsx_auto_filter_xml(auto_filter))
     xlsx_emit_merge_cells(emit, geom.get("merges"))
+    hl_el, legacy_rid = (
+        att_writer.finish_sheet(sheet_index, sheet_hyperlinks, sheet_comments, emit_part=emit_att_part)
+        if att_writer is not None else (None, None)
+    )
+    if hl_el is not None: emit(ET.tostring(hl_el, encoding="unicode"))
     if drawing: emit(f'<drawing r:id="{drawing}" />')
+    if legacy_rid: emit(f'<legacyDrawing r:id="{legacy_rid}" />')
     if table_rids: emit(xlsx_table_parts_xml(table_rids))
     emit("</worksheet>")
     flush()
@@ -692,6 +815,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     try:
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
+        sheet_has_att = getattr(sheets, "sheet_has_attachments", None)
         defined_names = export_cat.get("defined_names") or []
         sheet_tables_map = export_cat.get("sheet_tables") or {}
         auto_filters_map = export_cat.get("auto_filters") or {}
@@ -702,6 +826,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             geometries = [{} for _ in names]
         hidden_sheets = [(g.get("properties") or {}).get("visibility") == "hidden" for g in geometries]
         from .interchange import fold_name
+        from .xlsx_attachments import XlsxAttachmentsWriter
         from .xlsx_tables import xlsx_package_tables
         table_admission_map = {fold_name(t["name"]): {**t, "sheet": sname} for sname, tbls in sheet_tables_map.items() for t in tbls}
         wb_defined_set = {fold_name(d["name"]) for d in defined_names if d.get("scope_sheet") is None}
@@ -724,8 +849,16 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 table_parts, table_rids, table_overrides = xlsx_package_tables(tables_by_idx, chart_parts, overrides)
                 all_extra = list(chart_parts) + table_parts
                 all_overrides = list(overrides) + table_overrides
+                att_writer = XlsxAttachmentsWriter(all_extra)
                 for index, ((name, cells), geom) in enumerate(zip(sheets, geometries), 1):
                     vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())
+                    if sheet_has_att is not None:
+                        has_att = bool(sheet_has_att[index - 1])
+                    elif isinstance(cells, list):
+                        has_att = any("hyperlink" in c or "comment" in c for c in cells)
+                    else:
+                        has_att = True
+                    pending_att_parts = []
                     with archive.open(f"xl/worksheets/sheet{index}.xml", "w") as part:
                         checkpoint(progress.cells, "Writing sheet "+name)
                         _write_sheet(
@@ -734,10 +867,23 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                             table_rids=table_rids.get(index),
                             visible_names=vis_names,
                             table_map=table_admission_map,
+                            sheet_index=index,
+                            att_writer=att_writer,
+                            has_attachments=has_att,
+                            emit_att_part=lambda pname, pcontent: pending_att_parts.append((pname, pcontent)),
                         )
+                    for part_name, part_content in pending_att_parts:
+                        data = part_content if isinstance(part_content, bytes) else xml(part_content)
+                        expanded.charge(len(data))
+                        archive.writestr(part_name, data)
+                    pending_att_parts.clear()
+                att_parts, att_overrides, wb_rels, default_types = att_writer.finalize()
+                all_extra = all_extra + att_parts
+                all_overrides = all_overrides + att_overrides
                 checkpoint(progress.cells, "Writing workbook")
                 for part_name, root in package_parts(
                     names, all_extra, all_overrides, hidden_sheets=hidden_sheets, defined_names=defined_names,
+                    workbook_rels=wb_rels, default_types=default_types,
                 )+[("xl/styles.xml", stylesheet(context["styles"].styles, report=report))]:
                     data = xml(root)
                     expanded.charge(len(data))

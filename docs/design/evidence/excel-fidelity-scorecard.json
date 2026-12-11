@@ -495,74 +495,35 @@
     },
     "tests/fixtures/corpus/hyperlink-comment.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "comments",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "hyperlinks",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 2,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "comments",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "hyperlinks",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 2,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "comments",
-            "severity": "omitted"
-          },
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "hyperlinks",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 2,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -1213,7 +1174,7 @@
         "formula.data_table": 1,
         "formula.external_reference": 1,
         "formula.unsupported_function": 1,
-        "sheet.feature": 5,
+        "sheet.feature": 3,
         "sheet.geometry": 1,
         "workbook.feature": 2
       },
@@ -1223,14 +1184,14 @@
         "formula.data_table": 1,
         "formula.external_reference": 1,
         "formula.unsupported_function": 1,
-        "sheet.feature": 5,
+        "sheet.feature": 3,
         "sheet.geometry": 1,
         "workbook.feature": 2
       },
       "values": {
         "cell.missing_cache": 3,
         "cell.serial_date_converted": 1,
-        "sheet.feature": 5,
+        "sheet.feature": 3,
         "sheet.geometry": 1,
         "workbook.feature": 2
       }
@@ -1252,16 +1213,16 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 17,
-        "degraded": 10
+        "clean": 18,
+        "degraded": 9
       },
       "mixed": {
-        "clean": 17,
-        "degraded": 10
+        "clean": 18,
+        "degraded": 9
       },
       "values": {
-        "clean": 16,
-        "degraded": 11
+        "clean": 17,
+        "degraded": 10
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."

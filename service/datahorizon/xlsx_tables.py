@@ -1239,6 +1239,60 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
                     )
                 last_row, last_col = batch[-1][0], batch[-1][1]
 
+        # Rewrite internal location hyperlinks targeting disambiguated workbook-scoped defined names/tables.
+        from . import attachments as att_mod
+        if att_mod.has_table(workbook.db):
+            import json as _json
+            any_hl_updated = False
+            for sh_id in identities:
+                eff_bare = _effective_bare_map(sh_id)
+                if not eff_bare:
+                    continue
+                last_row, last_col = 0, 0
+                while True:
+                    workbook.check_operation()
+                    batch = workbook.db.execute(
+                        "SELECT row, col, payload FROM dh_cell_attachments "
+                        "WHERE sheet_id=? AND kind='hyperlink' AND (row>? OR (row=? AND col>?)) "
+                        "ORDER BY row, col LIMIT 1000",
+                        (sh_id, last_row, last_row, last_col),
+                    ).fetchall()
+                    if not batch:
+                        break
+                    hl_updates = []
+                    for r, c, raw_payload in batch:
+                        data = _json.loads(raw_payload)
+                        if data.get("target_kind") != "location":
+                            continue
+                        target = data.get("target", "")
+                        if "!" in target:
+                            continue
+                        mapped = eff_bare.get(_fold(target))
+                        if mapped is not None and mapped != target:
+                            require(
+                                len(mapped) <= att_mod.MAX_HYPERLINK_TARGET_CHARS,
+                                "INVALID_HYPERLINK",
+                                f"Renamed hyperlink target exceeds {att_mod.MAX_HYPERLINK_TARGET_CHARS} characters",
+                            )
+                            data["target"] = mapped
+                            text = encoded(data)
+                            require(
+                                len(text.encode("utf-8")) <= att_mod.MAX_ATTACHMENT_PAYLOAD_BYTES,
+                                "LIMIT",
+                                f"Renamed hyperlink payload exceeds {att_mod.MAX_ATTACHMENT_PAYLOAD_BYTES // 1024} KiB",
+                            )
+                            hl_updates.append((text, sh_id, r, c))
+                    if hl_updates:
+                        workbook.db.executemany(
+                            "UPDATE dh_cell_attachments SET payload=? "
+                            "WHERE sheet_id=? AND row=? AND col=? AND kind='hyperlink'",
+                            hl_updates,
+                        )
+                        any_hl_updated = True
+                    last_row, last_col = batch[-1][0], batch[-1][1]
+            if any_hl_updated:
+                att_mod.check_bounds(workbook.db)
+
     created_names = 0
     for item, final_name in pending_names:
         nid = str(uuid.uuid4())

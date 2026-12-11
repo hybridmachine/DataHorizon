@@ -355,11 +355,10 @@ class StreamingReaderTests(unittest.TestCase):
                     self.assertEqual(found[("sheet.feature", "comments")]["samples"], [{"sheet": "Data", "cell": None}])
                     self.assertEqual(found[("sheet.feature", "legacy_drawings")]["samples"], [{"sheet": "Other", "cell": None}])
                     for key in (("sheet.feature", "sparklines"), ("sheet.feature", "rich_values"),
-                                ("sheet.feature", "rich_text"), ("workbook.feature", "defined_names"),
-                                ("sheet.feature", "conditional_formatting"), ("sheet.feature", "data_validation"),
-                                ("sheet.feature", "hyperlinks")):
+                                ("workbook.feature", "defined_names"),
+                                ("sheet.feature", "conditional_formatting"), ("sheet.feature", "data_validation")):
                         self.assertIn(key, found)
-                    for imported in ("merged_cells", "frozen_panes", "row_heights", "hidden_rows_columns", "column_widths"):
+                    for imported in ("merged_cells", "frozen_panes", "row_heights", "hidden_rows_columns", "column_widths", "rich_text", "hyperlinks"):
                         self.assertNotIn(("sheet.feature", imported), found)
                     self.assertTrue(sink.geometries[0]["merges"])
                     self.assertEqual(sink.geometries[0]["presentation"]["frozen_rows"], 1)
@@ -373,7 +372,8 @@ class StreamingReaderTests(unittest.TestCase):
         data = workbook_bytes({"S": '<row r="1"><c r="A1"><v>1</v></c></row>'}, sheet_after={"S": '<hyperlinks><hyperlink ref="A1" r:id="r0"/></hyperlinks>'},
                               extra_parts={"xl/worksheets/_rels/sheet1.xml.rels": rels})
         _, report = self.stream(data)
-        self.assertEqual([(e["detail"], e["count"]) for e in report.entries()], [("hyperlinks", 1)])
+        # Hyperlink r0 is imported natively while streaming 120,000 .rels entries in bounded memory.
+        self.assertEqual(report.entries(), [])
 
     def test_application_defaults_and_custom_sizes_agree(self):
         rows = LIBREOFFICE_ROWS.replace('customHeight="false"', 'customHeight="true"', 1)
@@ -414,12 +414,12 @@ class StreamingReaderTests(unittest.TestCase):
         row = '<row r="1"><c r="A1"><v>1</v></c></row>'
         cases = {b"": None, b"<Relationships": "relationships_unreadable",
                  '<?xml version="1.0" encoding="ISO-8859-1"?><Relationships/>'.encode("latin-1"): "relationships_unreadable",
-                 rels.encode(): "comments"}
+                 rels.encode(): None}
         for payload, detail in cases.items():
             with self.subTest(payload=payload[:30]):
                 data = workbook_bytes({"S": row}, extra_parts={"xl/worksheets/_rels/sheet1.xml.rels": payload, "xl/comments1.xml": comments})
                 _, report = self.assert_agree(data)
-                self.assertEqual([(e["detail"], e["count"]) for e in report.entries()], [] if detail is None else [(detail, 5 if detail == "comments" else 1)])
+                self.assertEqual([(e["detail"], e["count"]) for e in report.entries()], [] if detail is None else [(detail, 1)])
         doctype = workbook_bytes({"S": row}, extra_parts={"xl/worksheets/_rels/sheet1.xml.rels": b'<!DOCTYPE r><Relationships/>'})
         self.assert_both_reject(doctype, "INVALID_SPREADSHEET")
 

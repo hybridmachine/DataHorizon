@@ -253,10 +253,10 @@ class StreamingReaderTests(unittest.TestCase):
                 # Rate collides with built-in RATE() (omitted = 1), while Two is imported.
                 self.assertEqual(found[('workbook.feature', 'defined_names')]['count'], 1)
                 for key in (('workbook.feature', 'embedded_objects'),
-                            ('sheet.feature', 'comments'), ('sheet.feature', 'hyperlinks'), ('sheet.feature', 'conditional_formatting'),
+                            ('sheet.feature', 'conditional_formatting'),
                             ('sheet.feature', 'outline')):
                     self.assertIn(key, found)
-                for imported in ('merged_cells', 'frozen_panes', 'column_widths', 'row_heights', 'hidden_rows_columns'):
+                for imported in ('merged_cells', 'frozen_panes', 'column_widths', 'row_heights', 'hidden_rows_columns', 'comments', 'hyperlinks'):
                     self.assertNotIn(('sheet.feature', imported), found)
                 self.assertNotIn(('workbook.feature', 'hidden_sheets'), found)
                 self.assertTrue(sink.geometries[0]['merges'])

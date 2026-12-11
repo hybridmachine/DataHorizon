@@ -333,7 +333,7 @@ class OdsFeatureReportTests(unittest.TestCase):
         result = self.preview(self.book())
         self.assertEqual(feature_counts(result),
                          {"merged_cells": 1, "column_widths": 1, "row_heights": 2, "hidden_rows_columns": 1+2, "outline": 1,
-                          "conditional_formatting": 2, "data_validation": 1, "hyperlinks": 1, "comments": 1,
+                          "conditional_formatting": 2, "data_validation": 1,
                           "auto_filter": 1, "sheet_protection": 1})
         (merged,) = [e for e in result["report_entries"] if e["detail"] == "merged_cells"]
         self.assertEqual(merged, {"category": "sheet.feature", "severity": "omitted", "detail": "merged_cells", "count": 1,

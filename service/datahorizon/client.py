@@ -954,9 +954,11 @@ class WorkbookClient:
             if preview.get("workbook_charts"): extra["charts"]=preview["workbook_charts"]
             if preview.get("workbook_names"): extra["defined_names"]=preview["workbook_names"]
             return self.apply("workbook_import",sheets=preview["workbook_sheets"],label="Import workbook",**extra)
-        # The selected sheet's charts are created in the same operation as its cells.
-        charts={"charts":preview["charts"]} if preview.get("charts") else {}
-        return self.apply("edit",sheet,cells=preview["cells"],label="Import spreadsheet",**charts)
+        # The selected sheet's charts and attachments are created in the same operation as its cells.
+        extra={}
+        if preview.get("charts"): extra["charts"]=preview["charts"]
+        if preview.get("attachments"): extra["attachments"]=preview["attachments"]
+        return self.apply("edit",sheet,cells=preview["cells"],label="Import spreadsheet",**extra)
 
     def apply(self, action, sheet="Sheet1", operation_id=None, *, request_timeout=REQUEST_SECONDS,
               progress=None, cancel_on_interrupt=False, **arguments):

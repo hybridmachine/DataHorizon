@@ -259,7 +259,7 @@ class XlsxFormulaReachInterchangeTests(unittest.TestCase):
             book.close()
 
     def test_streaming_xlsx_round_trip_and_stage_v5(self):
-        self.assertEqual(import_stage.VERSION, 5)
+        self.assertGreaterEqual(import_stage.VERSION, 5)
         raw = self._build_rich_xlsx()
         src_xlsx = self.dir / "rich.xlsx"
         src_xlsx.write_bytes(raw)

@@ -281,8 +281,16 @@ def openapi():
     chart_listing = {"type":"array","maxItems":64,"items":{"type":"object","required":["name","sheet","type"],"properties":{
         "name":{"type":"string"},"sheet":{"type":"string","description":"The imported sheet the chart is placed on"},"type":{"type":"string"}}},
         "description":"The charts the import creates, in file order (at most 64 per workbook; skipped charts are in the report)"}
+    imported_attachment = {"type":"object","required":["row","col","kind","payload"],"additionalProperties":False,"properties":{
+        "row":row,"col":col,"kind":{"type":"string","enum":["hyperlink","comment","rich_text"]},
+        "payload":{"oneOf":[{"$ref":"#/components/schemas/Hyperlink"},{"$ref":"#/components/schemas/CommentThread"},{"$ref":"#/components/schemas/RichText"}]}},
+        "description":"A cell attachment (hyperlink, comment, or rich_text) prepared from an imported spreadsheet"}
+    from .attachments import MAX_ATTACHMENTS_PER_SHEET
+    imported_attachments = {"type":"array","maxItems":MAX_CELLS,"items":imported_attachment}
+    workbook_imported_attachments = {"type":"array","maxItems":MAX_ATTACHMENTS_PER_SHEET,"items":imported_attachment}
     actions = {
-        "edit": (["cells"],{"sheet":sheet,"cells":{"type":"array","minItems":1,"maxItems":MAX_CELLS,"items":{"$ref":"#/components/schemas/CellEdit"}},
+        "edit": (["cells"],{"sheet":sheet,"cells":{"type":"array","minItems":0,"maxItems":MAX_CELLS,"items":{"$ref":"#/components/schemas/CellEdit"}},
+                  "attachments":{**imported_attachments,"description":"Reviewed cell attachments from a one-sheet preview's attachments, stored on this sheet in the same operation (one undo step, one rollback)"},
                   "charts":{**chart_records,"description":"Reviewed charts from a one-sheet preview's charts, created on this sheet after the cells in the same operation (one undo step, one rollback); every record's sheet is 0 and its sources are on this sheet"}},
                  {"cells":[{"row":1,"col":1,"source":"7"}]}),
         "paste": (["row","col","rows"],{"sheet":sheet,"row":row,"col":col,"origin_row":row,"origin_col":col,
@@ -296,7 +304,7 @@ def openapi():
         "replace_all": (["needle","replacement"],{"sheet":sheet,**rectangle,**search,"replacement":{"type":"string"}},
                         {"r1":1,"c1":1,"r2":3,"c2":1,"needle":"7","replacement":"9"}),
         "undo": ([],{},{}), "redo": ([],{},{}),
-        "workbook_import": ([],{"sheets":{"type":"array","minItems":1,"maxItems":64,"description":"Reviewed sheets from a bounded preparation, at most 10,000 cells in all","items":{"type":"object","required":["name","cells"],"properties":{"name":name,"cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"}},"geometry":{"$ref":"#/components/schemas/SheetGeometryImport"}}}},
+        "workbook_import": ([],{"sheets":{"type":"array","minItems":1,"maxItems":64,"description":"Reviewed sheets from a bounded preparation, at most 10,000 cells in all","items":{"type":"object","required":["name","cells"],"properties":{"name":name,"cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"}},"geometry":{"$ref":"#/components/schemas/SheetGeometryImport"},"attachments":workbook_imported_attachments}}},
             "charts":{**chart_records,"description":"Reviewed charts from a bounded preparation's workbook_charts, created on the imported sheets in the same operation; only with sheets (a stage holds its own)"},
             "defined_names":{"type":"array","maxItems":1024,"items":{"type":"object"},"description":"Reviewed defined-name records from a bounded preparation's workbook_names; only with sheets (a stage holds its own)"},
             "stage_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"A completed upload or source_path preparation's stage_id; a missing or released stage is JOB_NOT_FOUND (404) unless this operation_id already has a receipt"},
@@ -585,7 +593,8 @@ def openapi():
         "scope":{"type":"string","enum":["workbook"],"description":"Present for a whole-workbook preview"},
         "sheet":{"type":"string","description":"The selected sheet (selection scope)"},"sheets":{"type":"array","items":{"type":"string"},"description":"Every sheet name in the package (selection scope)"},
         "cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"},"description":"Reviewed edits for one managed edit (selection scope)"},
-        "workbook_sheets":{"type":"array","items":{"type":"object","required":["name","cells"],"properties":{"name":name,"cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"}},"geometry":{"$ref":"#/components/schemas/SheetGeometryImport"}}},
+        "attachments":{**imported_attachments,"description":"Reviewed cell attachments shifted by row and col for edit's attachments (selection scope)"},
+        "workbook_sheets":{"type":"array","items":{"type":"object","required":["name","cells"],"properties":{"name":name,"cells":{"type":"array","items":{"$ref":"#/components/schemas/CellEdit"}},"geometry":{"$ref":"#/components/schemas/SheetGeometryImport"},"attachments":workbook_imported_attachments}},
                            "description":"Reviewed sheets for workbook_import (workbook scope)"},
         "charts":{"anyOf":[chart_listing,chart_records],"description":"Workbook scope: the charts workbook_charts holds, listed. Selection scope: the selected worksheet's reviewed chart records, rebased to sheet 0 and shifted by row and col, for edit's charts"},
         "workbook_charts":{**chart_records,"description":"Reviewed charts for workbook_import's charts (workbook scope)"},

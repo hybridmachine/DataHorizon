@@ -187,10 +187,7 @@
     "saved_on": "2026-11-11",
     "sha256": "a23a6941f246b99b6756b159c842cb3aa012e664f688f0a2259e883229da23da",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "comments",
-      "hyperlinks"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [

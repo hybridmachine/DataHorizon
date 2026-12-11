@@ -131,11 +131,12 @@ def _repeats(item, name):
 
 class OdsSheetFeatures:
     """Counts the unimported features of one table:table as its elements end, then reports them."""
-    def __init__(self, layout, mapped=frozenset(), pane=None, charts=None, *, import_geometry=False, tab_color_state=None):
+    def __init__(self, layout, mapped=frozenset(), pane=None, charts=None, *, import_geometry=False, tab_color_state=None, import_attachments=False):
         """`charts` is the set of frames the chart reading has found to be charts (ods_charts.SheetFrames.charts); a
         frame in it is not a drawing left out, and is removed from it as it is met."""
         self.layout, self.mapped, self.pane = layout, mapped, pane
         self.import_geometry = import_geometry
+        self.import_attachments = import_attachments
         self.tab_color_state = tab_color_state  # "resolved", "invalid", or None
         self.charts = set() if charts is None else charts
         self.counts, self.widths = {}, {}  # widths: by layout width, so at most MAX_LAYOUT_STYLES+1 keys
@@ -198,6 +199,8 @@ class OdsSheetFeatures:
         for feature, count in extra: self.add(feature, count)
         saturated = {"data_validation"} if self.validations.saturated else set()
         for feature in SHEET_FEATURES:
+            if self.import_attachments and feature in ("hyperlinks", "comments", "rich_text"):
+                continue
             if self.import_geometry:
                 if feature in IMPORTED_SHEET_GEOMETRY: continue
                 if feature == "tab_colour" and self.tab_color_state == "resolved": continue

@@ -402,14 +402,17 @@ class FeatureReportTests(unittest.TestCase):
     def test_each_unimported_worksheet_element_is_reported_by_name(self):
         data = workbook_bytes({"Sheet1": FEATURE_ROWS}, sheet_before={"Sheet1": FEATURE_SHEET_BEFORE},
                               sheet_after={"Sheet1": FEATURE_SHEET_AFTER})
-        found = features(self.preview(data))
+        result = self.preview(data)
+        found = features(result)
         self.assertEqual(found["merged_cells"], sheet_entry("merged_cells", 2))
         self.assertEqual(found["conditional_formatting"], sheet_entry("conditional_formatting", 3))
         self.assertEqual(found["data_validation"], sheet_entry("data_validation", 2))
-        self.assertEqual(found["hyperlinks"], sheet_entry("hyperlinks", 1))
+        # Hyperlink is imported natively on selection scope.
+        self.assertNotIn("hyperlinks", found)
+        self.assertEqual(result["attachments"][0]["kind"], "hyperlink")
         # Columns, not <col> ranges: A, and C through E.
         self.assertEqual(found["column_widths"], sheet_entry("column_widths", 4))
-        self.assertEqual(set(found), {"merged_cells", "conditional_formatting", "data_validation", "hyperlinks", "column_widths"})
+        self.assertEqual(set(found), {"merged_cells", "conditional_formatting", "data_validation", "column_widths"})
 
     def test_the_free_text_feature_line_is_replaced_by_entries(self):
         data = workbook_bytes({"Sheet1": FEATURE_ROWS}, sheet_after={"Sheet1": FEATURE_SHEET_AFTER})
@@ -417,7 +420,7 @@ class FeatureReportTests(unittest.TestCase):
         self.assertFalse(any(line.startswith("Worksheet features outside cell inputs") for line in result["report"]))
         self.assertFalse(any("advanced package parts" in line for line in result["report"]))
         self.assertIn("2 items: merged_cells (omitted); first at Sheet1", result["report"])
-        self.assertEqual(result["totals"]["omitted"], 2+3+2+1)
+        self.assertEqual(result["totals"]["omitted"], 2+3+2)
 
     def test_a_workbook_with_default_settings_reports_no_features(self):
         data = default_book({"Sheet1": FEATURE_ROWS}, workbook_after_sheets="<definedNames/>",
@@ -454,8 +457,11 @@ class FeatureReportTests(unittest.TestCase):
     def test_cell_level_features_are_counted(self):
         rows = ('<row r="1"><c r="A1" vm="1" t="e"><v>#VALUE!</v></c><c r="B1" ph="1" t="inlineStr"><is><t>x</t></is></c>'
                 '<c r="C1" t="inlineStr"><is><r><rPr><b/></rPr><t>bold</t></r><r><t> plain</t></r></is></c></row>')
-        found = features(self.preview(workbook_bytes({"Sheet1": rows})))
-        self.assertEqual({detail: entry["count"] for detail, entry in found.items()}, {"rich_values": 1, "phonetic": 1, "rich_text": 1})
+        result = self.preview(workbook_bytes({"Sheet1": rows}))
+        found = features(result)
+        # Rich text is imported natively; rich_values and phonetic remain omitted.
+        self.assertEqual({detail: entry["count"] for detail, entry in found.items()}, {"rich_values": 1, "phonetic": 1})
+        self.assertEqual([a["kind"] for a in result["attachments"]], ["rich_text"])
 
     def test_extension_list_features_are_named_and_others_are_extensions(self):
         x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
@@ -525,7 +531,11 @@ class FeatureReportTests(unittest.TestCase):
         data = workbook_bytes({"One": FEATURE_ROWS, "Two": FEATURE_ROWS, "Three": ""}, sheet_after={"One": after, "Two": after},
                               workbook_after_sheets='<definedNames><definedName name="X">1</definedName></definedNames>')
         result = self.preview(data, scope="workbook")
-        self.assertEqual(features(result)["hyperlinks"], sheet_entry("hyperlinks", 2, "One", "Two"))
+        # Hyperlink without a target/location is omitted under sheet.hyperlink (not sheet.feature).
+        hl_omitted = [e for e in result["report_entries"] if e["category"] == "sheet.hyperlink" and e["severity"] == "omitted"]
+        self.assertEqual(len(hl_omitted), 1)
+        self.assertEqual(hl_omitted[0]["count"], 2)
+        self.assertEqual(hl_omitted[0]["samples"], [{"sheet": "One", "cell": "A1"}, {"sheet": "Two", "cell": "A1"}])
         self.assertNotIn("merged_cells", features(result))
         self.assertEqual(result["workbook_sheets"][0]["geometry"]["merges"], [[1, 1, 1, 2]])
         self.assertEqual(result["workbook_sheets"][1]["geometry"]["merges"], [[1, 1, 1, 2]])
@@ -534,7 +544,9 @@ class FeatureReportTests(unittest.TestCase):
         # A selection reports only its own sheet's features (including merges and defined_names, which selection scope omits).
         selection = self.preview(data, sheet_index=2)
         self.assertEqual(features(selection)["merged_cells"], sheet_entry("merged_cells", 1, "Two"))
-        self.assertEqual(features(selection)["hyperlinks"], sheet_entry("hyperlinks", 1, "Two"))
+        sel_hl = [e for e in selection["report_entries"] if e["category"] == "sheet.hyperlink" and e["severity"] == "omitted"]
+        self.assertEqual(sel_hl[0]["count"], 1)
+        self.assertEqual(sel_hl[0]["samples"], [{"sheet": "Two", "cell": "A1"}])
         self.assertEqual(features(selection, "workbook.feature")["defined_names"]["count"], 1)
 
 
@@ -660,7 +672,9 @@ class ApplicationDefaultTests(unittest.TestCase):
                     + "</commentList></comments>")
         with_part = workbook_bytes({"Sheet1": FEATURE_ROWS}, extra_parts={"xl/worksheets/_rels/sheet1.xml.rels": rels, "xl/comments1.xml": comments})
         without = workbook_bytes({"Sheet1": FEATURE_ROWS}, extra_parts={"xl/worksheets/_rels/sheet1.xml.rels": rels})
-        self.assertEqual(features(self.preview(with_part))["comments"]["count"], 3)
+        res_with = self.preview(with_part)
+        self.assertNotIn("comments", features(res_with))
+        self.assertEqual(len([a for a in res_with["attachments"] if a["kind"] == "comment"]), 3)
         self.assertEqual(features(self.preview(without))["comments"]["count"], 1)
 
     def test_an_unusual_sheet_relationship_part_never_rejects_valid_cells(self):
