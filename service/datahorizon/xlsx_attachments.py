@@ -7,6 +7,8 @@ import posixpath
 import re
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
+import zlib
 
 from . import attachments
 from .engine import EngineError, MAX_COLS, MAX_ROWS, encoded, require
@@ -94,12 +96,12 @@ def _normalize_xlsx_timestamp(raw):
             dt = datetime.fromisoformat(text[:-1] + "+00:00")
         else:
             dt = datetime.fromisoformat(text)
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        dt = dt.astimezone(timezone.utc)
     if dt.microsecond:
         return dt.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0") + "Z"
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -126,16 +128,19 @@ def _forbidden_budgeted(archive, path, budget):
     """Scan a part in chunks under `budget` for NUL bytes, DTDs, or entity declarations."""
     from .xlsx_stream import CHUNK, _FORBIDDEN, _OVERLAP
     tail = b""
-    with archive.open(path) as stream:
-        while chunk := stream.read(CHUNK):
-            if budget is not None:
-                budget.charge(len(chunk))
-            if b"\0" in chunk:
-                return True
-            window = (tail + chunk).upper()
-            if any(marker in window for marker in _FORBIDDEN):
-                return True
-            tail = window[-_OVERLAP:]
+    try:
+        with archive.open(path) as stream:
+            while chunk := stream.read(CHUNK):
+                if budget is not None:
+                    budget.charge(len(chunk))
+                if b"\0" in chunk:
+                    return True
+                window = (tail + chunk).upper()
+                if any(marker in window for marker in _FORBIDDEN):
+                    return True
+                tail = window[-_OVERLAP:]
+    except (KeyError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
+        return False
     return False
 
 
@@ -492,6 +497,8 @@ def resolve_sheet_hyperlinks(collector, hyperlink_rels, *, sheet, report, max_at
         return results
 
     over_cap = 0
+    total_visits = 0
+    max_visits = max(max_attachments * 2, 1)
     for ref, rid, location, display, tooltip in collector.raw_entries:
         rect = _parse_a1_rect(ref)
         if rect is None:
@@ -565,19 +572,23 @@ def resolve_sheet_hyperlinks(collector, hyperlink_rels, *, sheet, report, max_at
             continue
 
         span_cells = (r2 - r1 + 1) * (c2 - c1 + 1)
-        if len(results) >= max_attachments:
+        if len(results) >= max_attachments or total_visits >= max_visits:
             over_cap += span_cells
             continue
         placed_or_updated = 0
         capped = False
         for r in range(r1, r2 + 1):
             for c in range(c1, c2 + 1):
+                if total_visits >= max_visits:
+                    capped = True
+                    break
                 coord = (r, c)
                 if coord not in results and len(results) >= max_attachments:
                     capped = True
                     break
                 results[coord] = validated
                 placed_or_updated += 1
+                total_visits += 1
             if capped:
                 break
         if capped:
@@ -763,13 +774,13 @@ def read_sheet_comments(archive, rel_info, persons, ns, budget, *, sheet, report
                 if not (1 <= row <= MAX_ROWS and 1 <= col <= MAX_COLS):
                     continue
                 coord = (row, col)
-                threaded_coords.add(coord)
                 bucket = threaded_groups.get(coord)
                 if bucket is None:
                     if len(threaded_groups) >= max_attachments:
                         over_cap += 1
                         continue
                     bucket = threaded_groups[coord] = []
+                    threaded_coords.add(coord)
                 if len(bucket) >= attachments.MAX_COMMENT_ENTRIES:
                     truncated_entries_count += 1
                     continue

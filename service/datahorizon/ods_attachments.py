@@ -56,12 +56,12 @@ def _normalize_ods_timestamp(raw):
             dt = datetime.fromisoformat(text[:-1] + "+00:00")
         else:
             dt = datetime.fromisoformat(text)
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        dt = dt.astimezone(timezone.utc)
     if dt.microsecond:
         return dt.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0") + "Z"
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -502,6 +502,8 @@ def _extract_ods_hyperlink(cell, *, report=None, sheet=None, cell_addr=None, cou
                         count=count,
                     )
                 continue
+            if tkind == "location":
+                tkind = "file"
             candidate = {"target": href, "target_kind": tkind}
         if title:
             clean_tip = _C0_ANY_RE.sub("", title)[: attachments.MAX_HYPERLINK_TOOLTIP_CHARS]

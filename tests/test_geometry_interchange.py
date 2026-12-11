@@ -388,7 +388,7 @@ class GeometryRoundTripTests(unittest.TestCase):
             st.sheet("S1")
             st.sheet_geometry(0, {"merges": [[1, 1, 2, 2]]})
             summary = st.finish(ConversionReport(), {})
-            self.assertEqual(STAGE_VERSION, 5)
+            self.assertEqual(STAGE_VERSION, 6)
             orig_digest = summary["stage_digest"]
         with sqlite3.connect(stage_path) as db:
             db.execute("UPDATE sheet_geometry SET payload=? WHERE sheet=0", (json.dumps({"merges": [[1, 1, 3, 3]]}),))

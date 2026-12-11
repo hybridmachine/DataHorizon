@@ -1268,6 +1268,55 @@ class AdversarialRegressionTests(unittest.TestCase):
             self.assertEqual(re_atts[(1, 1, "hyperlink")]["target"], "https://example.com/")
             self.assertEqual(re_atts[(1, 1, "comment")]["entries"][0]["text"], "Hi")
 
+    def test_overlapping_hyperlinks_extreme_timestamps_corrupt_zip_and_ods_relative_file(self):
+        # 1. Overlapping multi-cell <hyperlink> ranges must stay O(max_attachments), never quadratic/4B loop.
+        links_xml = "<hyperlinks>" + "".join(
+            '<hyperlink ref="A1:Z500" location="Sheet1!A1"/>' for _ in range(500)
+        ) + "</hyperlinks>"
+        data = workbook_bytes(
+            {"Sheet1": '<row r="1"><c r="A1"><v>1</v></c></row>'},
+            sheet_after={"Sheet1": links_xml},
+        )
+        t0 = time.monotonic()
+        prev = xlsx_preview({"file_base64": b64(data), "scope": "selection"})
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertLessEqual(len(prev["attachments"]), 10_000)
+        self.assertTrue(any(e["category"] == "sheet.hyperlink" and e["severity"] == "omitted" for e in prev["report_entries"]))
+
+        # 2. Extreme-year timezone offsets must never raise OverflowError (XLSX & ODS).
+        from datahorizon.xlsx_attachments import _normalize_xlsx_timestamp, _forbidden_budgeted
+        from datahorizon.ods_attachments import _normalize_ods_timestamp
+        self.assertIsNone(_normalize_xlsx_timestamp("9999-12-31T23:00:00-05:00"))
+        self.assertIsNone(_normalize_xlsx_timestamp("0001-01-01T00:00:00+05:00"))
+        self.assertIsNone(_normalize_ods_timestamp("9999-12-31T23:00:00-05:00"))
+        self.assertIsNone(_normalize_ods_timestamp("0001-01-01T00:00:00+05:00"))
+
+        # 3. _forbidden_budgeted must catch corrupt ZIP deflate errors cleanly without crashing 500.
+        class _BadArchive:
+            def open(self, path):
+                raise zipfile.BadZipFile("corrupt deflate stream")
+
+        self.assertFalse(_forbidden_budgeted(_BadArchive(), "xl/comments1.xml", None))
+
+        # 4. ODS non-# bare relative filename xlink:href classifies as target_kind="file".
+        ods_content = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+            ' xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"'
+            ' xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+            ' xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3">'
+            '<office:body><office:spreadsheet><table:table table:name="Sheet1">'
+            '<table:table-row><table:table-cell office:value-type="string">'
+            '<text:p><text:a xlink:href="report.pdf">Report</text:a></text:p>'
+            '</table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>'
+        )
+        ods_raw = ods_builder.workbook_bytes({}, content=ods_content)
+        ods_prev = ods_preview({"file_base64": b64(ods_raw), "scope": "workbook"})
+        ods_atts = ods_prev["workbook_sheets"][0]["attachments"]
+        self.assertEqual(len(ods_atts), 1)
+        self.assertEqual(ods_atts[0]["payload"]["target"], "report.pdf")
+        self.assertEqual(ods_atts[0]["payload"]["target_kind"], "file")
+
 
 if __name__ == "__main__":
     unittest.main()
