@@ -102,7 +102,7 @@ class FormatV8Tests(unittest.TestCase):
 
     def test_v9_is_rejected_on_open(self):
         self.new_book().close()
-        self.raw("UPDATE dh_meta SET format_version=14")
+        self.raw("UPDATE dh_meta SET format_version=15")
         with self.assertRaises(EngineError) as raised:
             Workbook(self.path)
         self.assertEqual(raised.exception.body["code"], "FORMAT_VERSION")

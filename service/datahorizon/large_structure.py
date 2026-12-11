@@ -58,7 +58,7 @@ class Plan:
         return "sheet_id=?", (self.target,)
 
     def check_grid(self, db):
-        from . import geometry, sheet_tables
+        from . import attachments, geometry, sheet_tables
         if self.axis:
             if not self.delete:
                 maximum = MAX_ROWS if self.axis == "row" else MAX_COLS
@@ -69,6 +69,7 @@ class Plan:
                 require(overflow is None, "GRID_OVERFLOW", "Insertion would discard stored cells beyond the grid edge")
             geometry.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
             sheet_tables.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
+            attachments.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
         elif self.delete:
             geometry.check_sheet_delete(db, self.target)
 
@@ -189,12 +190,27 @@ def insertion_bytes(record):
 
 def clearly_ordinary(db, edit, where, args):
     """True when bounded counts alone prove the edit is far inside the ordinary limits."""
+    from . import attachments
     measure = "SELECT count(*),coalesce(sum(length(source)+length(style)),0) FROM (SELECT source,style FROM cells"
     cells, characters = db.execute(f"{measure} WHERE {where} LIMIT ?)", (*args, SMALL_CELLS + 1)).fetchone()
     if not edit.new_name:  # A copy rewrites only its own cells.
         clause, extra = ("", ()) if edit.axis else (" AND c.sheet_id<>?", (edit.target,))
         formulas, more = db.execute(f"{measure} c WHERE {FORMULA}{clause} LIMIT ?)", (*extra, SMALL_CELLS + 1)).fetchone()
         cells, characters = cells + formulas, characters + more
+    if attachments.has_table(db):
+        att_count, att_chars = db.execute(
+            f"SELECT count(*),coalesce(sum(length(payload)),0) FROM (SELECT payload FROM dh_cell_attachments WHERE {where} LIMIT ?)",
+            (*args, SMALL_CELLS + 1),
+        ).fetchone()
+        cells += att_count
+        characters += att_chars
+        if not edit.new_name and edit.axis:
+            hl_count, hl_chars = db.execute(
+                "SELECT count(*),coalesce(sum(length(payload)),0) FROM (SELECT payload FROM dh_cell_attachments WHERE kind='hyperlink' AND sheet_id<>? LIMIT ?)",
+                (edit.target, SMALL_CELLS + 1),
+            ).fetchone()
+            cells += hl_count
+            characters += hl_chars
     return cells <= SMALL_CELLS and characters <= SMALL_CHARACTERS
 
 
@@ -214,6 +230,22 @@ def needs_large(book, request):
         where, args = edit.source_filter()
         if clearly_ordinary(book.db, edit, where, args):
             return False
+        from . import attachments
+        if attachments.has_table(book.db):
+            att_count, att_bytes = book.db.execute(
+                f"SELECT count(*), coalesce(sum(length(CAST(payload AS BLOB))), 0) "
+                f"FROM (SELECT payload FROM dh_cell_attachments WHERE {where} LIMIT ?)",
+                (*args, MAX_CELLS + 1),
+            ).fetchone()
+            if att_count > MAX_CELLS or att_bytes > ORDINARY_BYTES:
+                return True
+            if not edit.new_name and edit.axis:
+                hl_count = book.db.execute(
+                    "SELECT count(*) FROM (SELECT 1 FROM dh_cell_attachments WHERE kind='hyperlink' AND sheet_id<>? LIMIT ?)",
+                    (edit.target, MAX_CELLS + 1),
+                ).fetchone()[0]
+                if hl_count > MAX_CELLS:
+                    return True
         moved = {}
         size = 0
         for row, col, source, kind, style in book.db.execute(
@@ -405,12 +437,12 @@ class StagedEdit:
         edit = self.edit
         candidates = set(self.authored_before)
         for key in self.authored_before:
-            if key[0] not in ("table", "chart", "dh_object"):
+            if key[0] not in ("table", "chart", "dh_object", "dh_relational", "dh_attachment"):
                 destination = edit.destination(key, self.new_id)
                 if destination is not None:
                     candidates.add(destination)
         for key in candidates:
-            if key[0] in ("table", "chart", "dh_object"):
+            if key[0] in ("table", "chart", "dh_object", "dh_relational", "dh_attachment"):
                 continue
             old, new = self.stage_pair(key)
             if old is None and new is None:
@@ -448,9 +480,9 @@ class StagedEdit:
             self.transfer_pending()
             self.progress("updating_metadata")
             if edit.axis:
-                report.update(axis_metadata(book, edit.target, edit.axis, edit.start, edit.count, edit.delete))
+                report.update(axis_metadata(book, edit.target, edit.axis, edit.start, edit.count, edit.delete, large=True))
             elif edit.new_name:
-                table_renames = copy_metadata(book, edit.target, self.new_id, old_name=edit.name, new_name=edit.new_name)
+                table_renames = copy_metadata(book, edit.target, self.new_id, old_name=edit.name, new_name=edit.new_name, large=True)
                 if table_renames:
                     from .sheet_tables import rewrite_structured_refs
                     last_r, last_c = 0, 0
@@ -488,7 +520,7 @@ class StagedEdit:
         book = self.book
         with sql_deadline(self.db, book.deadline, cancel_event=book.cancel_event):
             for key, pair in book.changes.items():
-                if key[0] in ("table", "chart", "dh_object", "dh_relational"):
+                if key[0] in ("table", "chart", "dh_object", "dh_relational", "dh_attachment"):
                     continue
                 book.check_operation()
                 old, new = self.stage_pair(key)
@@ -500,12 +532,18 @@ class StagedEdit:
         return self.changed
 
 
-def axis_metadata(book, target, axis, start, count, delete):
-    from . import bindings, charts, geometry, names, sheet_tables, styles
+def axis_metadata(book, target, axis, start, count, delete, *, large=False):
+    from . import attachments, bindings, charts, geometry, names, sheet_tables, styles
     args = book, target, axis, start, count, delete
     geometry.adjust_structure(*args)
     styles.adjust_structure(*args)
     sheet_tables.adjust_structure(*args)
+    if attachments.has_table(book.db):
+        sheet_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (target,)).fetchone()[0]
+        if large:
+            attachments.shift_axis_large(book, target, sheet_name, axis, start, count, delete)
+        else:
+            attachments.shift_axis_bounded(book, target, sheet_name, axis, start, count, delete)
     broken_names = names.adjust_structure(*args)
     broken_bindings = sorted(bindings.adjust_structure(*args) + bindings.scoped_to_names(book, broken_names))
     broken_charts, over_limit_charts = charts.adjust_structure(*args)
@@ -525,11 +563,11 @@ def delete_metadata(book, target):
     ) if value}
 
 
-def copy_metadata(book, target, new_id, *, old_name=None, new_name=None):
+def copy_metadata(book, target, new_id, *, old_name=None, new_name=None, large=False):
     table_renames = {}
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version >= 3:
-        from . import geometry, names, sheet_tables, styles
+        from . import attachments, geometry, names, sheet_tables, styles
         book.db.execute(
             "INSERT INTO dh_objects SELECT namespace,id,?,payload FROM dh_objects"
             " WHERE sheet_id=? AND namespace IN ('presentation','list')", (new_id, target),
@@ -540,4 +578,9 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None):
         if old_name is not None and new_name is not None:
             names.duplicate_sheet(book, target, new_id, old_name, new_name, table_renames=table_renames)
         geometry.check_objects_budget(book.db)
+        if version >= attachments.FORMAT_VERSION and old_name is not None and new_name is not None:
+            if large:
+                attachments.duplicate_sheet_large(book, target, new_id, old_name, new_name)
+            else:
+                attachments.duplicate_sheet_bounded(book, target, new_id, old_name, new_name)
     return table_renames

@@ -130,7 +130,7 @@ def _is_static_1d_range(node) -> bool:
 
 
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
-_NON_CELL_CHANGE_KEYS = ("table", "chart", "dh_object", "dh_relational")
+_NON_CELL_CHANGE_KEYS = ("table", "chart", "dh_object", "dh_relational", "dh_attachment")
 
 
 class _LiteralError:
@@ -1033,6 +1033,16 @@ class Workbook(CellReader):
         if version < 13:
             self.db.execute("UPDATE dh_meta SET format_version=13")
 
+    def ensure_v14(self):
+        """Transactionally upgrade a writable workbook to native format 14 (cell attachments: hyperlinks, comments, rich text)."""
+        version = self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        if version < 13:
+            self.ensure_v13()
+        if version < 14:
+            from . import attachments
+            self.db.execute(attachments.SCHEMA)
+            self.db.execute("UPDATE dh_meta SET format_version=14")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1196,7 +1206,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1331,6 +1341,9 @@ class Workbook(CellReader):
             if meta[0][0]>=3:
                 require(db.execute("PRAGMA foreign_key_check(dh_objects)").fetchone() is None,
                         "INVALID_FORMAT","Native metadata contains orphaned sheet references",409)
+            if meta[0][0]>=14:
+                from . import attachments
+                attachments.validate_workbook(db,deadline)
 
     def data_version(self):
         return self.db.execute("PRAGMA data_version").fetchone()[0]
@@ -2328,6 +2341,8 @@ class Workbook(CellReader):
                         vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
                         if vp_styles is not None:
                             response["sheet_styles"] = vp_styles
+                    from . import attachments
+                    att_map = attachments.cell_attachments_in(self.db, sid, rows, c1, c2, read_deadline)
                     response_bytes = len(encoded(response).encode())
                     require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     for row, col, source, kind, style in self.range_cells(sid, rows, c1, c2, read_deadline):
@@ -2345,6 +2360,7 @@ class Workbook(CellReader):
                                 _apply_display(result, value, eff_style, has_default)
                         except FormulaError as error:
                             result.update(value=None, display=error.code, error=str(error), calculation="error")
+                        full_text_len = len(item["value"]) if item["kind"] == "text" else 0
                         if preview:
                             if len(source) > 128:
                                 result.update(source=source[:128], source_omitted=True)
@@ -2353,14 +2369,17 @@ class Workbook(CellReader):
                             for field in ("display", "error"):
                                 if field in result and len(result[field]) > 128:
                                     result[field] = result[field][:128] + "…"
+                        cell_atts = att_map.pop((row, col), None)
+                        if cell_atts:
+                            attachments.attach_to_cell(result, cell_atts, preview=preview, full_text_len=full_text_len)
                         response_bytes += len(encoded(result).encode()) + int(bool(cells))
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
                     allowed_rows = set(rows) if "rows" in args else None
                     spilled_map = dict(calc.spilled_cells)
+                    needs_sort = False
                     if spilled_map:
                         existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
-                        added_spills = False
                         for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(spilled_map.items()):
                             if sp_sheet != sid or not (c1 <= sp_col <= c2):
                                 continue
@@ -2401,18 +2420,46 @@ class Workbook(CellReader):
                                     if field in sp_entry and len(sp_entry[field]) > 128:
                                         sp_entry[field] = sp_entry[field][:128] + "…"
                             if existing_idx is not None:
+                                for att_k in ("hyperlink", "comment"):
+                                    if att_k in cells[existing_idx]:
+                                        sp_entry[att_k] = cells[existing_idx][att_k]
                                 old_size = len(encoded(cells[existing_idx]).encode())
                                 new_size = len(encoded(sp_entry).encode())
                                 response_bytes += new_size - old_size
                                 require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                                 cells[existing_idx] = sp_entry
                             else:
+                                sp_atts = att_map.pop((sp_row, sp_col), None)
+                                if sp_atts:
+                                    attachments.attach_to_cell(sp_entry, sp_atts, preview=preview, full_text_len=0)
                                 response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
                                 require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                                 cells.append(sp_entry)
-                                added_spills = True
-                        if added_spills:
-                            cells.sort(key=lambda c: (c["row"], c["col"]))
+                                needs_sort = True
+                    if att_map:
+                        for (att_row, att_col), cell_atts in sorted(att_map.items()):
+                            require(time.monotonic() <= read_deadline, "TIMEOUT", "Read exceeded its time budget")
+                            eff_style, has_default = style_idx.effective(att_row, att_col, {})
+                            blank_entry = {
+                                "row": att_row,
+                                "col": att_col,
+                                "source": "",
+                                "input_kind": "auto",
+                                "kind": "blank",
+                                "value": None,
+                                "display": "",
+                                "style": {},
+                                "calculation": "current",
+                            }
+                            if has_default:
+                                blank_entry["effective_style"] = eff_style
+                            if attachments.attach_to_cell(blank_entry, cell_atts, preview=preview, full_text_len=0):
+                                response_bytes += len(encoded(blank_entry).encode()) + int(bool(cells))
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells.append(blank_entry)
+                                needs_sort = True
+                    if needs_sort:
+                        cells.sort(key=lambda c: (c["row"], c["col"]))
                     if native:
                         response.update(self.native_catalog(charts=True, chart_sheet=sid))
                     return response
@@ -2480,6 +2527,8 @@ class Workbook(CellReader):
                         vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
                         if vp_styles is not None:
                             response["sheet_styles"] = vp_styles
+                    from . import attachments
+                    att_map = attachments.cell_attachments_in(self.db, sheet, rows, c1, c2, deadline)
                     response_bytes = len(encoded(response).encode())
                     require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                     worker_idle_now = (
@@ -2530,6 +2579,7 @@ class Workbook(CellReader):
                                 result.update(value=None, display='…', calculation='pending')
                             else:
                                 result.update(value=None, display=error.code, error=str(error), calculation="error")
+                        full_text_len = len(item["value"]) if item["kind"] == "text" else 0
                         if preview:
                             if len(source)>128:
                                 result.update(source=source[:128], source_omitted=True)
@@ -2538,6 +2588,9 @@ class Workbook(CellReader):
                             for field in ("display","error"):
                                 if field in result and len(result[field])>128:
                                     result[field]=result[field][:128]+"…"
+                        cell_atts = att_map.pop((row, col), None)
+                        if cell_atts:
+                            attachments.attach_to_cell(result, cell_atts, preview=preview, full_text_len=full_text_len)
                         response_bytes += len(encoded(result).encode()) + int(bool(cells))
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
@@ -2547,9 +2600,9 @@ class Workbook(CellReader):
                         spilled_map.update(self.session.spilled_in(sheet, r1, c1, r2, c2, allowed_rows=allowed_rows))
                     if used_calc and calc.spilled_cells:
                         spilled_map.update(calc.spilled_cells)
+                    needs_sort = False
                     if spilled_map:
                         existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
-                        added_spills = False
                         for (sp_sheet, sp_row, sp_col), (origin_key, sp_val) in sorted(spilled_map.items()):
                             if sp_sheet != sheet or not (c1 <= sp_col <= c2):
                                 continue
@@ -2590,18 +2643,46 @@ class Workbook(CellReader):
                                     if field in sp_entry and len(sp_entry[field]) > 128:
                                         sp_entry[field] = sp_entry[field][:128] + "…"
                             if existing_idx is not None:
+                                for att_k in ("hyperlink", "comment"):
+                                    if att_k in cells[existing_idx]:
+                                        sp_entry[att_k] = cells[existing_idx][att_k]
                                 old_size = len(encoded(cells[existing_idx]).encode())
                                 new_size = len(encoded(sp_entry).encode())
                                 response_bytes += new_size - old_size
                                 require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                                 cells[existing_idx] = sp_entry
                             else:
+                                sp_atts = att_map.pop((sp_row, sp_col), None)
+                                if sp_atts:
+                                    attachments.attach_to_cell(sp_entry, sp_atts, preview=preview, full_text_len=0)
                                 response_bytes += len(encoded(sp_entry).encode()) + int(bool(cells))
                                 require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                                 cells.append(sp_entry)
-                                added_spills = True
-                        if added_spills:
-                            cells.sort(key=lambda c: (c["row"], c["col"]))
+                                needs_sort = True
+                    if att_map:
+                        for (att_row, att_col), cell_atts in sorted(att_map.items()):
+                            require(time.monotonic() <= deadline, "TIMEOUT", "Read exceeded its time budget")
+                            eff_style, has_default = style_idx.effective(att_row, att_col, {})
+                            blank_entry = {
+                                "row": att_row,
+                                "col": att_col,
+                                "source": "",
+                                "input_kind": "auto",
+                                "kind": "blank",
+                                "value": None,
+                                "display": "",
+                                "style": {},
+                                "calculation": "current",
+                            }
+                            if has_default:
+                                blank_entry["effective_style"] = eff_style
+                            if attachments.attach_to_cell(blank_entry, cell_atts, preview=preview, full_text_len=0):
+                                response_bytes += len(encoded(blank_entry).encode()) + int(bool(cells))
+                                require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
+                                cells.append(blank_entry)
+                                needs_sort = True
+                    if needs_sort:
+                        cells.sort(key=lambda c: (c["row"], c["col"]))
                     # Register visible range only when this cached read actually encountered pending cells.
                     if is_cached and had_pending and self.worker is not None:
                         if "rows" in args:
@@ -3046,15 +3127,17 @@ class Workbook(CellReader):
             present={kind for kind,_ in objects(self.db)}
             from .charts import objects as chart_objects
             if chart_objects(self):present.add("chart")
-            from . import geometry, sheet_tables
+            from . import attachments, geometry, sheet_tables
             if geometry.workbook_merge_count(self.db):present.add("merge")
             if sheet_tables.tables(self.db):present.add("sheet_table")
             if sheet_tables.auto_filters(self.db):present.add("auto_filter")
+            if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone() is not None:
+                present.add("attachment")
             if present:
                 labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
                     ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells"),
-                    ("sheet_table","sheet tables"),("auto_filter","auto-filters")) if kind in present]
-                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter"))
+                    ("sheet_table","sheet tables"),("auto_filter","auto-filters"),("attachment","cell attachments")) if kind in present]
+                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter","attachment"))
                 listed=labels[0] if len(labels)==1 else ", ".join(labels[:-1])+" or "+labels[-1]
                 raise EngineError("DESTINATION_NOT_EMPTY",f"Whole-workbook import requires a destination without {listed}; create a new workbook")
             require(self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone() is None,"DESTINATION_NOT_EMPTY","Whole-workbook import requires an empty destination; create a new workbook")
@@ -3175,7 +3258,7 @@ class Workbook(CellReader):
         self.put(*key, item)
         self.structural_marks[key] = (origin or key) not in self.structure_touched
 
-    def apply_edit(self, sheet, edits, *, preserve_inputs=False, copied=False, check_merges=True):
+    def apply_edit(self, sheet, edits, *, preserve_inputs=False, copied=False, check_merges=True, attachment_mode="edit"):
         """copied: the edits paste cells read from the workbook, which may carry kind unmaintained."""
         require(isinstance(edits, list) and 0 < len(edits) <= MAX_CELLS, "LIMIT", "Provide 1 to 10,000 edits")
         coords = []
@@ -3189,9 +3272,82 @@ class Workbook(CellReader):
             from . import geometry
             geometry.check_cell_targets(self.db, sheet, coords)
         style_idx = sheet_styles_index(self.db, sheet)
+        from . import attachments
+        has_att = attachment_mode != "none" and attachments.has_sheet_attachments(self.db, sheet)
+        rich_text_cleared = 0
         for edit, (row, col) in zip(edits, coords):
+            before_raw = self.raw(sheet, row, col)
             default_style = style_idx.effective(row, col, {})[0] if style_idx else None
-            self.put(sheet, row, col, edited(self.raw(sheet, row, col), edit, preserve_inputs=preserve_inputs, copied=copied, default_style=default_style))
+            after_raw = edited(before_raw, edit, preserve_inputs=preserve_inputs, copied=copied, default_style=default_style)
+            self.put(sheet, row, col, after_raw)
+            if not has_att:
+                continue
+            if attachment_mode == "edit":
+                if edit.get("clear"):
+                    deleted = attachments.delete_for_cell(self, sheet, row, col, check_budget=False)
+                    if "rich_text" in deleted:
+                        rich_text_cleared += 1
+                elif edit.get("clear_input"):
+                    deleted = attachments.delete_for_cell(self, sheet, row, col, ("hyperlink", "rich_text"), check_budget=False)
+                    if "rich_text" in deleted:
+                        rich_text_cleared += 1
+                elif "source" in edit:
+                    before_typed = typed(before_raw) if before_raw is not None else None
+                    after_typed = typed(after_raw) if after_raw is not None else None
+                    after_is_text = after_typed is not None and after_typed["kind"] == "text"
+                    before_is_text = before_typed is not None and before_typed["kind"] == "text"
+                    if not after_is_text or not before_is_text or before_typed["value"] != after_typed["value"]:
+                        if attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False):
+                            rich_text_cleared += 1
+                elif edit.get("replace_style") and edit.get("style") == {}:
+                    if attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False):
+                        rich_text_cleared += 1
+            elif attachment_mode == "values":
+                if edit.get("clear_input") or "source" in edit:
+                    before_typed = typed(before_raw) if before_raw is not None else None
+                    after_typed = typed(after_raw) if after_raw is not None else None
+                    after_is_text = after_typed is not None and after_typed["kind"] == "text"
+                    before_is_text = before_typed is not None and before_typed["kind"] == "text"
+                    if not after_is_text or not before_is_text or before_typed["value"] != after_typed["value"]:
+                        if attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False):
+                            rich_text_cleared += 1
+        return rich_text_cleared
+
+    def _apply_paste_attachments(self, sheet, att_targets):
+        """Copy/overwrite cell attachments for paste(mode='all') or list_edit(mode='all')."""
+        from . import attachments
+        sheet_has_att = attachments.has_sheet_attachments(self.db, sheet)
+        any_incoming = any(
+            any(value.get(k) is not None for k in attachments.KINDS)
+            for _, _, value in att_targets
+        )
+        if not sheet_has_att and not any_incoming:
+            return
+        wrote_any = False
+        for row, col, value in att_targets:
+            raw_comment = value.get("comment")
+            if isinstance(raw_comment, dict) and raw_comment.get("comment_omitted"):
+                raise EngineError("INCOMPLETE_CLIPBOARD", "Use a full clipboard read, not a viewport comment preview")
+            for att_kind in attachments.KINDS:
+                raw_att = value.get(att_kind)
+                if raw_att is not None:
+                    if att_kind == "rich_text":
+                        dest_raw = self.raw(sheet, row, col)
+                        dest_typed = typed(dest_raw) if dest_raw is not None else None
+                        if dest_typed is not None and dest_typed["kind"] == "text":
+                            validated = attachments.validate_rich_text(raw_att, max_len=len(dest_typed["value"]))
+                            attachments.store(self, sheet, row, col, "rich_text", validated, check_budget=False)
+                            wrote_any = True
+                        elif sheet_has_att or wrote_any:
+                            attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False)
+                    else:
+                        validated = attachments.validate_attachment(att_kind, raw_att)
+                        attachments.store(self, sheet, row, col, att_kind, validated, check_budget=False)
+                        wrote_any = True
+                elif sheet_has_att or wrote_any:
+                    attachments.store(self, sheet, row, col, att_kind, None, check_budget=False)
+        if wrote_any:
+            attachments.check_bounds(self.db, sheet)
 
     def hook_dispatch(self,method,args):
         if method.startswith('table_'):
@@ -3376,7 +3532,7 @@ class Workbook(CellReader):
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
-                from . import geometry, relational
+                from . import attachments, geometry, relational
                 sheet_structural = isinstance(kind, str) and kind in (
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
@@ -3421,6 +3577,8 @@ class Workbook(CellReader):
                     reference_report=mutate_chart(self,request)
                 elif kind in geometry.ACTIONS:
                     reference_report=geometry.mutate(self,request)
+                elif kind in attachments.ACTIONS:
+                    reference_report=attachments.mutate(self,request)
                 elif kind == "sheet_styles_set":
                     from . import styles as sheet_styles_mod
                     reference_report=sheet_styles_mod.mutate(self,request)
@@ -3431,7 +3589,7 @@ class Workbook(CellReader):
                     reference_report=relational.mutate(self,request)
                 elif kind=='list_edit':
                     from .record_operations import edit
-                    edit(self,request)
+                    reference_report=edit(self,request) or {}
                 elif kind in ('list_declare','list_reconcile','list_forget'):
                     records.mutate(self,request)
                 elif kind in ('metadata_set','metadata_delete'):
@@ -3445,7 +3603,9 @@ class Workbook(CellReader):
                     else:
                         geometry.store_object(self,namespace,identity,identifier,None,require_v10=False)
                 elif kind == "edit":
-                    self.apply_edit(sheet, request.get("cells"))
+                    rt_cleared = self.apply_edit(sheet, request.get("cells"))
+                    if rt_cleared:
+                        reference_report["rich_text_cleared"] = rt_cleared
                     if "charts" in request:
                         # A one-sheet import's charts join the edit's operation: one undo step, one rollback.
                         from .import_charts import check_records, create
@@ -3468,12 +3628,15 @@ class Workbook(CellReader):
                         self, sheet, start_row, start_col, len(rows), max(1, paste_width), mode, request.get("merges"),
                     )
                     edits = []
+                    att_targets = []
                     for dr, values in enumerate(rows):
                         for dc, value in enumerate(values):
                             require(isinstance(value, dict), "INVALID_ARGUMENT", "Paste cells must be objects")
                             row, col = start_row + dr, start_col + dc
                             if active_rel_merges and geometry.is_covered_offset(active_rel_merges, dr, dc):
                                 continue
+                            if mode == "all":
+                                att_targets.append((row, col, value))
                             edit = {"row": row, "col": col}
                             require(mode != "all" or not value.get("source_omitted"), "INCOMPLETE_CLIPBOARD", "Use a full clipboard read, not a viewport source preview")
                             require(mode != "values" or not value.get("value_omitted"), "INCOMPLETE_CLIPBOARD", "Use calculated clipboard values, not viewport previews")
@@ -3519,7 +3682,12 @@ class Workbook(CellReader):
                             require_confirm=(mode == "formats"), confirm_discard=confirm_discard,
                         )
                     if edits:
-                        self.apply_edit(sheet, edits, preserve_inputs=mode=="all", copied=True, check_merges=False)
+                        att_mode = "values" if mode == "values" else "none"
+                        rt_cleared = self.apply_edit(sheet, edits, preserve_inputs=mode=="all", copied=True, check_merges=False, attachment_mode=att_mode)
+                        if rt_cleared:
+                            reference_report["rich_text_cleared"] = rt_cleared
+                    if mode == "all" and att_targets:
+                        self._apply_paste_attachments(sheet, att_targets)
                     if new_merges:
                         geometry.apply_new_merges(self, sheet, new_merges)
                 elif kind == "fill":
@@ -3528,8 +3696,13 @@ class Workbook(CellReader):
                     mode = request.get("mode", "copy")
                     require(mode in ("copy", "series", "down", "right"), "INVALID_ARGUMENT", "Fill mode must be copy, series, down or right")
                     merge_fill = geometry.plan_fill_merges(self.db, sheet, r1, c1, r2, c2, mode)
+                    has_att = attachments.has_sheet_attachments(self.db, sheet)
+                    wrote_att = False
                     if merge_fill is not None:
                         mh, mw, new_merges = merge_fill
+                        seed_atts = attachments.stored_for_cell(self, sheet, r1, c1) if has_att else {}
+                        seed_hl = seed_atts.get("hyperlink")
+                        seed_rt = seed_atts.get("rich_text")
                         for tr in range(r1, r2 + 1, mh):
                             for tc in range(c1, c2 + 1, mw):
                                 for r in range(tr, tr + mh):
@@ -3541,17 +3714,38 @@ class Workbook(CellReader):
                                             if item and typed(item)["kind"] == "formula":
                                                 item["source"] = copied_formula(item["source"], tr - r1, tc - c1)
                                             self.put(sheet, r, c, item)
+                                            if has_att:
+                                                if seed_hl is not None:
+                                                    attachments.store(self, sheet, r, c, "hyperlink", copy.deepcopy(seed_hl), check_budget=False)
+                                                    wrote_att = True
+                                                else:
+                                                    attachments.store(self, sheet, r, c, "hyperlink", None, check_budget=False)
+                                                if seed_rt is not None and item is not None and typed(item)["kind"] == "text":
+                                                    attachments.store(self, sheet, r, c, "rich_text", copy.deepcopy(seed_rt), check_budget=False)
+                                                    wrote_att = True
+                                                else:
+                                                    attachments.store(self, sheet, r, c, "rich_text", None, check_budget=False)
                                         else:
                                             self.put(sheet, r, c, None)
+                                            if has_att:
+                                                attachments.delete_for_cell(self, sheet, r, c, check_budget=False)
+                        if wrote_att:
+                            attachments.check_bounds(self.db, sheet)
                         geometry.apply_new_merges(self, sheet, new_merges)
                     else:
                         # Snapshot independent seeds before writing any destination.
                         seeds = {}
+                        seed_atts = {}
                         seed_bytes = 0
                         for row, col in ([(r1,c) for c in range(c1,c2+1)] if mode=="down" else
                                          [(r,c1) for r in range(r1,r2+1)] if mode=="right" else [(r1,c1)]):
                             seeds[row,col] = self.raw(sheet,row,col)
                             seed_bytes += len(encoded(seeds[row,col]).encode())
+                            if has_att:
+                                atts = attachments.stored_for_cell(self, sheet, row, col)
+                                if atts:
+                                    seed_atts[row,col] = atts
+                                    seed_bytes += len(encoded(atts).encode())
                             require(seed_bytes<=4*1024*1024,"LIMIT","Fill seeds exceed 4 MiB; select a smaller range")
                         if mode == "series":
                             seed = typed(source)
@@ -3574,6 +3768,23 @@ class Workbook(CellReader):
                                 elif item and typed(item)["kind"] == "formula":
                                     item["source"] = copied_formula(item["source"], row-seed_row, col-seed_col)
                                 self.put(sheet, row, col, item)
+                                if has_att and (row, col) != (seed_row, seed_col):
+                                    s_atts = seed_atts.get((seed_row, seed_col), {})
+                                    s_hl = s_atts.get("hyperlink")
+                                    s_rt = s_atts.get("rich_text")
+                                    if s_hl is not None:
+                                        attachments.store(self, sheet, row, col, "hyperlink", copy.deepcopy(s_hl), check_budget=False)
+                                        wrote_att = True
+                                    else:
+                                        attachments.store(self, sheet, row, col, "hyperlink", None, check_budget=False)
+                                    # Comments are NOT duplicated by fill (matching Excel).
+                                    if mode != "series" and s_rt is not None and item is not None and typed(item)["kind"] == "text":
+                                        attachments.store(self, sheet, row, col, "rich_text", copy.deepcopy(s_rt), check_budget=False)
+                                        wrote_att = True
+                                    else:
+                                        attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False)
+                        if wrote_att:
+                            attachments.check_bounds(self.db, sheet)
                 elif kind == "move":
                     require(request.get("mode", "all") == "all", "UNSUPPORTED_PASTE_MODE", "Cut supports full paste only; use Copy for special paste")
                     r1, c1, r2, c2 = rectangle(request)
@@ -3590,6 +3801,8 @@ class Workbook(CellReader):
                     needle = request["needle"]
                     needle_bytes, replacement_bytes = len(needle.encode()), len(replacement.encode())
                     replace_style_idx = sheet_styles_index(self.db, sheet) if request.get("field") == "display" else None
+                    has_att = attachments.has_sheet_attachments(self.db, sheet)
+                    rt_cleared = 0
                     for match in matches:
                         item = self.raw(sheet, match["row"], match["col"])
                         source = match["text"] if request.get("field") == "display" else item["source"]
@@ -3612,10 +3825,15 @@ class Workbook(CellReader):
                                 item["kind"] = "text"
                         item["source"] = replaced
                         self.put(sheet, match["row"], match["col"], item)
+                        if has_att and attachments.store(self, sheet, match["row"], match["col"], "rich_text", None, check_budget=False):
+                            rt_cleared += 1
+                    if rt_cleared:
+                        reference_report["rich_text_cleared"] = rt_cleared
                 elif kind in ("undo", "redo"):
                     stack = self.undo if kind == "undo" else self.redo
                     require(bool(stack), "NO_HISTORY", f"Nothing to {kind}")
                     entries=list(stack[-1][1].items())
+                    att_touched_sheets=set()
                     for key, (before, after) in (reversed(entries) if kind=='undo' else entries):
                         wanted, current = (before, after) if kind == "undo" else (after, before)
                         if key[0]=='table':
@@ -3651,9 +3869,17 @@ class Workbook(CellReader):
                             else:
                                 relational.store(self,rkind,wanted)
                             self._catalog_changed=True
+                        elif key[0]=='dh_attachment':
+                            _,sid,arow,acol,akind=key
+                            require(attachments.stored(self,sid,arow,acol,akind)==current,'HISTORY_CONFLICT','Undo attachment changed',409)
+                            attachments.store(self,sid,arow,acol,akind,wanted,check_budget=False)
+                            if wanted is not None:
+                                att_touched_sheets.add(sid)
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
                             self.put(*key, wanted)
+                    for att_sid in att_touched_sheets:
+                        attachments.check_bounds(self.db, att_sid)
                 elif kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"):
                     reference_report = self.change_structure(request)
                 elif kind == "workbook_import":
@@ -3804,11 +4030,22 @@ class Workbook(CellReader):
                 if upgraded:
                     self._close_temp_store(detach=True)
                 if repaired_issues is not None:self.relational_issues=repaired_issues
+                attachment_only = (
+                    (bool(self.changes) or kind in attachments.ACTIONS)
+                    and all(key[0] == "dh_attachment" for key in self.changes)
+                    and not structural
+                    and not self.table_record_keys
+                    and not self._catalog_changed
+                    and not self._hidden_rows_changed
+                    and not self.bulk_loaded
+                    and not upgraded
+                    and not emptied_distrust
+                )
                 if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys or self._catalog_changed:
                     self._total_formulas = None
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
-                else:
+                elif not attachment_only:
                     committed_cell_keys = [key for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS]
                     if self.bulk_loaded:
                         self._total_formulas = None
@@ -3835,7 +4072,7 @@ class Workbook(CellReader):
                     )
                     if cell_roots and self.store is not None:
                         self.mark(cell_roots)
-                if self.worker is not None:
+                if self.worker is not None and not attachment_only:
                     self.worker.wake()
                 if structural:
                     self.undo.clear()
@@ -3849,7 +4086,7 @@ class Workbook(CellReader):
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                 elif self.changes:
                     self.redo.clear()
-                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings'}.get(kind,kind.title()))
+                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**attachments.UNDO_LABELS}.get(kind,kind.title()))
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
@@ -3976,6 +4213,22 @@ class Workbook(CellReader):
             for row,col in sources:self.put(sheet,row,col,None)
             for (row,col),item in sources.items():self.put(sheet,row+dr,col+dc,item)
             for key,item in formulas.items():self.put(*key,item)
+            from . import attachments
+            if attachments.has_sheet_attachments(self.db, sheet):
+                src_atts = attachments.cell_attachments_in(self.db, sheet, range(r1, r2 + 1), c1, c2, self.deadline)
+                dest_r2, dest_c2 = dest_row + (r2 - r1), dest_col + (c2 - c1)
+                dest_atts = attachments.cell_attachments_in(self.db, sheet, range(dest_row, dest_r2 + 1), dest_col, dest_c2, self.deadline)
+                for (ar, ac), atts in src_atts.items():
+                    source_bytes += len(encoded(atts).encode())
+                    require(source_bytes <= 4 * 1024 * 1024, "LIMIT", "Cut source exceeds 4 MiB; select a smaller range")
+                clear_coords = set(src_atts) | set(dest_atts)
+                for ar, ac in sorted(clear_coords):
+                    attachments.delete_for_cell(self, sheet, ar, ac, check_budget=False)
+                for (ar, ac), atts in sorted(src_atts.items()):
+                    for akind, apayload in atts.items():
+                        attachments.store(self, sheet, ar + dr, ac + dc, akind, copy.deepcopy(apayload), check_budget=False)
+                if src_atts:
+                    attachments.check_bounds(self.db, sheet)
             from .charts import adjust_move
             adjust_move(self,sheet,rectangle,dest_row,dest_col)
             geometry.apply_move_merges(self,sheet,moving_merges,staying_merges,dr,dc)
@@ -4085,8 +4338,9 @@ class Workbook(CellReader):
                     formulas.append(((sheet,row,col),item))
             for key, item in formulas:
                 self.structural_put(key,item)
-            from . import names as names_mod
+            from . import attachments, names as names_mod
             names_mod.rename_sheet(self, target, old_name, new_name)
+            attachments.rewrite_location_rename(self, old_name, new_name)
         return unmaintained_report(marked)
 
     def change_structure(self, request):
@@ -4100,9 +4354,10 @@ class Workbook(CellReader):
         count = integer(request.get("count", 1), 1, maximum-start+1, "count")
         delete = request["action"].endswith("_delete")
         end = start+count-1
-        from . import geometry, sheet_tables
+        from . import attachments, geometry, sheet_tables
         geometry.preflight_axis_structure(self.db, target, axis, start, count, delete)
         sheet_tables.preflight_axis_structure(self.db, target, axis, start, count, delete)
+        attachments.preflight_axis_structure(self.db, target, axis, start, count, delete)
         moved, formulas, payload_bytes, warnings, locations, marked = {}, {}, 0, 0, [], []
         with sql_deadline(self.db, self.deadline):
             # Axis is selected internally. Stream sources so long cells cannot
@@ -4383,6 +4638,8 @@ class Workbook(CellReader):
                     rowmap={row:index for index,row in enumerate(selected)};colmap={col:index for index,col in enumerate(columns)}
                     size=len(encoded(result).encode())
                     list_style_idx=sheet_styles_index(self.db,sid)
+                    from . import attachments
+                    list_att_map=attachments.cell_attachments_in(self.db,sid,selected,left,right,read_deadline) if selected else {}
                     seen_stored={}
                     for row,col,source,kind,style in self.range_cells(sid,selected,left,right,read_deadline):
                         if col not in colmap:continue
@@ -4402,6 +4659,10 @@ class Workbook(CellReader):
                             eff_style=list_style_idx.effective(row,col,item["style"])[0]
                             cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":value,"style":item["style"],"display":display(value,eff_style),"calculation":"current"}
                             if isinstance(value,Temporal):cell["value_kind"]=value.kind
+                        cell_atts=list_att_map.pop((row,col),None)
+                        if cell_atts:
+                            att_text_len=len(item["value"]) if item["kind"]=="text" else 0
+                            attachments.attach_to_cell(cell,cell_atts,preview=False,full_text_len=att_text_len)
                         size+=len(encoded(cell).encode())
                         require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
                         matrix[rowmap[row]][colmap[col]]=cell
@@ -4419,10 +4680,22 @@ class Workbook(CellReader):
                             scalar_source="NULL" if sp_val is None else "TRUE" if sp_val is True else "FALSE" if sp_val is False else str(sp_val)
                             cell={"source":scalar_source,"input_kind":scalar_kind,"kind":scalar_kind,"value":sp_val,"style":sp_style,"display":display(sp_val,sp_eff),"calculation":"current"}
                             if isinstance(sp_val,Temporal):cell["value_kind"]=sp_val.kind
+                            sp_atts=list_att_map.pop((sp_row,sp_col),None)
+                            if sp_atts:
+                                attachments.attach_to_cell(cell,sp_atts,preview=False,full_text_len=0)
                             size+=len(encoded(cell).encode())
                             require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
                             matrix[rowmap[sp_row]][colmap[sp_col]]=cell
                             result["formulas_as_values"]+=1
+                    if list_att_map:
+                        for (ar,ac),cell_atts in sorted(list_att_map.items()):
+                            if ar not in rowmap or ac not in colmap:
+                                continue
+                            cell={"source":"","input_kind":"auto","kind":"blank","value":None,"style":{},"display":"","calculation":"current"}
+                            if attachments.attach_to_cell(cell,cell_atts,preview=False,full_text_len=0):
+                                size+=len(encoded(cell).encode())
+                                require(size<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB; narrow the scope")
+                                matrix[rowmap[ar]][colmap[ac]]=cell
                     require(time.monotonic()<=read_deadline,"TIMEOUT","List values exceeded their time budget")
                     require(len(encoded(result).encode())<=4*1024*1024,"READ_LIMIT","List values exceed 4 MiB")
                     return result

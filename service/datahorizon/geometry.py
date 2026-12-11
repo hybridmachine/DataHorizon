@@ -414,8 +414,12 @@ def _merge_cells(book, request):
         f"A workbook holds at most {MAX_MERGES_PER_WORKBOOK:,} merged ranges",
     )
 
+    from . import attachments
     covered_rows = []
     populated = []
+    populated_coords = set()
+    covered_att_coords = []
+    covered_att_seen = set()
     with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
         for row, col, source, kind, style in book.db.execute(
             "SELECT row, col, source, kind, style FROM cells "
@@ -434,6 +438,28 @@ def _merge_cells(book, request):
             )
             if source != "" or kind != "auto":
                 populated.append((row, col, source, kind))
+                populated_coords.add((row, col))
+        if attachments.has_table(book.db):
+            for row, col, att_kind in book.db.execute(
+                "SELECT row, col, kind FROM dh_cell_attachments "
+                "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+                "ORDER BY row, col, kind",
+                (sheet_id, r1, r2, c1, c2),
+            ):
+                book.check_operation()
+                if row == r1 and col == c1:
+                    continue
+                if (row, col) not in covered_att_seen:
+                    covered_att_seen.add((row, col))
+                    covered_att_coords.append((row, col))
+                    require(
+                        len(covered_att_coords) <= MAX_CELLS,
+                        "LIMIT",
+                        f"Merging would clear more than {MAX_CELLS:,} attached cells",
+                    )
+                if (row, col) not in populated_coords:
+                    populated.append((row, col, f"({att_kind})", "attachment"))
+                    populated_coords.add((row, col))
 
     if populated and not confirm_discard:
         samples = [
@@ -456,6 +482,8 @@ def _merge_cells(book, request):
 
     for row, col in covered_rows:
         book.put(sheet_id, row, col, None)
+    for row, col in covered_att_coords:
+        attachments.delete_for_cell(book, sheet_id, row, col)
 
     if center:
         anchor = book.raw(sheet_id, r1, c1)
@@ -654,12 +682,17 @@ def is_covered_offset(rel_merges, dr, dc):
 
 
 def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=False, confirm_discard=False):
-    """Ensure every stored non-anchor cell inside ``new_merges`` is cleared before merges are recorded."""
+    """Ensure every stored non-anchor cell and attachment inside ``new_merges`` is cleared before merges are recorded."""
     if not new_merges:
         return
+    from . import attachments
     covered = []
     populated = []
+    populated_coords = set()
+    covered_att_coords = []
+    covered_att_seen = set()
     with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
+        has_att = attachments.has_table(book.db)
         for r1, c1, r2, c2 in new_merges:
             for row, col, source, kind in book.db.execute(
                 "SELECT row, col, source, kind FROM cells "
@@ -673,6 +706,23 @@ def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=Fal
                 require(len(covered) <= MAX_CELLS, "LIMIT", f"Pasting merges would clear more than {MAX_CELLS:,} cells")
                 if source != "" or kind != "auto":
                     populated.append((row, col, source, kind))
+                    populated_coords.add((row, col))
+            if has_att:
+                for row, col, att_kind in book.db.execute(
+                    "SELECT row, col, kind FROM dh_cell_attachments "
+                    "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? ORDER BY row, col, kind",
+                    (sheet_id, r1, r2, c1, c2),
+                ):
+                    book.check_operation()
+                    if row == r1 and col == c1:
+                        continue
+                    if (row, col) not in covered_att_seen:
+                        covered_att_seen.add((row, col))
+                        covered_att_coords.append((row, col))
+                        require(len(covered_att_coords) <= MAX_CELLS, "LIMIT", f"Pasting merges would clear more than {MAX_CELLS:,} attached cells")
+                    if (row, col) not in populated_coords:
+                        populated.append((row, col, f"({att_kind})", "attachment"))
+                        populated_coords.add((row, col))
     if require_confirm and populated and not confirm_discard:
         samples = [
             {
@@ -693,6 +743,8 @@ def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=Fal
         )
     for row, col in covered:
         book.put(sheet_id, row, col, None)
+    for row, col in covered_att_coords:
+        attachments.delete_for_cell(book, sheet_id, row, col)
 
 
 def apply_new_merges(book, sheet_id, new_merges):
