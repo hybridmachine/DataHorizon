@@ -1097,6 +1097,14 @@ class Workbook(CellReader):
             self.db.execute(attachments.SCHEMA)
             self.db.execute("UPDATE dh_meta SET format_version=14")
 
+    def ensure_v15(self):
+        """Transactionally upgrade a writable workbook to native format 15 (data validation rules in dh_objects)."""
+        version = self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        if version < 14:
+            self.ensure_v14()
+        if version < 15:
+            self.db.execute("UPDATE dh_meta SET format_version=15")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1260,7 +1268,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1271,7 +1279,8 @@ class Workbook(CellReader):
             if meta[0][0]>=3:
                 from . import geometry
                 from .metadata import validate
-                row_limit = geometry.MAX_DH_OBJECTS_V10 if meta[0][0] >= 10 else geometry.MAX_DH_OBJECTS_V3
+                row_limit = geometry.MAX_DH_OBJECTS_V15 if meta[0][0] >= 15 else geometry.MAX_DH_OBJECTS_V10 if meta[0][0] >= 10 else geometry.MAX_DH_OBJECTS_V3
+                byte_limit = geometry.MAX_DH_OBJECTS_BYTES_V15 if meta[0][0] >= 15 else geometry.MAX_DH_OBJECTS_BYTES
                 record_count=record_cells=chart_count=merge_count=total_object_bytes=0;chart_ids=set()
                 def _reject_constant(token):
                     raise ValueError(f"Non-standard JSON constant: {token}")
@@ -1281,7 +1290,7 @@ class Workbook(CellReader):
                     require(payload_type=="text","INVALID_FORMAT","Native metadata payload must be Text",409)
                     require(raw_bytes<=1024*1024,"LIMIT","Native metadata payload exceeds 1 MiB")
                     total_object_bytes+=raw_bytes
-                    require(total_object_bytes<=geometry.MAX_DH_OBJECTS_BYTES,"LIMIT","Native metadata exceeds 16 MiB")
+                    require(total_object_bytes<=byte_limit,"LIMIT",f"Native metadata exceeds {byte_limit // (1024 * 1024)} MiB")
                     try:
                         value=json.loads(payload,parse_constant=_reject_constant)
                     except (ValueError,TypeError) as error:
@@ -1317,6 +1326,11 @@ class Workbook(CellReader):
                         from .sheet_tables import AUTO_FILTER_ID, validate_auto_filter
                         require(identifier==AUTO_FILTER_ID,"INVALID_FORMAT","Invalid AutoFilter identity",409)
                         validate_auto_filter(value)
+                    elif namespace=="data_validation":
+                        require(meta[0][0]>=15,"INVALID_FORMAT","Data validation requires native format 15",409)
+                        from . import validations
+                        require(identifier==validations.OBJECT_ID,"INVALID_FORMAT","Invalid data validation identity",409)
+                        validations.validate_sheet_payload(value)
                     else:
                         require(namespace=="records","INVALID_FORMAT","Unknown native metadata")
                         from .records import validate as validate_records
@@ -1329,6 +1343,9 @@ class Workbook(CellReader):
                 if meta[0][0] >= 13:
                     from .sheet_tables import validate_workbook_tables
                     validate_workbook_tables(db)
+                if meta[0][0] >= 15:
+                    from . import validations
+                    validations.validate_workbook(db)
             require(valid_uuid(meta[0][2]) and (not hasattr(self,"id") or meta[0][2] == self.id),
                     "INVALID_FORMAT","Invalid or changed workbook identity",409)
             positions = set()
@@ -3436,14 +3453,24 @@ class Workbook(CellReader):
             from . import geometry
             geometry.check_cell_targets(self.db, sheet, coords)
         style_idx = sheet_styles_index(self.db, sheet)
-        from . import attachments
+        from . import attachments, validations
         has_att = attachment_mode != "none" and attachments.has_sheet_attachments(self.db, sheet)
         rich_text_cleared = 0
+        clear_all_coords = []
+        exempt_coords = getattr(self, "_validation_exempt_coords", None)
         for edit, (row, col) in zip(edits, coords):
             before_raw = self.raw(sheet, row, col)
             default_style = style_idx.effective(row, col, {})[0] if style_idx else None
             after_raw = edited(before_raw, edit, preserve_inputs=preserve_inputs, copied=copied, default_style=default_style)
             self.put(sheet, row, col, after_raw)
+            if attachment_mode == "edit":
+                if edit.get("clear"):
+                    clear_all_coords.append((row, col))
+                    if exempt_coords is not None:
+                        exempt_coords.add((sheet, row, col))
+                elif edit.get("clear_input"):
+                    if exempt_coords is not None:
+                        exempt_coords.add((sheet, row, col))
             if not has_att:
                 continue
             if attachment_mode == "edit":
@@ -3475,6 +3502,8 @@ class Workbook(CellReader):
                     if not after_is_text or not before_is_text or before_typed["value"] != after_typed["value"]:
                         if attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False):
                             rich_text_cleared += 1
+        if clear_all_coords:
+            validations.clear_cells(self, sheet, clear_all_coords)
         return rich_text_cleared
 
     def _apply_paste_attachments(self, sheet, att_targets):
@@ -3672,6 +3701,7 @@ class Workbook(CellReader):
             self._hidden_rows_changed = False
             self._catalog_changed = False
             self._rehash = True
+            self._validation_exempt_coords = set()
             emptied_distrust = False
             cell_roots = []
             try:
@@ -3696,7 +3726,7 @@ class Workbook(CellReader):
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
-                from . import attachments, geometry, relational
+                from . import attachments, geometry, relational, validations
                 sheet_structural = isinstance(kind, str) and kind in (
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
@@ -3743,6 +3773,8 @@ class Workbook(CellReader):
                     reference_report=geometry.mutate(self,request)
                 elif kind in attachments.ACTIONS:
                     reference_report=attachments.mutate(self,request)
+                elif kind in validations.ACTIONS:
+                    reference_report=validations.mutate(self,request)
                 elif kind == "sheet_styles_set":
                     from . import styles as sheet_styles_mod
                     reference_report=sheet_styles_mod.mutate(self,request)
@@ -3884,6 +3916,8 @@ class Workbook(CellReader):
                             reference_report["rich_text_cleared"] = rt_cleared
                     if mode == "all" and att_targets:
                         self._apply_paste_attachments(sheet, att_targets)
+                    if mode == "all" and "validations" in request:
+                        validations.apply_paste_rules(self, sheet, start_row, start_col, len(rows), max(1, paste_width), request.get("validations"))
                     if new_merges:
                         geometry.apply_new_merges(self, sheet, new_merges)
                 elif kind == "fill":
@@ -3981,6 +4015,7 @@ class Workbook(CellReader):
                                         attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False)
                         if wrote_att:
                             attachments.check_bounds(self.db, sheet)
+                    validations.fill_range(self, sheet, r1, c1, r2, c2, mode)
                 elif kind == "move":
                     require(request.get("mode", "all") == "all", "UNSUPPORTED_PASTE_MODE", "Cut supports full paste only; use Copy for special paste")
                     r1, c1, r2, c2 = rectangle(request)
@@ -4046,17 +4081,20 @@ class Workbook(CellReader):
                             from . import sheet_tables
                             _,ns,sid,ident=key
                             require(geometry.stored_object(self,ns,sid,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            need_v15=ns==validations.NAMESPACE and wanted is not None
                             need_v13=ns in (sheet_tables.SHEET_TABLE_NAMESPACE,sheet_tables.AUTO_FILTER_NAMESPACE) and wanted is not None
                             need_v12=ns==SHEET_STYLES_NAMESPACE and sheet_styles_needs_v12(wanted)
                             need_v11=ns==SHEET_STYLES_NAMESPACE and wanted is not None
                             need_v10=ns in (geometry.MERGE_NAMESPACE,geometry.SHEET_PROPS_NAMESPACE) or (ns=='presentation' and presentation_needs_v10(wanted))
-                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12,require_v13=need_v13)
+                            geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12,require_v13=need_v13,require_v15=need_v15)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
                             if ns in (sheet_tables.SHEET_TABLE_NAMESPACE,sheet_tables.AUTO_FILTER_NAMESPACE):
                                 self._catalog_changed=True
                                 if ns==sheet_tables.SHEET_TABLE_NAMESPACE:
                                     sheet_tables.validate_workbook_tables(self.db)
+                            if ns==validations.NAMESPACE and wanted is not None:
+                                validations.validate_workbook(self.db)
                         elif key[0]=='dh_relational':
                             _,rkind,ident=key
                             require(relational.stored(self.db,rkind,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
@@ -4124,6 +4162,12 @@ class Workbook(CellReader):
                     finish_repair(self)
                     repaired_issues=relational.validate_data(self.db,relational.tables(self.db),self.deadline,repair=True)
                 records.finish(self,request,record_context)
+                val_warnings, val_warning_count = validations.enforce_changes(
+                    self, action=kind, exempt_coords=self._validation_exempt_coords
+                )
+                if val_warning_count:
+                    reference_report["validation_warnings"] = val_warnings
+                    reference_report["validation_warning_count"] = val_warning_count
                 self.check_operation()
                 if large:
                     changed_cells = structural_edit.finish()
@@ -4237,11 +4281,25 @@ class Workbook(CellReader):
                     and not upgraded
                     and not emptied_distrust
                 )
+                validation_only = (
+                    (bool(self.changes) or kind in validations.ACTIONS)
+                    and all(
+                        key[0] == "dh_object" and key[1] == validations.NAMESPACE
+                        for key in self.changes
+                    )
+                    and not structural
+                    and not self.table_record_keys
+                    and not self._catalog_changed
+                    and not self._hidden_rows_changed
+                    and not self.bulk_loaded
+                    and not upgraded
+                    and not emptied_distrust
+                )
                 if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys or self._catalog_changed:
                     self._total_formulas = None
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
-                elif not attachment_only:
+                elif not attachment_only and not validation_only:
                     committed_cell_keys = [key for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS]
                     if self.bulk_loaded:
                         self._total_formulas = None
@@ -4268,7 +4326,7 @@ class Workbook(CellReader):
                     )
                     if cell_roots and self.store is not None:
                         self.mark(cell_roots)
-                if self.worker is not None and not attachment_only:
+                if self.worker is not None and not attachment_only and not validation_only:
                     self.worker.wake()
                 if structural:
                     self.undo.clear()
@@ -4282,7 +4340,7 @@ class Workbook(CellReader):
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                 elif self.changes:
                     self.redo.clear()
-                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**attachments.UNDO_LABELS}.get(kind,kind.title()))
+                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**attachments.UNDO_LABELS,**validations.UNDO_LABELS}.get(kind,kind.title()))
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
@@ -4428,6 +4486,8 @@ class Workbook(CellReader):
             from .charts import adjust_move
             adjust_move(self,sheet,rectangle,dest_row,dest_col)
             geometry.apply_move_merges(self,sheet,moving_merges,staying_merges,dr,dc)
+            from . import validations
+            validations.move_range(self, sheet, rectangle, dest_row, dest_col)
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):
@@ -4534,9 +4594,10 @@ class Workbook(CellReader):
                     formulas.append(((sheet,row,col),item))
             for key, item in formulas:
                 self.structural_put(key,item)
-            from . import attachments, names as names_mod
+            from . import attachments, names as names_mod, validations
             names_mod.rename_sheet(self, target, old_name, new_name)
             attachments.rewrite_location_rename(self, old_name, new_name)
+            validations.rename_sheet(self, target, old_name, new_name)
         return unmaintained_report(marked)
 
     def change_structure(self, request):
@@ -4550,10 +4611,11 @@ class Workbook(CellReader):
         count = integer(request.get("count", 1), 1, maximum-start+1, "count")
         delete = request["action"].endswith("_delete")
         end = start+count-1
-        from . import attachments, geometry, sheet_tables
+        from . import attachments, geometry, sheet_tables, validations
         geometry.preflight_axis_structure(self.db, target, axis, start, count, delete)
         sheet_tables.preflight_axis_structure(self.db, target, axis, start, count, delete)
         attachments.preflight_axis_structure(self.db, target, axis, start, count, delete)
+        validations.preflight_axis_structure(self.db, target, axis, start, count, delete)
         moved, formulas, payload_bytes, warnings, locations, marked = {}, {}, 0, 0, [], []
         with sql_deadline(self.db, self.deadline):
             # Axis is selected internally. Stream sources so long cells cannot

@@ -58,7 +58,7 @@ class Plan:
         return "sheet_id=?", (self.target,)
 
     def check_grid(self, db):
-        from . import attachments, geometry, sheet_tables
+        from . import attachments, geometry, sheet_tables, validations
         if self.axis:
             if not self.delete:
                 maximum = MAX_ROWS if self.axis == "row" else MAX_COLS
@@ -70,6 +70,7 @@ class Plan:
             geometry.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
             sheet_tables.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
             attachments.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
+            validations.preflight_axis_structure(db, self.target, self.axis, self.start, self.count, self.delete)
         elif self.delete:
             geometry.check_sheet_delete(db, self.target)
 
@@ -533,11 +534,12 @@ class StagedEdit:
 
 
 def axis_metadata(book, target, axis, start, count, delete, *, large=False):
-    from . import attachments, bindings, charts, geometry, names, sheet_tables, styles
+    from . import attachments, bindings, charts, geometry, names, sheet_tables, styles, validations
     args = book, target, axis, start, count, delete
     geometry.adjust_structure(*args)
     styles.adjust_structure(*args)
     sheet_tables.adjust_structure(*args)
+    validations.adjust_structure(*args)
     if attachments.has_table(book.db):
         sheet_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (target,)).fetchone()[0]
         if large:
@@ -554,7 +556,8 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
 
 
 def delete_metadata(book, target):
-    from . import bindings, charts, names
+    from . import bindings, charts, names, validations
+    validations.break_sheet(book, target)
     broken_names = names.break_sheet(book, target)
     broken_bindings = sorted(bindings.break_sheet(book, target) + bindings.scoped_to_names(book, broken_names))
     broken_charts = charts.break_sheet(book, target)
@@ -567,7 +570,7 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None, large=F
     table_renames = {}
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version >= 3:
-        from . import attachments, geometry, names, sheet_tables, styles
+        from . import attachments, geometry, names, sheet_tables, styles, validations
         book.db.execute(
             "INSERT INTO dh_objects SELECT namespace,id,?,payload FROM dh_objects"
             " WHERE sheet_id=? AND namespace IN ('presentation','list')", (new_id, target),
@@ -575,6 +578,7 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None, large=F
         geometry.copy_sheet(book, target, new_id)
         styles.copy_sheet(book, target, new_id)
         table_renames = sheet_tables.copy_sheet(book, target, new_id)
+        validations.copy_sheet(book, target, new_id, old_name=old_name, new_name=new_name, table_renames=table_renames)
         if old_name is not None and new_name is not None:
             names.duplicate_sheet(book, target, new_id, old_name, new_name, table_renames=table_renames)
         geometry.check_objects_budget(book.db)

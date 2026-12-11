@@ -32,7 +32,9 @@ from .metadata import (
 FORMAT_VERSION = 10
 MAX_DH_OBJECTS_V3 = 256
 MAX_DH_OBJECTS_V10 = 2_048
+MAX_DH_OBJECTS_V15 = 4_096
 MAX_DH_OBJECTS_BYTES = 16 * 1024 * 1024
+MAX_DH_OBJECTS_BYTES_V15 = 32 * 1024 * 1024
 
 MERGE_NAMESPACE = "merges"
 MERGE_ID = "ranges"
@@ -53,14 +55,15 @@ DEFAULT_SHEET_PROPERTIES = {"visibility": "visible", "tab_color": None}
 def check_objects_budget(db):
     """Enforce dh_objects row-count and aggregate UTF-8 byte bounds for the workbook's format version."""
     version = db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
-    row_limit = MAX_DH_OBJECTS_V10 if version >= FORMAT_VERSION else MAX_DH_OBJECTS_V3
+    row_limit = MAX_DH_OBJECTS_V15 if version >= 15 else MAX_DH_OBJECTS_V10 if version >= FORMAT_VERSION else MAX_DH_OBJECTS_V3
+    byte_limit = MAX_DH_OBJECTS_BYTES_V15 if version >= 15 else MAX_DH_OBJECTS_BYTES
     count, total_bytes = db.execute(
         "SELECT count(*), coalesce(sum(length(CAST(payload AS BLOB))), 0) FROM dh_objects"
     ).fetchone()
     require(
-        count <= row_limit and total_bytes <= MAX_DH_OBJECTS_BYTES,
+        count <= row_limit and total_bytes <= byte_limit,
         "LIMIT",
-        f"Native metadata exceeds {row_limit:,} objects/16 MiB",
+        f"Native metadata exceeds {row_limit:,} objects/{byte_limit // (1024 * 1024)} MiB",
     )
 
 
@@ -173,13 +176,15 @@ def stored_object(book, namespace, sheet_id, identifier):
     return None if row is None else json.loads(row[0])
 
 
-def store_object(book, namespace, sheet_id, identifier, payload, *, require_v10=True, require_v11=False, require_v12=False, require_v13=False):
+def store_object(book, namespace, sheet_id, identifier, payload, *, require_v10=True, require_v11=False, require_v12=False, require_v13=False, require_v15=False):
     """Write or delete one dh_objects row inside a transaction, recording Undo/Redo in book.changes."""
     before = stored_object(book, namespace, sheet_id, identifier)
     if before == payload:
         return False
     if payload is not None:
-        if require_v13:
+        if require_v15:
+            book.ensure_v15()
+        elif require_v13:
             book.ensure_v13()
         elif require_v12:
             book.ensure_v12()
