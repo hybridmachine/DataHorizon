@@ -1,0 +1,98 @@
+Excel Fidelity Increment 5 — Cell Attachments (Native Format v14) Verification Ledger
+=====================================================================================
+Date: December 10, 2026
+Environment: Apple Silicon (arm64, 8 CPUs), macOS 26.6.2, Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+Sequentially Reviewed Local Stacked Branches (off main @ c166207):
+  - 5A: excel-fidelity-5a-attachments-engine         (a0f1fd7; 8 adversarial review findings fixed)
+  - 5B: excel-fidelity-5b-attachments-api            (48de0b6; 5 adversarial review findings fixed)
+  - 5C: excel-fidelity-5c-attachments-interchange    (cf48d1e; 15 adversarial review findings fixed across 2 passes)
+  - 5D: excel-fidelity-5d-attachments-desktop        (5554471; 11 adversarial review findings fixed across 2 passes)
+  - 5E: excel-fidelity-5e-attachments-qualification  (HEAD)
+
+1. Capacity, 100k-Attachment Catalog, 50k Streaming Round-Trip, 1M-Cell Structure & Crash Safety
+------------------------------------------------------------------------------------------------
+Command:
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 \
+    tests/qualify_attachments.py --repeats 3 --write-evidence docs/design/evidence/excel-fidelity-5-capacity.json
+Result: PASSED (exit 0; evidence saved to docs/design/evidence/excel-fidelity-5-capacity.json)
+
+Measured summary (real HTTP LocalService + MeasuredService, warm OS cache):
+- max_bounds_attachments (100,000 attachments across 3 sheets: 65,536 Sheet1 + 17,232 Sheet2 + 17,232 Sheet3; 19,652,608 bytes):
+    median open: 1.378 s (max 1.395 s; budget <= 5.0 s)
+    viewport read (preview=True): 3 ms median (max 4 ms; budget <= 150 ms)
+    peak service RSS: 46.08 MiB (target <= 256 MiB)
+    verified: format_version == 14, paginated /attachments cursor & kind filters
+- streaming_roundtrip_50k (50,000 attached cells: 16,667 hyperlinks, 16,667 comments, 16,666 rich-text cells; 13,180,928 bytes):
+    open: 0.767 s
+    XLSX streaming export: 1.662 s (983,572 bytes)
+    XLSX streaming staged-apply re-import: 3.961 s
+    total export + re-import: 5.623 s (budget <= 300.0 s)
+    peak service RSS: 134.94 MiB (target <= 256 MiB)
+    verified: 0 re-import report entries, exact 50,000 re-imported attachments, independent stdlib XML verification (16,667 hyperlinks, 16,667 comments, 16,666 rich-text runs), PRAGMA integrity_check == ok
+- large_structure_1m (1,000,000-cell sheet 50,000x20 with hyperlinks, comments, rich text & internal location links):
+    rows_insert (row 5, count 2): 8.079 s
+    rows_delete (row 15, count 1): 7.916 s
+    peak service RSS: 62.14 MiB (target <= 256 MiB)
+    verified: exact shifted attachment coordinates (final_last_row == 50001), deleted row-15 attachments, exact rewritten internal location targets, PRAGMA integrity_check == ok
+- direct_sqlite_and_sigkill:
+    zero calculation invalidation verified (CALCULATION_VERSION == 10, zero generation bump and unchanged dh_calc_* tables on attachment-only edits)
+    direct SQLite rich-text clamping & zero silent DB repair passed (peak RSS 42.92 MiB)
+    v13 workbook with injected dh_cell_attachments rejected with 409 SCHEMA_CHANGED
+    SIGKILL recovery passed (reopen 0.008 s, victim RSS 42.59 MiB via os.wait4, recovery RSS 42.52 MiB, format_version == 14, PRAGMA integrity_check == ok)
+- xlsx_ods_full_roundtrip_and_xml:
+    passed (url/mailto/location/file hyperlinks, tooltip & display, legacy notes + multi-entry resolved threaded comments + xl/persons/person.xml + [Threaded comment] deduplication, <si> & <is> rich text across all 8 v11 font keys incl. bold: False override, blank cells with comments/hyperlinks;
+    0 XLSX export/re-import report entries; 1 expected ODS export multi-entry thread flattening entry, 0 ODS re-import entries; independent stdlib XML verification of both archives; peak RSS 44.12 MiB)
+
+2. Corpus Scorecard & Feature Workbooks
+---------------------------------------
+Commands:
+  /opt/homebrew/bin/python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 tests/corpus_scorecard.py --check
+  NO_PROXY=127.0.0.1,localhost PYTHONPATH=service:tests /opt/homebrew/bin/python3.14 -m unittest tests.test_corpus tests.test_attachments_qualification -v
+Result: PASSED (12/12 corpus tests + 4/4 qualification tests OK)
+Scorecard summary (docs/design/evidence/excel-fidelity-scorecard.json):
+  - 29 corpus files (added tests/fixtures/corpus/attachments-rich-threaded.xlsx and tests/fixtures/corpus/attachments.ods)
+  - clean: 20 formulas, 20 mixed, 19 values (up from 17 / 17 / 16 in Increment 8a)
+    * hyperlink-comment.xlsx -> clean across all 3 modes
+    * attachments-rich-threaded.xlsx -> clean across all 3 modes
+    * attachments.ods -> clean across all 3 modes
+  - degraded: 9 formulas, 9 mixed, 10 values
+  - known_unreported: 0 across all modes
+
+3. Python Service Test Suite (Full Discovery at HEAD)
+-----------------------------------------------------
+Command:
+  NO_PROXY=127.0.0.1,localhost /opt/homebrew/bin/ctest --test-dir build -R "^service$" --output-on-failure -V
+Result:
+  Ran 2,786 tests in 631.681 s — OK (2,748 passed, 0 failures, 0 errors, 38 skipped for optional openpyxl/odfpy/apsw/Doxygen/Windows/Linux-only checks).
+  - Stdlib-only runtime check on service/datahorizon/: 0 non-stdlib imports.
+  - SPDX GPL-3.0-only header check on all new 5A–5E files: PASSED.
+
+4. Qt Desktop Build & CTest Suites
+----------------------------------
+Build command:
+  /opt/homebrew/bin/cmake --build build -j8
+Result: PASSED (0 compiler warnings across all desktop targets and tests; ad-hoc macOS development bundle signature verified)
+
+CTest results (13/13 Qt desktop CTest suites PASSED + 1/1 service CTest suite PASSED = 14/14):
+  - development_bundle_signature  (0.37 s)
+  - chart_svg_probe_smoke         (0.07 s)
+  - desktop                       (341.24 s)
+  - calculation_desktop           (5.60 s)
+  - python_workspace              (62.58 s; with Homebrew python@3.14 libexec/bin on PATH)
+  - chart_authoring               (147.31 s)
+  - modern_ui                     (0.63 s)
+  - function_helper               (2.05 s)
+  - geometry_desktop              (6.26 s)
+  - styles_desktop                (2.00 s)
+  - number_format_desktop         (3.68 s)
+  - formula_reach_desktop         (2.03 s)
+  - attachments_desktop           (3.29 s; QTextLayout rich text, hyperlink safety & Ctrl/Cmd+Click, CommentsPanel, projected views, rich-text edit guard & Undo)
+  - service                       (632.08 s; 2,786 Python tests with NO_PROXY=127.0.0.1,localhost)
+
+5. What Was Not Verified Here
+-----------------------------
+- Optional third-party openpyxl / odfpy consumer checks (not installed in base macOS dev Python; skipped cleanly)
+- Owner-provided real Excel / LibreOffice saved workbooks
+- Windows and Linux builds/test runs
+- Cold OS-cache benchmarks and interactive physical GUI / VoiceOver inspection

@@ -58,7 +58,7 @@ by this check (listed at the end of plan section 14).
 | `phoneticPr` | §18.4.3 | Settings for phonetic guides | no content (the guides themselves are reported) | — | — |
 | `conditionalFormatting` / `cfRule` | §18.3.1.18 | Conditional format rules | reported per rule | `conditional_formatting` | 7 |
 | `dataValidations` / `dataValidation` | §18.3.1.33 | Validation rules | reported per rule | `data_validation` | 6 |
-| `hyperlinks` / `hyperlink` | §18.3.1.48 | Links on cells | reported per link | `hyperlinks` | 5 |
+| `hyperlinks` / `hyperlink` | §18.3.1.48 | Links on cells | **imported/exported** onto native `dh_cell_attachments(kind='hyperlink')` (`url`, `mailto`, internal `location`, stored-only `file`/UNC, `display`, `tooltip`); unsafe schemes, malformed refs, or over-cap links omitted and reported | `sheet.hyperlink` (`omitted`, only for unsafe/invalid/over-cap links); `sheet.feature` `hyperlinks` (only when unimported) | 5 (**implemented**) |
 | `printOptions` | §18.3.1.70 | Print gridlines, headings, centring | reported when any is on | `page_setup` | NG print setup |
 | `pageMargins` | §18.3.1.62 | Page margins | reported unless Excel's, the older Excel/openpyxl or LibreOffice's default margins | `page_setup` | NG print setup |
 | `pageSetup` | §18.3.1.63 | Orientation, scale, fit, paper | reported for print choices; paper size and resolution are no content | `page_setup` | NG print setup |
@@ -69,7 +69,7 @@ by this check (listed at the end of plan section 14).
 | `ignoredErrors` | §18.3.1.51 | Suppressed error indicators | reported per rule | `ignored_errors` | **Call** NG (no error indicators natively) |
 | `smartTags` | §18.3.1.90 | Smart tags on cells | reported | `smart_tags` | **Call** NG (deprecated feature) |
 | `drawing` | §18.3.1.36 | The sheet's DrawingML layer: shapes, pictures, charts | reported, except a drawing that held only imported or skipped charts | `drawings` | NG drawings, images (charts import) |
-| `legacyDrawing` | *unverified* (§18.3.1) | VML layer: comment boxes, form controls | reported as comments when the sheet has a comments part, otherwise as legacy drawings | `comments` or `legacy_drawings` | 5 (comments); NG (shapes, controls) |
+| `legacyDrawing` | *unverified* (§18.3.1) | VML layer: comment boxes, form controls | **minimal VML emitted on XLSX export for comments**; comment notes import via `xl/comments*` / `xl/threadedComments/*` (VML box geometry/styling omitted); non-comment VML drawings still reported as `legacy_drawings` | `legacy_drawings` (only when no comments part or non-comment VML) | 5 (**implemented**, comments); NG (shapes, controls, VML box styling) |
 | `legacyDrawingHF` | *unverified* (§18.3.1) | VML pictures in headers and footers | reported | `page_setup` | NG print setup |
 | `drawingHF` | §18.3.1.37 | DrawingML pictures in headers and footers | reported | `page_setup` | NG print setup |
 | `picture` | §18.3.1.67 | Sheet background picture | reported | `background_image` | NG images |
@@ -112,7 +112,7 @@ by this check (listed at the end of plan section 14).
 | `t="n"` (default) | §18.18.11 | Number | imported; out-of-range numbers become text | `cell.number_out_of_range` | — |
 | `t="s"` | §18.18.11 | Shared string index | imported; invalid index rejects | — | — |
 | `t="str"` | §18.18.11 | Formula string result | imported | — | — |
-| `t="inlineStr"` | §18.18.11 | Inline rich string (`is`, §18.3.1.53) | text imported; formatted runs reported | `sheet.feature` `rich_text` | 5 |
+| `t="inlineStr"` | §18.18.11 | Inline rich string (`is`, §18.3.1.53) | **text and `<r><rPr>` rich-text runs imported/exported** onto `cells.source` + `dh_cell_attachments(kind='rich_text')` (v11 character font keys & resolved theme/indexed/tinted colors) | `sheet.rich_text` / `style.font` (only for approximated/over-cap/invalid runs) | 5 (**implemented**) |
 | `t="b"` | §18.18.11 | Boolean | imported; invalid value skipped | `cell.invalid_value` | — |
 | `t="d"` | §18.18.11 | ISO 8601 date | imported as a native date/time | `cell.invalid_value` | — |
 | `t="e"` | §18.18.11 | Error value | **imported/exported** natively as `cells.kind = "error"` (all 9 canonical Excel error literals) | `cell.error_value` (`converted`, unrecognized error token); `cell.invalid_value` (missing `<v>`) | 8a (**implemented**) |
@@ -121,7 +121,7 @@ by this check (listed at the end of plan section 14).
 | `f` | §18.3.1.40 | Formula (next table) | imported or degraded | `formula.*` | 8 |
 | `cm` | §18.3.1.4 | Cell metadata index (dynamic arrays) | no content beyond the array formula, which is reported | `formula.array` | 8b |
 | `vm` | §18.3.1.4 | Value metadata (rich values: pictures in cells, data types) | reported per cell; the cached value is imported | `sheet.feature` `rich_values` | **Call** NG (images); data types NG |
-| `ph` | §18.3.1.4 | Show phonetic guide | reported per cell | `sheet.feature` `phonetic` | **Call** 5 (with rich text) |
+| `ph` | §18.3.1.4 | Show phonetic guide | reported per cell (phonetic guides confirmed explicit non-goal, Dec 9, 2026 owner ruling) | `sheet.feature` `phonetic` | NG (explicit non-goal, Dec 9 owner ruling) |
 | `extLst` | §18.2.10 | Later-version cell data | **not reported** (the only unreported element in this table): the reader does not look inside a cell beyond `f`, `v` and `is`, and no corpus file has one | — | **Call** open: report it if an application-saved file shows one |
 
 ## Formula (`f`, §18.3.1.40)
@@ -160,8 +160,8 @@ by this check (listed at the end of plan section 14).
 | Construct | Clause | Holds | Status | Report entry | Owner |
 | --- | --- | --- | --- | --- | --- |
 | `si` with `t` | *§18.4.8* | Plain string | imported | — | — |
-| `si` with `r` runs and `rPr` | *§18.4.4* | Rich text runs | text imported; formatted runs reported once per string | `workbook.feature` `rich_text` | 5 |
-| `rPh` (phonetic runs) | *§18.4.6* | Phonetic readings | text excluded; reported once per string | `workbook.feature` `phonetic` | **Call** 5 |
+| `si` with `r` runs and `rPr` | *§18.4.4* | Rich text runs | **text and `<r><rPr>` rich-text runs imported/exported** onto `cells.source` + `dh_cell_attachments(kind='rich_text')` (including streaming `ImportStage` v6 `strings.runs` attachment in $O(1)$ RAM) | `sheet.rich_text` / `style.font` (only for approximated/over-cap/invalid runs) | 5 (**implemented**) |
+| `rPh` (phonetic runs) | *§18.4.6* | Phonetic readings | text excluded; reported once per string (phonetic guides confirmed explicit non-goal, Dec 9, 2026 owner ruling) | `workbook.feature` `phonetic` | NG (explicit non-goal, Dec 9 owner ruling) |
 | `phoneticPr` | §18.4.3 | Phonetic display settings | no content | — | — |
 
 ## Related parts
@@ -169,7 +169,7 @@ by this check (listed at the end of plan section 14).
 | Part | Holds | Status | Report entry | Owner |
 | --- | --- | --- | --- | --- |
 | Tables (`xl/tables/*`) | Excel table definitions | **imported/exported** onto native `sheet_table` objects; ECMA-376 structured references evaluated natively and rewritten on table/column rename | `excel_tables` (only for invalid/over-cap tables) | 8a (**implemented**) |
-| Comments (`xl/comments*`) and threaded comments | Notes and threads | reported per sheet through the sheet's relationships, counting the comments in the part (1 when it is missing or unreadable) | `comments` | 5 |
+| Comments (`xl/comments*`) and threaded comments (`xl/threadedComments/*`, `xl/persons/person.xml`) | Notes and threads | **imported/exported** onto native `dh_cell_attachments(kind='comment')` (unified threads with `resolved`, authors, timestamps, deduplicating Excel's synthetic `[Threaded comment]` legacy fallback); rich formatting inside comments flattened to plain text | `sheet.comment` (`approximated` for `rich_text_in_comments`/truncation, `omitted` if over cap); `comments` (only when part is missing/unreadable) | 5 (**implemented**) |
 | Sheet relationship parts (`xl/worksheets/_rels/*.rels`) | Links from a sheet to its comments, drawings, tables, hyperlink targets | read as a stream for the report; absent or empty declares nothing; unreadable is reported; a DTD or entity rejects | `relationships_unreadable` | — |
 | Drawings and charts (`xl/drawings/*`, `xl/charts/*`, `xl/media/*`) | Shapes, pictures, charts | drawings reported per sheet unless they held only charts; chart parts are not itemized (each chart has a `chart.*` entry) | `drawings` | NG charts, drawings, images |
 | Chart sheets, dialog sheets, macro sheets | Sheets that are not worksheets | reported, one entry per kind with the sheets as samples; no native sheet is created; choosing one at selection scope is `INVALID_ARGUMENT` | `workbook.feature` `chart_sheets`, `dialog_sheets`, `macro_sheets` | **Call** NG (charts, macro sheets) |
@@ -192,7 +192,8 @@ by this check (listed at the end of plan section 14).
 ## ODS counterparts
 
 The ODS readers import and export all Increment 2 sheet geometry, Increment 3
-wider cell styles, Increment 4 number formats, and Increment 8a formula-reach
+wider cell styles, Increment 4 number formats, Increment 5 cell attachments, and
+Increment 8a formula-reach
 constructs natively (spanned/covered
 merged ranges, column widths, row heights, sheet defaults, collapsed/hidden rows
 and columns, frozen panes from `settings.xml`, hidden tables via
@@ -202,7 +203,11 @@ vertical alignment, indent, rotation, vertical text, shrink-to-fit, per-edge
 border colors and diagonals, `<draw:gradient>` fills,
 `table:default-cell-style-name` column/row defaults, ODF 1.3
 `<number:*-style>` data styles including `<style:map>` multi-section conditions
-and `fo:color` section colors via `ods_formats.py`, workbook- and sheet-scoped
+and `fo:color` section colors via `ods_formats.py`, `<text:a>` cell hyperlinks
+with ODF `#Sheet.A1` internal-anchor translation, `<office:annotation>` comments
+(flattening multi-entry threads into chronological paragraphs on ODS export),
+`<text:span>` rich-text runs via `style:family="text"` styles (including spans
+nested inside `<text:a>`) via `ods_attachments.py`, workbook- and sheet-scoped
 `<table:named-range>` / `<table:named-expression>`, `<table:database-range>`
 onto native `sheet_table` / `auto_filter`, `calcext:value-type="error"` error
 literals, OpenFormula 3D / whole-row/column / inline-array formulas, and
@@ -210,14 +215,15 @@ structured-reference A1 translation on ODS export via `ods_tables.py`),
 reporting conversions or
 clamping under `sheet.geometry`, ODS style/number-format approximations (hatch
 patterns, multi-stop gradients, dash-dot border mappings, Excel-only repeat/padding
-modifiers, non-Gregorian calendars) under `style.*`, invalid tab colours as
+modifiers, non-Gregorian calendars) under `style.*`, attachment approximations
+or omissions (multiple links in one cell, unsafe hyperlink schemes, rich text
+inside annotations, multi-entry comment flattening on export, over-cap items)
+under `sheet.hyperlink`, `sheet.comment`, and `sheet.rich_text`, invalid tab colours as
 `sheet.feature` `tab_colour`, and unreadable `settings.xml` as
 `workbook.feature` `view_settings_unreadable`. Unsupported ODS features still
 produce the same omission feature ids: row and column groups (`outline`),
 content validations used by
-the sheet's cells (`data_validation`, counted per validation), annotations
-(`comments`), links in cell text (`hyperlinks`), styled spans in cell text
-(`rich_text`), LibreOffice conditional formats or, without them, cell styles
+the sheet's cells (`data_validation`, counted per validation), LibreOffice conditional formats or, without them, cell styles
 with `style:map` conditions (`conditional_formatting`), unsupported database-range
 filter predicates (`auto_filter`), protected tables (`sheet_protection`), print ranges
 (`page_setup`), shapes and frames (`drawings`), scenarios, form controls, split
