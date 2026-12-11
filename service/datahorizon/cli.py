@@ -420,6 +420,45 @@ def main():
     rtclr_cmd=commands.add_parser('rich-text-clear',help='Clear rich-text runs on a cell or range (A1 or A1:C5)')
     rtclr_cmd.add_argument('target',help='1-based A1 cell or range, such as A1 or A1:C5')
     rtclr_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    val_cmd=commands.add_parser('validations',help='List data validation rules, optionally filtered by sheet, cell, or range')
+    val_cmd.add_argument('--sheet',default=None,help='Only rules on this sheet')
+    val_filter_group=val_cmd.add_mutually_exclusive_group()
+    val_filter_group.add_argument('--cell',default=None,help='Only rules covering this 1-based A1 cell, such as A2')
+    val_filter_group.add_argument('--range',default=None,help='Only rules intersecting this 1-based A1 cell or range, such as A2:C10')
+    vch_cmd=commands.add_parser('validation-choices',help='Resolve dropdown choices for a single validated cell')
+    vch_cmd.add_argument('cell',help='1-based A1 cell address, such as A2')
+    vch_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    vch_cmd.add_argument('--limit',type=int,default=256,help='Maximum choices to return (1-1000, default 256)')
+    vaud_cmd=commands.add_parser('validation-audit',help='Audit cells against data validation rules with bounded pagination')
+    vaud_cmd.add_argument('--sheet',default=None,help='Only audit cells on this sheet')
+    vaud_cmd.add_argument('--range',default=None,help='Only audit cells inside this 1-based A1 cell or range, such as A2:C10')
+    vaud_cmd.add_argument('--rule-id',default=None,help='Only audit cells governed by this rule UUID')
+    vaud_cmd.add_argument('--limit',type=int,default=200,help='Maximum violations per page (1-1000, default 200)')
+    vaud_cmd.add_argument('--after',default=None,help='JSON cursor object copied from a previous page next_cursor')
+    vset_cmd=commands.add_parser('validation-set',help='Create or update a data validation rule from flags or --json-stdin')
+    vset_cmd.add_argument('--sheet',default=None,help='Sheet name (default Sheet1)')
+    vset_cmd.add_argument('--range',action='append',default=[],help='1-based A1 cell or range, such as A2:A10 (repeatable)')
+    vset_cmd.add_argument('--type',dest='rule_type',choices=['any','whole','decimal','list','date','time','text_length','custom'],default=None,help='Validation rule type')
+    vset_cmd.add_argument('--operator',choices=['between','not_between','equal','not_equal','greater_than','less_than','greater_than_or_equal','less_than_or_equal'],default=None,help='Comparison operator (for whole, decimal, date, time, text_length)')
+    vset_cmd.add_argument('--formula1',default=None,help='First bound literal, inline list, or formula starting with =')
+    vset_cmd.add_argument('--formula2',default=None,help='Second bound literal or formula (required for between and not_between)')
+    vset_cmd.add_argument('--anchor',default=None,help='Optional 1-based A1 base cell for relative formulas, such as A2')
+    vset_cmd.add_argument('--allow-blank',action=argparse.BooleanOptionalAction,default=None,help='Allow blank cells (default --allow-blank)')
+    vset_cmd.add_argument('--show-dropdown',action=argparse.BooleanOptionalAction,default=None,help='Show in-cell dropdown for list rules (default --show-dropdown)')
+    vset_cmd.add_argument('--show-input-message',action=argparse.BooleanOptionalAction,default=None,help='Show input prompt message on cell selection (default --no-show-input-message)')
+    vset_cmd.add_argument('--prompt-title',default=None,help='Optional input prompt title (at most 64 characters)')
+    vset_cmd.add_argument('--prompt',default=None,help='Optional input prompt body (at most 1,024 characters)')
+    vset_cmd.add_argument('--show-error-message',action=argparse.BooleanOptionalAction,default=None,help='Show error alert on invalid input (default --show-error-message)')
+    vset_cmd.add_argument('--error-style',choices=['stop','warning','information'],default=None,help='Error alert style: stop (default), warning, or information')
+    vset_cmd.add_argument('--error-title',default=None,help='Optional error alert title (at most 64 characters)')
+    vset_cmd.add_argument('--error',default=None,help='Optional error alert message (at most 1,024 characters)')
+    vset_cmd.add_argument('--rule-id',default=None,help='Optional canonical UUID to create with an explicit ID or update an existing rule in place')
+    vset_cmd.add_argument('--json-stdin',action='store_true',help='Read complete validation_set payload from stdin')
+    vdel_cmd=commands.add_parser('validation-delete',help='Delete a data validation rule by --rule-id or clear rules over --range')
+    vdel_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    vdel_target=vdel_cmd.add_mutually_exclusive_group()
+    vdel_target.add_argument('--rule-id',default=None,help='UUID of the specific validation rule to delete')
+    vdel_target.add_argument('--range',default=None,help='1-based A1 cell or range to clear validation from, such as A2 or A2:A10')
     charts=commands.add_parser('charts',help='Charts: list, create/update read JSON from stdin, delete, suggest, resolve, render')
     charts.add_argument('charts_action',choices=['list','create','update','delete','suggest','resolve','render'],help='list charts; create or update from stdin JSON; delete; suggest a chart for a range or table; resolve chart data; render to SVG')
     charts.add_argument('chart_id',nargs='?',help='Chart ID; required for update, delete, resolve and render; filters list')
@@ -646,6 +685,40 @@ def main():
             )
             if att_after is not None and not isinstance(att_after, dict):
                 raise ValueError("--after must be a JSON object")
+        elif args.command == "validations":
+            val_filter_cell = coordinates(args.cell) if args.cell is not None else None
+            val_filter_range = parse_a1_range(args.range, allow_single=True) if args.range is not None else None
+        elif args.command == "validation-choices":
+            row, col = coordinates(args.cell)
+        elif args.command == "validation-audit":
+            vaud_filter_range = parse_a1_range(args.range, allow_single=True) if args.range is not None else None
+            vaud_after = (
+                json.loads(args.after, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(f"Non-finite JSON constant: {tok}")))
+                if args.after is not None else None
+            )
+            if vaud_after is not None and not isinstance(vaud_after, dict):
+                raise ValueError("--after must be a JSON object")
+        elif args.command == "validation-set":
+            vset_flags = (
+                args.sheet, args.rule_type, args.operator, args.formula1, args.formula2,
+                args.anchor, args.allow_blank, args.show_dropdown, args.show_input_message,
+                args.prompt_title, args.prompt, args.show_error_message, args.error_style,
+                args.error_title, args.error, args.rule_id,
+            )
+            if args.json_stdin:
+                if args.range or any(v is not None for v in vset_flags):
+                    raise ValueError("--json-stdin cannot be combined with other validation-set flags")
+            else:
+                if not args.range:
+                    raise ValueError("validation-set requires at least one --range (or --json-stdin)")
+                if args.rule_type is None:
+                    raise ValueError("validation-set requires --type (or --json-stdin)")
+                vset_ranges = [list(parse_a1_range(spec, allow_single=True)) for spec in args.range]
+                vset_anchor = list(coordinates(args.anchor)) if args.anchor is not None else None
+        elif args.command == "validation-delete":
+            if args.rule_id is None and args.range is None:
+                raise ValueError("validation-delete requires --rule-id or --range")
+            vdel_range = parse_a1_range(args.range, allow_single=True) if args.range is not None else None
         elif args.command == "sheet-freeze":
             if args.rows is None and args.columns is None:
                 raise ValueError("sheet-freeze requires --rows and/or --columns")
@@ -739,7 +812,7 @@ def main():
                 output = json.dumps(result, allow_nan=False)
                 releasing = True
             else:
-                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
@@ -835,6 +908,62 @@ def main():
                     elif args.command=='rich-text-clear':
                         r1,c1,r2,c2=att_target_range
                         result=book.clear_rich_text(r1,c1,sheet=args.sheet,r2=r2,c2=c2) if ':' in args.target else book.clear_rich_text(r1,c1,sheet=args.sheet)
+                    elif args.command=='validations':
+                        val_kw={}
+                        if val_filter_cell is not None:
+                            val_kw['row'],val_kw['col']=val_filter_cell
+                        elif val_filter_range is not None:
+                            val_kw['r1'],val_kw['c1'],val_kw['r2'],val_kw['c2']=val_filter_range
+                        result=book.validations(args.sheet,**val_kw)
+                    elif args.command=='validation-choices':
+                        result=book.validation_choices(row,col,sheet=args.sheet,limit=args.limit)
+                    elif args.command=='validation-audit':
+                        vaud_kw=dict(rule_id=args.rule_id,after=vaud_after,limit=args.limit)
+                        if vaud_filter_range is not None:
+                            vaud_kw['r1'],vaud_kw['c1'],vaud_kw['r2'],vaud_kw['c2']=vaud_filter_range
+                        result=book.audit_validations(args.sheet,**vaud_kw)
+                    elif args.command=='validation-set':
+                        if args.json_stdin:
+                            options=json.load(sys.stdin, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(f"Non-finite JSON constant: {tok}")))
+                            if not isinstance(options,dict):raise ValueError('validation-set --json-stdin payload must be a JSON object')
+                            options.pop('action',None)
+                            if 'ranges' not in options or ('type' not in options and 'rule_type' not in options):
+                                raise ValueError('validation-set --json-stdin payload requires ranges and type')
+                            if 'type' in options:
+                                if 'rule_type' in options:
+                                    raise ValueError('validation-set --json-stdin accepts type or rule_type, not both')
+                                options['rule_type']=options.pop('type')
+                            if 'id' in options:
+                                if 'rule_id' in options:
+                                    raise ValueError('validation-set --json-stdin accepts id or rule_id, not both')
+                                options['rule_id']=options.pop('id')
+                            result=book.set_validation(**options)
+                        else:
+                            result=book.set_validation(
+                                vset_ranges,
+                                args.rule_type,
+                                sheet=args.sheet or 'Sheet1',
+                                operator=args.operator,
+                                formula1=args.formula1,
+                                formula2=args.formula2,
+                                anchor=vset_anchor,
+                                allow_blank=True if args.allow_blank is None else args.allow_blank,
+                                show_dropdown=True if args.show_dropdown is None else args.show_dropdown,
+                                show_input_message=False if args.show_input_message is None else args.show_input_message,
+                                prompt_title=args.prompt_title,
+                                prompt=args.prompt,
+                                show_error_message=True if args.show_error_message is None else args.show_error_message,
+                                error_style=args.error_style or 'stop',
+                                error_title=args.error_title,
+                                error=args.error,
+                                rule_id=args.rule_id,
+                            )
+                    elif args.command=='validation-delete':
+                        if args.rule_id is not None:
+                            result=book.delete_validation(sheet=args.sheet,rule_id=args.rule_id)
+                        else:
+                            r1,c1,r2,c2=vdel_range
+                            result=book.delete_validation(sheet=args.sheet,r1=r1,c1=c1,r2=r2,c2=c2)
                     elif args.command=='charts':
                         action=args.charts_action
                         if action=='list':result=dict(state=book.state,charts=book.charts(args.sheet,args.chart_id))

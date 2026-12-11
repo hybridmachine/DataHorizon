@@ -202,7 +202,7 @@ class FormatV7Tests(unittest.TestCase):
     def test_rest_exposes_kind_versions_and_rejects_direct_kind(self):
         with LocalService() as client:
             capabilities=client.request('/v1/capabilities');api=client.request('/openapi.json')
-            self.assertEqual((capabilities['format_version'],capabilities['supported_format_versions']),(14,[1,2,3,4,5,6,7,8,9,10,11,12,13,14]))
+            self.assertEqual((capabilities['format_version'],capabilities['supported_format_versions']),(15,[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]))
             schemas=api['components']['schemas']
             self.assertIn('unmaintained',schemas['ClipboardCell']['properties']['kind']['enum'])
             self.assertIn('unmaintained',schemas['ClipboardCell']['properties']['input_kind']['enum'])

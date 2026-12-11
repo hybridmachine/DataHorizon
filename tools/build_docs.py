@@ -1176,6 +1176,9 @@ def _cli_group(name: str) -> str:
                 "comment-add", "comment-edit", "comment-delete", "comment-resolve",
                 "rich-text-set", "rich-text-clear"):
         return "Cell Attachments"
+    if name in ("validations", "validation-choices", "validation-audit",
+                "validation-set", "validation-delete"):
+        return "Data Validation"
     if name.startswith("table") or name in ("tables", "relationship", "query", "view"):
         return "Tables & SQL"
     if name in ("code", "names", "bindings", "macro"):
@@ -1209,6 +1212,11 @@ CLI_EXAMPLES: dict[str, str] = {
     "comment-resolve": f"{_DH} demo.dhwb comment-resolve A1 --resolved",
     "rich-text-set": f"{_DH} demo.dhwb rich-text-set A1 --runs '[{{\"start\":0,\"end\":7,\"style\":{{\"bold\":true}}}}]'",
     "rich-text-clear": f"{_DH} demo.dhwb rich-text-clear A1:C5 --sheet Sheet1",
+    "validations": f"{_DH} demo.dhwb validations --sheet Sheet1",
+    "validation-choices": f"{_DH} demo.dhwb validation-choices B2 --sheet Sheet1",
+    "validation-audit": f"{_DH} demo.dhwb validation-audit --sheet Sheet1 --limit 200",
+    "validation-set": f"{_DH} demo.dhwb validation-set --sheet Sheet1 --range A2:A10 --type whole --operator between --formula1 0 --formula2 100",
+    "validation-delete": f"{_DH} demo.dhwb validation-delete --sheet Sheet1 --range A2:A10",
     "charts": (
         f"{_DH} demo.dhwb charts suggest --sheet Sheet1 --r1 1 --c1 1 --r2 5 --c2 2 --type column\n"
         f"{_DH} demo.dhwb charts list"
@@ -1622,6 +1630,8 @@ def _op_group(action: str) -> str:
         return "Sheet Tables & AutoFilter"
     if action.startswith(("hyperlink_", "comment_", "rich_text_")):
         return "Cell Attachments"
+    if action.startswith("validation_"):
+        return "Data Validation"
     if action.startswith(("sheet_", "rows_", "columns_", "merge", "unmerge")) or action == "workbook_import":
         return "Sheets & Structure"
     if action.startswith(("list_", "metadata_")):
@@ -2042,6 +2052,8 @@ SDK_GROUPS: list[tuple[str, tuple[str, ...]]] = [
                                           "export_records", "reconcile_list", "export_list", "list_values")),
     ("Cell Attachments", ("attachments", "set_hyperlink", "delete_hyperlink", "add_comment", "edit_comment",
                           "delete_comment", "resolve_comment", "set_rich_text", "clear_rich_text")),
+    ("Data Validation", ("validations", "validation_choices", "audit_validations",
+                         "set_validation", "delete_validation")),
     ("Structured Tables & Relationships", ("tables", "create_table", "drop_table", "preview_table_schema", "alter_table",
                                            "preview_table", "promote_table", "read_table", "insert_records", "update_records",
                                            "delete_records", "preview_record_edits", "apply_record_preview", "create_relationship",

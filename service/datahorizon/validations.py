@@ -1238,6 +1238,44 @@ def enforce_changes(book, *, action, exempt_coords=frozenset(), hook_coords=froz
 # Read helpers: list rules, resolve choices, and bounded paginated audit
 # ---------------------------------------------------------------------------
 
+def _list_rules_pinned(book, *, sheet=None, row=None, col=None, rect=None, deadline=None):
+    """Read validation rules inside an already-pinned BEGIN snapshot."""
+    if deadline is None:
+        deadline = time.monotonic() + 2.0
+    state = book.state()
+    version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+    if sheet is not None:
+        target_sid = book.sheet(sheet)
+        sheets_rows = book.db.execute("SELECT id, name FROM sheets WHERE id=?", (target_sid,)).fetchall()
+    else:
+        sheets_rows = book.db.execute("SELECT id, name FROM sheets ORDER BY position, id").fetchall()
+    out = []
+    if version >= FORMAT_VERSION:
+        size = len(encoded({"state": state, "rules": []}).encode("utf-8"))
+        for sid, sname in sheets_rows:
+            require(time.monotonic() <= deadline, "TIMEOUT", "Validations read exceeded its time budget")
+            for rule in sheet_rules(book.db, sid):
+                if row is not None:
+                    if not any(rr1 <= row <= rr2 and cc1 <= col <= cc2 for rr1, cc1, rr2, cc2 in rule["ranges"]):
+                        continue
+                elif rect is not None:
+                    fr1, fc1, fr2, fc2 = rect
+                    if not any(
+                        not (rr2 < fr1 or fr2 < rr1 or cc2 < fc1 or fc2 < cc1)
+                        for rr1, cc1, rr2, cc2 in rule["ranges"]
+                    ):
+                        continue
+                entry = {"sheet_id": sid, "sheet": sname, **rule}
+                size += len(encoded(entry).encode("utf-8")) + int(bool(out))
+                require(
+                    size <= 4 * 1024 * 1024,
+                    "READ_LIMIT",
+                    "Validations response exceeds 4 MiB; filter by sheet or range",
+                )
+                out.append(entry)
+    return {"state": state, "rules": out}
+
+
 def list_rules(book, *, sheet=None, row=None, col=None, r1=None, c1=None, r2=None, c2=None):
     """Return validation rules across the workbook or filtered by sheet/cell/rectangle."""
     if row is not None or col is not None:
@@ -1245,37 +1283,73 @@ def list_rules(book, *, sheet=None, row=None, col=None, r1=None, c1=None, r2=Non
         row = integer(row, 1, MAX_ROWS, "row")
         col = integer(col, 1, MAX_COLS, "col")
     rect = _validate_optional_rect(r1, c1, r2, c2)
+    require(not (row is not None and rect is not None), "INVALID_ARGUMENT",
+            "Specify either row/col or r1/c1/r2/c2, not both")
     with book.lock:
         deadline = time.monotonic() + 2.0
         book.refresh(deadline=deadline)
         book.db.execute("BEGIN")
         try:
             with sql_deadline(book.db, deadline):
-                state = book.state()
-                version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
-                if sheet is not None:
-                    target_sid = book.sheet(sheet)
-                    sheets_rows = book.db.execute("SELECT id, name FROM sheets WHERE id=?", (target_sid,)).fetchall()
-                else:
-                    sheets_rows = book.db.execute("SELECT id, name FROM sheets ORDER BY position, id").fetchall()
-                out = []
-                if version >= FORMAT_VERSION:
-                    for sid, sname in sheets_rows:
-                        for rule in sheet_rules(book.db, sid):
-                            if row is not None:
-                                if not any(rr1 <= row <= rr2 and cc1 <= col <= cc2 for rr1, cc1, rr2, cc2 in rule["ranges"]):
-                                    continue
-                            elif rect is not None:
-                                fr1, fc1, fr2, fc2 = rect
-                                if not any(
-                                    not (rr2 < fr1 or fr2 < rr1 or cc2 < fc1 or fc2 < cc1)
-                                    for rr1, cc1, rr2, cc2 in rule["ranges"]
-                                ):
-                                    continue
-                            out.append({"sheet_id": sid, "sheet": sname, **rule})
-                return {"state": state, "rules": out}
+                return _list_rules_pinned(book, sheet=sheet, row=row, col=col, rect=rect, deadline=deadline)
         finally:
             book.db.execute("ROLLBACK")
+
+
+def _list_choices_pinned(book, sheet, row, col, *, limit=256, deadline=None, transactional=False):
+    """Resolve dropdown choices for a single cell inside an already-pinned BEGIN snapshot."""
+    if deadline is None:
+        deadline = time.monotonic() + 2.0
+    state = book.state()
+    sid = book.sheet(sheet)
+    version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+    if version < FORMAT_VERSION:
+        return {
+            "state": state,
+            "rule_id": None,
+            "show_dropdown": False,
+            "allow_blank": True,
+            "choices": [],
+            "truncated": False,
+            "source_error": None,
+        }
+    idx = SheetValidationIndex(sheet_rules(book.db, sid))
+    rule = idx.rule_for(row, col)
+    if rule is None or rule["type"] != "list":
+        return {
+            "state": state,
+            "rule_id": rule["id"] if rule else None,
+            "show_dropdown": False,
+            "allow_blank": rule["allow_blank"] if rule else True,
+            "choices": [],
+            "truncated": False,
+            "source_error": None,
+        }
+    calc = book.calculator(seconds=max(0.05, deadline - time.monotonic()), transactional=transactional)
+    raw_choices, truncated, source_err = resolve_list_source(book, calc, rule, sid, row, col, limit=limit)
+    choices = [
+        {
+            "value": None if isinstance(v, FormulaError) else (str(v) if isinstance(v, Temporal) else v),
+            "display": disp,
+            "kind": kind,
+        }
+        for v, disp, kind in raw_choices
+    ]
+    result = {
+        "state": state,
+        "rule_id": rule["id"],
+        "show_dropdown": bool(rule["show_dropdown"]),
+        "allow_blank": bool(rule["allow_blank"]),
+        "choices": choices,
+        "truncated": truncated,
+        "source_error": source_err,
+    }
+    require(
+        len(encoded(result).encode("utf-8")) <= 4 * 1024 * 1024,
+        "READ_LIMIT",
+        "Validation choices response exceeds 4 MiB; request a smaller limit",
+    )
+    return result
 
 
 def list_choices(book, sheet, row, col, *, limit=256):
@@ -1289,50 +1363,7 @@ def list_choices(book, sheet, row, col, *, limit=256):
         book.db.execute("BEGIN")
         try:
             with sql_deadline(book.db, deadline):
-                state = book.state()
-                sid = book.sheet(sheet)
-                version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
-                if version < FORMAT_VERSION:
-                    return {
-                        "state": state,
-                        "rule_id": None,
-                        "show_dropdown": False,
-                        "allow_blank": True,
-                        "choices": [],
-                        "truncated": False,
-                        "source_error": None,
-                    }
-                idx = SheetValidationIndex(sheet_rules(book.db, sid))
-                rule = idx.rule_for(row, col)
-                if rule is None or rule["type"] != "list":
-                    return {
-                        "state": state,
-                        "rule_id": rule["id"] if rule else None,
-                        "show_dropdown": False,
-                        "allow_blank": rule["allow_blank"] if rule else True,
-                        "choices": [],
-                        "truncated": False,
-                        "source_error": None,
-                    }
-                calc = book.calculator(seconds=max(0.05, deadline - time.monotonic()), transactional=True)
-                raw_choices, truncated, source_err = resolve_list_source(book, calc, rule, sid, row, col, limit=limit)
-                choices = [
-                    {
-                        "value": None if isinstance(v, FormulaError) else (str(v) if isinstance(v, Temporal) else v),
-                        "display": disp,
-                        "kind": kind,
-                    }
-                    for v, disp, kind in raw_choices
-                ]
-                return {
-                    "state": state,
-                    "rule_id": rule["id"],
-                    "show_dropdown": bool(rule["show_dropdown"]),
-                    "allow_blank": bool(rule["allow_blank"]),
-                    "choices": choices,
-                    "truncated": truncated,
-                    "source_error": source_err,
-                }
+                return _list_choices_pinned(book, sheet, row, col, limit=limit, deadline=deadline, transactional=True)
         finally:
             book.db.execute("ROLLBACK")
 
@@ -1425,20 +1456,146 @@ def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadli
             yield brow, bcol, None
 
 
+def _parse_audit_cursor(after):
+    if after is None:
+        return None
+    require(isinstance(after, dict) and set(after) == {"sheet_id", "row", "col"},
+            "INVALID_ARGUMENT", "Invalid audit cursor")
+    require(isinstance(after["sheet_id"], str) and valid_uuid(after["sheet_id"]),
+            "INVALID_ARGUMENT", "Invalid audit cursor sheet_id")
+    return (
+        after["sheet_id"],
+        integer(after["row"], 1, MAX_ROWS, "after.row"),
+        integer(after["col"], 1, MAX_COLS, "after.col"),
+    )
+
+
+def _audit_workbook_pinned(
+    book,
+    *,
+    sheet=None,
+    rect=None,
+    rule_id=None,
+    after_key=None,
+    limit=200,
+    deadline=None,
+    transactional=False,
+):
+    """Run bounded paginated invalid-data audit inside an already-pinned BEGIN snapshot."""
+    if deadline is None:
+        deadline = time.monotonic() + 2.0
+    state = book.state()
+    version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+    if sheet is not None:
+        target_sid = book.sheet(sheet)
+        sheets_rows = book.db.execute("SELECT id, name FROM sheets WHERE id=?", (target_sid,)).fetchall()
+    else:
+        sheets_rows = book.db.execute("SELECT id, name FROM sheets ORDER BY position, id").fetchall()
+    sheet_order_map = {sid: pos for pos, (sid, _) in enumerate(sheets_rows)}
+    if after_key is not None:
+        require(after_key[0] in sheet_order_map, "INVALID_ARGUMENT", "Unknown audit cursor sheet_id")
+    if version < FORMAT_VERSION:
+        return {
+            "state": state,
+            "violations": [],
+            "checked_cells": 0,
+            "has_more": False,
+            "next_cursor": None,
+            "truncated_reason": None,
+        }
+
+    calc = book.calculator(seconds=max(0.05, deadline - time.monotonic()), transactional=transactional)
+    violations = []
+    checked_cells = 0
+    has_more = False
+    last_cursor = None
+    truncated_reason = None
+    response_bytes = 0
+    after_pos = sheet_order_map[after_key[0]] if after_key is not None else -1
+    blank_budget = [MAX_BLANK_AUDIT_CELLS, False]
+
+    for s_pos, (sid, sname) in enumerate(sheets_rows):
+        if after_key is not None and s_pos < after_pos:
+            continue
+        all_rules = sheet_rules(book.db, sid)
+        if not all_rules:
+            continue
+        idx = SheetValidationIndex(all_rules)
+        target_rules = [r for r in all_rules if rule_id is None or r["id"] == rule_id]
+        if not target_rules:
+            continue
+        merges = geometry.sheet_merges(book.db, sid)
+        after_rc = (after_key[1], after_key[2]) if (after_key is not None and s_pos == after_pos) else None
+
+        for crow, ccol, raw_item in _iter_sheet_audit_candidates(
+            book, sid, target_rules, rect, after_rc, deadline, blank_budget
+        ):
+            if time.monotonic() > deadline:
+                truncated_reason = "time_limit"
+                has_more = True
+                break
+            if _is_covered_merge_cell(merges, crow, ccol):
+                last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+                continue
+            governing = idx.rule_for(crow, ccol)
+            if governing is None:
+                last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+                continue
+            if rule_id is not None and governing["id"] != rule_id:
+                last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+                continue
+            checked_cells += 1
+            try:
+                reason = evaluate_cell(book, calc, governing, sid, crow, ccol, raw_item)
+            except EngineError as err:
+                if err.body["code"] == "TIMEOUT":
+                    truncated_reason = "time_limit"
+                    has_more = True
+                    break
+                raise
+            if reason is None:
+                last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+                continue
+            if len(violations) >= limit:
+                has_more = True
+                break
+            _, val, _ = _resolve_cell_value(calc, sid, crow, ccol, raw_item)
+            disp, _ = _value_display_and_kind(val)
+            wire_val = None if isinstance(val, FormulaError) else (str(val) if isinstance(val, Temporal) else val)
+            entry = _violation_entry(
+                sid, sname, crow, ccol, governing, reason,
+                val_display=disp, include_value=True, val_value=wire_val,
+            )
+            entry_bytes = len(encoded(entry).encode())
+            if response_bytes + entry_bytes > 3 * 1024 * 1024:
+                truncated_reason = "byte_limit"
+                has_more = True
+                break
+            violations.append(entry)
+            response_bytes += entry_bytes
+            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+
+        if has_more:
+            break
+
+    if blank_budget[1] and truncated_reason is None:
+        truncated_reason = "blank_scan_limit"
+
+    return {
+        "state": state,
+        "violations": violations,
+        "checked_cells": checked_cells,
+        "has_more": has_more,
+        "next_cursor": last_cursor if has_more else None,
+        "truncated_reason": truncated_reason,
+    }
+
+
 def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule_id=None, after=None, limit=200):
     """Bounded streaming paginated invalid-data audit ('Circle Invalid Data')."""
     integer(limit, 1, MAX_AUDIT_LIMIT, "limit")
     rect = _validate_optional_rect(r1, c1, r2, c2)
-    after_key = None
-    if after is not None:
-        require(isinstance(after, dict) and set(after) == {"sheet_id", "row", "col"},
-                "INVALID_ARGUMENT", "Invalid audit cursor")
-        require(valid_uuid(after["sheet_id"]), "INVALID_ARGUMENT", "Invalid audit cursor sheet_id")
-        after_key = (
-            after["sheet_id"],
-            integer(after["row"], 1, MAX_ROWS, "after.row"),
-            integer(after["col"], 1, MAX_COLS, "after.col"),
-        )
+    after_key = _parse_audit_cursor(after)
     if rule_id is not None:
         require(isinstance(rule_id, str) and valid_uuid(rule_id), "INVALID_ARGUMENT", "Invalid rule_id")
 
@@ -1448,111 +1605,16 @@ def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule
         book.db.execute("BEGIN")
         try:
             with sql_deadline(book.db, deadline):
-                state = book.state()
-                version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
-                if sheet is not None:
-                    target_sid = book.sheet(sheet)
-                    sheets_rows = book.db.execute("SELECT id, name FROM sheets WHERE id=?", (target_sid,)).fetchall()
-                else:
-                    sheets_rows = book.db.execute("SELECT id, name FROM sheets ORDER BY position, id").fetchall()
-                sheet_order_map = {sid: pos for pos, (sid, _) in enumerate(sheets_rows)}
-                if after_key is not None:
-                    require(after_key[0] in sheet_order_map, "INVALID_ARGUMENT", "Unknown audit cursor sheet_id")
-                if version < FORMAT_VERSION:
-                    return {
-                        "state": state,
-                        "violations": [],
-                        "checked_cells": 0,
-                        "has_more": False,
-                        "next_cursor": None,
-                        "truncated_reason": None,
-                    }
-
-                calc = book.calculator(seconds=max(0.05, deadline - time.monotonic()), transactional=True)
-                violations = []
-                checked_cells = 0
-                has_more = False
-                last_cursor = None
-                truncated_reason = None
-                response_bytes = 0
-                after_pos = sheet_order_map[after_key[0]] if after_key is not None else -1
-                blank_budget = [MAX_BLANK_AUDIT_CELLS, False]
-
-                for s_pos, (sid, sname) in enumerate(sheets_rows):
-                    if after_key is not None and s_pos < after_pos:
-                        continue
-                    all_rules = sheet_rules(book.db, sid)
-                    if not all_rules:
-                        continue
-                    idx = SheetValidationIndex(all_rules)
-                    target_rules = [r for r in all_rules if rule_id is None or r["id"] == rule_id]
-                    if not target_rules:
-                        continue
-                    merges = geometry.sheet_merges(book.db, sid)
-                    after_rc = (after_key[1], after_key[2]) if (after_key is not None and s_pos == after_pos) else None
-
-                    for crow, ccol, raw_item in _iter_sheet_audit_candidates(
-                        book, sid, target_rules, rect, after_rc, deadline, blank_budget
-                    ):
-                        if time.monotonic() > deadline:
-                            truncated_reason = "time_limit"
-                            has_more = True
-                            break
-                        if _is_covered_merge_cell(merges, crow, ccol):
-                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
-                            continue
-                        governing = idx.rule_for(crow, ccol)
-                        if governing is None:
-                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
-                            continue
-                        if rule_id is not None and governing["id"] != rule_id:
-                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
-                            continue
-                        checked_cells += 1
-                        try:
-                            reason = evaluate_cell(book, calc, governing, sid, crow, ccol, raw_item)
-                        except EngineError as err:
-                            if err.body["code"] == "TIMEOUT":
-                                truncated_reason = "time_limit"
-                                has_more = True
-                                break
-                            raise
-                        if reason is None:
-                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
-                            continue
-                        if len(violations) >= limit:
-                            has_more = True
-                            break
-                        _, val, _ = _resolve_cell_value(calc, sid, crow, ccol, raw_item)
-                        disp, _ = _value_display_and_kind(val)
-                        wire_val = None if isinstance(val, FormulaError) else (str(val) if isinstance(val, Temporal) else val)
-                        entry = _violation_entry(
-                            sid, sname, crow, ccol, governing, reason,
-                            val_display=disp, include_value=True, val_value=wire_val,
-                        )
-                        entry_bytes = len(encoded(entry).encode())
-                        if response_bytes + entry_bytes > 3 * 1024 * 1024:
-                            truncated_reason = "byte_limit"
-                            has_more = True
-                            break
-                        violations.append(entry)
-                        response_bytes += entry_bytes
-                        last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
-
-                    if has_more:
-                        break
-
-                if blank_budget[1] and truncated_reason is None:
-                    truncated_reason = "blank_scan_limit"
-
-                return {
-                    "state": state,
-                    "violations": violations,
-                    "checked_cells": checked_cells,
-                    "has_more": has_more,
-                    "next_cursor": last_cursor if has_more else None,
-                    "truncated_reason": truncated_reason,
-                }
+                return _audit_workbook_pinned(
+                    book,
+                    sheet=sheet,
+                    rect=rect,
+                    rule_id=rule_id,
+                    after_key=after_key,
+                    limit=limit,
+                    deadline=deadline,
+                    transactional=True,
+                )
         finally:
             book.db.execute("ROLLBACK")
 
