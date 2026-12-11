@@ -239,6 +239,30 @@ private slots:
             CellPaint::paintCellContent(&pSel, selOpt, openModel.index(0, 0), nullptr, QJsonObject{}, nullptr);
             pSel.end();
             QCOMPARE(selImg.pixelColor(98, 1), QColor(QStringLiteral("#A78BFA")));
+
+            // mailto: link with spaces in query parameter opens cleanly after confirmation
+            QList<QUrl> mailtoOpened;
+            CellAttachments::setExternalUrlOpener([&](const QUrl &u) {
+                mailtoOpened.append(u);
+                return true;
+            });
+            QTimer::singleShot(0, this, [&] {
+                auto *poll = new QTimer(this);
+                QObject::connect(poll, &QTimer::timeout, this, [poll] {
+                    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                        box && box->objectName() == QLatin1String("hyperlinkConfirmDialog")) {
+                        box->findChild<QPushButton *>(QStringLiteral("openLinkConfirmButton"))->click();
+                        poll->stop();
+                        poll->deleteLater();
+                    }
+                });
+                poll->start(10);
+            });
+            QVERIFY(CellAttachments::confirmAndOpenExternalLink(
+                nullptr, QStringLiteral("mailto"), QStringLiteral("mailto:team@example.com?subject=Q1 Budget")));
+            QCOMPARE(mailtoOpened.size(), 1);
+            QCOMPARE(mailtoOpened.first().scheme(), QStringLiteral("mailto"));
+            CellAttachments::setExternalUrlOpener({});
         }
 
         // 4. UTF-16 surrogate pair (emoji + styled run), unwrapped right/center alignment,

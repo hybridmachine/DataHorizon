@@ -164,7 +164,7 @@ public:
     void clearComposer();
 
     bool isLoading() const { return m_loading; }
-    int commentCount() const { return m_threads.size(); }
+    int commentCount() const { return int(m_threads.size()); }
     int activeRow() const { return m_activeRow; }
     int activeCol() const { return m_activeCol; }
     QJsonObject activeThread() const;

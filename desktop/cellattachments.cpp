@@ -347,10 +347,18 @@ bool openExternalUrl(const QUrl &url) {
 
 bool confirmAndOpenExternalLink(QWidget *parent, const QString &targetKind, const QString &target) {
     const auto check = validateHyperlink(targetKind, target);
-    const QUrl strictUrl(target, QUrl::StrictMode);
-    if (!check.valid
-        || (check.targetKind != QLatin1String("url") && check.targetKind != QLatin1String("mailto"))
-        || !strictUrl.isValid()) {
+    QUrl launchUrl;
+    bool schemeOk = false;
+    if (check.valid && check.targetKind == QLatin1String("mailto")) {
+        launchUrl = QUrl(target, QUrl::TolerantMode);
+        schemeOk = launchUrl.isValid() && launchUrl.scheme().compare(QLatin1String("mailto"), Qt::CaseInsensitive) == 0;
+    } else if (check.valid && check.targetKind == QLatin1String("url")) {
+        launchUrl = QUrl(target, QUrl::StrictMode);
+        const QString scheme = launchUrl.scheme().toLower();
+        schemeOk = launchUrl.isValid() && (scheme == QLatin1String("http") || scheme == QLatin1String("https"))
+                   && !launchUrl.host().isEmpty();
+    }
+    if (!schemeOk) {
         QMessageBox notice(parent);
         notice.setObjectName(QStringLiteral("hyperlinkInvalidNoticeDialog"));
         notice.setOption(QMessageBox::Option::DontUseNativeDialog, true);
@@ -384,7 +392,7 @@ bool confirmAndOpenExternalLink(QWidget *parent, const QString &targetKind, cons
     if (box.clickedButton() != openBtn) {
         return false;
     }
-    return openExternalUrl(strictUrl);
+    return openExternalUrl(launchUrl);
 }
 
 void showFileLinkSafetyNotice(QWidget *parent, const QString &target) {

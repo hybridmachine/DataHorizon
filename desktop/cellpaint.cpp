@@ -678,6 +678,11 @@ void paintCellContent(QPainter *painter,
         if (tableCue.rightEdge) painter->drawLine(option.rect.topRight(), option.rect.bottomRight());
     }
 
+    // Capture the painted cell's own comment before center_across replaces `item` with the anchor cell.
+    const QJsonObject commentObj = item.value(QStringLiteral("comment")).toObject();
+    const bool hasComment = item.contains(QStringLiteral("comment")) && !commentObj.isEmpty();
+    const bool commentResolved = hasComment && commentObj.value(QStringLiteral("resolved")).toBool(false);
+
     // 2. Center across selection (cross-column centering over contiguous empty center_across cells)
     const qreal rightPad = tableCue.hasFilterChevron ? 20.0 : 4.0;
     QRectF drawRect = QRectF(option.rect).adjusted(4.0, 2.0, -rightPad, -2.0);
@@ -731,9 +736,6 @@ void paintCellContent(QPainter *painter,
         }
     }
 
-    const QJsonObject commentObj = item.value(QStringLiteral("comment")).toObject();
-    const bool hasComment = item.contains(QStringLiteral("comment")) && !commentObj.isEmpty();
-    const bool commentResolved = hasComment && commentObj.value(QStringLiteral("resolved")).toBool(false);
     const bool hasHyperlink = item.contains(QStringLiteral("hyperlink")) && item.value(QStringLiteral("hyperlink")).isObject();
     const QJsonArray richRuns = item.value(QStringLiteral("rich_text")).toObject().value(QStringLiteral("runs")).toArray();
     const bool hasRichText = !richRuns.isEmpty() && item.value(QStringLiteral("kind")).toString() == QLatin1String("text");
