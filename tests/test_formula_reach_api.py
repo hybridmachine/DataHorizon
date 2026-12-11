@@ -14,8 +14,8 @@ from datahorizon.service import CAPABILITIES, openapi
 
 class FormulaReachOpenAPITests(unittest.TestCase):
     def test_capabilities_advertise_v13_formula_reach(self):
-        self.assertEqual(CAPABILITIES["format_version"], 13)
-        self.assertEqual(CAPABILITIES["supported_format_versions"], list(range(1, 14)))
+        self.assertGreaterEqual(CAPABILITIES["format_version"], 13)
+        self.assertIn(13, CAPABILITIES["supported_format_versions"])
         self.assertEqual(CAPABILITIES["max_names"], 1024)
         self.assertEqual(CAPABILITIES["max_sheet_tables"], 256)
         for flag in (
@@ -95,7 +95,7 @@ class FormulaReachRestSdkCliTests(unittest.TestCase):
     def test_rest_sdk_and_list_projection_over_sheet_tables_and_autofilter(self):
         with LocalService() as client:
             caps = client.request("/v1/capabilities")
-            self.assertEqual(caps["format_version"], 13)
+            self.assertGreaterEqual(caps["format_version"], 13)
             self.assertEqual(caps["max_names"], 1024)
             with client.open(self.path, create=True) as book:
                 # 1. Error literals through SDK.

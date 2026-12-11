@@ -44,7 +44,7 @@ from . import ods_stream
 from .ods_stream import read_workbook as ods_read_workbook, write_workbook as ods_write_workbook
 
 CAPABILITIES = {
-    "api_version": 1, "format_version": 13, "supported_format_versions": [1,2,3,4,5,6,7,8,9,10,11,12,13], "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
+    "api_version": 1, "format_version": 14, "supported_format_versions": [1,2,3,4,5,6,7,8,9,10,11,12,13,14], "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
     "workbook_modules":True,"atomic_macros":True,"macro_worker_seconds":2,"macro_activation":"operator-approved workbook UUID:code SHA256; set at service start-up, never over HTTP",
     "structured_tables":True,"table_types":["text","integer","number","boolean","date","time","datetime"],
     "readonly_sql":True,"query_jobs":True,"query_result_rows":100000,"query_result_values":1000000,"query_spool_bytes":64*1024*1024,
@@ -68,6 +68,8 @@ CAPABILITIES['operations'].extend(['name_save','name_delete'])
 CAPABILITIES.update(names=True,max_names=1024,error_literal_cells=True,formula_defined_names=True,sheet_scoped_names=True,expression_names=True)
 CAPABILITIES['operations'].extend(['sheet_table_save','sheet_table_delete','auto_filter_set','auto_filter_clear'])
 CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=True,max_sheet_tables=256)
+CAPABILITIES['operations'].extend(['hyperlink_set','hyperlink_delete','comment_add','comment_edit','comment_delete','comment_resolve','rich_text_set','rich_text_clear'])
+CAPABILITIES.update(cell_attachments=True,hyperlinks=True,comments=True,rich_text=True,max_attachments_per_sheet=65_536,max_attachments_per_workbook=100_000)
 CAPABILITIES['operations'].extend(['binding_save','binding_delete'])
 CAPABILITIES.update(event_bindings=True,max_bindings=16,binding_events=['cell_change','table_change'])
 CAPABILITIES['operations'].extend(['chart_create','chart_update','chart_delete'])
@@ -100,6 +102,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/merges": ("post", "Read state-checked merged ranges for a sheet, optionally filtered to a rectangle"),
     "/v1/workbooks/{workbook}/sheet-styles": ("post", "Read palette-deduplicated RLE row and column default styles for a sheet"),
     "/v1/workbooks/{workbook}/sheet-tables": ("post", "Read state-checked native Excel sheet tables and standalone worksheet AutoFilters"),
+    "/v1/workbooks/{workbook}/attachments": ("post", "Read paginated state-checked cell attachments (hyperlinks, comment threads, rich text)"),
     "/v1/workbooks/{workbook}/charts": ("post", "Read the state-checked chart catalog"),
     "/v1/workbooks/{workbook}/charts/suggest": ("post", "Suggest a chart specification from a range or a table"),
     "/v1/workbooks/{workbook}/charts/jobs": ("post", "Start a cancellable read-only chart resolve or render job"),
@@ -336,6 +339,8 @@ def openapi():
     install_styles_schemas(schemas,actions)
     from .sheet_tables_api import install as install_sheet_tables_schemas
     install_sheet_tables_schemas(schemas,actions)
+    from .attachments_api import install as install_attachments_schemas, install_operation_constraints as install_attachments_constraints
+    install_attachments_schemas(schemas,actions)
     for action, (required, properties, example) in actions.items():
         schema_name = "".join(word.title() for word in action.split("_"))+"Operation"
         mapping[action] = "#/components/schemas/"+schema_name
@@ -346,7 +351,8 @@ def openapi():
         schemas[schema_name] = {"type":"object","required":["operation_id","expected_state","action",*required],
             "properties":{**common,"action":{"type":"string","enum":[action]},**properties},
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
-        if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear"):schemas[schema_name]["additionalProperties"]=False
+        if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear"):schemas[schema_name]["additionalProperties"]=False
+    install_attachments_constraints(schemas)
     schemas["SheetPropertiesSetOperation"]["anyOf"] = [{"required": ["visibility"]}, {"required": ["tab_color"]}]
     schemas["SheetPropertiesSetOperation"]["description"] = "Update sheet visibility and/or tab_color; provide at least one of visibility or tab_color."
     schemas["WorkbookImportOperation"].update(oneOf=[
@@ -627,11 +633,11 @@ def openapi():
         "path":{"type":"string"},"workbook_id":{"type":"string"},"format_version":{"type":"integer"},"sheets":{"type":"array","items":{"type":"object"}},
         "sqlite_integrity":{"type":"string","enum":["ok"]},"readonly":{"type":"boolean","enum":[True]},"report":lines,
         "inputs":{"type":"object","required":["checked_cells","checked_bytes","complete","issue_count","issues","unevaluable_formulas","unmaintained_formulas","inputs_valid","state"],"properties":{
-            "checked_cells":{"type":"integer","minimum":0},"checked_bytes":{"type":"integer","minimum":0},"complete":{"type":"boolean"},
+            "checked_cells":{"type":"integer","minimum":0},"checked_attachments":{"type":"integer","minimum":0},"checked_bytes":{"type":"integer","minimum":0},"complete":{"type":"boolean"},
             "stop_reason":{"type":"string","enum":["cell_limit","byte_limit","time_limit","storage_read_limit_or_error"]},
             "issue_count":{"type":"integer","minimum":0},"issues":{"type":"array","maxItems":100,"items":{"type":"object","required":["code","message"],"properties":{
-                "sheet":{"type":"string"},"row":row,"col":col,"code":{"type":"string"},"message":{"type":"string"}}},
-                "description":"Invalid stored inputs: a wrong type or style, or a formula cell whose source cannot even be scanned for references"},
+                "sheet":{"type":"string"},"row":row,"col":col,"attachment_kind":{"type":"string","enum":["hyperlink","comment","rich_text"]},"code":{"type":"string"},"message":{"type":"string"}}},
+                "description":"Invalid stored inputs or cell attachments: a wrong type or style, an invalid attachment payload, or a formula cell whose source cannot even be scanned for references"},
             "unevaluable_formulas":counted("Valid formula inputs the calculator cannot evaluate but whose references the lenient scanner reads (as degraded imports store them); "
                                            "each sample names its formula_admission reason. Not issues",reason={"type":"string"}),
             "unmaintained_formulas":counted("Valid cells of kind unmaintained (references not maintained through a structural edit). Not issues"),
@@ -681,7 +687,7 @@ def openapi():
                      "security": [{"localToken": []}]}
         if method == "post":
             name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
-                "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
+                "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","attachments":"AttachmentsReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
             if '/queries/' in path and path.endswith('/read'):schema={'$ref':'#/components/schemas/QueryReadRequest'}
@@ -700,6 +706,8 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/SheetStylesCatalog"}}}
         elif path.endswith("/sheet-tables"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/SheetTablesCatalog"}}}
+        elif path.endswith("/attachments"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/AttachmentsPage"}}}
         elif path == "/v1/workbooks/{workbook}":
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/WorkbookInfo"}}}
         elif path.endswith("/clipboard"):
@@ -1787,6 +1795,9 @@ class Service(ThreadingHTTPServer):
         if method == "POST" and suffix == ["sheet-tables"]:
             from .sheet_tables import read as read_sheet_tables
             return read_sheet_tables(book,body)
+        if method == "POST" and suffix == ["attachments"]:
+            from .attachments import list_attachments
+            return list_attachments(book,body)
         if method == "POST" and suffix == ["charts"]:
             from .charts import read as read_charts
             return read_charts(book,body)

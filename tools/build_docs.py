@@ -968,17 +968,28 @@ def extract_cli_spec() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             "action": kw.get("action"),
         }
 
+    global_vars = {"parser"}
     for stmt in main_fn.body:
         # Handle assignments like: code = commands.add_parser('code', help=...)
+        # and argument groups: grp = cmd.add_mutually_exclusive_group(...) / add_argument_group(...)
         if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
             call = stmt.value
-            if isinstance(call.func, ast.Attribute) and call.func.attr == "add_parser":
-                cmd_name = str(literal(call.args[0]))
-                kw = {k.arg: literal(k.value) for k in call.keywords if k.arg}
-                entry = {"name": cmd_name, "help": kw.get("help") or "", "args": []}
-                commands.append(entry)
-                if stmt.targets and isinstance(stmt.targets[0], ast.Name):
-                    subparsers_by_var[stmt.targets[0].id] = entry
+            if isinstance(call.func, ast.Attribute):
+                if call.func.attr == "add_parser":
+                    cmd_name = str(literal(call.args[0]))
+                    kw = {k.arg: literal(k.value) for k in call.keywords if k.arg}
+                    entry = {"name": cmd_name, "help": kw.get("help") or "", "args": []}
+                    commands.append(entry)
+                    if stmt.targets and isinstance(stmt.targets[0], ast.Name):
+                        subparsers_by_var[stmt.targets[0].id] = entry
+                elif call.func.attr in ("add_mutually_exclusive_group", "add_argument_group"):
+                    owner = call.func.value.id if isinstance(call.func.value, ast.Name) else None
+                    if stmt.targets and isinstance(stmt.targets[0], ast.Name):
+                        target_var = stmt.targets[0].id
+                        if owner in subparsers_by_var:
+                            subparsers_by_var[target_var] = subparsers_by_var[owner]
+                        elif owner in global_vars:
+                            global_vars.add(target_var)
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
             call = stmt.value
             if isinstance(call.func, ast.Attribute):
@@ -989,7 +1000,7 @@ def extract_cli_spec() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                     commands.append({"name": cmd_name, "help": kw.get("help") or "", "args": []})
                 elif call.func.attr == "add_argument":
                     arg_info = parse_add_argument(call)
-                    if owner == "parser":
+                    if owner in global_vars:
                         global_opts.append(arg_info)
                     elif owner in subparsers_by_var:
                         subparsers_by_var[owner]["args"].append(arg_info)
@@ -1161,6 +1172,10 @@ def _cli_group(name: str) -> str:
     if name in ("sheet-tables", "sheet-table-save", "sheet-table-delete",
                 "auto-filter-set", "auto-filter-clear"):
         return "Sheet Tables & AutoFilter"
+    if name in ("attachments", "hyperlink-set", "hyperlink-delete",
+                "comment-add", "comment-edit", "comment-delete", "comment-resolve",
+                "rich-text-set", "rich-text-clear"):
+        return "Cell Attachments"
     if name.startswith("table") or name in ("tables", "relationship", "query", "view"):
         return "Tables & SQL"
     if name in ("code", "names", "bindings", "macro"):
@@ -1185,6 +1200,15 @@ CLI_EXAMPLES: dict[str, str] = {
     "sheet-table-delete": f"{_DH} demo.dhwb sheet-table-delete --name Sales",
     "auto-filter-set": f"{_DH} demo.dhwb auto-filter-set F1:H10 --sheet Sheet1",
     "auto-filter-clear": f"{_DH} demo.dhwb auto-filter-clear --sheet Sheet1",
+    "attachments": f"{_DH} demo.dhwb attachments --sheet Sheet1 --kind comment --unresolved",
+    "hyperlink-set": f"{_DH} demo.dhwb hyperlink-set A1 'https://example.com/' --display 'Project site' --write-display-if-blank",
+    "hyperlink-delete": f"{_DH} demo.dhwb hyperlink-delete A1:C5 --sheet Sheet1",
+    "comment-add": f"{_DH} demo.dhwb comment-add A1 'Verify this total.' --author Reviewer",
+    "comment-edit": f"{_DH} demo.dhwb comment-edit A1 <entry-id> 'Verified total.'",
+    "comment-delete": f"{_DH} demo.dhwb comment-delete A1 --entry-id <entry-id>",
+    "comment-resolve": f"{_DH} demo.dhwb comment-resolve A1 --resolved",
+    "rich-text-set": f"{_DH} demo.dhwb rich-text-set A1 --runs '[{{\"start\":0,\"end\":7,\"style\":{{\"bold\":true}}}}]'",
+    "rich-text-clear": f"{_DH} demo.dhwb rich-text-clear A1:C5 --sheet Sheet1",
     "charts": (
         f"{_DH} demo.dhwb charts suggest --sheet Sheet1 --r1 1 --c1 1 --r2 5 --c2 2 --type column\n"
         f"{_DH} demo.dhwb charts list"
@@ -1394,7 +1418,7 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
 
 
 def _api_domain(path: str) -> str:
-    if "/sheet-tables" in path or "/format/preview" in path:
+    if "/sheet-tables" in path or "/attachments" in path or "/format/preview" in path:
         return "Cells & Operations"
     if any(k in path for k in ("/tables", "/records", "/relationships")):
         return "Tables & Relationships"
@@ -1596,6 +1620,8 @@ def _op_group(action: str) -> str:
         return "Cells & History"
     if action.startswith(("sheet_table", "auto_filter")):
         return "Sheet Tables & AutoFilter"
+    if action.startswith(("hyperlink_", "comment_", "rich_text_")):
+        return "Cell Attachments"
     if action.startswith(("sheet_", "rows_", "columns_", "merge", "unmerge")) or action == "workbook_import":
         return "Sheets & Structure"
     if action.startswith(("list_", "metadata_")):
@@ -1917,6 +1943,15 @@ SDK_SUMMARIES: dict[str, str] = {
     "WorkbookClient.delete_sheet_table": "Delete an Excel sheet table by ID or name.",
     "WorkbookClient.set_auto_filter": "Set or update a standalone worksheet AutoFilter range and criteria.",
     "WorkbookClient.clear_auto_filter": "Remove the standalone AutoFilter from a sheet.",
+    "WorkbookClient.attachments": "List paginated cell attachments (hyperlinks, comment threads, rich text) with optional filters.",
+    "WorkbookClient.set_hyperlink": "Set or update a hyperlink on a cell (optionally writing display text if blank).",
+    "WorkbookClient.delete_hyperlink": "Delete hyperlinks on a single cell or bounded rectangle.",
+    "WorkbookClient.add_comment": "Add a comment thread to a cell or append a reply (`reply=True`).",
+    "WorkbookClient.edit_comment": "Edit the text of an existing comment entry by UUID.",
+    "WorkbookClient.delete_comment": "Delete a single comment entry by UUID, or the entire thread when omitted.",
+    "WorkbookClient.resolve_comment": "Mark a cell's comment thread as resolved or reopen it.",
+    "WorkbookClient.set_rich_text": "Set character-level rich-text formatting runs on a plain text cell.",
+    "WorkbookClient.clear_rich_text": "Clear rich-text formatting runs on a single cell or bounded rectangle.",
     "WorkbookClient.charts": "List charts, optionally on one sheet or one chart ID.",
     "WorkbookClient.create_chart": "Create a chart from a chart spec.",
     "WorkbookClient.update_chart": "Change a chart's spec, name, anchor, offset or size.",
@@ -2005,6 +2040,8 @@ SDK_GROUPS: list[tuple[str, tuple[str, ...]]] = [
     ("Sheet Tables, AutoFilter & Lists", ("sheet_tables", "save_sheet_table", "delete_sheet_table", "set_auto_filter",
                                           "clear_auto_filter", "declare_list", "records", "copy_records", "edit_records",
                                           "export_records", "reconcile_list", "export_list", "list_values")),
+    ("Cell Attachments", ("attachments", "set_hyperlink", "delete_hyperlink", "add_comment", "edit_comment",
+                          "delete_comment", "resolve_comment", "set_rich_text", "clear_rich_text")),
     ("Structured Tables & Relationships", ("tables", "create_table", "drop_table", "preview_table_schema", "alter_table",
                                            "preview_table", "promote_table", "read_table", "insert_records", "update_records",
                                            "delete_records", "preview_record_edits", "apply_record_preview", "create_relationship",

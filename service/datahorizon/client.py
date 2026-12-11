@@ -396,9 +396,12 @@ class WorkbookClient:
             self._refresh_receipt=None
         return self.info
 
-    def read(self, sheet="Sheet1", r1=1, c1=1, r2=32, c2=16, *, calculation='fresh'):
+    def read(self, sheet="Sheet1", r1=1, c1=1, r2=32, c2=16, *, calculation='fresh', preview=False):
         self._ensure_open()
-        return self.client.request(self.base + "/range", {"sheet": sheet, "r1": r1, "c1": c1, "r2": r2, "c2": c2,'calculation':calculation})
+        body = {"sheet": sheet, "r1": r1, "c1": c1, "r2": r2, "c2": c2, 'calculation': calculation}
+        if preview is not False:
+            body["preview"] = preview
+        return self.client.request(self.base + "/range", body)
 
     def read_styles(self,sheet="Sheet1",r1=1,c1=1,r2=1,c2=1):
         self._ensure_open()
@@ -539,6 +542,63 @@ class WorkbookClient:
 
     def clear_auto_filter(self,sheet='Sheet1',*,operation_id=None):
         return self.apply('auto_filter_clear',sheet,operation_id)
+
+    def attachments(self,sheet=None,*,kind=None,r1=None,c1=None,r2=None,c2=None,resolved=None,limit=200,after=None):
+        self._ensure_open()
+        payload=dict(expected_state=self.state)
+        if sheet is not None:payload['sheet']=sheet
+        if kind is not None:payload['kind']=kind
+        coords=(r1,c1,r2,c2)
+        if any(v is not None for v in coords):
+            if None in coords:
+                raise ValueError('attachments range filter requires all of r1, c1, r2 and c2')
+            payload.update(r1=r1,c1=c1,r2=r2,c2=c2)
+        if resolved is not None:payload['resolved']=resolved
+        if limit is not None:payload['limit']=limit
+        if after is not None:payload['after']=after
+        return self.client.request(self.base+'/attachments',payload)
+
+    def set_hyperlink(self,row,col,target,*,sheet='Sheet1',target_kind=None,display=None,tooltip=None,write_display_if_blank=False,operation_id=None):
+        extras=dict(row=row,col=col,target=target)
+        if target_kind is not None:extras['target_kind']=target_kind
+        if display is not None:extras['display']=display
+        if tooltip is not None:extras['tooltip']=tooltip
+        if write_display_if_blank is not False:extras['write_display_if_blank']=write_display_if_blank
+        return self.apply('hyperlink_set',sheet,operation_id,**extras)
+
+    def delete_hyperlink(self,row,col,*,sheet='Sheet1',r2=None,c2=None,operation_id=None):
+        if r2 is None and c2 is None:
+            return self.apply('hyperlink_delete',sheet,operation_id,row=row,col=col)
+        if r2 is None or c2 is None:
+            raise ValueError('delete_hyperlink rectangular range requires both r2 and c2')
+        return self.apply('hyperlink_delete',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
+
+    def add_comment(self,row,col,text,*,sheet='Sheet1',author='',reply=False,created_at=None,operation_id=None):
+        extras=dict(row=row,col=col,text=text,author=author)
+        if reply is not False:extras['reply']=reply
+        if created_at is not None:extras['created_at']=created_at
+        return self.apply('comment_add',sheet,operation_id,**extras)
+
+    def edit_comment(self,row,col,entry_id,text,*,sheet='Sheet1',operation_id=None):
+        return self.apply('comment_edit',sheet,operation_id,row=row,col=col,entry_id=entry_id,text=text)
+
+    def delete_comment(self,row,col,*,entry_id=None,sheet='Sheet1',operation_id=None):
+        extras=dict(row=row,col=col)
+        if entry_id is not None:extras['entry_id']=entry_id
+        return self.apply('comment_delete',sheet,operation_id,**extras)
+
+    def resolve_comment(self,row,col,resolved=True,*,sheet='Sheet1',operation_id=None):
+        return self.apply('comment_resolve',sheet,operation_id,row=row,col=col,resolved=resolved)
+
+    def set_rich_text(self,row,col,runs,*,sheet='Sheet1',operation_id=None):
+        return self.apply('rich_text_set',sheet,operation_id,row=row,col=col,runs=runs)
+
+    def clear_rich_text(self,row,col,*,sheet='Sheet1',r2=None,c2=None,operation_id=None):
+        if r2 is None and c2 is None:
+            return self.apply('rich_text_clear',sheet,operation_id,row=row,col=col)
+        if r2 is None or c2 is None:
+            raise ValueError('clear_rich_text rectangular range requires both r2 and c2')
+        return self.apply('rich_text_clear',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
 
     def charts(self,sheet=None,chart_id=None):
         self._ensure_open()
