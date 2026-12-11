@@ -45,6 +45,7 @@ class InlineBanner;
 class WorkbookNavigator;
 class FunctionHelperDialog;
 class AppSettingsDialog;
+class CommentsPanel;
 
 /**
  * @brief Destination outside the formula bar for cell/range references picked in the grid.
@@ -223,8 +224,23 @@ private:
     void insertOrEditTable();
     void toggleAutoFilter();
     void updateTableActions();
+    void insertOrEditHyperlink();
+    void removeHyperlink();
+    void openCellHyperlink(int row1, int col1, const QJsonObject &hyperlink);
+    void navigateToInternalLocation(const QString &target);
+    void openCommentsForActiveCell(bool focusComposer = true);
+    void deleteActiveComment();
+    void showCellContextMenu(QTableView *view, const QPoint &pos);
+    bool confirmRichTextEdit(int row1, int col1);
+    void updateAttachmentActions();
+    void syncCommentsPanel(bool bindNow = false);
+    bool hyperlinkClickEvent(QObject *object, QEvent *event);
     QAction *m_insertTableAction=nullptr;
+    QAction *m_insertLinkAction=nullptr;
+    QAction *m_insertCommentAction=nullptr;
     QAction *m_toggleAutoFilterAction=nullptr;
+    CommentsPanel *m_commentsPanel=nullptr;
+    QString m_pendingCommentAddOp;
     QSet<QString> m_workbookTableNames;
     void submitName(QWidget *parent,const QJsonObject &target,QJsonObject operation,const QString &success,const QString &failure);
     void goToName(const QJsonObject &name);

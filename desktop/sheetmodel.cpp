@@ -153,19 +153,114 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
     case Qt::EditRole:
         if (!sourceReady(index)) { ensureSource(index); return {}; }
         return item.value("source").toString();
-    case Qt::ToolTipRole:
-        if (item["kind"]=="unmaintained") return tr("References in this formula were not maintained through a structural edit. Re-enter the formula.");
-        if (item["kind"]=="error") return tr("Error value %1").arg(item.value("source").toString());
-        return item["calculation"]=="pending" ? tr("Calculating stored formula in background…") : item.value("error").toString(item.value("source").toString());
+    case Qt::ToolTipRole: {
+        QStringList parts;
+        const bool specialNotice = (item["kind"]=="unmaintained" || item["kind"]=="error"
+                                    || item["calculation"]=="pending" || item.contains("error"));
+        if (item["kind"]=="unmaintained") {
+            parts.append(tr("References in this formula were not maintained through a structural edit. Re-enter the formula."));
+        } else if (item["kind"]=="error") {
+            parts.append(tr("Error value %1").arg(item.value("source").toString()));
+        } else if (item["calculation"]=="pending") {
+            parts.append(tr("Calculating stored formula in background…"));
+        } else if (item.contains("error")) {
+            parts.append(item.value("error").toString());
+        }
+
+        const QJsonObject hl = item.value(QStringLiteral("hyperlink")).toObject();
+        if (item.contains(QStringLiteral("hyperlink")) && !hl.isEmpty()) {
+            const QString hlTip = hl.value(QStringLiteral("tooltip")).toString();
+            const QString hlTarget = hl.value(QStringLiteral("target")).toString();
+            if (!hlTip.isEmpty() && hlTip != hlTarget) {
+                parts.append(tr("%1 (%2)").arg(hlTip, hlTarget));
+            } else if (!hlTarget.isEmpty()) {
+                parts.append(tr("Link: %1").arg(hlTarget));
+            }
+        }
+
+        const QJsonObject cm = item.value(QStringLiteral("comment")).toObject();
+        if (item.contains(QStringLiteral("comment")) && !cm.isEmpty()) {
+            QString author = cm.value(QStringLiteral("author")).toString();
+            QString preview = cm.value(QStringLiteral("preview")).toString();
+            int entryCount = cm.value(QStringLiteral("entry_count")).toInt(0);
+            if (entryCount <= 0 && cm.contains(QStringLiteral("entries"))) {
+                const QJsonArray entries = cm.value(QStringLiteral("entries")).toArray();
+                entryCount = int(entries.size());
+                if (!entries.isEmpty()) {
+                    const QJsonObject first = entries.first().toObject();
+                    author = first.value(QStringLiteral("author")).toString();
+                    preview = first.value(QStringLiteral("text")).toString().left(128);
+                }
+            }
+            QString commentLine = author.isEmpty() ? preview : tr("%1: %2").arg(author, preview);
+            if (entryCount > 1) {
+                const int replies = entryCount - 1;
+                commentLine += replies == 1 ? tr(" (+1 reply)") : tr(" (+%1 replies)").arg(replies);
+            }
+            if (cm.value(QStringLiteral("resolved")).toBool(false)) {
+                commentLine += tr(" (resolved)");
+            }
+            if (!commentLine.isEmpty()) parts.append(commentLine);
+        }
+
+        QString tip;
+        if (parts.isEmpty() && !specialNotice) {
+            tip = item.value("source").toString();
+        } else {
+            tip = parts.join(QLatin1Char('\n'));
+        }
+        if (tip.contains(QLatin1Char('<'))) {
+            return QStringLiteral("<qt><span style=\"white-space:pre-wrap;\">%1</span></qt>")
+                .arg(tip.left(4096).toHtmlEscaped());
+        }
+        return tip;
+    }
     case Qt::AccessibleTextRole:
     case Qt::AccessibleDescriptionRole: {
         const auto address=columnName(index.column()+1)+QString::number(sourceRow(index.row())+1);
         if(!loaded(index)) return tr("%1: Loading cell").arg(address);
-        if(item["calculation"]=="pending") return tr("%1: Calculating stored formula; input retained").arg(address);
-        if(item["kind"]=="error") return tr("%1: Error value %2").arg(address,item["source"].toString());
-        if(item.contains("error")) return tr("%1: %2. %3. Input retained").arg(address,item["display"].toString().left(256),item["error"].toString().left(512));
-        const auto display=item["display"].toString();
-        return tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());
+        QString base;
+        if(item["calculation"]=="pending") base = tr("%1: Calculating stored formula; input retained").arg(address);
+        else if(item["kind"]=="error") base = tr("%1: Error value %2").arg(address,item["source"].toString());
+        else if(item.contains("error")) base = tr("%1: %2. %3. Input retained").arg(address,item["display"].toString().left(256),item["error"].toString().left(512));
+        else {
+            const auto display=item["display"].toString();
+            base = tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());
+        }
+        const QJsonObject hl = item.value(QStringLiteral("hyperlink")).toObject();
+        if (item.contains(QStringLiteral("hyperlink")) && !hl.isEmpty()) {
+            const QString hlTip = hl.value(QStringLiteral("tooltip")).toString();
+            const QString hlTarget = hl.value(QStringLiteral("target")).toString();
+            if (!hlTip.isEmpty() && hlTip != hlTarget) {
+                base += tr(". Link: %1 (%2)").arg(hlTip, hlTarget);
+            } else if (!hlTarget.isEmpty()) {
+                base += tr(". Link: %1").arg(hlTarget);
+            }
+        }
+        const QJsonObject cm = item.value(QStringLiteral("comment")).toObject();
+        if (item.contains(QStringLiteral("comment")) && !cm.isEmpty()) {
+            QString author = cm.value(QStringLiteral("author")).toString();
+            QString preview = cm.value(QStringLiteral("preview")).toString();
+            int entryCount = cm.value(QStringLiteral("entry_count")).toInt(0);
+            if (entryCount <= 0 && cm.contains(QStringLiteral("entries"))) {
+                const QJsonArray entries = cm.value(QStringLiteral("entries")).toArray();
+                entryCount = int(entries.size());
+                if (!entries.isEmpty()) {
+                    const QJsonObject first = entries.first().toObject();
+                    author = first.value(QStringLiteral("author")).toString();
+                    preview = first.value(QStringLiteral("text")).toString().left(128);
+                }
+            }
+            QString cDesc = cm.value(QStringLiteral("resolved")).toBool(false) ? tr("Resolved comment") : tr("Comment");
+            if (!author.isEmpty()) cDesc += tr(" by %1").arg(author);
+            if (!preview.isEmpty()) cDesc += tr(": %1").arg(preview);
+            if (entryCount > 1) {
+                const int replies = entryCount - 1;
+                cDesc += replies == 1 ? tr(" (+1 reply)") : tr(" (+%1 replies)").arg(replies);
+            }
+            base += QStringLiteral(". ") + cDesc;
+        }
+        return base;
     }
     case Qt::FontRole:
         return CellPaint::buildCellFont(QFont(), style, false);

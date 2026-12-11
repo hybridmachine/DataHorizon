@@ -13,6 +13,10 @@
 #include <QRadialGradient>
 #include <QStyle>
 #include <QTableView>
+#include <QTextCharFormat>
+#include <QTextLayout>
+#include <QTextOption>
+#include <QVector>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
@@ -211,6 +215,231 @@ void drawDistributedSingleLine(QPainter *painter, const QRectF &textRect, const 
     painter->drawText(textRect, align, trimmed);
 }
 
+QVector<int> buildCodepointToUtf16Map(const QString &text) {
+    QVector<int> map;
+    map.reserve(text.size() + 1);
+    for (int i = 0; i < text.size(); ) {
+        map.append(i);
+        if (text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate()) {
+            i += 2;
+        } else {
+            ++i;
+        }
+    }
+    map.append(int(text.size()));
+    return map;
+}
+
+void drawRichTextRuns(QPainter *painter,
+                      const QRectF &drawRect,
+                      const QFont &baseFont,
+                      const QFont &optionFont,
+                      const QJsonObject &textStyle,
+                      const QString &text,
+                      const QJsonArray &runs,
+                      Qt::Alignment alignment,
+                      bool wrap,
+                      int rotation,
+                      const QColor &ink,
+                      bool selected,
+                      bool hasHyperlink,
+                      bool defaultBold) {
+    QString layoutText = text;
+    layoutText.replace(QLatin1Char('\n'), QChar(QChar::LineSeparator));
+    const QVector<int> cpMap = buildCodepointToUtf16Map(layoutText);
+    const int maxCp = int(cpMap.size()) - 1;
+    const int textLen16 = int(layoutText.size());
+
+    struct DoubleUnderlineSpan {
+        int start16 = 0;
+        int end16 = 0;
+        QColor color;
+    };
+    QList<DoubleUnderlineSpan> doubleUnderlines;
+
+    QList<QTextLayout::FormatRange> formats;
+    formats.reserve(runs.size() + 4);
+
+    // Optional cell-level super/subscript format for uncovered gaps between runs.
+    const QString cellVertAlign = textStyle.value(QStringLiteral("vert_align")).toString();
+    const bool hasCellScript = (cellVertAlign == QLatin1String("superscript")
+                                || cellVertAlign == QLatin1String("subscript"));
+    const QString cellUnderline = textStyle.value(QStringLiteral("underline")).toString();
+    const bool cellHasDoubleUl = (cellUnderline == QLatin1String("double")
+                                  || cellUnderline == QLatin1String("double_accounting"));
+
+    auto appendGapFormat = [&](int gapStart16, int gapEnd16) {
+        if (gapStart16 >= gapEnd16) return;
+        if (cellHasDoubleUl) {
+            doubleUnderlines.append(DoubleUnderlineSpan{gapStart16, gapEnd16, ink});
+        }
+        if (!hasCellScript && !cellHasDoubleUl) return;
+        QTextCharFormat gapFmt;
+        gapFmt.setFont(baseFont);
+        if (cellHasDoubleUl) gapFmt.setFontUnderline(true);
+        if (cellVertAlign == QLatin1String("superscript")) {
+            gapFmt.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
+        } else if (cellVertAlign == QLatin1String("subscript")) {
+            gapFmt.setVerticalAlignment(QTextCharFormat::AlignSubScript);
+        }
+        gapFmt.setForeground(ink);
+        QTextLayout::FormatRange gapRange;
+        gapRange.start = gapStart16;
+        gapRange.length = gapEnd16 - gapStart16;
+        gapRange.format = gapFmt;
+        formats.append(gapRange);
+    };
+
+    int cursor16 = 0;
+    for (const QJsonValue &val : runs) {
+        const QJsonObject runObj = val.toObject();
+        int startCp = runObj.value(QStringLiteral("start")).toInt(-1);
+        int endCp = runObj.value(QStringLiteral("end")).toInt(-1);
+        if (startCp < 0 || endCp <= startCp) continue;
+        startCp = qBound(0, startCp, maxCp);
+        endCp = qBound(0, endCp, maxCp);
+        if (startCp >= endCp) continue;
+
+        const int start16 = cpMap.at(startCp);
+        const int end16 = cpMap.at(endCp);
+        if (start16 >= end16) continue;
+
+        if (start16 > cursor16) {
+            appendGapFormat(cursor16, start16);
+        }
+        cursor16 = qMax(cursor16, end16);
+
+        const QJsonObject runStyle = runObj.value(QStringLiteral("style")).toObject();
+        QJsonObject mergedStyle = textStyle;
+        for (auto it = runStyle.begin(); it != runStyle.end(); ++it) {
+            mergedStyle.insert(it.key(), it.value());
+        }
+
+        // Pass applyScriptScale = false so QTextCharFormat::AlignSuperScript / AlignSubScript
+        // handles script scaling & baseline offset once without double-shrinking.
+        QFont runBaseFont = optionFont;
+        if (defaultBold && !mergedStyle.contains(QStringLiteral("bold"))) {
+            runBaseFont.setBold(true);
+        }
+        QFont runFont = CellPaint::buildCellFont(runBaseFont, mergedStyle, false);
+        if (hasHyperlink && !mergedStyle.contains(QStringLiteral("underline"))) {
+            runFont.setUnderline(true);
+        }
+
+        QTextCharFormat fmt;
+        fmt.setFont(runFont);
+        const QString runUl = mergedStyle.value(QStringLiteral("underline")).toString();
+        const bool isDoubleUl = (runUl == QLatin1String("double")
+                                 || runUl == QLatin1String("double_accounting"));
+        if (isDoubleUl) {
+            fmt.setFontUnderline(true);
+        }
+        const QString runVa = mergedStyle.value(QStringLiteral("vert_align")).toString();
+        if (runVa == QLatin1String("superscript")) {
+            fmt.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
+        } else if (runVa == QLatin1String("subscript")) {
+            fmt.setVerticalAlignment(QTextCharFormat::AlignSubScript);
+        }
+
+        QColor runInk = ink;
+        if (!selected && runStyle.contains(QStringLiteral("text_color"))) {
+            const QColor runColor(runStyle.value(QStringLiteral("text_color")).toString());
+            if (runColor.isValid()) runInk = runColor;
+        }
+        fmt.setForeground(runInk);
+
+        if (isDoubleUl) {
+            doubleUnderlines.append(DoubleUnderlineSpan{start16, end16, runInk});
+        }
+
+        QTextLayout::FormatRange range;
+        range.start = start16;
+        range.length = end16 - start16;
+        range.format = fmt;
+        formats.append(range);
+    }
+    if (cursor16 < textLen16) {
+        appendGapFormat(cursor16, textLen16);
+    }
+
+    QTextLayout layout(layoutText, baseFont);
+    layout.setFormats(formats);
+
+    const bool useWrappedAlignment = wrap && rotation == 0;
+    QTextOption textOpt(useWrappedAlignment ? (alignment & Qt::AlignHorizontal_Mask) : Qt::AlignLeft);
+    textOpt.setWrapMode(useWrappedAlignment ? QTextOption::WrapAtWordBoundaryOrAnywhere : QTextOption::NoWrap);
+    layout.setTextOption(textOpt);
+
+    const qreal wrapWidth = qMax(1.0, drawRect.width());
+    layout.beginLayout();
+    qreal y = 0.0;
+    while (true) {
+        QTextLine line = layout.createLine();
+        if (!line.isValid()) break;
+        if (useWrappedAlignment) {
+            line.setLineWidth(wrapWidth);
+            line.setPosition(QPointF(0.0, y));
+        } else if (rotation != 0) {
+            line.setPosition(QPointF(-line.naturalTextWidth() * 0.5, y));
+        } else {
+            qreal lineX = 0.0;
+            if (alignment & Qt::AlignHCenter) {
+                lineX = (drawRect.width() - line.naturalTextWidth()) * 0.5;
+            } else if (alignment & Qt::AlignRight) {
+                lineX = drawRect.width() - line.naturalTextWidth();
+            }
+            line.setPosition(QPointF(lineX, y));
+        }
+        y += line.height();
+    }
+    layout.endLayout();
+
+    auto paintDoubleUnderlineStrokes = [&](const QPointF &origin) {
+        if (doubleUnderlines.isEmpty()) return;
+        for (int li = 0; li < layout.lineCount(); ++li) {
+            const QTextLine line = layout.lineAt(li);
+            const int lineStart = line.textStart();
+            const int lineEnd = lineStart + line.textLength();
+            const qreal baselineY = origin.y() + line.position().y() + line.ascent();
+            const qreal secondStrokeY = baselineY + 3.0;
+            for (const DoubleUnderlineSpan &span : doubleUnderlines) {
+                const int segStart = qMax(lineStart, span.start16);
+                const int segEnd = qMin(lineEnd, span.end16);
+                if (segStart >= segEnd) continue;
+                const qreal x1 = origin.x() + line.position().x() + line.cursorToX(segStart);
+                const qreal x2 = origin.x() + line.position().x() + line.cursorToX(segEnd);
+                if (x2 > x1) {
+                    painter->setPen(QPen(span.color, 1.0, Qt::SolidLine, Qt::FlatCap));
+                    painter->drawLine(QPointF(x1, secondStrokeY), QPointF(x2, secondStrokeY));
+                }
+            }
+        }
+    };
+
+    painter->setPen(ink);
+    if (rotation != 0) {
+        painter->save();
+        painter->translate(drawRect.center());
+        painter->rotate(-qreal(rotation));
+        const QPointF origin(0.0, -y * 0.5);
+        layout.draw(painter, origin);
+        paintDoubleUnderlineStrokes(origin);
+        painter->restore();
+        return;
+    }
+
+    qreal topY = drawRect.top() + (drawRect.height() - y) * 0.5;
+    if (alignment & Qt::AlignTop) {
+        topY = drawRect.top();
+    } else if (alignment & Qt::AlignBottom) {
+        topY = drawRect.bottom() - y;
+    }
+
+    const QPointF origin(drawRect.left(), topY);
+    layout.draw(painter, origin);
+    paintDoubleUnderlineStrokes(origin);
+}
+
 } // namespace
 
 namespace CellPaint {
@@ -346,6 +575,18 @@ bool needsCustomCellPaint(const QJsonObject &style) {
     return false;
 }
 
+bool needsCustomCellPaint(const QJsonObject &style, const QJsonObject &cell) {
+    if (needsCustomCellPaint(style)) return true;
+    if (cell.isEmpty()) return false;
+    if (cell.contains(QStringLiteral("hyperlink")) && cell.value(QStringLiteral("hyperlink")).isObject()) return true;
+    if (cell.contains(QStringLiteral("comment")) && cell.value(QStringLiteral("comment")).isObject()) return true;
+    if (cell.contains(QStringLiteral("rich_text"))
+        && !cell.value(QStringLiteral("rich_text")).toObject().value(QStringLiteral("runs")).toArray().isEmpty()) {
+        return true;
+    }
+    return false;
+}
+
 void paintCellContent(QPainter *painter,
                       const QStyleOptionViewItem &option,
                       const QModelIndex &index,
@@ -364,6 +605,19 @@ void paintCellContent(QPainter *painter,
     // 1. Background / Pattern / Gradient fill (with subtle Excel table fallback cues when no visible fill is painted)
     const bool paintedExplicitFill = paintCellFill(painter, option.rect, style);
     QColor surfaceColor = option.palette.color(QPalette::Base);
+    if (paintedExplicitFill) {
+        const QString bgHex = style.value(QStringLiteral("background")).toString();
+        if (!bgHex.isEmpty()) {
+            const QColor explicitBg(bgHex);
+            if (explicitBg.isValid()) surfaceColor = explicitBg;
+        } else if (style.contains(QStringLiteral("fill"))) {
+            const QJsonObject fillObj = style.value(QStringLiteral("fill")).toObject();
+            if (fillObj.value(QStringLiteral("pattern")).toString() == QLatin1String("solid")) {
+                const QColor fg(fillObj.value(QStringLiteral("fg_color")).toString());
+                if (fg.isValid()) surfaceColor = fg;
+            }
+        }
+    }
     bool paintedTableFill = false;
     if (!paintedExplicitFill && tableCue.inTable) {
         const bool dark = surfaceColor.lightness() < 128;
@@ -387,12 +641,13 @@ void paintCellContent(QPainter *painter,
         const bool translucent = paintedExplicitFill || paintedTableFill;
         hi.setAlpha(translucent ? 105 : 220);
         painter->fillRect(option.rect, hi);
+        const qreal a = hi.alphaF();
+        const QColor composited = QColor::fromRgbF(
+            hi.redF() * a + surfaceColor.redF() * (1.0 - a),
+            hi.greenF() * a + surfaceColor.greenF() * (1.0 - a),
+            hi.blueF() * a + surfaceColor.blueF() * (1.0 - a));
+        surfaceColor = composited;
         if (translucent) {
-            const qreal a = hi.alphaF();
-            const QColor composited = QColor::fromRgbF(
-                hi.redF() * a + surfaceColor.redF() * (1.0 - a),
-                hi.greenF() * a + surfaceColor.greenF() * (1.0 - a),
-                hi.blueF() * a + surfaceColor.blueF() * (1.0 - a));
             lightSelectedSurface = composited.lightness() >= 140;
         }
     }
@@ -422,6 +677,11 @@ void paintCellContent(QPainter *painter,
         if (tableCue.leftEdge) painter->drawLine(option.rect.topLeft(), option.rect.bottomLeft());
         if (tableCue.rightEdge) painter->drawLine(option.rect.topRight(), option.rect.bottomRight());
     }
+
+    // Capture the painted cell's own comment before center_across replaces `item` with the anchor cell.
+    const QJsonObject commentObj = item.value(QStringLiteral("comment")).toObject();
+    const bool hasComment = item.contains(QStringLiteral("comment")) && !commentObj.isEmpty();
+    const bool commentResolved = hasComment && commentObj.value(QStringLiteral("resolved")).toBool(false);
 
     // 2. Center across selection (cross-column centering over contiguous empty center_across cells)
     const qreal rightPad = tableCue.hasFilterChevron ? 20.0 : 4.0;
@@ -476,13 +736,18 @@ void paintCellContent(QPainter *painter,
         }
     }
 
-    if (text.isEmpty() && !tableCue.hasFilterChevron) {
+    const bool hasHyperlink = item.contains(QStringLiteral("hyperlink")) && item.value(QStringLiteral("hyperlink")).isObject();
+    const QJsonArray richRuns = item.value(QStringLiteral("rich_text")).toObject().value(QStringLiteral("runs")).toArray();
+    const bool hasRichText = !richRuns.isEmpty() && item.value(QStringLiteral("kind")).toString() == QLatin1String("text");
+
+    if (text.isEmpty() && !tableCue.hasFilterChevron && !hasComment) {
         painter->restore();
         return;
     }
 
     if (!text.isEmpty()) {
     // 3. Ink color
+    const bool darkSurface = surfaceColor.lightness() < 128;
     QColor ink = option.palette.color(selected && !lightSelectedSurface ? QPalette::HighlightedText : QPalette::Text);
     if (selected && lightSelectedSurface && ink.lightness() > 140) {
         ink = QColor(Qt::black);
@@ -493,14 +758,23 @@ void paintCellContent(QPainter *painter,
         } else if (textStyle.contains(QStringLiteral("text_color"))) {
             const QColor custom(textStyle.value(QStringLiteral("text_color")).toString());
             if (custom.isValid()) ink = custom;
+        } else if (hasHyperlink) {
+            ink = darkSurface ? QColor(QStringLiteral("#8AB4F8")) : QColor(QStringLiteral("#0B57D0"));
         }
     }
     painter->setPen(ink);
 
     // 4. Font & Alignment
-    QFont font = buildCellFont(option.font, textStyle);
-    if ((tableCue.isHeader || tableCue.isTotals) && !textStyle.contains(QStringLiteral("bold"))) {
+    const bool useRichText = hasRichText
+        && !textStyle.value(QStringLiteral("vertical_text")).toBool()
+        && textStyle.value(QStringLiteral("align")).toString() != QLatin1String("fill");
+    QFont font = buildCellFont(option.font, textStyle, !useRichText);
+    const bool defaultBold = (tableCue.isHeader || tableCue.isTotals) && !textStyle.contains(QStringLiteral("bold"));
+    if (defaultBold) {
         font.setBold(true);
+    }
+    if (hasHyperlink && !textStyle.contains(QStringLiteral("underline"))) {
+        font.setUnderline(true);
     }
     const bool wrap = textStyle.value(QStringLiteral("wrap")).toBool();
     const int indent = textStyle.value(QStringLiteral("indent")).toInt(0);
@@ -518,14 +792,19 @@ void paintCellContent(QPainter *painter,
         else drawRect.adjust(pad, 0.0, 0.0, 0.0);
     }
 
-    if (vertAlign == QLatin1String("superscript")) {
-        drawRect.translate(0.0, -qMax(2.0, drawRect.height() * 0.16));
-    } else if (vertAlign == QLatin1String("subscript")) {
-        drawRect.translate(0.0, qMax(2.0, drawRect.height() * 0.16));
+    if (!useRichText) {
+        if (vertAlign == QLatin1String("superscript")) {
+            drawRect.translate(0.0, -qMax(2.0, drawRect.height() * 0.16));
+        } else if (vertAlign == QLatin1String("subscript")) {
+            drawRect.translate(0.0, qMax(2.0, drawRect.height() * 0.16));
+        }
     }
 
-    // 5. Render text according to orientation / special alignment
-    if (verticalText) {
+    // 5. Render text according to rich-text runs or orientation / special alignment
+    if (useRichText) {
+        drawRichTextRuns(painter, drawRect, font, option.font, textStyle, text, richRuns,
+                         alignment, wrap, rotation, ink, selected, hasHyperlink, defaultBold);
+    } else if (verticalText) {
         QString stacked;
         const qsizetype limit = qMin<qsizetype>(text.size(), 256);
         stacked.reserve(limit * 2);
@@ -593,6 +872,25 @@ void paintCellContent(QPainter *painter,
         QPolygonF tri;
         tri << QPointF(cx - 3.0, cy - 1.5) << QPointF(cx + 3.0, cy - 1.5) << QPointF(cx, cy + 2.2);
         painter->drawPolygon(tri);
+    }
+
+    // 7. Comment top-right 6 px corner triangle indicator (unresolved vs resolved)
+    if (hasComment && option.rect.width() >= 8 && option.rect.height() >= 8) {
+        const bool darkSurface = surfaceColor.lightness() < 128;
+        const QColor triColor = commentResolved
+            ? (darkSurface ? QColor(QStringLiteral("#6EE7B7")) : QColor(QStringLiteral("#2E7D32")))
+            : (darkSurface ? QColor(QStringLiteral("#A78BFA")) : QColor(QStringLiteral("#6D28D9")));
+        constexpr qreal kTriSize = 6.0;
+        const qreal right = option.rect.right() + 1.0;
+        const qreal top = option.rect.top();
+        QPolygonF corner;
+        corner << QPointF(right - kTriSize, top)
+               << QPointF(right, top)
+               << QPointF(right, top + kTriSize);
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(triColor);
+        painter->drawPolygon(corner);
     }
 
     painter->restore();
