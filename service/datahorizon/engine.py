@@ -1281,7 +1281,7 @@ class Workbook(CellReader):
                 from .metadata import validate
                 row_limit = geometry.MAX_DH_OBJECTS_V15 if meta[0][0] >= 15 else geometry.MAX_DH_OBJECTS_V10 if meta[0][0] >= 10 else geometry.MAX_DH_OBJECTS_V3
                 byte_limit = geometry.MAX_DH_OBJECTS_BYTES_V15 if meta[0][0] >= 15 else geometry.MAX_DH_OBJECTS_BYTES
-                record_count=record_cells=chart_count=merge_count=total_object_bytes=0;chart_ids=set()
+                record_count=record_cells=chart_count=merge_count=val_count=total_object_bytes=0;chart_ids=set();val_ids=set()
                 def _reject_constant(token):
                     raise ValueError(f"Non-standard JSON constant: {token}")
                 for count,(namespace,identifier,payload_type,raw_bytes,payload) in enumerate(db.execute(
@@ -1330,7 +1330,14 @@ class Workbook(CellReader):
                         require(meta[0][0]>=15,"INVALID_FORMAT","Data validation requires native format 15",409)
                         from . import validations
                         require(identifier==validations.OBJECT_ID,"INVALID_FORMAT","Invalid data validation identity",409)
-                        validations.validate_sheet_payload(value)
+                        require(raw_bytes<=validations.MAX_PAYLOAD_BYTES,"LIMIT","Sheet data validation metadata exceeds 512 KiB")
+                        validated_val=validations.validate_sheet_payload(value,check_bytes=False)
+                        for rule in validated_val["rules"]:
+                            rid=rule["id"]
+                            require(rid not in val_ids,"INVALID_FORMAT",f"Duplicate validation rule id across sheets: {rid}",409)
+                            val_ids.add(rid)
+                            val_count+=1
+                            require(val_count<=validations.MAX_RULES_PER_WORKBOOK,"LIMIT",f"Workbook exceeds {validations.MAX_RULES_PER_WORKBOOK:,} data validation rules")
                     else:
                         require(namespace=="records","INVALID_FORMAT","Unknown native metadata")
                         from .records import validate as validate_records
@@ -1343,9 +1350,6 @@ class Workbook(CellReader):
                 if meta[0][0] >= 13:
                     from .sheet_tables import validate_workbook_tables
                     validate_workbook_tables(db)
-                if meta[0][0] >= 15:
-                    from . import validations
-                    validations.validate_workbook(db)
             require(valid_uuid(meta[0][2]) and (not hasattr(self,"id") or meta[0][2] == self.id),
                     "INVALID_FORMAT","Invalid or changed workbook identity",409)
             positions = set()
@@ -3256,17 +3260,19 @@ class Workbook(CellReader):
             present={kind for kind,_ in objects(self.db)}
             from .charts import objects as chart_objects
             if chart_objects(self):present.add("chart")
-            from . import attachments, geometry, sheet_tables
+            from . import attachments, geometry, sheet_tables, validations
             if geometry.workbook_merge_count(self.db):present.add("merge")
             if sheet_tables.tables(self.db):present.add("sheet_table")
             if sheet_tables.auto_filters(self.db):present.add("auto_filter")
             if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone() is not None:
                 present.add("attachment")
+            if validations.has_any_validations(self.db):present.add("data_validation")
             if present:
                 labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
                     ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells"),
-                    ("sheet_table","sheet tables"),("auto_filter","auto-filters"),("attachment","cell attachments")) if kind in present]
-                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter","attachment"))
+                    ("sheet_table","sheet tables"),("auto_filter","auto-filters"),("attachment","cell attachments"),
+                    ("data_validation","data validation rules")) if kind in present]
+                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter","attachment","data_validation"))
                 listed=labels[0] if len(labels)==1 else ", ".join(labels[:-1])+" or "+labels[-1]
                 raise EngineError("DESTINATION_NOT_EMPTY",f"Whole-workbook import requires a destination without {listed}; create a new workbook")
             require(self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone() is None,"DESTINATION_NOT_EMPTY","Whole-workbook import requires an empty destination; create a new workbook")
@@ -3564,6 +3570,9 @@ class Workbook(CellReader):
         elif type(source) is int:source=str(source)
         elif type(source) is float:source=interchange_text(source)
         self.apply_edit(sheet,[dict(row=row,col=col,source=source,kind=args.get('kind','auto'))])
+        hook_coords = getattr(self, "_hook_edited_coords", None)
+        if hook_coords is not None:
+            hook_coords.add((sheet, row, col))
 
     def structure_hook(self,operation,request,phase,before,arguments=None):
         if not self.handler:return
@@ -3702,6 +3711,7 @@ class Workbook(CellReader):
             self._catalog_changed = False
             self._rehash = True
             self._validation_exempt_coords = set()
+            self._hook_edited_coords = set()
             emptied_distrust = False
             cell_roots = []
             try:
@@ -4163,7 +4173,10 @@ class Workbook(CellReader):
                     repaired_issues=relational.validate_data(self.db,relational.tables(self.db),self.deadline,repair=True)
                 records.finish(self,request,record_context)
                 val_warnings, val_warning_count = validations.enforce_changes(
-                    self, action=kind, exempt_coords=self._validation_exempt_coords
+                    self,
+                    action=kind,
+                    exempt_coords=self._validation_exempt_coords,
+                    hook_coords=self._hook_edited_coords,
                 )
                 if val_warning_count:
                     reference_report["validation_warnings"] = val_warnings

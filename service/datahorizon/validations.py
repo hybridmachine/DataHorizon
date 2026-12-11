@@ -41,6 +41,7 @@ from .formula import (
     address,
     adjust_interval,
     delete_sheet_references,
+    move_references,
     rename_sheet_references,
     transform_structure,
 )
@@ -88,6 +89,7 @@ MAX_LIST_RANGE_CELLS = 10_000
 MAX_REPORTED_VIOLATIONS = 100
 MAX_AUDIT_LIMIT = 1_000
 MAX_BLANK_AUDIT_CELLS = 10_000
+_MAX_WORK_RECTS = MAX_RANGES_PER_RULE * 8
 
 _RULE_FIELDS = frozenset({
     "id",
@@ -229,10 +231,16 @@ def normalize_union_rects(rects):
             next_pieces = []
             for p in pieces:
                 next_pieces.extend(subtract_rect(p, existing))
+                require(len(next_pieces) <= _MAX_WORK_RECTS, "LIMIT",
+                        f"Validation range union exceeds {MAX_RANGES_PER_RULE} disjoint ranges")
             pieces = next_pieces
             if not pieces:
                 break
         disjoint.extend(pieces)
+        if len(disjoint) > MAX_RANGES_PER_RULE * 2:
+            disjoint = coalesce_rects(disjoint)
+        require(len(disjoint) <= _MAX_WORK_RECTS, "LIMIT",
+                f"Validation range union exceeds {MAX_RANGES_PER_RULE} disjoint ranges")
     return coalesce_rects(disjoint)
 
 
@@ -330,10 +338,11 @@ def validate_rule(raw, *, stored=False, code=None, status=None):
     raw_ranges = raw.get("ranges")
     require(isinstance(raw_ranges, list) and len(raw_ranges) >= 1, code,
             "Validation rule requires at least one range", status)
+    require(len(raw_ranges) <= MAX_RANGES_PER_RULE, "LIMIT",
+            f"Validation rule exceeds {MAX_RANGES_PER_RULE} ranges", 400 if not stored else 409)
     parsed_ranges = [_parse_range_item(item, stored=stored, code=code, status=status) for item in raw_ranges]
+    first_input_anchor = [parsed_ranges[0][0], parsed_ranges[0][1]]
     if stored:
-        require(len(parsed_ranges) <= MAX_RANGES_PER_RULE, "LIMIT",
-                f"Validation rule exceeds {MAX_RANGES_PER_RULE} ranges", 400 if not stored else 409)
         prev = None
         for r in parsed_ranges:
             key = tuple(r)
@@ -348,7 +357,7 @@ def validate_rule(raw, *, stored=False, code=None, status=None):
 
     raw_anchor = raw.get("anchor")
     if raw_anchor is None and not stored:
-        anchor = [ranges[0][0], ranges[0][1]]
+        anchor = first_input_anchor
     elif isinstance(raw_anchor, dict) and not stored:
         require(set(raw_anchor) == {"row", "col"}, code, "Anchor must contain row and col", status)
         ar, ac = raw_anchor.get("row"), raw_anchor.get("col")
@@ -460,7 +469,7 @@ def validate_rule(raw, *, stored=False, code=None, status=None):
     }
 
 
-def validate_sheet_payload(value, *, stored=True, code="INVALID_FORMAT", status=409):
+def validate_sheet_payload(value, *, stored=True, code="INVALID_FORMAT", status=409, check_bytes=True):
     """Validate a stored or candidate ``dh_objects(data_validation, rules)`` payload."""
     require(isinstance(value, dict) and set(value) == {"rules"}, code,
             "Data validation metadata must contain only 'rules'", status)
@@ -476,8 +485,9 @@ def validate_sheet_payload(value, *, stored=True, code="INVALID_FORMAT", status=
         seen_ids.add(rule["id"])
         normalized.append(rule)
     out = {"rules": normalized}
-    require(len(encoded(out).encode()) <= MAX_PAYLOAD_BYTES, "LIMIT",
-            f"Sheet data validation metadata exceeds {MAX_PAYLOAD_BYTES // 1024} KiB")
+    if check_bytes:
+        require(len(encoded(out).encode()) <= MAX_PAYLOAD_BYTES, "LIMIT",
+                f"Sheet data validation metadata exceeds {MAX_PAYLOAD_BYTES // 1024} KiB")
     return out
 
 
@@ -578,7 +588,11 @@ def _carve_from_rules(rules, cut_rects, *, skip_id=None):
             next_rem = []
             for r in remaining:
                 next_rem.extend(subtract_rect(r, cut))
+                require(len(next_rem) <= _MAX_WORK_RECTS, "LIMIT",
+                        f"Carving validation range exceeds {MAX_RANGES_PER_RULE} disjoint ranges")
             remaining = next_rem
+            if len(remaining) > MAX_RANGES_PER_RULE * 2:
+                remaining = coalesce_rects(remaining)
             if not remaining:
                 break
         if not remaining:
@@ -630,7 +644,8 @@ def mutate(book, request):
         require(bool(rid is not None) ^ bool(has_rect), "INVALID_ARGUMENT",
                 "validation_delete requires either 'id' or a rectangle (r1, c1, r2, c2)")
         if rid is not None:
-            require(isinstance(rid, str) and valid_uuid(rid), "INVALID_ARGUMENT", "Invalid validation rule id")
+            require(isinstance(rid, str) and valid_uuid(rid) and str(uuid.UUID(rid)) == rid,
+                    "INVALID_ARGUMENT", "Invalid validation rule id")
             remaining = [r for r in existing if r["id"] != rid]
             deleted_count = len(existing) - len(remaining)
             require(deleted_count > 0, "NOT_FOUND", f"Validation rule not found: {rid}", 404)
@@ -654,7 +669,7 @@ def mutate(book, request):
 # Formula & value evaluation helpers
 # ---------------------------------------------------------------------------
 
-def _eval_rule_expr(calc, expr, sheet_id, anchor, row, col):
+def _eval_rule_expr(calc, expr, sheet_id, anchor, row, col, *, prefer_areas=False):
     """Shift relative references from ``anchor`` to ``(row, col)`` and evaluate in ``sheet_id``."""
     dr, dc = row - anchor[0], col - anchor[1]
     src = expr if expr.startswith("=") else "=" + expr
@@ -666,10 +681,23 @@ def _eval_rule_expr(calc, expr, sheet_id, anchor, row, col):
     calc.current_cell = (sheet_id, row, col)
     calc.count = 0
     try:
+        if prefer_areas and tree[0] in ("range", "ref", "structured_ref", "union", "intersect"):
+            return ReferenceValue(calc.resolve_areas(tree, sheet_id))
         return calc.evaluate(tree, sheet_id)
     finally:
         calc.current_cell = prev_cell
         calc.count = prev_count
+
+
+class _UnresolvableBound(Exception):
+    """Raised when a validation bound formula cannot be resolved (#LIMIT!/#CYCLE!)."""
+
+
+def _check_formula_timeout(err):
+    if getattr(err, "timeout", False):
+        raise EngineError("TIMEOUT", "Validation formula exceeded its time budget") from err
+    if err.code in ("#LIMIT!", "#CYCLE!"):
+        raise _UnresolvableBound(err.code) from err
 
 
 def _to_number_bound(calc, expr, sheet_id, anchor, row, col):
@@ -678,7 +706,8 @@ def _to_number_bound(calc, expr, sheet_id, anchor, row, col):
         return _parse_numeric_literal(expr)
     try:
         val = calc.deref_scalar(_eval_rule_expr(calc, expr, sheet_id, anchor, row, col))
-    except FormulaError:
+    except FormulaError as err:
+        _check_formula_timeout(err)
         return None
     if val is None:
         return 0.0
@@ -693,7 +722,8 @@ def _to_date_bound(calc, expr, sheet_id, anchor, row, col):
         return _parse_date_literal(expr)
     try:
         val = calc.deref_scalar(_eval_rule_expr(calc, expr, sheet_id, anchor, row, col))
-    except FormulaError:
+    except FormulaError as err:
+        _check_formula_timeout(err)
         return None
     if isinstance(val, Temporal):
         if val.kind in ("date", "datetime"):
@@ -712,7 +742,8 @@ def _to_time_bound(calc, expr, sheet_id, anchor, row, col):
         return _parse_time_literal(expr)
     try:
         val = calc.deref_scalar(_eval_rule_expr(calc, expr, sheet_id, anchor, row, col))
-    except FormulaError:
+    except FormulaError as err:
+        _check_formula_timeout(err)
         return None
     if isinstance(val, Temporal):
         if val.kind == "time":
@@ -728,7 +759,7 @@ def _to_time_bound(calc, expr, sheet_id, anchor, row, col):
     return None
 
 
-def _compare_operator(op, value, b1, b2=None, *, eps=1e-12):
+def _compare_operator(op, value, b1, b2=None, *, eps=0.0):
     if b1 is None:
         return False
     if op == "between":
@@ -793,8 +824,10 @@ def resolve_list_source(book, calc, rule, sheet_id, row, col, *, limit=None):
         return out, truncated, None
 
     try:
-        res = _eval_rule_expr(calc, formula1, sheet_id, rule["anchor"], row, col)
+        res = _eval_rule_expr(calc, formula1, sheet_id, rule["anchor"], row, col, prefer_areas=True)
     except FormulaError as error:
+        if getattr(error, "timeout", False):
+            raise EngineError("TIMEOUT", "Validation list source exceeded its time budget") from error
         return [], False, f"{error.code}: {error}"
 
     cap = limit if limit is not None else MAX_LIST_RANGE_CELLS
@@ -810,7 +843,7 @@ def resolve_list_source(book, calc, rule, sheet_id, row, col, *, limit=None):
             return [], False, "List validation source must be a single row or single column"
         span = (r2 - r1 + 1) * (c2 - c1 + 1)
         if span <= MAX_LIST_RANGE_CELLS:
-            # Evaluate every cell in the 1D span (so formulas and spills resolve cleanly).
+            # Evaluate every populated cell in the 1D span (so formulas and spills resolve cleanly).
             calc.ensure_spills(target_sid)
             if r1 == r2:
                 coords = [(r1, c) for c in range(c1, c2 + 1)]
@@ -824,6 +857,8 @@ def resolve_list_source(book, calc, rule, sheet_id, row, col, *, limit=None):
                 try:
                     val = calc.cell(target_sid, cr, cc)
                 except FormulaError as err:
+                    if getattr(err, "timeout", False):
+                        raise EngineError("TIMEOUT", "Validation list source exceeded its time budget") from err
                     val = err
                 if val is None or val == "":
                     continue
@@ -833,7 +868,7 @@ def resolve_list_source(book, calc, rule, sheet_id, row, col, *, limit=None):
                 disp, kind = _value_display_and_kind(val)
                 choices.append((val, disp, kind))
         else:
-            # Sparse whole-row / whole-column list source (e.g. =Lists!$A:$A): read stored rows only.
+            # Sparse whole-row / whole-column list source (e.g. =Lists!$A:$A): merge stored rows and spills.
             calc.ensure_spills(target_sid)
             rows = book.db.execute(
                 "SELECT row, col FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
@@ -843,11 +878,25 @@ def resolve_list_source(book, calc, rule, sheet_id, row, col, *, limit=None):
             if len(rows) > MAX_LIST_RANGE_CELLS:
                 rows = rows[:MAX_LIST_RANGE_CELLS]
                 truncated = True
-            for cr, cc in rows:
-                try:
-                    val = calc.cell(target_sid, cr, cc)
-                except FormulaError as err:
-                    val = err
+            spilled_map = {
+                (sr, sc): sval
+                for sr, sc, sval in calc._spilled_in_rect(target_sid, r1, c1, r2, c2)
+            }
+            stored_set = set(rows)
+            merged_coords = sorted(stored_set | set(spilled_map))
+            if len(merged_coords) > MAX_LIST_RANGE_CELLS:
+                merged_coords = merged_coords[:MAX_LIST_RANGE_CELLS]
+                truncated = True
+            for cr, cc in merged_coords:
+                if (cr, cc) in stored_set:
+                    try:
+                        val = calc.cell(target_sid, cr, cc)
+                    except FormulaError as err:
+                        if getattr(err, "timeout", False):
+                            raise EngineError("TIMEOUT", "Validation list source exceeded its time budget") from err
+                        val = err
+                else:
+                    val = spilled_map[(cr, cc)]
                 if val is None or val == "":
                     continue
                 if len(choices) >= cap:
@@ -891,10 +940,12 @@ def _matches_list_choice(cell_val, choice_val, choice_disp):
         return ("true" if cell_val else "false") == choice_disp.casefold()
     if type(cell_val) in (int, float):
         if type(choice_val) in (int, float):
-            return abs(float(cell_val) - float(choice_val)) <= 1e-12
+            return float(cell_val) == float(choice_val)
+        if isinstance(choice_val, Temporal):
+            return abs(to_serial(choice_val, system="1900") - float(cell_val)) <= 1e-9
         parsed = _parse_numeric_literal(choice_disp)
         if parsed is not None:
-            return abs(float(cell_val) - parsed) <= 1e-12
+            return float(cell_val) == parsed
         return False
     if isinstance(cell_val, Temporal):
         if isinstance(choice_val, Temporal):
@@ -916,11 +967,13 @@ def _resolve_cell_value(calc, sheet_id, row, col, raw_item):
     if kind == "unmaintained":
         return False, None, "formula_unresolvable"
     if kind == "error":
-        return False, FormulaError(parsed["value"]), None
+        return False, FormulaError(parsed["source"]), None
     if kind == "formula":
         try:
             val = calc.cell(sheet_id, row, col)
         except FormulaError as err:
+            if getattr(err, "timeout", False):
+                raise EngineError("TIMEOUT", "Validation formula exceeded its time budget") from err
             if err.code in CELL_ERRORS:
                 return False, err, None
             return False, None, "formula_unresolvable"
@@ -955,7 +1008,11 @@ def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
     if rtype == "custom":
         try:
             res = calc.deref_scalar(_eval_rule_expr(calc, rule["formula1"], sheet_id, rule["anchor"], row, col))
-        except FormulaError:
+        except FormulaError as err:
+            if getattr(err, "timeout", False):
+                raise EngineError("TIMEOUT", "Validation formula exceeded its time budget") from err
+            if err.code in ("#LIMIT!", "#CYCLE!"):
+                return "formula_unresolvable"
             return "custom_formula_false"
         if type(res) is bool:
             return None if res else "custom_formula_false"
@@ -966,53 +1023,53 @@ def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
     if isinstance(val, FormulaError):
         return "error_value_not_allowed"
 
-    if rtype == "whole":
-        if type(val) not in (int, float) or not math.isfinite(val):
-            return "not_a_whole_number"
-        if float(val) != math.trunc(float(val)):
-            return "not_a_whole_number"
-        b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
-        b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-        return None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"
+    try:
+        if rtype == "whole":
+            if type(val) not in (int, float) or not math.isfinite(val):
+                return "not_a_whole_number"
+            if float(val) != math.trunc(float(val)):
+                return "not_a_whole_number"
+            b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
+            b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
+            return None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"
 
-    if rtype == "decimal":
-        if type(val) not in (int, float) or not math.isfinite(val):
-            return "not_a_number"
-        b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
-        b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-        return None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"
+        if rtype == "decimal":
+            if type(val) not in (int, float) or not math.isfinite(val):
+                return "not_a_number"
+            b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
+            b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
+            return None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"
 
-    if rtype == "date":
-        if isinstance(val, Temporal) and val.kind in ("date", "datetime"):
-            day_num = float(math.floor(to_serial(val, system="1900")))
-        elif type(val) in (int, float) and math.isfinite(val):
-            day_num = float(math.floor(val))
-        else:
-            return "not_a_date"
-        b1 = _to_date_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
-        b2 = _to_date_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-        return None if _compare_operator(rule["operator"], day_num, b1, b2, eps=1e-9) else "date_out_of_range"
+        if rtype == "date":
+            if isinstance(val, Temporal) and val.kind in ("date", "datetime"):
+                day_num = float(math.floor(to_serial(val, system="1900")))
+            elif type(val) in (int, float) and math.isfinite(val):
+                day_num = float(math.floor(val))
+            else:
+                return "not_a_date"
+            b1 = _to_date_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
+            b2 = _to_date_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
+            return None if _compare_operator(rule["operator"], day_num, b1, b2, eps=1e-9) else "date_out_of_range"
 
-    if rtype == "time":
-        if isinstance(val, Temporal) and val.kind == "time":
-            frac = to_serial(val, system="1900")
-        elif isinstance(val, Temporal) and val.kind == "datetime":
-            serial = to_serial(val, system="1900")
-            frac = serial - math.floor(serial)
-        elif type(val) in (int, float) and math.isfinite(val):
-            frac = float(val)
-        else:
-            return "not_a_time"
-        b1 = _to_time_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
-        b2 = _to_time_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-        return None if _compare_operator(rule["operator"], frac, b1, b2, eps=1e-9) else "time_out_of_range"
+        if rtype == "time":
+            if isinstance(val, Temporal) and val.kind == "time":
+                frac = to_serial(val, system="1900")
+            elif type(val) in (int, float) and math.isfinite(val):
+                frac = float(val)
+            else:
+                return "not_a_time"
+            b1 = _to_time_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
+            b2 = _to_time_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
+            return None if _compare_operator(rule["operator"], frac, b1, b2, eps=1e-9) else "time_out_of_range"
 
-    if rtype == "text_length":
-        disp, _ = _value_display_and_kind(val)
-        length = float(len(disp))
-        b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
-        b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-        return None if _compare_operator(rule["operator"], length, b1, b2) else "text_length_out_of_range"
+        if rtype == "text_length":
+            disp, _ = _value_display_and_kind(val)
+            length = float(len(disp))
+            b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
+            b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
+            return None if _compare_operator(rule["operator"], length, b1, b2) else "text_length_out_of_range"
+    except _UnresolvableBound:
+        return "formula_unresolvable"
 
     if rtype == "list":
         choices, _, source_err = resolve_list_source(book, calc, rule, sheet_id, row, col)
@@ -1026,7 +1083,7 @@ def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
     return "invalid_value"
 
 
-def _violation_entry(sheet_id, sheet_name, row, col, rule, reason, *, val_display=None):
+def _violation_entry(sheet_id, sheet_name, row, col, rule, reason, *, val_display=None, include_value=False, val_value=None):
     entry = {
         "sheet_id": sheet_id,
         "sheet": sheet_name,
@@ -1039,6 +1096,8 @@ def _violation_entry(sheet_id, sheet_name, row, col, rule, reason, *, val_displa
         "error": rule["error"],
         "reason": reason,
     }
+    if include_value:
+        entry["value"] = val_value
     if val_display is not None:
         entry["display"] = val_display
     return entry
@@ -1061,14 +1120,34 @@ ENFORCED_ACTIONS = frozenset({
 })
 
 
-def enforce_changes(book, *, action, exempt_coords=frozenset()):
+def _is_covered_merge_cell(merges, row, col):
+    if not merges:
+        return False
+    rng = geometry.merge_containing(merges, row, col)
+    return rng is not None and (rng[0] != row or rng[1] != col)
+
+
+def _validate_optional_rect(r1, c1, r2, c2):
+    provided = [v is not None for v in (r1, c1, r2, c2)]
+    if not any(provided):
+        return None
+    require(all(provided), "INVALID_ARGUMENT", "Rectangle filter requires all of r1, c1, r2, and c2")
+    r1 = integer(r1, 1, MAX_ROWS, "r1")
+    c1 = integer(c1, 1, MAX_COLS, "c1")
+    r2 = integer(r2, r1, MAX_ROWS, "r2")
+    c2 = integer(c2, c1, MAX_COLS, "c2")
+    return (r1, c1, r2, c2)
+
+
+def enforce_changes(book, *, action, exempt_coords=frozenset(), hook_coords=frozenset()):
     """Validate all input-changed cells in ``book.changes`` after hooks and before COMMIT.
 
     Raises ``EngineError('VALIDATION_FAILED', ..., 422)`` on any ``stop`` violation (rolling
     back the parent transaction atomically). Returns ``(warnings_sample, total_warnings)`` for
     ``warning`` and ``information`` violations.
     """
-    if action not in ENFORCED_ACTIONS:
+    enforce_all = action in ENFORCED_ACTIONS
+    if not enforce_all and not hook_coords:
         return [], 0
     if not has_any_validations(book.db):
         return [], 0
@@ -1078,6 +1157,8 @@ def enforce_changes(book, *, action, exempt_coords=frozenset()):
     touched_sheets = set()
     for key, (before, after) in book.changes.items():
         if key[0] in _NON_CELL_CHANGE_KEYS:
+            continue
+        if not enforce_all and key not in hook_coords:
             continue
         if key in exempt_coords and (after is None or typed(after)["kind"] in ("blank", "null")):
             continue
@@ -1092,12 +1173,14 @@ def enforce_changes(book, *, action, exempt_coords=frozenset()):
 
     indices = {}
     sheet_names = {}
+    sheet_merges_map = {}
     for sid in touched_sheets:
         rules = sheet_rules(book.db, sid)
         if rules:
             indices[sid] = SheetValidationIndex(rules)
             row = book.db.execute("SELECT name FROM sheets WHERE id=?", (sid,)).fetchone()
             sheet_names[sid] = row[0] if row is not None else sid
+            sheet_merges_map[sid] = geometry.sheet_merges(book.db, sid)
 
     if not indices:
         return [], 0
@@ -1116,6 +1199,8 @@ def enforce_changes(book, *, action, exempt_coords=frozenset()):
         book.check_operation()
         idx = indices.get(sid)
         if idx is None:
+            continue
+        if _is_covered_merge_cell(sheet_merges_map.get(sid), row, col):
             continue
         rule = idx.rule_for(row, col)
         if rule is None:
@@ -1155,6 +1240,11 @@ def enforce_changes(book, *, action, exempt_coords=frozenset()):
 
 def list_rules(book, *, sheet=None, row=None, col=None, r1=None, c1=None, r2=None, c2=None):
     """Return validation rules across the workbook or filtered by sheet/cell/rectangle."""
+    if row is not None or col is not None:
+        require(row is not None and col is not None, "INVALID_ARGUMENT", "Cell filter requires both row and col")
+        row = integer(row, 1, MAX_ROWS, "row")
+        col = integer(col, 1, MAX_COLS, "col")
+    rect = _validate_optional_rect(r1, c1, r2, c2)
     with book.lock:
         deadline = time.monotonic() + 2.0
         book.refresh(deadline=deadline)
@@ -1172,12 +1262,13 @@ def list_rules(book, *, sheet=None, row=None, col=None, r1=None, c1=None, r2=Non
                 if version >= FORMAT_VERSION:
                     for sid, sname in sheets_rows:
                         for rule in sheet_rules(book.db, sid):
-                            if row is not None and col is not None:
+                            if row is not None:
                                 if not any(rr1 <= row <= rr2 and cc1 <= col <= cc2 for rr1, cc1, rr2, cc2 in rule["ranges"]):
                                     continue
-                            elif r1 is not None:
+                            elif rect is not None:
+                                fr1, fc1, fr2, fc2 = rect
                                 if not any(
-                                    not (rr2 < r1 or r2 < rr1 or cc2 < c1 or c2 < cc1)
+                                    not (rr2 < fr1 or fr2 < rr1 or cc2 < fc1 or fc2 < cc1)
                                     for rr1, cc1, rr2, cc2 in rule["ranges"]
                                 ):
                                     continue
@@ -1246,9 +1337,98 @@ def list_choices(book, sheet, row, col, *, limit=256):
             book.db.execute("ROLLBACK")
 
 
+def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadline, blank_budget):
+    """Stream (row, col, raw_item_or_None) in strictly ascending (row, col) order with bounded RAM.
+
+    ``blank_budget`` is a mutable ``[remaining_blank_cells, truncated_flag]`` accumulator shared
+    across the entire audit call so cumulative blank enumeration stays strictly bounded.
+    """
+    # Compute union bounding box of target rules clipped to optional rect.
+    clipped_boxes = []
+    blank_rects = []
+    for rule in target_rules:
+        for rr1, cc1, rr2, cc2 in rule["ranges"]:
+            qr1 = max(rr1, rect[0]) if rect is not None else rr1
+            qc1 = max(cc1, rect[1]) if rect is not None else cc1
+            qr2 = min(rr2, rect[2]) if rect is not None else rr2
+            qc2 = min(cc2, rect[3]) if rect is not None else cc2
+            if qr1 > qr2 or qc1 > qc2:
+                continue
+            clipped_boxes.append((qr1, qc1, qr2, qc2))
+            if not rule["allow_blank"] and rule["type"] != "any":
+                blank_rects.append((qr1, qc1, qr2, qc2))
+    if not clipped_boxes:
+        return
+
+    min_r = min(b[0] for b in clipped_boxes)
+    min_c = min(b[1] for b in clipped_boxes)
+    max_r = max(b[2] for b in clipped_boxes)
+    max_c = max(b[3] for b in clipped_boxes)
+
+    # Stream stored cells in (row, col) order without decoding style JSON.
+    if after_rc is not None:
+        ar, ac = after_rc
+        sql = (
+            "SELECT row, col, source, kind FROM cells "
+            "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+            "AND (row > ? OR (row = ? AND col > ?)) "
+            "ORDER BY row, col"
+        )
+        args = (sid, max(min_r, ar), max_r, min_c, max_c, ar, ar, ac)
+    else:
+        sql = (
+            "SELECT row, col, source, kind FROM cells "
+            "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+            "ORDER BY row, col"
+        )
+        args = (sid, min_r, max_r, min_c, max_c)
+
+    # Bounded blank coordinates for allow_blank=False rules (deduplicated & sorted).
+    blank_coords = []
+    if blank_rects:
+        merged_blanks = normalize_union_rects(blank_rects)
+        for br1, bc1, br2, bc2 in merged_blanks:
+            if time.monotonic() > deadline:
+                break
+            eff_r1 = max(br1, after_rc[0]) if after_rc is not None else br1
+            if eff_r1 > br2:
+                continue
+            area = (br2 - eff_r1 + 1) * (bc2 - bc1 + 1)
+            if area > blank_budget[0]:
+                blank_budget[1] = True
+                continue
+            blank_budget[0] -= area
+            for br in range(eff_r1, br2 + 1):
+                if time.monotonic() > deadline:
+                    break
+                for bc in range(bc1, bc2 + 1):
+                    if after_rc is not None and (br, bc) <= after_rc:
+                        continue
+                    blank_coords.append((br, bc))
+        blank_coords.sort()
+
+    # Merge-stream stored SQL cursor and sorted blank_coords in ascending (row, col) order.
+    cursor = book.db.execute(sql, args)
+    b_idx = 0
+    b_len = len(blank_coords)
+    s_row = cursor.fetchone()
+    while s_row is not None or b_idx < b_len:
+        if s_row is not None and (b_idx >= b_len or (s_row[0], s_row[1]) <= blank_coords[b_idx]):
+            crow, ccol, source, kind = s_row
+            if b_idx < b_len and blank_coords[b_idx] == (crow, ccol):
+                b_idx += 1
+            s_row = cursor.fetchone()
+            yield crow, ccol, {"source": source, "kind": kind, "style": {}}
+        else:
+            brow, bcol = blank_coords[b_idx]
+            b_idx += 1
+            yield brow, bcol, None
+
+
 def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule_id=None, after=None, limit=200):
-    """Bounded paginated invalid-data audit ('Circle Invalid Data')."""
+    """Bounded streaming paginated invalid-data audit ('Circle Invalid Data')."""
     integer(limit, 1, MAX_AUDIT_LIMIT, "limit")
+    rect = _validate_optional_rect(r1, c1, r2, c2)
     after_key = None
     if after is not None:
         require(isinstance(after, dict) and set(after) == {"sheet_id", "row", "col"},
@@ -1275,6 +1455,9 @@ def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule
                     sheets_rows = book.db.execute("SELECT id, name FROM sheets WHERE id=?", (target_sid,)).fetchall()
                 else:
                     sheets_rows = book.db.execute("SELECT id, name FROM sheets ORDER BY position, id").fetchall()
+                sheet_order_map = {sid: pos for pos, (sid, _) in enumerate(sheets_rows)}
+                if after_key is not None:
+                    require(after_key[0] in sheet_order_map, "INVALID_ARGUMENT", "Unknown audit cursor sheet_id")
                 if version < FORMAT_VERSION:
                     return {
                         "state": state,
@@ -1289,11 +1472,11 @@ def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule
                 violations = []
                 checked_cells = 0
                 has_more = False
-                next_cursor = None
+                last_cursor = None
                 truncated_reason = None
                 response_bytes = 0
-                sheet_order_map = {sid: pos for pos, (sid, _) in enumerate(sheets_rows)}
-                after_pos = sheet_order_map.get(after_key[0], -1) if after_key is not None else -1
+                after_pos = sheet_order_map[after_key[0]] if after_key is not None else -1
+                blank_budget = [MAX_BLANK_AUDIT_CELLS, False]
 
                 for s_pos, (sid, sname) in enumerate(sheets_rows):
                     if after_key is not None and s_pos < after_pos:
@@ -1302,73 +1485,51 @@ def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule
                     if not all_rules:
                         continue
                     idx = SheetValidationIndex(all_rules)
-                    # Collect bounding boxes of rules of interest.
                     target_rules = [r for r in all_rules if rule_id is None or r["id"] == rule_id]
                     if not target_rules:
                         continue
-                    # Gather candidate coordinates: all stored cells inside target ranges + bounded blanks for allow_blank=False.
-                    candidate_coords = {}
-                    for rule in target_rules:
-                        for rr1, cc1, rr2, cc2 in rule["ranges"]:
-                            qr1 = max(rr1, r1) if r1 is not None else rr1
-                            qc1 = max(cc1, c1) if c1 is not None else cc1
-                            qr2 = min(rr2, r2) if r2 is not None else rr2
-                            qc2 = min(cc2, c2) if c2 is not None else cc2
-                            if qr1 > qr2 or qc1 > qc2:
-                                continue
-                            for crow, ccol, source, kind, style in book.db.execute(
-                                "SELECT row, col, source, kind, style FROM cells "
-                                "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
-                                "ORDER BY row, col",
-                                (sid, qr1, qr2, qc1, qc2),
-                            ):
-                                if time.monotonic() > deadline:
-                                    truncated_reason = "time_limit"
-                                    has_more = True
-                                    break
-                                if after_key is not None and s_pos == after_pos and (crow, ccol) <= (after_key[1], after_key[2]):
-                                    continue
-                                candidate_coords[(crow, ccol)] = {
-                                    "source": source,
-                                    "kind": kind,
-                                    "style": {} if style == "{}" else json.loads(style),
-                                }
-                            if truncated_reason:
-                                break
-                            if not rule["allow_blank"] and rule["type"] != "any":
-                                area = (qr2 - qr1 + 1) * (qc2 - qc1 + 1)
-                                if area > MAX_BLANK_AUDIT_CELLS:
-                                    truncated_reason = truncated_reason or "blank_scan_limit"
-                                else:
-                                    for br in range(qr1, qr2 + 1):
-                                        for bc in range(qc1, qc2 + 1):
-                                            if after_key is not None and s_pos == after_pos and (br, bc) <= (after_key[1], after_key[2]):
-                                                continue
-                                            candidate_coords.setdefault((br, bc), None)
-                        if truncated_reason == "time_limit":
-                            break
+                    merges = geometry.sheet_merges(book.db, sid)
+                    after_rc = (after_key[1], after_key[2]) if (after_key is not None and s_pos == after_pos) else None
 
-                    for (crow, ccol) in sorted(candidate_coords):
+                    for crow, ccol, raw_item in _iter_sheet_audit_candidates(
+                        book, sid, target_rules, rect, after_rc, deadline, blank_budget
+                    ):
                         if time.monotonic() > deadline:
                             truncated_reason = "time_limit"
                             has_more = True
                             break
+                        if _is_covered_merge_cell(merges, crow, ccol):
+                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+                            continue
                         governing = idx.rule_for(crow, ccol)
                         if governing is None:
+                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
                             continue
                         if rule_id is not None and governing["id"] != rule_id:
+                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
                             continue
-                        raw_item = candidate_coords[(crow, ccol)]
                         checked_cells += 1
-                        reason = evaluate_cell(book, calc, governing, sid, crow, ccol, raw_item)
+                        try:
+                            reason = evaluate_cell(book, calc, governing, sid, crow, ccol, raw_item)
+                        except EngineError as err:
+                            if err.body["code"] == "TIMEOUT":
+                                truncated_reason = "time_limit"
+                                has_more = True
+                                break
+                            raise
                         if reason is None:
+                            last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
                             continue
                         if len(violations) >= limit:
                             has_more = True
                             break
                         _, val, _ = _resolve_cell_value(calc, sid, crow, ccol, raw_item)
                         disp, _ = _value_display_and_kind(val)
-                        entry = _violation_entry(sid, sname, crow, ccol, governing, reason, val_display=disp)
+                        wire_val = None if isinstance(val, FormulaError) else (str(val) if isinstance(val, Temporal) else val)
+                        entry = _violation_entry(
+                            sid, sname, crow, ccol, governing, reason,
+                            val_display=disp, include_value=True, val_value=wire_val,
+                        )
                         entry_bytes = len(encoded(entry).encode())
                         if response_bytes + entry_bytes > 3 * 1024 * 1024:
                             truncated_reason = "byte_limit"
@@ -1376,17 +1537,20 @@ def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule
                             break
                         violations.append(entry)
                         response_bytes += entry_bytes
-                        next_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
+                        last_cursor = {"sheet_id": sid, "row": crow, "col": ccol}
 
                     if has_more:
                         break
+
+                if blank_budget[1] and truncated_reason is None:
+                    truncated_reason = "blank_scan_limit"
 
                 return {
                     "state": state,
                     "violations": violations,
                     "checked_cells": checked_cells,
                     "has_more": has_more,
-                    "next_cursor": next_cursor if has_more else None,
+                    "next_cursor": last_cursor if has_more else None,
                     "truncated_reason": truncated_reason,
                 }
         finally:
@@ -1410,47 +1574,102 @@ def clear_cells(book, sheet_id, coords):
         _store_sheet_rules(book, sheet_id, updated, check_workbook=False)
 
 
-def _shift_rule_formulas(rule, dr, dc):
-    """Return a deep copy of ``rule`` with anchor and relative formula references shifted by ``(dr, dc)``."""
+def _reanchor_rule_formulas(rule, new_anchor_r, new_anchor_c):
+    """Return a deep copy of ``rule`` re-anchored to ``(new_anchor_r, new_anchor_c)`` with shifted formulas."""
     out = copy.deepcopy(rule)
-    ar = max(1, min(MAX_ROWS, out["anchor"][0] + dr))
-    ac = max(1, min(MAX_COLS, out["anchor"][1] + dc))
-    out["anchor"] = [ar, ac]
+    dr = new_anchor_r - out["anchor"][0]
+    dc = new_anchor_c - out["anchor"][1]
+    out["anchor"] = [new_anchor_r, new_anchor_c]
     if dr != 0 or dc != 0:
         for key in ("formula1", "formula2"):
             val = out[key]
             if isinstance(val, str) and val.startswith("="):
-                out[key] = translate(val, dr, dc)
+                try:
+                    shifted = translate(val, dr, dc)
+                except (Unmaintainable, FormulaError):
+                    continue
+                require(len(shifted) <= MAX_FORMULA_CHARS, "LIMIT",
+                        f"Shifted validation {key} exceeds {MAX_FORMULA_CHARS} characters")
+                out[key] = shifted
     return out
 
 
 def move_range(book, sheet_id, src_rect, dest_row, dest_col):
-    """Move validation rules overlapping ``src_rect`` to ``(dest_row, dest_col)`` on ``sheet_id``."""
-    existing = sheet_rules(book.db, sheet_id)
-    if not existing:
+    """Move validation rules overlapping ``src_rect`` to ``(dest_row, dest_col)`` and rewrite references."""
+    if not has_any_validations(book.db):
         return
     r1, c1, r2, c2 = src_rect
     dr, dc = dest_row - r1, dest_col - c1
-    dest_rect = [dest_row, dest_col, dest_row + (r2 - r1), dest_col + (c2 - c1)]
+    target_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (sheet_id,)).fetchone()[0]
+    sheet_order = [name for (name,) in book.db.execute("SELECT name FROM sheets ORDER BY position, id")]
 
-    # Extract overlapping portions from source rules before carving.
+    # Rewrite cross-sheet validation formulas referencing the moved rectangle.
+    for sid, sname, payload in book.db.execute(
+        "SELECT o.sheet_id, s.name, o.payload FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
+        "WHERE o.namespace=? AND o.id=? AND o.sheet_id<>?",
+        (NAMESPACE, OBJECT_ID, sheet_id),
+    ).fetchall():
+        rules = json.loads(payload).get("rules", [])
+        changed = False
+        new_rules = []
+        for rule in rules:
+            updated = copy.deepcopy(rule)
+            for fkey in ("formula1", "formula2"):
+                orig = rule[fkey]
+                rewritten = _rewrite_formula_text(
+                    orig,
+                    lambda src: move_references(
+                        src, sname, target_name, src_rect, dr, dc,
+                        target_id=sheet_id, sheet_order=sheet_order,
+                    ),
+                )
+                if rewritten != orig:
+                    updated[fkey] = rewritten
+                    changed = True
+            new_rules.append(updated)
+        if changed:
+            _store_sheet_rules(book, sid, new_rules, check_workbook=False)
+
+    existing = sheet_rules(book.db, sheet_id)
+    if not existing:
+        return
+
+    # Extract overlapping portions from pre-move source rules and re-anchor each moved slice once.
     moved_rules = []
+    moved_dest_rects = []
     for rule in existing:
-        clipped = []
+        clipped_dest = []
         for rr1, cc1, rr2, cc2 in rule["ranges"]:
             ir1, ic1 = max(rr1, r1), max(cc1, c1)
             ir2, ic2 = min(rr2, r2), min(cc2, c2)
             if ir1 <= ir2 and ic1 <= ic2:
-                clipped.append([ir1 + dr, ic1 + dc, ir2 + dr, ic2 + dc])
-        if clipped:
-            moved = _shift_rule_formulas(rule, dr, dc)
+                drect = [ir1 + dr, ic1 + dc, ir2 + dr, ic2 + dc]
+                clipped_dest.append(drect)
+                moved_dest_rects.append(drect)
+        if clipped_dest:
+            coalesced_dest = coalesce_rects(clipped_dest)
+            dest_top_r, dest_top_c = coalesced_dest[0][0], coalesced_dest[0][1]
+            moved = _reanchor_rule_formulas(rule, dest_top_r, dest_top_c)
             moved["id"] = str(uuid.uuid4())
-            moved["ranges"] = coalesce_rects(clipped)
+            moved["ranges"] = coalesced_dest
             moved_rules.append(moved)
 
-    # Carve source rectangle always; only overwrite destination rules when source carried rules.
-    cuts = [[r1, c1, r2, c2], dest_rect] if moved_rules else [[r1, c1, r2, c2]]
+    # Carve source rectangle and only the destination rectangles actually overwritten by moved rules.
+    cuts = [[r1, c1, r2, c2]] + moved_dest_rects
     remaining = _carve_from_rules(existing, cuts)
+    # Rewrite references inside staying rules on sheet_id that point at the moved rectangle.
+    for rule in remaining:
+        for fkey in ("formula1", "formula2"):
+            orig = rule[fkey]
+            rewritten = _rewrite_formula_text(
+                orig,
+                lambda src: move_references(
+                    src, target_name, target_name, src_rect, dr, dc,
+                    target_id=sheet_id, sheet_order=sheet_order,
+                ),
+            )
+            if rewritten != orig:
+                rule[fkey] = rewritten
     remaining.extend(moved_rules)
     require(len(remaining) <= MAX_RULES_PER_SHEET, "LIMIT",
             f"A sheet holds at most {MAX_RULES_PER_SHEET:,} data validation rules")
@@ -1464,38 +1683,26 @@ def fill_range(book, sheet_id, r1, c1, r2, c2, mode):
     if not existing:
         return
     idx = SheetValidationIndex(existing)
+    by_rule = {}
     if mode == "down":
         # Each column inherits from its top cell (r1, col).
-        by_rule = {}
-        clear_cols = []
         for col in range(c1, c2 + 1):
             rule = idx.rule_for(r1, col)
             if rule is not None:
                 by_rule.setdefault(rule["id"], []).append([r1, col, r2, col])
-            else:
-                clear_cols.append([r1, col, r2, col])
     elif mode == "right":
-        by_rule = {}
-        clear_cols = []
         for row in range(r1, r2 + 1):
             rule = idx.rule_for(row, c1)
             if rule is not None:
                 by_rule.setdefault(rule["id"], []).append([row, c1, row, c2])
-            else:
-                clear_cols.append([row, c1, row, c2])
     else:
         # copy or series: entire target inherits from (r1, c1).
-        by_rule = {}
-        clear_cols = []
         rule = idx.rule_for(r1, c1)
         if rule is not None:
             by_rule[rule["id"]] = [[r1, c1, r2, c2]]
-        else:
-            clear_cols.append([r1, c1, r2, c2])
 
-    # Carve target area from all non-owning rules, and extend owning rules cleanly!
+    # Carve target area from all non-owning rules, and extend owning rules cleanly.
     carved = _carve_from_rules(existing, [[r1, c1, r2, c2]])
-    # Re-add extended rectangles onto each owning rule (or recreate if fully carved).
     orig_by_id = {r["id"]: r for r in existing}
     carved_by_id = {r["id"]: r for r in carved}
     for rid, add_rects in by_rule.items():
@@ -1636,9 +1843,12 @@ def adjust_structure(book, target, axis, start, count, delete):
                 if coalesced != rule["ranges"]:
                     updated["ranges"] = coalesced
                     changed = True
-                # Shift anchor consistently.
+                # Shift anchor consistently; when deleting the anchor row/col of a surviving rule,
+                # re-anchor relative formulas to the pre-delete surviving coordinate BEFORE transform_structure
+                # so surviving rows do not turn into spurious #REF!.
                 ar, ac = rule["anchor"]
                 coord = ar if axis == "row" else ac
+                reanchor_dr = reanchor_dc = 0
                 if not delete:
                     if coord >= start:
                         coord = min(maximum, coord + count)
@@ -1646,13 +1856,27 @@ def adjust_structure(book, target, axis, start, count, delete):
                     if coord >= start + count:
                         coord -= count
                     elif coord >= start:
-                        coord = coalesced[0][0] if axis == "row" else coalesced[0][1]
+                        surv_coord = coalesced[0][0] if axis == "row" else coalesced[0][1]
+                        old_surv_coord = surv_coord + count if surv_coord >= start else surv_coord
+                        if axis == "row":
+                            reanchor_dr = old_surv_coord - ar
+                        else:
+                            reanchor_dc = old_surv_coord - ac
+                        coord = surv_coord
                 new_anchor = [coord, ac] if axis == "row" else [ar, coord]
                 if new_anchor != rule["anchor"]:
                     updated["anchor"] = new_anchor
                     changed = True
+                if reanchor_dr != 0 or reanchor_dc != 0:
+                    for fkey in ("formula1", "formula2"):
+                        orig_f = updated[fkey]
+                        if isinstance(orig_f, str) and orig_f.startswith("="):
+                            try:
+                                updated[fkey] = translate(orig_f, reanchor_dr, reanchor_dc)
+                            except (Unmaintainable, FormulaError):
+                                pass
             for fkey in ("formula1", "formula2"):
-                orig = rule[fkey]
+                orig = updated[fkey]
                 rewritten = _rewrite_formula_text(
                     orig,
                     lambda src: transform_structure(
@@ -1660,8 +1884,8 @@ def adjust_structure(book, target, axis, start, count, delete):
                         target_id=target, sheet_order=sheet_order,
                     ),
                 )
-                if rewritten != orig:
-                    updated[fkey] = rewritten
+                updated[fkey] = rewritten
+                if rewritten != rule[fkey]:
                     changed = True
             new_rules.append(updated)
         if changed:
@@ -1770,7 +1994,7 @@ def rewrite_table_refs(book, old_name, new_name, col_renames=None):
                 orig = rule[fkey]
                 if isinstance(orig, str) and orig.startswith("="):
                     rewritten = rewrite_structured_refs(orig, old_name, new_name, col_renames)
-                    if rewritten != orig and len(rewritten) <= MAX_FORMULA_CHARS:
+                    if rewritten != orig:
                         updated[fkey] = rewritten
                         changed = True
             new_rules.append(updated)

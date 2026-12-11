@@ -590,6 +590,140 @@ class DataValidationEngineTests(unittest.TestCase):
             with self.assertRaises(EngineError):
                 self.op("validation_set", **bad_req)
 
+    # ------------------------------------------------------------------
+    # 8. Code review regression suite (Findings #3–#11, #14–#19)
+    # ------------------------------------------------------------------
+
+    def test_list_source_tolerates_error_cells_and_whole_column_spills(self):
+        # Range list containing an error cell (=1/0) must not break valid choices.
+        self.edit([
+            {"row": 1, "col": 2, "source": "Alpha"},
+            {"row": 2, "col": 2, "source": "=1/0"},
+            {"row": 3, "col": 2, "source": "Gamma"},
+        ])
+        self.op("validation_set", ranges=[[1, 1, 1, 1]], type="list", formula1="=$B$1:$B$3")
+        choices = validations.list_choices(self.book, "Sheet1", 1, 1)
+        self.assertIsNone(choices["source_error"])
+        self.assertEqual([c["display"] for c in choices["choices"]], ["Alpha", "#DIV/0!", "Gamma"])
+        self.edit([{"row": 1, "col": 1, "source": "Alpha"}])
+        with self.assertRaises(EngineError) as err:
+            self.edit([{"row": 1, "col": 1, "source": "Beta"}])
+        self.assertEqual(err.exception.body["validation_errors"][0]["reason"], "not_in_list")
+
+        # Whole-column list source includes spilled cells (=UNIQUE in C1 spilling to C2).
+        self.edit([
+            {"row": 1, "col": 4, "source": "Red"},
+            {"row": 2, "col": 4, "source": "Blue"},
+            {"row": 1, "col": 3, "source": "=UNIQUE($D$1:$D$2)"},
+        ])
+        self.op("validation_set", ranges=[[2, 1, 2, 1]], type="list", formula1="=$C:$C")
+        spill_choices = validations.list_choices(self.book, "Sheet1", 2, 1)
+        self.assertEqual([c["display"] for c in spill_choices["choices"]], ["Red", "Blue"])
+        self.edit([{"row": 2, "col": 1, "source": "Blue"}])
+
+    def test_error_literal_audit_display_and_exact_small_decimal(self):
+        # Stored error literal produces display="#DIV/0!" in audit_workbook.
+        self.edit([{"row": 1, "col": 1, "source": "#DIV/0!", "kind": "error"}])
+        self.op("validation_set", ranges=[[1, 1, 1, 1]], type="whole", operator="between", formula1="0", formula2="10")
+        audit = validations.audit_workbook(self.book, sheet="Sheet1")
+        self.assertEqual(len(audit["violations"]), 1)
+        self.assertEqual(audit["violations"][0]["display"], "#DIV/0!")
+        self.assertIsNone(audit["violations"][0]["value"])
+
+        # Exact small decimal comparisons (no 1e-12 epsilon swallowing 1e-13).
+        self.op("validation_set", ranges=[[2, 1, 2, 1]], type="decimal", operator="greater_than", formula1="0")
+        self.edit([{"row": 2, "col": 1, "source": "1e-13"}])
+        self.op("validation_set", ranges=[[3, 1, 3, 1]], type="decimal", operator="equal", formula1="0")
+        with self.assertRaises(EngineError) as err:
+            self.edit([{"row": 3, "col": 1, "source": "1e-13"}])
+        self.assertEqual(err.exception.status, 422)
+
+    def test_replace_empty_import_rejects_when_validations_exist(self):
+        self.op("validation_set", ranges=[[1, 1, 5, 1]], type="any", prompt="Keep me")
+        with self.assertRaises(EngineError) as err:
+            self.op(
+                "workbook_import",
+                target="replace_empty",
+                sheets=[{"name": "Imported", "cells": []}],
+            )
+        self.assertEqual(err.exception.body["code"], "DESTINATION_NOT_EMPTY")
+        self.assertIn("data validation", err.exception.body["message"])
+
+    def test_merged_cells_under_allow_blank_false_audit_and_fill(self):
+        self.op("validation_set", ranges=[[1, 1, 2, 2]], type="whole", operator="between", formula1="1", formula2="10", allow_blank=False)
+        self.edit([
+            {"row": 1, "col": 1, "source": "5"},
+            {"row": 2, "col": 1, "source": "7"},
+            {"row": 2, "col": 2, "source": "8"},
+        ])
+        self.op("merge_cells", r1=1, c1=1, r2=1, c2=2, confirm_discard=True)
+        # Covered cell (1, 2) must not be flagged as blank_not_allowed by audit_workbook.
+        audit = validations.audit_workbook(self.book, sheet="Sheet1")
+        self.assertEqual(audit["violations"], [])
+        # Filling merged tile A1:B1 down to row 2 must succeed without rejecting covered cell B2.
+        self.op("fill", r1=1, c1=1, r2=2, c2=2, mode="copy")
+        self.assertEqual(self.cell(2, 1)["value"], 5)
+
+    def test_on_structure_hook_cell_write_enforces_stop_validation(self):
+        handler = Path(self.temp.name) / "struct_handler.py"
+        handler.write_text(
+            "def on_structure(context, event):\n"
+            "    if event['phase'] == 'after' and event['action'] == 'sheet_add':\n"
+            "        context.set('Sheet1!A1', 999)\n"
+            "def on_change(context, changes):\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+        p = Path(self.temp.name) / "struct_hook.dhwb"
+        with closing(Workbook(p, create=True, handler=handler)) as b:
+            b.mutate({
+                "action": "validation_set",
+                "operation_id": str(uuid.uuid4()),
+                "expected_state": b.state(),
+                "ranges": [[1, 1, 1, 1]],
+                "type": "whole",
+                "operator": "between",
+                "formula1": "0",
+                "formula2": "10",
+            })
+            with self.assertRaises(EngineError) as err:
+                b.mutate({
+                    "action": "sheet_add",
+                    "operation_id": str(uuid.uuid4()),
+                    "expected_state": b.state(),
+                    "name": "Extra",
+                })
+            self.assertEqual(err.exception.status, 422)
+            self.assertEqual(err.exception.body["code"], "VALIDATION_FAILED")
+            # Atomic rollback: Extra sheet was NOT added and A1 remains empty.
+            self.assertEqual([s["name"] for s in b.info()["sheets"]], ["Sheet1"])
+            self.assertEqual(b.read("Sheet1", {"r1": 1, "c1": 1, "r2": 1, "c2": 1})["cells"], [])
+
+    def test_input_range_bounds_rect_validation_and_anchor_default(self):
+        # Default anchor uses first input range top-left before sorting.
+        r = self.op("validation_set", ranges=[[5, 2, 10, 2], [2, 1, 3, 1]], type="custom", formula1="=B5>0")["validation"]
+        self.assertEqual(r["anchor"], [5, 2])
+        self.assertEqual(r["ranges"], [[2, 1, 3, 1], [5, 2, 10, 2]])
+
+        # Exceeding MAX_RANGES_PER_RULE input rects rejects cleanly with LIMIT.
+        too_many = [[i, 1, i, 1] for i in range(1, validations.MAX_RANGES_PER_RULE + 2)]
+        with self.assertRaises(EngineError) as err:
+            self.op("validation_set", ranges=too_many, type="any")
+        self.assertEqual(err.exception.body["code"], "LIMIT")
+
+        # Partial rect filter and unknown audit cursor sheet_id reject cleanly with INVALID_ARGUMENT.
+        with self.assertRaises(EngineError) as err:
+            validations.list_rules(self.book, r1=1)
+        self.assertEqual(err.exception.body["code"], "INVALID_ARGUMENT")
+        with self.assertRaises(EngineError) as err:
+            validations.audit_workbook(self.book, after={"sheet_id": str(uuid.uuid4()), "row": 1, "col": 1})
+        self.assertEqual(err.exception.body["code"], "INVALID_ARGUMENT")
+
+        # Uppercase UUID rejected by validation_delete consistently with validate_rule.
+        with self.assertRaises(EngineError) as err:
+            self.op("validation_delete", id=r["id"].upper())
+        self.assertEqual(err.exception.body["code"], "INVALID_ARGUMENT")
+
 
 if __name__ == "__main__":
     unittest.main()

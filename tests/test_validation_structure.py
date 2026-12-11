@@ -237,6 +237,57 @@ class DataValidationStructureTests(unittest.TestCase):
         self.assertEqual(by_id[r_interior["id"]]["anchor"], [100, 2])
         self.assertEqual(by_id[r_interior["id"]]["formula1"], "=B100>A100")
 
+    def test_delete_anchor_row_reanchors_surviving_relative_formula(self):
+        # Regression for PR #188 Finding #1: deleting row 2 of B2:B10 must NOT turn =B2>A2 into #REF!.
+        r = self.op(
+            "validation_set",
+            ranges=[[2, 2, 10, 2]],
+            type="custom",
+            formula1="=B2>A2",
+        )["validation"]
+        self.op("rows_delete", sheet="Sheet1", start=2, count=1)
+        by_id = {x["id"]: x for x in validations.list_rules(self.book, sheet="Sheet1")["rules"]}
+        updated = by_id[r["id"]]
+        self.assertEqual(updated["ranges"], [[2, 2, 9, 2]])
+        self.assertEqual(updated["anchor"], [2, 2])
+        self.assertEqual(updated["formula1"], "=B2>A2")
+        # Confirm surviving rule still enforces cleanly on row 2.
+        self.op("edit", cells=[{"row": 2, "col": 1, "source": "10"}])
+        self.op("edit", cells=[{"row": 2, "col": 2, "source": "15"}])
+        with self.assertRaises(EngineError) as err:
+            self.op("edit", cells=[{"row": 2, "col": 2, "source": "5"}])
+        self.assertEqual(err.exception.status, 422)
+
+    def test_move_interior_subslice_reanchors_without_ref_error_and_updates_refs(self):
+        # Regression for PR #188 Findings #2 & #12: moving A5:A6 -> C1:C2 from A1:A10 (=A1>B1) yields =C1>D1.
+        self.op(
+            "validation_set",
+            ranges=[[1, 1, 10, 1]],
+            type="custom",
+            formula1="=A1>B1",
+        )
+        # Also test moving A1:A2 -> E5:E6 does NOT double-shift!
+        self.op("move", r1=5, c1=1, r2=6, c2=1, row=1, col=3, cut_state=self.book.state())
+        moved = validations.list_rules(self.book, sheet="Sheet1", row=1, col=3)["rules"]
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0]["anchor"], [1, 3])
+        self.assertEqual(moved[0]["formula1"], "=C1>D1")
+
+        # Move A1:A2 -> E5:E6 (anchor itself moves) must produce =E5>F5, not double-shifted!
+        self.op("move", r1=1, c1=1, r2=2, c2=1, row=5, col=5, cut_state=self.book.state())
+        moved2 = validations.list_rules(self.book, sheet="Sheet1", row=5, col=5)["rules"]
+        self.assertEqual(len(moved2), 1)
+        self.assertEqual(moved2[0]["anchor"], [5, 5])
+        self.assertEqual(moved2[0]["formula1"], "=E5>F5")
+
+        # Cross-sheet list reference updates when source range on another sheet is moved.
+        self.op("sheet_add", name="Src")
+        self.op("edit", sheet="Src", cells=[{"row": 1, "col": 1, "source": "One"}, {"row": 2, "col": 1, "source": "Two"}])
+        r_list = self.op("validation_set", sheet="Sheet1", ranges=[[10, 10, 10, 10]], type="list", formula1="=Src!$A$1:$A$2")["validation"]
+        self.op("move", sheet="Src", r1=1, c1=1, r2=2, c2=1, row=5, col=3, cut_state=self.book.state())
+        by_id = {x["id"]: x for x in validations.list_rules(self.book, sheet="Sheet1")["rules"]}
+        self.assertEqual(by_id[r_list["id"]]["formula1"], "=Src!$C$5:$C$6")
+
 
 if __name__ == "__main__":
     unittest.main()
