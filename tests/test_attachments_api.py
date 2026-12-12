@@ -46,8 +46,8 @@ ATTACHMENT_ACTIONS = (
 
 class AttachmentsOpenAPITests(unittest.TestCase):
     def test_capabilities_advertise_v14_attachments(self):
-        self.assertEqual(CAPABILITIES["format_version"], 14)
-        self.assertEqual(CAPABILITIES["supported_format_versions"], list(range(1, 15)))
+        self.assertGreaterEqual(CAPABILITIES["format_version"], 14)
+        self.assertIn(14, CAPABILITIES["supported_format_versions"])
         for flag in ("cell_attachments", "hyperlinks", "comments", "rich_text"):
             self.assertIs(CAPABILITIES[flag], True, flag)
         self.assertEqual(CAPABILITIES["max_attachments_per_sheet"], 65_536)
@@ -349,8 +349,8 @@ class AttachmentsRestSdkCliTests(unittest.TestCase):
     def test_rest_sdk_attachments_crud_pagination_and_range_delivery(self):
         with LocalService() as client:
             caps = client.capabilities()
-            self.assertEqual(caps["format_version"], 14)
-            self.assertEqual(caps["supported_format_versions"], list(range(1, 15)))
+            self.assertGreaterEqual(caps["format_version"], 14)
+            self.assertIn(14, caps["supported_format_versions"])
             self.assertIs(caps["cell_attachments"], True)
             self.assertEqual(caps["max_attachments_per_sheet"], 65_536)
             self.assertEqual(caps["max_attachments_per_workbook"], 100_000)

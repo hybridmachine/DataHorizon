@@ -111,7 +111,7 @@ class FormatV8Tests(unittest.TestCase):
         with LocalService() as client:
             capabilities = client.request("/v1/capabilities")
             self.assertEqual((capabilities["format_version"], capabilities["supported_format_versions"]),
-                             (14, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]))
+                             (15, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]))
             self.assertIs(capabilities["charts"], True)
             self.assertEqual((capabilities["max_charts"], capabilities["chart_spec_version"]), (64, 1))
             self.assertEqual(capabilities["max_chart_render_points"], 10_000)

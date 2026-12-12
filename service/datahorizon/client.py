@@ -25,6 +25,14 @@ class APIError(Exception):
         super().__init__(body.get("message", str(body)))
         self.status, self.body = status, body
 
+    @property
+    def validation_errors(self):
+        return self.body.get("validation_errors")
+
+    @property
+    def violation_count(self):
+        return self.body.get("violation_count")
+
 
 class UnknownOutcome(RuntimeError):
     def __init__(self, operation_id, message="Lost acknowledgement; look up this ID before sending another mutation"):
@@ -599,6 +607,85 @@ class WorkbookClient:
         if r2 is None or c2 is None:
             raise ValueError('clear_rich_text rectangular range requires both r2 and c2')
         return self.apply('rich_text_clear',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
+
+    def validations(self,sheet=None,*,row=None,col=None,r1=None,c1=None,r2=None,c2=None):
+        """List data validation rules, optionally filtered by sheet, cell (row/col), or intersecting range."""
+        self._ensure_open()
+        payload=dict(expected_state=self.state)
+        if sheet is not None:payload['sheet']=sheet
+        cell_coords=(row,col)
+        rect_coords=(r1,c1,r2,c2)
+        has_cell=any(v is not None for v in cell_coords)
+        has_rect=any(v is not None for v in rect_coords)
+        if has_cell and has_rect:
+            raise ValueError('validations accepts either row/col or r1/c1/r2/c2, not both')
+        if has_cell:
+            if None in cell_coords:
+                raise ValueError('validations cell filter requires both row and col')
+            payload.update(row=row,col=col)
+        if has_rect:
+            if None in rect_coords:
+                raise ValueError('validations range filter requires all of r1, c1, r2 and c2')
+            payload.update(r1=r1,c1=c1,r2=r2,c2=c2)
+        return self.client.request(self.base+'/validations',payload)
+
+    def validation_choices(self,row,col,*,sheet='Sheet1',limit=256):
+        """Resolve dropdown choices for a validated cell (inline list, range, defined name, or formula)."""
+        self._ensure_open()
+        payload=dict(expected_state=self.state,sheet=sheet,row=row,col=col)
+        if limit is not None:payload['limit']=limit
+        return self.client.request(self.base+'/validations/choices',payload)
+
+    def audit_validations(self,sheet=None,*,r1=None,c1=None,r2=None,c2=None,rule_id=None,after=None,limit=200):
+        """Audit cells against data validation rules with bounded pagination and optional filters."""
+        self._ensure_open()
+        payload=dict(expected_state=self.state)
+        if sheet is not None:payload['sheet']=sheet
+        coords=(r1,c1,r2,c2)
+        if any(v is not None for v in coords):
+            if None in coords:
+                raise ValueError('audit_validations range filter requires all of r1, c1, r2 and c2')
+            payload.update(r1=r1,c1=c1,r2=r2,c2=c2)
+        if rule_id is not None:payload['rule_id']=rule_id
+        if after is not None:payload['after']=after
+        if limit is not None:payload['limit']=limit
+        return self.client.request(self.base+'/validations/audit',payload)
+
+    def set_validation(self,ranges,rule_type,*,sheet='Sheet1',operator=None,formula1=None,formula2=None,anchor=None,allow_blank=True,show_dropdown=True,show_input_message=False,prompt_title=None,prompt=None,show_error_message=True,error_style='stop',error_title=None,error=None,rule_id=None,operation_id=None):
+        """Create or update a native data validation rule on one or more 1-based cell rectangles."""
+        extras=dict(
+            ranges=ranges,
+            type=rule_type,
+            allow_blank=allow_blank,
+            show_dropdown=show_dropdown,
+            show_input_message=show_input_message,
+            show_error_message=show_error_message,
+            error_style=error_style,
+        )
+        if operator is not None:extras['operator']=operator
+        if formula1 is not None:extras['formula1']=formula1
+        if formula2 is not None:extras['formula2']=formula2
+        if anchor is not None:extras['anchor']=anchor
+        if prompt_title is not None:extras['prompt_title']=prompt_title
+        if prompt is not None:extras['prompt']=prompt
+        if error_title is not None:extras['error_title']=error_title
+        if error is not None:extras['error']=error
+        if rule_id is not None:extras['id']=rule_id
+        return self.apply('validation_set',sheet,operation_id,**extras)
+
+    def delete_validation(self,*,sheet='Sheet1',rule_id=None,r1=None,c1=None,r2=None,c2=None,operation_id=None):
+        """Delete a data validation rule by UUID or clear validation from a 1-based cell rectangle."""
+        coords=(r1,c1,r2,c2)
+        has_rect=any(v is not None for v in coords)
+        if rule_id is not None and has_rect:
+            raise ValueError('delete_validation accepts either rule_id or r1/c1/r2/c2, not both')
+        if rule_id is None and not has_rect:
+            raise ValueError('delete_validation requires either rule_id or r1/c1/r2/c2')
+        if has_rect:
+            if None in coords:
+                raise ValueError('delete_validation range requires all of r1, c1, r2 and c2')
+            return self.apply('validation_delete',sheet,operation_id,r1=r1,c1=c1,r2=r2,c2=c2)
+        return self.apply('validation_delete',sheet,operation_id,id=rule_id)
 
     def charts(self,sheet=None,chart_id=None):
         self._ensure_open()
