@@ -2361,6 +2361,17 @@ class Workbook(CellReader):
                 "SELECT row,col,source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col BETWEEN ? AND ? ORDER BY col",
                 (sheet,row,c1,c2))
 
+    def _selection_catalog(self, sid, r1, c1, r2, c2):
+        from . import validations
+        result = self.native_catalog()
+        if validations.has_any_validations(self.db):
+            count = sum(any(a <= r2 and b <= c2 and c >= r1 and d >= c1
+                            for a,b,c,d in rule["ranges"]) for rule in validations.sheet_rules(self.db, sid))
+            if count:
+                result["omitted_validations"] = count
+                result["validation_sheet"] = self.db.execute("SELECT name FROM sheets WHERE id=?", (sid,)).fetchone()[0]
+        return result
+
     def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None, require_current=False, include_merges=False):
         require(args.get('calculation','fresh') in ('fresh','cached'),'INVALID_ARGUMENT','calculation must be fresh or cached')
         preview=args.get("preview",False)
@@ -2404,13 +2415,15 @@ class Workbook(CellReader):
                         "calculation_generation": self.calculation_generation(),
                     }
                     if native:
-                        response.update(self.native_catalog())
+                        response.update(self._selection_catalog(sid, r1, c1, r2, c2))
                     if include_merges:
                         if "rows" in args:
                             response["merges"] = []
                         else:
                             from . import geometry
                             response["merges"] = geometry.relative_merges_in(self.db, sid, r1, c1, r2, c2)
+                            from . import validations
+                            response["clipboard_validations"] = validations.clipboard_rules(self.db, sid, r1, c1, r2, c2)
                     style_idx = sheet_styles_index(self.db, sid)
                     if style_idx:
                         vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
@@ -2590,13 +2603,15 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
-                    if native: response.update(self.native_catalog())
+                    if native: response.update(self._selection_catalog(sheet, r1, c1, r2, c2))
                     if include_merges:
                         if "rows" in args:
                             response["merges"] = []
                         else:
                             from . import geometry
                             response["merges"] = geometry.relative_merges_in(self.db, sheet, r1, c1, r2, c2)
+                            from . import validations
+                            response["clipboard_validations"] = validations.clipboard_rules(self.db, sheet, r1, c1, r2, c2)
                     style_idx = sheet_styles_index(self.db, sheet)
                     if style_idx:
                         vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
@@ -3926,7 +3941,15 @@ class Workbook(CellReader):
                             reference_report["rich_text_cleared"] = rt_cleared
                     if mode == "all" and att_targets:
                         self._apply_paste_attachments(sheet, att_targets)
-                    if mode == "all" and "validations" in request:
+                    if "clipboard_validations" in request:
+                        require("validations" not in request and mode == "all" and not record_projection
+                                and not request.get("list_values") and "origin_row" in request and "origin_col" in request
+                                and paste_width > 0 and all(len(r) == paste_width for r in rows),
+                                "INVALID_ARGUMENT", "Validation clipboard requires a rectangular full paste with origin")
+                        carried = validations.translate_clipboard(self, request["clipboard_validations"], origin_row,
+                                                                 origin_col, start_row, start_col, len(rows), paste_width)
+                        validations.apply_paste_rules(self, sheet, start_row, start_col, len(rows), paste_width, carried)
+                    elif mode == "all" and "validations" in request:
                         validations.apply_paste_rules(self, sheet, start_row, start_col, len(rows), max(1, paste_width), request.get("validations"))
                     if new_merges:
                         geometry.apply_new_merges(self, sheet, new_merges)

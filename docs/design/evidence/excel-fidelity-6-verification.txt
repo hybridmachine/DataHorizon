@@ -1,0 +1,134 @@
+DataHorizon · Increment 6 · Data validation
+December 12, 2026
+
+Scope
+-----
+Local working tree based on 08f9a47cd44fc590f021da57d9a7e9f0b609ed95.
+6A and 6B were already merged. Interchange, desktop and verification
+changes were tested together on codex/excel-fidelity-6c-validation-interchange.
+No remote review or merge is implied by this record.
+
+macOS 26.6.2 arm64, Apple M1 with 8 CPUs, Python 3.14.10, SQLite 3.54.1,
+Qt 6.12.0, Apple Clang 17. The desktop tests used Qt's offscreen plugin.
+The service uses only standard-library and internal Python modules.
+
+Commands from the repository root
+---------------------------------
+export NO_PROXY=127.0.0.1,localhost
+export PYTHONPATH=service:tests
+export PATH=/opt/homebrew/opt/python@3.14/libexec/bin:$PATH
+export DATAHORIZON_PYTHON=/opt/homebrew/bin/python3.14
+python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+python3.14 tests/corpus_scorecard.py --check
+python3.14 tests/qualify_validations.py --repeats 3 --write-evidence docs/design/evidence/excel-fidelity-6-capacity.json
+cmake --build build --parallel 6
+ctest --test-dir build -E '^service$' --output-on-failure
+ctest --test-dir build -R '^desktop$' --output-on-failure
+ctest --test-dir build -R '^validations_desktop$' --output-on-failure
+ctest --test-dir build -R '^service$' -V --output-on-failure
+git diff --check
+
+Service and build results
+-------------------------
+The service CTest passed in 891.49 s with 2,844 tests discovered, zero
+failures or errors and 38 optional skips. An earlier overlapping run hit
+the existing 900 s CTest timeout. No timeout or latency limit was raised.
+Skipped checks comprised 15 optional APSW capture experiments, 8 build-only
+OpenAPI validator checks, 3 odfpy and 2 openpyxl checks, 9 PowerShell
+examples and the optional full Doxygen build. The generated CLI, REST,
+SDK and user documentation checks ran. No compiler warnings were recorded.
+The fixture generator and scorecard byte checks passed.
+
+All 14 desktop CTests passed across reruns. The corrected standalone
+desktop suite passed 292 tests in 342.74 s. The final relink, development
+bundle check and validations_desktop passed, including both live imports
+(7 Qt passes including setup and cleanup). Offscreen Qt produced expected
+platform plugin warnings about popups and keyboard grabs.
+
+A final focused run included tests added after full-suite discovery.
+It ran 441 tests in 88.527 s, with three optional skips and no failures
+or errors. Python emitted ResourceWarnings about unclosed SQLite connections
+in the wider test run. The counts overlap the full suite.
+
+python3.14 -m unittest test_data_validation test_validation_structure test_validations_api test_validations_interchange test_validations_qualification test_stage_import test_import_stage test_ods_degrade test_xlsx_degrade test_ods_stream test_xlsx_stream test_geometry_interchange test_attachments_interchange test_import_chart_paths test_corpus test_docs_build
+
+What the tests check
+--------------------
+* Bounded and staged XLSX/ODS imports, independent XML inspection, all eight
+  rule types and comparison operators, 1904 dates, unsupported 1900 serial
+  60, quoted list items, repeated blanks and covered cells. Stage v6 is
+  rejected. A v7 validation-only change invalidates the reviewed digest.
+* Original rules keep their meaning when ranges are carved or names clash.
+  Dropped dependencies, duplicate IDs, cancellation after installation and
+  structure vetoes roll back. A late hook failure rolls back a selection
+  edit. Warnings commit and a 110-violation receipt samples 100.
+* Native clipboard rebasing to A1, cross-sheet paste, out-of-grid rejection,
+  hidden alert text, warning Undo, CLI and SDK parity on the imported XLSX.
+* The Qt tests import both original files through the staged review dialog,
+  check endpoint acceptance and stop rejection, use the live choices menu,
+  inspect the prompt, show and clear invalid cells, copy/paste a rule and
+  undo a warning. The alert title appears in the message body on macOS.
+* The corpus scorecard includes 31 files. The four generated validation
+  workbooks are clean in formulas, mixed and values modes. No mode has a
+  known unreported feature. The corpus still lacks application-saved
+  Microsoft Excel and LibreOffice Calc workbooks.
+
+Qualification method
+--------------------
+The catalog has 8,192 rules on 255 sheets. Each sample starts a fresh
+service with OS caches retained. The driver checks filtered reads, the
+unfiltered 4 MiB READ_LIMIT and one over each rule-count cap. The large
+workloads run once per invocation. RSS is the service peak. HTTP wall
+time includes client overhead. An independent in-process first-page probe
+measures wait-and-pin separately from scanning ready data.
+
+The 100,000-row fixture has three rules, 300,000 inputs and a violation
+at every 997th row. The driver checks the exact ordered addresses, entry
+and response bytes and the XML rule count before staged re-import.
+The 50,000 by 20 structural case checks both bounds, a custom expression,
+a cross-sheet list and an entire column in each direction. Cancellation
+during metadata update must roll back cells and rules.
+
+Recovery uses a direct SQLite edit, a comparison of calculation tables
+and generation, and two disposable local HTTP services. The first dies
+after inserting the operation receipt but before COMMIT. The second dies
+after COMMIT before sending a response. Reopening checks integrity, audit,
+receipt lookup and exact replay of the saved request.
+
+Isolated qualification results
+------------------------------
+The final run passed all driver assertions. Raw timings, page sizes and
+memory samples are in excel-fidelity-6-capacity.json.
+
+* Across three catalog samples, median and maximum open times were
+  0.142 and 0.148 s, viewport reads 0.001 and 0.001 s, and filtered
+  reads 0.014 and 0.016 s. Peak service RSS was 57.34 MiB.
+* The 100,000-row edit took 0.002 s. Five HTTP audit pages took 1.293,
+  1.217, 1.218, 1.221 and 1.197 s (median 1.218 s). All 100 expected
+  addresses appeared exactly once. The largest page was 5,853 bytes.
+  The separate first-page probe measured 0.000318 s to wait and pin,
+  then 1.249275 s to scan. Export took 4.223 s, import 8.431 s and peak
+  service RSS was 92.52 MiB.
+* At one million cells, row insertion and deletion took 7.489 and
+  7.493 s. Column insertion and deletion took 6.377 and 6.299 s.
+  Peak service RSS was 62.88 MiB. The cancellation and recovery
+  assertions passed.
+
+Earlier runs and limits
+-----------------------
+A run concurrent with service and desktop regression suites returned
+all 100 violations without gaps, but exceeded the two-second HTTP target.
+Its audit page times in seconds were 2.009, 2.013, 2.004, 2.002, 2.003 and
+1.979. Treat latency under contention as an open limitation.
+
+Earlier runs exposed a missing ODS name-count regression, an obsolete
+XLSX omission expectation, a nested Qt range encoding error and a hidden
+macOS alert title. The Python workspace subprocess checks require python3
+on PATH to use the configured version instead of Xcode's Python 3.9.
+The frozen-pane editing check now waits for the asynchronous view metadata
+write to finish before opening an editor.
+
+Offscreen testing does not establish physical input, screen reader, dark
+mode or cross-platform behavior. The plan records outstanding desktop
+scenario coverage. Managed SQL remains read-only. Direct SQLite edits
+do not trigger validation or retrospective Python events.

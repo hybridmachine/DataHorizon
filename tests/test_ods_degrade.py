@@ -321,6 +321,25 @@ def feature_counts(result, category="sheet.feature"):
 
 
 class OdsFeatureReportTests(unittest.TestCase):
+    def test_content_validation_conversion_reports(self):
+        definitions = ('<table:content-validations>'
+                       '<table:content-validation table:name="bad" table:condition="of:unknown()"/>'
+                       '<table:content-validation table:name="ok" table:display-list="sort-ascending" '
+                       'table:condition="of:cell-content-is-in-list(&quot;A,B&quot;;&quot;C&quot;)">'
+                       '<table:error-macro/></table:content-validation></table:content-validations>')
+        table = ('<table:table table:name="Data"><table:table-row>'
+                 '<table:table-cell table:content-validation-name="bad"/>'
+                 '<table:table-cell table:content-validation-name="ok"/>'
+                 '</table:table-row></table:table>')
+        data = workbook_bytes({}, content=feature_content(table, before=definitions))
+        result = self.preview(data, scope="workbook")
+        rules = result["workbook_sheets"][0]["geometry"]["data_validations"]
+        self.assertEqual([r["formula1"] for r in rules], ['={"A,B","C"}'])
+        self.assertEqual(rules[0]["error_style"], "stop")
+        self.assertEqual(sorted(e["severity"] for e in result["report_entries"]
+                                if e["category"] == "sheet.data_validation"),
+                         ["approximated", "approximated", "omitted"])
+
     def preview(self, data, **request):
         return ods_preview({"file_base64": b64(data), "mode": "formulas", **request})
 

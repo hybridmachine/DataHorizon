@@ -75,7 +75,7 @@ QString RestClient::errorFrom(QNetworkReply *reply, const QByteArray &body, QJso
     return {};
 }
 
-void RestClient::request(const QString &path, const QJsonObject &body, Callback callback, bool post, int timeoutMs) {
+QPointer<QNetworkReply> RestClient::request(const QString &path, const QJsonObject &body, Callback callback, bool post, int timeoutMs) {
     const auto generation=m_generation;
     const auto payload=post ? QJsonDocument(body).toJson(QJsonDocument::Compact) : QByteArray();
     if (payload.size()>4*1024*1024) {
@@ -84,7 +84,7 @@ void RestClient::request(const QString &path, const QJsonObject &body, Callback 
         QTimer::singleShot(0,this,[this,generation,rejected,callback=std::move(callback)] {
             if (generation==m_generation) callback(rejected,rejected["message"].toString());
         });
-        return;
+        return {};
     }
     auto request=prepared(path,timeoutMs);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
@@ -96,6 +96,7 @@ void RestClient::request(const QString &path, const QJsonObject &body, Callback 
         callback(object, error);
         reply->deleteLater();
     });
+    return reply;
 }
 
 void RestClient::cancel(QNetworkReply *reply) {

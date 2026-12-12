@@ -1000,3 +1000,19 @@ parity, and Qt desktop rendering and authoring, without changing
   phonetic guides remain explicitly out of scope (owner ruling, December 9, 2026);
   phonetic text continues to be excluded from cell strings and reported under
   `sheet.feature` / `workbook.feature` `phonetic` (`omitted`).
+
+## Data validation in native format 15
+
+The bounded and streaming whole-workbook paths share validation readers and writers. Rules survive formulas, mixed and values imports independently of the conversion of cell formulas. A rule can depend on a formula or name the calculator cannot evaluate. A clean conversion report alone does not establish that every such dependency will resolve.
+
+| Transfer | Behavior |
+| --- | --- |
+| XLSX | Ordinary and x14 rules include any value, list, whole number, decimal, date, time, text length and custom formulas. Missing blank and message flags mean false. `showDropDown` hides the arrow when true. Use the workbook date system for native dates. Serial 60 in the 1900 system has no calendar date. |
+| XLSX export | Put the anchor rectangle first when possible. Rebase expressions on an export copy if carving removed that start. Use x14 for cross-sheet operands and preserve subsequent rule order. Warn about inline lists over 255 characters. |
+| ODS | Resolve named content validations and base coordinates on the using sheet. Preserve repeated empty spans, prompts, error text and supported OpenFormula conditions. Map numeric dates using the document null date. Sorting and executable error actions cannot be reproduced. Overlapping rules export as the last matching rule per cell. |
+| Selection | Report omitted source validation as `sheet.feature` with detail `data_validation`. Count intersecting native rules once per rectangular export. Selection imports leave destination rules in force. |
+| Native clipboard | Full rectangular paste can carry clipped source rules and the source workbook identity in `clipboard_validations`. Supply the source origin. The service translates coverage and relative expressions once. The separate `validations` field already uses destination coordinates. Supplying both fails. Cross-workbook formula transfer and projected rule transfer are unsupported. |
+
+`sheet.data_validation` reports omitted malformed or excessive rules and changed representations. Missing ODS names retain the bounded `sheet.feature` count. Package safety limits can reject an entire file. An invalid reviewed payload fails atomically. If destination capacity drops imported names or tables, apply refuses expression-based validations to avoid accidentally binding to unrelated objects. Whole-workbook snapshots include rule metadata in the 4 MiB limit. Use streaming transfer for larger workbooks.
+
+See the [increment 6 plan](excel-fidelity-increment-6-plan.md), [format contract](native-format-v1.md#data-validation-format-v15) and [corpus results](evidence/excel-fidelity-scorecard.json).

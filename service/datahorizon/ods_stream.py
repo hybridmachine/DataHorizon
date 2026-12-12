@@ -45,7 +45,7 @@ COLUMN, ROW, CELL, COVERED = q(T, "table-column"), q(T, "table-row"), q(T, "tabl
 COL_GROUPS = frozenset((q(T, "table-column-group"), q(T, "table-header-columns"), q(T, "table-columns")))
 ROW_GROUPS = frozenset((q(T, "table-row-group"), q(T, "table-header-rows"), q(T, "table-rows")))
 NAMED_RANGE, NAMED_EXPR, DATABASE_RANGE = q(T, "named-range"), q(T, "named-expression"), q(T, "database-range")
-RECORDS = STYLE_DEFINITION_TAGS | {CELL, COVERED, NAMED_RANGE, NAMED_EXPR, DATABASE_RANGE}
+RECORDS = STYLE_DEFINITION_TAGS | {q(T,"content-validation"), CELL, COVERED, NAMED_RANGE, NAMED_EXPR, DATABASE_RANGE}
 SHEET_PATH = [DOCUMENT, BODY, SPREADSHEET, TABLE]
 MANIFEST, ENCRYPTION = "META-INF/manifest.xml", q(M, "encryption-data")
 
@@ -116,6 +116,8 @@ def _survey(archive, budget, checkpoint):
     from .sheet_tables import MAX_FILTER_CRITERIA
     filter_tag, cond_tag = q(T, "filter"), q(T, "filter-condition")
     and_tag, or_tag = q(T, "filter-and"), q(T, "filter-or")
+    from .ods_validations import Definitions
+    definitions = Definitions()
     for event, item in xlsx_stream.read_part(archive, "content.xml", budget, record_tags=RECORDS):
         if event == "start":
             if not tags: require(item.tag == DOCUMENT, "INVALID_SPREADSHEET", "Invalid ODS content")
@@ -130,6 +132,7 @@ def _survey(archive, budget, checkpoint):
             if elements % ELEMENTS_PER_CHECKPOINT == 0: checkpoint(0, "Reading styles and sheets")
             continue
         tags.pop()
+        definitions.add(item)
         # Wherever it appears, as the tree reader collects them.
         if item.tag in STYLE_DEFINITION_TAGS: collector.add(item)
         elif item.tag == TABLE and tags == SHEET_PATH[:3]:
@@ -176,12 +179,13 @@ def _survey(archive, budget, checkpoint):
                         extra_named_db += 1
             # A cache table's own source was counted with the table.
             if item.tag in WORKBOOK_TAGS and not (cache and item.tag == TABLE_SOURCE): workbook.end(item)
-    return names, collector.styles, layout, workbook, raw_named, raw_db_ranges, extra_named, extra_filtered_db, extra_named_db
+    return names, collector.styles, layout, workbook, definitions, raw_named, raw_db_ranges, extra_named, extra_filtered_db, extra_named_db
 
 
 class _SheetReader:
     """Converts the cells of one sheet as the tree reader does, emitting them to the sink in row-major order."""
-    def __init__(self, sink, context, progress, geom_collector=None, header_cols_by_row=None, *, sheet_pos=0, wb_att_state=None):
+    def __init__(self, sink, context, progress, geom_collector=None, header_cols_by_row=None, *, rules, sheet_pos=0, wb_att_state=None):
+        self.rules = rules
         self.sink, self.context, self.progress, self.geom_collector = sink, context, progress, geom_collector
         self.header_cols_by_row = header_cols_by_row or {}
         self.header_cells = {}
@@ -250,6 +254,7 @@ class _SheetReader:
     def cell(self, element):
         count = repeat(element, "number-columns-repeated", MAX_COL)
         col, self.col = self.col, self.col+count
+        self.rules.span(element, self.row, col, self.repeats, count)
         if self.geom_collector is not None and element.tag == CELL:
             rs = _repeats(element, "number-rows-spanned")
             cs = _repeats(element, "number-columns-spanned")
@@ -346,7 +351,7 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
     from .ods_charts import FRAME, GROUP, OBJECT, SheetFrames, sizes_declared
     from .ods_tables import populate_ods_table_headers
     from .xlsx_tables import visible_names_for_sheet
-    layout, workbook, panes_detail, settings_colors, defined_names, tables_by_pos, af_by_pos, table_map, omitted_af_by_pos, omitted_tbl_by_pos = survey
+    layout, workbook, definitions, panes_detail, settings_colors, defined_names, tables_by_pos, af_by_pos, table_map, omitted_af_by_pos, omitted_tbl_by_pos = survey
     mapped = mapped_styles(styles.styles)
     raw_states = ["hidden" if style in layout.hidden_tables else "visible" for _, style in workbook.tables]
     visibilities = resolve_workbook_visibilities(names, raw_states, conversions)
@@ -387,7 +392,9 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                 for _t in sheet_tables_list:
                     if _t.get("header_row", True):
                         header_cols.setdefault(_t["r1"], []).append((_t["c1"], _t["c2"]))
+                from .ods_validations import OdsRules
                 reader = _SheetReader(sink, context, progress, geom_collector, header_cols_by_row=header_cols,
+                                      rules=OdsRules(definitions, name, sheet, merge_budget),
                                       sheet_pos=pos, wb_att_state=wb_att_state)
                 frames = SheetFrames(archive, pos, name, chart_parts, sheet)
                 pane_mode = panes_detail[name][0] if name in panes_detail else None
@@ -428,6 +435,7 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
             if omitted_tbl_by_pos.get(pos): extra_feats.append(("excel_tables", omitted_tbl_by_pos[pos]))
             features.report(sheet, name, extra_feats)
             geom = geom_collector.finish()
+            reader.rules.finish(geom)
             if sheet_tables_list:
                 populate_ods_table_headers(sheet_tables_list, reader.header_cells)
                 geom["sheet_tables"] = sheet_tables_list
@@ -464,7 +472,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink, checkpoint: Callab
     with xlsx_stream.open_package(path) as archive:
         checkpoint(0, "Reading workbook")
         _check_package(archive, budget)
-        names, styles, layout, workbook, raw_named, raw_db_ranges, extra_named, extra_filtered_db, extra_named_db = _survey(archive, budget, checkpoint)
+        names, styles, layout, workbook, definitions, raw_named, raw_db_ranges, extra_named, extra_filtered_db, extra_named_db = _survey(archive, budget, checkpoint)
         names = validate_sheet_names(names, xlsx_stream.LARGE_SHEETS)
         panes_detail, settings_colors, readable = read_view_settings(archive, lambda archive, name: xlsx_stream._read_whole(archive, name, budget))
         progress = xlsx_stream._Progress(checkpoint)
@@ -491,7 +499,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink, checkpoint: Callab
         base = {"mode": selected_mode, "sheet_names": names, "timezone_policy": policy}
         _read_sheets(
             archive, names, styles, base, sink, progress, conversions,
-            (layout, workbook, panes_detail, settings_colors, defined_names, tables_by_pos, af_by_pos, table_map, omitted_af_by_pos, omitted_tbl_by_pos),
+            (layout, workbook, definitions, panes_detail, settings_colors, defined_names, tables_by_pos, af_by_pos, table_map, omitted_af_by_pos, omitted_tbl_by_pos),
         )
         return conversions
 
@@ -552,7 +560,7 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
     `frames` are the (anchor row, anchor col, draw:frame) of the sheet's charts (ods_charts.package): each is written
     inside its anchor cell, and an anchor without a stored cell gets an empty cell at exactly its row and column, so no
     stored cell moves. Only the anchors are held; the cells are still read as a stream."""
-    from .geometry_interchange import OdsMergeTracker, OdsRowMetaHelper, ods_column_elements, ods_covered_elements, ods_row_attrs
+    from .geometry_interchange import OdsMergeTracker, OdsRowMetaHelper, ods_column_elements, ods_row_attrs
     geom = geom or {}
     props = geom.get("properties") or {}
     pres = geom.get("presentation") or {}
@@ -583,13 +591,21 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
                 out.emit(_markup(col_el))
             table_opened = True
 
+    layout = context["layouts"][name]
+    def emit_cells(start, end=None):
+        for el in layout.gap(start, end):
+            out.emit(_markup(el))
+
     def emit_gap(start_r, end_r):
         if end_r < start_r: return
         open_table()
-        for count, h_px, hid, r_st in row_meta.gap_runs(start_r, end_r, include_plain=True):
-            out.emit(_markup(ET.Element(ROW, ods_row_attrs(layout_styles, h_px, hid, count, row_style=r_st, cell_styles=context["styles"], report=context["report"]))))
+        def attrs(h, hidden, count, style):
+            return ods_row_attrs(layout_styles, h, hidden, count, row_style=style, cell_styles=context["styles"], report=context["report"])
+        for el in layout.gaps(start_r, end_r, row_meta, attrs):
+            out.emit(_markup(el))
 
     def emit_row_open(row):
+        layout.select(row)
         open_table()
         h_px, hid, r_st = row_meta.at(row)
         tag = _markup(ET.Element(ROW, ods_row_attrs(layout_styles, h_px, hid, row_style=r_st, cell_styles=context["styles"], report=context["report"])))
@@ -611,7 +627,7 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
             nv = covered[vi][0] if vi < len(covered) else None
             if nc is not None and (nv is None or nc < nv):
                 col = nc; ci += 1
-                if col - prev_col > 1: out.emit(f'<table:table-cell table:number-columns-repeated="{col - prev_col - 1}" />')
+                emit_cells(prev_col+1, col-1)
                 prev_col = col
                 el = ET.Element(CELL)
                 if col in anchors:
@@ -619,13 +635,14 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
                     if cs > 1: el.set(q(T, "number-columns-spanned"), str(cs))
                     if rs > 1: el.set(q(T, "number-rows-spanned"), str(rs))
                 el.extend(row_placed.get(col, ()))
-                out.emit(_markup(el))
+                out.emit(_markup(layout.stamp(el, col)))
             else:
                 cs, ce = covered[vi]; vi += 1
-                if cs - prev_col > 1: out.emit(f'<table:table-cell table:number-columns-repeated="{cs - prev_col - 1}" />')
-                for cov_el in ods_covered_elements(cs, ce, row_placed):
+                emit_cells(prev_col+1, cs-1)
+                for cov_el in layout.covered(cs, ce, row_placed):
                     out.emit(_markup(cov_el))
                 prev_col = ce
+        emit_cells(prev_col+1)
         out.emit("</table:table-row>")
 
     def flush_special_rows_before(limit_row):
@@ -657,7 +674,7 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
             if ns is not None and (nv is None or ns < nv):
                 if limit_col is not None and ns >= limit_col: break
                 sc_idx += 1
-                if ns - prev_col > 1: out.emit(f'<table:table-cell table:number-columns-repeated="{ns - prev_col - 1}" />')
+                emit_cells(prev_col+1, ns-1)
                 prev_col = ns
                 el = ET.Element(CELL)
                 if ns in row_anchors:
@@ -665,12 +682,12 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
                     if cs > 1: el.set(q(T, "number-columns-spanned"), str(cs))
                     if rs > 1: el.set(q(T, "number-rows-spanned"), str(rs))
                 el.extend(row_placed.get(ns, ()))
-                out.emit(_markup(el))
+                out.emit(_markup(layout.stamp(el, ns)))
             elif nv is not None:
                 if limit_col is not None and nv >= limit_col: break
                 cs, ce = row_covered[cov_idx]; cov_idx += 1
-                if cs - prev_col > 1: out.emit(f'<table:table-cell table:number-columns-repeated="{cs - prev_col - 1}" />')
-                for cov_el in ods_covered_elements(cs, ce, row_placed):
+                emit_cells(prev_col+1, cs-1)
+                for cov_el in layout.covered(cs, ce, row_placed):
                     out.emit(_markup(cov_el))
                 prev_col = ce
             else:
@@ -680,6 +697,7 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
         nonlocal open_row
         if open_row is None: return
         _emit_row_specials_before(None)
+        emit_cells(prev_col+1)
         out.emit("</table:table-row>")
         open_row = None
 
@@ -741,14 +759,15 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
             if cs > 1: element.set(q(T, "number-columns-spanned"), str(cs))
             if rs > 1: element.set(q(T, "number-rows-spanned"), str(rs))
         element.extend(row_placed.get(col, ()))
-        if col - prev_col > 1: out.emit(f'<table:table-cell table:number-columns-repeated="{col - prev_col - 1}" />')
+        emit_cells(prev_col+1, col-1)
         prev_col = col
-        out.emit(_markup(element))
+        out.emit(_markup(layout.stamp(element, col)))
 
     close_open_row()
     flush_special_rows_before(None)
-    if row_meta.max_row > previous_row:
-        emit_gap(previous_row + 1, row_meta.max_row)
+    end = max(row_meta.max_row, layout.max_row)
+    if end > previous_row:
+        emit_gap(previous_row + 1, end)
     if col_elements and not table_opened:
         open_table()
     if sheet_named_el is not None:
@@ -822,6 +841,11 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
         with open(os.open(body, flags), "wb") as file:
             out = _Output(file, expanded)
             out.emit("<office:body><office:spreadsheet>")
+            from .ods_validations import definitions
+            defs, context["layouts"] = definitions(names, geometries, report,
+                lambda name: wb_defined_set | scoped_defined_map.get(fold_name(name), set()), table_admission_map)
+            if len(defs):
+                out.emit(_markup(defs))
             for (name, cells), geom in zip(sheets, geometries):
                 checkpoint(progress.cells, "Writing sheet "+name)
                 vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())

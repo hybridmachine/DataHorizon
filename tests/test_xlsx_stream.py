@@ -140,8 +140,17 @@ class StreamingReaderTests(unittest.TestCase):
         tree = xlsx_preview({"file_base64": b64(data), "scope": "workbook", "mode": mode})
         sink, report = self.stream(data, mode)
         self.assertEqual(sink.sheets, [(s["name"], s["cells"]) for s in tree["workbook_sheets"]])
-        self.assertEqual([sink.geometries.get(i, {}) for i in range(len(sink.sheets))],
-                         [s.get("geometry", {}) for s in tree["workbook_sheets"]])
+        def semantic_geometry(geom):
+            # Independent previews mint independent native UUIDs. All other
+            # normalized fields, including rule order, must match exactly.
+            from uuid import UUID
+            if "data_validations" not in geom:
+                return geom
+            rules = geom["data_validations"]
+            self.assertEqual(len({UUID(rule["id"]) for rule in rules}), len(rules))
+            return {**geom, "data_validations": [dict(rule, id=None) for rule in rules]}
+        self.assertEqual([semantic_geometry(sink.geometries.get(i, {})) for i in range(len(sink.sheets))],
+                         [semantic_geometry(s.get("geometry", {})) for s in tree["workbook_sheets"]])
         self.assertEqual(report.entries(), tree["report_entries"])
         self.assertEqual(report.totals(), tree["totals"])
         self.assertEqual(scope_lines({"mode": mode})+report.lines(), tree["report"])
@@ -356,8 +365,15 @@ class StreamingReaderTests(unittest.TestCase):
                     self.assertEqual(found[("sheet.feature", "legacy_drawings")]["samples"], [{"sheet": "Other", "cell": None}])
                     for key in (("sheet.feature", "sparklines"), ("sheet.feature", "rich_values"),
                                 ("workbook.feature", "defined_names"),
-                                ("sheet.feature", "conditional_formatting"), ("sheet.feature", "data_validation")):
+                                ("sheet.feature", "conditional_formatting")):
                         self.assertIn(key, found)
+                    self.assertNotIn(("sheet.feature", "data_validation"), found)
+                    for i in (0, 1):
+                        rules = sink.geometries[i]["data_validations"]
+                        self.assertEqual([rule["formula1"] for rule in rules], ['"a,b"'])
+                    # The whole-number rule in each sheet lacks its upper bound.
+                    self.assertEqual(sum(e["count"] for e in report.entries()
+                                         if e["category"] == "sheet.data_validation" and e["severity"] == "omitted"), 2)
                     for imported in ("merged_cells", "frozen_panes", "row_heights", "hidden_rows_columns", "column_widths", "rich_text", "hyperlinks"):
                         self.assertNotIn(("sheet.feature", imported), found)
                     self.assertTrue(sink.geometries[0]["merges"])

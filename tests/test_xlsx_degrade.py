@@ -43,6 +43,21 @@ SHEET = ('<row r="1"><c r="A1"><v>2</v></c>'
 
 
 class XlsxDegradeTests(unittest.TestCase):
+    def test_validation_unsupported_list_and_nonexistent_date(self):
+        xml = ('<dataValidations count="3">'
+               '<dataValidation type="list" sqref="A1"><formula1>a,b</formula1></dataValidation>'
+               '<dataValidation type="date" operator="equal" sqref="B2"><formula1>60</formula1></dataValidation>'
+               '<dataValidation type="list" sqref="C3" showDropDown="true" allowBlank="true">'
+               '<formula1>"One,Two"</formula1></dataValidation></dataValidations>')
+        data = workbook_bytes({"Data": ""}, sheet_after={"Data": xml})
+        result = xlsx_preview({"file_base64": b64(data), "scope": "workbook"})
+        rules = result["workbook_sheets"][0]["geometry"]["data_validations"]
+        self.assertEqual(len(rules), 1)
+        self.assertTrue(rules[0]["allow_blank"])
+        self.assertFalse(rules[0]["show_dropdown"])
+        self.assertEqual(sum(e["count"] for e in result["report_entries"]
+                             if e["category"] == "sheet.data_validation"), 2)
+
     def test_formulas_mode_keeps_source_and_reports(self):
         result = preview(SHEET, mode="formulas")
         self.assertTrue(result["can_import"])

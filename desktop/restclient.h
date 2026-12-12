@@ -41,7 +41,7 @@ public:
      * @param timeoutMs Inactivity timeout in milliseconds; long operations (such as a large
      *                  apply) pass a longer value than the 15-second default.
      */
-    void request(const QString &path, const QJsonObject &body, Callback callback, bool post = true, int timeoutMs = 15000);
+    QPointer<QNetworkReply> request(const QString &path, const QJsonObject &body, Callback callback, bool post = true, int timeoutMs = 15000);
     /**
      * @brief Streams @p filePath to `PUT /v1/uploads/{id}` without reading it into memory.
      *

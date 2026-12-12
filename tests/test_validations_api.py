@@ -840,6 +840,35 @@ class ValidationsRestSdkCliTests(unittest.TestCase):
                 self.assertEqual(exc.exception.status, 403)
                 self.assertEqual(exc.exception.body["code"], "READ_ONLY")
 
+    def test_imported_rules_match_between_sdk_and_managed_cli(self):
+        source = Path(__file__).parent / "fixtures" / "corpus" / "data-validation.xlsx"
+        with LocalService() as client:
+            review = client.prepare_spreadsheet_file(source, local=True)
+            with client.open(self.path, create=True) as book:
+                book.import_staged(review)
+                choices = book.validation_choices(2, 1, sheet="Validation")
+                with self.assertRaises(APIError) as stop:
+                    book.apply("edit", "Validation", cells=[{"row":2,"col":2,"source":"101"}])
+                self.assertEqual(stop.exception.body["code"], "VALIDATION_FAILED")
+                self.assertFalse(stop.exception.validation_errors[0]["show_error_message"])
+                self.assertEqual(book.read("Validation", 2, 2, 2, 2)["cells"][0]["value"], 3)
+                book.set_validation([[2, 3, 10, 3]], "whole", sheet="Validation", operator="less_than",
+                                    formula1="100", error_style="warning")
+                warning = book.apply("edit", "Validation", cells=[{"row":2,"col":3,"source":"150"}])
+                book.apply("undo", "Validation")
+                self.assertFalse(book.audit_validations("Validation")["violations"])
+            self.assertEqual(self._run_cli("validation-choices", "A2", "--sheet", "Validation",
+                                           client=client)["choices"], choices["choices"])
+            rejected = self._run_cli("set", "B2", "101", "--sheet", "Validation", client=client, expect_ok=False)
+            self.assertEqual(rejected["validation_errors"], stop.exception.validation_errors)
+            receipt = self._run_cli("set", "C2", "150", "--sheet", "Validation", client=client)
+            self.assertEqual(receipt["validation_warnings"], warning["validation_warnings"])
+            invalid = self._run_cli("validation-audit", "--sheet", "Validation", client=client)["violations"]
+            self.assertEqual([(v["row"], v["col"]) for v in invalid], [(2, 3)])
+            self._run_cli("set", "C2", "80", "--sheet", "Validation", client=client)
+            with client.open(self.path) as book:
+                self.assertFalse(book.audit_validations("Validation")["violations"])
+
     def test_cli_parity_for_all_validation_subcommands(self):
         with LocalService() as client:
             with client.open(self.path, create=True) as book:

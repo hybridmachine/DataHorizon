@@ -4,6 +4,7 @@
 #include "restclient.h"
 #include "sheetstyles.h"
 #include "sheettables.h"
+#include "datavalidation.h"
 #include <QAbstractTableModel>
 #include <QCache>
 #include <QSet>
@@ -56,6 +57,7 @@ public:
     bool sourceReady(const QModelIndex &index) const;
     /// Requests the complete cell source for @p index if only a bounded display preview was loaded.
     void ensureSource(const QModelIndex &index) const;
+    SheetValidationsIndex validations;
     QString workbook() const { return m_workbook; }
     QString sheet() const { return m_sheet; }
     QString state() const { return m_state; }

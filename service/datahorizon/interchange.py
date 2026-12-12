@@ -893,6 +893,10 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             feed_xlsx_tree(root,ns,collector)
             sheet_features.tab_colour_resolved=collector.tab_color_resolved
             geom=collector.finish()
+            from .xlsx_validations import XlsxRules
+            rules = XlsxRules(context, merge_budget)
+            rules.read_tree(root)
+            rules.finish(geom)
             # Standalone worksheet <autoFilter>
             af_el=root.find(f"{{{ns.main}}}autoFilter")
             if af_el is not None:
@@ -1087,6 +1091,9 @@ def xlsx_export(snapshot,request):
     from .export_charts import fit, snapshot_charts
     from .xlsx_charts import chart_part
     found=ConversionReport()
+    if snapshot.get("omitted_validations"):
+        found.add("sheet.feature", "omitted", "data_validation", sheet=snapshot["validation_sheet"],
+                  count=snapshot["omitted_validations"])
     built,left_out=snapshot_charts(snapshot,chart_part,found)
     # Charts are written only as far as the file and its response stay within the size limits the cells are held to.
     return fit(built,lambda kept:_xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,built,kept))
@@ -1187,11 +1194,15 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
         if af is not None: root.append(xlsx_auto_filter_element(af))
         merge_el=xlsx_merge_cells_element(geom.get("merges"))
         if merge_el is not None: root.append(merge_el)
+        from .xlsx_validations import elements
+        regular, extensions = elements(geom, sheet["name"], conversions)
+        if regular is not None: root.append(regular)
         if hl_el is not None: root.append(hl_el)
         if index in drawings: node(root,"drawing",**{"r:id":drawings[index]})
         if legacy_rid is not None: node(root,"legacyDrawing",**{"r:id":legacy_rid})
         tp_el=xlsx_table_parts_element(table_rids.get(index))
         if tp_el is not None: root.append(tp_el)
+        if extensions is not None: root.append(extensions)
         worksheets.append(root)
     att_parts,att_overrides,wb_rels,default_types=att_writer.finalize()
     all_extra=all_extra+att_parts

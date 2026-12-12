@@ -243,6 +243,14 @@ public:
         } else {
             QStyledItemDelegate::paint(painter, option, index);
         }
+        if(model && model->validations.invalid(model->sourceRow(index.row())+1,index.column()+1)) {
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(QColor(option.palette.base().color().lightness()<128?"#F87171":"#DC2626"),1.5));
+            painter->drawEllipse(option.rect.adjusted(1,1,-1,-1));
+            painter->restore();
+        }
         if(referenceColors){int inset=3;for(const auto &color:referenceColors(index.row(),index.column())){painter->save();painter->setClipRect(option.rect);painter->setBrush(Qt::NoBrush);painter->setPen(QPen(color,1.5));painter->drawRect(option.rect.adjusted(inset,inset,-inset,-inset));painter->restore();inset+=3;}}
         if(paintLivePoint)paintLivePoint(painter,option.rect,index.row(),index.column());
         paintCellBorders(painter,option.rect,style,QApplication::palette().color(QPalette::Text));
@@ -394,6 +402,17 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
 MainWindow::~MainWindow() {
     saveViewState();
     m_shuttingDown = true;
+    if (m_frozenTop) {
+        auto views = m_frozenTop->views();
+        views.append(m_grid);
+        for (auto *view : views) {
+            view->horizontalHeader()->disconnect(this);
+            view->verticalHeader()->disconnect(this);
+            view->horizontalScrollBar()->disconnect(this);
+            view->verticalScrollBar()->disconnect(this);
+        }
+    }
+    m_model->disconnect(this);
     stopCalculationStatusPolling(false);
     // A panel field losing focus as the widgets go must not reach the window,
     // nor the chart dock hiding, focus moving or the grid's selection
@@ -1092,6 +1111,24 @@ void MainWindow::buildUi() {
     add(sheetMenu, tr("Delete selected rows…"), {}, [this] { changeStructure(false,true); })->setObjectName("deleteRowsAction");
     auto *insertColumnsAction = add(sheetMenu, tr("Insert selected columns…"), {}, [this] { changeStructure(true,false); });insertColumnsAction->setObjectName("insertColumnsAction");insertColumnsAction->setIcon(UiIcons::icon(QStringLiteral("rows_cols")));
     add(sheetMenu, tr("Delete selected columns…"), {}, [this] { changeStructure(true,true); })->setObjectName("deleteColumnsAction");
+    auto *validationAction = add(dataMenu,tr("Data Validation…"),{},[this]{ editValidation(); });
+    validationAction->setObjectName("dataValidationAction");
+    auto *circleAction = add(dataMenu,tr("Circle Invalid Data"),{},[this]{
+        if (m_busy || m_unknown || m_info.isEmpty() || !m_validationAvailable) return;
+        cancelAudit();
+        m_auditActive = true;
+        m_auditRetried = false;
+        m_auditWorkbook = m_model->workbook();
+        m_auditSheet = m_model->sheet();
+        auditPage();
+    });
+    circleAction->setObjectName("circleInvalidDataAction");
+    auto *clearCircles = add(dataMenu,tr("Clear Validation Circles"),{},[this]{
+        m_auditActive = false;
+        cancelAudit();
+        m_status->setText(tr("Validation circles cleared"));
+    });
+    clearCircles->setObjectName("clearValidationCirclesAction");
     m_toggleAutoFilterAction = add(dataMenu, tr("AutoFilter"), {}, [this] { toggleAutoFilter(); });m_toggleAutoFilterAction->setObjectName("toggleAutoFilterAction");m_toggleAutoFilterAction->setCheckable(true);m_toggleAutoFilterAction->setIcon(UiIcons::icon(QStringLiteral("sort_filter")));
     auto *listCriteriaAction = add(dataMenu, tr("Sort / filter selected list…"), {}, [this] { listDialog(); }, true);listCriteriaAction->setObjectName("listCriteriaAction");listCriteriaAction->setIcon(UiIcons::icon(QStringLiteral("sort_filter")));
     auto *saveNamedListViewAction = add(dataMenu,tr("Save named list view…"),{},[this]{namedListDialog(0);});saveNamedListViewAction->setObjectName("saveNamedListViewAction");saveNamedListViewAction->setIcon(UiIcons::icon(QStringLiteral("save")));
@@ -1210,6 +1247,14 @@ void MainWindow::buildUi() {
         else if (id == QLatin1String("dismiss")) m_ruleBanner->clearBanner();
     });
     layout->addWidget(m_ruleBanner);
+    m_validationBanner = new InlineBanner(central);
+    m_validationBanner->setObjectName("validationBanner");
+    layout->addWidget(m_validationBanner);
+    connect(m_validationBanner,&InlineBanner::buttonClicked,this,[this](const QString &id){
+        if (id=="undo" && m_warningState==m_model->state() && m_warningWorkbook==m_model->workbook()
+            && !m_busy && !m_unknown && m_info["undo"].isString()) submit({{"action","undo"}});
+        m_validationBanner->clearBanner();
+    });
     m_refreshBanner = new InlineBanner(central);
     m_refreshBanner->setObjectName("externalRefreshBanner");
     connect(m_refreshBanner, &InlineBanner::buttonClicked, this, [this](const QString &id) {
@@ -1412,6 +1457,7 @@ void MainWindow::buildUi() {
     gridLayout->setRowStretch(1,1);gridLayout->setColumnStretch(1,1);layout->addWidget(gridArea,1);
     // Charts follow every model bind and projection change: a sheet shown,
     // a new workbook state, a list view applied or cleared.
+    setupValidationGrid();
     m_charts=new ChartLayer(m_client,m_grid,m_frozenTop,gridArea,this);
     connect(m_charts,&ChartLayer::failed,this,&MainWindow::issue);
     // A stale read refreshes, as other stale reads do; the refresh lists again.
@@ -1971,6 +2017,9 @@ void MainWindow::buildUi() {
     bandActions.byKey.insert(QStringLiteral("fewerDecimals"), fewerDecimalsAction);
     bandActions.byKey.insert(QStringLiteral("fillDown"), fillDownAction);
     bandActions.byKey.insert(QStringLiteral("clearContents"), clearContentsAction);
+    bandActions.byKey.insert("dataValidation",validationAction);
+    bandActions.byKey.insert("circleInvalid",circleAction);
+    bandActions.byKey.insert("clearCircles",clearCircles);
     bandActions.byKey.insert(QStringLiteral("sortFilter"), listCriteriaAction);
     bandActions.byKey.insert(QStringLiteral("find"), findAction);
     bandActions.byKey.insert(QStringLiteral("insertChart"), m_insertChartAction);
@@ -3025,6 +3074,7 @@ void MainWindow::applySheetSpans() {
 }
 
 void MainWindow::fetchSheetGeometry() {
+    fetchValidations();
     const quint64 generation = ++m_geometryGeneration;
     if (m_info.isEmpty() || m_model->workbook().isEmpty() || m_model->sheet().isEmpty()) {
         m_geometryWorkbook.clear();
@@ -4883,6 +4933,7 @@ void MainWindow::startService() {
         m_client->configure(m_options.url, m_options.token);
         m_client->request("/v1/capabilities", {}, [this](QJsonObject info, QString error) {
             if (!error.isEmpty() || info["api_version"].toInt() != 1) { issue("Incompatible or unavailable service: " + error); return; }
+            m_validationAvailable = info["data_validation"].toBool();
             setBusy(false, "Connected to independently running service"); emit serviceReady();
             if (m_options.automaticWorkbook) newBook();
         }, false);
@@ -5129,6 +5180,7 @@ QString MainWindow::submit(QJsonObject operation) {
 }
 
 void MainWindow::sendOperation(const QJsonObject &operation) {
+    cancelAudit();
     const auto operationId=operation["operation_id"].toString();
     const auto action=operation["action"].toString();
     // A whole-workbook import can take minutes; its answer is awaited longer.
@@ -5565,6 +5617,8 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
             }
             setBusy(stopped, stopped ? "Service stopped • Edit rejected • Restart local service" : !rule.isEmpty() ? rule : outcome == "rolled_back" ? "Rolled back • No cells changed" : "Rejected • No cells changed");
             issue(rule.isEmpty()?error:rule);
+            validationReceipt(result);
+            if (m_auditActive) m_auditTimer->start();
             if (largeStructure && result["code"]=="STALE_STATE")
                 issue(tr("The workbook changed after review. Run the structural command again to review the current workbook."));
             if (result["code"] == "STALE_STATE" || restoreDraft) refresh();
@@ -5586,6 +5640,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
         if(action=="table_promote")m_tablePromotionDraft={};
     }
     reportReferenceWarnings(result);
+    validationReceipt(result);
     QString returnSheet;
     if (m_enterNavigation["ready"].toBool() && m_enterNavigation["workbook"] == m_info["id"]
         && !m_enterNavigation["sheet"].toString().isEmpty()
@@ -5801,6 +5856,7 @@ void MainWindow::reconcile() {
         clearRecoveryRecord(); m_pendingId.clear(); m_unknown = false;
         issue(result["outcome"]=="committed" ? "Reconciled committed operation without repeating Python handlers." : "Reconciled rollback without repeating Python handlers: "+result["message"].toString());
         reportReferenceWarnings(result);
+        validationReceipt(result);
         emit operationReceipt(result);
         refresh();
     }, false);
@@ -5864,6 +5920,10 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     m_model->setBusy(m_busy); m_toolbar->setEnabled(!m_busy && !m_relationalActive); m_tabs->setEnabled(!m_busy);
     const bool hasBook = !m_info.isEmpty();
     const bool readOnly = hasBook && m_info.value("readonly").toBool();
+    for (const auto *key : {"dataValidationAction", "circleInvalidDataAction", "clearValidationCirclesAction"}) {
+        if (auto *action = findChild<QAction *>(key))
+            action->setEnabled(hasBook && !m_busy && !m_unknown && !m_relationalActive && m_validationAvailable);
+    }
     if (m_commandBand) {
         const bool canSave = !m_busy && !m_unknown && hasBook && !readOnly;
         const bool canSheetUndoRedo = canSave && !m_relationalActive;
@@ -6912,10 +6972,18 @@ void MainWindow::copy(bool cut) {
         QJsonObject payload{{"rows", rows}, {"origin_row", range["r1"]}, {"origin_col", range["c1"]},
                             {"r1",range["r1"]},{"c1",range["c1"]},{"r2",range["r2"]},{"c2",range["c2"]},
                             {"cut",cut},{"cut_state",result["state"]},{"source_workbook",sourceWorkbook},{"source_sheet",range["sheet"]}};
+        if (!cut && result.contains("clipboard_validations"))
+            payload["clipboard_validations"]=result["clipboard_validations"];
         if (result.contains("merges") && result["merges"].isArray() && !result["merges"].toArray().isEmpty()) {
             payload["merges"] = result["merges"].toArray();
         }
-        mime->setData("application/x-datahorizon-cells", QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        const auto bytes=QJsonDocument(payload).toJson(QJsonDocument::Compact);
+        if (bytes.size()>ClipboardData::maxBytes) {
+            delete mime;
+            issue(tr("Clipboard exceeds 4 MiB. Copy a smaller selection."));
+            return;
+        }
+        mime->setData("application/x-datahorizon-cells", bytes);
         QApplication::clipboard()->setMimeData(mime);
         if(cut) m_status->setText("Cut pending • Source retained until a managed paste commits • References follow moved cells");
     });
@@ -6996,6 +7064,7 @@ void MainWindow::paste(bool valuesOnly, bool formatsOnly) {
     const int row=command["row"].toInt(),col=command["col"].toInt();
     if(intersectsHidden(row,col,row+rows-1,col+cols-1)) {issue("Show hidden rows and columns in the paste destination first."); return;}
     if(valuesOnly) command.remove("merges");
+    if(valuesOnly || formatsOnly || command["cut"].toBool()) command.remove("clipboard_validations");
     command["mode"] = valuesOnly ? "values" : formatsOnly ? "formats" : "all"; submit(command);
 }
 

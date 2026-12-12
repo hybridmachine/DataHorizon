@@ -1053,7 +1053,8 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
     has_af = any(g.get("auto_filter") for g in (geometries or ()))
     has_names = bool(defined_names)
 
-    if not (has_tables or has_af or has_names):
+    has_rules = any(g.get("data_validations") for g in geometries or ())
+    if not (has_tables or has_af or has_names or has_rules):
         return {"names": 0, "tables": 0, "auto_filters": 0}
 
     # Reserve all imported workbook-scoped table and name identifiers so disambiguated names never collide with another
@@ -1342,6 +1343,26 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
                 payload["comment"] = item["comment"]
         relational.store(workbook, "name", payload)
         created_names += 1
+
+    if has_rules:
+        from . import validations
+        # A dropped imported name (including indirect dependencies) must never
+        # resolve to an unrelated destination object.
+        if names_left_out or tables_left_out:
+            require(not any((r[k] or "").startswith("=") for g in geometries
+                            for r in g.get("data_validations", ()) for k in ("formula1", "formula2")),
+                    "LIMIT", "Cannot safely bind validation formulas when imported names or tables are omitted")
+        for sid, geom in zip(identities, geometries):
+            rules = []
+            for raw in geom.get("data_validations", ()):
+                rule = dict(raw)
+                for key in ("formula1", "formula2"):
+                    if (rule[key] or "").startswith("="):
+                        rule[key] = _rewrite_formula_for_sheet(rule[key], sid)
+                rules.append(rule)
+            if rules:
+                validations._store_sheet_rules(workbook, sid, rules, check_workbook=False)
+        validations.validate_workbook(workbook.db)
 
     workbook._catalog_changed = True
     out = {"names": created_names, "tables": created_tables, "auto_filters": created_af}

@@ -24,6 +24,7 @@ Many shortcuts are Qt *standard keys*, which Qt maps to each platform's conventi
 
 | Action | macOS | Windows | Linux |
 | --- | --- | --- | --- |
+| Open the active cell’s validation list | <kbd>⌥↓</kbd> | <kbd>Alt+Down</kbd> | <kbd>Alt+Down</kbd> |
 | Undo | <kbd>⌘Z</kbd> | <kbd>Ctrl+Z</kbd> (also <kbd>Alt+Backspace</kbd>) | <kbd>Ctrl+Z</kbd> |
 | Redo | <kbd>⇧⌘Z</kbd> | <kbd>Ctrl+Y</kbd> (also <kbd>Ctrl+Shift+Z</kbd>) | <kbd>Ctrl+Shift+Z</kbd> |
 | Cut (moves cells and updates formulas that refer to them) | <kbd>⌘X</kbd> | <kbd>Ctrl+X</kbd> | <kbd>Ctrl+X</kbd> |

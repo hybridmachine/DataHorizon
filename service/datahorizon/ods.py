@@ -640,6 +640,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         tab_color_state="resolved" if tab_color is not None else ("invalid" if table_style in layout.invalid_tab_colors else None)
         geom_collector=None
         if import_geometry:
+            from .ods_validations import OdsRules
+            rules = OdsRules(workbook_context["validations"], sheet_label, conversions, merge_budget)
             from .geometry_interchange import OdsSheetGeometryCollector, resolve_workbook_visibilities
             raw_states=["hidden" if s.get(q(T,"style-name")) in layout.hidden_tables else "visible" for s in sheets]
             visibilities=resolve_workbook_visibilities(names,raw_states,vis_report if position==0 else ConversionReport())
@@ -665,7 +667,6 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                 elif item.tag in (q(T,"table-row-group"),q(T,"table-header-rows"),q(T,"table-rows")): yield from rows(item)
         for record in rows(sheets[selected-1]):
             row_count=repeat(record,"number-rows-repeated",1048576)
-            require(row+row_count-1<=1048576,"LIMIT","ODS rows exceed the native grid")
             if geom_collector is not None:
                 geom_collector.row(row,row_count,record.get(q(T,"style-name")),record.get(q(T,"visibility")),
                                    record.get(q(T,"default-cell-style-name")))
@@ -673,7 +674,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             for cell in record:
                 if cell.tag not in (q(T,"table-cell"),q(T,"covered-table-cell")): continue
                 count=repeat(cell,"number-columns-repeated",16384)
-                require(col+count-1<=16384,"LIMIT","ODS columns exceed the native grid")
+                if import_geometry:
+                    rules.span(cell, row, col, row_count, count)
                 processed+=1; checkpoint(processed,"Reading ODS cells")
                 if geom_collector is not None and cell.tag==q(T,"table-cell"):
                     rs=_repeats(cell,"number-rows-spanned"); cs=_repeats(cell,"number-columns-spanned")
@@ -682,6 +684,9 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                 has_annotation=cell.tag==q(T,"table-cell") and cell.find(q(O,"annotation")) is not None
                 meaningful=(cell.get(q(O,"value-type")) is not None or cell.get(q(T,"formula")) is not None
                             or cell.get(q(T,"style-name")) is not None or bool(cell.findall(q(X,"p"))))
+                if meaningful or has_annotation:
+                    require(row+row_count-1<=1048576,"LIMIT","ODS rows exceed the native grid")
+                    require(col+count-1<=16384,"LIMIT","ODS columns exceed the native grid")
                 edit=None
                 if cell.tag==q(T,"table-cell") and meaningful:
                     context.row,context.col,context.count=row,col,row_count*count
@@ -777,6 +782,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             extra_feats=workbook_features.sheet_extra(sheet_label)
         sheet_features.report(conversions,sheet_label,extra_feats)
         geom=geom_collector.finish() if geom_collector is not None else {}
+        if import_geometry:
+            rules.finish(geom)
         if import_geometry and workbook_context is not None:
             if sheet_tables_list:
                 populate_ods_table_headers(sheet_tables_list,header_cells)
@@ -1104,6 +1111,9 @@ def ods_export(snapshot,request):
     from .export_charts import fit, snapshot_charts
     from .ods_charts import chart_document
     found=ConversionReport()
+    if snapshot.get("omitted_validations"):
+        found.add("sheet.feature", "omitted", "data_validation", sheet=snapshot["validation_sheet"],
+                  count=snapshot["omitted_validations"])
     built,left_out=snapshot_charts(snapshot,chart_document,found)
     # Charts are written only as far as the file and its response stay within the size limits the cells are held to.
     return fit(built,lambda kept:_ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,built,kept))
@@ -1131,7 +1141,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     report=export_lines(head,snapshot,selected_mode=="formulas" and any(uses_modern_function(c["source"]) for sheet in snapshots for c in sheet["cells"] if c["kind"]=="formula"),
                         chart_lines(len(written),left_out),include_names=not whole)
     from .geometry_interchange import (OdsLayoutStyles, OdsMergeTracker, OdsRowMetaHelper,
-                                       ods_column_elements, ods_covered_elements, ods_row_attrs, ods_settings_element)
+                                       ods_column_elements, ods_row_attrs, ods_settings_element)
     from .ods_attachments import OdsTextStyleTable
     # The chart frames carry prefixed names without declarations; the document declares their namespaces.
     root=ET.Element(q(O,"document-content"),{q(O,"version"):"1.3","xmlns:of":OF,**({"xmlns:draw":DRAW,"xmlns:svg":SVG,"xmlns:xlink":XLINK} if frames else {})})
@@ -1142,7 +1152,15 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     export_flags={"xlink":False,"dc":False}
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     body=node(root,q(O,"body")); spreadsheet=node(body,q(O,"spreadsheet")); text_nodes=0
+    from .ods_validations import definitions
+    defs, layouts = definitions(names, geometries, conversions,
+        lambda name: wb_defined_set | scoped_defined_map.get(fold_name(name), set()), table_admission_map)
+    if len(defs):
+        spreadsheet.append(defs)
     for sheet,geom in zip(snapshots,geometries):
+        layout = layouts[sheet["name"]]
+        def row_attrs(h, hidden, count, style):
+            return ods_row_attrs(layout_styles, h, hidden, count, row_style=style, cell_styles=style_table, report=conversions)
         vis_names=(wb_defined_set | scoped_defined_map.get(fold_name(sheet["name"]),set())) if whole else None
         props=geom.get("properties") or {}
         pres=geom.get("presentation") or {}
@@ -1174,8 +1192,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
             row=next_data if next_merge is None else (next_merge if next_data is None else min(next_data,next_merge))
             if next_data==row: data_idx+=1
             if row>previous_row+1:
-                for count,h_px,hid,r_st in row_meta.gap_runs(previous_row+1,row-1,include_plain=True):
-                    node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count,row_style=r_st,cell_styles=style_table,report=conversions))
+                table.extend(layout.gaps(previous_row+1, row-1, row_meta, row_attrs))
+            layout.select(row)
             h_px,hid,r_st=row_meta.at(row)
             row_node=node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,row_style=r_st,cell_styles=style_table,report=conversions))
             previous_row=row
@@ -1192,7 +1210,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                 next_v=covered[vi][0] if vi<len(covered) else None
                 if next_c is not None and (next_v is None or next_c<next_v):
                     col=next_c; ci+=1
-                    if col-previous_col>1: node(row_node,q(T,"table-cell"),**{q(T,"number-columns-repeated"):str(col-previous_col-1)})
+                    row_node.extend(layout.gap(previous_col+1, col-1))
                     previous_col=col
                     cell=row_stored.get(col)
                     if cell is None: out=ET.Element(q(T,"table-cell"))
@@ -1222,16 +1240,17 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                         if cs>1: out.set(q(T,"number-columns-spanned"),str(cs))
                         if rs>1: out.set(q(T,"number-rows-spanned"),str(rs))
                     out.extend(row_placed.get(col,()))
-                    row_node.append(out)
+                    row_node.append(layout.stamp(out, col))
                 else:
                     cs,ce=covered[vi]; vi+=1
-                    if cs-previous_col>1: node(row_node,q(T,"table-cell"),**{q(T,"number-columns-repeated"):str(cs-previous_col-1)})
-                    for cov_el in ods_covered_elements(cs,ce,row_placed):
+                    row_node.extend(layout.gap(previous_col+1, cs-1))
+                    for cov_el in layout.covered(cs,ce,row_placed):
                         row_node.append(cov_el)
                     previous_col=ce
-        if row_meta.max_row>previous_row:
-            for count,h_px,hid,r_st in row_meta.gap_runs(previous_row+1,row_meta.max_row,include_plain=True):
-                node(table,q(T,"table-row"),**ods_row_attrs(layout_styles,h_px,hid,count,row_style=r_st,cell_styles=style_table,report=conversions))
+            row_node.extend(layout.gap(previous_col+1))
+        end = max(row_meta.max_row, layout.max_row)
+        if end > previous_row:
+            table.extend(layout.gaps(previous_row+1, end, row_meta, row_attrs))
         if whole:
             sh_ne=ods_named_expressions_element(
                 defined_names,names,scope_sheet=sheet["name"],
@@ -1307,7 +1326,11 @@ def ods_preview(request,checkpoint=lambda completed,phase:None):
                 db_els=[c for c in db_parent if c.tag==q(T,"database-range")]
         tables_by_pos,af_by_pos,omitted_af_by_pos,omitted_tbl_by_pos=parse_ods_database_ranges(db_els,names,defined_names,wb_report)
         table_map={fold_name(t["name"]):{**t,"sheet":names[pos]} for pos,tbls in tables_by_pos.items() for t in tbls}
-    wb_ctx={"defined_names":defined_names,"tables_by_pos":tables_by_pos,"af_by_pos":af_by_pos,
+        from .ods_validations import Definitions
+        definitions = Definitions()
+        for el in root.iter():
+            definitions.add(el)
+    wb_ctx={"validations":definitions,"defined_names":defined_names,"tables_by_pos":tables_by_pos,"af_by_pos":af_by_pos,
             "table_map":table_map,"omitted_af_by_pos":omitted_af_by_pos,"omitted_tbl_by_pos":omitted_tbl_by_pos}
     # The scope lines come first and one line per entry follows, as the streaming reader's summary has them.
     return prepare_workbook(request,checkpoint,names,_ods_preview,scope=[WORKBOOK_IMPORT_LINE],workbook_context=wb_ctx,extra_report=wb_report)

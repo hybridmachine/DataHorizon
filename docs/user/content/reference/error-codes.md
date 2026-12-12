@@ -1,5 +1,9 @@
 When DataHorizon refuses or cannot finish a request, it returns a structured error instead of free text. The desktop app shows the message in the **Issues** dock, the CLI prints the error as JSON on `stderr`, the Python SDK raises `APIError` with the same fields, and the REST API returns it as the response body with an HTTP status.
 
+## Data validation
+
+A `VALIDATION_FAILED` response (HTTP 422) rolls back the whole operation. Inspect `violation_count` and up to 100 entries in `validation_errors`. Correct the inputs before retrying. `INVALID_VALIDATION` indicates a malformed rule. Check its ranges, type, operator and operands. Warning and information rules commit changes and return `validation_warnings` and `validation_warning_count`.
+
 ## The Error Envelope
 
 Every error has the same core fields:

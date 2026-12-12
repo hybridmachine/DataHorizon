@@ -68,6 +68,7 @@ public:
             {"formula.untranslatable",QT_TR_NOOP("Formula that cannot be translated")},{"report.truncated",QT_TR_NOOP("More report entries")},
             {"style.alignment",QT_TR_NOOP("Alignment")},{"style.border",QT_TR_NOOP("Border")},{"style.fill",QT_TR_NOOP("Fill")},
             {"style.font",QT_TR_NOOP("Font")},{"style.named_style",QT_TR_NOOP("Named cell style")},{"style.number_format",QT_TR_NOOP("Number format")},
+            {"sheet.data_validation",QT_TR_NOOP("Data validation")},
             {"sheet.feature",QT_TR_NOOP("Sheet feature")},{"workbook.feature",QT_TR_NOOP("Workbook feature")}};
         const auto found=labels.constFind(category);
         return found==labels.constEnd()?category:tr(found.value());
