@@ -1426,7 +1426,7 @@ def generate_cli_page(search_items: list[dict[str, Any]]) -> tuple[str, list[dic
 
 
 def _api_domain(path: str) -> str:
-    if "/sheet-tables" in path or "/attachments" in path or "/format/preview" in path:
+    if "/sheet-tables" in path or "/attachments" in path or "/validations" in path or "/format/preview" in path:
         return "Cells & Operations"
     if any(k in path for k in ("/tables", "/records", "/relationships")):
         return "Tables & Relationships"
@@ -1962,6 +1962,11 @@ SDK_SUMMARIES: dict[str, str] = {
     "WorkbookClient.resolve_comment": "Mark a cell's comment thread as resolved or reopen it.",
     "WorkbookClient.set_rich_text": "Set character-level rich-text formatting runs on a plain text cell.",
     "WorkbookClient.clear_rich_text": "Clear rich-text formatting runs on a single cell or bounded rectangle.",
+    "WorkbookClient.validations": "List state-checked data validation rules, optionally filtered by sheet, cell, or intersecting rectangle.",
+    "WorkbookClient.validation_choices": "Resolve dropdown choices for a validated cell from an inline list, range, defined name, or formula.",
+    "WorkbookClient.audit_validations": "Audit cells against data validation rules with bounded pagination and optional filters.",
+    "WorkbookClient.set_validation": "Create or update a native data validation rule on one or more 1-based cell rectangles.",
+    "WorkbookClient.delete_validation": "Delete a data validation rule by UUID or clear validation from a 1-based rectangle.",
     "WorkbookClient.charts": "List charts, optionally on one sheet or one chart ID.",
     "WorkbookClient.create_chart": "Create a chart from a chart spec.",
     "WorkbookClient.update_chart": "Change a chart's spec, name, anchor, offset or size.",

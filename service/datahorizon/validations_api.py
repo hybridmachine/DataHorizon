@@ -4,7 +4,7 @@
 import time
 
 from . import calculation_wait, validations
-from .engine import EngineError, integer, require, sql_deadline, valid_uuid
+from .engine import EngineError, integer, require, sql_deadline
 from .formula import FormulaError, MAX_COLS, MAX_ROWS, Unmaintainable
 from .formulas.parser import Parser
 from .formulas.refs import parse_ref_endpoint, translate
@@ -488,9 +488,8 @@ def install(schemas, actions):
                 "description": "One or more 1-based inclusive rectangles [r1, c1, r2, c2] or {r1, c1, r2, c2}",
             },
             "anchor": {
-                "oneOf": [anchor_tuple, anchor_object],
-                "nullable": True,
-                "description": "Optional 1-based [row, col] or {row, col} base cell for relative formula references (defaults to top-left of ranges[0])",
+                "oneOf": [{**anchor_tuple, "nullable": True}, anchor_object],
+                "description": "Optional 1-based [row, col] or {row, col} base cell for relative formula references (null or omitted defaults to top-left of ranges[0])",
             },
             "type": {"type": "string", "enum": sorted_types},
             "operator": {
@@ -680,6 +679,8 @@ def _static_formula_scope(book, sheet_id, expr, anchor, row, col):
             return []
         if k1 != k2 or s1_last is not None or s2_last is not None:
             return None
+        if s1 is not None and s2 is not None and s1 != s2:
+            return None
         ref_sheet = s1 if s1 is not None else s2
         try:
             target = book.sheet(ref_sheet) if ref_sheet is not None else sheet_id
@@ -828,7 +829,7 @@ def read_audit(book, body, *, cancel_event=None):
     rect = validations._validate_optional_rect(body.get("r1"), body.get("c1"), body.get("r2"), body.get("c2"))
     rule_id = body.get("rule_id")
     if rule_id is not None:
-        require(isinstance(rule_id, str) and valid_uuid(rule_id), "INVALID_ARGUMENT", "Invalid rule_id")
+        require(validations._is_canonical_uuid(rule_id), "INVALID_ARGUMENT", "Invalid rule_id")
     after_key = validations._parse_audit_cursor(body.get("after"))
     limit = integer(body.get("limit", 200), 1, MAX_AUDIT_LIMIT, "limit")
 
@@ -842,7 +843,7 @@ def read_audit(book, body, *, cancel_event=None):
         stale_message="Refresh data validations before continuing",
     ):
         read_deadline = max(deadline, time.monotonic() + 2.0)
-        with sql_deadline(book.db, read_deadline, cancel_event=cancel_event):
+        with sql_deadline(book.db, read_deadline + 0.5, cancel_event=cancel_event):
             return validations._audit_workbook_pinned(
                 book,
                 sheet=sheet,
@@ -852,4 +853,5 @@ def read_audit(book, body, *, cancel_event=None):
                 limit=limit,
                 deadline=read_deadline,
                 transactional=False,
+                cancel_event=cancel_event,
             )

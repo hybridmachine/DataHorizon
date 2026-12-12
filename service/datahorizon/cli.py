@@ -708,6 +708,41 @@ def main():
             if args.json_stdin:
                 if args.range or any(v is not None for v in vset_flags):
                     raise ValueError("--json-stdin cannot be combined with other validation-set flags")
+                raw_stdin = sys.stdin.read(4 * 1024 * 1024 + 1)
+                if len(raw_stdin.encode("utf-8")) > 4 * 1024 * 1024:
+                    raise ValueError("validation-set --json-stdin payload exceeds 4 MiB")
+                options = json.loads(
+                    raw_stdin,
+                    parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(f"Non-finite JSON constant: {tok}")),
+                )
+                if not isinstance(options, dict):
+                    raise ValueError("validation-set --json-stdin payload must be a JSON object")
+                if "action" in options:
+                    if options["action"] != "validation_set":
+                        raise ValueError("validation-set --json-stdin action must be 'validation_set'")
+                    options.pop("action")
+                allowed_stdin = {
+                    "sheet", "ranges", "type", "rule_type", "operator", "formula1", "formula2",
+                    "anchor", "allow_blank", "show_dropdown", "show_input_message",
+                    "prompt_title", "prompt", "show_error_message", "error_style",
+                    "error_title", "error", "id", "rule_id", "operation_id",
+                }
+                unknown = sorted(set(options) - allowed_stdin)
+                if unknown:
+                    raise ValueError(f"Unsupported validation-set --json-stdin field(s): {', '.join(unknown)}")
+                if "sheet" in options and (not isinstance(options["sheet"], str) or not options["sheet"]):
+                    raise ValueError("validation-set --json-stdin 'sheet' must be a non-empty string")
+                if "ranges" not in options or ("type" not in options and "rule_type" not in options):
+                    raise ValueError("validation-set --json-stdin payload requires ranges and type")
+                if "type" in options:
+                    if "rule_type" in options:
+                        raise ValueError("validation-set --json-stdin accepts type or rule_type, not both")
+                    options["rule_type"] = options.pop("type")
+                if "id" in options:
+                    if "rule_id" in options:
+                        raise ValueError("validation-set --json-stdin accepts id or rule_id, not both")
+                    options["rule_id"] = options.pop("id")
+                vset_stdin_payload = options
             else:
                 if not args.range:
                     raise ValueError("validation-set requires at least one --range (or --json-stdin)")
@@ -924,20 +959,7 @@ def main():
                         result=book.audit_validations(args.sheet,**vaud_kw)
                     elif args.command=='validation-set':
                         if args.json_stdin:
-                            options=json.load(sys.stdin, parse_constant=lambda tok: (_ for _ in ()).throw(ValueError(f"Non-finite JSON constant: {tok}")))
-                            if not isinstance(options,dict):raise ValueError('validation-set --json-stdin payload must be a JSON object')
-                            options.pop('action',None)
-                            if 'ranges' not in options or ('type' not in options and 'rule_type' not in options):
-                                raise ValueError('validation-set --json-stdin payload requires ranges and type')
-                            if 'type' in options:
-                                if 'rule_type' in options:
-                                    raise ValueError('validation-set --json-stdin accepts type or rule_type, not both')
-                                options['rule_type']=options.pop('type')
-                            if 'id' in options:
-                                if 'rule_id' in options:
-                                    raise ValueError('validation-set --json-stdin accepts id or rule_id, not both')
-                                options['rule_id']=options.pop('id')
-                            result=book.set_validation(**options)
+                            result=book.set_validation(**vset_stdin_payload)
                         else:
                             result=book.set_validation(
                                 vset_ranges,

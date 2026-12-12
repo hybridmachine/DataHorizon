@@ -111,6 +111,10 @@ _RULE_FIELDS = frozenset({
 })
 
 
+def _is_canonical_uuid(value):
+    return isinstance(value, str) and valid_uuid(value) and str(uuid.UUID(value)) == value
+
+
 def _has_control(text):
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
@@ -617,7 +621,7 @@ def mutate(book, request):
     existing = sheet_rules(book.db, sheet_id)
 
     if action == "validation_set":
-        allowed_req = _RULE_FIELDS | {"action", "sheet", "operation_id", "expected_state"}
+        allowed_req = _RULE_FIELDS | {"action", "sheet", "operation_id", "expected_state", "label"}
         require(not (set(request) - allowed_req), "INVALID_ARGUMENT", "Unsupported validation_set parameter")
         rule_input = {k: v for k, v in request.items() if k in _RULE_FIELDS}
         rule = validate_rule(rule_input, stored=False)
@@ -637,15 +641,15 @@ def mutate(book, request):
         return {"validation": rule}
 
     if action == "validation_delete":
-        allowed_req = {"action", "sheet", "id", "r1", "c1", "r2", "c2", "operation_id", "expected_state"}
+        allowed_req = {"action", "sheet", "id", "r1", "c1", "r2", "c2", "operation_id", "expected_state", "label"}
         require(not (set(request) - allowed_req), "INVALID_ARGUMENT", "Unsupported validation_delete parameter")
-        rid = request.get("id")
+        has_id = "id" in request
         has_rect = any(k in request for k in ("r1", "c1", "r2", "c2"))
-        require(bool(rid is not None) ^ bool(has_rect), "INVALID_ARGUMENT",
+        require(has_id ^ has_rect, "INVALID_ARGUMENT",
                 "validation_delete requires either 'id' or a rectangle (r1, c1, r2, c2)")
-        if rid is not None:
-            require(isinstance(rid, str) and valid_uuid(rid) and str(uuid.UUID(rid)) == rid,
-                    "INVALID_ARGUMENT", "Invalid validation rule id")
+        if has_id:
+            rid = request.get("id")
+            require(_is_canonical_uuid(rid), "INVALID_ARGUMENT", "Invalid validation rule id")
             remaining = [r for r in existing if r["id"] != rid]
             deleted_count = len(existing) - len(remaining)
             require(deleted_count > 0, "NOT_FOUND", f"Validation rule not found: {rid}", 404)
@@ -986,24 +990,21 @@ def _resolve_cell_value(calc, sheet_id, row, col, raw_item):
     return False, val, None
 
 
-def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
-    """Evaluate ``raw_item`` at ``(sheet_id, row, col)`` against ``rule``.
-
-    Returns ``None`` when valid, or a short machine-readable ``reason`` string when invalid.
-    """
+def _evaluate_cell_with_value(book, calc, rule, sheet_id, row, col, raw_item):
+    """Evaluate ``raw_item`` at ``(sheet_id, row, col)`` against ``rule``, returning ``(reason, val)``."""
     rtype = rule["type"]
     if rtype == "any":
-        return None
+        return None, None
 
     is_blank, val, resolve_err = _resolve_cell_value(calc, sheet_id, row, col, raw_item)
     if resolve_err is not None:
-        return resolve_err
+        return resolve_err, val
 
     if is_blank:
         if rule["allow_blank"]:
-            return None
+            return None, val
         if rtype != "custom":
-            return "blank_not_allowed"
+            return "blank_not_allowed", val
 
     if rtype == "custom":
         try:
@@ -1012,33 +1013,33 @@ def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
             if getattr(err, "timeout", False):
                 raise EngineError("TIMEOUT", "Validation formula exceeded its time budget") from err
             if err.code in ("#LIMIT!", "#CYCLE!"):
-                return "formula_unresolvable"
-            return "custom_formula_false"
+                return "formula_unresolvable", val
+            return "custom_formula_false", val
         if type(res) is bool:
-            return None if res else "custom_formula_false"
+            return (None if res else "custom_formula_false"), val
         if type(res) in (int, float) and math.isfinite(res):
-            return None if res != 0 else "custom_formula_false"
-        return "custom_formula_false"
+            return (None if res != 0 else "custom_formula_false"), val
+        return "custom_formula_false", val
 
     if isinstance(val, FormulaError):
-        return "error_value_not_allowed"
+        return "error_value_not_allowed", val
 
     try:
         if rtype == "whole":
             if type(val) not in (int, float) or not math.isfinite(val):
-                return "not_a_whole_number"
+                return "not_a_whole_number", val
             if float(val) != math.trunc(float(val)):
-                return "not_a_whole_number"
+                return "not_a_whole_number", val
             b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
             b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-            return None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"
+            return (None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"), val
 
         if rtype == "decimal":
             if type(val) not in (int, float) or not math.isfinite(val):
-                return "not_a_number"
+                return "not_a_number", val
             b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
             b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-            return None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"
+            return (None if _compare_operator(rule["operator"], float(val), b1, b2) else "out_of_range"), val
 
         if rtype == "date":
             if isinstance(val, Temporal) and val.kind in ("date", "datetime"):
@@ -1046,10 +1047,10 @@ def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
             elif type(val) in (int, float) and math.isfinite(val):
                 day_num = float(math.floor(val))
             else:
-                return "not_a_date"
+                return "not_a_date", val
             b1 = _to_date_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
             b2 = _to_date_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-            return None if _compare_operator(rule["operator"], day_num, b1, b2, eps=1e-9) else "date_out_of_range"
+            return (None if _compare_operator(rule["operator"], day_num, b1, b2, eps=1e-9) else "date_out_of_range"), val
 
         if rtype == "time":
             if isinstance(val, Temporal) and val.kind == "time":
@@ -1057,30 +1058,39 @@ def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
             elif type(val) in (int, float) and math.isfinite(val):
                 frac = float(val)
             else:
-                return "not_a_time"
+                return "not_a_time", val
             b1 = _to_time_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
             b2 = _to_time_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-            return None if _compare_operator(rule["operator"], frac, b1, b2, eps=1e-9) else "time_out_of_range"
+            return (None if _compare_operator(rule["operator"], frac, b1, b2, eps=1e-9) else "time_out_of_range"), val
 
         if rtype == "text_length":
             disp, _ = _value_display_and_kind(val)
             length = float(len(disp))
             b1 = _to_number_bound(calc, rule["formula1"], sheet_id, rule["anchor"], row, col)
             b2 = _to_number_bound(calc, rule["formula2"], sheet_id, rule["anchor"], row, col) if rule["formula2"] is not None else None
-            return None if _compare_operator(rule["operator"], length, b1, b2) else "text_length_out_of_range"
+            return (None if _compare_operator(rule["operator"], length, b1, b2) else "text_length_out_of_range"), val
     except _UnresolvableBound:
-        return "formula_unresolvable"
+        return "formula_unresolvable", val
 
     if rtype == "list":
         choices, _, source_err = resolve_list_source(book, calc, rule, sheet_id, row, col)
         if source_err is not None:
-            return "invalid_list_source"
+            return "invalid_list_source", val
         for choice_val, choice_disp, _ in choices:
             if _matches_list_choice(val, choice_val, choice_disp):
-                return None
-        return "not_in_list"
+                return None, val
+        return "not_in_list", val
 
-    return "invalid_value"
+    return "invalid_value", val
+
+
+def evaluate_cell(book, calc, rule, sheet_id, row, col, raw_item):
+    """Evaluate ``raw_item`` at ``(sheet_id, row, col)`` against ``rule``.
+
+    Returns ``None`` when valid, or a short machine-readable ``reason`` string when invalid.
+    """
+    reason, _ = _evaluate_cell_with_value(book, calc, rule, sheet_id, row, col, raw_item)
+    return reason
 
 
 def _violation_entry(sheet_id, sheet_name, row, col, rule, reason, *, val_display=None, include_value=False, val_value=None):
@@ -1327,28 +1337,36 @@ def _list_choices_pinned(book, sheet, row, col, *, limit=256, deadline=None, tra
         }
     calc = book.calculator(seconds=max(0.05, deadline - time.monotonic()), transactional=transactional)
     raw_choices, truncated, source_err = resolve_list_source(book, calc, rule, sid, row, col, limit=limit)
-    choices = [
-        {
-            "value": None if isinstance(v, FormulaError) else (str(v) if isinstance(v, Temporal) else v),
-            "display": disp,
-            "kind": kind,
-        }
-        for v, disp, kind in raw_choices
-    ]
     result = {
         "state": state,
         "rule_id": rule["id"],
         "show_dropdown": bool(rule["show_dropdown"]),
         "allow_blank": bool(rule["allow_blank"]),
-        "choices": choices,
+        "choices": [],
         "truncated": truncated,
         "source_error": source_err,
     }
+    size = len(encoded(result).encode("utf-8"))
     require(
-        len(encoded(result).encode("utf-8")) <= 4 * 1024 * 1024,
+        size <= 4 * 1024 * 1024,
         "READ_LIMIT",
         "Validation choices response exceeds 4 MiB; request a smaller limit",
     )
+    choices = []
+    for v, disp, kind in raw_choices:
+        item = {
+            "value": None if isinstance(v, FormulaError) else (str(v) if isinstance(v, Temporal) else v),
+            "display": disp,
+            "kind": kind,
+        }
+        size += len(encoded(item).encode("utf-8")) + int(bool(choices))
+        require(
+            size <= 4 * 1024 * 1024,
+            "READ_LIMIT",
+            "Validation choices response exceeds 4 MiB; request a smaller limit",
+        )
+        choices.append(item)
+    result["choices"] = choices
     return result
 
 
@@ -1368,7 +1386,7 @@ def list_choices(book, sheet, row, col, *, limit=256):
             book.db.execute("ROLLBACK")
 
 
-def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadline, blank_budget):
+def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadline, blank_budget, *, cancel_event=None):
     """Stream (row, col, raw_item_or_None) in strictly ascending (row, col) order with bounded RAM.
 
     ``blank_budget`` is a mutable ``[remaining_blank_cells, truncated_flag]`` accumulator shared
@@ -1419,6 +1437,7 @@ def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadli
     if blank_rects:
         merged_blanks = normalize_union_rects(blank_rects)
         for br1, bc1, br2, bc2 in merged_blanks:
+            require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
             if time.monotonic() > deadline:
                 break
             eff_r1 = max(br1, after_rc[0]) if after_rc is not None else br1
@@ -1430,6 +1449,7 @@ def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadli
                 continue
             blank_budget[0] -= area
             for br in range(eff_r1, br2 + 1):
+                require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
                 if time.monotonic() > deadline:
                     break
                 for bc in range(bc1, bc2 + 1):
@@ -1444,6 +1464,7 @@ def _iter_sheet_audit_candidates(book, sid, target_rules, rect, after_rc, deadli
     b_len = len(blank_coords)
     s_row = cursor.fetchone()
     while s_row is not None or b_idx < b_len:
+        require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
         if s_row is not None and (b_idx >= b_len or (s_row[0], s_row[1]) <= blank_coords[b_idx]):
             crow, ccol, source, kind = s_row
             if b_idx < b_len and blank_coords[b_idx] == (crow, ccol):
@@ -1461,7 +1482,7 @@ def _parse_audit_cursor(after):
         return None
     require(isinstance(after, dict) and set(after) == {"sheet_id", "row", "col"},
             "INVALID_ARGUMENT", "Invalid audit cursor")
-    require(isinstance(after["sheet_id"], str) and valid_uuid(after["sheet_id"]),
+    require(_is_canonical_uuid(after["sheet_id"]),
             "INVALID_ARGUMENT", "Invalid audit cursor sheet_id")
     return (
         after["sheet_id"],
@@ -1480,6 +1501,7 @@ def _audit_workbook_pinned(
     limit=200,
     deadline=None,
     transactional=False,
+    cancel_event=None,
 ):
     """Run bounded paginated invalid-data audit inside an already-pinned BEGIN snapshot."""
     if deadline is None:
@@ -1508,13 +1530,18 @@ def _audit_workbook_pinned(
     violations = []
     checked_cells = 0
     has_more = False
-    last_cursor = None
+    last_cursor = (
+        {"sheet_id": after_key[0], "row": after_key[1], "col": after_key[2]}
+        if after_key is not None
+        else None
+    )
     truncated_reason = None
     response_bytes = 0
     after_pos = sheet_order_map[after_key[0]] if after_key is not None else -1
     blank_budget = [MAX_BLANK_AUDIT_CELLS, False]
 
     for s_pos, (sid, sname) in enumerate(sheets_rows):
+        require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
         if after_key is not None and s_pos < after_pos:
             continue
         all_rules = sheet_rules(book.db, sid)
@@ -1528,8 +1555,9 @@ def _audit_workbook_pinned(
         after_rc = (after_key[1], after_key[2]) if (after_key is not None and s_pos == after_pos) else None
 
         for crow, ccol, raw_item in _iter_sheet_audit_candidates(
-            book, sid, target_rules, rect, after_rc, deadline, blank_budget
+            book, sid, target_rules, rect, after_rc, deadline, blank_budget, cancel_event=cancel_event
         ):
+            require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
             if time.monotonic() > deadline:
                 truncated_reason = "time_limit"
                 has_more = True
@@ -1546,8 +1574,9 @@ def _audit_workbook_pinned(
                 continue
             checked_cells += 1
             try:
-                reason = evaluate_cell(book, calc, governing, sid, crow, ccol, raw_item)
+                reason, val = _evaluate_cell_with_value(book, calc, governing, sid, crow, ccol, raw_item)
             except EngineError as err:
+                require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Operation cancelled", 409)
                 if err.body["code"] == "TIMEOUT":
                     truncated_reason = "time_limit"
                     has_more = True
@@ -1559,7 +1588,6 @@ def _audit_workbook_pinned(
             if len(violations) >= limit:
                 has_more = True
                 break
-            _, val, _ = _resolve_cell_value(calc, sid, crow, ccol, raw_item)
             disp, _ = _value_display_and_kind(val)
             wire_val = None if isinstance(val, FormulaError) else (str(val) if isinstance(val, Temporal) else val)
             entry = _violation_entry(
@@ -1577,6 +1605,12 @@ def _audit_workbook_pinned(
 
         if has_more:
             break
+
+    if has_more and last_cursor is None:
+        if truncated_reason == "time_limit":
+            raise EngineError("TIMEOUT", "Validation audit exceeded its time budget")
+        if truncated_reason == "byte_limit":
+            raise EngineError("READ_LIMIT", "Validation audit response exceeds 3 MiB; narrow the audit scope")
 
     if blank_budget[1] and truncated_reason is None:
         truncated_reason = "blank_scan_limit"
@@ -1597,14 +1631,14 @@ def audit_workbook(book, *, sheet=None, r1=None, c1=None, r2=None, c2=None, rule
     rect = _validate_optional_rect(r1, c1, r2, c2)
     after_key = _parse_audit_cursor(after)
     if rule_id is not None:
-        require(isinstance(rule_id, str) and valid_uuid(rule_id), "INVALID_ARGUMENT", "Invalid rule_id")
+        require(_is_canonical_uuid(rule_id), "INVALID_ARGUMENT", "Invalid rule_id")
 
     with book.lock:
         deadline = time.monotonic() + 2.0
         book.refresh(deadline=deadline)
         book.db.execute("BEGIN")
         try:
-            with sql_deadline(book.db, deadline):
+            with sql_deadline(book.db, deadline + 0.5):
                 return _audit_workbook_pinned(
                     book,
                     sheet=sheet,

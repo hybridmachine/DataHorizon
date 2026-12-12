@@ -609,6 +609,7 @@ class WorkbookClient:
         return self.apply('rich_text_clear',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
 
     def validations(self,sheet=None,*,row=None,col=None,r1=None,c1=None,r2=None,c2=None):
+        """List data validation rules, optionally filtered by sheet, cell (row/col), or intersecting range."""
         self._ensure_open()
         payload=dict(expected_state=self.state)
         if sheet is not None:payload['sheet']=sheet
@@ -629,12 +630,14 @@ class WorkbookClient:
         return self.client.request(self.base+'/validations',payload)
 
     def validation_choices(self,row,col,*,sheet='Sheet1',limit=256):
+        """Resolve dropdown choices for a validated cell (inline list, range, defined name, or formula)."""
         self._ensure_open()
         payload=dict(expected_state=self.state,sheet=sheet,row=row,col=col)
         if limit is not None:payload['limit']=limit
         return self.client.request(self.base+'/validations/choices',payload)
 
     def audit_validations(self,sheet=None,*,r1=None,c1=None,r2=None,c2=None,rule_id=None,after=None,limit=200):
+        """Audit cells against data validation rules with bounded pagination and optional filters."""
         self._ensure_open()
         payload=dict(expected_state=self.state)
         if sheet is not None:payload['sheet']=sheet
@@ -649,6 +652,7 @@ class WorkbookClient:
         return self.client.request(self.base+'/validations/audit',payload)
 
     def set_validation(self,ranges,rule_type,*,sheet='Sheet1',operator=None,formula1=None,formula2=None,anchor=None,allow_blank=True,show_dropdown=True,show_input_message=False,prompt_title=None,prompt=None,show_error_message=True,error_style='stop',error_title=None,error=None,rule_id=None,operation_id=None):
+        """Create or update a native data validation rule on one or more 1-based cell rectangles."""
         extras=dict(
             ranges=ranges,
             type=rule_type,
@@ -670,6 +674,7 @@ class WorkbookClient:
         return self.apply('validation_set',sheet,operation_id,**extras)
 
     def delete_validation(self,*,sheet='Sheet1',rule_id=None,r1=None,c1=None,r2=None,c2=None,operation_id=None):
+        """Delete a data validation rule by UUID or clear validation from a 1-based cell rectangle."""
         coords=(r1,c1,r2,c2)
         has_rect=any(v is not None for v in coords)
         if rule_id is not None and has_rect:

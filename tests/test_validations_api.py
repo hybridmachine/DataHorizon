@@ -22,7 +22,7 @@ import uuid
 from datahorizon import calculation_worker, validations, validations_api
 import datahorizon.cli as cli
 from datahorizon.client import APIError, Client, LocalService, WorkbookClient
-from datahorizon.engine import Workbook
+from datahorizon.engine import EngineError, Workbook
 from datahorizon.service import CAPABILITIES, Service, openapi
 
 try:
@@ -139,7 +139,22 @@ class ValidationsOpenAPITests(unittest.TestCase):
         ]
         self.assertEqual(schemas["ValidationDeleteOperation"]["oneOf"], expected_oneof)
 
+        # ValidationSetOperation.properties.anchor keeps OAS 3.0 nullable inside oneOf branch (never outside oneOf).
+        anchor_schema = schemas["ValidationSetOperation"]["properties"]["anchor"]
+        self.assertNotIn("nullable", anchor_schema)
+        self.assertEqual(len(anchor_schema["oneOf"]), 2)
+        self.assertIs(anchor_schema["oneOf"][0].get("nullable"), True)
+
         if OAS30Validator is not None:
+            set_validator = OAS30Validator({**schemas["ValidationSetOperation"], "components": spec["components"]})
+            set_validator.validate({
+                **schemas["ValidationSetOperation"]["example"],
+                "anchor": None,
+            })
+            set_validator.validate({
+                **schemas["ValidationSetOperation"]["example"],
+                "anchor": {"row": 2, "col": 1},
+            })
             for name in (
                 "ValidationRange",
                 "ValidationRule",
@@ -273,6 +288,34 @@ class ValidationsOpenAPITests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as raised:
                     cli.main()
             self.assertEqual(raised.exception.code, 2, argv)
+
+        # validation-set --json-stdin pre-validation rejects bad payloads BEFORE launching LocalService.
+        stdin_bad_cases = (
+            "not-json",
+            "[]",
+            json.dumps({"ranges": [[1, 1, 1, 1]], "type": "any", "bogus_key": 1}),
+            json.dumps({"sheet": None, "ranges": [[1, 1, 1, 1]], "type": "any"}),
+            json.dumps({"sheet": "", "ranges": [[1, 1, 1, 1]], "type": "any"}),
+            json.dumps({"action": "edit", "ranges": [[1, 1, 1, 1]], "type": "any"}),
+            json.dumps({"ranges": [[1, 1, 1, 1]], "type": "any", "rule_type": "any"}),
+            '{"ranges": [[1, 1, 1, 1]], "type": "any", "formula1": NaN}',
+            '{"ranges": [[1, 1, 1, 1]], "type": "any", "prompt": "' + ("x" * (4 * 1024 * 1024)) + '"}',
+        )
+        for bad_stdin in stdin_bad_cases:
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                patch.object(sys, "argv", ["datahorizon", "book.dhwb", "validation-set", "--json-stdin"]),
+                patch.object(sys, "stdin", io.StringIO(bad_stdin)),
+                patch.object(cli, "LocalService", side_effect=AssertionError("LocalService must not launch")),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    cli.main()
+            self.assertEqual(raised.exception.code, 1, bad_stdin[:60])
+            self.assertEqual(stdout.getvalue(), "")
+            body = json.loads(stderr.getvalue())
+            self.assertEqual(body["code"], "CLIENT_ERROR", bad_stdin[:60])
 
     def test_sdk_local_validation_and_operation_id_forwarding(self):
         recorded = []
@@ -920,6 +963,403 @@ class ValidationsRestSdkCliTests(unittest.TestCase):
         self.assertEqual([c["value"] for c in local_ch["choices"]], ["East", "West", "North"])
         local_aud = self._run_cli("validation-audit", client=None)
         self.assertEqual(local_aud["violations"], [])
+
+    def test_audit_truncation_read_limits_labels_uuid_and_bool_rejections(self):
+        with tempfile.TemporaryDirectory() as temp:
+            wb_path = Path(temp) / "audit_edge.dhwb"
+            book = Workbook(wb_path, create=True)
+            self.addCleanup(book.close)
+
+            # 1. Custom Undo label on validation_set and validation_delete.
+            set_res = book.mutate({
+                "action": "validation_set",
+                "operation_id": "op-label-set",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "ranges": [[1, 1, 5, 1]],
+                "type": "whole",
+                "operator": "between",
+                "formula1": "1",
+                "formula2": "10",
+                "error_style": "warning",
+                "label": "Apply count range",
+            })
+            self.assertEqual(set_res["outcome"], "committed")
+            self.assertEqual(book.undo[-1][0], "Apply count range")
+            rid = set_res["validation"]["id"]
+
+            del_res = book.mutate({
+                "action": "validation_delete",
+                "operation_id": "op-label-del",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "id": rid,
+                "label": "Remove count range",
+            })
+            self.assertEqual(del_res["outcome"], "committed")
+            self.assertEqual(book.undo[-1][0], "Remove count range")
+
+            # 2. validation_delete rejects {"id": None, "r1": ...} and non-canonical uppercase UUIDs.
+            for bad_del in (
+                {"id": None, "r1": 1, "c1": 1, "r2": 1, "c2": 1},
+                {"id": None},
+                {"id": rid.upper()},
+            ):
+                with self.assertRaises(EngineError, msg=bad_del) as exc:
+                    book.mutate({
+                        "action": "validation_delete",
+                        "operation_id": f"bad-del-{uuid.uuid4()}",
+                        "expected_state": book.state(),
+                        "sheet": "Sheet1",
+                        **bad_del,
+                    })
+                self.assertEqual(exc.exception.body["code"], "INVALID_ARGUMENT", bad_del)
+
+            # 3. Boolean-as-int and uppercase UUID rejections on read endpoints.
+            sid = book.sheet("Sheet1")
+            for fn, bad_body in (
+                (validations_api.read_validations, {"expected_state": book.state(), "row": True, "col": 1}),
+                (validations_api.read_choices, {"expected_state": book.state(), "row": True, "col": 1}),
+                (validations_api.read_choices, {"expected_state": book.state(), "row": 1, "col": 1, "limit": True}),
+                (validations_api.read_audit, {"expected_state": book.state(), "limit": True}),
+                (validations_api.read_audit, {"expected_state": book.state(), "rule_id": rid.upper()}),
+                (validations_api.read_audit, {"expected_state": book.state(), "after": {"sheet_id": sid.upper(), "row": 1, "col": 1}}),
+                (validations_api.read_audit, {"expected_state": book.state(), "after": {"sheet_id": sid, "row": True, "col": 1}}),
+            ):
+                with self.assertRaises(EngineError, msg=bad_body) as exc:
+                    fn(book, bad_body)
+                self.assertEqual(exc.exception.body["code"], "INVALID_ARGUMENT", bad_body)
+
+            # 4. Graceful truncated_reason: "time_limit", "byte_limit", "blank_scan_limit" & zero-progress errors.
+            book.mutate({
+                "action": "validation_set",
+                "operation_id": "op-warn-rows",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "ranges": [[1, 1, 5, 1]],
+                "type": "whole",
+                "operator": "between",
+                "formula1": "1",
+                "formula2": "10",
+                "error_style": "warning",
+            })
+            book.mutate({
+                "action": "edit",
+                "operation_id": "op-invalid-rows",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "cells": [{"row": r, "col": 1, "source": str(100 + r)} for r in range(1, 6)],
+            })
+
+            # Graceful time_limit after 2 evaluated cells: returns 200 with has_more=True and valid next_cursor,
+            # and resuming with after=next_cursor finishes the remaining cells cleanly!
+            real_eval = validations._evaluate_cell_with_value
+            eval_calls = [0]
+
+            def timeout_on_third(*args, **kwargs):
+                eval_calls[0] += 1
+                if eval_calls[0] == 3:
+                    raise EngineError("TIMEOUT", "Simulated formula budget tick")
+                return real_eval(*args, **kwargs)
+
+            with patch.object(validations, "_evaluate_cell_with_value", side_effect=timeout_on_third):
+                p1 = validations_api.read_audit(book, {"expected_state": book.state(), "sheet": "Sheet1"})
+            self.assertEqual(p1["truncated_reason"], "time_limit")
+            self.assertTrue(p1["has_more"])
+            self.assertIsNotNone(p1["next_cursor"])
+            self.assertEqual([(v["row"], v["col"]) for v in p1["violations"]], [(1, 1), (2, 1)])
+
+            p2 = validations_api.read_audit(book, {
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "after": p1["next_cursor"],
+            })
+            self.assertFalse(p2["has_more"])
+            self.assertIsNone(p2["next_cursor"])
+            self.assertEqual([(v["row"], v["col"]) for v in p2["violations"]], [(3, 1), (4, 1), (5, 1)])
+
+            # Zero-progress time_limit on page 1 raises TIMEOUT instead of has_more=True with next_cursor=None.
+            with patch.object(validations, "_evaluate_cell_with_value", side_effect=EngineError("TIMEOUT", "Immediate timeout")):
+                with self.assertRaises(EngineError) as exc:
+                    validations_api.read_audit(book, {"expected_state": book.state(), "sheet": "Sheet1"})
+            self.assertEqual(exc.exception.body["code"], "TIMEOUT")
+
+            # Graceful byte_limit after large text violations (> 3 MiB aggregate): 55 * 60 KiB > 3 MiB.
+            book.mutate({
+                "action": "validation_set",
+                "operation_id": "op-byte-limit-rule",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "ranges": [[1, 2, 60, 2]],
+                "type": "text_length",
+                "operator": "less_than_or_equal",
+                "formula1": "5",
+                "error_style": "warning",
+            })
+            big_text = "A" * 60_000
+            book.mutate({
+                "action": "edit",
+                "operation_id": "op-byte-limit-cells",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "cells": [{"row": r, "col": 2, "source": big_text} for r in range(1, 56)],
+            })
+            byte_p1 = validations_api.read_audit(book, {
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "r1": 1, "c1": 2, "r2": 60, "c2": 2,
+            })
+            self.assertEqual(byte_p1["truncated_reason"], "byte_limit")
+            self.assertTrue(byte_p1["has_more"])
+            self.assertIsNotNone(byte_p1["next_cursor"])
+            self.assertGreater(len(byte_p1["violations"]), 0)
+            collected_rows = [v["row"] for v in byte_p1["violations"]]
+            cur = byte_p1["next_cursor"]
+            pages = 1
+            while cur is not None:
+                nxt = validations_api.read_audit(book, {
+                    "expected_state": book.state(),
+                    "sheet": "Sheet1",
+                    "r1": 1, "c1": 2, "r2": 60, "c2": 2,
+                    "after": cur,
+                })
+                pages += 1
+                collected_rows.extend(v["row"] for v in nxt["violations"])
+                cur = nxt["next_cursor"] if nxt["has_more"] else None
+            self.assertGreaterEqual(pages, 2)
+            self.assertEqual(collected_rows, list(range(1, 56)))
+
+            # Graceful blank_scan_limit when allow_blank=False covers > MAX_BLANK_AUDIT_CELLS cells.
+            book.mutate({
+                "action": "validation_set",
+                "operation_id": "op-blank-scan",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "ranges": [[1, 3, 20_000, 3]],
+                "type": "whole",
+                "operator": "greater_than",
+                "formula1": "0",
+                "allow_blank": False,
+                "error_style": "warning",
+            })
+            blank_res = validations_api.read_audit(book, {
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "r1": 1, "c1": 3, "r2": 20_000, "c2": 3,
+            })
+            self.assertEqual(blank_res["truncated_reason"], "blank_scan_limit")
+
+            # 5. READ_LIMIT (400) on /validations/choices (incremental 4 MiB guard) and /validations.
+            book.mutate({
+                "action": "validation_set",
+                "operation_id": "op-big-list",
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "ranges": [[1, 4, 1, 4]],
+                "type": "list",
+                "formula1": "=$B$1:$B$55",
+            })
+            # 55 * 60 KiB * 2 (value + display) > 6.6 MiB > 4 MiB -> fails fast with READ_LIMIT!
+            with self.assertRaises(EngineError) as exc:
+                validations_api.read_choices(book, {
+                    "expected_state": book.state(),
+                    "sheet": "Sheet1",
+                    "row": 1,
+                    "col": 4,
+                    "limit": 100,
+                })
+            self.assertEqual(exc.exception.status, 400)
+            self.assertEqual(exc.exception.body["code"], "READ_LIMIT")
+
+            # Smaller limit succeeds cleanly under 4 MiB.
+            small_ch = validations_api.read_choices(book, {
+                "expected_state": book.state(),
+                "sheet": "Sheet1",
+                "row": 1,
+                "col": 4,
+                "limit": 5,
+            })
+            self.assertEqual(len(small_ch["choices"]), 5)
+            self.assertTrue(small_ch["truncated"])
+
+            # /validations READ_LIMIT (> 4 MiB across sheets): simulate with 9 sheets each carrying ~500 KiB rules.
+            for s_idx in range(2, 11):
+                sname = f"Big{s_idx}"
+                book.mutate({
+                    "action": "sheet_add",
+                    "operation_id": f"add-{sname}",
+                    "expected_state": book.state(),
+                    "name": sname,
+                })
+                # Each rule ~9 KiB payload (formula1=8000, prompt=1000); 52 rules -> ~490 KiB (< 512 KiB/sheet).
+                long_f = '"' + ("x" * 7990) + '"'
+                long_p = "p" * 1000
+                for r_idx in range(1, 53):
+                    book.mutate({
+                        "action": "validation_set",
+                        "operation_id": f"big-{sname}-{r_idx}",
+                        "expected_state": book.state(),
+                        "sheet": sname,
+                        "ranges": [[r_idx, 1, r_idx, 1]],
+                        "type": "list",
+                        "formula1": long_f,
+                        "prompt": long_p,
+                    })
+            with self.assertRaises(EngineError) as exc:
+                validations_api.read_validations(book, {"expected_state": book.state()})
+            self.assertEqual(exc.exception.status, 400)
+            self.assertEqual(exc.exception.body["code"], "READ_LIMIT")
+            # Filtering to one sheet succeeds under 4 MiB.
+            one_sheet = validations_api.read_validations(book, {"expected_state": book.state(), "sheet": "Big2"})
+            self.assertEqual(len(one_sheet["rules"]), 52)
+
+    def test_cross_sheet_pending_stale_during_wait_and_cancel_event(self):
+        """Cross-sheet upstream pending formula in choices & cross-sheet custom formula in audit,
+        STALE_STATE arriving during off-lock wait, and cancel_event returning 409 CANCELLED."""
+        service = Service(0)
+        thread = threading.Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            client = Client(f"http://127.0.0.1:{service.server_port}", service.token)
+            with client.open(self.path, create=True) as book:
+                engine_book = next(iter(service.workbooks.values()))
+                book.apply("sheet_add", name="Ref")
+                book.apply("edit", "Ref", cells=[
+                    {"row": 1, "col": 1, "source": "10"},
+                    {"row": 2, "col": 1, "source": "=A1*3"},   # 30 -> cross-sheet list source
+                ])
+                book.apply("edit", "Sheet1", cells=[
+                    {"row": 1, "col": 1, "source": "25"},
+                ])
+                # Cross-sheet list source on Sheet1!B1 and cross-sheet custom formula on Sheet1!A1.
+                book.set_validation([[1, 2, 1, 2]], "list", sheet="Sheet1", formula1="=Ref!$A$2:$A$2")
+                book.set_validation([[1, 1, 1, 1]], "custom", sheet="Sheet1", formula1="=A1<Ref!$A$2")
+                self.assertTrue(book.wait_for_calculation(timeout=5.0)["completed"])
+
+                # When current: choices returns [30] and audit sees 25 < 30 (valid).
+                self.assertEqual([c["value"] for c in book.validation_choices(1, 2, sheet="Sheet1")["choices"]], [30])
+                self.assertEqual(book.audit_validations(sheet="Sheet1")["violations"], [])
+
+                # Immediate cancel_event raises 409 CANCELLED on both read_choices and read_audit.
+                cancelled = threading.Event()
+                cancelled.set()
+                for fn, payload in (
+                    (validations_api.read_choices, {"expected_state": book.state, "sheet": "Sheet1", "row": 1, "col": 2}),
+                    (validations_api.read_audit, {"expected_state": book.state, "sheet": "Sheet1"}),
+                ):
+                    with self.assertRaises(EngineError) as exc:
+                        fn(engine_book, payload, cancel_event=cancelled)
+                    self.assertEqual(exc.exception.status, 409)
+                    self.assertEqual(exc.exception.body["code"], "CANCELLED")
+
+                # Pause worker and edit Ref!A1 -> 5 so Ref!A2 (=15) is pending.
+                release = threading.Event()
+                orig_rect = calculation_worker.evaluate_rectangle
+                orig_page = calculation_worker.evaluate_page
+
+                def slow_rect(*args, **kwargs):
+                    while not release.is_set() and not engine_book.worker.stopped.is_set():
+                        release.wait(timeout=0.05)
+                    return orig_rect(*args, **kwargs)
+
+                def slow_page(*args, **kwargs):
+                    while not release.is_set() and not engine_book.worker.stopped.is_set():
+                        release.wait(timeout=0.05)
+                    return orig_page(*args, **kwargs)
+
+                from datahorizon.calculation_wait import wait_and_pin as real_wait_and_pin
+
+                def fast_wait_and_pin(b, scope=None, *, deadline, **kw):
+                    return real_wait_and_pin(b, scope, deadline=min(deadline, time.monotonic() + 0.08), **kw)
+
+                with (
+                    patch.object(calculation_worker, "evaluate_rectangle", side_effect=slow_rect),
+                    patch.object(calculation_worker, "evaluate_page", side_effect=slow_page),
+                ):
+                    try:
+                        book.apply("edit", "Ref", cells=[{"row": 1, "col": 1, "source": "5"}])
+                        with patch("datahorizon.calculation_wait.wait_and_pin", side_effect=fast_wait_and_pin):
+                            # Cross-sheet list source on Sheet1!B1 sees pending Ref!A2 -> 409 CALCULATION_PENDING.
+                            with self.assertRaises(APIError) as exc_ch:
+                                book.validation_choices(1, 2, sheet="Sheet1")
+                            self.assertEqual(exc_ch.exception.status, 409)
+                            self.assertEqual(exc_ch.exception.body["code"], "CALCULATION_PENDING")
+
+                            # Cross-sheet custom formula audit sees pending Ref!A2 -> 409 CALCULATION_PENDING.
+                            with self.assertRaises(APIError) as exc_aud:
+                                book.audit_validations(sheet="Sheet1")
+                            self.assertEqual(exc_aud.exception.status, 409)
+                            self.assertEqual(exc_aud.exception.body["code"], "CALCULATION_PENDING")
+
+                        # STALE_STATE when workbook mutates during off-lock wait.
+                        captured_state = book.state
+                        mutated_during_wait = []
+
+                        def _mutate_during_wait():
+                            time.sleep(0.05)
+                            book.apply("edit", "Sheet1", cells=[{"row": 5, "col": 5, "source": "x"}])
+                            mutated_during_wait.append(True)
+
+                        t_mut = threading.Thread(target=_mutate_during_wait, daemon=True)
+                        t_mut.start()
+                        try:
+                            with self.assertRaises(EngineError) as exc_stale:
+                                validations_api.read_audit(
+                                    engine_book,
+                                    {"expected_state": captured_state, "sheet": "Sheet1"},
+                                )
+                            self.assertEqual(exc_stale.exception.status, 409)
+                            self.assertEqual(exc_stale.exception.body["code"], "STALE_STATE")
+                        finally:
+                            t_mut.join(timeout=5)
+                        self.assertTrue(mutated_during_wait)
+                    finally:
+                        release.set()
+
+                # After worker finishes, Ref!A2 == 15 so Sheet1!A1 (25 < 15) is now an audit violation!
+                self.assertTrue(book.wait_for_calculation(timeout=5.0)["completed"])
+                self.assertEqual([c["value"] for c in book.validation_choices(1, 2, sheet="Sheet1")["choices"]], [15])
+                aud_final = book.audit_validations(sheet="Sheet1")
+                self.assertEqual([(v["row"], v["col"]) for v in aud_final["violations"]], [(1, 1)])
+        finally:
+            service.shutdown()
+            thread.join(timeout=5)
+            service.server_close()
+
+    def test_cli_negative_bounds_and_boolean_toggles(self):
+        with LocalService() as client:
+            with client.open(self.path, create=True):
+                pass
+            rule = self._run_cli(
+                "validation-set",
+                "--sheet", "Sheet1",
+                "--range", "A2:A4",
+                "--type", "whole",
+                "--operator", "between",
+                "--formula1=-10",
+                "--formula2=-1",
+                "--no-allow-blank",
+                "--no-show-dropdown",
+                "--show-input-message",
+                "--prompt-title", "Neg",
+                "--prompt", "Enter negative integer",
+                "--no-show-error-message",
+                client=client,
+            )["validation"]
+            self.assertEqual(rule["formula1"], "-10")
+            self.assertEqual(rule["formula2"], "-1")
+            self.assertIs(rule["allow_blank"], False)
+            self.assertIs(rule["show_dropdown"], False)
+            self.assertIs(rule["show_input_message"], True)
+            self.assertIs(rule["show_error_message"], False)
+            self.assertEqual(rule["prompt_title"], "Neg")
+            self.assertEqual(rule["prompt"], "Enter negative integer")
+
+            # Valid negative integer commits; positive fails with 422 VALIDATION_FAILED.
+            ok_neg = self._run_cli("set", "A2", "-5", client=client)
+            self.assertEqual(ok_neg["outcome"], "committed")
+            err_pos = self._run_cli("set", "A3", "5", client=client, expect_ok=False)
+            self.assertEqual(err_pos["code"], "VALIDATION_FAILED")
 
 
 if __name__ == "__main__":
