@@ -203,6 +203,8 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
             if (!commentLine.isEmpty()) parts.append(commentLine);
         }
 
+        const auto validation = validations.description(sourceRow(index.row())+1,index.column()+1);
+        if (!validation.isEmpty()) parts.append(validation);
         QString tip;
         if (parts.isEmpty() && !specialNotice) {
             tip = item.value("source").toString();
@@ -260,6 +262,8 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
             }
             base += QStringLiteral(". ") + cDesc;
         }
+        const auto validation = validations.description(sourceRow(index.row())+1,index.column()+1);
+        if (!validation.isEmpty()) base += ". " + validation;
         return base;
     }
     case Qt::FontRole:
@@ -314,6 +318,7 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
     m_sources.clear(); m_sourceLoading.clear();
     m_visibleTiles.clear();
     m_tablesIndex.clear();
+    validations = {};
     m_projected = false; m_projection.clear();
     m_workbook = workbook; m_sheet = sheet; m_state = state; m_readonly = readonly;
     endResetModel();

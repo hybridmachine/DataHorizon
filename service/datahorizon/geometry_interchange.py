@@ -113,6 +113,7 @@ class MergeBudget:
     def __init__(self, limit=geometry.MAX_MERGES_PER_WORKBOOK):
         self.limit = limit
         self.used = 0
+        self.validation_count = 0
 
     @property
     def remaining(self):
@@ -1011,7 +1012,7 @@ def _effective_frozen(pres):
 # ---------------------------------------------------------------------------
 
 def read_sheet_geometry(db, sheet_id):
-    """Read a sheet's native merges, sheet_properties, and presentation in O(1) queries."""
+    """Read sheet geometry, styles and data validations in a constant number of queries."""
     ver_row = db.execute("SELECT format_version FROM dh_meta").fetchone()
     if ver_row is None or ver_row[0] < 3:
         return {}
@@ -1043,6 +1044,11 @@ def read_sheet_geometry(db, sheet_id):
         ss = styles_mod.load_sheet_styles(db, sheet_id)
         if ss is not None:
             result["sheet_styles"] = ss
+    if ver_row[0] >= 15:
+        from .validations import sheet_rules
+        rules = sheet_rules(db, sheet_id)
+        if rules:
+            result["data_validations"] = rules
     return result
 
 
@@ -1051,9 +1057,14 @@ def validate_import_geometry(raw):
     if raw is None:
         return {}
     require(isinstance(raw, dict), "INVALID_ARGUMENT", "Sheet geometry must be an object")
-    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter"}
+    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations"}
     require(not unknown, "INVALID_ARGUMENT", f"Unsupported sheet geometry field(s): {', '.join(sorted(unknown))}")
     cleaned = {}
+    if "data_validations" in raw:
+        from .validations import validate_sheet_payload
+        rules = validate_sheet_payload({"rules": raw["data_validations"]}, code="INVALID_ARGUMENT", status=400)["rules"]
+        if rules:
+            cleaned["data_validations"] = rules
     if "merges" in raw and raw["merges"] is not None:
         require(isinstance(raw["merges"], list), "INVALID_ARGUMENT", "Sheet merges must be an array")
         if raw["merges"]:

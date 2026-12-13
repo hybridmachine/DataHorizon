@@ -1,0 +1,92 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "cpus": 8,
+  "cache": "fresh service per catalog sample, OS caches retained",
+  "catalog": {
+    "samples": [
+      {
+        "catalog_limits_checked": true,
+        "peak_mib": 57.22,
+        "seconds": {
+          "open": 0.148,
+          "viewport": 0.001,
+          "filtered": 0.016
+        }
+      },
+      {
+        "catalog_limits_checked": true,
+        "peak_mib": 57.34,
+        "seconds": {
+          "open": 0.142,
+          "viewport": 0.001,
+          "filtered": 0.014
+        }
+      },
+      {
+        "catalog_limits_checked": true,
+        "peak_mib": 57.17,
+        "seconds": {
+          "open": 0.141,
+          "viewport": 0.001,
+          "filtered": 0.014
+        }
+      }
+    ],
+    "median_seconds": {
+      "open": 0.142,
+      "viewport": 0.001,
+      "filtered": 0.014
+    },
+    "max_seconds": {
+      "open": 0.148,
+      "viewport": 0.001,
+      "filtered": 0.016
+    }
+  },
+  "streaming": {
+    "rows": 100000,
+    "audit_sizes": [
+      5842,
+      5853,
+      5853,
+      5853,
+      5787
+    ],
+    "violations": 100,
+    "checked_including_lookahead": 300004,
+    "page_limit": 20,
+    "peak_mib": 92.52,
+    "seconds": {
+      "edit": 0.002,
+      "audit_0": 1.293,
+      "audit_1": 1.217,
+      "audit_2": 1.218,
+      "audit_3": 1.221,
+      "audit_4": 1.197,
+      "export": 4.223,
+      "import": 8.431
+    },
+    "first_page_probe_seconds": {
+      "wait_and_pin": 0.000318,
+      "scan": 1.249275
+    }
+  },
+  "structure": {
+    "cells": 1000000,
+    "peak_mib": 62.88,
+    "seconds": {
+      "rows_insert": 7.489,
+      "rows_delete": 7.493,
+      "columns_insert": 6.377,
+      "columns_delete": 6.299
+    },
+    "cancelled_structure_rolled_back": true
+  },
+  "recovery": {
+    "direct_audit": true,
+    "calculation_isolation": true,
+    "sigkill_before_and_after_commit": true
+  }
+}

@@ -46,17 +46,24 @@ PR updates run one platform matrix plus the minimum-runtime matrix. Main pushes
 verify merged heads, manual dispatch remains available, and a newer run cancels
 the superseded run for the same ref. Branch-push duplicates are removed.
 
-CTest allows 600 seconds each for the desktop, Python workspace and chart
-authoring suites. The Python service suite has a 900-second budget on all
-platforms. During calculation stage 4, the hosted macOS suite reached its
-previous 600-second timeout, and a passing local run took 670 seconds.
-The standalone minimum-runtime CI job has a 25-minute ceiling. The
-`chart_svg_probe_smoke` test has a 30-second budget. Qt SVG is a required,
-linked desktop module (it renders service-produced chart SVG) and must be
-installed on every build platform. Operation, hook and HTTP
-deadlines remain separate and unchanged. Timings are evidence rather than
-variable-host performance gates.
-The Windows budget follows two 180-second timeouts and a passing 171.77-second
+The toolchain report checks every registered CTest suite against these time limits.
+
+| Suites | Seconds |
+| --- | ---: |
+| Chart SVG smoke and macOS development bundle signature | 30 |
+| Calculation desktop, modern UI and function helper | 180 |
+| Geometry, styles, number formats, formula reach, attachments and validation desktop | 300 |
+| Python workspace and chart authoring | 600 |
+| Desktop | 1,200 |
+| Python service | 1,500 |
+
+During Excel Fidelity increment 6, hosted macOS runs took up to 842 seconds
+for the desktop suite and 1,048 seconds for the service suite. The standalone
+minimum-runtime CI job also has a 25-minute ceiling. These limits apply to
+whole suites. Operation, hook and HTTP deadlines remain unchanged.
+Qt SVG renders service-produced chart SVG and is required on every build platform.
+
+The earlier Windows desktop budget followed two 180-second timeouts and a passing 171.77-second
 suite, while the focused startup check completes in six seconds. Keep that
 startup check and plugin/failure diagnostics for early failure localization.
 

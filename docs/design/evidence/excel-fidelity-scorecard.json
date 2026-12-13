@@ -245,112 +245,70 @@
     },
     "tests/fixtures/corpus/data-validation.ods": {
       "formulas": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "data_validation",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 1,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "data_validation",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 1,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 1,
-            "detail": "data_validation",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 1,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 1,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
     },
     "tests/fixtures/corpus/data-validation.xlsx": {
       "formulas": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "data_validation",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 4,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "mixed": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "data_validation",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 4,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       },
       "values": {
-        "entries": [
-          {
-            "category": "sheet.feature",
-            "count": 2,
-            "detail": "data_validation",
-            "severity": "omitted"
-          }
-        ],
-        "status": "degraded",
+        "entries": [],
+        "status": "clean",
         "stored_cells": 4,
         "totals": {
           "approximated": 0,
           "converted": 0,
-          "omitted": 2,
+          "omitted": 0,
           "unevaluable": 0
         }
       }
@@ -920,6 +878,76 @@
         }
       }
     },
+    "tests/fixtures/corpus/validation-expressions.xlsx": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 5,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 5,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 5,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/validation-spans.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 0,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 0,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 0,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
     "tests/fixtures/corpus/wider-styles.ods": {
       "formulas": {
         "entries": [],
@@ -1244,7 +1272,7 @@
         "formula.data_table": 1,
         "formula.external_reference": 1,
         "formula.unsupported_function": 1,
-        "sheet.feature": 3,
+        "sheet.feature": 1,
         "sheet.geometry": 1,
         "workbook.feature": 2
       },
@@ -1254,19 +1282,19 @@
         "formula.data_table": 1,
         "formula.external_reference": 1,
         "formula.unsupported_function": 1,
-        "sheet.feature": 3,
+        "sheet.feature": 1,
         "sheet.geometry": 1,
         "workbook.feature": 2
       },
       "values": {
         "cell.missing_cache": 3,
         "cell.serial_date_converted": 1,
-        "sheet.feature": 3,
+        "sheet.feature": 1,
         "sheet.geometry": 1,
         "workbook.feature": 2
       }
     },
-    "files": 29,
+    "files": 31,
     "gaps": [
       "no Excel-saved files",
       "no LibreOffice-saved files"
@@ -1283,16 +1311,16 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 20,
-        "degraded": 9
+        "clean": 24,
+        "degraded": 7
       },
       "mixed": {
-        "clean": 20,
-        "degraded": 9
+        "clean": 24,
+        "degraded": 7
       },
       "values": {
-        "clean": 19,
-        "degraded": 10
+        "clean": 23,
+        "degraded": 8
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."

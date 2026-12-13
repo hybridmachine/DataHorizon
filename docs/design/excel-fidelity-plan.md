@@ -122,7 +122,7 @@ imported is reported (`sheet.feature`, `workbook.feature`, `style.*`,
 | Hidden rows/columns, frozen panes | Native view settings exist, not imported | Importer |
 | Hidden sheets, tab colour | Absent | Native, importer |
 | Hyperlinks, comments, rich text | Absent | Native, grid, importer |
-| Data validation | Absent | Native, engine, importer |
+| Data validation | [v15 local preview](excel-fidelity-increment-6-plan.md) | Remaining qualification in increment 6 |
 | Conditional formatting | Absent | Native, engine, grid, importer |
 | Number formats | Twelve fixed formats | Format-code engine |
 | Font family, size, RGB colour, bold, italic | Imported | — |
@@ -596,6 +596,10 @@ either render or are reported as uninterpreted with none lost on export.
 - Limits per sheet and per workbook are measured and documented.
 
 ### Increment 6: data validation
+
+The [detailed plan](excel-fidelity-increment-6-plan.md) tracks the v15
+implementation and review decisions. See the [verification record](evidence/excel-fidelity-6-verification.txt)
+for local results and outstanding qualification.
 
 - Native rules per range: type (whole, decimal, list, date, time, text
   length, custom formula), operator and operands, allow-blank, list source

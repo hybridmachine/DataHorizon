@@ -476,17 +476,20 @@ inline void testAnchoringFlipClampingAndDragOffset()
     auto *header = helper.findChild<QWidget *>(QStringLiteral("functionHelperHeader"));
     QVERIFY(header != nullptr);
 
-    const QPoint localStart(40, 16);
+    // Press in the header margin, clear of the breadcrumb buttons. Deliver
+    // each event before constructing the next one on the same pointing device.
+    const QPoint localStart(5, 16);
     const QPoint globalStart = header->mapToGlobal(localStart);
     const QPoint dragDelta(50, 30);
     QMouseEvent pressEv(QEvent::MouseButtonPress, QPointF(localStart), QPointF(globalStart),
                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(header, &pressEv);
+    QCOMPARE(header->cursor().shape(), Qt::ClosedHandCursor);
     QMouseEvent moveEv(QEvent::MouseMove, QPointF(localStart + dragDelta), QPointF(globalStart + dragDelta),
                        Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(localStart + dragDelta), QPointF(globalStart + dragDelta),
-                          Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-    QCoreApplication::sendEvent(header, &pressEv);
     QCoreApplication::sendEvent(header, &moveEv);
+    QMouseEvent releaseEv(QEvent::MouseButtonRelease, QPointF(localStart), QPointF(globalStart + dragDelta),
+                          Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(header, &releaseEv);
 
     QCOMPARE(helper.pos(), anchoredPos + dragDelta);

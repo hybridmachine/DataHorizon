@@ -32,11 +32,24 @@ def build_report(build, grid_path):
     tests = json.loads(result.stdout)['tests']
     budgets = {test['name']: int(next(p['value'] for p in test['properties'] if p['name']=='TIMEOUT'))
                for test in tests}
-    expected = {'desktop': 600, 'python_workspace': 600, 'chart_authoring': 600, 'service': 900}
-    if current['system']=='Darwin':
-        expected['development_bundle_signature']=30
-    if 'chart_svg_probe_smoke' in budgets:  # optional: registered only when Qt SVG is found
-        expected['chart_svg_probe_smoke']=30
+    expected = {
+        'chart_svg_probe_smoke': 30,
+        'desktop': 1200,
+        'calculation_desktop': 180,
+        'python_workspace': 600,
+        'chart_authoring': 600,
+        'modern_ui': 180,
+        'function_helper': 180,
+        'geometry_desktop': 300,
+        'styles_desktop': 300,
+        'number_format_desktop': 300,
+        'formula_reach_desktop': 300,
+        'attachments_desktop': 300,
+        'validations_desktop': 300,
+        'service': 1500,
+    }
+    if current['system'] == 'Darwin':
+        expected['development_bundle_signature'] = 30
     if budgets != expected:
         raise RuntimeError(f'Test budgets differ from the documented baseline: {budgets}')
     frozen = grid['frozen_row']

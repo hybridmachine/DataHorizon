@@ -2248,8 +2248,15 @@ private slots:
 
     }
     void formatPainterDropsLateSnapshotsAndRejectsMalformedReplies() {
-        QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("painter-late.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);auto *model=window.model();auto *grid=window.findChild<QTableView *>("grid");grid->setCurrentIndex(model->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);DelayedClipboardServer server(model->state(),model->sheet());server.holdStyles=true;QVERIFY(server.listen(QHostAddress::LocalHost,0));window.findChild<RestClient *>()->configure("http://127.0.0.1:"+QString::number(server.serverPort()),"token");auto *action=window.findChild<QAction *>("formatPainterAction");QSignalSpy edits(&window,&MainWindow::operationFinished);action->trigger();QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(),1,5000);grid->setCurrentIndex(model->index(2,2));server.respondStyles(0,QJsonArray{QJsonArray{QJsonObject{{"bold",true}}}});QTest::qWait(100);QVERIFY(!action->property("ready").toBool());QVERIFY(!action->isChecked());action->trigger();QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(),2,5000);server.respondStyles(1,QJsonArray{QJsonArray{true}});QTest::qWait(100);QVERIFY(!action->isChecked());QVERIFY(edits.isEmpty());
-        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);action->trigger();QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(),3,5000);grid->edit(grid->currentIndex());auto *editor=grid->findChild<QLineEdit *>();QVERIFY(editor);editor->setFocus();QTest::keyClicks(editor,"retained draft");QJsonArray styles;styles.append(QJsonArray{QJsonValue(QJsonObject{{"bold",true}})});server.respondStyles(2,styles);QTest::qWait(100);QVERIFY(!action->isChecked());QCOMPARE(editor->text(),QString("retained draft"));QVERIFY(edits.isEmpty());QTest::keyClick(editor,Qt::Key_Escape);
+        QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("painter-late.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);auto *model=window.model();auto *grid=window.findChild<QTableView *>("grid");grid->setCurrentIndex(model->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);DelayedClipboardServer server(model->state(),model->sheet());server.holdStyles=true;QVERIFY(server.listen(QHostAddress::LocalHost,0));window.findChild<RestClient *>()->configure("http://127.0.0.1:"+QString::number(server.serverPort()),"token");auto *action=window.findChild<QAction *>("formatPainterAction");QSignalSpy edits(&window,&MainWindow::operationFinished);action->trigger();QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(),1,5000);grid->setCurrentIndex(model->index(2,2));server.respondStyles(0,QJsonArray{QJsonArray{QJsonObject{{"bold",true}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(!action->isChecked(),5000);
+        QVERIFY(!action->property("ready").toBool());
+        action->trigger();QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(),2,5000);server.respondStyles(1,QJsonArray{QJsonArray{true}});
+        QTRY_VERIFY_WITH_TIMEOUT(!action->isChecked(),5000);
+        QVERIFY(edits.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(grid->currentIndex()),5000);action->trigger();QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(),3,5000);grid->edit(grid->currentIndex());auto *editor=grid->findChild<QLineEdit *>();QVERIFY(editor);editor->setFocus();QTest::keyClicks(editor,"retained draft");QJsonArray styles;styles.append(QJsonArray{QJsonValue(QJsonObject{{"bold",true}})});server.respondStyles(2,styles);
+        QTRY_VERIFY_WITH_TIMEOUT(!action->isChecked(),5000);
+        QCOMPARE(editor->text(),QString("retained draft"));QVERIFY(edits.isEmpty());QTest::keyClick(editor,Qt::Key_Escape);
 
     }
     void fontControlsValidateRenderAndUndoWithoutRetyping() {
@@ -2853,13 +2860,18 @@ private slots:
         QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("pane-tab.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         auto *model=window.model();auto *grid=window.findChild<QTableView *>("grid");
         window.findChild<QAction *>("freezeTopRowAction")->trigger();window.findChild<QAction *>("freezeFirstColumnAction")->trigger();
+        // Freezing both axes schedules one debounced metadata operation. Its
+        // refresh must finish before either editor starts. A loaded source
+        // alone can still be locked by the presentation write.
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        opened.clear();
         auto *corner=window.findChild<QTableView *>("frozenCorner"),*top=window.findChild<QTableView *>("frozenTopRow"),*left=window.findChild<QTableView *>("frozenFirstColumn");
         QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(0,0)),5000);corner->edit(corner->model()->index(0,0));auto *editor=corner->findChild<QLineEdit *>();QVERIFY(editor);editor->setText("=2+3");QTest::keyClick(editor,Qt::Key_Tab);
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(0,1),5000);QCOMPARE(window.focusWidget(),top);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(0,1),5000);QCOMPARE(window.focusWidget(),top);
         QTest::keyClick(top,Qt::Key_Backtab);QCOMPARE(grid->currentIndex(),model->index(0,0));QCOMPARE(window.focusWidget(),corner);
         QTest::keyClick(corner,Qt::Key_Down);QCOMPARE(grid->currentIndex(),model->index(1,0));QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(1,0)),5000);
         left->edit(left->model()->index(1,0));editor=left->findChild<QLineEdit *>();QVERIFY(editor);editor->setText("left entry");QTest::keyClick(editor,Qt::Key_Tab);
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(1,1),5000);QCOMPARE(window.focusWidget(),grid);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);QTRY_COMPARE_WITH_TIMEOUT(grid->currentIndex(),model->index(1,1),5000);QCOMPARE(window.focusWidget(),grid);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(1,0)).toString(),QString("left entry"),5000);
     }
     void frozenPrefixModelsResizeAndForwardSourceIndices() {

@@ -141,7 +141,7 @@ class ImportStageV6Tests(unittest.TestCase):
             finally:
                 stage.close()
 
-            self.assertEqual(STAGE_VERSION, 6)
+            self.assertEqual(STAGE_VERSION, 7)
             with open_readonly(path) as reader:
                 self.assertTrue(reader.has_v14_features())
                 self.assertEqual(reader.digest(), summary["stage_digest"])

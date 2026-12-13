@@ -198,6 +198,18 @@ def install(schemas, actions):
         },
     }
 
+    import copy
+    stored = copy.deepcopy(schemas["ValidationRule"])
+    for field in ("sheet", "sheet_id"):
+        stored["properties"].pop(field, None)
+        if field in stored["required"]:
+            stored["required"].remove(field)
+        stored["example"].pop(field, None)
+    schemas["StoredValidation"] = stored
+    schemas["SheetGeometryImport"]["properties"]["data_validations"] = {
+        "type": "array", "maxItems": MAX_RULES_PER_SHEET,
+        "items": {"$ref": "#/components/schemas/StoredValidation"},
+    }
     schemas["ValidationViolation"] = {
         "type": "object",
         "additionalProperties": False,
@@ -208,6 +220,7 @@ def install(schemas, actions):
             "col",
             "rule_id",
             "type",
+            "show_error_message",
             "error_style",
             "error_title",
             "error",
@@ -219,6 +232,7 @@ def install(schemas, actions):
             "row": row,
             "col": col,
             "rule_id": rule_uuid,
+            "show_error_message": {"type":"boolean"},
             "type": {"type": "string", "enum": sorted_types},
             "error_style": {"type": "string", "enum": sorted_error_styles},
             "error_title": {
@@ -255,6 +269,7 @@ def install(schemas, actions):
             "error_title": "Invalid Count",
             "error": "Value must be a whole number between 0 and 100.",
             "reason": "out_of_range",
+            "show_error_message": True,
             "value": 150,
             "display": "150",
         },
@@ -565,6 +580,21 @@ def install(schemas, actions):
         {"sheet": "Sheet1", "r1": 2, "c1": 1, "r2": 10, "c2": 1},
     )
 
+    schemas["ClipboardValidations"] = {
+        "type": "object", "required": ["workbook_id", "rules"], "additionalProperties": False,
+        "properties": {"workbook_id": {"type":"string", "format":"uuid"},
+                       "rules": copy.deepcopy(schemas["SheetGeometryImport"]["properties"]["data_validations"])},
+        "description": "Source-coordinate rules clipped to a rectangular full copy. Paste with origin_row and origin_col only.",
+    }
+    schemas["ClipboardResponse"]["properties"]["clipboard_validations"] = {"$ref":"#/components/schemas/ClipboardValidations"}
+    actions["paste"][1]["clipboard_validations"] = {"$ref":"#/components/schemas/ClipboardValidations"}
+    direct = copy.deepcopy(actions["validation_set"][1])
+    direct.pop("sheet")
+    actions["paste"][1]["validations"] = {
+        "type":"array", "maxItems":MAX_RULES_PER_SHEET,
+        "description":"Destination-coordinate rules for full paste. Exclusive with clipboard_validations.",
+        "items":{"type":"object", "properties":direct, "required":["type","ranges"], "additionalProperties":False},
+    }
     # Extend Receipt and Error schemas with validation fields.
     schemas["Receipt"]["properties"].update(
         validation={

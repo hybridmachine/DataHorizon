@@ -90,13 +90,17 @@ A running service reports its limits and supported features at `GET /v1/capabili
 - **Calendar and clock:** DataHorizon uses the real Gregorian calendar, so serial 60 (`1900-02-29`, which Excel treats as a valid date) returns `#NUM!`; results match Excel for dates from `1900-03-01` on. `TODAY()` and `NOW()` use UTC. XLSX files that use the `1904` date system import correctly.
 - **No locale guessing:** `DATEVALUE`, `TIMEVALUE`, `VALUE`, `DOLLAR`, and `TEXT` use invariant English formatting rather than your operating system's locale.
 
+### Data validation
+
+[Data Validation](@root/guide/spreadsheets/data-validation.html) supports up to 1,024 rules per sheet, 8,192 per workbook, 256 rectangles per rule and 512 KiB of encoded rules per sheet. Each operand allows 8,192 characters, a title 64 and a message 1,024. Use whole-workbook XLSX or ODS transfer to preserve rules. Review the conversion report for omitted or changed settings.
+
 ### Not supported
 
 These features are not available in this preview:
 
 - **Printing and page setup** (print areas, headers and footers, page breaks, print preview). Export to XLSX or ODS and print from another application.
 - Cell comments and notes, and hyperlinks.
-- Data validation rules and conditional formatting. Imported files that use them are reported in the Conversion Report.
+- Conditional formatting. The Conversion Report lists uses in imported files.
 - Legacy array (CSE) formulas and Microsoft 365 dynamic-array metadata in XLSX interchange.
 - Custom Python worksheet functions (UDFs).
 - Writing data with SQL through DataHorizon (`INSERT`, `UPDATE`, `DELETE`); managed SQL is read-only. [Direct SQLite access](@root/guide/interop/direct-sqlite-access.html) can write, without DataHorizon's rules.

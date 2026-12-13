@@ -271,3 +271,24 @@ The time limits include starting a Python worker process, which typically takes 
 - **Not a sandbox.** Workers run with your account's access to files and the network, and a rollback can't undo their effects outside the workbook.
 
 Codes that reach a client are listed in [Error Codes](@root/reference/error-codes.html). Macro- and `ctx`-specific codes are described on this page. If a macro times out or the wrong interpreter starts, see [Troubleshooting](@root/guide/interop/troubleshooting.html).
+
+## Data validation from the client SDK
+
+Use a managed workbook client in an external Python program. This example adds a list and prints violations from each available page on Sheet1.
+
+```python
+book.set_validation([[2, 1, 10, 1]], "list", formula1="Open,Closed,Pending")
+print(book.validation_choices(2, 1)["choices"])
+cursor = None
+while True:
+    page = book.audit_validations("Sheet1", after=cursor)
+    for item in page["violations"]:
+        print(item["row"], item["col"], item["reason"])
+    if not page["has_more"] or not page["next_cursor"]:
+        if page["truncated_reason"]:
+            print("Partial audit", page["truncated_reason"])
+        break
+    cursor = page["next_cursor"]
+```
+
+Use `book.validations("Sheet1")` to inspect rules and `book.delete_validation(r1=2, c1=1, r2=10, c2=1)` to clear the example. Restart the audit if workbook state changes. Handler edits made through the transaction context participate in validation with their parent operation.

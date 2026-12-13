@@ -47,6 +47,7 @@ add_library(datahorizon_desktop STATIC
     desktop/sheetstyles.cpp desktop/sheetstyles.h
     desktop/sheettables.cpp desktop/sheettables.h
     desktop/cellpaint.cpp desktop/cellpaint.h
+    desktop/datavalidation.cpp desktop/datavalidation.h
     desktop/cellattachments.cpp desktop/cellattachments.h
     desktop/mainwindow.cpp desktop/mainwindow.h desktop/frozentoprow.h desktop/conversionreportview.h desktop/englishplurals.h)
 target_sources(datahorizon_desktop PRIVATE desktop/relationalworkbench.cpp desktop/relationalworkbench.h)
@@ -213,7 +214,7 @@ if(BUILD_TESTING)
     add_test(NAME desktop COMMAND desktop_tests -o desktop-tests.txt,txt)
     # These cover the complete process suites, including spawned services and
     # modal-dialog automation. Individual operation deadlines remain unchanged.
-    set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-desktop.ini" TIMEOUT 600)
+    set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-desktop.ini" TIMEOUT 1200)
     add_executable(calculation_desktop_tests tests/test_calculation_desktop.cpp)
     target_link_libraries(calculation_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME calculation_desktop COMMAND calculation_desktop_tests -o calculation-desktop-tests.txt,txt)
@@ -258,10 +259,15 @@ if(BUILD_TESTING)
     target_compile_definitions(attachments_desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME attachments_desktop COMMAND attachments_desktop_tests -o attachments-desktop-tests.txt,txt)
     set_tests_properties(attachments_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-attachments-desktop.ini" TIMEOUT 300)
+    add_executable(validations_desktop_tests tests/test_validations_desktop.cpp)
+    target_link_libraries(validations_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    target_compile_definitions(validations_desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME validations_desktop COMMAND validations_desktop_tests -o validations-desktop-tests.txt,txt)
+    set_tests_properties(validations_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-validations-desktop.ini" TIMEOUT 300)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
-    # The full service suite can exceed ten minutes on a hosted macOS runner.
+    # Allow the same 25 minutes as the minimum Python job on hosted macOS.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 900)
+        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 1500)
 endif()
 
 install(TARGETS DataHorizon BUNDLE DESTINATION . RUNTIME DESTINATION bin)

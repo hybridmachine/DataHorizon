@@ -742,6 +742,11 @@ void CommandBand::buildPages()
         }
         {
             auto &g = addGroup(p, content, layout, true);
+            addPrimaryAction(g,p,{"dataValidation","rules",tr("Data Validation")});
+            addSecondaryPair(g,p,{{"circleInvalid","find",tr("Circle Invalid")},{"clearCircles","clear",tr("Clear Circles")}});
+        }
+        {
+            auto &g = addGroup(p, content, layout, true);
             addPrimaryAction(g, p, {QStringLiteral("relationalWorkbench"), QStringLiteral("sql"), tr("Tables & SQL")});
             addPrimaryAction(g, p, {QStringLiteral("tableFromSelection"), QStringLiteral("table"), tr("Create Table")});
             addPrimaryAction(g, p, {QStringLiteral("relationships"), QStringLiteral("relations"), tr("Relationships")});

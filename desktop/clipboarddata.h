@@ -16,6 +16,9 @@ inline bool decode(const QMimeData *mime,QJsonObject &payload,QString &error,int
         QJsonParseError parse;const auto document=QJsonDocument::fromJson(bytes,&parse);
         if(parse.error!=QJsonParseError::NoError || !document.isObject()){error="Invalid native clipboard data.";return false;}
         payload=document.object();
+        if (payload.contains("clipboard_validations") && !payload["clipboard_validations"].isObject()) {
+            error="Invalid validation clipboard data."; return false;
+        }
     }else{
         auto text=mime->text();
         if(text.size()>textLimit || text.toUtf8().size()>textLimit){error=QString("Clipboard exceeds the %1 limit. Copy a smaller selection.").arg(textLimit>=1024*1024?QString::number(textLimit/(1024*1024))+" MiB":QString::number(textLimit)+" byte");return false;}

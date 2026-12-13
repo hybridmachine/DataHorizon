@@ -2584,8 +2584,13 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(),1,10000);QVERIFY(finished[0][0].toBool());
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+1,10000);QVERIFY(undo->isEnabled());QCOMPARE(layer->overlays().size(),0);undo->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(),2,10000);QVERIFY(finished[1][0].toBool());
-        proxy.releaseCharts();QTest::qWait(300);QCOMPARE(layer->overlays().size(),0);
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+2,10000);QVERIFY(redo->isEnabled());redo->trigger();
+        // operationFinished precedes the metadata refresh. Bind the Undo
+        // generation before delivering the delayed create and Undo catalogs.
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+2,10000);
+        proxy.releaseCharts();
+        QTRY_VERIFY_WITH_TIMEOUT(layer->listedFor("/v1/workbooks/"+model->workbook(),model->sheet(),model->state()),10000);
+        QCOMPARE(layer->overlays().size(),0);
+        QVERIFY(redo->isEnabled());redo->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(),3,10000);QVERIFY(finished[2][0].toBool());
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,10000);QTest::qWait(300);
         QCOMPARE(layer->selectedChart(),QString());QVERIFY(!layer->overlays().first()->selected());
@@ -2605,7 +2610,7 @@ private slots:
         QCOMPARE(layer->overlays().size(),1);QCOMPARE(statusText(window),QString("Chart inserted • Undo removes it"));
     }
     void nothingMovesWhileBusyOrReadOnly() {
-        PROXY_WINDOW;Q_UNUSED(model);QVERIFY(addChart(window,opened,"Fixed",2,4,0,0,320,200));
+        PROXY_WINDOW;QVERIFY(addChart(window,opened,"Fixed",2,4,0,0,320,200));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);QTRY_VERIFY_WITH_TIMEOUT(layer->overlays().first()->isVisible(),5000);
         QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
         QSignalSpy moved(layer,&ChartLayer::moveRequested),resized(layer,&ChartLayer::resizeRequested),deleted(layer,&ChartLayer::deleteRequested),ordered(layer,&ChartLayer::orderRequested);
@@ -2636,10 +2641,15 @@ private slots:
             QCOMPARE(moved.count()+resized.count()+deleted.count()+ordered.count(),0);
         };
         // Busy: an operation is in flight.
+        const auto beforeEdit=opened.count();
         proxy.holdOperations=true;
         QVERIFY(!window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",20},{"col",1},{"source","9"}}}}}).isEmpty());
         attempt("busy");if(QTest::currentTestFailed())return;
-        proxy.releaseOperations();QVERIFY(idle(window));QCOMPARE(admitted.count(),1);
+        proxy.releaseOperations();
+        // Finish the edit and its catalog refresh before closing the writable handle.
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeEdit+1,10000);
+        QTRY_VERIFY_WITH_TIMEOUT(layer->listedFor("/v1/workbooks/"+model->workbook(),model->sheet(),model->state()),10000);
+        QVERIFY(idle(window));QCOMPARE(admitted.count(),1);
         // Read-only.
         const int before=opened.count();window.openBook(temp.filePath("charts.dhwb"),false,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),before+1,10000);
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);QTRY_VERIFY_WITH_TIMEOUT(layer->overlays().first()->isVisible(),5000);

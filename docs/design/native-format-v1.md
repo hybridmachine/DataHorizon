@@ -1,4 +1,4 @@
-# Development native formats v1 through v14
+# Development native formats v1 through v15
 
 ## Sheet geometry format v10
 
@@ -743,3 +743,16 @@ CREATE TABLE dh_cell_attachments (
 - **Direct-SQLite out-of-range rich-text clamping:** External SQLite tools may edit `cells.source` or `dh_cell_attachments` without DataHorizon callbacks. Invalid `dh_cell_attachments` schemas, out-of-grid coordinates, or unsafe hyperlink schemes are rejected on open without silent repair. Direct SQLite edits that shorten or change `cells.source` beneath an existing valid `rich_text` row are **never** silently repaired or rejected on open; at read/render time, runs are clamped/clipped safely to `len(display_text)`.
 - **Zero `dh_calc_*` invalidation (`CALCULATION_VERSION` stays `10`):** Formulas read only `cells.source`, never `dh_cell_attachments`. Neither `dh_calc_digests` nor `sheets_digest` includes `dh_cell_attachments`, so creating, editing, or deleting hyperlinks, comments, or rich-text runs never invalidates stored formula results or wakes the calculation worker. (When `hyperlink_set` with `write_display_if_blank=true` writes text into a blank cell, that `cells` mutation invalidates dependents normally.)
 - See [excel-fidelity-increment-5-plan.md](excel-fidelity-increment-5-plan.md) and [excel-fidelity-5-capacity.json](evidence/excel-fidelity-5-capacity.json) for full contracts and measured bounds.
+
+## Data validation (format v15)
+
+The first managed write that needs validation storage calls `Workbook.ensure_v15()`. A new file starts at v9. The writer performs earlier upgrades in the same transaction and advances `dh_meta.format_version` to 15. This step adds no table, index, trigger, virtual table or SQLite callback. Undo and deletion of the last rule leave the version in place.
+
+Each participating sheet has one `dh_objects` row keyed by its sheet UUID, namespace `data_validation` and id `rules`. Its JSON payload is `{"rules":[…]}` in precedence order. The last covering rule applies. Managed replacement carves out the new coverage from older rules. An empty sheet catalog has no row. See the [canonical rule example](excel-fidelity-increment-6-plan.md#32-stored-rule-example) and [validator](../../service/datahorizon/validations.py).
+
+- A rule has a workbook-unique lowercase UUID, one to 256 sorted, disjoint, inclusive rectangles in one-based row and column coordinates, and a separate two-coordinate anchor. Carving may leave the anchor outside the coverage. Relative references are translated from the anchor to the evaluated cell.
+- Type, operator, two operand slots, blank and dropdown flags, input and alert visibility, titles, messages and severity are explicit. Unused operands are null. Limits are 8,192 characters per operand, 64 per title and 1,024 per message.
+- Enforce 1,024 rules and 512 KiB of encoded payload per sheet and 8,192 rules per workbook. The shared v15 object limits are 4,096 rows and 32 MiB. Opening, refreshing or recovering a malformed catalog or finding this namespace below v15 fails validation. Never infer missing metadata from stored values.
+- Rule-only edits leave calculation version 10 and stored calculation results unchanged. Existing values can violate a new rule. Audit them separately. Direct SQLite writes bypass application enforcement and Python handlers. Refresh does not replay changes.
+
+Import staging uses a separate version, 7. The reviewed sheet geometry includes `data_validations` in its digest. Apply rechecks the rules, rewrites operands with the imported name and table mappings and stores them in the workbook transaction. Staging files are temporary and independent of the native format version.

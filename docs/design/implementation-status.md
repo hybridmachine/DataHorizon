@@ -4,6 +4,34 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 6 — Data validation, December 12, 2026
+
+The v15 engine, enforcement, history and reference maintenance merged in
+[6A](https://github.com/hybridmachine/DataHorizon/pull/188).
+[6B](https://github.com/hybridmachine/DataHorizon/pull/189) added REST,
+OpenAPI, SDK and managed CLI support. The [reviewed plan](excel-fidelity-increment-6-plan.md)
+tracks the combined 6C–6E changes based on `08f9a47` and the remaining
+qualification work.
+
+- **6C** carries [v15 rules](native-format-v1.md#data-validation-format-v15)
+  through bounded and streamed XLSX/ODS transfers, including x14 expressions
+  and repeated ODS blank cells. Stage v7 protects reviewed rules in the digest.
+  Selection interchange reports omissions. The four validation fixtures are
+  clean in all three [corpus modes](evidence/excel-fidelity-scorecard.json).
+- **6D** adds Data Validation, dropdowns, prompts, warning and stop feedback,
+  invalid-cell circles and native copy/paste. The service translates clipped
+  rules and rejects unsafe reference shifts. See the
+  [user guide](../user/content/guide/spreadsheets/data-validation.md).
+- **6E** includes [capacity results](evidence/excel-fidelity-6-capacity.json),
+  [verification and limitations](evidence/excel-fidelity-6-verification.txt)
+  and [compatibility notes](compatibility-v0.md#data-validation-in-native-format-15).
+  All 14 macOS desktop checks and the service CTest passed across reruns.
+  The isolated audit peaked at 1.293 s per page. A concurrent run reached
+  2.013 s, leaving the two-second target under load open.
+  Qualification remains local to the macOS development preview. Windows,
+  Linux, physical accessibility testing and Excel- or LibreOffice-saved
+  validation workbooks remain outside this evidence.
+
 ## Excel Fidelity Increment 5 (Cell Attachments, Native Format v14) — December 10, 2026
 
 Increment 5 ([plan & approved design rulings](excel-fidelity-increment-5-plan.md),

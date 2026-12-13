@@ -401,9 +401,10 @@ int main(int argc,char **argv) {
         require(jobActivated,"Job dialog did not acquire native window activation");
         require(jobTabPassed,"Job dialog Tab did not focus operationJobSource");
         for(const auto &entry:jobControls){const auto control=entry.toObject();require(control["valid"].toBool() && !control["name"].toString().isEmpty(),"Job control accessible name/role missing");}
-        window.resize(560,440); QTest::qWait(100);
+        window.resize(560,440);
         grid->scrollTo(model->index(0,0));
-        require(grid->viewport()->width()>100 && grid->viewport()->height()>100,"Narrow window lost usable grid geometry");
+        waitFor([&]{return window.width()<=560 && grid->viewport()->width()>100 && grid->viewport()->height()>100;},
+                "Narrow window lost usable grid geometry");
 
         QJsonArray controls;
         for(QWidget *widget:QList<QWidget *>{address,source,grid}) {

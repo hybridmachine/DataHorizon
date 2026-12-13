@@ -198,7 +198,15 @@ class _PartState:
                     local = self.record[1].rsplit("}", 1)[-1] if self.record else ""
                     where = _CELL_RECORDS.get(local, "another worksheet block")
                     raise EngineError("LIMIT", f"XML structure exceeds the supported bounds: {where} holds too many elements")
-                if self.record is None and (len(stack) == self.record_depth if tags is None else item.tag in tags):
+                start_record = len(stack) == self.record_depth if tags is None else item.tag in tags
+                if tags is None and self.record_depth == 4:
+                    # Keep a single validation subtree, including formulas. The
+                    # x14 container itself can be much larger than one record.
+                    if item.tag.endswith("}dataValidation") and len(stack) in (3, 5):
+                        start_record = True
+                    elif item.tag.endswith("}dataValidations") and len(stack) == 4:
+                        start_record = False
+                if self.record is None and start_record:
                     self.record = (self.fed, item.tag, len(stack))
                 yield event, item
             else:
@@ -322,7 +330,7 @@ def _read_shared_strings(archive, path, budget, ns, store, checkpoint, features,
     return count
 
 
-def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None, hl_collector=None):
+def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None, hl_collector=None, rules=None):
     """Convert one worksheet's cells into the sink; every other element ending is passed to `features` and `geom_collector`."""
     from .geometry_interchange import feed_xlsx_end
     ns = context.ns
@@ -383,6 +391,7 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
             if geom_collector is not None: feed_xlsx_end(tags, item, ns, geom_collector)
             if af_collector is not None: af_collector.end(tags, item)
             if hl_collector is not None: hl_collector.end(tags, item)
+            if rules is not None: rules.end(tags, item)
             continue
         if depth == 2:
             if item.tag == row:
@@ -542,7 +551,9 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
             af_collector = XlsxAutoFilterCollector(ns)
             hl_collector = XlsxHyperlinkCollector(ns)
             sink.sheet(name)
-            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector, hl_collector)
+            from .xlsx_validations import XlsxRules
+            rules = XlsxRules(context, merge_budget)
+            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector, hl_collector, rules)
             if rt_over_cap[0]:
                 sheet_report.add("sheet.rich_text", "omitted", "Rich-text attachments exceed workbook/sheet limit",
                                  sheet=name, count=rt_over_cap[0])
@@ -617,6 +628,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                 if imported_tables:
                     geom["sheet_tables"] = imported_tables
                     features.imported_table_count = len(imported_tables)
+            rules.finish(geom)
             if hasattr(sink, "sheet_geometry"):
                 sink.sheet_geometry(position, geom)
             # Charts are read against their own allowance, never the cells' budget; one that cannot be read is reported.
@@ -772,10 +784,14 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
         att_writer.finish_sheet(sheet_index, sheet_hyperlinks, sheet_comments, emit_part=emit_att_part)
         if att_writer is not None else (None, None)
     )
+    from .xlsx_validations import elements
+    regular, extensions = elements(geom, name, context["report"])
+    if regular is not None: emit(ET.tostring(regular, encoding="unicode"))
     if hl_el is not None: emit(ET.tostring(hl_el, encoding="unicode"))
     if drawing: emit(f'<drawing r:id="{drawing}" />')
     if legacy_rid: emit(f'<legacyDrawing r:id="{legacy_rid}" />')
     if table_rids: emit(xlsx_table_parts_xml(table_rids))
+    if extensions is not None: emit(ET.tostring(extensions, encoding="unicode"))
     emit("</worksheet>")
     flush()
 

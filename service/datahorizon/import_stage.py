@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 6  # 6: v14 cell attachments table and strings.runs for streaming rich text
+VERSION = 7  # Sheet geometry now includes v15 validation rules
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -80,7 +80,7 @@ class StageReader:
         return [json.loads(payload) for (payload,) in self.db.execute("SELECT payload FROM charts ORDER BY position")]
 
     def sheet_geometries(self):
-        """Per-sheet geometry dicts (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter), in sheet order."""
+        """Per-sheet geometry dicts (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter, data_validations), in sheet order."""
         by_sheet = {pos: json.loads(payload) for pos, payload in self.db.execute("SELECT sheet, payload FROM sheet_geometry")}
         return [by_sheet.get(position, {}) for position in range(len(self.sheets()))]
 
@@ -133,6 +133,9 @@ class StageReader:
 
     def _flush_pending(self):
         """Hook overridden by ImportStage to flush buffered attachments before reads."""
+
+    def has_v15_features(self):
+        return any(g.get("data_validations") for g in self.sheet_geometries())
 
     def has_v14_features(self):
         self._flush_pending()
@@ -342,7 +345,7 @@ class ImportStage(StageReader):
                             [(position, encoded(record)) for position, record in enumerate(records)])
 
     def sheet_geometry(self, position, payload):
-        """Store the normalized geometry dict (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter) for sheet `position`."""
+        """Store the normalized geometry dict (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter, data_validations) for sheet `position`."""
         self._writable()
         require(type(position) is int and 0 <= position < self._sheet_count, "INVALID_SPREADSHEET", "Invalid sheet geometry position")
         if not payload:

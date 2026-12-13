@@ -300,12 +300,12 @@ def _strict_parse(source):
     return parser, tree
 
 
-def translate(source, rows, cols):
+def translate(source, rows, cols, *, reject_out_of_grid=False):
     """Copy/fill offsets affect relative components; string literals are untouched."""
     if not source.startswith("="):
         return source
     if _strict_parse(source) is None:
-        return _scanned_translate(source, rows, cols)
+        return _scanned_translate(source, rows, cols, reject_out_of_grid)
     from .parser import TOKEN
 
     out, pos = ["="], 1
@@ -326,6 +326,8 @@ def translate(source, rows, cols):
             row += 0 if parts[3] else rows
             col += 0 if parts[1] else cols
             if not (1 <= row <= MAX_ROWS and 1 <= col <= MAX_COLS):
+                if reject_out_of_grid:
+                    raise FormulaError("#REF!", "Reference would move outside the grid")
                 new = "#REF!"
             else:
                 new = f"{parts[1]}{column_name(col)}{parts[3]}{row}"
@@ -661,7 +663,7 @@ def _target_endpoints(item, matches, action):
     return endpoints if hits.pop() else None
 
 
-def _scanned_translate(source, rows, cols):
+def _scanned_translate(source, rows, cols, reject_out_of_grid):
     _scanned(source)
 
     def change(item):
@@ -672,6 +674,8 @@ def _scanned_translate(source, rows, cols):
             row = ref.row if ref.row is None or ref.abs_row else ref.row + rows
             col = ref.col if ref.col is None or ref.abs_col else ref.col + cols
             if (row is not None and not 1 <= row <= MAX_ROWS) or (col is not None and not 1 <= col <= MAX_COLS):
+                if reject_out_of_grid:
+                    raise FormulaError("#REF!", "Reference would move outside the grid")
                 return "#REF!"
             if (row, col) != (ref.row, ref.col):
                 bodies[index] = _body(ref, row, col)

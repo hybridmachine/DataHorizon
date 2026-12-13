@@ -577,7 +577,45 @@ def ods_attachments():
     return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
 
 
+def validation_expressions():
+    after = (
+        '<dataValidations count="3">'
+        '<dataValidation type="custom" sqref="B2:B5 B7"><formula1>B2&gt;$A2</formula1></dataValidation>'
+        '<dataValidation type="date" operator="greaterThanOrEqual" sqref="C2:C5"><formula1>45658</formula1></dataValidation>'
+        '<dataValidation type="time" operator="lessThan" sqref="D2:D5"><formula1>0.5</formula1></dataValidation>'
+        '</dataValidations>'
+        '<extLst xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
+        'xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">'
+        '<ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}"><x14:dataValidations count="1">'
+        '<x14:dataValidation type="list"><x14:formula1><xm:f>Lists!$A$1:$A$2</xm:f></x14:formula1>'
+        '<xm:sqref>E2:E5</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>'
+    )
+    return book({"Validation": rows([s("A1", "Low")], [n("A2", 10), n("B2", 11)]),
+                 "Lists": rows([s("A1", "Open")], [s("A2", "Closed")])},
+                sheet_after={"Validation": after})
+
+
+def ods_validation_spans():
+    content = (
+        f'<office:document-content {ods_builder.NAMESPACES}><office:automatic-styles/>'
+        '<office:body><office:spreadsheet><table:content-validations>'
+        '<table:content-validation table:name="hint"><table:help-message table:display="true">'
+        '<text:p>Enter a count</text:p></table:help-message></table:content-validation>'
+        '<table:content-validation table:name="positive" table:base-cell-address="Validation.B1" '
+        'table:condition="of:is-true-formula([.B1]&gt;[.A1])"/>'
+        '<table:content-validation table:name="choices" table:condition="of:cell-content-is-in-list(&quot;A&quot;;&quot;B&quot;)"/>'
+        '</table:content-validations><table:table table:name="Validation">'
+        '<table:table-row table:number-rows-repeated="5000">'
+        '<table:table-cell table:content-validation-name="hint"/>'
+        '<table:table-cell table:content-validation-name="positive"/>'
+        '<table:table-cell table:content-validation-name="choices" table:number-columns-repeated="2"/>'
+        '</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>'
+    )
+    return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
+
+
 FILES = {
+    "validation-expressions.xlsx": validation_expressions, "validation-spans.ods": ods_validation_spans,
     "merged-cells.xlsx": merged_cells, "layout-hidden-frozen.xlsx": layout, "number-formats.xlsx": number_formats,
     "conditional-formatting.xlsx": conditional_formatting, "data-validation.xlsx": data_validation,
     "hyperlink-comment.xlsx": hyperlink_and_comment, "defined-names.xlsx": defined_names,

@@ -170,9 +170,7 @@
     "saved_on": "2026-11-11",
     "sha256": "942810926bcbd5ba2bfb7b55148c889bb40196380f8b2686d494e83ca461241e",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "data_validation"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -370,9 +368,7 @@
     "saved_on": "2026-11-11",
     "sha256": "a26d5e285fa92efbf1de73f2596c97b7e715d282c09083dd4cc3d05b21b8f296",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
-    "unsupported_features": [
-      "data_validation"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -458,6 +454,34 @@
     "saved_on": "2026-12-10",
     "sha256": "e59441f4fcd4b07169c98b8bc4ce8d27a5c76f7927c2ad37cdce65a6e80f3cfb",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of LibreOffice output)",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "x14 cross-sheet list, relative custom condition, date and time bounds"
+    ],
+    "file": "tests/fixtures/corpus/validation-expressions.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-12",
+    "sha256": "e75c624a0388cf07ce380870ccc0da0c608d37c743ca3fab5a09199012bf4302",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "prompt, custom comparison and list on repeated blank rows and columns"
+    ],
+    "file": "tests/fixtures/corpus/validation-spans.ods",
+    "format": "ods",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-12",
+    "sha256": "35cde47df59985a1943759f28b31b8c578a2482acfe066a6063635e651f1a3a1",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
     "unsupported_features": []
   }
 ]

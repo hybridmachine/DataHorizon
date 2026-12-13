@@ -390,8 +390,9 @@ def validate_rule(raw, *, stored=False, code=None, status=None):
         require(operator is None, code, "Validation type 'list' does not accept an operator", status)
         require(formula2 is None, code, "Validation type 'list' does not accept formula2", status)
         formula1 = _validate_formula_str(formula1, "formula1", code=code, status=status)
-        if not stored and not formula1.startswith("="):
+        if not formula1.startswith("="):
             if not (len(formula1) >= 2 and formula1[0] == '"' and formula1[-1] == '"'):
+                require(not stored, code, "Stored inline lists must be quoted", status)
                 quoted = '"' + formula1 + '"'
                 require(len(quoted) <= MAX_FORMULA_CHARS, code,
                         f"formula1 exceeds {MAX_FORMULA_CHARS} characters", status)
@@ -400,7 +401,8 @@ def validate_rule(raw, *, stored=False, code=None, status=None):
         require(operator is None, code, "Validation type 'custom' does not accept an operator", status)
         require(formula2 is None, code, "Validation type 'custom' does not accept formula2", status)
         formula1 = _validate_formula_str(formula1, "formula1", code=code, status=status)
-        if not stored and not formula1.startswith("="):
+        if not formula1.startswith("="):
+            require(not stored, code, "Stored custom validations must start with '='", status)
             prefixed = "=" + formula1
             require(len(prefixed) <= MAX_FORMULA_CHARS, code,
                     f"formula1 exceeds {MAX_FORMULA_CHARS} characters", status)
@@ -414,19 +416,18 @@ def validate_rule(raw, *, stored=False, code=None, status=None):
             formula2 = _validate_formula_str(formula2, "formula2", code=code, status=status)
         else:
             require(formula2 is None, code, f"Operator '{operator}' does not accept formula2", status)
-        if not stored:
-            for fname, fval in (("formula1", formula1), ("formula2", formula2)):
-                if fval is None or fval.startswith("="):
-                    continue
-                if rtype in ("whole", "decimal", "text_length"):
-                    require(_parse_numeric_literal(fval) is not None, code,
-                            f"{fname} must be a finite number or formula starting with '='", status)
-                elif rtype == "date":
-                    require(_parse_date_literal(fval) is not None, code,
-                            f"{fname} must be an ISO date, Excel serial, or formula starting with '='", status)
-                elif rtype == "time":
-                    require(_parse_time_literal(fval) is not None, code,
-                            f"{fname} must be an ISO time, Excel serial, or formula starting with '='", status)
+        for fname, fval in (("formula1", formula1), ("formula2", formula2)):
+            if fval is None or fval.startswith("="):
+                continue
+            if rtype in ("whole", "decimal", "text_length"):
+                require(_parse_numeric_literal(fval) is not None, code,
+                        f"{fname} must be a finite number or formula starting with '='", status)
+            elif rtype == "date":
+                require(_parse_date_literal(fval) is not None, code,
+                        f"{fname} must be an ISO date, Excel serial, or formula starting with '='", status)
+            elif rtype == "time":
+                require(_parse_time_literal(fval) is not None, code,
+                        f"{fname} must be an ISO time, Excel serial, or formula starting with '='", status)
 
     allow_blank = raw.get("allow_blank", True)
     show_dropdown = raw.get("show_dropdown", True)
@@ -1101,6 +1102,7 @@ def _violation_entry(sheet_id, sheet_name, row, col, rule, reason, *, val_displa
         "col": col,
         "rule_id": rule["id"],
         "type": rule["type"],
+        "show_error_message": rule["show_error_message"],
         "error_style": rule["error_style"],
         "error_title": rule["error_title"],
         "error": rule["error"],
@@ -1230,7 +1232,7 @@ def enforce_changes(book, *, action, exempt_coords=frozenset(), hook_coords=froz
 
     if stop_count > 0:
         first = stop_errors[0]
-        detail = first["error"] or f"Cell {first['sheet']}!{address(first['row'], first['col'])} violates {first['type']} data validation ({first['reason']})"
+        detail = (first["error"] if first["show_error_message"] else None) or f"Cell {first['sheet']}!{address(first['row'], first['col'])} violates {first['type']} data validation ({first['reason']})"
         if stop_count > 1:
             detail = f"{detail} ({stop_count} validation violations)"
         raise EngineError(
@@ -1681,9 +1683,9 @@ def _reanchor_rule_formulas(rule, new_anchor_r, new_anchor_c):
             val = out[key]
             if isinstance(val, str) and val.startswith("="):
                 try:
-                    shifted = translate(val, dr, dc)
-                except (Unmaintainable, FormulaError):
-                    continue
+                    shifted = translate(val, dr, dc, reject_out_of_grid=True)
+                except (Unmaintainable, FormulaError) as error:
+                    raise EngineError("INVALID_VALIDATION", "Cannot translate validation references") from error
                 require(len(shifted) <= MAX_FORMULA_CHARS, "LIMIT",
                         f"Shifted validation {key} exceeds {MAX_FORMULA_CHARS} characters")
                 out[key] = shifted
@@ -1814,6 +1816,39 @@ def fill_range(book, sheet_id, r1, c1, r2, c2, mode):
             carved.append(clone)
     if carved != existing:
         _store_sheet_rules(book, sheet_id, carved, check_workbook=False)
+
+
+def clipboard_rules(db, sheet_id, r1, c1, r2, c2):
+    """Clip in source coordinates, retaining the original formula anchor."""
+    result = []
+    if has_any_validations(db):
+        for rule in sheet_rules(db, sheet_id):
+            clipped = [[max(a,r1),max(b,c1),min(c,r2),min(d,c2)]
+                       for a,b,c,d in rule["ranges"] if a <= r2 and c >= r1 and b <= c2 and d >= c1]
+            if clipped:
+                result.append({**rule, "ranges": sorted(clipped)})
+    return {"workbook_id": db.execute("SELECT workbook_id FROM dh_meta").fetchone()[0], "rules": result}
+
+
+def translate_clipboard(book, payload, origin_row, origin_col, row, col, height, width):
+    require(isinstance(payload, dict) and set(payload) == {"workbook_id", "rules"} and
+            _is_canonical_uuid(payload["workbook_id"]), "INVALID_ARGUMENT", "Invalid validation clipboard")
+    rules = validate_sheet_payload({"rules": payload["rules"]}, code="INVALID_ARGUMENT", status=400)["rules"]
+    same = payload["workbook_id"] == book.db.execute("SELECT workbook_id FROM dh_meta").fetchone()[0]
+    dr, dc = row - origin_row, col - origin_col
+    translated = []
+    for rule in rules:
+        require(same or not any((rule[k] or "").startswith("=") for k in ("formula1", "formula2")),
+                "INVALID_VALIDATION", "Validation formulas cannot be copied across workbooks. Paste values instead.")
+        ranges = []
+        for a,b,c,d in rule["ranges"]:
+            require(origin_row <= a <= c < origin_row+height and origin_col <= b <= d < origin_col+width,
+                    "INVALID_ARGUMENT", "Validation outside copied cells")
+            ranges.append([a+dr, b+dc, c+dr, d+dc])
+        moved = _reanchor_rule_formulas(rule, *ranges[0][:2])
+        moved["ranges"] = ranges
+        translated.append(moved)
+    return translated
 
 
 def apply_paste_rules(book, sheet_id, start_row, start_col, height, width, paste_validations):

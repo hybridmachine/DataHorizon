@@ -148,6 +148,7 @@ def _span(col):
 
 # Per-sheet features imported natively on workbook scope (still reported omitted on selection scope).
 IMPORTED_SHEET_GEOMETRY = frozenset((
+    "data_validation",
     "merged_cells", "column_widths", "row_heights", "hidden_rows_columns", "frozen_panes", "row_column_styles",
 ))
 

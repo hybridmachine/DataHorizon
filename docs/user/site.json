@@ -24,6 +24,7 @@
       "domain": "emerald",
       "pages": [
         { "slug": "guide/spreadsheets/editing-and-types", "title": "Data Entry, Types & Editing", "summary": "Explicit types (including native error literals), ISO dates and times, percentages, Copy/Cut/Paste, Fill down and right, Undo/Redo and what clears history, Find and Replace, and the Clear commands." },
+        { "slug": "guide/spreadsheets/data-validation", "title": "Data Validation", "summary": "Create dropdown lists, check edits, display prompts and circle invalid data." },
         { "slug": "guide/spreadsheets/formatting-and-layout", "title": "Formatting, Views & Settings", "summary": "Number formats including custom Excel codes with live preview, cell styles, borders, text wrap, Format Painter, row and column sizing, freeze panes, portable views, and DataHorizon Settings." },
         { "slug": "guide/spreadsheets/sheets-and-structure", "title": "Sheets, Rows & Columns", "summary": "Adding, renaming, duplicating, hiding, and deleting sheets; inserting and deleting rows and columns; automatic reference, table, and name rewriting; and background structural edits." },
         { "slug": "guide/spreadsheets/lists-sort-and-filter", "title": "Tables, AutoFilter, Sort & Filter", "summary": "Excel sheet tables with structured references, AutoFilter, declared lists, non-destructive list views, named list views, editing through filters, Clear Filter, and list exports." },
