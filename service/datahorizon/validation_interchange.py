@@ -7,6 +7,29 @@ from .formula import FormulaError
 CATEGORY = "sheet.data_validation"
 
 
+def arguments(source, separators=";"):
+    """Split only at top-level separators, keeping quoted and nested values intact."""
+    depth = 0
+    quote = None
+    start = 0
+    for i, char in enumerate(source):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char in separators and depth == 0:
+            yield source[start:i].strip()
+            start = i + 1
+    if quote or depth:
+        raise ValueError()
+    yield source[start:].strip()
+
+
 class Collector:
     def __init__(self, sheet, report, budget):
         self.sheet, self.report, self.budget = sheet, report, budget

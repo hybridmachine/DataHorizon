@@ -13,7 +13,7 @@ from .formula import address, coordinates, FormulaError
 from .ods import q, T, X, ods_to_native, native_to_ods
 from .ods_tables import _quote_ods_sheet
 from .temporal import from_serial
-from .validation_interchange import CATEGORY, Collector
+from .validation_interchange import CATEGORY, Collector, arguments
 from .xlsx_features import DistinctCount
 
 DEFINITION = q(T, "content-validation")
@@ -24,28 +24,6 @@ TYPES = {"whole":"whole-number", "decimal":"decimal-number", "date":"date", "tim
 OPS = {"=":"equal","!=":"not_equal","<":"less_than",">":"greater_than",
        "<=":"less_than_or_equal",">=":"greater_than_or_equal"}
 EPOCH = date(1899, 12, 30)
-
-
-def arguments(source):
-    depth = 0
-    quote = None
-    start = 0
-    for i, char in enumerate(source):
-        if quote:
-            if char == quote:
-                quote = None
-        elif char in "\"'":
-            quote = char
-        elif char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-        elif char == ";" and depth == 0:
-            yield source[start:i].strip()
-            start = i + 1
-    if quote or depth:
-        raise ValueError()
-    yield source[start:].strip()
 
 
 def parse_condition(source, epoch):
@@ -80,7 +58,7 @@ def parse_condition(source, epoch):
     binary = re.fullmatch(stem + r"-is-(not-)?between\((.*)\)", expr, re.S)
     if binary:
         op = "not_between" if binary[1] else "between"
-        a,b = arguments(binary[2])
+        a,b = arguments(binary[2], ",;")
         values = (a,b)
     else:
         match = re.fullmatch(stem + r"\(\)\s*(<=|>=|!=|<>|=|<|>)\s*(.+)", expr, re.S)
@@ -150,7 +128,7 @@ class Definitions:
         for tag, title, flag in (("help-message","prompt","show_input_message"),
                                  ("error-message","error","show_error_message")):
             message = el.find(q(T,tag))
-            rule[flag] = message is not None and boolean(message.get(q(T,"display"),"true"))
+            rule[flag] = message is not None and boolean(message.get(q(T,"display"),"false"))
             if message is not None:
                 rule[title+"_title"] = message.get(q(T,"title"))
                 rule[title] = "\n".join("".join(p.itertext()) for p in message.findall(q(X,"p"))) or None
@@ -236,7 +214,7 @@ def condition(rule, convert):
         prefix += "cell-content-is-" + TYPES[kind] + "() and "
     prefix += "cell-content-text-length" if kind == "text_length" else "cell-content"
     if rule["operator"] in v.BINARY_OPERATORS:
-        return prefix + "-is-" + rule["operator"].replace("_","-") + "(" + value("formula1") + ";" + value("formula2") + ")"
+        return prefix + "-is-" + rule["operator"].replace("_","-") + "(" + value("formula1") + "," + value("formula2") + ")"
     op = next(op for op, key in OPS.items() if key == rule["operator"])
     return prefix + "()" + op + value("formula1")
 

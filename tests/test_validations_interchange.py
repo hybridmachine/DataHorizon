@@ -477,3 +477,86 @@ class ValidationInterchange(unittest.TestCase):
                 result = _apply_preview_workbook(wb,preview,target="add_sheets")
                 self.assertEqual(result["outcome"],"committed")
                 self.assertEqual(len(validations.list_rules(wb,sheet="Accepted")["rules"]),2)
+
+    def test_ods_bounds_hidden_messages_and_covered_cells(self):
+        from ods_builder import workbook_bytes
+        from test_ods_degrade import feature_content
+        from datahorizon.ods_validations import arguments
+        self.assertEqual(list(arguments('MAX(1;2),"A,B"', ",;")), ['MAX(1;2)', '"A,B"'])
+        definitions = ('<table:content-validations><table:content-validation table:name="range" '
+                       'table:condition="of:cell-content-is-between(0,100)">'
+                       '<table:help-message><text:p>Hint</text:p></table:help-message>'
+                       '<table:error-message><text:p>Alert</text:p></table:error-message>'
+                       '</table:content-validation><table:content-validation table:name="length" '
+                       'table:condition="of:cell-content-text-length-is-not-between(1,3)"/>'
+                       '</table:content-validations>')
+        table = ('<table:table table:name="Data"><table:table-row>'
+                 '<table:table-cell table:content-validation-name="range"/>'
+                 '<table:table-cell table:content-validation-name="length"/>'
+                 '<table:table-cell table:number-columns-repeated="16382"/>'
+                 '<table:covered-table-cell table:style-name="blank"/>'
+                 '</table:table-row></table:table>')
+        path = self.tmp/"bounds.ods"
+        path.write_bytes(workbook_bytes({},content=feature_content(table,before=definitions)))
+        for stream in (False,True):
+            wb = self.load(path,stream)
+            a,b = validations.list_rules(wb)["rules"]
+            self.assertEqual((a["formula1"],a["formula2"]),("0","100"))
+            self.assertEqual((a["prompt"],a["error"]),("Hint","Alert"))
+            self.assertFalse(a["show_input_message"])
+            self.assertFalse(a["show_error_message"])
+            self.assertEqual((b["type"],b["operator"]),("text_length","not_between"))
+            with zipfile.ZipFile(self.export(wb,"ods",stream)) as out:
+                xml = out.read("content.xml")
+                self.assertIn(b"cell-content-is-between(0,100)",xml)
+                self.assertIn(b"cell-content-text-length-is-not-between(1,3)",xml)
+
+    def test_xlsx_list_literals_and_expressions(self):
+        from xlsx_builder import workbook_bytes
+        xml = ('<dataValidations count="2">'
+               '<dataValidation type="list" sqref="A1"><formula1>"A"&amp;","&amp;"B"</formula1></dataValidation>'
+               '<dataValidation type="list" sqref="B1"><formula1>"A""A,B"</formula1></dataValidation>'
+               '</dataValidations>')
+        path = self.tmp/"lists.xlsx"
+        path.write_bytes(workbook_bytes({"Data":""},sheet_after={"Data":xml}))
+        for stream in (False,True):
+            wb = self.load(path,stream)
+            for subject in (wb,self.load(self.export(wb,"xlsx",stream),not stream)):
+                a,b = validations.list_rules(subject)["rules"]
+                self.assertEqual(a["formula1"],'="A"&","&"B"')
+                self.assertEqual(b["formula1"],'"A""A,B"')
+
+    def test_xlsx_unchanged_operands_after_carving(self):
+        wb = self.book()
+        for col, args in enumerate((dict(type="any"),dict(type="list",formula1='"A,B"'),
+                                    dict(type="whole",operator="between",formula1="0",formula2="100"),
+                                    dict(type="custom",formula1="=$A$1>0")),1):
+            _op(wb,"validation_set",ranges=[[1,col,3,col]],**args)
+        _op(wb,"validation_delete",r1=1,c1=1,r2=1,c2=4)
+        for stream in (False,True):
+            imported = self.load(self.export(wb,"xlsx",stream),not stream)
+            self.assertEqual(len(validations.list_rules(imported)["rules"]),4)
+
+    def test_validation_name_conflicts_rollback(self):
+        from xlsx_builder import workbook_bytes
+        for omitted in (True,False):
+            name = "" if omitted else "Data!$A$1"
+            names = f'<definedNames><definedName name="MyLimit">{name}</definedName></definedNames>'
+            formula = "MyLimit" if omitted else "MyLimit" + " "*(validations.MAX_FORMULA_CHARS-10) + ">0"
+            xml = ('<dataValidations count="1"><dataValidation type="custom" sqref="B1">'
+                   f'<formula1>{formula}</formula1></dataValidation></dataValidations>')
+            path = self.tmp/"limit.xlsx"
+            path.write_bytes(workbook_bytes({"Data":""},sheet_after={"Data":xml},workbook_after_sheets=names))
+            for stream in (False,True):
+                wb = self.book()
+                _op(wb,"name_save",name="MyLimit",reference="Sheet1!$A$1")
+                before = wb.state()
+                with self.subTest(stream=stream,omitted=omitted), self.assertRaises(EngineError) as err:
+                    if stream:
+                        _stage_and_apply(wb,path,"xlsx",self.tmp,target="add_sheets")
+                    else:
+                        preview = xlsx_preview({"scope":"workbook","file_base64":b64(path.read_bytes())})
+                        _apply_preview_workbook(wb,preview,target="add_sheets")
+                self.assertEqual(err.exception.body["code"],"INVALID_VALIDATION" if omitted else "LIMIT")
+                self.assertEqual(wb.state(),before)
+                self.assertEqual(wb.db.execute("SELECT COUNT(*) FROM sheets").fetchone()[0],1)

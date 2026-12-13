@@ -971,9 +971,9 @@ def _rewrite_tables_in_formula(source, table_rename_map):
     return "".join(out)
 
 
-def _rewrite_names_in_formula(source, rename_map):
+def _rewrite_names_in_formula(source, rename_map, *, forbidden=()):
     """Simultaneously rewrite bare identifier/call references in ``source`` using ``rename_map`` (folded -> new)."""
-    if not rename_map or not isinstance(source, str) or not source.startswith("="):
+    if not (rename_map or forbidden) or not isinstance(source, str) or not source.startswith("="):
         return source
     from .formula import Parser
     try:
@@ -988,6 +988,8 @@ def _rewrite_names_in_formula(source, rename_map):
         kind = node[0]
         if kind == "name":
             if node[1].upper() not in env:
+                require(_fold(node[1]) not in forbidden, "INVALID_VALIDATION",
+                        f"Imported validation refers to destination-only name {node[1]}")
                 new_name = rename_map.get(_fold(node[1]))
                 if new_name is not None:
                     span = parser.spans.get(id(node))
@@ -996,6 +998,8 @@ def _rewrite_names_in_formula(source, rename_map):
         elif kind == "call":
             fn, args = node[1], node[2]
             fn_low = _fold(fn)
+            require(fn in env or fn_low not in forbidden, "INVALID_VALIDATION",
+                    f"Imported validation refers to destination-only name {fn}")
             if fn not in env and fn_low in rename_map:
                 span = parser.spans.get(id(node))
                 if span is not None and _fold(source[span[0] + 1 : span[1] + 1]) == fn_low:
@@ -1153,13 +1157,13 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
             return bare_rename_all
         return {k: v for k, v in bare_rename_all.items() if k not in shadowed}
 
-    def _rewrite_formula_for_sheet(formula, sheet_id):
+    def _rewrite_formula_for_sheet(formula, sheet_id, *, forbidden=()):
         updated = formula
         if table_rename_map:
             updated = _rewrite_tables_in_formula(updated, table_rename_map)
         eff = _effective_bare_map(sheet_id)
-        if eff:
-            updated = _rewrite_names_in_formula(updated, eff)
+        if eff or forbidden:
+            updated = _rewrite_names_in_formula(updated, eff, forbidden=forbidden)
         return updated
 
     created_af = 0
@@ -1352,13 +1356,20 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
             require(not any((r[k] or "").startswith("=") for g in geometries
                             for r in g.get("data_validations", ()) for k in ("formula1", "formula2")),
                     "LIMIT", "Cannot safely bind validation formulas when imported names or tables are omitted")
+        # A source name may already have been dropped during preview. Never
+        # bind a direct reference to an unrelated name in the destination.
+        destination_only = {_fold(n["name"]) for n in existing_names if n.get("scope_sheet_id") is None}
+        destination_only.difference_update(imported_wb_idents)
         for sid, geom in zip(identities, geometries):
+            forbidden = destination_only.difference(sheet_scoped_by_id.get(sid, ()))
             rules = []
             for raw in geom.get("data_validations", ()):
                 rule = dict(raw)
                 for key in ("formula1", "formula2"):
                     if (rule[key] or "").startswith("="):
-                        rule[key] = _rewrite_formula_for_sheet(rule[key], sid)
+                        rule[key] = _rewrite_formula_for_sheet(rule[key], sid, forbidden=forbidden)
+                        require(len(rule[key]) <= validations.MAX_FORMULA_CHARS, "LIMIT",
+                                f"Rewritten validation {key} exceeds {validations.MAX_FORMULA_CHARS} characters")
                 rules.append(rule)
             if rules:
                 validations._store_sheet_rules(workbook, sid, rules, check_workbook=False)

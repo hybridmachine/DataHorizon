@@ -506,7 +506,9 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
 - [x] Add `tests/test_validations_desktop.cpp` as `validations_desktop`
   in `CMakeLists.txt` using the attachment suite's isolated view state and
   offscreen setup. Cover the §5.1 fixtures with the real service.
-- [ ] Exercise stale-state, cancellation and close with deliberately delayed Qt replies.
+- [x] Test delayed audit replies, overlapping timer events, calculation retry,
+  stale response state, paginated timeout, cancellation and close in Qt.
+- [ ] Exercise a second `STALE_STATE` after the automatic refresh in Qt.
 
 ### 5.4 PR 6E — Qualification and documentation
 

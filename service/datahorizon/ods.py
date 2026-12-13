@@ -684,7 +684,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                 has_annotation=cell.tag==q(T,"table-cell") and cell.find(q(O,"annotation")) is not None
                 meaningful=(cell.get(q(O,"value-type")) is not None or cell.get(q(T,"formula")) is not None
                             or cell.get(q(T,"style-name")) is not None or bool(cell.findall(q(X,"p"))))
-                if meaningful or has_annotation:
+                if cell.tag==q(T,"table-cell") and (meaningful or has_annotation):
                     require(row+row_count-1<=1048576,"LIMIT","ODS rows exceed the native grid")
                     require(col+count-1<=16384,"LIMIT","ODS columns exceed the native grid")
                 edit=None

@@ -11,6 +11,15 @@ from datahorizon.engine import MAX_COLS, MAX_ROWS, EngineError, Workbook
 
 
 class DataValidationStructureTests(unittest.TestCase):
+    def test_reanchor_rejects_new_broken_reference_even_with_ref_in_sheet_name(self):
+        for formula in ("='#REF!'!A1", "='#REF!'!A1:A3", "=A:A", "=A1+LEN(\"#REF!\")"):
+            rule = dict(anchor=[2,2], formula1=formula, formula2=None)
+            with self.assertRaises(EngineError) as err:
+                validations._reanchor_rule_formulas(rule,1,1)
+            self.assertEqual(err.exception.body["code"], "INVALID_VALIDATION")
+        rule = dict(anchor=[2,2], formula1="=#REF!+B2", formula2=None)
+        self.assertEqual(validations._reanchor_rule_formulas(rule,1,1)["formula1"], "=#REF!+A1")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

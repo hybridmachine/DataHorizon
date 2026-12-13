@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Read and write ordinary and Office extension validation records."""
+import re
 from xml.etree import ElementTree as ET
 
 from . import validations as v
 from .engine import EngineError
 from .formula import address, coordinates
 from .temporal import from_serial
-from .validation_interchange import CATEGORY, Collector
+from .validation_interchange import CATEGORY, Collector, arguments
 
 X14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
 XM = "http://schemas.microsoft.com/office/excel/2006/main"
@@ -58,9 +59,9 @@ class XlsxRules(Collector):
         if not value or len(value) > v.MAX_FORMULA_CHARS:
             raise ValueError()
         if kind == "list":
-            if value.startswith('"') and value.endswith('"'):
+            if re.fullmatch(r'"(?:[^"]|"")*"', value):
                 return value
-            if "," in value and not any(c in value for c in '({['):
+            if "," in value and len(list(arguments(value, ","))) != 1:
                 raise ValueError()
         elif kind != "custom":
             num = v._parse_numeric_literal(value)
@@ -110,13 +111,15 @@ def elements(geom, name, report):
     for rule in geom.get("data_validations", ()):
         ranges = sorted(rule["ranges"], key=lambda box: box[:2] != rule["anchor"])
         first = ranges[0][:2]
-        if first != rule["anchor"]:
+        operands = (rule["formula1"], rule["formula2"])
+        if first != rule["anchor"] and any((s or "").startswith("=") for s in operands):
             try:
                 rule = v._reanchor_rule_formulas(rule, *first)
             except EngineError:
                 report.add(CATEGORY, "omitted", "Validation anchor could not be translated", sheet=name)
                 continue
-            report.add(CATEGORY, "converted", "Validation anchor moved to first target", sheet=name)
+            if operands != (rule["formula1"], rule["formula2"]):
+                report.add(CATEGORY, "converted", "Validation anchor moved to first target", sheet=name)
         attrs = {"type":{"any":"none","text_length":"textLength"}.get(rule["type"], rule["type"]),
                  "errorStyle":rule["error_style"]}
         if rule["operator"]:

@@ -1683,11 +1683,9 @@ def _reanchor_rule_formulas(rule, new_anchor_r, new_anchor_c):
             val = out[key]
             if isinstance(val, str) and val.startswith("="):
                 try:
-                    shifted = translate(val, dr, dc)
+                    shifted = translate(val, dr, dc, reject_out_of_grid=True)
                 except (Unmaintainable, FormulaError) as error:
                     raise EngineError("INVALID_VALIDATION", "Cannot translate validation references") from error
-                require(shifted.count("#REF!") <= val.count("#REF!"), "INVALID_VALIDATION",
-                        "Validation reference would move outside the grid")
                 require(len(shifted) <= MAX_FORMULA_CHARS, "LIMIT",
                         f"Shifted validation {key} exceeds {MAX_FORMULA_CHARS} characters")
                 out[key] = shifted

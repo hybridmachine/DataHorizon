@@ -16,6 +16,12 @@
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QLabel>
+#include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QNetworkReply>
+#include "restclient.h"
 
 class ValidationTests : public QObject {
     Q_OBJECT
@@ -32,6 +38,53 @@ private slots:
         QCOMPARE(subset.operation()["anchor"],rule["anchor"]);
         DataValidationDialog inspect(nullptr,range,rule,false,true);
         QVERIFY(!inspect.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->isEnabled());
+    }
+
+    void subsetEdit() {
+        const QJsonObject rule{{"type","whole"},{"operator","between"},{"anchor",QJsonArray{2,2}},
+                               {"formula1","0"},{"formula2","100"}};
+        DataValidationDialog edit(nullptr,{5,2,10,2},rule,false,false);
+        QCOMPARE(edit.operation()["anchor"],rule["anchor"]);
+        for(auto key:{"prompt_title","prompt","error_title","error"})
+            QVERIFY(edit.operation().value(key).isNull());
+        auto *first=edit.findChild<QLineEdit*>("validation_formula1");
+        auto *second=edit.findChild<QLineEdit*>("validation_formula2");
+        second->setText("=A5");
+        QVERIFY(!edit.operation().contains("anchor"));
+        second->setText("100");
+        first->setText("=A5");
+        QVERIFY(!edit.operation().contains("anchor"));
+    }
+
+    void invalidFieldTab() {
+        DataValidationDialog edit(nullptr,{1,1,1,1},{{"type","list"}},false,false);
+        edit.show();
+        auto *tabs=edit.findChild<QTabWidget*>();
+        auto *ok=edit.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+        auto warning=[&]{
+            QString text;
+            QObject context;
+            QTimer::singleShot(0,&context,[&]{
+                if(auto *box=edit.findChild<QMessageBox*>()){
+                    text=box->text();
+                    box->accept();
+                }
+            });
+            ok->click();
+            return text;
+        };
+        tabs->setCurrentIndex(2);
+        QVERIFY(warning().contains("8192"));
+        QCOMPARE(tabs->currentIndex(),0);
+        edit.findChild<QLineEdit*>("validation_formula1")->setText("X,Y");
+        auto *title=edit.findChild<QLineEdit*>("validation_prompt_title");
+        title->setText(QString(65,'X'));
+        QVERIFY(warning().contains("up to 64"));
+        QCOMPARE(tabs->currentIndex(),1);
+        title->clear();
+        edit.findChild<QPlainTextEdit*>("validation_error")->setPlainText(QString(1025,'X'));
+        QVERIFY(warning().contains("1024"));
+        QCOMPARE(tabs->currentIndex(),2);
     }
 
     void settings() {
@@ -111,6 +164,87 @@ private slots:
         QVERIFY(alert->text().contains(format=="ods"?"Validation!A1":"Validation!B2"));
         alert->accept();
         QTRY_COMPARE(model->index(n-1,n-1).data().toString(),QString("100"));
+    }
+
+    void delayedAudit() {
+        QTemporaryDir dir;
+        StartupOptions opts;
+        opts.automaticWorkbook=false;
+        opts.viewStatePath=dir.filePath("view.ini");
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        MainWindow w(opts);
+        QSignalSpy start(&w,&MainWindow::serviceReady);
+        w.show();
+        QTRY_COMPARE_WITH_TIMEOUT(start.count(),1,15000);
+        QSignalSpy ready(&w,&MainWindow::workbookReady);
+        w.openBook(dir.filePath("audit.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,15000);
+        auto *client=w.findChild<RestClient*>();
+        auto *timer=w.findChild<QTimer*>("validationAuditTimer");
+        auto *circle=w.findChild<QAction*>("circleInvalidDataAction");
+        auto *clear=w.findChild<QAction*>("clearValidationCirclesAction");
+        QVERIFY(client && timer && circle && clear);
+        QLabel *status=nullptr;
+        for(auto *label:w.findChildren<QLabel*>())
+            if(label->accessibleName()=="Storage and calculation status") status=label;
+        QVERIFY(status);
+        client->configure(QString("http://127.0.0.1:%1").arg(server.serverPort()),"test");
+        auto pending=[&]{
+            int count=0;
+            for(auto *reply:client->findChildren<QNetworkReply*>())
+                if(reply->isRunning() && reply->url().path().endsWith("/validations/audit")) ++count;
+            return count;
+        };
+        auto respond=[&](QByteArray code,QJsonObject body){
+            QTcpSocket *socket=nullptr;
+            QTRY_VERIFY(([&]{
+                while(server.hasPendingConnections()) server.nextPendingConnection();
+                for(auto *candidate:server.findChildren<QTcpSocket*>())
+                    if(candidate->peek(1024).contains("/validations/audit ")){
+                        socket=candidate;
+                        return true;
+                    }
+                return false;
+            })());
+            socket->readAll();
+            const auto json=QJsonDocument(body).toJson(QJsonDocument::Compact);
+            socket->write("HTTP/1.1 "+code+"\r\nConnection: close\r\nContent-Length: "+
+                          QByteArray::number(json.size())+"\r\n\r\n"+json);
+            socket->disconnectFromHost();
+        };
+        circle->trigger();
+        QCOMPARE(pending(),1);
+        QVERIFY(QMetaObject::invokeMethod(timer,"timeout"));
+        QCOMPARE(pending(),1);
+        respond("409 Conflict",{{"code","CALCULATION_PENDING"},{"message","Pending"}});
+        QTRY_VERIFY(status->text().contains("after calculation"));
+        QCOMPARE(timer->interval(),350);
+        QTRY_COMPARE(pending(),1);
+        respond("200 OK",{{"state","old"}});
+        QTRY_COMPARE(status->text(),QString("Validation audit failed"));
+        QVERIFY(QMetaObject::invokeMethod(timer,"timeout"));
+        QCOMPARE(pending(),0);
+        circle->trigger();
+        respond("200 OK",{{"state",w.model()->state()},{"has_more",true},
+                          {"next_cursor",QJsonObject{{"row",1},{"col",1}}},
+                          {"violations",QJsonArray{QJsonObject{{"row",1},{"col",1}}}}});
+        QTRY_VERIFY(w.model()->validations.invalid(1,1));
+        QCOMPARE(pending(),1);
+        QVERIFY(QMetaObject::invokeMethod(timer,"timeout"));
+        QCOMPARE(pending(),1);
+        respond("408 Timeout",{{"code","TIMEOUT"},{"message","Timed out"}});
+        QTRY_COMPARE(status->text(),QString("Validation audit failed"));
+        QVERIFY(!w.model()->validations.invalid(1,1));
+        QVERIFY(QMetaObject::invokeMethod(timer,"timeout"));
+        QCOMPARE(pending(),0);
+        circle->trigger();
+        QCOMPARE(pending(),1);
+        clear->trigger();
+        QCOMPARE(pending(),0);
+        QCOMPARE(status->text(),QString("Validation circles cleared"));
+        circle->trigger();
+        QCOMPARE(pending(),1); // Close with an outstanding request.
     }
 
     void liveSheet() {

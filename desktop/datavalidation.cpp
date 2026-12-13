@@ -194,19 +194,23 @@ DataValidationDialog::DataValidationDialog(QWidget *parent, QJsonArray target, Q
     }
     connect(remove,&QPushButton::clicked,this,[this]{ clear=true; accept(); });
     connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
-    connect(buttons,&QDialogButtonBox::accepted,this,[this]{
-        for(auto *field:{first,second,promptTitle,alertTitle}) {
-            const int limit=(field==first || field==second)?8192:64;
-            if(!field->isHidden() && (field->text().toUcs4().size()>limit ||
-               ((field==first || field==second) && field->text().trimmed().isEmpty()))) {
-                field->setFocus();
-                QMessageBox::warning(this,windowTitle(),tr("Enter a value of 1 to %1 characters.").arg(limit));
-                return;
-            }
+    connect(buttons,&QDialogButtonBox::accepted,this,[this,tabs]{
+        auto warn=[this,tabs](QWidget *field,const QString &message){
+            tabs->setCurrentWidget(field->parentWidget());
+            QMessageBox::warning(this,windowTitle(),message);
+            field->setFocus();
+        };
+        for(auto *field:{first,second}) {
+            if(!field->isHidden() && (field->text().toUcs4().size()>8192 || field->text().trimmed().isEmpty()))
+                return warn(field,tr("Enter a value of 1 to 8192 characters."));
         }
-        if (prompt->toPlainText().toUcs4().size()>1024 || alert->toPlainText().toUcs4().size()>1024) {
-            QMessageBox::warning(this,windowTitle(),tr("Messages can contain up to 1024 characters."));
-            return;
+        for(auto *field:{promptTitle,alertTitle}) {
+            if(field->text().toUcs4().size()>64)
+                return warn(field,tr("Titles can contain up to 64 characters."));
+        }
+        for(auto *field:{prompt,alert}) {
+            if(field->toPlainText().toUcs4().size()>1024)
+                return warn(field,tr("Messages can contain up to 1024 characters."));
         }
         clear=false;
         accept();
@@ -217,12 +221,15 @@ DataValidationDialog::DataValidationDialog(QWidget *parent, QJsonArray target, Q
 QJsonObject DataValidationDialog::operation() const {
     if(clear) return {{"action","validation_delete"},{"r1",area[0]},{"c1",area[1]},{"r2",area[2]},{"c2",area[3]}};
     const auto kind=type->currentData().toString();
+    auto optionalText=[](const QString &text){
+        return text.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(text);
+    };
     QJsonObject op{{"action","validation_set"},{"type",kind},{"ranges",QJsonArray{QJsonValue(area)}},
         {"allow_blank",allowBlank->isChecked()},{"show_dropdown",dropdown->isChecked()},
-        {"show_input_message",showPrompt->isChecked()},{"prompt_title",promptTitle->text()},
-        {"prompt",prompt->toPlainText()},{"show_error_message",showAlert->isChecked()},
-        {"error_style",severity->currentData().toString()},{"error_title",alertTitle->text()},
-        {"error",alert->toPlainText()}};
+        {"show_input_message",showPrompt->isChecked()},{"prompt_title",optionalText(promptTitle->text())},
+        {"prompt",optionalText(prompt->toPlainText())},{"show_error_message",showAlert->isChecked()},
+        {"error_style",severity->currentData().toString()},{"error_title",optionalText(alertTitle->text())},
+        {"error",optionalText(alert->toPlainText())}};
     if (kind!="any") op["formula1"]=first->text();
     if (kind!="any" && kind!="custom" && kind!="list") {
         op["operator"]=comparison->currentData().toString();
@@ -230,7 +237,8 @@ QJsonObject DataValidationDialog::operation() const {
     }
     if (initial["ranges"].toArray()==QJsonArray{QJsonValue(area)}) op["id"]=initial["id"];
     if (initial.contains("anchor") && initial["type"]==kind &&
-        (initial["formula1"]==op.value("formula1") || (op.contains("formula2") && initial["formula2"]==op.value("formula2"))))
+        (!op.contains("formula1") || initial["formula1"]==op.value("formula1")) &&
+        (!op.contains("formula2") || initial["formula2"]==op.value("formula2")))
         op["anchor"]=initial["anchor"];
     return op;
 }
@@ -244,6 +252,7 @@ void MainWindow::setupValidationGrid() {
     m_listTrigger->hide();
     m_promptCard = new ValidationPromptCard(m_grid->viewport());
     m_auditTimer = new QTimer(this);
+    m_auditTimer->setObjectName("validationAuditTimer");
     m_auditTimer->setInterval(350);
     m_auditTimer->setSingleShot(true);
     connect(m_auditTimer,&QTimer::timeout,this,[this]{auditPage();});
@@ -419,28 +428,42 @@ void MainWindow::cancelAudit() {
 
 void MainWindow::auditPage(QJsonObject after) {
     if(!m_auditActive || m_unknown || m_model->workbook()!=m_auditWorkbook || m_model->sheet()!=m_auditSheet) return;
-    if(m_busy) {m_auditTimer->start();return;}
-    const auto gen=m_auditGeneration;
+    if(m_auditReply) return;
+    if(m_busy) {
+        // Resume from the first page after an edit, without partial results.
+        if(!after.isEmpty()) cancelAudit();
+        m_auditTimer->start();
+        return;
+    }
+    m_auditTimer->stop();
+    const auto gen=++m_auditGeneration;
     const auto target=targetContext();
     QJsonObject request{{"sheet",target["sheet"]},{"expected_state",target["expected_state"]},
                         {"limit",qMin(200,1000-int(m_model->validations.circles.size()))}};
     if(!after.isEmpty()) request["after"]=after;
     m_status->setText(tr("Checking for invalid data…"));
     m_auditReply=m_client->request(base()+"/validations/audit",request,[this,target,gen,after](QJsonObject page,QString error){
-        if(gen!=m_auditGeneration || !matchesTarget(target) || !m_auditActive) return;
+        if(gen!=m_auditGeneration) return;
         m_auditReply=nullptr;
-        if (!error.isEmpty()) {
+        if(!matchesTarget(target) || !m_auditActive) return;
+        if(!error.isEmpty() || page["state"]!=target["expected_state"]) {
             cancelAudit();
-            if(page["code"]=="STALE_STATE" && !m_auditRetried) {
+            if(!error.isEmpty() && page["code"]=="STALE_STATE" && !m_auditRetried) {
                 m_auditRetried=true;
                 refresh();
-            } else if(page["code"]=="CALCULATION_PENDING") {
+            } else if(!error.isEmpty() && page["code"]=="CALCULATION_PENDING") {
                 m_status->setText(tr("Checking invalid data after calculation…"));
-                m_auditTimer->start(1000);
-            } else issue(error);
+                QTimer::singleShot(1000,this,[this,retry=m_auditGeneration]{
+                    if(retry==m_auditGeneration) auditPage();
+                });
+            } else {
+                m_auditActive=false;
+                m_auditRetried=false;
+                m_status->setText(tr("Validation audit failed"));
+                issue(error.isEmpty()?tr("Validation audit returned a different workbook state."):error);
+            }
             return;
         }
-        if(page["state"]!=target["expected_state"]) {cancelAudit();return;}
         auto &cells=m_model->validations.circles;
         for(const auto &v:page["violations"].toArray()) {
             auto item=v.toObject();
@@ -450,7 +473,7 @@ void MainWindow::auditPage(QJsonObject after) {
         const auto next=page["next_cursor"].toObject();
         const bool more=page["has_more"].toBool();
         if(more && !next.isEmpty() && next!=after && cells.size()<1000) {
-            QTimer::singleShot(0,this,[this,gen,next]{ if(gen==m_auditGeneration) auditPage(next); });
+            auditPage(next);
             return;
         }
         const bool partial=more || page["truncated_reason"].isString();

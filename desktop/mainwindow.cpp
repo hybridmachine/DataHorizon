@@ -402,6 +402,8 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
 MainWindow::~MainWindow() {
     saveViewState();
     m_shuttingDown = true;
+    m_auditActive = false;
+    cancelAudit();
     if (m_frozenTop) {
         auto views = m_frozenTop->views();
         views.append(m_grid);
