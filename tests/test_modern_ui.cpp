@@ -127,8 +127,13 @@ private slots:
             window.resize(560, 440);
             QCoreApplication::processEvents();
             QVERIFY(window.width() <= 560);
-            QVERIFY(grid->width() > 0);
-            QVERIFY(grid->height() > 0);
+            QVERIFY(grid->viewport()->width() > 100);
+            QVERIFY(grid->viewport()->height() > 100);
+            window.resize(560, 300);
+            QCoreApplication::processEvents();
+            QVERIFY(grid->viewport()->width() > 100);
+            QVERIFY(grid->viewport()->height() > 100);
+            window.resize(560, 440);
 
             // Command Band density cycling & persistence
             QCOMPARE(band->density(), CommandBand::Density::Expanded);

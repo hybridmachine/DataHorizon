@@ -1627,6 +1627,9 @@ void MainWindow::buildUi() {
     sheetTabLayout->addWidget(addSheetTabBtn, 0, Qt::AlignVCenter);
     layout->addWidget(sheetTabStrip);
     m_objectStack=new QStackedWidget(this);m_objectStack->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);m_objectStack->addWidget(central);
+    // Ignore the wide workbench's size hint, but reserve enough space for
+    // the formula bar, sheet tabs, headers and four default rows on small screens.
+    m_objectStack->setMinimumSize(240, 260);
     m_relational=new RelationalWorkbench(m_client,this);m_objectStack->addWidget(m_relational);
     m_commandBand = new CommandBand(this);
     auto *windowHost = new QWidget(this);
