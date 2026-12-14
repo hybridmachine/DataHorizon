@@ -276,6 +276,9 @@ def adjust(book, target, axis, start, count, delete):
     maximum = MAX_ROWS if index == 0 else MAX_COLS
 
     def shift(sid, name, item):
+        def rewrite(src):
+            return transform_structure(src, name, names[target], axis, start, count,
+                                       delete, target_id=target, sheet_order=list(names.values()))
         if sid == target:
             boxes = []
             for area in item["ranges"]:
@@ -294,9 +297,16 @@ def adjust(book, target, axis, start, count, delete):
                     previous[index] += count
                 elif previous[index] >= start+count:
                     previous[index] -= count
+                else:
+                    # A whole axis still begins at 1. Follow the old first
+                    # cell through insertion, then translate back to the new
+                    # first cell so only absolute components stay shifted.
+                    shifted = anchor.copy()
+                    shifted[index] += count
+                    updated = mapped(reanchor(item, previous), rewrite)
+                    return [reanchor(dict(updated, ranges=boxes, anchor=shifted), anchor)]
             item = dict(reanchor(item, previous), ranges=boxes, anchor=anchor)
-        return [mapped(item, lambda src: transform_structure(src, name, names[target], axis, start, count,
-                       delete, target_id=target, sheet_order=list(names.values())))]
+        return [mapped(item, rewrite)]
     transform_all(book, shift)
 
 
@@ -332,16 +342,24 @@ def move(book, target, box, row, col):
     dr, dc = row-box[0], col-box[1]
     dest = [row, col, box[2]+dr, box[3]+dc]
     def shift(sid, name, item):
-        def rewrite(src):
+        def rewrite(src, *, absolute_only=False):
             return move_references(src, name, names[target], box, dr, dc,
-                                   target_id=target, sheet_order=list(names.values()))
+                                   target_id=target, sheet_order=list(names.values()), absolute_only=absolute_only)
         if sid != target:
             return [mapped(item, rewrite)]
-        result = [mapped(r, rewrite) for r in v._carve_from_rules([item], [box, dest])]
-        areas = [[cut[0]+dr,cut[1]+dc,cut[2]+dr,cut[3]+dc]
-                 for b in item["ranges"] if (cut := intersect(box, b))]
-        if areas:
-            result.append(dict(reanchor(item, areas[0][:2]), ranges=areas,
+        result = []
+        for survivor in v._carve_from_rules([item], [box, dest]):
+            if intersect(survivor["anchor"] * 2, box):
+                survivor = reanchor(survivor, survivor["ranges"][0][:2])
+            result.append(mapped(survivor, rewrite))
+        cuts = [cut for b in item["ranges"] if (cut := intersect(box, b))]
+        if cuts:
+            areas = [[a+dr,b+dc,c+dr,d+dc] for a,b,c,d in cuts]
+            # Test membership in the source box before translating the
+            # relative parts of the formula to the destination.
+            moved = reanchor(item, cuts[0][:2])
+            moved = mapped(moved, lambda src: rewrite(src, absolute_only=True))
+            result.append(dict(reanchor(moved, areas[0][:2]), ranges=areas,
                                id=str(uuid.uuid4()) if result else item["id"]))
         return result
     transform_all(book, shift)

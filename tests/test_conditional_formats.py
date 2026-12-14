@@ -325,3 +325,90 @@ class ConditionalEngine(unittest.TestCase):
         self.assertEqual(self.book.state(),before)
         self.assertEqual(self.rules(),[first])
         self.assertTrue(self.read()["effective_style"]["bold"])
+
+    def test_insert_at_start_of_whole_axis(self):
+        self.op("edit",cells=[dict(row=1,col=1,source="10"),dict(row=2,col=1,source="-5")])
+        self.add("expression",[[1,1,cf.MAX_ROWS,1]],formula1="=A1>0",style={"bold":True})
+        self.op("rows_insert",start=1,count=2)
+        rule, = self.rules()
+        self.assertEqual((rule["anchor"],rule["formula1"]),([1,1],"=A1>0"))
+        self.assertTrue(self.read(3)["effective_style"]["bold"])
+        self.assertFalse(self.read(4).get("effective_style",{}).get("bold"))
+        self.add("cellIs",[[1,1,1,cf.MAX_COLS]],operator="between",
+                 formula1="=A1+$A$1",formula2="=A$2+$A3",style={"italic":True})
+        self.op("columns_insert",start=1,count=2)
+        rule = self.rules()[1]
+        self.assertEqual(rule["ranges"],[[1,1,1,cf.MAX_COLS]])
+        self.assertEqual((rule["anchor"],rule["formula1"],rule["formula2"]),
+                         ([1,1],"=A1+$C$1","=A$2+$C3"))
+
+    def test_cut_rule_anchor_rebases_survivors(self):
+        self.op("edit",cells=[dict(row=i,col=1,source=v) for i,v in enumerate(("10","20","-5"),1)])
+        original = self.add("expression",formula1="=A1>0",style={"bold":True})
+        self.op("move",r1=1,c1=1,r2=1,c2=1,row=5,col=1,cut_state=self.book.state())
+        survivor, moved = self.rules()
+        self.assertEqual((survivor["anchor"],survivor["formula1"]),([2,1],"=A2>0"))
+        self.assertEqual((moved["anchor"],moved["formula1"]),([5,1],"=A5>0"))
+        self.assertTrue(self.read(2)["effective_style"]["bold"])
+        self.assertFalse(self.read(3).get("effective_style",{}).get("bold"))
+        self.assertTrue(self.read(5)["effective_style"]["bold"])
+        self.op("undo")
+        self.assertEqual(self.rules(),[original])
+
+    def test_cut_mixed_references_follow_moved_cells_once(self):
+        self.op("edit",cells=[dict(row=1,col=1,source="10"),dict(row=1,col=2,source="20")])
+        self.add("expression",formula1="=A1>$B$1",style={"bold":True})
+        self.add("expression",formula1="=A1+$B1+B$1+$B$1+C1+$C$1>0",style={"italic":True})
+        # Whole columns exercise the reference scanner fallback. Relative
+        # columns move with the rule, while the absolute cell follows the cut.
+        self.add("expression",formula1="=SUM(A:A)>$B$1",style={"italic":True})
+        self.add("expression",formula1="=SUM(A1:A4)>$B$1",style={"italic":True})
+        self.op("move",r1=1,c1=1,r2=3,c2=2,row=5,col=4,cut_state=self.book.state())
+        first, second, scanned, partial = self.rules()
+        self.assertEqual(first["formula1"],"=D5>$E$5")
+        self.assertEqual(second["formula1"],"=D5+$E5+E$5+$E$5+F5+$C$1>0")
+        self.assertEqual(scanned["formula1"],"=SUM(D:D)>$E$5")
+        self.assertEqual(partial["formula1"],"=SUM(D5:D8)>$E$5")
+        self.assertFalse(self.read(5,4).get("effective_style",{}).get("bold"))
+
+    def test_typed_comparisons_and_blank_operands(self):
+        def matches(value, op, *operands):
+            rule = {"type":"cellIs","operator":op,"style":{"bold":True}}
+            return display.evaluate(rule,value,None,lambda k:operands[int(k[-1])-1],date.today()) is not None
+        self.assertFalse(matches("none","equal",None))
+        self.assertTrue(matches(0,"equal",None))
+        self.assertTrue(matches(False,"equal",None))
+        self.assertFalse(matches(True,"lessThan",0))
+        self.assertTrue(matches("abc","between",10,False))
+        self.assertFalse(matches(1,"notEqual",cf.FormulaError("#REF!")))
+        self.assertFalse(matches(1,"notBetween",0,cf.FormulaError("#N/A")))
+        self.op("edit",cells=[dict(row=1,col=1,source="none"),dict(row=2,col=1,source="1"),
+                              dict(row=2,col=2,kind="error",source="#REF!")])
+        self.add("cellIs",operator="equal",formula1="=B1",style={"italic":True})
+        self.add("notContainsBlanks",style={"bold":True})
+        for row in (1,2):
+            cell=self.read(row)
+            self.assertNotIn("conditional_format",cell)
+            self.assertEqual(cell["effective_style"],{"bold":True})
+
+    def test_invalid_date_serial_keeps_other_matches(self):
+        self.op("edit",cells=[dict(row=i,col=1,source=str(v)) for i,v in enumerate((-1000000,2958466,10000000),1)])
+        self.add("notContainsBlanks",style={"bold":True})
+        self.add("timePeriod",period="today",style={"background":"#ffff00"},stop_if_true=True)
+        self.add("notContainsErrors",style={"italic":True})
+        for row in range(1,4):
+            cell = self.read(row)
+            self.assertNotIn("conditional_format",cell)
+            self.assertEqual(cell["effective_style"],{"bold":True,"italic":True})
+
+    def test_invalid_thresholds_consume_one_scan(self):
+        from unittest.mock import patch
+        self.op("edit",cells=[dict(row=1,col=1,source="50"),dict(row=1,col=2,source="5")])
+        self.add("dataBar",[[1,1,500,1]],thresholds=[dict(type="num",value=100),dict(type="num",value=10)])
+        self.add("colorScale",[[1,2,500,2]])
+        with patch.object(display,"aggregate",wraps=display.aggregate) as aggregate:
+            cells = self.book.read("Sheet1",dict(r1=1,c1=1,r2=32,c2=2))["cells"]
+        self.assertEqual(aggregate.call_count,2)
+        self.assertEqual([c["conditional_format"]["reason"] for c in cells if c["col"]==1],["threshold_order"]*32)
+        self.assertIn("background",next(c for c in cells if c["col"]==2)["effective_style"])
+        self.assertTrue(all("conditional_format" not in c for c in cells if c["col"]==2))

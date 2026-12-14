@@ -511,16 +511,19 @@ def transform_structure(
     return "".join(out), broken
 
 
-def move_references(source, local_sheet, target_sheet, rectangle, rows, cols, *, target_id=None, sheet_order=None):
+def move_references(source, local_sheet, target_sheet, rectangle, rows, cols, *, target_id=None, sheet_order=None,
+                    absolute_only=False):
     """Same-sheet cut: referenced targets follow the moved rectangle, even $ refs.
 
     Discontiguous partial range moves cannot be represented in the scalar tier.
     Moved formulas keep their original external targets, unlike Copy/Fill.
+    A moved conditional rule rebases relative components separately. In that
+    case only shift absolute components of references inside the cut box.
     """
     edits = []
     if (parsed := _strict_parse(source)) is None:
         matcher = _sheet_matcher(local_sheet, target_sheet, target_id, sheet_order)
-        return _scanned_move(source, matcher, rectangle, rows, cols)
+        return _scanned_move(source, matcher, rectangle, rows, cols, absolute_only=absolute_only)
     parser, pending = parsed[0], [parsed[1]]
     fold = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
     r1, c1, r2, c2 = rectangle
@@ -535,7 +538,11 @@ def move_references(source, local_sheet, target_sheet, rectangle, rows, cols, *,
         prefix, cell = ref.rsplit("!", 1) if "!" in ref else (None, ref)
         parts = ADDRESS.fullmatch(cell)
         row, col = coordinates(cell)
-        result = f"{parts[1]}{column_name(col + cols)}{parts[3]}{row + rows}"
+        if not absolute_only or parts[1]:
+            col += cols
+        if not absolute_only or parts[3]:
+            row += rows
+        result = f"{parts[1]}{column_name(col)}{parts[3]}{row}"
         return prefix + "!" + result if prefix is not None else result
 
     while pending:
@@ -563,6 +570,10 @@ def move_references(source, local_sheet, target_sheet, rectangle, rows, cols, *,
         if targets(name) != targets(last_name):
             raise FormulaError("#REF!", "Cannot move a range spanning different sheets")
         if not targets(name):
+            continue
+        if absolute_only and not any("$" in end[1].rsplit("!", 1)[-1] for end in (first, last)):
+            # The rule's anchor translation handles the entire relative
+            # range, even if the cut box intersects just part of it.
             continue
         low_row, high_row = sorted((row, end_row))
         low_col, high_col = sorted((col, end_col))
@@ -725,7 +736,7 @@ def _scanned_structure(source, matches, axis, start, count, delete):
     return _rewrite(source, change), broken
 
 
-def _scanned_move(source, matches, rectangle, rows, cols):
+def _scanned_move(source, matches, rectangle, rows, cols, *, absolute_only=False):
     _scanned(source)
     r1, c1, r2, c2 = rectangle
 
@@ -734,6 +745,8 @@ def _scanned_move(source, matches, rectangle, rows, cols):
         if endpoints is None:
             return None
         refs = [ref for ref, *_ignored in endpoints]
+        if absolute_only and not any(ref.abs_row or ref.abs_col for ref in refs):
+            return None
         low_row, high_row = (1, MAX_ROWS) if refs[0].row is None else sorted((refs[0].row, refs[-1].row))
         low_col, high_col = (1, MAX_COLS) if refs[0].col is None else sorted((refs[0].col, refs[-1].col))
         if high_row < r1 or low_row > r2 or high_col < c1 or low_col > c2:
@@ -747,8 +760,11 @@ def _scanned_move(source, matches, rectangle, rows, cols):
             raise FormulaError("#REF!", "Cut partially intersects a formula range; move its entire referenced range or use Copy")
         bodies = {}
         for index, ref in enumerate(refs):
-            row = None if ref.row is None else ref.row + rows
-            col = None if ref.col is None else ref.col + cols
+            row, col = ref.row, ref.col
+            if row is not None and (not absolute_only or ref.abs_row):
+                row += rows
+            if col is not None and (not absolute_only or ref.abs_col):
+                col += cols
             if (row is not None and not 1 <= row <= MAX_ROWS) or (col is not None and not 1 <= col <= MAX_COLS):
                 raise FormulaError("#REF!", "Move would place a reference outside the grid")
             if ref.kind == "column" and rows or ref.kind == "row" and cols:

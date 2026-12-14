@@ -338,6 +338,9 @@ private:
         const auto kind=type->currentData().toString();
         auto cmd=original["type"]==kind ? original : QJsonObject{};
         for (auto field:{"sheet","sheet_id","priority"}) cmd.remove(field);
+        // A retargeted formula is entered relative to the new first cell.
+        // Keep the old anchor for style-only edits of a clipped rule.
+        if (original.value("ranges")!=ranges) cmd.remove("anchor");
         if (original.contains("id")) cmd["id"]=original["id"];
         cmd["action"]="conditional_format_set";
         cmd["type"]=kind;
@@ -431,8 +434,9 @@ void MainWindow::editConditionalFormats() {
                 if (id.isEmpty()) { dialog->restore(tr("Resolve the current edit before saving.")); return; }
                 connect(this,&MainWindow::operationReceipt,dialog,[dialog,id](const QJsonObject &receipt){
                     if (receipt["operation_id"]!=id) return;
-                    if (receipt["outcome"]=="committed") dialog->deleteLater();
-                    else if (receipt["outcome"]!="unknown")
+                    if (receipt["outcome"]=="committed" || receipt["outcome"]=="unknown")
+                        dialog->deleteLater();
+                    else
                         dialog->restore(receipt["message"].toString(tr("Review the rule and try again.")));
                 });
             });

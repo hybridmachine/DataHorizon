@@ -14,6 +14,37 @@
 class ConditionalDesktop : public QObject {
     Q_OBJECT
 private slots:
+    void retargetFormulaRule() {
+        QTemporaryDir dir;
+        StartupOptions opts;
+        opts.automaticWorkbook=false;
+        opts.viewStatePath=dir.filePath("view.ini");
+        MainWindow w(opts);
+        QSignalSpy started(&w,&MainWindow::serviceReady),ready(&w,&MainWindow::workbookReady);
+        w.show();
+        QTRY_VERIFY_WITH_TIMEOUT(started.count(),15000);
+        w.openBook(dir.filePath("retarget.dhwb"),true);
+        QTRY_VERIFY_WITH_TIMEOUT(ready.count(),15000);
+        w.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",5},{"col",2},{"source","10"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),2,10000);
+        w.submit({{"action","conditional_format_set"},{"type","expression"},{"formula1","=A1>5"},
+                  {"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,10,1})}},{"style",QJsonObject{{"bold",true}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),3,10000);
+        w.findChild<QAction*>("conditionalFormatsAction")->trigger();
+        QTRY_VERIFY(w.findChild<QDialog*>("conditionalFormats"));
+        auto *dialog=w.findChild<QDialog*>("conditionalFormats");
+        dialog->findChild<QLineEdit*>("conditionalAreas")->setText("B5:B20");
+        dialog->findChild<QLineEdit*>("conditionalFirst")->setText("=B5>5");
+        QSignalSpy receipts(&w,&MainWindow::operationReceipt);
+        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),4,10000);
+        QVERIFY(receipts.count());
+        auto rule=receipts.last().first().toJsonObject()["conditional_format"].toObject();
+        QCOMPARE(rule["anchor"].toArray(),QJsonArray({5,2}));
+        QTRY_VERIFY(w.model()->effectiveStyle(w.model()->index(4,1))["bold"].toBool());
+        QTRY_VERIFY(!w.findChild<QDialog*>("conditionalFormats"));
+    }
+
     void displayTogether() {
         QTemporaryDir dir;
         StartupOptions opts;

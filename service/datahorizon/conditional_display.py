@@ -26,12 +26,29 @@ def numeric(value):
 
 
 def key(value):
-    if isinstance(value, FormulaError):
-        return ("error", value.code)
+    """Typed comparison order for nonblank, non-error scalars."""
     if isinstance(value, bool):
-        return ("boolean", value)
+        return (2, value)
     n = numeric(value)
-    return ("number", n) if n is not None else ("text", str(value).casefold())
+    if n is not None:
+        return (0, n)
+    if isinstance(value, str):
+        return (1, value.casefold())
+    return None
+
+
+def comparison_bound(operand, name, value_key):
+    try:
+        bound = operand(name)
+    except FormulaError as exc:
+        if exc.timeout or not exc.storable or exc.code == "#LIMIT!":
+            raise
+        return None
+    if bound is None:
+        # A reference to an empty cell takes the type of the other operand.
+        rank = value_key[0]
+        return (rank, (0, "", False)[rank])
+    return key(bound)
 
 
 def period_match(period, day, today):
@@ -122,10 +139,17 @@ def evaluate(rule, value, stats, operand, today):
     elif error or blank:
         return None
     elif t == "cellIs":
-        a,b = key(value),key(operand("formula1"))
+        a = key(value)
+        if a is None:
+            return None
+        b = comparison_bound(operand, "formula1", a)
+        if b is None:
+            return None
         op = rule["operator"]
         if op in ("between", "notBetween"):
-            c = key(operand("formula2"))
+            c = comparison_bound(operand, "formula2", a)
+            if c is None:
+                return None
             match = (min(b,c) <= a <= max(b,c)) == (op == "between")
         else:
             match = {"equal": a==b, "notEqual": a!=b, "greaterThan": a>b, "lessThan": a<b,
@@ -141,6 +165,10 @@ def evaluate(rule, value, stats, operand, today):
         if x is None:
             return None
         if t == "timePeriod":
+            # Reject numbers outside the 1900 date system before constructing
+            # a timedelta. They can still match other, non-date rules.
+            if not 0 <= x < 2958466 or 60 <= x < 61:
+                return None
             day = date(1899,12,30) + timedelta(days=math.floor(x)+(x < 60))
             match = period_match(rule["period"], day, today)
         elif stats is None:
@@ -327,7 +355,7 @@ def apply(book, response, sid, rows, c1, c2, styles, preview, deadline, cancel, 
                     reason = "pending"
                     if book.worker:
                         book.worker.ensure_running()
-                if reason in ("scan_limit","distinct_limit","time_limit","pending") and rule["type"] in cf.AGGREGATE:
+                if reason in ("scan_limit","distinct_limit","time_limit","pending","threshold_order") and rule["type"] in cf.AGGREGATE:
                     failures[rule["id"]] = reason
                 cell["conditional_format"] = {"rule_id": rule["id"], "reason": reason,
                                                "status": "pending" if reason=="pending" else "not_evaluated"}
