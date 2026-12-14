@@ -45,7 +45,7 @@ COLUMN, ROW, CELL, COVERED = q(T, "table-column"), q(T, "table-row"), q(T, "tabl
 COL_GROUPS = frozenset((q(T, "table-column-group"), q(T, "table-header-columns"), q(T, "table-columns")))
 ROW_GROUPS = frozenset((q(T, "table-row-group"), q(T, "table-header-rows"), q(T, "table-rows")))
 NAMED_RANGE, NAMED_EXPR, DATABASE_RANGE = q(T, "named-range"), q(T, "named-expression"), q(T, "database-range")
-RECORDS = STYLE_DEFINITION_TAGS | {q(T,"content-validation"), CELL, COVERED, NAMED_RANGE, NAMED_EXPR, DATABASE_RANGE}
+RECORDS = STYLE_DEFINITION_TAGS | {q(CALCEXT_NS,"conditional-format"),q(T,"content-validation"), CELL, COVERED, NAMED_RANGE, NAMED_EXPR, DATABASE_RANGE}
 SHEET_PATH = [DOCUMENT, BODY, SPREADSHEET, TABLE]
 MANIFEST, ENCRYPTION = "META-INF/manifest.xml", q(M, "encryption-data")
 
@@ -255,6 +255,7 @@ class _SheetReader:
         count = repeat(element, "number-columns-repeated", MAX_COL)
         col, self.col = self.col, self.col+count
         self.rules.span(element, self.row, col, self.repeats, count)
+        self.conditional.span(element,self.row,col,self.repeats,count)
         if self.geom_collector is not None and element.tag == CELL:
             rs = _repeats(element, "number-rows-spanned")
             cs = _repeats(element, "number-columns-spanned")
@@ -396,6 +397,8 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                 reader = _SheetReader(sink, context, progress, geom_collector, header_cols_by_row=header_cols,
                                       rules=OdsRules(definitions, name, sheet, merge_budget),
                                       sheet_pos=pos, wb_att_state=wb_att_state)
+                from .ods_conditional import Reader
+                reader.conditional = Reader(styles,name,sheet,merge_budget)
                 frames = SheetFrames(archive, pos, name, chart_parts, sheet)
                 pane_mode = panes_detail[name][0] if name in panes_detail else None
                 features = OdsSheetFeatures(layout, mapped, pane_mode, frames.charts,
@@ -411,6 +414,8 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
             continue
         tags.pop()
         stack.pop()
+        if reader is not None and item.tag==q(CALCEXT_NS,"conditional-format"):
+            reader.conditional.group(item)
         if item.tag == OBJECT and frames is not None and stack and stack[-1].tag == FRAME:
             # Read at the frame's first object: a frame outside a cell record no longer holds it once the frame ends.
             frame = stack[-1]
@@ -433,9 +438,10 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
             extra_feats = []
             if omitted_af_by_pos.get(pos): extra_feats.append(("auto_filter", omitted_af_by_pos[pos]))
             if omitted_tbl_by_pos.get(pos): extra_feats.append(("excel_tables", omitted_tbl_by_pos[pos]))
-            features.report(sheet, name, extra_feats)
             geom = geom_collector.finish()
             reader.rules.finish(geom)
+            reader.conditional.finish(geom,features)
+            features.report(sheet, name, extra_feats)
             if sheet_tables_list:
                 populate_ods_table_headers(sheet_tables_list, reader.header_cells)
                 geom["sheet_tables"] = sheet_tables_list
@@ -773,6 +779,11 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
     if sheet_named_el is not None:
         open_table()
         out.emit(_markup(sheet_named_el))
+    from .ods_conditional import elements
+    cf = elements(geom or {},context["styles"],name,context["names"],context["report"],visible_names,table_map)
+    if len(cf):
+        open_table()
+        out.emit(_markup(cf))
     out.emit("</table:table>" if table_opened else opening)
 
 

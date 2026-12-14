@@ -1057,7 +1057,7 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
     has_af = any(g.get("auto_filter") for g in (geometries or ()))
     has_names = bool(defined_names)
 
-    has_rules = any(g.get("data_validations") for g in geometries or ())
+    has_rules = any(g.get("conditional_formats") or g.get("data_validations") for g in geometries or ())
     if not (has_tables or has_af or has_names or has_rules):
         return {"names": 0, "tables": 0, "auto_filters": 0}
 
@@ -1353,8 +1353,8 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
         # A dropped imported name (including indirect dependencies) must never
         # resolve to an unrelated destination object.
         if names_left_out or tables_left_out:
-            require(not any((r[k] or "").startswith("=") for g in geometries
-                            for r in g.get("data_validations", ()) for k in ("formula1", "formula2")),
+            require(not any((r.get(k) or "").startswith("=") for g in geometries
+                            for r in [*g.get("data_validations", ()), *g.get("conditional_formats", ())] for k in ("formula1", "formula2")),
                     "LIMIT", "Cannot safely bind validation formulas when imported names or tables are omitted")
         # A source name may already have been dropped during preview. Never
         # bind a direct reference to an unrelated name in the destination.
@@ -1362,6 +1362,11 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
         destination_only.difference_update(imported_wb_idents)
         for sid, geom in zip(identities, geometries):
             forbidden = destination_only.difference(sheet_scoped_by_id.get(sid, ()))
+            if geom.get("conditional_formats"):
+                from . import conditional_formats as cf
+                formats = [cf.mapped(item, lambda src: _rewrite_formula_for_sheet(src,sid,forbidden=forbidden))
+                           for item in geom["conditional_formats"]]
+                cf.store(workbook,sid,formats)
             rules = []
             for raw in geom.get("data_validations", ()):
                 rule = dict(raw)

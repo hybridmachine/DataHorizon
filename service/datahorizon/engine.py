@@ -1105,6 +1105,10 @@ class Workbook(CellReader):
         if version < 15:
             self.db.execute("UPDATE dh_meta SET format_version=15")
 
+    def ensure_v16(self):
+        self.ensure_v15()
+        self.db.execute("UPDATE dh_meta SET format_version=16 WHERE format_version<16")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1268,7 +1272,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1281,7 +1285,7 @@ class Workbook(CellReader):
                 from .metadata import validate
                 row_limit = geometry.MAX_DH_OBJECTS_V15 if meta[0][0] >= 15 else geometry.MAX_DH_OBJECTS_V10 if meta[0][0] >= 10 else geometry.MAX_DH_OBJECTS_V3
                 byte_limit = geometry.MAX_DH_OBJECTS_BYTES_V15 if meta[0][0] >= 15 else geometry.MAX_DH_OBJECTS_BYTES
-                record_count=record_cells=chart_count=merge_count=val_count=total_object_bytes=0;chart_ids=set();val_ids=set()
+                record_count=record_cells=chart_count=merge_count=val_count=total_object_bytes=0;chart_ids=set();val_ids=set();cf_ids=set()
                 def _reject_constant(token):
                     raise ValueError(f"Non-standard JSON constant: {token}")
                 for count,(namespace,identifier,payload_type,raw_bytes,payload) in enumerate(db.execute(
@@ -1326,6 +1330,14 @@ class Workbook(CellReader):
                         from .sheet_tables import AUTO_FILTER_ID, validate_auto_filter
                         require(identifier==AUTO_FILTER_ID,"INVALID_FORMAT","Invalid AutoFilter identity",409)
                         validate_auto_filter(value)
+                    elif namespace=="conditional_formatting":
+                        from . import conditional_formats as cf
+                        require(meta[0][0]>=16 and identifier==cf.ID and raw_bytes<=cf.MAX_BYTES,
+                                "INVALID_FORMAT","Invalid conditional format metadata",409)
+                        try:
+                            cf.validate(value, cf_ids)
+                        except (EngineError, TypeError, ValueError) as error:
+                            raise EngineError("INVALID_FORMAT","Invalid conditional format rules",409) from error
                     elif namespace=="data_validation":
                         require(meta[0][0]>=15,"INVALID_FORMAT","Data validation requires native format 15",409)
                         from . import validations
@@ -2364,6 +2376,11 @@ class Workbook(CellReader):
     def _selection_catalog(self, sid, r1, c1, r2, c2):
         from . import validations
         result = self.native_catalog()
+        from . import conditional_formats as cf
+        omitted = sum(any(cf.intersect(box, (r1,c1,r2,c2)) for box in item["ranges"]) for item in cf.rules(self.db,sid))
+        if omitted:
+            result["omitted_conditional_formats"] = omitted
+            result["conditional_sheet"] = self.db.execute("SELECT name FROM sheets WHERE id=?", (sid,)).fetchone()[0]
         if validations.has_any_validations(self.db):
             count = sum(any(a <= r2 and b <= c2 and c >= r1 and d >= c1
                             for a,b,c,d in rule["ranges"]) for rule in validations.sheet_rules(self.db, sid))
@@ -2374,6 +2391,7 @@ class Workbook(CellReader):
 
     def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None, require_current=False, include_merges=False):
         require(args.get('calculation','fresh') in ('fresh','cached'),'INVALID_ARGUMENT','calculation must be fresh or cached')
+        from . import conditional_display, conditional_formats as cf
         preview=args.get("preview",False)
         require(type(preview) is bool, "INVALID_ARGUMENT", "preview must be boolean")
         if "rows" in args:
@@ -2401,7 +2419,12 @@ class Workbook(CellReader):
                 if "rows" in args
                 else [(b.sheet(sheet), r1, c1, r2, c2)]
             )
-            with wait_and_pin(self, scope, deadline=deadline, cancel_event=effective_cancel) as calc:
+            def read_scope(book):
+                rects = scope(book)
+                if native or include_merges:
+                    return rects
+                return conditional_display.scope(book, rects)
+            with wait_and_pin(self, read_scope, deadline=deadline, cancel_event=effective_cancel) as calc:
                 read_deadline = max(deadline, time.monotonic() + 2)
                 with sql_deadline(self.db, read_deadline, cancel_event=effective_cancel):
                     sid = self.sheet(sheet)
@@ -2424,6 +2447,7 @@ class Workbook(CellReader):
                             response["merges"] = geometry.relative_merges_in(self.db, sid, r1, c1, r2, c2)
                             from . import validations
                             response["clipboard_validations"] = validations.clipboard_rules(self.db, sid, r1, c1, r2, c2)
+                            response["clipboard_conditional_formats"] = cf.clipboard(self.db, sid, (r1,c1,r2,c2))
                     style_idx = sheet_styles_index(self.db, sid)
                     if style_idx:
                         vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
@@ -2548,6 +2572,9 @@ class Workbook(CellReader):
                                 needs_sort = True
                     if needs_sort:
                         cells.sort(key=lambda c: (c["row"], c["col"]))
+                    if not native and not include_merges:
+                        conditional_display.apply(self, response, sid, rows, c1, c2, style_idx, preview,
+                                                  read_deadline, effective_cancel, required=True)
                     if native:
                         response.update(self.native_catalog(charts=True, chart_sheet=sid))
                     return response
@@ -2564,14 +2591,17 @@ class Workbook(CellReader):
                     if "rows" in args
                     else [(target_sid, r1, c1, r2, c2)]
                 )
-                need_wait = not self._rects_resolved_locked(target_rects)
+                from .calculation_wait import scope_resolved_locked, prioritize_scope_locked
+                if not native and not include_merges:
+                    target_rects = conditional_display.scope(self, target_rects)
+                need_wait = not scope_resolved_locked(self, target_rects)
                 if need_wait:
-                    self._prioritize_target_rects_locked(target_rects)
+                    prioritize_scope_locked(self, target_rects)
             if need_wait:
                 def _fresh_ready():
                     with self.lock:
                         self.refresh(deadline=max(wait_deadline, time.monotonic() + 2))
-                        if self._rects_resolved_locked(target_rects):
+                        if scope_resolved_locked(self, target_rects):
                             return True
                         return self.worker.is_idle_for((self.state(), self.version))
                 self.worker.wait_until(_fresh_ready, wait_deadline, cancel_event=effective_cancel)
@@ -2612,6 +2642,7 @@ class Workbook(CellReader):
                             response["merges"] = geometry.relative_merges_in(self.db, sheet, r1, c1, r2, c2)
                             from . import validations
                             response["clipboard_validations"] = validations.clipboard_rules(self.db, sheet, r1, c1, r2, c2)
+                            response["clipboard_conditional_formats"] = cf.clipboard(self.db, sheet, (r1,c1,r2,c2))
                     style_idx = sheet_styles_index(self.db, sheet)
                     if style_idx:
                         vp_styles = style_idx.slice_for_range(r1, c1, r2, c2, rows=rows if "rows" in args else None)
@@ -2773,6 +2804,8 @@ class Workbook(CellReader):
                                 needs_sort = True
                     if needs_sort:
                         cells.sort(key=lambda c: (c["row"], c["col"]))
+                    if not native and not include_merges:
+                        conditional_display.apply(self, response, sheet, rows, c1, c2, style_idx, preview, deadline, effective_cancel)
                     # Register visible range only when this cached read actually encountered pending cells.
                     if is_cached and had_pending and self.worker is not None:
                         if "rows" in args:
@@ -3282,6 +3315,9 @@ class Workbook(CellReader):
             if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone() is not None:
                 present.add("attachment")
             if validations.has_any_validations(self.db):present.add("data_validation")
+            from . import conditional_formats as cf
+            if cf.enabled(self.db) and self.db.execute("SELECT 1 FROM dh_objects WHERE namespace='conditional_formatting' LIMIT 1").fetchone():
+                present.add("conditional_formatting")
             if present:
                 labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
                     ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells"),
@@ -3523,6 +3559,13 @@ class Workbook(CellReader):
                     if not after_is_text or not before_is_text or before_typed["value"] != after_typed["value"]:
                         if attachments.store(self, sheet, row, col, "rich_text", None, check_budget=False):
                             rich_text_cleared += 1
+        if attachment_mode == "edit":
+            from . import conditional_formats as cf
+            cleared = [coord for edit, coord in zip(edits, coords)
+                       if edit.get("clear") or ("source" not in edit and not edit.get("clear_input")
+                           and edit.get("replace_style") and edit.get("style")=={})]
+            if cleared:
+                cf.clear(self, sheet, cleared)
         if clear_all_coords:
             validations.clear_cells(self, sheet, clear_all_coords)
         return rich_text_cleared
@@ -3751,7 +3794,7 @@ class Workbook(CellReader):
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
-                from . import attachments, geometry, relational, validations
+                from . import attachments, geometry, relational, validations, conditional_formats as cf
                 sheet_structural = isinstance(kind, str) and kind in (
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
@@ -3798,11 +3841,20 @@ class Workbook(CellReader):
                     reference_report=geometry.mutate(self,request)
                 elif kind in attachments.ACTIONS:
                     reference_report=attachments.mutate(self,request)
+                elif kind in cf.ACTIONS:
+                    reference_report=cf.mutate(self,request)
                 elif kind in validations.ACTIONS:
                     reference_report=validations.mutate(self,request)
                 elif kind == "sheet_styles_set":
                     from . import styles as sheet_styles_mod
                     reference_report=sheet_styles_mod.mutate(self,request)
+                    if request.get("replace_style") and not request.get("style"):
+                        sid = self.sheet(request.get("sheet","Sheet1"))
+                        items = cf.rules(self.db,sid)
+                        if items:
+                            boxes = [[a,1,b,MAX_COLS] if request["axis"]=="row" else [1,a,MAX_ROWS,b]
+                                     for a,b in request["ranges"]]
+                            cf.store(self,sid,validations._carve_from_rules(items,boxes))
                 elif kind in ("sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear"):
                     from . import sheet_tables
                     reference_report=sheet_tables.mutate(self,request)
@@ -3941,6 +3993,12 @@ class Workbook(CellReader):
                             reference_report["rich_text_cleared"] = rt_cleared
                     if mode == "all" and att_targets:
                         self._apply_paste_attachments(sheet, att_targets)
+                    if "clipboard_conditional_formats" in request:
+                        require(mode in ("all","formats") and not record_projection and not request.get("list_values")
+                                and paste_width and all(len(r)==paste_width for r in rows),
+                                "INVALID_ARGUMENT","Conditional formats require rectangular paste")
+                        cf.paste(self, sheet, [start_row,start_col,start_row+len(rows)-1,start_col+paste_width-1],
+                                 request["clipboard_conditional_formats"], (origin_row,origin_col))
                     if "clipboard_validations" in request:
                         require("validations" not in request and mode == "all" and not record_projection
                                 and not request.get("list_values") and "origin_row" in request and "origin_col" in request
@@ -4049,6 +4107,7 @@ class Workbook(CellReader):
                         if wrote_att:
                             attachments.check_bounds(self.db, sheet)
                     validations.fill_range(self, sheet, r1, c1, r2, c2, mode)
+                    cf.fill(self, sheet, r1, c1, r2, c2, mode)
                 elif kind == "move":
                     require(request.get("mode", "all") == "all", "UNSUPPORTED_PASTE_MODE", "Cut supports full paste only; use Copy for special paste")
                     r1, c1, r2, c2 = rectangle(request)
@@ -4119,6 +4178,9 @@ class Workbook(CellReader):
                             need_v12=ns==SHEET_STYLES_NAMESPACE and sheet_styles_needs_v12(wanted)
                             need_v11=ns==SHEET_STYLES_NAMESPACE and wanted is not None
                             need_v10=ns in (geometry.MERGE_NAMESPACE,geometry.SHEET_PROPS_NAMESPACE) or (ns=='presentation' and presentation_needs_v10(wanted))
+                            if ns == cf.NAMESPACE:
+                                cf.store(self, sid, wanted["rules"] if wanted else [])
+                                continue
                             geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12,require_v13=need_v13,require_v15=need_v15)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
@@ -4318,9 +4380,9 @@ class Workbook(CellReader):
                     and not emptied_distrust
                 )
                 validation_only = (
-                    (bool(self.changes) or kind in validations.ACTIONS)
+                    (bool(self.changes) or kind in validations.ACTIONS or kind in cf.ACTIONS)
                     and all(
-                        key[0] == "dh_object" and key[1] == validations.NAMESPACE
+                        key[0] == "dh_object" and key[1] in (validations.NAMESPACE,cf.NAMESPACE)
                         for key in self.changes
                     )
                     and not structural
@@ -4524,6 +4586,8 @@ class Workbook(CellReader):
             geometry.apply_move_merges(self,sheet,moving_merges,staying_merges,dr,dc)
             from . import validations
             validations.move_range(self, sheet, rectangle, dest_row, dest_col)
+            from . import conditional_formats as cf
+            cf.move(self, sheet, rectangle, dest_row, dest_col)
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):
@@ -4634,6 +4698,8 @@ class Workbook(CellReader):
             names_mod.rename_sheet(self, target, old_name, new_name)
             attachments.rewrite_location_rename(self, old_name, new_name)
             validations.rename_sheet(self, target, old_name, new_name)
+            from . import conditional_formats as cf
+            cf.rename(self, target, old_name, new_name)
         return unmaintained_report(marked)
 
     def change_structure(self, request):

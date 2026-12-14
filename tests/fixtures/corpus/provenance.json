@@ -154,9 +154,7 @@
     "saved_on": "2026-11-11",
     "sha256": "3512b7f4bf3d261ec699725a20adc40142b94f9714e3c1d2a2aa2cd3a81fd73c",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
-    "unsupported_features": [
-      "conditional_formatting"
-    ]
+    "unsupported_features": []
   },
   {
     "exercises": [
@@ -483,5 +481,35 @@
     "sha256": "35cde47df59985a1943759f28b31b8c578a2482acfe066a6063635e651f1a3a1",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
     "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "threshold and color scale"
+    ],
+    "file": "tests/fixtures/corpus/conditional-formatting.ods",
+    "format": "ods",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-13",
+    "sha256": "7fccc66008a283c42a6dc72a3f50fe57ad7379a99a33d38f086771ad596ea42e",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "unsupported conditional icon set"
+    ],
+    "file": "tests/fixtures/corpus/conditional-unsupported.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-13",
+    "sha256": "803cea6dc3f6556230ef046873c50a6f72c0c3907dbc552dc54a679e0bd7a92c",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": [
+      "conditional_formatting"
+    ]
   }
 ]

@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 7  # Sheet geometry now includes v15 validation rules
+VERSION = 8  # Ordered conditional formats participate in reviewed sheet geometry
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.

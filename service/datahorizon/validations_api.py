@@ -781,7 +781,7 @@ def _audit_scope(book, sheet, rect, rule_id, after_key):
     return rects
 
 
-def read_validations(book, body):
+def read_validations(book, body, *, listing=validations._list_rules_pinned):
     """Handle POST /v1/workbooks/{id}/validations."""
     _check_keys(body, _READ_ALLOWED, "validations")
     expected = _require_expected_state(body)
@@ -808,11 +808,11 @@ def read_validations(book, body):
             require(
                 expected == book.state(),
                 "STALE_STATE",
-                "Refresh data validations before continuing",
+                "Refresh rules before continuing",
                 409,
             )
             with sql_deadline(book.db, deadline):
-                return validations._list_rules_pinned(
+                return listing(
                     book, sheet=sheet, row=row, col=col, rect=rect, deadline=deadline
                 )
         finally:
@@ -836,7 +836,7 @@ def read_choices(book, body, *, cancel_event=None):
         deadline=deadline,
         expected_state=expected,
         cancel_event=cancel_event,
-        stale_message="Refresh data validations before continuing",
+        stale_message="Refresh rules before continuing",
     ):
         read_deadline = max(deadline, time.monotonic() + 2.0)
         with sql_deadline(book.db, read_deadline, cancel_event=cancel_event):
@@ -870,9 +870,12 @@ def read_audit(book, body, *, cancel_event=None):
         deadline=deadline,
         expected_state=expected,
         cancel_event=cancel_event,
-        stale_message="Refresh data validations before continuing",
+        stale_message="Refresh rules before continuing",
     ):
-        read_deadline = max(deadline, time.monotonic() + 2.0)
+        # Stop at a resumable cursor before the HTTP budget expires. Leave
+        # headroom for serialization, scheduling and delivery even under load.
+        pinned = time.monotonic()
+        read_deadline = min(pinned + 1.75, max(pinned + 0.05, deadline - 0.25))
         with sql_deadline(book.db, read_deadline + 0.5, cancel_event=cancel_event):
             return validations._audit_workbook_pinned(
                 book,

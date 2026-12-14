@@ -635,10 +635,21 @@ void paintCellContent(QPainter *painter,
             paintedTableFill = true;
         }
     }
+    const auto visuals=item.value("conditional_visuals").toObject();
+    const auto bar=visuals["data_bar"].toObject(), icon=visuals["icon"].toObject();
+    if (!bar.isEmpty()) {
+        QRectF bounds=QRectF(option.rect).adjusted(2,3,-2,-3);
+        const qreal origin=bar["zero"].toDouble(), end=bar["end"].toDouble();
+        QColor tint(bar["color"].toString());
+        tint.setAlpha(150);
+        painter->fillRect(QRectF(bounds.left()+qMin(origin,end)*bounds.width(),bounds.top(),
+                                 qAbs(origin-end)*bounds.width(),bounds.height()),tint);
+        if (!bar["show_value"].toBool(true)) text.clear();
+    }
     bool lightSelectedSurface = false;
     if (selected) {
         QColor hi = option.palette.color(QPalette::Highlight);
-        const bool translucent = paintedExplicitFill || paintedTableFill;
+        const bool translucent = paintedExplicitFill || paintedTableFill || !bar.isEmpty();
         hi.setAlpha(translucent ? 105 : 220);
         painter->fillRect(option.rect, hi);
         const qreal a = hi.alphaF();
@@ -686,6 +697,33 @@ void paintCellContent(QPainter *painter,
     // 2. Center across selection (cross-column centering over contiguous empty center_across cells)
     const qreal rightPad = tableCue.hasFilterChevron ? 20.0 : 4.0;
     QRectF drawRect = QRectF(option.rect).adjusted(4.0, 2.0, -rightPad, -2.0);
+    if (!icon.isEmpty()) {
+        painter->save();
+        const QString set=icon["set"].toString();
+        const int level=icon["index"].toInt(), count=qMax(3,set.left(1).toInt());
+        const qreal strength=qreal(level)/(count-1);
+        const qreal side=qMax(0.0,qMin(16.0,qMin(drawRect.height(),drawRect.width())));
+        const QRectF box(drawRect.left(),drawRect.center().y()-side/2,side,side);
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(surfaceColor.lightness()>128?Qt::black:Qt::white,0.7));
+        painter->setBrush(QColor::fromHsvF(strength/3,0.8,0.86));
+        if(set.contains("Arrows")) {
+            painter->translate(box.center());
+            painter->rotate(180*(1-strength));
+            painter->scale(side,side);
+            painter->setPen(Qt::NoPen);
+            painter->drawPolygon(QPolygonF{{0,-.48},{.45,0},{.17,0},{.17,.44},{-.17,.44},{-.17,0},{-.45,0}});
+        } else if(set.contains("Flags")) {
+            painter->drawLine(box.topLeft(),box.bottomLeft());
+            painter->drawRect(box.adjusted(0,0,-1,-side*.4));
+        } else {
+            painter->drawEllipse(box.adjusted(1,1,-1,-1));
+            if(set.contains("Symbols")) painter->drawText(box,Qt::AlignCenter,QStringList{"×","!","✓"}.value(level));
+        }
+        painter->restore();
+        drawRect.adjust(side+3,0,0,0);
+        if (!icon["show_value"].toBool(true)) text.clear();
+    }
     bool centerAcrossSpan = false;
     if (style.value(QStringLiteral("align")).toString() == QLatin1String("center_across")
         && model && !model->projected() && view && index.isValid()) {

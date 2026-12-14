@@ -1608,7 +1608,8 @@ def _audit_workbook_pinned(
         if has_more:
             break
 
-    if has_more and last_cursor is None:
+    if has_more and (last_cursor is None or (after_key is not None and
+            (last_cursor["sheet_id"], last_cursor["row"], last_cursor["col"]) == after_key)):
         if truncated_reason == "time_limit":
             raise EngineError("TIMEOUT", "Validation audit exceeded its time budget")
         if truncated_reason == "byte_limit":

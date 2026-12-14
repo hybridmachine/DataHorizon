@@ -658,6 +658,7 @@ private:
     void fetchValidations();
     void updateValidationCue();
     void editValidation();
+    void editConditionalFormats();
     void validationChoices();
     void validationReceipt(const QJsonObject &result);
     void cancelAudit();

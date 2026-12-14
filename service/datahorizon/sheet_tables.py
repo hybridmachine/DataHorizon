@@ -826,6 +826,9 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
     if version >= 15:
         from . import validations
         validations.rewrite_table_refs(book, old_name, new_name, col_renames)
+        from . import conditional_formats as cf
+        cf.transform_all(book, lambda sid,name,item: [cf.mapped(item,lambda src:
+                         rewrite_structured_refs(src,old_name,new_name,col_renames))])
 
 
 def mutate(book, request):

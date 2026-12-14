@@ -22,6 +22,9 @@ This build reads and writes native format versions 1 through {{format_version}}.
 | **11** | More cell styles (font sizes, underline and strike styles, pattern and gradient fills, 13 border line styles, per-edge border colors, diagonals, rotation, indent, shrink-to-fit) and default styles for whole rows and columns |
 | **12** | Custom Excel number formats |
 | **13** | Error values as cell inputs, extended defined names (sheet-scoped, expression, and `LAMBDA` names), Excel sheet tables with structured references, and AutoFilter |
+| **14** | Cell hyperlinks, comment threads and rich text |
+| **15** | Data validation |
+| **16** | Conditional formatting |
 
 ## Limits
 
@@ -94,13 +97,13 @@ A running service reports its limits and supported features at `GET /v1/capabili
 
 [Data Validation](@root/guide/spreadsheets/data-validation.html) supports up to 1,024 rules per sheet, 8,192 per workbook, 256 rectangles per rule and 512 KiB of encoded rules per sheet. Each operand allows 8,192 characters, a title 64 and a message 1,024. Use whole-workbook XLSX or ODS transfer to preserve rules. Review the conversion report for omitted or changed settings.
 
+[Conditional Formatting](@root/guide/spreadsheets/conditional-formatting.html) supports 1,024 rules and 512 KiB per sheet, 8,192 rules per workbook, 256 areas per rule, 32 overlapping rules per cell and up to 10,000 cells of new statistics per read. Rules that exceed evaluation limits show a diagnostic.
+
 ### Not supported
 
 These features are not available in this preview:
 
 - **Printing and page setup** (print areas, headers and footers, page breaks, print preview). Export to XLSX or ODS and print from another application.
-- Cell comments and notes, and hyperlinks.
-- Conditional formatting. The Conversion Report lists uses in imported files.
 - Legacy array (CSE) formulas and Microsoft 365 dynamic-array metadata in XLSX interchange.
 - Custom Python worksheet functions (UDFs).
 - Writing data with SQL through DataHorizon (`INSERT`, `UPDATE`, `DELETE`); managed SQL is read-only. [Direct SQLite access](@root/guide/interop/direct-sqlite-access.html) can write, without DataHorizon's rules.

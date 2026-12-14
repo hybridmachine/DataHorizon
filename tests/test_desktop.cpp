@@ -312,6 +312,8 @@ public:
     QString closeFailure, closedHandle;
     int mutations = 0, opens = 0, closes = 0, metadataReads = 0;
     // The next failCharts chart catalog reads fail with chartFailure as code.
+    int staleAudits = 0, auditRequests = 0;
+    bool loseMutation = false;
     int failCharts = 0, chartReads = 0; QString chartFailure = "UNAVAILABLE";
     DelayedCloseProxy(const QJsonObject &service) : m_upstream(this) {
         m_upstream.configure(service["url"].toString(),service["token"].toString());
@@ -330,6 +332,10 @@ public:
                 if(path=="/v1/open") ++opens;
                 if(path.endsWith("/operations")) ++mutations;
                 if(metadata) ++metadataReads;
+                if(path.endsWith("/validations/audit")) {
+                    ++auditRequests;
+                    if(staleAudits>0) { --staleAudits; send({socket,{},"Stale audit","STALE_STATE"}); return; }
+                }
                 if(path.endsWith("/charts")) {
                     ++chartReads;
                     if(failCharts>0){--failCharts;send({socket,{},chartFailure=="STALE_STATE"?"Refresh charts before inspection":"Chart catalog unavailable",chartFailure});return;}
@@ -346,6 +352,12 @@ public:
                 m_upstream.request(path,QJsonDocument::fromJson(request.mid(end+4)).object(),
                     [this,guarded,path,metadata](QJsonObject result,QString error) {
                         if(!guarded) return;
+                        if(loseMutation && path.endsWith("/operations") && result["outcome"]=="committed") {
+                            // A syntactically incomplete response after commit must force receipt lookup.
+                            guarded->write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{");
+                            guarded->disconnectFromHost();
+                            return;
+                        }
                         Pending response{guarded,result,error};
                         if(path.endsWith("/close") && error.isEmpty() && result["closed"].toBool()) closeReply=response;
                         else if(path=="/v1/open" && holdOpen) openReply=response;
@@ -1607,6 +1619,60 @@ private slots:
         QTest::newRow("newer-metadata") << QString("metadata");
         QTest::newRow("pending-range") << QString("range");
     }
+    void validationStaleRetryAndLostWarning() {
+        QTemporaryDir temp;
+        QJsonObject service;
+        StartupOptions ownerOptions;
+        ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions);
+        observeOwnedServiceStartup(owner,service);
+        QSignalSpy started(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(),1,10000);
+        DelayedCloseProxy proxy(service);
+        QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options;
+        options.automaticWorkbook=false;
+        options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString();
+        options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow w(options);
+        w.show();
+        QSignalSpy ready(&w,&MainWindow::serviceReady), opened(&w,&MainWindow::workbookReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        w.openBook(temp.filePath("warning.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        w.submit({{"action","validation_set"},{"type","whole"},{"operator","greater_than"},
+                  {"formula1","0"},{"error_style","warning"},{"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,3,1})}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        auto *circle=w.findChild<QAction*>("circleInvalidDataAction");
+        QTRY_VERIFY(circle && circle->isEnabled());
+        proxy.staleAudits=2;
+        circle->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(proxy.auditRequests,2,10000);
+        auto *timer=w.findChild<QTimer*>("validationAuditTimer");
+        QVERIFY(timer);
+        QTRY_VERIFY(!timer->isActive());
+        QVERIFY(QMetaObject::invokeMethod(timer,"timeout"));
+        QTest::qWait(100);
+        QCOMPARE(proxy.auditRequests,2);
+        QVERIFY(w.model()->validations.circles.isEmpty());
+        proxy.loseMutation=true;
+        auto write=[&](QString source){
+            return w.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source",source}}}}});
+        };
+        QVERIFY(!write("-5").isEmpty());
+        auto *lookup=w.findChild<QAction*>("reconcileAction");
+        QTRY_VERIFY(lookup && lookup->isEnabled());
+        proxy.loseMutation=false;
+        lookup->trigger();
+        QTRY_VERIFY(w.findChild<QPushButton*>("undoValidationWarning"));
+        QTRY_COMPARE(w.model()->index(0,0).data().toString(),QString("-5"));
+        QVERIFY(!write("5").isEmpty());
+        QTRY_COMPARE(w.model()->index(0,0).data().toString(),QString("5"));
+        QTRY_VERIFY(!w.findChild<QPushButton*>("undoValidationWarning"));
+        QCOMPARE(proxy.mutations,3);
+    }
+
     void attachedHandleReleaseKeepsInteractionLocked() {
         QFETCH(QString,pendingRead);
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;

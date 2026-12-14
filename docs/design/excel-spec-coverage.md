@@ -56,7 +56,7 @@ by this check (listed at the end of plan section 14).
 | `customSheetViews` | §18.3.1.27 | Named custom views | reported | `custom_views` | **Call** NG (view state) |
 | `mergeCells` / `mergeCell` | §18.3.1.55 | Merged ranges | **imported/exported** natively (`dh_objects(merges, ranges)`); invalid, overlapping, or over-cap ranges reported | `sheet.geometry` `invalid_merge_range`, `overlapping_merge_range`, `merges_limit_exceeded` (only when invalid/over cap) | 2 (**implemented**) |
 | `phoneticPr` | §18.4.3 | Settings for phonetic guides | no content (the guides themselves are reported) | — | — |
-| `conditionalFormatting` / `cfRule` | §18.3.1.18 | Conditional format rules | reported per rule | `conditional_formatting` | 7 |
+| `conditionalFormatting` / `cfRule` | §18.3.1.18 | Conditional format rules | live supported rules, losses reported per rule | `conditional_formatting` | 7 |
 | `dataValidations` / `dataValidation` | §18.3.1.33 | Validation rules | imported and exported for whole workbooks, including relative rules and list sources | `sheet.data_validation` for loss, `data_validation` for selections | 6 |
 | `hyperlinks` / `hyperlink` | §18.3.1.48 | Links on cells | **imported/exported** onto native `dh_cell_attachments(kind='hyperlink')` (`url`, `mailto`, internal `location`, stored-only `file`/UNC, `display`, `tooltip`); unsafe schemes, malformed refs, or over-cap links omitted and reported | `sheet.hyperlink` (`omitted`, only for unsafe/invalid/over-cap links); `sheet.feature` `hyperlinks` (only when unimported) | 5 (**implemented**) |
 | `printOptions` | §18.3.1.70 | Print gridlines, headings, centring | reported when any is on | `page_setup` | NG print setup |
@@ -77,7 +77,7 @@ by this check (listed at the end of plan section 14).
 | `controls` | §18.3.1.21 | Embedded ActiveX and form controls | reported per control | `form_controls` | NG (code-bearing) |
 | `webPublishItems` | §18.3.1.98 | Web publishing items | reported | `web_publish` | **Call** NG (deprecated feature) |
 | `tableParts` / `tablePart` | §18.3.1.95 | Excel tables on the sheet (`xl/tables`) | **imported/exported** onto native `dh_objects(sheet_table, <id>)` with columns, headers/totals, style options, AutoFilter, and ECMA-376 structured references | `sheet.feature` `excel_tables` (only for invalid/over-cap tables) | 8a (**implemented**) |
-| `extLst` | §18.2.10 | Later-version data: x14 sparklines, conditional formats, validations, slicers | x14 validation rules imported and exported, equivalent fallback twins deduplicated. Other named items reported per item and unknown extensions once | `sparklines`, `conditional_formatting`, `data_validation`, `slicers`, `protected_ranges`, `ignored_errors`, `extensions` | 7, 6 (x14 rules); NG (sparklines, slicers) |
+| `extLst` | §18.2.10 | Later-version data: x14 sparklines, conditional formats, validations, slicers | x14 validation rules imported and exported, equivalent fallback twins deduplicated. Conditional format fallbacks paired by ID. Other named items reported per item and unknown extensions once | `sparklines`, `conditional_formatting`, `data_validation`, `slicers`, `protected_ranges`, `ignored_errors`, `extensions` | 7, 6 (x14 rules); NG (sparklines, slicers) |
 | foreign elements (`mc:AlternateContent`) | Part 3 | Markup-compatibility wrappers, usually around controls | reported | `extensions` | NG |
 
 ## Workbook (`workbook`), children in schema order
@@ -149,7 +149,7 @@ by this check (listed at the end of plan section 14).
 | `alignment` | §18.8.1 | Horizontal, vertical, wrap, rotation, indent, shrink | **imported/exported** (all 7 horizontal alignments incl. `center_across`, 5 vertical alignments, wrap, indent 0–250, rotation -90..90°, stacked vertical text `255`, shrink-to-fit); `readingOrder` reported | `style.alignment` (only for RTL / unsupported attributes) | 3 (**implemented**) |
 | `protection` | §18.8.33 | Cell locked and hidden flags | no content while sheet protection is not kept (protection itself is reported) | — | NG protection |
 | `cellStyles` / `cellStyle` | §18.8.8, *§18.8.7* | Style names | flattened via `cellStyleXfs` onto cells (named style catalog itself is a non-goal) | — | 3 (**implemented**, flattened) |
-| `dxfs` / `dxf` | §18.8.15, *§18.8.14* | Formats used by conditional formats and tables | reported through the rules that use them | `conditional_formatting` | 7 |
+| `dxfs` / `dxf` | §18.8.15, *§18.8.14* | Formats used by conditional formats and tables | supported differential styles resolved and deduplicated separately | `conditional_formatting` | 7 |
 | `tableStyles` / `tableStyle` | §18.8.42, *§18.8.40* | Table styles | table style name & stripe/column flags preserved on `sheet_table.style`; custom user `tableStyle` DXF definitions remain a non-goal | — | 8a (**implemented**, metadata & stripes) |
 | `colors` (indexed palette, MRU) | §18.8.11 | Custom indexed palette | **imported** (`<indexedColors>` overrides and standard/system indexed palette resolved via `xlsx_colors.py`) | — | 3 (**implemented**) |
 | theme colours (`theme`, `tint` on colours) | *§20.1* (DrawingML theme) | Colours from the theme part | **imported** (resolved onto native RGB via `xlsx_colors.py` using `xl/theme/theme*.xml` and ECMA-376 tint formula) | — | 3 (**implemented**) |
@@ -220,8 +220,8 @@ or omissions (multiple links in one cell, unsafe hyperlink schemes, rich text
 inside annotations, multi-entry comment flattening on export, over-cap items)
 under `sheet.hyperlink`, `sheet.comment`, and `sheet.rich_text`, invalid tab colours as
 `sheet.feature` `tab_colour`, and unreadable `settings.xml` as
-`workbook.feature` `view_settings_unreadable`. ODS content validations transfer with supported conditions and repeated blank spans. See the [compatibility contract](compatibility-v0.md#data-validation-in-native-format-15). Remaining omissions include row and column groups (`outline`), missing or selection-only rules (`data_validation`), LibreOffice conditional formats or, without them, cell styles
-with `style:map` conditions (`conditional_formatting`), unsupported database-range
+`workbook.feature` `view_settings_unreadable`. ODS content validations transfer with supported conditions and repeated blank spans. See the [compatibility contract](compatibility-v0.md#data-validation-in-native-format-15). Remaining omissions include row and column groups (`outline`), missing or selection-only rules (`data_validation`), unsupported LibreOffice conditional formats or unsupported fallback
+`style:map` conditions (`conditional_formatting`), unsupported database-range
 filter predicates (`auto_filter`), protected tables (`sheet_protection`), print ranges
 (`page_setup`), shapes and frames (`drawings`), scenarios, form controls, split
 panes (`split_panes`); and for the workbook: colliding/invalid named expressions

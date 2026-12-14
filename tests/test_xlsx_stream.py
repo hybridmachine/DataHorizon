@@ -144,11 +144,13 @@ class StreamingReaderTests(unittest.TestCase):
             # Independent previews mint independent native UUIDs. All other
             # normalized fields, including rule order, must match exactly.
             from uuid import UUID
-            if "data_validations" not in geom:
-                return geom
-            rules = geom["data_validations"]
-            self.assertEqual(len({UUID(rule["id"]) for rule in rules}), len(rules))
-            return {**geom, "data_validations": [dict(rule, id=None) for rule in rules]}
+            result = dict(geom)
+            for key in ("data_validations", "conditional_formats"):
+                if key in geom:
+                    rules = geom[key]
+                    self.assertEqual(len({UUID(rule["id"]) for rule in rules}), len(rules))
+                    result[key] = [dict(rule, id=None) for rule in rules]
+            return result
         self.assertEqual([semantic_geometry(sink.geometries.get(i, {})) for i in range(len(sink.sheets))],
                          [semantic_geometry(s.get("geometry", {})) for s in tree["workbook_sheets"]])
         self.assertEqual(report.entries(), tree["report_entries"])

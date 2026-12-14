@@ -120,20 +120,27 @@ def inspect_inputs(book):
                     def _reject_val_constant(token):
                         raise ValueError(f"Non-standard JSON constant: {token}")
                     seen_val_ids=set()
+                    cf_ids=set()
+                    from . import conditional_formats as cf
                     total_val_rules=0
                     val_rows=book.db.execute(
-                        "SELECT s.name,o.id,o.payload FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
-                        "WHERE o.namespace=? ORDER BY o.sheet_id,o.id",
-                        (validations.NAMESPACE,),
+                        "SELECT s.name,o.id,o.payload,o.namespace FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
+                        "WHERE o.namespace IN (?,?) ORDER BY o.sheet_id,o.id",
+                        (validations.NAMESPACE,cf.NAMESPACE),
                     )
-                    for name,obj_id,payload in val_rows:
+                    for name,obj_id,payload,namespace in val_rows:
                         require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
                         size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (obj_id,payload))
                         if result["checked_bytes"]+size>INSPECTION_BYTES:
                             result.update(complete=False,stop_reason="byte_limit"); break
                         result["checked_bytes"]+=size
-                        location={"sheet":name,"object_id":obj_id,"namespace":validations.NAMESPACE}
+                        location={"sheet":name,"object_id":obj_id,"namespace":namespace}
                         try:
+                            if namespace==cf.NAMESPACE:
+                                require(format_version>=16 and obj_id==cf.ID and isinstance(payload,str)
+                                        and len(payload.encode())<=cf.MAX_BYTES,"INVALID_FORMAT","Invalid conditional formats",409)
+                                cf.validate(json.loads(payload,parse_constant=_reject_val_constant),cf_ids)
+                                continue
                             require(obj_id==validations.OBJECT_ID,"INVALID_FORMAT","Invalid data validation identity",409)
                             require(isinstance(payload,str) and len(payload.encode())<=validations.MAX_PAYLOAD_BYTES,
                                     "INVALID_FORMAT","Data validation payload exceeds 512 KiB",409)
