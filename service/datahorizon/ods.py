@@ -641,6 +641,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         geom_collector=None
         if import_geometry:
             from .ods_validations import OdsRules
+            from .ods_conditional import Reader
+            conditional = Reader(styles,sheet_label,conversions,merge_budget)
             rules = OdsRules(workbook_context["validations"], sheet_label, conversions, merge_budget)
             from .geometry_interchange import OdsSheetGeometryCollector, resolve_workbook_visibilities
             raw_states=["hidden" if s.get(q(T,"style-name")) in layout.hidden_tables else "visible" for s in sheets]
@@ -676,6 +678,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
                 count=repeat(cell,"number-columns-repeated",16384)
                 if import_geometry:
                     rules.span(cell, row, col, row_count, count)
+                    conditional.span(cell,row,col,row_count,count)
                 processed+=1; checkpoint(processed,"Reading ODS cells")
                 if geom_collector is not None and cell.tag==q(T,"table-cell"):
                     rs=_repeats(cell,"number-rows-spanned"); cs=_repeats(cell,"number-columns-spanned")
@@ -780,10 +783,13 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
             if om_tbl: extra_feats.append(("excel_tables",om_tbl))
         else:
             extra_feats=workbook_features.sheet_extra(sheet_label)
-        sheet_features.report(conversions,sheet_label,extra_feats)
         geom=geom_collector.finish() if geom_collector is not None else {}
         if import_geometry:
             rules.finish(geom)
+            for group in sheets[selected-1].iter(q(CALCEXT_NS,"conditional-format")):
+                conditional.group(group)
+            conditional.finish(geom,sheet_features)
+        sheet_features.report(conversions,sheet_label,extra_feats)
         if import_geometry and workbook_context is not None:
             if sheet_tables_list:
                 populate_ods_table_headers(sheet_tables_list,header_cells)
@@ -1111,6 +1117,9 @@ def ods_export(snapshot,request):
     from .export_charts import fit, snapshot_charts
     from .ods_charts import chart_document
     found=ConversionReport()
+    if snapshot.get("omitted_conditional_formats"):
+        found.add("sheet.feature", "omitted", "conditional_formatting", sheet=snapshot["conditional_sheet"],
+                  count=snapshot["omitted_conditional_formats"])
     if snapshot.get("omitted_validations"):
         found.add("sheet.feature", "omitted", "data_validation", sheet=snapshot["validation_sheet"],
                   count=snapshot["omitted_validations"])
@@ -1257,6 +1266,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                 convert_formula=lambda f,vn=vis_names,sn=sheet["name"]:native_to_ods(f,None,names,defined_names=vn,sheet_tables=table_admission_map,current_sheet=sn,report=conversions),
             )
             if sh_ne is not None: table.append(sh_ne)
+            from .ods_conditional import elements
+            cf = elements(geom,style_table,sheet["name"],names,conversions,vis_names,table_admission_map)
+            if len(cf): table.append(cf)
     if whole:
         wb_ne=ods_named_expressions_element(
             defined_names,names,scope_sheet=None,

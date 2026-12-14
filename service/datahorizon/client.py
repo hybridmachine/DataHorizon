@@ -608,6 +608,24 @@ class WorkbookClient:
             raise ValueError('clear_rich_text rectangular range requires both r2 and c2')
         return self.apply('rich_text_clear',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
 
+    def conditional_formats(self,sheet=None,*,row=None,col=None,r1=None,c1=None,r2=None,c2=None):
+        """List ordered conditional formats for the current state."""
+        self._ensure_open()
+        body = dict(sheet=sheet,row=row,col=col,r1=r1,c1=c1,r2=r2,c2=c2,expected_state=self.state)
+        return self.client.request(self.base+'/conditional-formats',{k:v for k,v in body.items() if v is not None})
+
+    def set_conditional_format(self,ranges,rule_type,*,sheet="Sheet1",operation_id=None,**options):
+        """Create a rule or update by id, retaining priority."""
+        return self.apply("conditional_format_set",sheet,operation_id,ranges=ranges,type=rule_type,**options)
+
+    def delete_conditional_format(self,*,sheet="Sheet1",operation_id=None,**target):
+        """Delete by id or subtract a rectangle from every rule."""
+        return self.apply("conditional_format_delete",sheet,operation_id,**target)
+
+    def reorder_conditional_formats(self,ids,*,sheet="Sheet1",operation_id=None):
+        """Set highest-first priority with the complete ordered list of IDs."""
+        return self.apply("conditional_format_reorder",sheet,operation_id,ids=ids)
+
     def validations(self,sheet=None,*,row=None,col=None,r1=None,c1=None,r2=None,c2=None):
         """List data validation rules, optionally filtered by sheet, cell (row/col), or intersecting range."""
         self._ensure_open()

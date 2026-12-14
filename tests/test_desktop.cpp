@@ -312,6 +312,8 @@ public:
     QString closeFailure, closedHandle;
     int mutations = 0, opens = 0, closes = 0, metadataReads = 0;
     // The next failCharts chart catalog reads fail with chartFailure as code.
+    int staleAudits = 0, auditRequests = 0;
+    bool loseMutation = false;
     int failCharts = 0, chartReads = 0; QString chartFailure = "UNAVAILABLE";
     DelayedCloseProxy(const QJsonObject &service) : m_upstream(this) {
         m_upstream.configure(service["url"].toString(),service["token"].toString());
@@ -330,6 +332,10 @@ public:
                 if(path=="/v1/open") ++opens;
                 if(path.endsWith("/operations")) ++mutations;
                 if(metadata) ++metadataReads;
+                if(path.endsWith("/validations/audit")) {
+                    ++auditRequests;
+                    if(staleAudits>0) { --staleAudits; send({socket,{},"Stale audit","STALE_STATE"}); return; }
+                }
                 if(path.endsWith("/charts")) {
                     ++chartReads;
                     if(failCharts>0){--failCharts;send({socket,{},chartFailure=="STALE_STATE"?"Refresh charts before inspection":"Chart catalog unavailable",chartFailure});return;}
@@ -346,6 +352,12 @@ public:
                 m_upstream.request(path,QJsonDocument::fromJson(request.mid(end+4)).object(),
                     [this,guarded,path,metadata](QJsonObject result,QString error) {
                         if(!guarded) return;
+                        if(loseMutation && path.endsWith("/operations") && result["outcome"]=="committed") {
+                            // A syntactically incomplete response after commit must force receipt lookup.
+                            guarded->write("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{");
+                            guarded->disconnectFromHost();
+                            return;
+                        }
                         Pending response{guarded,result,error};
                         if(path.endsWith("/close") && error.isEmpty() && result["closed"].toBool()) closeReply=response;
                         else if(path=="/v1/open" && holdOpen) openReply=response;
@@ -1607,6 +1619,60 @@ private slots:
         QTest::newRow("newer-metadata") << QString("metadata");
         QTest::newRow("pending-range") << QString("range");
     }
+    void validationStaleRetryAndLostWarning() {
+        QTemporaryDir temp;
+        QJsonObject service;
+        StartupOptions ownerOptions;
+        ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions);
+        observeOwnedServiceStartup(owner,service);
+        QSignalSpy started(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(),1,10000);
+        DelayedCloseProxy proxy(service);
+        QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options;
+        options.automaticWorkbook=false;
+        options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString();
+        options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow w(options);
+        w.show();
+        QSignalSpy ready(&w,&MainWindow::serviceReady), opened(&w,&MainWindow::workbookReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        w.openBook(temp.filePath("warning.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        w.submit({{"action","validation_set"},{"type","whole"},{"operator","greater_than"},
+                  {"formula1","0"},{"error_style","warning"},{"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,3,1})}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        auto *circle=w.findChild<QAction*>("circleInvalidDataAction");
+        QTRY_VERIFY(circle && circle->isEnabled());
+        proxy.staleAudits=2;
+        circle->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(proxy.auditRequests,2,10000);
+        auto *timer=w.findChild<QTimer*>("validationAuditTimer");
+        QVERIFY(timer);
+        QTRY_VERIFY(!timer->isActive());
+        QVERIFY(QMetaObject::invokeMethod(timer,"timeout"));
+        QTest::qWait(100);
+        QCOMPARE(proxy.auditRequests,2);
+        QVERIFY(w.model()->validations.circles.isEmpty());
+        proxy.loseMutation=true;
+        auto write=[&](QString source){
+            return w.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source",source}}}}});
+        };
+        QVERIFY(!write("-5").isEmpty());
+        auto *lookup=w.findChild<QAction*>("reconcileAction");
+        QTRY_VERIFY(lookup && lookup->isEnabled());
+        proxy.loseMutation=false;
+        lookup->trigger();
+        QTRY_VERIFY(w.findChild<QPushButton*>("undoValidationWarning"));
+        QTRY_COMPARE(w.model()->index(0,0).data().toString(),QString("-5"));
+        QVERIFY(!write("5").isEmpty());
+        QTRY_COMPARE(w.model()->index(0,0).data().toString(),QString("5"));
+        QTRY_VERIFY(!w.findChild<QPushButton*>("undoValidationWarning"));
+        QCOMPARE(proxy.mutations,3);
+    }
+
     void attachedHandleReleaseKeepsInteractionLocked() {
         QFETCH(QString,pendingRead);
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
@@ -2890,10 +2956,12 @@ private slots:
             QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(path,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
             auto *grid=window.findChild<QTableView *>("grid");auto *model=window.model();
             grid->setRowHeight(1,49);grid->setColumnWidth(1,137);grid->setCurrentIndex(model->index(2,2));
-            QSignalSpy changed(&window,&MainWindow::operationFinished);auto *freeze=window.findChild<QAction *>("freezePanesAction");freeze->trigger();
+            auto *freeze=window.findChild<QAction *>("freezePanesAction");freeze->trigger();
             auto *top=window.findChild<QTableView *>("frozenTopRow"),*left=window.findChild<QTableView *>("frozenFirstColumn"),*corner=window.findChild<QTableView *>("frozenCorner");
             QCOMPARE(top->model()->rowCount(),2);QCOMPARE(left->model()->columnCount(),2);QCOMPARE(corner->model()->rowCount(),2);QCOMPARE(corner->model()->columnCount(),2);
             QVERIFY(grid->isRowHidden(0));QVERIFY(grid->isRowHidden(1));QVERIFY(grid->isColumnHidden(1));QCOMPARE(top->rowHeight(1),49);QCOMPARE(left->columnWidth(1),137);
+            // Let the view save refresh the model before exercising selection and draft guards.
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
             auto *address=window.findChild<QLineEdit *>("address");address->setText("A1:D4");QTest::keyClick(address,Qt::Key_Return);
             QCOMPARE(grid->selectionModel()->selection().first().height(),4);QCOMPARE(corner->selectionModel()->selection().first().height(),2);
             address->setText("B2");QTest::keyClick(address,Qt::Key_Return);QCOMPARE(window.focusWidget(),corner);
@@ -2906,7 +2974,9 @@ private slots:
             auto *source=window.findChild<QLineEdit *>("source");source->setText("draft");source->setModified(true);
             answerNextDialog(QMessageBox::Cancel);window.findChild<QAction *>("unfreezePanesAction")->trigger();QVERIFY(corner->isVisible());QCOMPARE(source->text(),QString("draft"));
             QTest::keyClick(source,Qt::Key_Escape);
+            const int beforeUnfreeze=opened.count();
             window.findChild<QAction *>("unfreezePanesAction")->trigger();QVERIFY(!corner->isVisible());
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),beforeUnfreeze+1,10000);
             grid->setColumnWidth(0,2000);grid->setCurrentIndex(model->index(0,1));freeze->trigger();QVERIFY(!left->isVisible());
             QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("too little scrolling space"));
             const int beforeFinalFreeze=opened.count();
@@ -3027,6 +3097,8 @@ private slots:
         window.openBook(temp.filePath("cross-pane.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         auto *grid=window.findChild<QTableView *>("grid");auto *model=window.model();
         window.findChild<QAction *>("freezeTopRowAction")->trigger();auto *top=window.findChild<QTableView *>("frozenTopRow");
+        // The freeze itself writes view metadata. Only observe edits after its refresh.
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
         QSignalSpy changed(&window,&MainWindow::operationFinished);QSignalSpy edits(model,&SheetModel::editRequested);
         auto point=[](QTableView *view,int row,int col){return view->visualRect(view->model()->index(row,col)).center();};
         QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,point(grid,1,1));
@@ -3053,7 +3125,7 @@ private slots:
         QCOMPARE(grid->selectionModel()->selection().first(),range);QCOMPARE(source->text(),QString("draft"));
         QTest::keyClick(source,Qt::Key_Escape);QVERIFY(edits.isEmpty());QVERIFY(changed.isEmpty());
         QAction *bold=nullptr;for(auto *action:window.findChildren<QAction *>())if(action->shortcut().matches(QKeySequence::Bold)==QKeySequence::ExactMatch)bold=action;
-        QVERIFY(bold);bold->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        QVERIFY(bold);bold->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
         QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(2,2)),5000);QVERIFY(model->cell(model->index(2,2))["style"].toObject()["bold"].toBool());
         QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);QVERIFY(model->cell(model->index(0,0))["style"].toObject()["bold"].toBool());
     }

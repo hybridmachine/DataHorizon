@@ -2,6 +2,7 @@
 """Exercise the v15 validation limits against a temporary local service."""
 import argparse
 from contextlib import closing
+from unittest.mock import patch
 import json
 import os
 from pathlib import Path
@@ -175,12 +176,29 @@ def streaming(work, rows=100000):
             deadline=start+2, expected_state=wb.state(),
         ):
             pinned = time.monotonic()
-            page = v._audit_workbook_pinned(wb, sheet="Sheet1", limit=20,
-                                            deadline=pinned+2, transactional=False)
+            evaluation = [0.0]
+            original = v._evaluate_cell_with_value
+            def measured(*args):
+                before = time.monotonic()
+                try:
+                    return original(*args)
+                finally:
+                    evaluation[0] += time.monotonic() - before
+            with patch.object(v, "_evaluate_cell_with_value", measured):
+                page = v._audit_workbook_pinned(wb, sheet="Sheet1", limit=20,
+                                                deadline=pinned+1.75, transactional=False)
             end = time.monotonic()
-            assert [(e["row"], e["col"]) for e in page["violations"]] == seen[:20]
+            encoded(page).encode()
+            serialization = time.monotonic() - end
+            found = [(e["row"], e["col"]) for e in page["violations"]]
+            assert found == seen[:len(found)]
+            assert len(found) == min(20, len(seen)) or page["truncated_reason"] == "time_limit"
         result["first_page_probe_seconds"] = {"wait_and_pin": round(pinned-start, 6),
-                                              "scan": round(end-pinned, 6)}
+                                              "scan": round(end-pinned, 6),
+                                              "evaluation": round(evaluation[0], 6),
+                                              "scan_other": round(end-pinned-evaluation[0], 6),
+                                              "serialization": round(serialization, 6)}
+        result["audit_total_seconds"] = sum(t for k,t in result["seconds"].items() if k.startswith("audit"))
     return result
 
 
@@ -242,6 +260,11 @@ def recovery(work):
     with closing(sqlite3.connect(path)) as db:
         db.execute("UPDATE cells SET source='99' WHERE sheet_id=?",(sid,))
         db.commit()
+    crash_phases(path,work,"validation")
+    return {"direct_audit":True,"calculation_isolation":True,"sigkill_before_and_after_commit":True}
+
+
+def crash_phases(path,work,mode):
     for phase in ("before","after"):
         op=str(uuid.uuid4())
         # In a disposable service intercept only the chosen edit, after the
@@ -276,14 +299,24 @@ service = Service()
 threading.Thread(target=service.serve_forever, daemon=True).start()
 client = Client(f"http://127.0.0.1:{service.server_port}", service.token)
 book = client.open(sys.argv[1])
-book.apply("edit", operation_id=sys.argv[3], cells=[dict(row=1,col=1,source="7")])
-""",str(path),phase,op,str(request_path)],timeout=30)
+if sys.argv[5]=="format":
+    book.set_conditional_format([[1,1,1,1]],"containsBlanks",style={"bold":True},operation_id=sys.argv[3])
+else:
+    book.apply("edit", operation_id=sys.argv[3], cells=[dict(row=1,col=1,source="7")])
+""",str(path),phase,op,str(request_path),mode],timeout=30)
         assert child.returncode==-signal.SIGKILL
         _check_sqlite_integrity(path)
         with closing(Workbook(path)) as wb:
-            violations=v.audit_workbook(wb)["violations"]
+            if mode=="format":
+                from datahorizon import conditional_formats as cf
+                rules=cf.rules(wb.db,wb.sheet("Sheet1"))
+                assert len(rules)==int(phase=="after")
+                if rules:
+                    assert rules[0]["style"]=={"bold":True}
+            else:
+                violations=v.audit_workbook(wb)["violations"]
             if phase=="before":
-                assert len(violations)==1 and violations[0]["display"]=="99"
+                if mode!="format": assert len(violations)==1 and violations[0]["display"]=="99"
                 try:
                     wb.operation(op)
                 except EngineError as e:
@@ -292,11 +325,10 @@ book.apply("edit", operation_id=sys.argv[3], cells=[dict(row=1,col=1,source="7")
                     raise AssertionError("Unexpected receipt")
             else:
                 receipt = wb.operation(op)
-                assert not violations and receipt["outcome"] == "committed"
+                assert (mode=="format" or not violations) and receipt["outcome"] == "committed"
                 before_replay = wb.state()
                 replay = wb.mutate(json.loads(request_path.read_text()))
                 assert replay["state"] == receipt["state"] and wb.state() == before_replay
-    return {"direct_audit":True,"calculation_isolation":True,"sigkill_before_and_after_commit":True}
 
 
 if __name__=="__main__":

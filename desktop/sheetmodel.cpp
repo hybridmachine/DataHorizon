@@ -8,6 +8,18 @@
 #include <QTimer>
 #include <QPointer>
 
+static QString conditionalDescription(const QJsonObject &cell) {
+    QStringList parts;
+    const auto visuals=cell.value("conditional_visuals").toObject();
+    const auto bar=visuals["data_bar"].toObject(), icon=visuals["icon"].toObject();
+    if (!bar.isEmpty()) parts << QObject::tr("Data bar %1%").arg(qRound(100*(bar["end"].toDouble()-bar["zero"].toDouble())));
+    if (!icon.isEmpty()) parts << QObject::tr("%1 icon %2").arg(icon["set"].toString()).arg(icon["index"].toInt()+1);
+    const auto status=cell.value("conditional_format").toObject();
+    if (!status.isEmpty()) parts << (status["status"]=="pending" ? QObject::tr("Calculating conditional formatting")
+        : QObject::tr("Conditional formatting unavailable (%1)").arg(status["reason"].toString()));
+    return parts.join(". ");
+}
+
 SheetModel::SheetModel(RestClient *client, QObject *parent, int rows, int cols)
     : QAbstractTableModel(parent), m_client(client), m_rows(rows), m_cols(cols) {
     setObjectName("sheetModel");
@@ -155,6 +167,8 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         return item.value("source").toString();
     case Qt::ToolTipRole: {
         QStringList parts;
+        const auto description=conditionalDescription(item);
+        if(!description.isEmpty()) parts.append(description);
         const bool specialNotice = (item["kind"]=="unmaintained" || item["kind"]=="error"
                                     || item["calculation"]=="pending" || item.contains("error"));
         if (item["kind"]=="unmaintained") {
@@ -264,6 +278,8 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         }
         const auto validation = validations.description(sourceRow(index.row())+1,index.column()+1);
         if (!validation.isEmpty()) base += ". " + validation;
+        const auto description=conditionalDescription(item);
+        if(!description.isEmpty()) base += ". " + description;
         return base;
     }
     case Qt::FontRole:
@@ -467,7 +483,8 @@ void SheetModel::fetch(int tileRow, int tileCol, bool isRefresh) const {
                 const int sourceRow = cell.value("row").toInt()-1;
                 const int row = self->m_projected ? int(self->m_projection.indexOf(sourceRow)) : sourceRow;
                 if (row < 0) continue;
-                if (cell.value("calculation").toString() == QLatin1String("pending")) tile->hasPending = true;
+                if (cell.value("calculation").toString() == QLatin1String("pending") ||
+                    cell.value("conditional_format").toObject()["status"]=="pending") tile->hasPending = true;
                 tile->cells.insert((row%32)*16 + (cell.value("col").toInt()-1)%16, cell);
             }
             const bool hasPending = tile->hasPending;

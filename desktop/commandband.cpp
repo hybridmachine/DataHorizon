@@ -641,6 +641,7 @@ void CommandBand::buildPages()
         }
         {
             auto &g = addGroup(p, content, layout, true);
+            addPrimaryAction(g, p, {"conditionalFormats","rules",tr("Conditional Formatting")});
             addPrimaryAction(g, p, {QStringLiteral("insertChart"), QStringLiteral("chart_col"), tr("Chart")});
             addPrimaryAction(g, p, {QStringLiteral("pythonWorkspace"), QStringLiteral("python"), tr("Python")});
         }

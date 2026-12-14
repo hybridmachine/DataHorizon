@@ -1,0 +1,168 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "cache": "OS caches retained, new service for each sample",
+  "catalog": [
+    {
+      "peak_mib": 49.14,
+      "seconds": {
+        "open": 0.094,
+        "viewport": 0.012
+      }
+    },
+    {
+      "peak_mib": 48.91,
+      "seconds": {
+        "open": 0.091,
+        "viewport": 0.012
+      }
+    },
+    {
+      "peak_mib": 48.98,
+      "seconds": {
+        "open": 0.091,
+        "viewport": 0.011
+      }
+    }
+  ],
+  "catalog_summary": {
+    "open": {
+      "median": 0.091,
+      "max": 0.094
+    },
+    "viewport": {
+      "median": 0.012,
+      "max": 0.012
+    }
+  },
+  "stress": [
+    {
+      "case": "overlap",
+      "rules": 32,
+      "areas": 1,
+      "peak_mib": 43.5,
+      "seconds": {
+        "cold": 0.073,
+        "warm": 0.071
+      }
+    },
+    {
+      "case": "distinct",
+      "rules": 1,
+      "areas": 1,
+      "peak_mib": 45.28,
+      "seconds": {
+        "cold": 0.054,
+        "warm": 0.003
+      }
+    },
+    {
+      "case": "disjoint",
+      "rules": 1,
+      "areas": 256,
+      "peak_mib": 43.28,
+      "seconds": {
+        "cold": 0.005,
+        "warm": 0.005
+      }
+    }
+  ],
+  "scales": [
+    {
+      "rows": 1000,
+      "sparse": false,
+      "cold": "#ffffff",
+      "warm": "#ffffff",
+      "after_edit": "#b1debd",
+      "peak_mib": 43.55,
+      "seconds": {
+        "cold": 0.009,
+        "warm": 0.002,
+        "edit": 0.002
+      }
+    },
+    {
+      "rows": 1000,
+      "sparse": true,
+      "cold": "#ffffff",
+      "warm": "#ffffff",
+      "after_edit": "#adddb9",
+      "peak_mib": 42.98,
+      "seconds": {
+        "cold": 0.004,
+        "warm": 0.001,
+        "edit": 0.002
+      }
+    },
+    {
+      "rows": 10000,
+      "sparse": false,
+      "cold": "#ffffff",
+      "warm": "#ffffff",
+      "after_edit": "#b1debd",
+      "peak_mib": 44.8,
+      "seconds": {
+        "cold": 0.061,
+        "warm": 0.002,
+        "edit": 0.002
+      }
+    },
+    {
+      "rows": 10000,
+      "sparse": true,
+      "cold": "#ffffff",
+      "warm": "#ffffff",
+      "after_edit": "#b1debd",
+      "peak_mib": 42.94,
+      "seconds": {
+        "cold": 0.018,
+        "warm": 0.001,
+        "edit": 0.002
+      }
+    },
+    {
+      "rows": 100000,
+      "sparse": false,
+      "cold": "scan_limit",
+      "warm": "scan_limit",
+      "after_edit": "scan_limit",
+      "peak_mib": 64.7,
+      "seconds": {
+        "cold": 0.003,
+        "warm": 0.002,
+        "edit": 0.002,
+        "export": 1.68,
+        "import": 3.307
+      }
+    },
+    {
+      "rows": 100000,
+      "sparse": true,
+      "cold": "scan_limit",
+      "warm": "scan_limit",
+      "after_edit": "scan_limit",
+      "peak_mib": 43.84,
+      "seconds": {
+        "cold": 0.002,
+        "warm": 0.001,
+        "edit": 0.002
+      }
+    }
+  ],
+  "structure": {
+    "cells": 1000000,
+    "peak_mib": 63.16,
+    "seconds": {
+      "rows_insert": 8.083,
+      "rows_delete": 7.93,
+      "columns_insert": 6.988,
+      "columns_delete": 6.892
+    },
+    "cancelled_structure_rolled_back": true
+  },
+  "recovery": {
+    "before_and_after_commit": true,
+    "receipt_replay": true
+  }
+}

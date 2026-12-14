@@ -540,6 +540,8 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
     styles.adjust_structure(*args)
     sheet_tables.adjust_structure(*args)
     validations.adjust_structure(*args)
+    from . import conditional_formats
+    conditional_formats.adjust(*args)
     if attachments.has_table(book.db):
         sheet_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (target,)).fetchone()[0]
         if large:
@@ -558,6 +560,8 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
 def delete_metadata(book, target):
     from . import bindings, charts, names, validations
     validations.break_sheet(book, target)
+    from . import conditional_formats
+    conditional_formats.remove_sheet(book,target)
     broken_names = names.break_sheet(book, target)
     broken_bindings = sorted(bindings.break_sheet(book, target) + bindings.scoped_to_names(book, broken_names))
     broken_charts = charts.break_sheet(book, target)
@@ -578,6 +582,8 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None, large=F
         geometry.copy_sheet(book, target, new_id)
         styles.copy_sheet(book, target, new_id)
         table_renames = sheet_tables.copy_sheet(book, target, new_id)
+        from . import conditional_formats
+        conditional_formats.duplicate(book,target,new_id,old_name,new_name,table_renames)
         validations.copy_sheet(book, target, new_id, old_name=old_name, new_name=new_name, table_renames=table_renames)
         if old_name is not None and new_name is not None:
             names.duplicate_sheet(book, target, new_id, old_name, new_name, table_renames=table_renames)

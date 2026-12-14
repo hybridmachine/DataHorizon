@@ -4,14 +4,31 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
+
+The [local implementation](excel-fidelity-increment-7-plan.md) adds [native v16](native-format-v1.md#conditional-formatting-format-v16)
+rule catalogs, service evaluation, managed REST, OpenAPI, SDK and CLI operations,
+XLSX and ODS transfer and a [Qt rule manager](../user/content/guide/spreadsheets/conditional-formatting.md).
+New files start at v9. The first saved conditional rule upgrades the file.
+The previous two omissions from `conditional-formatting.xlsx` now work in
+all three modes. Stage v8 protects rule order and rejects earlier stages.
+
+The [capacity run](evidence/excel-fidelity-7-capacity.json) measured a 61 ms
+cold and 2 ms warm viewport for a dense 10,000-cell scale. At 100,000 cells
+the service explicitly reported its scan limit. See the
+[compatibility contract](compatibility-v0.md#conditional-formatting-in-native-format-16)
+and [verification record](evidence/excel-fidelity-7-verification.txt) for
+tested behavior, limitations and remaining qualification. Local macOS
+measurements do not establish release readiness on other platforms.
+
 ## Excel Fidelity Increment 6 — Data validation, December 12, 2026
 
 The v15 engine, enforcement, history and reference maintenance merged in
 [6A](https://github.com/hybridmachine/DataHorizon/pull/188).
 [6B](https://github.com/hybridmachine/DataHorizon/pull/189) added REST,
-OpenAPI, SDK and managed CLI support. The [reviewed plan](excel-fidelity-increment-6-plan.md)
-tracks the combined 6C–6E changes based on `08f9a47` and the remaining
-qualification work.
+OpenAPI, SDK and managed CLI support. [6C–6E](https://github.com/hybridmachine/DataHorizon/pull/190)
+merged as `477c428`. The [reviewed plan](excel-fidelity-increment-6-plan.md)
+tracks the remaining qualification work.
 
 - **6C** carries [v15 rules](native-format-v1.md#data-validation-format-v15)
   through bounded and streamed XLSX/ODS transfers, including x14 expressions
@@ -27,7 +44,9 @@ qualification work.
   and [compatibility notes](compatibility-v0.md#data-validation-in-native-format-15).
   All 14 macOS desktop checks and the service CTest passed across reruns.
   The isolated audit peaked at 1.293 s per page. A concurrent run reached
-  2.013 s, leaving the two-second target under load open.
+  2.013 s. The [six follow-up runs](evidence/excel-fidelity-6-audit-followup.json)
+  with a response-time reserve all passed the two-second target. The
+  maximum was 1.752 s in isolation and 1.754 s under competing suites.
   Qualification remains local to the macOS development preview. Windows,
   Linux, physical accessibility testing and Excel- or LibreOffice-saved
   validation workbooks remain outside this evidence.

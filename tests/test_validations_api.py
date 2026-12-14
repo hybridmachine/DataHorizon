@@ -40,8 +40,8 @@ VALIDATION_ACTIONS = ("validation_set", "validation_delete")
 
 class ValidationsOpenAPITests(unittest.TestCase):
     def test_capabilities_advertise_v15_data_validation(self):
-        self.assertEqual(CAPABILITIES["format_version"], 15)
-        self.assertEqual(CAPABILITIES["supported_format_versions"], list(range(1, 16)))
+        self.assertEqual(CAPABILITIES["format_version"], 16)
+        self.assertEqual(CAPABILITIES["supported_format_versions"], list(range(1, 17)))
         self.assertIs(CAPABILITIES["data_validation"], True)
         self.assertEqual(CAPABILITIES["max_validations_per_sheet"], 1_024)
         self.assertEqual(CAPABILITIES["max_validations_per_workbook"], 8_192)
@@ -412,8 +412,8 @@ class ValidationsRestSdkCliTests(unittest.TestCase):
     def test_rest_sdk_crud_filters_choices_audit_enforcement_and_errors(self):
         with LocalService() as client:
             caps = client.capabilities()
-            self.assertEqual(caps["format_version"], 15)
-            self.assertEqual(caps["supported_format_versions"], list(range(1, 16)))
+            self.assertEqual(caps["format_version"], 16)
+            self.assertEqual(caps["supported_format_versions"], list(range(1, 17)))
             self.assertIs(caps["data_validation"], True)
             self.assertEqual(caps["max_validations_per_sheet"], 1_024)
             self.assertEqual(caps["max_validations_per_workbook"], 8_192)
@@ -1112,6 +1112,22 @@ class ValidationsRestSdkCliTests(unittest.TestCase):
                 with self.assertRaises(EngineError) as exc:
                     validations_api.read_audit(book, {"expected_state": book.state(), "sheet": "Sheet1"})
             self.assertEqual(exc.exception.body["code"], "TIMEOUT")
+
+            # A resumed page must not send the same cursor back forever.
+            with patch.object(validations, "_evaluate_cell_with_value", side_effect=EngineError("TIMEOUT", "No progress")):
+                with self.assertRaises(EngineError) as exc:
+                    validations_api.read_audit(book, {"expected_state": book.state(), "sheet": "Sheet1",
+                                                     "after": p1["next_cursor"]})
+                self.assertEqual(exc.exception.body["code"], "TIMEOUT")
+            # Progress with no violations is resumable too.
+            eval_calls[0] = 0
+            def clean_until_timeout(*args):
+                timeout_on_third(*args)
+                return None, None
+            with patch.object(validations, "_evaluate_cell_with_value", clean_until_timeout):
+                clean = validations_api.read_audit(book, {"expected_state": book.state(), "sheet": "Sheet1"})
+            self.assertEqual(clean["violations"], [])
+            self.assertEqual(clean["next_cursor"], p1["next_cursor"])
 
             # Graceful byte_limit after large text violations (> 3 MiB aggregate): 55 * 60 KiB > 3 MiB.
             book.mutate({

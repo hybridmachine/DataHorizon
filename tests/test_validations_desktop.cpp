@@ -18,6 +18,8 @@
 #include <QtTest>
 #include <QLabel>
 #include <QTabWidget>
+#include <QTabBar>
+#include <QScrollBar>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QNetworkReply>
@@ -247,6 +249,194 @@ private slots:
         QCOMPARE(pending(),1); // Close with an outstanding request.
     }
 
+    void ruleLifecycleAndFilteredOverlay() {
+        QTemporaryDir dir;
+        StartupOptions opts;
+        opts.automaticWorkbook=false;
+        opts.viewStatePath=dir.filePath("rules.ini");
+        MainWindow w(opts);
+        QSignalSpy started(&w,&MainWindow::serviceReady),ready(&w,&MainWindow::workbookReady);
+        w.show();
+        QTRY_VERIFY_WITH_TIMEOUT(started.count(),15000);
+        w.openBook(dir.filePath("rules.dhwb"),true);
+        QTRY_VERIFY_WITH_TIMEOUT(ready.count(),15000);
+        auto *model=w.model();
+        auto *grid=w.findChild<QTableView*>("grid");
+        auto submit=[&](QJsonObject cmd) {
+            ready.clear();
+            return !w.submit(cmd).isEmpty() && (ready.count() || ready.wait(5000));
+        };
+        QVERIFY(submit({{"action","edit"},{"cells",QJsonArray{
+            QJsonObject{{"row",1},{"col",1},{"source","10"}},
+            QJsonObject{{"row",2},{"col",1},{"source","200"}}}}}));
+        for (const auto &name:QStringList{"any","whole","decimal","date","time","text_length","custom","list"}) {
+            QJsonObject op{{"action","validation_set"},{"type",name},
+                {"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,2,1})}},
+                {"prompt_title",QString(64,QChar(0x754C))},{"prompt",QString(1024,QChar(0x4E2D))},
+                {"show_input_message",true}};
+            if (name=="list") {
+                op["formula1"]="Open,Closed";
+                op["show_dropdown"]=false;
+            } else if (name=="custom") op["formula1"]="=A1<100";
+            else if (name!="any") {
+                op["operator"]="between";
+                op["formula1"]="=100";
+                op["formula2"]="=1";
+            }
+            QVERIFY2(submit(op),qPrintable(name));
+            QTRY_COMPARE(model->validations.ruleAt(1,1)["type"].toString(),name);
+            if (name=="list") QVERIFY(!w.findChild<QToolButton*>("validationDropdown")->isVisible());
+            op["id"]=model->validations.ruleAt(1,1)["id"];
+            op["prompt"]="変更";
+            QVERIFY(submit(op));
+            QTRY_COMPARE(model->validations.ruleAt(2,1)["prompt"].toString(),QString("変更"));
+            QVERIFY(submit({{"action","validation_delete"},{"id",op["id"]}}));
+            QTRY_VERIFY(model->validations.ruleAt(1,1).isEmpty());
+        }
+        QVERIFY(submit({{"action","validation_set"},{"type","whole"},{"operator","less_than"},{"formula1","100"},
+                        {"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,2,1})}}}));
+        ready.clear();
+        w.showList({{"r1",1},{"r2",2},{"c1",1},{"c2",1},{"header",false},
+                    {"filters",QJsonArray{QJsonObject{{"col",1},{"op",">"},{"value",100}}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(ready.count(),10000);
+        QTRY_COMPARE(model->sourceRow(0),1);
+        w.findChild<QAction*>("circleInvalidDataAction")->trigger();
+        QTRY_VERIFY(model->validations.invalid(2,1));
+        QVERIFY(!model->validations.invalid(1,1));
+        QTRY_VERIFY(model->index(0,0).data(Qt::AccessibleDescriptionRole).toString().contains("Invalid data"));
+        QPalette dark=grid->palette();
+        dark.setColor(QPalette::Base,QColor("#202124"));
+        dark.setColor(QPalette::Text,Qt::white);
+        grid->setPalette(dark);
+        QFont larger=grid->font();
+        larger.setPointSize(18);
+        grid->setFont(larger);
+        grid->setRowHeight(0,42);
+        grid->setColumnWidth(0,144);
+        QVERIFY(!grid->viewport()->grab().isNull());
+    }
+
+    void typedChoicesAndPartialClear() {
+        QTemporaryDir dir;
+        StartupOptions opts;
+        opts.automaticWorkbook=false;
+        opts.viewStatePath=dir.filePath("typed.ini");
+        MainWindow w(opts);
+        QSignalSpy started(&w,&MainWindow::serviceReady), ready(&w,&MainWindow::workbookReady);
+        w.show();
+        QTRY_VERIFY_WITH_TIMEOUT(started.count(),15000);
+        w.openBook(dir.filePath("typed.dhwb"),true);
+        QTRY_VERIFY_WITH_TIMEOUT(ready.count(),15000);
+        auto submit=[&](QJsonObject cmd) {
+            ready.clear();
+            return !w.submit(cmd).isEmpty() && (ready.count() || ready.wait(10000));
+        };
+        QJsonArray inputs;
+        for(const auto &pair:QList<QPair<QString,QString>>{{"001","text"},{"=A1","text"},{"TRUE","boolean"},
+                {"1","number"},{"1","text"},{"2026-12-13","date"},
+                {"12:30:00","time"},{"2026-12-13T12:30:00","datetime"}})
+            inputs.append(QJsonObject{{"row",inputs.size()+1},{"col",3},{"source",pair.first},{"kind",pair.second}});
+        QVERIFY(submit({{"action","edit"},{"cells",inputs}}));
+        QVERIFY(submit({{"action","validation_set"},{"type","list"},{"formula1","=$C$1:$C$8"},
+                        {"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,3,1}),QJsonValue(QJsonArray{5,1,6,1})}}}));
+        auto *model=w.model();
+        auto *button=w.findChild<QToolButton*>("validationDropdown");
+        for(int i=0;i<inputs.size();++i){
+            QTRY_VERIFY(button && button->isVisible() && button->isEnabled());
+            button->click();
+            QTRY_VERIFY(w.findChild<QMenu*>("validationChoices"));
+            auto *choices=w.findChild<QMenu*>("validationChoices");
+            QCOMPARE(choices->actions().size(),inputs.size());
+            ready.clear();
+            choices->actions()[i]->trigger();
+            choices->close();
+            QTRY_VERIFY_WITH_TIMEOUT(ready.count(),10000);
+            QTRY_COMPARE(model->cell(model->index(0,0))["input_kind"],inputs[i].toObject()["kind"]);
+            QTRY_VERIFY(!w.findChild<QMenu*>("validationChoices"));
+        }
+        QVERIFY(submit({{"action","validation_delete"},{"r1",2},{"c1",1},{"r2",2},{"c2",1}}));
+        QTRY_VERIFY(model->validations.ruleAt(2,1).isEmpty() && !model->validations.ruleAt(6,1).isEmpty());
+        QVERIFY(submit({{"action","undo"}}));
+        QTRY_VERIFY(!model->validations.ruleAt(2,1).isEmpty());
+        QVERIFY(submit({{"action","redo"}}));
+        QTRY_VERIFY(model->validations.ruleAt(2,1).isEmpty() && !model->validations.ruleAt(1,1).isEmpty());
+        QVERIFY(submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",3},{"source","new"}}}}}));
+        QVERIFY(submit({{"action","sheet_add"},{"name","Other"}}));
+        auto *tabs=w.findChild<QTabBar*>("sheets");
+        QTRY_COMPARE(tabs->count(),2);
+        tabs->setCurrentIndex(0);
+        QTRY_VERIFY(model->sheet()==tabs->tabData(0).toString() && button->isVisible() && button->isEnabled());
+        button->click();
+        QTRY_VERIFY(w.findChild<QMenu*>("validationChoices"));
+        QPointer<QMenu> menu=w.findChild<QMenu*>("validationChoices");
+        QCOMPARE(menu->actions().first()->text(),QString("new"));
+        QSignalSpy admissions(&w,&MainWindow::operationAdmitted);
+        tabs->setCurrentIndex(1);
+        QTRY_COMPARE(model->sheet(),tabs->tabData(1).toString());
+        if (menu) {
+            menu->actions().first()->trigger();
+            menu->close();
+        }
+        QCOMPARE(admissions.count(),0);
+    }
+
+    void clipboardHookRollback() {
+        QTemporaryDir dir;
+        StartupOptions opts;
+        opts.automaticWorkbook=false;
+        opts.handler=QString(DATAHORIZON_FIXTURES)+"/validation_hook.py";
+        opts.viewStatePath=dir.filePath("paste.ini");
+        MainWindow w(opts);
+        QSignalSpy started(&w,&MainWindow::serviceReady), ready(&w,&MainWindow::workbookReady);
+        w.show();
+        QTRY_VERIFY_WITH_TIMEOUT(started.count(),15000);
+        w.openBook(dir.filePath("paste.dhwb"),true);
+        QTRY_VERIFY_WITH_TIMEOUT(ready.count(),15000);
+        w.submit({{"action","validation_set"},{"type","whole"},{"operator","greater_than"},{"formula1","-10"},
+                  {"ranges",QJsonArray{QJsonValue(QJsonArray{1,1,1,1})}}});
+        QTRY_COMPARE(ready.count(),2);
+        auto *grid=w.findChild<QTableView*>("grid");
+        grid->setFocus();
+        QTRY_VERIFY(!w.model()->validations.ruleAt(1,1).isEmpty());
+        const auto state=w.model()->state();
+        QSignalSpy receipt(&w,&MainWindow::operationReceipt);
+        QApplication::clipboard()->setText("-1");
+        w.findChild<QAction*>("pasteAction")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(receipt.count(),10000);
+        QCOMPARE(receipt.last().first().toJsonObject()["outcome"].toString(),QString("rolled_back"));
+        QCOMPARE(w.model()->state(),state);
+        QVERIFY(!w.model()->validations.ruleAt(1,1).isEmpty());
+        ready.clear();
+        w.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",2},{"col",1},{"source","-2"},
+                  {"style",QJsonObject{{"bold",true}}}}}}});
+        QTRY_VERIFY(ready.count());
+        grid->setCurrentIndex(w.model()->index(1,0));
+        grid->setFocus();
+        w.findChild<QAction*>("copyAction")->trigger();
+        QTRY_VERIFY(QApplication::clipboard()->mimeData()->hasFormat("application/x-datahorizon-cells"));
+        grid->setCurrentIndex(w.model()->index(0,0));
+        auto pasteAction=[&](const QString &name) {
+            for(auto *action:w.findChildren<QAction*>())
+                if (action->text()==name) return action;
+            return static_cast<QAction*>(nullptr);
+        };
+        auto *values=pasteAction("Paste values only");
+        auto *formats=pasteAction("Paste formats only");
+        QVERIFY(values && formats);
+        receipt.clear();
+        values->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(receipt.count(),10000);
+        QCOMPARE(receipt.last().first().toJsonObject()["outcome"].toString(),QString("rolled_back"));
+        QVERIFY(!w.model()->validations.ruleAt(1,1).isEmpty());
+        receipt.clear();
+        formats->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(receipt.count(),10000);
+        QTRY_VERIFY(!w.model()->validations.ruleAt(1,1).isEmpty());
+        const auto outcome=receipt.last().first().toJsonObject()["outcome"].toString();
+        QCOMPARE(outcome,QString("committed"));
+        QTRY_VERIFY(w.model()->effectiveStyle(w.model()->index(0,0))["bold"].toBool());
+    }
+
     void liveSheet() {
         QTemporaryDir dir;
         StartupOptions opts;
@@ -277,6 +467,21 @@ private slots:
         circle->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(model->validations.invalid(1,1),5000);
         QVERIFY(model->index(0,0).data(Qt::ToolTipRole).toString().contains("Choose status"));
+        w.findChild<QAction*>("freezeTopRowAction")->trigger();
+        auto *frozen=w.findChild<QTableView*>("frozenTopRow");
+        QTRY_VERIFY(frozen && frozen->isVisible());
+        grid->verticalScrollBar()->setValue(40);
+        QTRY_VERIFY(model->validations.invalid(1,1));
+        QVERIFY(!frozen->viewport()->grab().isNull());
+        grid->verticalScrollBar()->setValue(0);
+        w.findChild<QAction*>("unfreezePanesAction")->trigger();
+        grid->setCurrentIndex(model->index(0,0));
+        grid->setFocus();
+        QTest::keyClick(grid,Qt::Key_Right);
+        QTRY_COMPARE(grid->currentIndex().column(),1);
+        QTest::keyClick(grid,Qt::Key_Left);
+        QTRY_COMPARE(grid->currentIndex().column(),0);
+        QVERIFY(model->validations.invalid(1,1));
         w.findChild<QAction*>("clearValidationCirclesAction")->trigger();
         QVERIFY(!model->validations.invalid(1,1));
         auto *button=w.findChild<QToolButton*>("validationDropdown");
@@ -304,6 +509,7 @@ private slots:
         QCOMPARE(dialog->operation()["formula1"],op["formula1"]);
         dialog->reject();
         grid->setFocus();
+        QApplication::clipboard()->clear();
         w.findChild<QAction*>("copyAction")->trigger();
         auto copied=[]{
             const auto *data=QApplication::clipboard()->mimeData();
@@ -316,6 +522,17 @@ private slots:
         QVERIFY(ready.count() || ready.wait(5000));
         QTRY_COMPARE(model->validations.ruleAt(2,2)["formula1"],op["formula1"]);
         QCOMPARE(model->validations.ruleAt(2,2)["anchor"].toArray(),QJsonArray({2,2}));
+        grid->setCurrentIndex(model->index(1,1));
+        grid->selectionModel()->select(QItemSelection(model->index(1,1),model->index(2,1)),QItemSelectionModel::ClearAndSelect);
+        QApplication::clipboard()->clear();
+        w.findChild<QAction*>("cutAction")->trigger();
+        QTRY_VERIFY(QApplication::clipboard()->mimeData() &&
+                    QApplication::clipboard()->mimeData()->data("application/x-datahorizon-cells").contains("\"cut\":true"));
+        grid->setCurrentIndex(model->index(2,1));
+        ready.clear();
+        w.findChild<QAction*>("pasteAction")->trigger();
+        QVERIFY(ready.count() || ready.wait(5000));
+        QTRY_VERIFY(model->validations.ruleAt(2,2).isEmpty() && !model->validations.ruleAt(3,2).isEmpty());
         grid->setCurrentIndex(model->index(0,0));
         op["error_style"]="warning";
         QVERIFY(submit(op));

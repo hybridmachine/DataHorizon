@@ -45,6 +45,7 @@ def build_report(build, grid_path):
         'number_format_desktop': 300,
         'formula_reach_desktop': 300,
         'attachments_desktop': 300,
+        'conditional_formats_desktop': 300,
         'validations_desktop': 300,
         'service': 1500,
     }

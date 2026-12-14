@@ -202,7 +202,13 @@ class _PartState:
                 if tags is None and self.record_depth == 4:
                     # Keep a single validation subtree, including formulas. The
                     # x14 container itself can be much larger than one record.
-                    if item.tag.endswith("}dataValidation") and len(stack) in (3, 5):
+                    if item.tag.endswith("}cfRule") and len(stack)==3:
+                        start_record = True
+                    elif item.tag.endswith("}conditionalFormattings") and len(stack)==4:
+                        start_record = False
+                    elif item.tag.endswith("}conditionalFormatting") and len(stack)==5:
+                        start_record = True
+                    elif item.tag.endswith("}dataValidation") and len(stack) in (3, 5):
                         start_record = True
                     elif item.tag.endswith("}dataValidations") and len(stack) == 4:
                         start_record = False
@@ -330,7 +336,7 @@ def _read_shared_strings(archive, path, budget, ns, store, checkpoint, features,
     return count
 
 
-def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None, hl_collector=None, rules=None):
+def _read_sheet(archive, path, budget, context, sink, progress, features, geom_collector=None, af_collector=None, hl_collector=None, rules=None, conditional=None):
     """Convert one worksheet's cells into the sink; every other element ending is passed to `features` and `geom_collector`."""
     from .geometry_interchange import feed_xlsx_end
     ns = context.ns
@@ -366,6 +372,8 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
         if event == "start":
             if not tags: require(item.tag == root, "INVALID_SPREADSHEET", "Invalid worksheet")
             tags.append(item.tag)
+            if conditional and len(tags)==2 and item.tag.endswith("}conditionalFormatting"):
+                conditional.refs = item.get("sqref")
             if item.tag == row and len(tags) == 3 and tags[1] == sheet_data:
                 positions.row(item)
                 r_s = item.get("s")
@@ -392,6 +400,10 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
             if af_collector is not None: af_collector.end(tags, item)
             if hl_collector is not None: hl_collector.end(tags, item)
             if rules is not None: rules.end(tags, item)
+            if conditional and depth==2 and tags[1].endswith("}conditionalFormatting") and item.tag.endswith("}cfRule"):
+                conditional.accept(item,conditional.refs)
+            if conditional and depth==4 and tags[-1].endswith("}conditionalFormattings") and item.tag.endswith("}conditionalFormatting"):
+                conditional.extension(item)
             continue
         if depth == 2:
             if item.tag == row:
@@ -553,7 +565,9 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
             sink.sheet(name)
             from .xlsx_validations import XlsxRules
             rules = XlsxRules(context, merge_budget)
-            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector, hl_collector, rules)
+            from .xlsx_conditional import Reader
+            conditional = Reader(context,merge_budget)
+            _read_sheet(archive, part, budget, context, sink, progress, features, geom_collector, af_collector, hl_collector, rules, conditional)
             if rt_over_cap[0]:
                 sheet_report.add("sheet.rich_text", "omitted", "Rich-text attachments exceed workbook/sheet limit",
                                  sheet=name, count=rt_over_cap[0])
@@ -629,6 +643,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                     geom["sheet_tables"] = imported_tables
                     features.imported_table_count = len(imported_tables)
             rules.finish(geom)
+            conditional.finish(geom,features)
             if hasattr(sink, "sheet_geometry"):
                 sink.sheet_geometry(position, geom)
             # Charts are read against their own allowance, never the cells' budget; one that cannot be read is reported.
@@ -784,6 +799,9 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
         att_writer.finish_sheet(sheet_index, sheet_hyperlinks, sheet_comments, emit_part=emit_att_part)
         if att_writer is not None else (None, None)
     )
+    from .xlsx_conditional import elements as conditional_elements
+    for el in conditional_elements(geom,context["styles"],name,context["report"]):
+        emit(ET.tostring(el,encoding="unicode"))
     from .xlsx_validations import elements
     regular, extensions = elements(geom, name, context["report"])
     if regular is not None: emit(ET.tostring(regular, encoding="unicode"))
@@ -851,6 +869,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             sc = d.get("scope_sheet")
             if sc is not None:
                 scoped_defined_map.setdefault(fold_name(sc), set()).add(fold_name(d["name"]))
+        from . import xlsx_conditional
         context = {"styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
         expanded, progress = _Expanded(), _WriteProgress(checkpoint)
         flags = os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os, "O_NOFOLLOW", 0)|getattr(os, "O_BINARY", 0)
@@ -900,7 +919,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 for part_name, root in package_parts(
                     names, all_extra, all_overrides, hidden_sheets=hidden_sheets, defined_names=defined_names,
                     workbook_rels=wb_rels, default_types=default_types,
-                )+[("xl/styles.xml", stylesheet(context["styles"].styles, report=report))]:
+                )+[("xl/styles.xml", xlsx_conditional.stylesheet(stylesheet(context["styles"].styles, report=report),context["styles"]))]:
                     data = xml(root)
                     expanded.charge(len(data))
                     archive.writestr(part_name, data)

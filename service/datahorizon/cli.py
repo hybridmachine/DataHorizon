@@ -420,6 +420,20 @@ def main():
     rtclr_cmd=commands.add_parser('rich-text-clear',help='Clear rich-text runs on a cell or range (A1 or A1:C5)')
     rtclr_cmd.add_argument('target',help='1-based A1 cell or range, such as A1 or A1:C5')
     rtclr_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    cf=commands.add_parser("conditional-formats",help="List conditional formatting rules in priority order")
+    cf.add_argument("--sheet",help="Filter by sheet")
+    filters=cf.add_mutually_exclusive_group()
+    filters.add_argument("--cell",help="Filter by cell")
+    filters.add_argument("--range",help="Filter by range")
+    cf_set=commands.add_parser("conditional-format-set",help="Create or replace a conditional format from JSON")
+    cf_set.add_argument("--sheet",default="Sheet1",help="Sheet name")
+    cf_set.add_argument("--json-stdin",action="store_true",required=True,help="Read rule, deletion target or IDs from stdin")
+    cf_delete=commands.add_parser("conditional-format-delete",help="Delete conditional formats by ID or rectangle from JSON")
+    cf_delete.add_argument("--sheet",default="Sheet1",help="Sheet name")
+    cf_delete.add_argument("--json-stdin",action="store_true",required=True,help="Read rule, deletion target or IDs from stdin")
+    cf_reorder=commands.add_parser("conditional-format-reorder",help="Order all conditional formats by ID from JSON")
+    cf_reorder.add_argument("--sheet",default="Sheet1",help="Sheet name")
+    cf_reorder.add_argument("--json-stdin",action="store_true",required=True,help="Read rule, deletion target or IDs from stdin")
     val_cmd=commands.add_parser('validations',help='List data validation rules, optionally filtered by sheet, cell, or range')
     val_cmd.add_argument('--sheet',default=None,help='Only rules on this sheet')
     val_filter_group=val_cmd.add_mutually_exclusive_group()
@@ -685,7 +699,14 @@ def main():
             )
             if att_after is not None and not isinstance(att_after, dict):
                 raise ValueError("--after must be a JSON object")
-        elif args.command == "validations":
+        elif args.command.startswith("conditional-format-"):
+            raw=sys.stdin.read(4194305)
+            if len(raw.encode())>4194304:
+                raise ValueError("Conditional format exceeds 4 MiB")
+            cf_args=json.loads(raw)
+            if not isinstance(cf_args,dict) or set(cf_args)&{"sheet","expected_state","action","operation_id","progress","request_timeout","cancel_on_interrupt"}:
+                raise ValueError("Expected a conditional format JSON object without operation fields")
+        elif args.command in ("validations","conditional-formats"):
             val_filter_cell = coordinates(args.cell) if args.cell is not None else None
             val_filter_range = parse_a1_range(args.range, allow_single=True) if args.range is not None else None
         elif args.command == "validation-choices":
@@ -847,7 +868,7 @@ def main():
                 output = json.dumps(result, allow_nan=False)
                 releasing = True
             else:
-                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments", "conditional-formats", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
@@ -943,13 +964,15 @@ def main():
                     elif args.command=='rich-text-clear':
                         r1,c1,r2,c2=att_target_range
                         result=book.clear_rich_text(r1,c1,sheet=args.sheet,r2=r2,c2=c2) if ':' in args.target else book.clear_rich_text(r1,c1,sheet=args.sheet)
-                    elif args.command=='validations':
+                    elif args.command.startswith("conditional-format-"):
+                        result=book.apply(args.command.replace("-","_"),args.sheet,**cf_args)
+                    elif args.command in ("validations","conditional-formats"):
                         val_kw={}
                         if val_filter_cell is not None:
                             val_kw['row'],val_kw['col']=val_filter_cell
                         elif val_filter_range is not None:
                             val_kw['r1'],val_kw['c1'],val_kw['r2'],val_kw['c2']=val_filter_range
-                        result=book.validations(args.sheet,**val_kw)
+                        result=(book.validations if args.command=="validations" else book.conditional_formats)(args.sheet,**val_kw)
                     elif args.command=='validation-choices':
                         result=book.validation_choices(row,col,sheet=args.sheet,limit=args.limit)
                     elif args.command=='validation-audit':

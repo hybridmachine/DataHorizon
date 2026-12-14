@@ -1,6 +1,6 @@
 # Excel Fidelity Increment 6 — Data validation
 
-**Implemented locally · Follow-up checks open · December 12, 2026 · Native format v15**
+**Merged through [#190](https://github.com/hybridmachine/DataHorizon/pull/190) · [Follow-up evidence](excel-fidelity-increment-7-plan.md#1-finish-validation-qualification) · Native format v15**
 
 [Programme and dependencies](excel-fidelity-plan.md) · [Implementation status](implementation-status.md) · [Execution checklist](#51-next-block) · [Exit criteria](#6-verification-and-exit-criteria)
 
@@ -15,8 +15,8 @@ destination format could not preserve.
 | --- | --- | --- |
 | 6A · Storage and execution | Merged in [#188](https://github.com/hybridmachine/DataHorizon/pull/188), `c68c511` | v15 rules, evaluation, enforcement, audit, history and structural maintenance |
 | 6B · Managed interfaces | Merged in [#189](https://github.com/hybridmachine/DataHorizon/pull/189), `08f9a47` | REST, OpenAPI, SDK and managed CLI |
-| 6C · Interchange | Implemented locally | Whole-workbook XLSX and ODS round trips, selection reports and stage v7 |
-| 6D · Qt Widgets | Implemented locally | Authoring, dropdowns, prompts, clipboard, alerts and Circle Invalid Data |
+| 6C · Interchange | Merged in #190 | Whole-workbook XLSX and ODS round trips, selection reports and stage v7 |
+| 6D · Qt Widgets | Merged in #190 | Authoring, dropdowns, prompts, clipboard, alerts and Circle Invalid Data |
 | 6E · Qualification | [Local verification](evidence/excel-fidelity-6-verification.txt) | Measured limits, recovery, corpus, regression results and documentation |
 
 Increments 1 and 8a supply the import infrastructure, names, tables and formula
@@ -448,7 +448,7 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
   ID when editing the entire rule. Show all affected ranges before replacing.
   Clear All in this dialog deletes validation coverage only. Cancel changes
   nothing. Keep the dialog draft on a service error.
-- [ ] Exercise CRUD for all types, both bound counts, reversed bounds,
+- [x] Exercise CRUD for all types, both bound counts, reversed bounds,
   non-ASCII text, maximum lengths, hidden dropdowns, concurrent changes,
   partial clears and single-step Undo/Redo. Verify a one-cell change to a
   multi-range rule leaves the other ranges intact.
@@ -461,7 +461,7 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
   error state. A failed request must not commit a value.
 - [x] Submit one ordinary typed `edit` for the chosen value. Disable error
   entries. Preserve the value kind supplied by the choices endpoint.
-- [ ] Expand live popup tests to cover text such as `001` and `=A1`, booleans,
+- [x] Expand live popup tests to cover text such as `001` and `=A1`, booleans,
   numbers, temporal kinds, duplicate display strings, changed list sources
   and switching sheets while the popup is open.
 - [x] Add `ValidationPromptCard` beside the active cell. Clamp it to the
@@ -478,7 +478,7 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
   modifying the destination. Retain existing Cut restrictions and state checks.
 - [x] Test same-sheet copy in Qt and cross-sheet copy, clipped relative
   rules, unsafe shifts, destination enforcement and Undo in the service.
-- [ ] Extend the Qt suite to overlapping Cut, external text, values-only
+- [x] Extend the Qt suite to overlapping Cut, external text, values-only
   and formats-only paste with active validation and a failing hook.
 
 #### 6D.4 Receipts and Circle Invalid Data
@@ -492,7 +492,7 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
   for warnings only while that operation remains the current undoable change.
   Invalidate the action after a newer edit, external refresh or workbook
   change.
-- [ ] Test a lost response followed by reconciliation and a later edit.
+- [x] Test a lost response followed by reconciliation and a later edit.
 - [x] Page `/validations/audit` using the returned cursor and one expected
   state. Stop at 1,000 displayed cells, cancellation, a missing or repeated
   cursor, or exhaustion. Report partial coverage for `blank_scan_limit`
@@ -502,13 +502,16 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
   colors. Expose invalid state without color through accessible text.
   Refresh active circles after edits. Clear cancels pending work and removes
   the overlay.
-- [ ] Check the overlay across filtered rows, scrolling, zoom, dark mode and keyboard use.
+- [x] Check the overlay across filtered rows, scrolling, dark palettes and keyboard use.
+  The follow-up also exercises a larger grid font, adjusted row height and frozen panes.
+- [ ] Check actual zoom and physical appearance. The preview has no dedicated grid zoom control.
+  Physical keyboard and accessibility checks remain separate from Qt event simulation.
 - [x] Add `tests/test_validations_desktop.cpp` as `validations_desktop`
   in `CMakeLists.txt` using the attachment suite's isolated view state and
   offscreen setup. Cover the §5.1 fixtures with the real service.
 - [x] Test delayed audit replies, overlapping timer events, calculation retry,
   stale response state, paginated timeout, cancellation and close in Qt.
-- [ ] Exercise a second `STALE_STATE` after the automatic refresh in Qt.
+- [x] Exercise a second `STALE_STATE` after the automatic refresh in Qt.
 
 ### 5.4 PR 6E — Qualification and documentation
 
@@ -529,9 +532,14 @@ service decisions. Formula evaluation and reference rewriting stay in Python.
   Python, SQLite and Qt versions, cache state, repetitions, raw samples,
   median, maximum, peak service RSS and all skips or failures. Separate
   service read time from calculation wait and end-to-end latency.
-- [ ] Investigate audit latency under concurrent load. The first run with
+- [x] Investigate audit latency under concurrent load. The first run with
   competing regression suites took up to 2.013 seconds end to end per page.
-  The isolated maximum was 1.293 seconds. Keep the two-second target for both runs.
+  The isolated maximum was 1.293 seconds. The [December 13 follow-up](evidence/excel-fidelity-6-audit-followup.json)
+  caps the scan at 1.75 seconds and reserves 250 ms for delivery. Three
+  runs per condition returned all 100 addresses in order exactly once.
+  Isolated maximum 1.752 s, loaded maximum 1.754 s. Five or six pages
+  per audit, 6.328–7.442 s total isolated and 8.239–10.042 s loaded.
+  See [verification](evidence/excel-fidelity-7-verification.txt) for test conditions.
 - [x] Document the native namespace and upgrade in [native-format-v1.md](native-format-v1.md).
   Update [compatibility](compatibility-v0.md), [coverage](excel-spec-coverage.md),
   [implementation status](implementation-status.md) and the [design index](README.md).

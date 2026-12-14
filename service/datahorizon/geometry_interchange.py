@@ -114,6 +114,7 @@ class MergeBudget:
         self.limit = limit
         self.used = 0
         self.validation_count = 0
+        self.conditional_count = 0
 
     @property
     def remaining(self):
@@ -1044,6 +1045,11 @@ def read_sheet_geometry(db, sheet_id):
         ss = styles_mod.load_sheet_styles(db, sheet_id)
         if ss is not None:
             result["sheet_styles"] = ss
+    if ver_row[0] >= 16:
+        from . import conditional_formats as cf
+        items = cf.rules(db,sheet_id)
+        if items:
+            result["conditional_formats"] = items
     if ver_row[0] >= 15:
         from .validations import sheet_rules
         rules = sheet_rules(db, sheet_id)
@@ -1057,9 +1063,12 @@ def validate_import_geometry(raw):
     if raw is None:
         return {}
     require(isinstance(raw, dict), "INVALID_ARGUMENT", "Sheet geometry must be an object")
-    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations"}
+    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations", "conditional_formats"}
     require(not unknown, "INVALID_ARGUMENT", f"Unsupported sheet geometry field(s): {', '.join(sorted(unknown))}")
     cleaned = {}
+    if "conditional_formats" in raw:
+        from . import conditional_formats as cf
+        cleaned["conditional_formats"] = cf.validate({"rules":raw["conditional_formats"]})
     if "data_validations" in raw:
         from .validations import validate_sheet_payload
         rules = validate_sheet_payload({"rules": raw["data_validations"]}, code="INVALID_ARGUMENT", status=400)["rules"]

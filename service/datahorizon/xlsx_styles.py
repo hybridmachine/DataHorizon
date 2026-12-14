@@ -561,6 +561,7 @@ class StyleTable:
 
     def __init__(self, report=None):
         self.styles = [{}]
+        self.dxfs = {}
         self.mapping = {encoded({}): 0}
         self.report = report
 

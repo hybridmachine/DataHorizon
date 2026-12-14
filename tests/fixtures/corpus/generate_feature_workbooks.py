@@ -614,7 +614,35 @@ def ods_validation_spans():
     return ods_builder.workbook_bytes({}, content=content, timestamp=STAMP)
 
 
+def ods_conditional():
+    content = (
+        f'<office:document-content {ods_builder.NAMESPACES}><office:automatic-styles>'
+        '<style:style style:name="High" style:family="table-cell">'
+        '<style:table-cell-properties fo:background-color="#ffc7ce"/>'
+        '<style:text-properties fo:color="#9c0006" fo:font-weight="bold"/></style:style>'
+        '</office:automatic-styles><office:body><office:spreadsheet><table:table table:name="Rules">'
+        + "".join("<table:table-row>"+ods_cell(a)+ods_cell(b)+"</table:table-row>"
+                  for b,a in enumerate((5,50,500),1)) +
+        '<calcext:conditional-formats xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0">'
+        '<calcext:conditional-format calcext:target-range-address="Rules.A1:Rules.A3">'
+        '<calcext:condition calcext:apply-style-name="High" calcext:value="&gt;100"/></calcext:conditional-format>'
+        '<calcext:conditional-format calcext:target-range-address="Rules.B1:Rules.B3"><calcext:color-scale>'
+        '<calcext:color-scale-entry calcext:type="minimum" calcext:color="#ffffff"/>'
+        '<calcext:color-scale-entry calcext:type="maximum" calcext:color="#63be7b"/>'
+        '</calcext:color-scale></calcext:conditional-format></calcext:conditional-formats>'
+        '</table:table></office:spreadsheet></office:body></office:document-content>')
+    return ods_builder.workbook_bytes({},content=content,timestamp=STAMP)
+
+
+def unsupported_conditional():
+    return book({"Rules":rows([n("A1",1)])},sheet_after={"Rules":
+        '<conditionalFormatting sqref="A1"><cfRule type="iconSet" priority="1">'
+        '<iconSet iconSet="3Stars"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/>'
+        '<cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting>'})
+
+
 FILES = {
+    "conditional-formatting.ods": ods_conditional, "conditional-unsupported.xlsx": unsupported_conditional,
     "validation-expressions.xlsx": validation_expressions, "validation-spans.ods": ods_validation_spans,
     "merged-cells.xlsx": merged_cells, "layout-hidden-frozen.xlsx": layout, "number-formats.xlsx": number_formats,
     "conditional-formatting.xlsx": conditional_formatting, "data-validation.xlsx": data_validation,

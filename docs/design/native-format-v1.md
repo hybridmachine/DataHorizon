@@ -1,4 +1,4 @@
-# Development native formats v1 through v15
+# Development native formats v1 through v16
 
 ## Sheet geometry format v10
 
@@ -755,4 +755,19 @@ Each participating sheet has one `dh_objects` row keyed by its sheet UUID, names
 - Enforce 1,024 rules and 512 KiB of encoded payload per sheet and 8,192 rules per workbook. The shared v15 object limits are 4,096 rows and 32 MiB. Opening, refreshing or recovering a malformed catalog or finding this namespace below v15 fails validation. Never infer missing metadata from stored values.
 - Rule-only edits leave calculation version 10 and stored calculation results unchanged. Existing values can violate a new rule. Audit them separately. Direct SQLite writes bypass application enforcement and Python handlers. Refresh does not replay changes.
 
-Import staging uses a separate version, 7. The reviewed sheet geometry includes `data_validations` in its digest. Apply rechecks the rules, rewrites operands with the imported name and table mappings and stores them in the workbook transaction. Staging files are temporary and independent of the native format version.
+Import staging introduced validation at stage version 7. The reviewed sheet geometry includes `data_validations` in its digest. Apply rechecks the rules, rewrites operands with the imported name and table mappings and stores them in the workbook transaction. Staging files are temporary and independent of the native format version.
+
+## Conditional formatting (format v16)
+
+The first managed write of a rule calls `Workbook.ensure_v16()` inside the write transaction. Earlier upgrades run there too. New files still start at v9. Version 16 adds no tables or SQLite functions. The shared `dh_objects` limits remain 4,096 rows and 32 MiB. Undo can remove the last rule without downgrading the file.
+
+Each participating sheet stores one row with its sheet UUID, namespace `conditional_formatting`, id `rules` and payload `{"rules":[…]}`. Array order is priority, highest first. An empty catalog has no row. A valid stored example follows.
+
+```json
+{"rules":[{"id":"2b07f427-502d-4d1b-a641-9661e5259579","type":"cellIs","ranges":[[1,1,3,1]],"anchor":[1,1],"operator":"greaterThan","formula1":"=100","stop_if_true":false,"style":{"background":"#FFC7CE"}}]}
+```
+
+- Each rule has a unique canonical UUID across the workbook, 1–256 normalized inclusive one-based rectangles, a formula anchor, type, stop flag and type-specific fields. Separate rules may overlap. The anchor can lie outside the surviving rectangles.
+- The [canonical validator](../../service/datahorizon/conditional_formats.py) limits each sheet to 1,024 rules and 512 KiB, and the workbook to 8,192 rules. It rejects malformed catalogs and version mismatches on open and refresh. Formula operands allow 8,192 characters including the leading equals sign.
+- Nonvisual rules carry a sparse style patch. Visual rules carry thresholds, colors or an icon set. Results, statistics and visual positions are transient. Stored inputs, cell styles and calculation results remain independent. Direct edits run no hooks and refresh revalidates inputs without replay.
+- Import stage v8 includes ordered `conditional_formats` in the geometry digest. Prepare earlier stages again. Applying a reviewed import installs rules in the same transaction as the sheets, names and cells.

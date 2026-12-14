@@ -976,6 +976,8 @@ void MainWindow::buildUi() {
     // Enter and Escape during a chart range pick, with focus in the grid or the panel.
     m_chartPickApply=new QAction(this);m_chartPickApply->setObjectName("applyChartPickAction");m_chartPickApply->setShortcuts({QKeySequence(Qt::Key_Return),QKeySequence(Qt::Key_Enter)});m_chartPickApply->setShortcutContext(Qt::WidgetWithChildrenShortcut);m_chartPickApply->setEnabled(false);addAction(m_chartPickApply);connect(m_chartPickApply,&QAction::triggered,this,[this]{endChartPick(true);});
     m_chartPickCancel=new QAction(this);m_chartPickCancel->setObjectName("cancelChartPickAction");m_chartPickCancel->setShortcut(QKeySequence(Qt::Key_Escape));m_chartPickCancel->setShortcutContext(Qt::WidgetWithChildrenShortcut);m_chartPickCancel->setEnabled(false);addAction(m_chartPickCancel);connect(m_chartPickCancel,&QAction::triggered,this,[this]{endChartPick(false);});
+    auto *conditionalAction=add(formatMenu,tr("Conditional Formatting…"),{},[this]{editConditionalFormats();});
+    conditionalAction->setObjectName("conditionalFormatsAction");
     add(formatMenu,tr("Format Cells…"),QKeySequence("Ctrl+1"),[this]{showFormatCells();})->setObjectName("formatCellsAction");
     auto *enterTemporalAction = add(edit,tr("Enter date/time…"),{},[this]{enterTemporal();});enterTemporalAction->setObjectName("enterTemporalAction");enterTemporalAction->setIcon(UiIcons::icon(QStringLiteral("calendar")));
     auto *boldAction = add(formatMenu, tr("Bold"), QKeySequence::Bold, [this] { format({{"bold", !m_model->effectiveStyle(m_grid->currentIndex())["bold"].toBool()}}); }, true);
@@ -2022,6 +2024,7 @@ void MainWindow::buildUi() {
     bandActions.byKey.insert(QStringLiteral("fewerDecimals"), fewerDecimalsAction);
     bandActions.byKey.insert(QStringLiteral("fillDown"), fillDownAction);
     bandActions.byKey.insert(QStringLiteral("clearContents"), clearContentsAction);
+    bandActions.byKey.insert("conditionalFormats",conditionalAction);
     bandActions.byKey.insert("dataValidation",validationAction);
     bandActions.byKey.insert("circleInvalid",circleAction);
     bandActions.byKey.insert("clearCircles",clearCircles);
@@ -5925,6 +5928,8 @@ void MainWindow::setBusy(bool busy, const QString &message) {
     m_model->setBusy(m_busy); m_toolbar->setEnabled(!m_busy && !m_relationalActive); m_tabs->setEnabled(!m_busy);
     const bool hasBook = !m_info.isEmpty();
     const bool readOnly = hasBook && m_info.value("readonly").toBool();
+    if (auto *action=findChild<QAction*>("conditionalFormatsAction"))
+        action->setEnabled(hasBook && !m_busy && !m_unknown && !m_relationalActive && !m_model->projected());
     for (const auto *key : {"dataValidationAction", "circleInvalidDataAction", "clearValidationCirclesAction"}) {
         if (auto *action = findChild<QAction *>(key))
             action->setEnabled(hasBook && !m_busy && !m_unknown && !m_relationalActive && m_validationAvailable);
@@ -6977,6 +6982,8 @@ void MainWindow::copy(bool cut) {
         QJsonObject payload{{"rows", rows}, {"origin_row", range["r1"]}, {"origin_col", range["c1"]},
                             {"r1",range["r1"]},{"c1",range["c1"]},{"r2",range["r2"]},{"c2",range["c2"]},
                             {"cut",cut},{"cut_state",result["state"]},{"source_workbook",sourceWorkbook},{"source_sheet",range["sheet"]}};
+        if (!cut && result.contains("clipboard_conditional_formats"))
+            payload["clipboard_conditional_formats"]=result["clipboard_conditional_formats"];
         if (!cut && result.contains("clipboard_validations"))
             payload["clipboard_validations"]=result["clipboard_validations"];
         if (result.contains("merges") && result["merges"].isArray() && !result["merges"].toArray().isEmpty()) {
@@ -7068,6 +7075,7 @@ void MainWindow::paste(bool valuesOnly, bool formatsOnly) {
     }
     const int row=command["row"].toInt(),col=command["col"].toInt();
     if(intersectsHidden(row,col,row+rows-1,col+cols-1)) {issue("Show hidden rows and columns in the paste destination first."); return;}
+    if(valuesOnly || command["cut"].toBool()) command.remove("clipboard_conditional_formats");
     if(valuesOnly) command.remove("merges");
     if(valuesOnly || formatsOnly || command["cut"].toBool()) command.remove("clipboard_validations");
     command["mode"] = valuesOnly ? "values" : formatsOnly ? "formats" : "all"; submit(command);

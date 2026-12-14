@@ -1176,6 +1176,8 @@ def _cli_group(name: str) -> str:
                 "comment-add", "comment-edit", "comment-delete", "comment-resolve",
                 "rich-text-set", "rich-text-clear"):
         return "Cell Attachments"
+    if name.startswith("conditional-format"):
+        return "Conditional Formatting"
     if name in ("validations", "validation-choices", "validation-audit",
                 "validation-set", "validation-delete"):
         return "Data Validation"
@@ -1212,6 +1214,10 @@ CLI_EXAMPLES: dict[str, str] = {
     "comment-resolve": f"{_DH} demo.dhwb comment-resolve A1 --resolved",
     "rich-text-set": f"{_DH} demo.dhwb rich-text-set A1 --runs '[{{\"start\":0,\"end\":7,\"style\":{{\"bold\":true}}}}]'",
     "rich-text-clear": f"{_DH} demo.dhwb rich-text-clear A1:C5 --sheet Sheet1",
+    "conditional-formats": f"{_DH} demo.dhwb conditional-formats --sheet Sheet1",
+    "conditional-format-set": f"{_DH} demo.dhwb conditional-format-set --json-stdin < rule.json",
+    "conditional-format-delete": f"{_DH} demo.dhwb conditional-format-delete --json-stdin < target.json",
+    "conditional-format-reorder": f"{_DH} demo.dhwb conditional-format-reorder --json-stdin < order.json",
     "validations": f"{_DH} demo.dhwb validations --sheet Sheet1",
     "validation-choices": f"{_DH} demo.dhwb validation-choices B2 --sheet Sheet1",
     "validation-audit": f"{_DH} demo.dhwb validation-audit --sheet Sheet1 --limit 200",
@@ -1962,6 +1968,10 @@ SDK_SUMMARIES: dict[str, str] = {
     "WorkbookClient.resolve_comment": "Mark a cell's comment thread as resolved or reopen it.",
     "WorkbookClient.set_rich_text": "Set character-level rich-text formatting runs on a plain text cell.",
     "WorkbookClient.clear_rich_text": "Clear rich-text formatting runs on a single cell or bounded rectangle.",
+    "WorkbookClient.conditional_formats": "List ordered conditional formats for a sheet, cell or rectangle.",
+    "WorkbookClient.set_conditional_format": "Create or update a conditional format by ID.",
+    "WorkbookClient.delete_conditional_format": "Remove a rule or clear part of its coverage.",
+    "WorkbookClient.reorder_conditional_formats": "Supply every rule ID in highest-first order.",
     "WorkbookClient.validations": "List state-checked data validation rules, optionally filtered by sheet, cell, or intersecting rectangle.",
     "WorkbookClient.validation_choices": "Resolve dropdown choices for a validated cell from an inline list, range, defined name, or formula.",
     "WorkbookClient.audit_validations": "Audit cells against data validation rules with bounded pagination and optional filters.",
@@ -2057,6 +2067,8 @@ SDK_GROUPS: list[tuple[str, tuple[str, ...]]] = [
                                           "export_records", "reconcile_list", "export_list", "list_values")),
     ("Cell Attachments", ("attachments", "set_hyperlink", "delete_hyperlink", "add_comment", "edit_comment",
                           "delete_comment", "resolve_comment", "set_rich_text", "clear_rich_text")),
+    ("Conditional Formatting", ("conditional_formats", "set_conditional_format",
+                                 "delete_conditional_format", "reorder_conditional_formats")),
     ("Data Validation", ("validations", "validation_choices", "audit_validations",
                          "set_validation", "delete_validation")),
     ("Structured Tables & Relationships", ("tables", "create_table", "drop_table", "preview_table_schema", "alter_table",

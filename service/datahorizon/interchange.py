@@ -897,6 +897,14 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             rules = XlsxRules(context, merge_budget)
             rules.read_tree(root)
             rules.finish(geom)
+            from .xlsx_conditional import Reader
+            conditional = Reader(context,merge_budget)
+            for group in root.findall(f"{{{ns.main}}}conditionalFormatting"):
+                for item in group.findall(f"{{{ns.main}}}cfRule"):
+                    conditional.accept(item,group.get("sqref"))
+            for group in root.findall("{*}extLst/{*}ext/{*}conditionalFormattings/{*}conditionalFormatting"):
+                conditional.extension(group)
+            conditional.finish(geom,sheet_features)
             # Standalone worksheet <autoFilter>
             af_el=root.find(f"{{{ns.main}}}autoFilter")
             if af_el is not None:
@@ -1091,6 +1099,9 @@ def xlsx_export(snapshot,request):
     from .export_charts import fit, snapshot_charts
     from .xlsx_charts import chart_part
     found=ConversionReport()
+    if snapshot.get("omitted_conditional_formats"):
+        found.add("sheet.feature", "omitted", "conditional_formatting", sheet=snapshot["conditional_sheet"],
+                  count=snapshot["omitted_conditional_formats"])
     if snapshot.get("omitted_validations"):
         found.add("sheet.feature", "omitted", "data_validation", sheet=snapshot["validation_sheet"],
                   count=snapshot["omitted_validations"])
@@ -1194,6 +1205,8 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
         if af is not None: root.append(xlsx_auto_filter_element(af))
         merge_el=xlsx_merge_cells_element(geom.get("merges"))
         if merge_el is not None: root.append(merge_el)
+        from . import xlsx_conditional
+        root.extend(xlsx_conditional.elements(geom,style_table,sheet["name"],conversions))
         from .xlsx_validations import elements
         regular, extensions = elements(geom, sheet["name"], conversions)
         if regular is not None: root.append(regular)
@@ -1207,7 +1220,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     att_parts,att_overrides,wb_rels,default_types=att_writer.finalize()
     all_extra=all_extra+att_parts
     all_overrides=all_overrides+att_overrides
-    styles=stylesheet(style_table.styles,report=conversions)
+    styles=xlsx_conditional.stylesheet(stylesheet(style_table.styles,report=conversions),style_table)
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         # The chart, table and attachment parts count against the expanded size with every other part.

@@ -16,6 +16,9 @@ inline bool decode(const QMimeData *mime,QJsonObject &payload,QString &error,int
         QJsonParseError parse;const auto document=QJsonDocument::fromJson(bytes,&parse);
         if(parse.error!=QJsonParseError::NoError || !document.isObject()){error="Invalid native clipboard data.";return false;}
         payload=document.object();
+        if (payload.contains("clipboard_conditional_formats") && !payload["clipboard_conditional_formats"].isArray()) {
+            error="Invalid conditional formatting clipboard data."; return false;
+        }
         if (payload.contains("clipboard_validations") && !payload["clipboard_validations"].isObject()) {
             error="Invalid validation clipboard data."; return false;
         }
