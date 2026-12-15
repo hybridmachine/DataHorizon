@@ -29,6 +29,12 @@ Full service discovery for 8c and the index change started at 01:42 CST
 on December 15. Check `/private/tmp/dh8c-warm-service-20261215-0142.log`
 for completion before starting another run.
 
+The [M1 multi-workbook check](qualification-next-five.md#multiple-open-formula-workbooks-december-15-2026)
+found 73.62 MiB peak service RSS for eight read-only workbooks and
+394.44 MiB for eight writable ones with 100,003 formulas each. All
+cached reads were correct. Profile index storage next and repeat the
+first-edit and recovery checks before adopting a memory optimization.
+
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 
 The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported
