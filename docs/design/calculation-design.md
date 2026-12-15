@@ -486,6 +486,16 @@ index as needed and marks dependents before consulting the cache. A
 pending cell cannot expose its old value. Fresh reads and transactional
 calculations retain their existing deadlines and evaluation paths.
 
+Each sheet groups point precedents into sparse 64-row blocks. The
+dictionary for a block maps each packed target to one reader or a set
+of readers. A rectangle enumerates these same entries. If consecutive
+formulas read one or two cells with matching relative offsets, the
+index shares one forward description. Adding each signed offset to
+the original packed reader reconstructs the absolute target exactly,
+including across sheets. This optimization affects only in-memory
+links. SQLite keeps absolute precedent rectangles and the 140,000
+formula cap stays in force. [Comparison and test record](evidence/calculation-compact-index-verification.txt).
+
 ### 8.1 Status and progress
 
 - Workbook info reports `calculation: "stored"` and a calculation status:

@@ -1,0 +1,65 @@
+{
+  "python": "3.14.10",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "formulas": 100003,
+  "traced_bytes": 44983688,
+  "traced_peak_bytes": 44984032,
+  "largest_allocations": [
+    {
+      "line": 223,
+      "bytes": 12797952,
+      "allocations": 1563
+    },
+    {
+      "line": 186,
+      "bytes": 11643008,
+      "allocations": 100003
+    },
+    {
+      "line": 213,
+      "bytes": 10485784,
+      "allocations": 1
+    },
+    {
+      "line": 18,
+      "bytes": 9600160,
+      "allocations": 300005
+    },
+    {
+      "line": 221,
+      "bytes": 411728,
+      "allocations": 1566
+    },
+    {
+      "line": 218,
+      "bytes": 41952,
+      "allocations": 1311
+    },
+    {
+      "line": 82,
+      "bytes": 376,
+      "allocations": 2
+    },
+    {
+      "line": 297,
+      "bytes": 160,
+      "allocations": 1
+    }
+  ],
+  "load_ms": [
+    183.899,
+    177.951,
+    177.519,
+    176.062,
+    177.706
+  ],
+  "mark_ms": [
+    68.208,
+    68.592,
+    67.96,
+    68.445,
+    70.477
+  ],
+  "load_median_ms": 177.706,
+  "mark_median_ms": 68.445
+}

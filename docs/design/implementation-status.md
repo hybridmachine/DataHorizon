@@ -30,10 +30,13 @@ tests in 707.074 s with 42 skips and no failures. The two additional
 ODS temporal checks and multi-workbook smoke test passed separately.
 
 The [M1 multi-workbook check](qualification-next-five.md#multiple-open-formula-workbooks-december-15-2026)
-found 73.62 MiB peak service RSS for eight read-only workbooks and
-394.44 MiB for eight writable ones with 100,003 formulas each. All
-cached reads were correct. Profile index storage next and repeat the
-first-edit and recovery checks before adopting a memory optimization.
+found a peak of 394.44 MiB with eight writable workbooks containing
+100,003 formulas each. Sharing sparse lookup buckets and repeated
+reference offsets [reduced the peak](evidence/calculation-compact-index-verification.txt)
+to 242.14 MiB. The read-only run used 73.47 MiB. The [scale rerun](evidence/calculation-compact-index.json)
+passed first-edit, recovery, direct-edit and overflow checks. Subsequent
+opens took longer than the first. Measure the initial background scan
+for fully cached workbooks next.
 
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 

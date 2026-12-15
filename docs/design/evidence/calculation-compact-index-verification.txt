@@ -1,0 +1,66 @@
+DataHorizon · Calculation index memory · December 15, 2026
+
+Local macOS arm64, Python 3.14.10 and SQLite 3.54.1. From the repository
+root set PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost.
+
+  python3.14 tests/calculation_index_profile.py --output docs/design/evidence/calculation-index-<variant>.json
+
+Use the same profile script against each implementation. The baseline
+source is calculation_index.py at 022c151. The intermediate blocks
+measurement uses the shared buckets alone. Offsets additionally shares
+repeated one- and two-cell forward edges. This probe builds an in-memory
+running total plus three summary readers. It measures Python allocations
+separately from five untraced construction and invalidation passes over
+100,003 readers. It excludes SQLite iteration and service memory.
+
+  Variant      Retained bytes    Build median ms    Invalidate median ms
+  baseline       44,983,688          177.706             68.445
+  blocks         28,687,208          150.221             66.332
+  offsets        22,283,472          164.464             71.943
+
+The largest baseline allocations were the block sets, the forward
+dictionary with its tuples, the global single-cell reverse dictionary,
+and packed coordinates. Using one reverse dictionary per occupied block
+removed the redundant sets. Sharing an immutable pattern for consecutive
+matching offsets removed most tuples. The comparison retains exact
+packed keys across sheets and row boundaries and expands the original
+targets on replacement or unlink. Mixed ranges and unrelated adjacent
+patterns retain absolute keys. There is no global pool of patterns.
+The extra comparison cost about 14 ms per 100,000 readers versus blocks
+alone. Invalidation traverses sparse block dictionaries and is slightly
+slower than the baseline in this run. These are diagnostic timings while
+other local tests were running.
+
+  python3.14 -m unittest test_calculation_index test_calculation_marking test_calculation_store test_calculation_freshness test_calculation_scheduler test_calculation_worker test_calculation_differential test_calculation_crash test_calculation_stage5_direct_edit test_dependencies test_calculation_api test_calculation_consumers test_calculation_jobs
+
+181 tests passed in 57.961 s. After adding a late-edge and self-cycle
+case, all 10 index tests passed again in 0.050 s. The seeded scan oracle
+compares 150 point and range invalidations after replacement and removal.
+
+  python3.14 tests/calculation_open_set.py --output docs/design/evidence/calculation-open-set-offsets.json
+
+An earlier attempt with blocks alone aborted in the read-only phase
+during concurrent service discovery. A workbook reported all 100,003
+formulas pending. Its precise cause was not recorded. The driver now
+includes the path ordinal, mode and elapsed open time on failure. The
+pending values were not counted as valid results. The final run after
+discovery with offsets retained all eight verified handles per mode and
+checked every tail value again after closing a second handle per path.
+
+Compare calculation-open-set.json with calculation-open-set-offsets.json.
+Peak RSS in MiB across eight read-only copies went from 73.62 to 73.47.
+For eight writable copies it went from 394.44 to 242.14. OS caches were
+uncontrolled and the original run also had concurrent service tests.
+This is one repeated-reference shape with no edits. The sparse target of
+256 MiB does not imply a universal memory bound for multiple workbooks.
+
+python3.14 tests/qualify_calculation.py --output docs/design/evidence/calculation-compact-index.json
+
+The complete driver passed opening, acknowledgement and RSS budgets.
+Three of three opens verified. Median open 2.574 s, first viewport
+8 ms, edit acknowledgements 3 and 2 ms, first current result 233.5 ms,
+whole chain 11.9254 s. Recovery completed in 18.7292 s from reopen
+after process termination with 102 results stored. It accounted for
+the highest peak RSS of 234.42 MiB across these workloads. A direct
+edit left all 20 sampled unaffected cells current. A 150,000-formula
+workbook still stopped indexing at 140,000 and completed both passes.

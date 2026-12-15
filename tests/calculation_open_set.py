@@ -37,7 +37,8 @@ def sample(paths, rows, readonly):
             opened = time.monotonic()
             status = book.info["calculation_status"]
             if status["verifying"] or status["pending_count"]:
-                raise AssertionError(f"Expected verified current workbook: {status}")
+                raise AssertionError(f"Expected verified current workbook at path {len(books)+1}, "
+                                     f"readonly={readonly}, open={opened-started:.3f}s: {status}")
             check_tile(book, rows)
             read = time.monotonic()
             books.append(book)

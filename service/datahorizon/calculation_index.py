@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Compact in-memory dependents index with centered interval-tree range lookup."""
 
-from collections import defaultdict
-
 from .calculation_store import BLOCK_ROWS
 
 STORED_FORMULA_LIMIT = 140_000  # fixed by stage 3 I1: ~453 B/formula (~60.5 MiB at cap, inside 64 MiB allowance)
@@ -20,6 +18,20 @@ def _pack(snum: int, row: int, col: int) -> int:
 
 def _unpack(packed: int) -> tuple[int, int, int]:
     return packed >> _SHEET_SHIFT, (packed >> _ROW_SHIFT) & _ROW_MASK, packed & _COL_MASK
+
+
+class _PointOffsets:
+    """Shared forward links for repeated point references in a filled column."""
+    __slots__ = ("offsets",)
+
+    def __init__(self, offsets):
+        self.offsets = offsets
+
+
+def _absolute_edges(reader, edges):
+    if isinstance(edges, _PointOffsets):
+        return tuple(reader + offset for offset in edges.offsets)
+    return edges
 
 
 class _IntervalNode:
@@ -142,11 +154,11 @@ class DependentsIndex:
         self._sheet_to_num: dict[str, int] = {}
         self._num_to_sheet: list[str] = []
         # packed formula key -> tuple of packed single-cell int or (p_snum, r1, c1, r2, c2)
-        self._edges: dict[int, tuple] = {}
-        # packed target cell -> single packed reader int OR set[int]
-        self._single: dict[int, int | set[int]] = {}
-        # snum -> block -> set[packed target cell] for rectangle root lookups
-        self._single_by_block: dict[int, dict[int, set[int]]] = {}
+        self._edges: dict[int, tuple | _PointOffsets] = {}
+        self._last_points = _PointOffsets(())
+        # snum -> row block -> packed target cell -> one reader or a set.
+        # Point and rectangle queries share the same sparse buckets.
+        self._single_by_block: dict[int, dict[int, dict[int, int | set[int]]]] = {}
         # snum -> col -> _ColumnTree
         self._col_trees: dict[int, dict[int, _ColumnTree]] = {}
         # snum -> _WideTree
@@ -167,6 +179,22 @@ class DependentsIndex:
             if cur_key is not None:
                 self._merge_link(cur_key, cur_rects)
 
+    def _remember(self, reader, edges):
+        # Reuse just the last pattern. Irregular references keep the absolute
+        # keys shared with the reverse buckets, without a second lookup table.
+        if len(edges) == 2 and type(edges[0]) is int and type(edges[1]) is int:
+            offsets = (edges[0] - reader, edges[1] - reader)
+        elif len(edges) == 1 and type(edges[0]) is int:
+            offsets = (edges[0] - reader,)
+        else:
+            self._edges[reader] = edges
+            return
+        if offsets == self._last_points.offsets:
+            self._edges[reader] = self._last_points
+        else:
+            self._last_points = _PointOffsets(offsets)
+            self._edges[reader] = edges
+
     def _merge_link(self, key, rectangles) -> None:
         """Fast path for bulk loading: link if unseen, otherwise append to existing rectangles."""
         snum = self._sheet_num(key[0])
@@ -183,13 +211,13 @@ class DependentsIndex:
                     if target not in edges:
                         self._add_single(target, packed_key, ps, row)
                         edges.append(target)
-                self._edges[packed_key] = tuple(edges)
+                self._remember(packed_key, tuple(edges))
             else:
                 self.link(key, rectangles)
             return
         # Unsorted input repeated an earlier key: reconstruct existing + new rectangles.
         existing = []
-        for edge in self._edges[packed_key]:
+        for edge in _absolute_edges(packed_key, self._edges[packed_key]):
             if type(edge) is int:
                 ps, r, c = _unpack(edge)
                 existing.append((self._num_to_sheet[ps], r, c, r, c))
@@ -208,54 +236,40 @@ class DependentsIndex:
         return num
 
     def _add_single(self, target: int, reader: int, p_snum: int, row: int) -> None:
-        existing = self._single.get(target)
+        by_block = self._single_by_block.get(p_snum)
+        if by_block is None:
+            by_block = {}
+            self._single_by_block[p_snum] = by_block
+        blk = (row - 1) // BLOCK_ROWS
+        bucket = by_block.get(blk)
+        if bucket is None:
+            by_block[blk] = {target: reader}
+            return
+        existing = bucket.get(target)
         if existing is None:
-            self._single[target] = reader
-            by_block = self._single_by_block.get(p_snum)
-            if by_block is None:
-                by_block = {}
-                self._single_by_block[p_snum] = by_block
-            blk = (row - 1) // BLOCK_ROWS
-            bucket = by_block.get(blk)
-            if bucket is None:
-                by_block[blk] = {target}
-            else:
-                bucket.add(target)
+            bucket[target] = reader
         elif type(existing) is int:
             if existing != reader:
-                self._single[target] = {existing, reader}
+                bucket[target] = {existing, reader}
         else:
             existing.add(reader)
 
     def _remove_single(self, target: int, reader: int) -> None:
-        existing = self._single.get(target)
-        if existing is None:
-            return
-        if type(existing) is int:
-            if existing == reader:
-                del self._single[target]
-                self._drop_single_block(target)
-        else:
-            existing.discard(reader)
-            if len(existing) == 1:
-                self._single[target] = next(iter(existing))
-            elif not existing:
-                del self._single[target]
-                self._drop_single_block(target)
-
-    def _drop_single_block(self, target: int) -> None:
         p_snum, row, _ = _unpack(target)
-        by_block = self._single_by_block.get(p_snum)
-        if by_block is None:
-            return
+        by_block = self._single_by_block[p_snum]
         blk = (row - 1) // BLOCK_ROWS
-        bucket = by_block.get(blk)
-        if bucket is not None:
-            bucket.discard(target)
+        bucket = by_block[blk]
+        existing = bucket[target]
+        if type(existing) is int:
+            del bucket[target]
             if not bucket:
                 del by_block[blk]
                 if not by_block:
                     del self._single_by_block[p_snum]
+        else:
+            existing.remove(reader)
+            if len(existing) == 1:
+                bucket[target] = next(iter(existing))
 
     def link(self, key, rectangles) -> None:
         """Replace key's precedent rectangles."""
@@ -273,12 +287,12 @@ class DependentsIndex:
                 seen.add(edge)
                 encoded.append(edge)
         new_edges = tuple(encoded)
-        old_edges = self._edges.get(packed_key)
+        old_edges = _absolute_edges(packed_key, self._edges.get(packed_key))
         if old_edges is not None:
             if old_edges == new_edges:
                 return
             self._unlink_packed(packed_key, old_edges)
-        self._edges[packed_key] = new_edges
+        self._remember(packed_key, new_edges)
         for edge in new_edges:
             if type(edge) is int:
                 p_snum, row, _ = _unpack(edge)
@@ -330,7 +344,7 @@ class DependentsIndex:
         packed_key = _pack(snum, key[1], key[2])
         old_edges = self._edges.pop(packed_key, None)
         if old_edges is not None:
-            self._unlink_packed(packed_key, old_edges)
+            self._unlink_packed(packed_key, _absolute_edges(packed_key, old_edges))
 
     def __len__(self) -> int:
         return len(self._edges)
@@ -455,14 +469,16 @@ class DependentsIndex:
 
         def query_rect(snum: int, r1: int, c1: int, r2: int, c2: int) -> None:
             # 1. Single-cell precedents
-            if r1 == r2 and c1 == c2:
-                readers = self._single.get(_pack(snum, r1, c1))
-                if readers is not None:
-                    emit_readers(readers)
-            else:
-                by_block = self._single_by_block.get(snum)
-                if by_block:
-                    b1 = (r1 - 1) // BLOCK_ROWS
+            by_block = self._single_by_block.get(snum)
+            if by_block:
+                b1 = (r1 - 1) // BLOCK_ROWS
+                if r1 == r2 and c1 == c2:
+                    bucket = by_block.get(b1)
+                    if bucket:
+                        readers = bucket.get(_pack(snum, r1, c1))
+                        if readers is not None:
+                            emit_readers(readers)
+                else:
                     b2 = (r2 - 1) // BLOCK_ROWS
                     if b2 - b1 + 1 <= len(by_block):
                         blks = range(b1, b2 + 1)
@@ -472,12 +488,10 @@ class DependentsIndex:
                         bucket = by_block.get(blk)
                         if not bucket:
                             continue
-                        for target in bucket:
+                        for target, readers in bucket.items():
                             _, tr, tc = _unpack(target)
                             if r1 <= tr <= r2 and c1 <= tc <= c2:
-                                readers = self._single.get(target)
-                                if readers is not None:
-                                    emit_readers(readers)
+                                emit_readers(readers)
 
             # 2. Narrow per-column range trees
             cols = self._col_trees.get(snum)
@@ -507,17 +521,21 @@ class DependentsIndex:
                 continue
             query_rect(snum, r1, c1, r2, c2)
 
-        single = self._single
+        single = self._single_by_block
         col_trees = self._col_trees
         wide_trees = self._wide_trees
         while frontier:
             cell = frontier.pop()
-            readers = single.get(cell)
-            if readers is not None:
-                emit_readers(readers)
             snum = cell >> _SHEET_SHIFT
             row = (cell >> _ROW_SHIFT) & _ROW_MASK
             col = cell & _COL_MASK
+            by_block = single.get(snum)
+            if by_block:
+                bucket = by_block.get((row - 1) // BLOCK_ROWS)
+                if bucket:
+                    readers = bucket.get(cell)
+                    if readers is not None:
+                        emit_readers(readers)
             cols = col_trees.get(snum)
             if cols is not None:
                 ct = cols.get(col)

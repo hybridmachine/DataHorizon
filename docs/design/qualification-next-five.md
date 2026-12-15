@@ -63,7 +63,7 @@ distinct from the larger service fixture.
 ### Multiple open formula workbooks, December 15, 2026
 
 Run `python3.14 tests/calculation_open_set.py --output docs/design/evidence/calculation-open-set.json`.
-The [measurement](evidence/calculation-open-set.json) uses two separate
+The [baseline](evidence/calculation-open-set.json) uses two separate
 service processes, one per access mode. Each opens eight copies of a
 verified 1,000,003-cell workbook with 100,003 cached formulas at separate
 paths. After each open, the driver reads the last running total through
@@ -86,9 +86,18 @@ open prepares a reverse dependency index. Shared handles for the same
 path added at most 1.2 MiB to the observed high-water mark. A separate
 test process was active, so use this run for memory diagnosis only.
 The two-workbook smoke test in `test_cache_measurements.py` passed in
-0.353 s. Next, profile the dominant index allocations and compare a
-more compact representation against both the first-edit and recovery
-workloads. Keep pending-root invalidation and independent handles intact.
+0.353 s.
+
+The [compact index](evidence/calculation-compact-index-verification.txt)
+combines reverse lookup and rectangle enumeration in the same block
+dictionaries. Consecutive readers with the same relative point references
+share their forward links. Traced allocations on the running total fell
+from 42.90 to 21.25 MiB. In the [repeat run](evidence/calculation-open-set-offsets.json)
+all eight workbooks stayed open with 73.47 MiB peak RSS in read-only mode
+and 242.14 MiB in writable mode. The first writable open took 2.57 s and
+the remaining seven took 3.71–4.01 s each. Investigate the background
+scan that overlaps the next open. An earlier read-only run under load
+reported pending results and failed the current-value assertion.
 
 The user authorized local verification/merge while hosted Actions are blocked
 by account billing/spending limits. No successful new hosted result is claimed.
