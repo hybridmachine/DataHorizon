@@ -175,6 +175,57 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(destination.stat().st_size, written['bytes'])
             with self.assertRaises(ValueError): book.export_spreadsheet_file(self.temp/'export.dhwb', format='xlsx', overwrite=True)
 
+    def test_invalid_export_receipt_never_downloads_or_releases_another_file(self):
+        with LocalService() as client, client.open(self.temp/'receipt.dhwb', create=True) as book:
+            book.set(1, 1, '=1+2')
+            target = self.temp/'retained.xlsx'
+            original = client.request
+            for fault in ('admission', 'poll', 'export_id', 'state', 'totals', 'report', 'scope_lines',
+                          'report_entries', 'count', 'severity', 'samples', 'bytes', 'sha256'):
+                with self.subTest(fault=fault):
+                    target.write_bytes(b'keep')
+                    paths, jobs = [], []
+                    def altered(path, body=None, **options):
+                        paths.append(path)
+                        answer = original(path, body, **options)
+                        if path.endswith('/jobs'):
+                            jobs.append(body['job_id'])
+                            if fault == 'admission': return {**answer, 'job_id': 'other'}
+                        if answer.get('status') == 'completed' and 'result' in answer:
+                            result = answer['result']
+                            if fault == 'poll': answer['job_id'] = 'other'
+                            elif fault == 'export_id': result['export_id'] = 'other'
+                            elif fault == 'scope_lines': result['scope_lines'] = [False]
+                            elif fault == 'count': result['report_entries'][0]['count'] = True
+                            elif fault == 'severity': result['report_entries'][0]['severity'] = 'unknown'
+                            elif fault == 'samples': result['report_entries'][0]['samples'] = [False]
+                            elif fault != 'admission': result.pop(fault)
+                        return answer
+                    with patch.object(client, 'request', altered), patch.object(client, 'download', wraps=client.download) as download:
+                        with self.assertRaises(IntegrityError):
+                            book.export_spreadsheet_file(target, overwrite=True)
+                    download.assert_not_called()
+                    self.assertEqual(target.read_bytes(), b'keep')
+                    self.assertFalse([path for path in paths if '/other' in path])
+                    gone(self, lambda: client.preparation(jobs[0]))
+
+    def test_terminal_progress_failure_discards_export_before_download(self):
+        with LocalService() as client, client.open(self.temp/'progress.dhwb', create=True) as book:
+            book.set(1, 1, '7')
+            original = client.finish_job
+            jobs = []
+            def fail_at_completion(view, progress, label):
+                job = view['job_id']
+                jobs.append(job)
+                original(view, None, label)
+                return original(client.preparation(job), progress, label)
+            def interrupt(*args):
+                raise RuntimeError('stopped at completion')
+            with patch.object(client, 'finish_job', fail_at_completion), self.assertRaisesRegex(RuntimeError, 'stopped at completion'):
+                book.export_spreadsheet_file(self.temp/'result.ods', progress=interrupt)
+            self.assertFalse((self.temp/'result.ods').exists())
+            gone(self, lambda: client.preparation(jobs[0]))
+
     def test_failed_download_leaves_no_temporary_file_and_releases_the_export(self):
         with LocalService() as client, client.open(self.temp/'download.dhwb', create=True) as book:
             book.set(1, 1, '7')

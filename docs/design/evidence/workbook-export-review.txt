@@ -39,3 +39,22 @@ The numeric case showed the scope without a conversion tree.
 Qt 6.12.0 offscreen, 30 passes per scale in 28.475 s and 27.556 s.
 The selection included the unified picker, cancellation, interrupted
 transfers, release retries, hash mismatch and normalized file names.
+
+Receipt and report integrity
+
+The Qt proxy altered one field of a real completion response at a time.
+All ten invalid receipts originally started a download. The SDK tests
+produced eight failures and six errors. In particular, a missing state,
+totals, report or entries key produced KeyError after publication.
+Throwing from the terminal progress callback left the export accessible.
+
+After the fix, the ten Qt cases refused download and released the original
+job without touching an unrelated ID. They cover the job and file IDs,
+state, readable report, scope, totals, entries, count, severity and samples.
+Both scales passed all 40 focused cases in 39.311 s and 39.515 s.
+
+The SDK rejected thirteen inconsistent replies before starting a download.
+The final progress callback failure cleaned up its job and retained the
+original exception. Python 3.14 passed 87 checks in 44.908 s across the
+SDK, CLI, attached service, publication, formula, scope, fixed array,
+shutdown and OpenAPI suites.

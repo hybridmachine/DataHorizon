@@ -9,6 +9,7 @@ from collections import deque
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -92,7 +93,7 @@ def _exit_context(owner, error):
 
 
 class IntegrityError(ValueError):
-    """Bytes sent or received do not match what the service reported."""
+    """A transfer receipt is inconsistent or the bytes do not match it."""
 
     def __init__(self, message, **identifiers):
         super().__init__(message)
@@ -113,6 +114,34 @@ def report_scope_lines(result):
     if isinstance(result.get("scope_lines"), list): return list(result["scope_lines"])
     report, entries = result.get("report") or [], result.get("report_entries") or []
     return list(report[:len(report)-len(entries)])
+
+
+def _valid_export_report(result):
+    """Check every group a client will present before replacing the destination."""
+    lines, entries, totals = (result.get(key) for key in ("report", "report_entries", "totals"))
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        return False
+    if not isinstance(entries, list) or len(entries) > 200 or len(lines) <= len(entries):
+        return False
+    if "scope_lines" in result and result["scope_lines"] != lines[:len(lines)-len(entries)]:
+        return False
+    counts = dict.fromkeys(("unevaluable", "omitted", "approximated", "converted"), 0)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return False
+        severity, count, samples = (entry.get(key) for key in ("severity", "count", "samples"))
+        if (not isinstance(severity, str) or severity not in counts or type(count) is not int or count < 1
+                or not isinstance(entry.get("category"), str) or not entry["category"]
+                or not isinstance(entry.get("detail"), str) or entry.get("at_least", True) is not True
+                or not isinstance(samples, list) or len(samples) > 100):
+            return False
+        for sample in samples:
+            if not isinstance(sample, dict) or any(sample.get(key) is not None and not isinstance(sample[key], str)
+                                                   for key in ("sheet", "cell")):
+                return False
+        counts[severity] += count
+    return isinstance(totals, dict) and all(type(totals.get(key)) is int and totals[key] == count
+                                            for key, count in counts.items())
 
 
 def spreadsheet_format(path):
@@ -250,7 +279,10 @@ class Client:
         """Send a job-creating request. When it ends without the service's answer (a timeout, a lost connection or an
         interruption) the job may exist, so it is discarded; a structured refusal created nothing and discards nothing."""
         try:
-            return self.request(path, request)
+            view = self.request(path, request)
+            if not isinstance(view, dict) or view.get("job_id") != request["job_id"]:
+                raise IntegrityError("The service acknowledged a different job", job_id=request["job_id"])
+            return view
         except APIError:
             raise
         except BaseException:
@@ -268,11 +300,16 @@ class Client:
                     raise TimeoutError(f"{label} job {job} did not finish within {JOB_WAIT_SECONDS} seconds; it was cancelled")
                 time.sleep(pause); pause = min(pause * 2, 0.5)
                 view = self.preparation(job)
+                if not isinstance(view, dict) or view.get("job_id") != job:
+                    raise IntegrityError("The service replied for a different job", job_id=job)
+            if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
+            if view["status"] == "completed":
+                if not isinstance(view.get("result"), dict):
+                    raise IntegrityError("The completed job has no result", job_id=job)
+                return view["result"]
         except BaseException:
             self.discard_job(job)
             raise
-        if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
-        if view["status"] == "completed": return view["result"]
         self.discard_job(job)
         error = view.get("error") if isinstance(view.get("error"), dict) else {"code": "JOB_" + view["status"].upper(), "message": label + " did not complete", "outcome": "rejected"}
         raise APIError(None, {**error, "job_id": job})
@@ -1047,12 +1084,16 @@ class WorkbookClient:
         view = self.client.start_job(self.base + "/export/" + format + "/jobs", {"job_id": job, "mode": "formulas"})
         result = self.client.finish_job(view, progress, "Export")
         try:
-            written = self.client.download(result["export_id"], target, overwrite=overwrite, expected=result, native=self.info.get("path"))
+            if (result.get("export_id") != job or type(result.get("bytes")) is not int or result["bytes"] <= 0
+                    or not isinstance(result.get("sha256"), str) or not re.fullmatch("[0-9a-f]{64}", result["sha256"])
+                    or not isinstance(result.get("state"), str) or not result["state"] or not _valid_export_report(result)):
+                raise IntegrityError("Incomplete or inconsistent export receipt", export_id=job)
+            written = self.client.download(job, target, overwrite=overwrite, expected=result, native=self.info.get("path"))
         except PublishedFileCleanupError as error:
             error.body["receipt"]["state"] = result["state"]
             raise
         finally:
-            try: self.client.release_export(result["export_id"])
+            try: self.client.release_export(job)
             except (APIError, OSError, ValueError, HTTPException): pass  # Exports expire five minutes after last use.
         return {**written, **{key: result[key] for key in ("state", "report", "report_entries", "totals")}, "scope_lines": report_scope_lines(result)}
 

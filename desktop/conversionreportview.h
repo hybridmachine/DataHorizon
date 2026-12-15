@@ -9,6 +9,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <utility>
 
 // The service's fixed scope statements of a preview, summary or export result:
 // its scope_lines, or for an older service the report lines before the one
@@ -46,6 +47,46 @@ public:
         layout->addWidget(m_tree); layout->addWidget(m_totals);
     }
     static QStringList severities() { return {"unevaluable","omitted","approximated","converted"}; }
+    // A missing or unrecognized group must never look like a lossless export.
+    // Older services put scope lines only in the readable report.
+    static bool validExportReport(const QJsonObject &result) {
+        const auto entries=result["report_entries"].toArray();
+        const auto lines=result["report"].toArray();
+        const auto scopeSize=lines.size()-entries.size();
+        if(!result["report_entries"].isArray() || entries.size()>200 || scopeSize<=0) return false;
+        for(const auto &line:lines) if(!line.isString()) return false;
+        if(result.contains("scope_lines")) {
+            const auto scope=result["scope_lines"].toArray();
+            if(scope.size()!=scopeSize) return false;
+            for(qsizetype i=0;i<scopeSize;++i) if(scope.at(i)!=lines.at(i)) return false;
+        }
+        QHash<QString,qint64> remaining;
+        const auto totals=result["totals"].toObject();
+        for(const auto &severity:severities()) {
+            const auto count=totals[severity].toInteger(-1);
+            if(count<0) return false;
+            remaining.insert(severity,count);
+        }
+        for(const auto &value:entries) {
+            const auto entry=value.toObject();
+            const auto severity=entry["severity"].toString();
+            const auto count=entry["count"].toInteger();
+            const auto samples=entry["samples"].toArray();
+            if(count<1 || count>remaining.value(severity) || entry["category"].toString().isEmpty()
+               || !entry["detail"].isString() || !entry["samples"].isArray() || samples.size()>100
+               || (entry.contains("at_least") && !entry["at_least"].toBool())) return false;
+            remaining[severity]-=count;
+            for(const auto &sample:samples) {
+                if(!sample.isObject()) return false;
+                for(const auto &key:{"sheet","cell"}) {
+                    const auto name=sample.toObject().value(key);
+                    if(!name.isString() && !name.isNull() && !name.isUndefined()) return false;
+                }
+            }
+        }
+        for(const auto count:std::as_const(remaining)) if(count!=0) return false;
+        return true;
+    }
     static QString severityLabel(const QString &severity) {
         if(severity=="unevaluable") return tr("Formulas kept but not calculated");
         if(severity=="omitted") return tr("Left out");

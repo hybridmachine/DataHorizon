@@ -286,9 +286,13 @@ the server job while the user reviews omissions and sample locations.
 All [30 Qt checks](evidence/workbook-export-review.txt) passed at both
 offscreen scales.
 
-**Next check** — Check that a stale state, mismatched job identifier
-or incomplete conversion report cannot lead to publication. Separate
-export scope messages from import instructions and check values mode.
+The desktop and SDK now reject [inconsistent export receipts](evidence/workbook-export-review.txt)
+before download. Missing report data previously caused SDK failures
+after publication. The final progress callback also participates in job
+cleanup. Python passed 87 checks and Qt passed 40 at each scale.
+
+**Next check** — Separate export scope messages from import instructions,
+check values mode and align the ODS API example with actual omissions.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

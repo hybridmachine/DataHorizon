@@ -415,6 +415,7 @@ public:
     QString replacedUpload;
     bool preservedUpload=false;
     QString snapshotFault;
+    QString exportFault;
     int snapshotCount=0;
     bool snapshotCommitted=false;
     explicit ExportDigestProxy(const QJsonObject &service) : m_upstream(this) {
@@ -505,7 +506,23 @@ public:
                         if(snapshotFault=="lost") { guarded->disconnectFromHost(); return; }
                     }
                     if(error.isEmpty() && path.startsWith("/v1/jobs/") && result["result"].toObject().contains("export_id")) {
-                        auto value=result["result"].toObject(); value["bytes"]=double(m_body.size()); value["sha256"]=QString(64,'0');
+                        auto value=result["result"].toObject(); value["bytes"]=double(m_body.size());
+                        value["sha256"]=exportFault.isEmpty()?QString(64,'0'):QString::fromLatin1(QCryptographicHash::hash(m_body,QCryptographicHash::Sha256).toHex());
+                        if(exportFault=="state") value["state"]="old";
+                        if(exportFault=="export-id") value["export_id"]="other";
+                        if(exportFault=="job-id") result["job_id"]="other";
+                        if(exportFault=="entries") value.remove("report_entries");
+                        if(exportFault=="scope") value["scope_lines"]=QJsonArray{false};
+                        if(exportFault=="totals") value["totals"]=QJsonObject{};
+                        if(exportFault=="report") value["report"]=QJsonArray{};
+                        if(exportFault=="count" || exportFault=="severity" || exportFault=="samples") {
+                            auto entries=value["report_entries"].toArray();
+                            auto entry=entries.at(0).toObject();
+                            if(exportFault=="count") entry["count"]=2;
+                            if(exportFault=="severity") entry["severity"]="other";
+                            if(exportFault=="samples") entry["samples"]=QJsonArray{false};
+                            entries[0]=entry; value["report_entries"]=entries;
+                        }
                         result["result"]=value; patched=true;
                     }
                     const auto body=QJsonDocument(error.isEmpty() || result.contains("code")?result:QJsonObject{{"code","UNAVAILABLE"},{"message",error}}).toJson(QJsonDocument::Compact);
@@ -5310,6 +5327,35 @@ private slots:
         QVERIFY(!visibleDialog(window,"largeImportReview"));
         QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
         QCOMPARE(serviceCall(window,"/v1/uploads/"+proxy.replacedUpload+"/release").first["released"].toBool(),true);
+    }
+    void inconsistentExportReceiptCannotStartDownload_data() {
+        QTest::addColumn<QString>("fault");
+        for(const auto *fault:{"state","export-id","job-id","entries","scope","totals","report","count","severity","samples"})
+            QTest::newRow(fault)<<QString(fault);
+    }
+    void inconsistentExportReceiptCannotStartDownload() {
+        QFETCH(QString,fault);
+        QTemporaryDir temp; QJsonObject service; StartupOptions local; local.automaticWorkbook=false;
+        MainWindow owner(local); observeOwnedServiceStartup(owner,service); QSignalSpy ready(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        ExportDigestProxy proxy(service); proxy.exportFault=fault; QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("receipt.dhwb"));
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","=1+2"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,5000);
+        QFile file(temp.filePath("out.xlsx")); QVERIFY(file.open(QIODevice::WriteOnly)); QCOMPARE(file.write("keep"),4); file.close();
+        window.exportWorkbookFile(file.fileName(),"xlsx");
+        const auto job=window.findChild<QProgressDialog *>("largeExportProgress")->property("jobId").toString();
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.patched,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.served || !visibleDialog(window,"largeExportProgress"),5000);
+        QVERIFY(!proxy.served); QVERIFY(!visibleDialog(window,"exportReportDialog"));
+        QVERIFY(window.findChild<QAction *>("exportAction")->isEnabled());
+        QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("Export"));
+        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+        for(const auto &path:proxy.transferRequests) QVERIFY(!path.contains("/other"));
+        QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(),QByteArray("keep"));
     }
     void exportHashMismatchWritesNoFile() {
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;

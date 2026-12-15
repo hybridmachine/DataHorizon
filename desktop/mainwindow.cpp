@@ -8808,6 +8808,10 @@ void MainWindow::exportWorkbookFile(const QString &path, const QString &format) 
 void MainWindow::pollLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &view, const QString &error) {
     if(run->finished) return;
     if(!error.isEmpty()) { finishLargeExport(run,tr("Export failed: %1").arg(error)); return; }
+    if(view["job_id"]!=run->job) {
+        finishLargeExport(run,tr("Export failed. The service replied for a different job."));
+        return;
+    }
     const auto status=view["status"].toString();
     if(status=="running") {
         run->progress->setLabelText(tr("Preparing • %1 • %2 processed").arg(oneLine(view["phase"].toString(),60)).arg(qint64(view["completed"].toDouble())));
@@ -8826,9 +8830,20 @@ void MainWindow::pollLargeExport(const std::shared_ptr<LargeExport> &run, const 
 }
 
 void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result) {
-    run->exportId=result["export_id"].toString();
+    // The export belongs to our job. Never download or release a different
+    // identifier supplied by a mismatched completion response.
+    run->exportId=run->job;
     run->progress->setProperty("exportId",run->exportId);
-    if(run->exportId.isEmpty()) { finishLargeExport(run,tr("Export failed: the service returned no export.")); return; }
+    static const QRegularExpression digest(QRegularExpression::anchoredPattern("[0-9a-f]{64}"));
+    if(result["export_id"]!=run->job || result["bytes"].toInteger()<=0
+       || !digest.match(result["sha256"].toString()).hasMatch() || !ConversionReportView::validExportReport(result)) {
+        finishLargeExport(run,tr("Export failed. The service returned an incomplete or inconsistent export report."));
+        return;
+    }
+    if(result["state"]!=run->target["expected_state"] || !matchesTarget(run->target)) {
+        finishLargeExport(run,tr("Export inputs changed. Refresh the workbook and export again."));
+        return;
+    }
     if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
     run->file=std::make_unique<QSaveFile>(run->path);
     if(!run->file->open(QIODevice::WriteOnly)) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }

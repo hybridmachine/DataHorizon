@@ -501,6 +501,16 @@ the verified file after another destination and workbook context check.
 Cancel, Return, closing the review or window and changing sessions all
 discard the temporary file. The native workbook remains the source.
 
+The desktop, SDK and managed CLI check the whole-workbook export
+job and file identifiers against the requested job before downloading.
+They check the byte count, digest format, snapshot state, report lines,
+entry types, sample bounds and severity totals. The desktop also matches
+the state to the open workbook. An older service may omit `scope_lines`
+if the readable report contains the scope followed by one line per
+entry. A malformed receipt stops publication. The SDK raises
+`IntegrityError` with code `INTEGRITY_MISMATCH`. Cleanup uses the
+requested identifier even if the service replied with another one.
+
 Writers check before writing and again before publishing a staged file.
 They refuse a detected alias even if it appears during review or transfer.
 These checks cannot prevent a separate process changing the directory
