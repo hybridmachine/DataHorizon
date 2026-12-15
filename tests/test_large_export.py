@@ -17,10 +17,6 @@ import tempfile
 import threading
 import time
 import tracemalloc
-try:
-    import resource
-except ImportError:
-    resource = None
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -206,18 +202,26 @@ class LargeExportTests(unittest.TestCase):
         return target, summary
 
     @contextmanager
+    def observe_writer(self, observe):
+        """Observe progress inside the actual writer, including short-lived exports."""
+        real = service_module.write_workbook
+        def wrapper(path, sheets, report, checkpoint, **options):
+            def tick(completed, phase):
+                observe(completed)
+                checkpoint(completed, phase)
+            return real(path, sheets, report, tick, **options)
+        with patch.object(service_module, 'write_workbook', wrapper):
+            yield
+
+    @contextmanager
     def gated(self):
         """Hold the export's writer at its first checkpoint, after the snapshot and with the file open."""
         reached, proceed = threading.Event(), threading.Event()
-        real = service_module.write_workbook
-        def wrapper(path, sheets, report, checkpoint, **options):
-            def gate(completed, phase):
-                if not reached.is_set():
-                    reached.set()
-                    proceed.wait(30)
-                checkpoint(completed, phase)
-            return real(path, sheets, report, gate, **options)
-        with patch.object(service_module, 'write_workbook', wrapper):
+        def gate(completed):
+            if not reached.is_set():
+                reached.set()
+                proceed.wait(30)
+        with self.observe_writer(gate):
             try:
                 yield reached, proceed
             finally:
@@ -329,19 +333,31 @@ class LargeExportTests(unittest.TestCase):
             # Text kind: XLSX has no automatic kind, so automatic text would come back as text.
             self.edit([{'row': (n-1)//10+1, 'col': (n-1) % 10+1, 'source': '%032x' % rng.getrandbits(128), 'kind': 'text'}
                        for n in range(start, start+10_000)])
-        # ru_maxrss is a high-water mark (KiB on Linux, bytes on macOS), so its growth is a ceiling check: it cannot
-        # show memory the export used below an earlier peak, only that the process never grew past the bound.
-        scale = 1 if sys.platform == 'darwin' else 1024
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*scale if resource is not None else None
+        # Sample current residency at writer checkpoints. Earlier tests can leave
+        # the process-wide high-water mark above the entire export.
+        read_rss = None
+        if sys.platform == "darwin" or sys.platform.startswith("linux"):
+            from qualify_large_interchange import resident_reader
+            read_rss = resident_reader()
+            baseline = read_rss(os.getpid())
+            self.assertGreater(baseline or 0, 0)
+        samples = []
+        def sample(completed):
+            if read_rss is not None:
+                samples.append((completed, read_rss(os.getpid())))
         tracemalloc.start()
         try:
-            result = self.export('big')
+            with self.observe_writer(sample):
+                result = self.export('big')
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
         self.assertLess(peak, 64*1024*1024)
-        if rss is not None:
-            self.assertLess(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*scale-rss, 192*1024*1024)
+        if read_rss is not None:
+            self.assertTrue(any(0 < n < 60_000 for n, _ in samples))
+            self.assertEqual(samples[-1][0], 60_000)
+            self.assertTrue(all((rss or 0) > 0 for _, rss in samples))
+            self.assertLess(max(rss for _, rss in samples) - baseline, 192*1024*1024)
         self.assertEqual(result['totals'], {'converted': 0, 'approximated': 0, 'omitted': 0, 'unevaluable': 0})
         self.assertNotIn(xlsx_stream.FORMULA_DISPLAY_LINE, result['report'], 'no formulas, so no formula-display line')
         data = self.downloaded('big')

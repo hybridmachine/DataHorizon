@@ -221,8 +221,15 @@ conversions just like whole-workbook review. An empty sheet disables
 Apply. Return cancels by default. All 39 focused Qt checks passed at
 both scales, along with both macOS preview smoke modes.
 
-**Next check** — Recompute the capacity limits from the recorded run
-data, including the failed million-cell ODS case with long text.
+The [capacity recheck](evidence/interchange-capacity-recheck.txt)
+reproduced all nine historical verdicts. The 500,000-cell ODS determined
+both byte limits. The million-cell ODS still qualified only without
+long text. New checks reject incomplete measurements, protect adjacent
+files during cleanup and sample current RSS during export.
+
+**Next check** — Hold transfer replies to test cancellation independently
+of timing. Check that cancelling a PUT without a receipt cannot release
+a different upload under the same ID.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

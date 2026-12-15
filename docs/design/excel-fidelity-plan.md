@@ -1118,9 +1118,11 @@ and de-duplicated; items already fixed are not listed.
   The [session tests](evidence/import-session-verification.txt) cover
   lost import replies, failed lookups and incomplete destination checks.
   Two cancel tests remain timing-sensitive.
-- Measurement: the limit-consistency test checks the hand-written decision, not
-  each run's verdict; RSS excludes compressed and swapped pages; packages of
-  48–64 MiB were never measured; an RSS-growth test can pass vacuously.
+- The [capacity recheck](evidence/interchange-capacity-recheck.txt)
+  reproduces each run's verdict and byte ceilings. The export regression
+  test samples current residency at writer checkpoints on macOS and Linux.
+  RSS excludes compressed and swapped pages. Packages of 48–64 MiB remain
+  unmeasured.
 - Code structure: `formula_admission` duplicates `fold_name` and the formula
   walk; about 240 lines of reference fallback helpers live in `formula.py`;
   `ods_stream` uses private helpers of `xlsx_stream`; preparation logic lives in
