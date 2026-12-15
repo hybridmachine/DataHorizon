@@ -227,9 +227,14 @@ both byte limits. The million-cell ODS still qualified only without
 long text. New checks reject incomplete measurements, protect adjacent
 files during cleanup and sample current RSS during export.
 
-**Next check** — Hold transfer replies to test cancellation independently
-of timing. Check that cancelling a PUT without a receipt cannot release
-a different upload under the same ID.
+The [held transfer checks](evidence/selection-import-verification.txt)
+found Cancel could release a different upload before the PUT receipt
+arrived. Cleanup now requires a verified digest. Two picker tests still
+expected the old Yes button and failed in the first desktop run. Both
+passed after switching to Apply. The focused scale 2 run passed 22 tests.
+
+**Next check** — Exercise large XLSX and ODS packages at the 48 MiB
+transfer boundary with the current service.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

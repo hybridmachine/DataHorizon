@@ -435,8 +435,9 @@ accept `upload_sha256` from the PUT receipt. A mismatch returns 409
 `STALE_PLAN` and preserves the current upload. Without the optional
 field, each request addresses the completed upload currently using
 that ID. Two identical packages share the same digest. The SDK, CLI
-and Qt pass the digest after verifying the receipt. A cancelled PUT
-may have no receipt and its temporary upload remains subject to expiry.
+and Qt pass the digest after verifying the receipt. If the desktop
+cancels a PUT or cannot verify the receipt, it sends no release by ID
+alone. Any completed upload in that case remains subject to expiry.
 
 Up to two downloads can read one or more completed exports. A reader
 holds the job and file until its descriptor closes. During a download

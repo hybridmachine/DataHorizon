@@ -1117,7 +1117,9 @@ and de-duplicated; items already fixed are not listed.
   cover links, notes, rich text and the empty-sheet case.
   The [session tests](evidence/import-session-verification.txt) cover
   lost import replies, failed lookups and incomplete destination checks.
-  Two cancel tests remain timing-sensitive.
+  The cancellation tests now hold the job admission reply and a partial
+  download until the desktop requests cancellation. Cancelling a PUT
+  without a verified receipt preserves a replacement under the same ID.
 - The [capacity recheck](evidence/interchange-capacity-recheck.txt)
   reproduces each run's verdict and byte ceilings. The export regression
   test samples current residency at writer checkpoints on macOS and Linux.

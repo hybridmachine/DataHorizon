@@ -75,3 +75,24 @@ Grouped review
   sheets of fidelity.xlsx and fidelity.ods, literal markup.xlsx sheet names
   and Escape. Chart, attachment, stale-target, conversion totals, CSV,
   workbook review and session change coverage also passed.
+
+Cancellation and picker follow-up
+
+  The first full desktop run passed 325 and failed two picker tests. The
+  XLSX and ODS cases tried to click the old Yes button in the new review.
+  The extension test now clicks Apply. Both formats then passed alongside
+  the CSV-family files.
+
+  The local proxy held a PUT receipt after a different workbook had taken
+  the upload ID. Cancel sent a release by ID without a digest. This could
+  delete the replacement. The desktop now skips that request until it has
+  a verified digest. The proxy observed zero releases, and the service
+  still had the replacement when its owner requested cleanup.
+
+  cancelAfterJobStartLeavesNoUploadOrJob cancels with the successful
+  admission reply held. After initial cleanup, the late response triggers
+  a second cleanup. The service then reports both upload and job absent.
+  exportCancelDuringDownloadWritesNoFile holds a partial body until Cancel.
+  The output folder stays empty and the service forgets the export.
+  Neither test needs a polling race against loopback speed.
+  The focused scale 2 run passed 22 tests. Both rebuilt smoke modes passed.

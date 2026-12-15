@@ -8427,10 +8427,11 @@ void MainWindow::releaseExport(const QString &exportId, std::function<void()> th
 }
 
 void MainWindow::releaseUpload(const QString &upload, const QString &digest, std::function<void()> then) {
-    if(upload.isEmpty()) { if(then) then(); return; }
-    QJsonObject body;
-    if(!digest.isEmpty()) body["upload_sha256"]=digest;
-    m_client->request("/v1/uploads/"+upload+"/release",body,[then](QJsonObject,QString){if(then)then();});
+    // A cancelled or failed PUT may have no verified receipt. Releasing
+    // by ID alone could remove another client's file. Let it expire.
+    if(upload.isEmpty() || digest.isEmpty()) { if(then) then(); return; }
+    m_client->request("/v1/uploads/"+upload+"/release",{{"upload_sha256",digest}},
+                      [then](QJsonObject,QString){if(then)then();});
 }
 
 void MainWindow::importWorkbookFile(const QString &path, const QString &format, const QString &mode, const QString &target, const QString &timezonePolicy, const QString &dateMode) {
@@ -8503,7 +8504,7 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
             else if(receipt["code"]=="JOB_CONFLICT") run->uploadRequested=false;
             if(run->finished) {
                 // Cancelled while the body was finishing: release whatever arrived.
-                if(error.isEmpty()) releaseUpload(run->upload,run->uploadDigest);
+                if(error.isEmpty() && m_client->generation()==run->generation) releaseUpload(run->upload,run->uploadDigest);
                 return;
             }
             if(!error.isEmpty()) { finishLargeImport(run,tr("Upload failed: %1").arg(error)); return; }

@@ -398,6 +398,11 @@ class ExportDigestProxy : public QTcpServer {
 public:
     bool patched=false, served=false;
     bool holdImport=false;
+    enum Pause { None, UploadReceipt, ImportStart, DownloadBody };
+    Pause pauseAt=None;
+    QPointer<QTcpSocket> heldTransfer;
+    QByteArray heldResponse;
+    int uploadReleases=0;
     QPointer<QTcpSocket> heldImport;
     QJsonObject importReceipt;
     int imports=0;
@@ -428,11 +433,12 @@ public:
                     replacedUpload=path.section('/',-1);
                     const auto digest=QCryptographicHash::hash(request.mid(end+4,length),QCryptographicHash::Sha256).toHex();
                     const QPointer<QTcpSocket> guarded=socket;
-                    m_upstream.upload(replacedUpload,holdImport ? QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx")
+                    m_upstream.upload(replacedUpload,(holdImport || pauseAt==ImportStart) ? QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx")
                                                               : QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),
-                        [guarded,digest,length](QJsonObject result,QString error){
+                        [this,guarded,digest,length](QJsonObject result,QString error){
                             if(!guarded) return;
                             if(!error.isEmpty()) { guarded->disconnectFromHost(); return; }
+                            if(pauseAt==UploadReceipt) { heldTransfer=guarded; return; }
                             result["bytes"]=length;
                             result["sha256"]=QString::fromLatin1(digest);
                             const auto body=QJsonDocument(result).toJson(QJsonDocument::Compact);
@@ -444,9 +450,12 @@ public:
                 }
                 if(!post && path.startsWith("/v1/exports/")) {
                     served=true;
-                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: "+QByteArray::number(m_body.size())+"\r\n\r\n"+m_body);
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: "+QByteArray::number(m_body.size())+"\r\n\r\n");
+                    if(pauseAt==DownloadBody) { socket->write(m_body.left(2)); heldTransfer=socket; return; }
+                    socket->write(m_body);
                     socket->disconnectFromHost(); return;
                 }
+                if(path=="/v1/uploads/"+replacedUpload+"/release") ++uploadReleases;
                 if(path.endsWith("/snapshot"))++snapshotCount;
                 const QPointer<QTcpSocket> guarded=socket;
                 const auto payload=QJsonDocument::fromJson(request.mid(end+4)).object();
@@ -482,8 +491,12 @@ public:
                         result["result"]=value; patched=true;
                     }
                     const auto body=QJsonDocument(error.isEmpty() || result.contains("code")?result:QJsonObject{{"code","UNAVAILABLE"},{"message",error}}).toJson(QJsonDocument::Compact);
-                    guarded->write(QByteArray("HTTP/1.1 ")+(error.isEmpty()?"200 OK":"409 Conflict")
-                        +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n"+body);
+                    const auto response=QByteArray("HTTP/1.1 ")+(error.isEmpty()?"200 OK":"409 Conflict")
+                        +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n"+body;
+                    if(pauseAt==ImportStart && path=="/v1/import/xlsx/jobs" && error.isEmpty()) {
+                        heldTransfer=guarded; heldResponse=response; return;
+                    }
+                    guarded->write(response);
                     guarded->disconnectFromHost();
                 },post);
             });
@@ -4242,6 +4255,8 @@ private slots:
                 optionsSeen=true;
                 if(tabular) correctDelimiter=dialog->findChild<QComboBox *>("csvDelimiter")->currentData().toString()==(extension=="TSV"?"\t":",");
                 dialog->accept();
+            } else if(modal && modal->objectName()=="spreadsheetImportReview") {
+                modal->findChild<QPushButton *>("importApply")->click();
             } else if(auto *box=qobject_cast<QMessageBox *>(modal)) {
                 if(auto *button=box->button(QMessageBox::Yes)) button->click();
             }
@@ -4841,24 +4856,56 @@ private slots:
         review->reject();
     }
 
-    void cancelAfterJobStartLeavesNoUploadOrJob() {
-        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
-        MainWindow window(options); window.show(); openFresh(window,temp.filePath("race.dhwb"));
-        window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
-        QPointer<QProgressDialog> progress=window.findChild<QProgressDialog *>("largeImportProgress"); QVERIFY(progress);
-        const auto upload=progress->property("uploadId").toString(), job=progress->property("jobId").toString();
-        // Cancel as soon as the job-creating request has been sent.
-        bool cancelled=false; QTimer watch; watch.setInterval(0);
-        connect(&watch,&QTimer::timeout,&window,[&]{
-            if(progress && progress->labelText().startsWith("Reading cells")) { cancelled=true; watch.stop(); progress->findChild<QPushButton *>()->click(); }
-        });
-        watch.start();
+    // Keep the chosen response pending until Cancel, even on very fast loopback.
+    static void cancelHeldTransfer(ExportDigestProxy::Pause pause) {
+        QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions); observeOwnedServiceStartup(owner,service); QSignalSpy serviceReady(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(serviceReady.count(),1,10000);
+        ExportDigestProxy proxy(service); proxy.pauseAt=pause; QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("transfer.dhwb"));
+        QSignalSpy writes(&window,&MainWindow::operationAdmitted);
+        const bool download=pause==ExportDigestProxy::DownloadBody;
+        const auto out=temp.filePath("out"); QVERIFY(QDir().mkpath(out));
+        if(download) window.exportWorkbookFile(out+"/download.xlsx","xlsx");
+        else window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
+        QPointer<QProgressDialog> progress=window.findChild<QProgressDialog *>(download?"largeExportProgress":"largeImportProgress");
+        QVERIFY(progress);
+        const auto id=progress->property("jobId").toString(), upload=progress->property("uploadId").toString();
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.heldTransfer,10000);
+        QVERIFY(progress && progress->isVisible());
+        const auto phase=download?"Downloading":pause==ExportDigestProxy::UploadReceipt?"Uploading":"Reading cells";
+        QVERIFY2(progress->labelText().startsWith(phase),qPrintable(progress->labelText()));
+        progress->findChild<QPushButton *>()->click();
         auto *issues=window.findChild<QPlainTextEdit *>("operationIssues");
-        QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains("Import cancelled"),20000); watch.stop(); QVERIFY(cancelled);
-        QTest::qWait(1000);
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/uploads/"+upload+"/release").first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
-        QVERIFY(!visibleDialog(window,"largeImportReview")); QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+        QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains(download?"Export cancelled":"Import cancelled"),5000);
+        if(pause==ExportDigestProxy::ImportStart) {
+            // The job already exists. Deliver the late admission reply after the first cleanup.
+            QTRY_VERIFY_WITH_TIMEOUT(proxy.uploadReleases>0,5000);
+            QVERIFY(proxy.heldTransfer); QVERIFY(!proxy.heldResponse.isEmpty());
+            proxy.heldTransfer->write(proxy.heldResponse); proxy.heldTransfer->disconnectFromHost();
+            QTRY_VERIFY_WITH_TIMEOUT(proxy.uploadReleases>=2,5000);
+            QCOMPARE(serviceCall(owner,"/v1/uploads/"+upload+"/release").first["code"].toString(),QString("JOB_NOT_FOUND"));
+        } else if(pause==ExportDigestProxy::UploadReceipt) {
+            // The service already stores another package under the same ID. No receipt reached the desktop.
+            QTRY_VERIFY_WITH_TIMEOUT(!proxy.heldTransfer,5000);
+            QCOMPARE(serviceCall(window,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"));
+            QCOMPARE(proxy.uploadReleases,0);
+            QCOMPARE(serviceCall(owner,"/v1/uploads/"+upload+"/release").first["released"].toBool(),true);
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(!proxy.heldTransfer,5000);
+            QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/exports/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+            QCOMPARE(QDir(out).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList());
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+        QVERIFY(writes.isEmpty()); QVERIFY(!visibleDialog(window,"largeImportReview")); QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+    }
+    void cancelAfterJobStartLeavesNoUploadOrJob() {
+        cancelHeldTransfer(ExportDigestProxy::ImportStart);
+    }
+    void cancelBeforeReceiptPreservesAnotherUpload() {
+        cancelHeldTransfer(ExportDigestProxy::UploadReceipt);
     }
     void closingWindowDuringReviewReleasesJobAndUpload() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
@@ -4893,25 +4940,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(tabs->isEnabled(),5000); QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
     }
     void exportCancelDuringDownloadWritesNoFile() {
-        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
-        MainWindow window(options); window.show(); openFresh(window,temp.filePath("download.dhwb"));
-        QSignalSpy opened(&window,&MainWindow::workbookReady);
-        QJsonArray cells; for(int i=0;i<10000;++i) cells.append(QJsonObject{{"row",i/20+1},{"col",i%20+1},{"source",QString::fromLatin1(QCryptographicHash::hash(QByteArray::number(i),QCryptographicHash::Sha256).toHex())}});
-        window.submit({{"action","edit"},{"cells",cells}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,20000);
-        QVERIFY(QDir().mkpath(temp.filePath("out"))); const auto output=temp.filePath("out/download.xlsx");
-        window.exportWorkbookFile(output,"xlsx");
-        QPointer<QProgressDialog> progress=window.findChild<QProgressDialog *>("largeExportProgress"); QVERIFY(progress);
-        const auto job=progress->property("jobId").toString();
-        bool cancelledDuringDownload=false; QTimer watch; watch.setInterval(0);
-        connect(&watch,&QTimer::timeout,&window,[&]{
-            if(progress && progress->labelText().startsWith("Downloading")) { cancelledDuringDownload=true; watch.stop(); progress->findChild<QPushButton *>()->click(); }
-        });
-        watch.start();
-        auto *issues=window.findChild<QPlainTextEdit *>("operationIssues");
-        QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains("Export cancelled"),30000); watch.stop();
-        QVERIFY(cancelledDuringDownload);
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),10000);
-        QCOMPARE(QDir(temp.filePath("out")).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList());
+        cancelHeldTransfer(ExportDigestProxy::DownloadBody);
     }
     void uploadReplacementCannotBeReviewedOrReleased() {
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
