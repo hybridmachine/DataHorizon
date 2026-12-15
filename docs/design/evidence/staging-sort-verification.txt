@@ -132,3 +132,30 @@ Python 3.14.10, 99 passed in 3.081 seconds.
 python3.14 -m unittest test_cache_measurements test_calculation_store test_calculation_freshness test_calculation_index test_calculation_jobs test_calculation_worker
 Python 3.12.16, 51 passed in 4.380 seconds.
 python3.12 -W error::UserWarning -m unittest test_cache_measurements test_operation_jobs test_record_operations test_list_values test_list_export test_m3_m5_contracts test_temporal_interchange
+
+Direct SQLite inputs and recovery
+
+Before the correction, a v13 automatic #ref! was shown as #REF! but
+raised CALCULATION_ERROR during list evaluation. An explicit Text #REF!
+must still match the Text equality filter. The new test also checks the
+raw source and input kind after ordinary and paged reads.
+
+Read-only inspection returned inputs_valid=true on a v9 fixture with
+externally written rotation, half-point font, distributed alignment
+and a double border. It now identifies each unsupported style by row,
+leaves legacy styles alone and preserves the file bytes. After a managed
+style edit upgrades the workbook to v11, the same inspection passes.
+
+Python 3.14.10, 184 tests passed in 20.543 seconds.
+python3.14 -m unittest test_recovery test_failure_recovery_clients test_styles_engine test_styles_api test_style_snapshot test_styles_qualification test_error_literals test_operation_jobs test_list_values test_list_export test_record_operations test_calculation_consumers test_engine test_m3_m5_contracts
+
+Open lifecycle case to address next
+
+On bc4ac09 with the above input fixes, a disposable Service dispatched
+POST /v1/recovery/inspect for a workbook without a registered handle.
+An event held inspect_inputs after the readonly Workbook opened.
+server_close() returned within one second with the inspection pending
+and one path lock still registered. Releasing the event let the request
+return inputs_valid=true after shutdown. This was an in-process dispatch
+probe. HTTP shutdown, requests queued on the same path and exceptional
+cleanup need regression tests.

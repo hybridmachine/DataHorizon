@@ -217,6 +217,25 @@ class OperationJobTests(unittest.TestCase):
             self.assertEqual([item["row"] for item in job["results"]], expected)
             self.settled(job["job_id"])
 
+    def test_external_auto_error_sorts_as_shown_without_rewriting_the_input(self):
+        self.book.mutate(dict(action="edit", operation_id="seed-errors", expected_state=self.book.state(), cells=[
+            dict(row=1, col=1, source="#N/A", kind="error"), dict(row=2, col=1, source="#REF!", kind="text"),
+            dict(row=4, col=1, source="TRUE")]))
+        sheet = self.book.sheet("Sheet1")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,3,1,'#ref!','auto')", (sheet,))
+        self.book.refresh()
+        options = dict(r2=5, sort=[dict(col=1)])
+        values = self.book.list_values("Sheet1", dict(expected_state=self.book.state(), **options))
+        self.assertEqual(values["source_rows"], [2, 4, 1, 3, 5])
+        self.assertEqual(values["rows"][3][0]["error"], "#REF!")
+        job = self.terminal(self.start(self.create(action="list", **options)))
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        self.assertEqual([v["row"] for v in job["results"]], values["source_rows"])
+        self.assertEqual(self.book.list_view("Sheet1", dict(r2=5, filters=[
+            dict(col=1, op="=", value="#REF!")]))["rows"], [2])
+        self.assertEqual(self.book.raw(sheet, 3, 1), dict(source="#ref!", kind="auto", style={}))
+
     def test_sort_checks_merged_rows_across_batches_before_publishing(self):
         self.book.mutate(dict(action="merge_cells", operation_id="merge", expected_state=self.book.state(),
                               r1=501, c1=2, r2=502, c2=2))

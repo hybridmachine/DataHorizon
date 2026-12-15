@@ -502,7 +502,10 @@ Ordinary list evaluation supports up to 64 filters and eight keys.
 Ascending order groups numbers, dates and datetimes, times, case-sensitive
 Text, Booleans, stored errors by code, then blanks and NULL. Empty Text
 stays in the Text group. Descending reverses the key order. Equal rows
-retain source order. A formula failure in any sort key of a matching row
+retain source order. An automatic input such as `#ref!` stored by an
+external writer in a v13 workbook sorts as the error `#REF!`. An explicit
+Text input with the same spelling still sorts as Text.
+A formula failure in any sort key of a matching row
 blocks the result, even for a single match. A list header is explicit.
 Filter edits can remove a record from the view. Clear restores the source
 sheet. Declared lists support reviewed bulk edits by stable record ID.

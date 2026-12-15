@@ -160,6 +160,30 @@ os._exit(74)
             self.assertEqual({i["row"] for i in report["inputs"]["issues"]},{2,3,4,5})
             self.assertEqual(report["inputs"]["issue_count"],4)
 
+    def test_inspection_checks_external_styles_against_native_format_without_upgrading(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "styles.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                sheet = book.sheet("Sheet1")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO cells VALUES(?,?,1,'x','text',?)", [
+                    (sheet, 1, '{"bold":true,"font_size":12}'),
+                    (sheet, 2, '{"rotation":15}'), (sheet, 3, '{"font_size":12.5}'),
+                    (sheet, 4, '{"align":"distributed"}'), (sheet, 5, '{"border_top":"double"}')])
+            original = path.read_bytes()
+            inputs = inspect_native(path)["inputs"]
+            self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(inputs["complete"])
+            self.assertFalse(inputs["inputs_valid"])
+            self.assertEqual([(i["row"], i["code"]) for i in inputs["issues"]],
+                             [(r, "INVALID_FORMAT") for r in range(2, 6)])
+            with closing(Workbook(path)) as book:
+                book.mutate(dict(action="edit", operation_id="upgrade", expected_state=book.state(),
+                                 cells=[dict(row=6, col=1, style={"rotation": 30})]))
+            report = inspect_native(path)
+            self.assertEqual(report["format_version"], 11)
+            self.assertTrue(report["inputs"]["inputs_valid"], report)
+
     def test_formulas_the_calculator_cannot_evaluate_and_unmaintained_cells_are_valid_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"degraded.dhwb"

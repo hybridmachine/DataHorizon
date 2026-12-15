@@ -79,6 +79,21 @@ all 20,000 edits after cancellation and resume, with peak RSS of
 completed 20 fresh opens with p95 of 1.32 seconds through first read.
 OS caches were uncontrolled.
 
+## M5 and M6 direct SQLite inputs, December 15, 2026
+
+A lowercase error literal entered externally as automatic input now
+sorts and filters like its displayed error code in ordinary lists and
+read jobs. Text with the same spelling stays Text. Read-only inspection
+flags extended cell styles stored under a pre-v11 format. Both checks
+preserve the original inputs. The [focused run](evidence/staging-sort-verification.txt)
+passed all 184 tests.
+
+**Next check** — Drain read-only recovery inspections during service
+shutdown. A local probe paused after opening a workbook without a
+registered handle. Shutdown returned before SQLite closed and the
+inspection then returned success. Cover the in-flight and queued
+cases, clean up on failure and keep inspection free of hook activation.
+
 ## M3 XLSX formula transfer, December 15, 2026
 
 Both XLSX readers and writers now translate [LET and LAMBDA parameters](compatibility-v0.md#let-and-lambda-in-xlsx)

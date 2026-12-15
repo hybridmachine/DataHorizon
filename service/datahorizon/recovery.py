@@ -5,7 +5,7 @@ import sqlite3
 import time
 
 from .engine import EngineError, Workbook, require, sql_deadline, typed
-from .styles import style_needs_v12
+from .styles import style_needs_v11, style_needs_v12
 from .formula import FormulaError
 from .formula_admission import status as formula_status
 from .formula_refs import scan
@@ -76,6 +76,9 @@ def inspect_inputs(book):
                             require(format_version>=13,"FORMAT_VERSION","Error-literal cells require native format 13",409)
                         if style_needs_v12(value["style"]):
                             require(format_version>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
+                        elif format_version < 11:
+                            require(not style_needs_v11(value["style"]), "INVALID_FORMAT",
+                                    "Extended cell styles require native format 11", 409)
                         if value["kind"]=="unmaintained": counted("unmaintained_formulas",location)
                         elif value["kind"]=="formula" and (problem:=formula_status(
                             source,

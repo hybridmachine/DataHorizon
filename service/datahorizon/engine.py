@@ -4923,8 +4923,14 @@ class Workbook(CellReader):
     def _list_value(self, sheet, row, col, calc):
         # A stored error is sortable data. A failed calculation blocks a list.
         raw = self.raw(sheet, row, col)
-        if raw is not None and raw.get("kind") == "error":
-            return _LiteralError(raw["source"].upper())
+        if raw is not None:
+            # Direct SQLite edits can leave an error literal as automatic input.
+            source = raw["source"]
+            if raw["kind"] == "error" or (raw["kind"] == "auto" and isinstance(source, str)
+                                           and source.startswith("#")):
+                item = typed(raw)
+                if item["kind"] == "error":
+                    return _LiteralError(item["source"])
         try:
             return calc.cell(sheet, row, col)
         except FormulaError as error:
