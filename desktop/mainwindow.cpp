@@ -8140,7 +8140,7 @@ QString oneLine(QString text, int length = 80) {
 }
 
 struct MainWindow::LargeImport {
-    QString path, format, mode, target, timezone, dateMode = QStringLiteral("native"), workbook, upload, job, operation;
+    QString path, format, mode, target, timezone, dateMode = QStringLiteral("native"), workbook, upload, uploadDigest, job, operation;
     QPointer<QNetworkReply> reply;
     QPointer<QProgressDialog> progress;
     QPointer<QDialog> review;
@@ -8329,9 +8329,11 @@ void MainWindow::releaseExport(const QString &exportId, std::function<void()> th
     });
 }
 
-void MainWindow::releaseUpload(const QString &upload, std::function<void()> then) {
+void MainWindow::releaseUpload(const QString &upload, const QString &digest, std::function<void()> then) {
     if(upload.isEmpty()) { if(then) then(); return; }
-    m_client->request("/v1/uploads/"+upload+"/release",{},[then](QJsonObject,QString){if(then)then();});
+    QJsonObject body;
+    if(!digest.isEmpty()) body["upload_sha256"]=digest;
+    m_client->request("/v1/uploads/"+upload+"/release",body,[then](QJsonObject,QString){if(then)then();});
 }
 
 void MainWindow::importWorkbookFile(const QString &path, const QString &format, const QString &mode, const QString &target, const QString &timezonePolicy, const QString &dateMode) {
@@ -8373,11 +8375,13 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
         run->progress->setRange(0,1000); run->progress->setValue(0);
         run->progress->setLabelText(tr("Uploading %1 of %2…").arg(byteText(0),byteText(size)));
         run->uploadRequested=true;
-        run->reply=m_client->upload(run->upload,run->path,[this,run](QJsonObject,QString error){
+        run->reply=m_client->upload(run->upload,run->path,[this,run](QJsonObject receipt,QString error){
             run->reply=nullptr;
+            if(error.isEmpty()) run->uploadDigest=receipt["sha256"].toString();
+            else if(receipt["code"]=="JOB_CONFLICT") run->uploadRequested=false;
             if(run->finished) {
                 // Cancelled while the body was finishing: release whatever arrived.
-                if(error.isEmpty()) releaseUpload(run->upload);
+                if(error.isEmpty()) releaseUpload(run->upload,run->uploadDigest);
                 return;
             }
             if(!error.isEmpty()) { finishLargeImport(run,tr("Upload failed: %1").arg(error)); return; }
@@ -8385,13 +8389,17 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
             run->progress->setLabelText(tr("Reading cells…"));
             run->jobRequested=true;
             QJsonObject jobReq{{"job_id",run->job},{"upload_id",run->upload},{"scope","workbook"},{"mode",run->mode},{"timezone_policy",run->timezone}};
+            jobReq["upload_sha256"]=run->uploadDigest;
             if (run->format == "xlsx") jobReq["date_mode"] = run->dateMode;
             m_client->request("/v1/import/"+run->format+"/jobs", jobReq,
                 [this,run](QJsonObject view,QString error){
                 // Cancelled while the job was being created: the cancel may have
                 // reached the service first, so the job and its upload are
                 // discarded again once the job exists.
-                if(run->finished) { if(error.isEmpty()) { const auto upload=run->upload; discardJob(run->job,[this,upload]{releaseUpload(upload);}); } return; }
+                if(run->finished) {
+                    if(error.isEmpty()) discardJob(run->job,[this,run]{releaseUpload(run->upload,run->uploadDigest);});
+                    return;
+                }
                 pollLargeImport(run,view,error);
             });
         },[run](qint64 sent,qint64 total){
@@ -8420,7 +8428,7 @@ void MainWindow::pollLargeImport(const std::shared_ptr<LargeImport> &run, const 
         return;
     }
     // The stage holds everything Apply needs; the upload is no longer used.
-    releaseUpload(run->upload);
+    releaseUpload(run->upload,run->uploadDigest);
     run->uploadRequested=false;
     reviewLargeImport(run,view["result"].toObject());
 }
@@ -8437,8 +8445,8 @@ void MainWindow::finishLargeImport(const std::shared_ptr<LargeImport> &run, cons
     if(run->review) { auto *review=run->review.data(); run->review=nullptr; review->hide(); review->deleteLater(); }
     const auto upload=run->uploadRequested?run->upload:QString();
     if(m_client->generation()!=run->generation) { if(cleaned) cleaned(); }  // Another session: nothing of this run is reachable.
-    else if(run->jobRequested) discardJob(run->job,[this,upload,cleaned]{releaseUpload(upload,cleaned);});
-    else releaseUpload(upload,cleaned);
+    else if(run->jobRequested) discardJob(run->job,[this,upload,digest=run->uploadDigest,cleaned]{releaseUpload(upload,digest,cleaned);});
+    else releaseUpload(upload,run->uploadDigest,cleaned);
     if(m_info["id"].toString()==run->workbook && m_pendingId.isEmpty() && !m_unknown && !m_refreshing) setBusy(false,tr("Import ended • No workbook changes"));
     if(!error.isEmpty()) issue(error);
 }

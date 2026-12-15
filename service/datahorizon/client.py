@@ -200,14 +200,17 @@ class Client:
                                        "Content-Length": str(size)})
             with self._open(request, TRANSFER_SECONDS) as response:
                 receipt = json.load(response)
-        if reader.sent != size or not isinstance(receipt, dict) or receipt.get("bytes") != size or receipt.get("sha256") != reader.digest.hexdigest():
-            try: self.release_upload(upload)
+        if (reader.sent != size or not isinstance(receipt, dict) or receipt.get("upload_id") != upload
+                or receipt.get("bytes") != size or receipt.get("sha256") != reader.digest.hexdigest()):
+            try: self.release_upload(upload, sha256=reader.digest.hexdigest())
             except (APIError, OSError, ValueError, HTTPException): pass
-            raise IntegrityError("The service received different bytes than were read from the file; the upload was released", upload_id=upload)
+            raise IntegrityError("The upload receipt does not match the file or upload ID", upload_id=upload)
         return receipt
 
-    def release_upload(self, upload_id):
-        return self.request("/v1/uploads/" + quote(upload_id, safe="") + "/release", {})
+    def release_upload(self, upload_id, *, sha256=None):
+        """Pass the receipt digest to preserve any replacement stored under this ID."""
+        body = {} if sha256 is None else {"upload_sha256": sha256}
+        return self.request("/v1/uploads/" + quote(upload_id, safe="") + "/release", body)
 
     def prepare_spreadsheet_file(self, path, *, format=None, mode="mixed", job_id=None, local=False, timezone_policy="reject", date_mode=None, progress=None):
         """Prepare a whole XLSX or ODS workbook file into an import stage and return the completed review summary.
@@ -234,13 +237,13 @@ class Client:
             if local:
                 request["source_path"] = str(source.resolve())
             else:
-                upload = self.upload(source)["upload_id"]
-                request["upload_id"] = upload
+                upload = self.upload(source)
+                request.update(upload_id=upload["upload_id"], upload_sha256=upload["sha256"])
             view = self.start_job("/v1/import/" + format + "/jobs", request)
             return self.finish_job(view, progress, "Preparation")
         finally:
             if upload is not None:
-                try: self.release_upload(upload)
+                try: self.release_upload(upload["upload_id"], sha256=upload["sha256"])
                 except (APIError, OSError, ValueError, HTTPException): pass  # Uploads expire after 15 minutes.
 
     def start_job(self, path, request):

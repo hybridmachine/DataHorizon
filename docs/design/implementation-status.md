@@ -164,9 +164,23 @@ cleanup. The loopback CLI and SDK shared an open workbook over five
 exports, and the CLI cancelled a staged SDK write by operation ID.
 Python 3.12 ran 127 checks with one skip.
 
-**Next check** — Bind preparation to the upload receipt. A reused
-upload ID changed a queued review from 49 cells to a different 100
-cells before the worker opened the file.
+Through `940467c`, Python 3.14 discovery ran 3,134 tests with 44
+skips and no failures. All 15 remaining CTest targets passed, including
+682 Qt checks.
+
+The [upload receipt](initial-contracts.md#active-file-transfers) now
+protects preparation and cleanup. Reusing an ID previously changed a
+queued review from 49 cells to a different 100 cells. That case now
+returns `STALE_PLAN`. The SDK, CLI and desktop pass the digest on both
+requests. Python 3.14 ran 162 focused tests with five skips. Python
+3.12 ran 55 with one skip. Qt passed 29 checks per scale and the rebuilt
+macOS preview passed both smoke modes.
+
+**Next check** — Change the Qt service session before Apply and after
+submission. The session-change message currently says nothing was
+imported even when the operation could already have committed. Check
+the pending operation ID, recovery and receipt lookup. Follow with
+the failed replace-target probe and HTTP limits in the fidelity plan.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

@@ -397,6 +397,8 @@ private:
 class ExportDigestProxy : public QTcpServer {
 public:
     bool patched=false, served=false;
+    QString replacedUpload;
+    bool preservedUpload=false;
     QString snapshotFault;
     int snapshotCount=0;
     bool snapshotCommitted=false;
@@ -413,6 +415,25 @@ public:
                 socket->setProperty("handled",true);
                 const auto path=QString::fromLatin1(request.left(request.indexOf("\r\n")).split(' ').at(1));
                 const bool post=request.startsWith("POST ");
+                if(request.startsWith("PUT ") && path.startsWith("/v1/uploads/")) {
+                    // Simulate ID reuse before preparation. Acknowledge the submitted bytes
+                    // while the service already holds another valid workbook under that ID.
+                    replacedUpload=path.section('/',-1);
+                    const auto digest=QCryptographicHash::hash(request.mid(end+4,length),QCryptographicHash::Sha256).toHex();
+                    const QPointer<QTcpSocket> guarded=socket;
+                    m_upstream.upload(replacedUpload,QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),
+                        [guarded,digest,length](QJsonObject result,QString error){
+                            if(!guarded) return;
+                            if(!error.isEmpty()) { guarded->disconnectFromHost(); return; }
+                            result["bytes"]=length;
+                            result["sha256"]=QString::fromLatin1(digest);
+                            const auto body=QJsonDocument(result).toJson(QJsonDocument::Compact);
+                            guarded->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                                           +QByteArray::number(body.size())+"\r\n\r\n"+body);
+                            guarded->disconnectFromHost();
+                        });
+                    return;
+                }
                 if(!post && path.startsWith("/v1/exports/")) {
                     served=true;
                     socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: "+QByteArray::number(m_body.size())+"\r\n\r\n"+m_body);
@@ -422,6 +443,7 @@ public:
                 const QPointer<QTcpSocket> guarded=socket;
                 m_upstream.request(path,QJsonDocument::fromJson(request.mid(end+4)).object(),[this,guarded,path](QJsonObject result,QString error) {
                     if(!guarded) return;
+                    if(path=="/v1/uploads/"+replacedUpload+"/release") preservedUpload=result["code"]=="STALE_PLAN";
                     if(error.isEmpty() && path.endsWith("/snapshot")) {
                         snapshotCommitted=result["outcome"].toString()=="committed";
                         if(snapshotFault=="wrong-path") result["path"]=result["path"].toString()+".other";
@@ -4531,6 +4553,22 @@ private slots:
         QVERIFY(cancelledDuringDownload);
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),10000);
         QCOMPARE(QDir(temp.filePath("out")).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList());
+    }
+    void uploadReplacementCannotBeReviewedOrReleased() {
+        QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions); observeOwnedServiceStartup(owner,service); QSignalSpy serviceReady(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(serviceReady.count(),1,10000);
+        ExportDigestProxy proxy(service); QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("original.dhwb"));
+        window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
+        auto *issues=window.findChild<QPlainTextEdit *>("operationIssues");
+        QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains("different bytes"),10000);
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.preservedUpload,5000);
+        QVERIFY(!visibleDialog(window,"largeImportReview"));
+        QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+        QCOMPARE(serviceCall(window,"/v1/uploads/"+proxy.replacedUpload+"/release").first["released"].toBool(),true);
     }
     void exportHashMismatchWritesNoFile() {
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;

@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import stat
@@ -524,6 +525,9 @@ def openapi():
     from .sheet_tables_api import install_list_extensions as install_sheet_table_list_extensions
     install_sheet_table_list_extensions(schemas)
     upload_id={"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}
+    upload_digest={"type":"string","pattern":"^[0-9a-f]{64}$",
+                   "description":"The SHA-256 from PUT. A mismatch returns STALE_PLAN (409) and leaves the upload intact."}
+    schemas["UploadReleaseRequest"]={"type":"object","properties":{"upload_sha256":upload_digest},"example":{}}
     upload_example=b"PK example bytes"
     schemas["UploadReceipt"]={"type":"object","required":["upload_id","bytes","sha256"],"additionalProperties":False,"properties":{
         "upload_id":upload_id,"bytes":{"type":"integer","minimum":1,"maximum":LARGE_PACKAGE},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"SHA-256 of the received bytes, computed while copying"}},
@@ -539,10 +543,11 @@ def openapi():
             "sample of the first 100 cells per sheet, can_import, charts, format, mode, source), always under 1 MiB, never the cells. No workbook changes. "
             "Cancelling or releasing the job, or its five-minute expiry, deletes the stage; at most four stages exist at once (JOB_LIMIT).")
     schemas["SpreadsheetPreparation"].update(title="Inline package",example={"job_id":"example-xlsx-inline","file_base64":"UEsDBA==","scope":"workbook"},
-        **{"not":{"anyOf":[{"required":["upload_id"]},{"required":["source_path"]}]}})
+        **{"not":{"anyOf":[{"required":["upload_id"]},{"required":["source_path"]},{"required":["upload_sha256"]}]}})
     schemas["XlsxUploadPreparation"]={"type":"object","title":"Staged upload","required":["job_id","upload_id","scope"],"additionalProperties":False,
-        "properties":{**large,"upload_id":{**upload_id,"description":"A completed upload from PUT /v1/uploads/{upload}; preparation never releases it"}},
-        "description":staged+" The source records the upload's SHA-256.",
+        "properties":{**large,"upload_sha256":upload_digest,
+                      "upload_id":{**upload_id,"description":"A completed upload from PUT /v1/uploads/{upload}; preparation never releases it"}},
+        "description":staged+" Preparation captures the completed upload's SHA-256 at admission. Changed bytes fail with STALE_PLAN before parsing. The source records the verified digest.",
         "example":{"job_id":"example-xlsx-upload","upload_id":"example-upload","scope":"workbook","mode":"mixed"}}
     schemas["XlsxPathPreparation"]={"type":"object","title":"Local file","required":["job_id","source_path","scope"],"additionalProperties":False,
         "properties":{**large,"source_path":{"type":"string","minLength":1,"description":
@@ -762,6 +767,7 @@ def openapi():
             name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "InspectionRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
                 "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","attachments":"AttachmentsReadRequest","conditional-formats":"ConditionalFormatsRequest","validations":"ValidationsReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
+            if path == "/v1/uploads/{upload}/release": schema={"$ref":"#/components/schemas/UploadReleaseRequest"}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
             if '/queries/' in path and path.endswith('/read'):schema={'$ref':'#/components/schemas/QueryReadRequest'}
             if '/tables/export/' in path or '/queries/jobs/' in path and '/export/' in path:schema={'$ref':'#/components/schemas/RelationalExportRequest'}
@@ -1200,11 +1206,20 @@ class Service(ThreadingHTTPServer):
                 with self._upload_lock:
                     self._uploads.discard(identifier)
 
-    def _release_upload(self, identifier):
+    @staticmethod
+    def _check_upload_digest(body, digest):
+        if "upload_sha256" in body:
+            expected = body["upload_sha256"]
+            require(isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected),
+                    "INVALID_ARGUMENT", "upload_sha256 must be the SHA-256 from the upload receipt")
+            require(expected == digest, "STALE_PLAN", "The upload ID now refers to different bytes", 409)
+
+    def _release_upload(self, identifier, body):
         with self._upload_lock:
             require(IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
             require(identifier not in self._uploads,"JOB_CONFLICT","The upload is still in progress",409)
-            self.staging.path("upload",identifier)
+            _, digest = self.staging.completed_upload(identifier)
+            self._check_upload_digest(body, digest)
             self.staging.release("upload",identifier)
         return {"released":True,"upload_id":identifier}
 
@@ -1213,6 +1228,7 @@ class Service(ThreadingHTTPServer):
         into a stage by that format's streaming reader."""
         inputs = [key for key in PACKAGE_INPUTS if key in body]
         require(len(inputs)==1,"INVALID_ARGUMENT","Supply exactly one of file_base64, upload_id or source_path")
+        require("upload_sha256" not in body or "upload_id" in body, "INVALID_ARGUMENT", "upload_sha256 requires upload_id")
         date_mode = body.get("date_mode", "native")
         if fmt == "xlsx":
             require(date_mode in ("native", "serial"), "INVALID_ARGUMENT", "Choose native or serial date_mode")
@@ -1255,8 +1271,10 @@ class Service(ThreadingHTTPServer):
             require(isinstance(upload,str),"INVALID_ARGUMENT","upload_id must be text")
             with self._upload_lock:
                 require(upload not in self._uploads,"JOB_CONFLICT","The upload is still in progress",409)
-                path = self.staging.path("upload",upload)
-            return {"kind":"upload","upload_id":upload,"file":path,"missing":("JOB_NOT_FOUND","The upload was released before it was read",404)}
+                path, digest = self.staging.completed_upload(upload)
+                self._check_upload_digest(body, digest)
+            return {"kind":"upload","upload_id":upload,"file":path,"sha256":digest,
+                    "missing":("JOB_NOT_FOUND","The upload was released before it was read",404)}
         raw = body["source_path"]
         require(isinstance(raw,str) and os.path.isabs(raw),"INVALID_PATH","source_path must be an absolute path")
         try:
@@ -1314,7 +1332,8 @@ class Service(ThreadingHTTPServer):
                     while chunk := package.read(1024*1024):
                         digest.update(chunk)
                         progress(0,"Checking upload")
-                    recorded["sha256"] = digest.hexdigest()
+                    require(digest.hexdigest() == source["sha256"], "STALE_PLAN",
+                            "The upload changed after transfer. Upload the workbook again.", 409)
                 stage = ImportStage(self.staging.path("stage",job_id))
                 # Looked up when the job runs, so the readers can be replaced in tests.
                 reader,scope = (read_workbook,None) if fmt=="xlsx" else (ods_read_workbook,ods_stream.scope_lines(request))
@@ -1430,7 +1449,7 @@ class Service(ThreadingHTTPServer):
 
     def dispatch(self, method, path, body):
         if method=="POST" and path.startswith("/v1/uploads/") and path.endswith("/release") and path.count("/")==4:
-            return self._release_upload(unquote(path.split("/")[3]))
+            return self._release_upload(unquote(path.split("/")[3]), body)
         if method=="POST" and path.startswith("/v1/exports/") and path.endswith("/release") and path.count("/")==4:
             return self._release_export(unquote(path.split("/")[3]))
         if method=='POST' and path=='/v1/convert/value':
@@ -2177,7 +2196,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                     digest.update(chunk)
                     output.write(chunk)
                     remaining-=len(chunk)
-        return {"upload_id":identifier,"bytes":length,"sha256":digest.hexdigest()}
+            checksum = digest.hexdigest()
+            self.server.staging.finish_upload(identifier, checksum)
+        return {"upload_id":identifier,"bytes":length,"sha256":checksum}
 
     def send_export(self, path):
         """Stream a completed export's file. Errors before the headers are JSON responses; afterwards a failed or

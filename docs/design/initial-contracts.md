@@ -392,6 +392,23 @@ The service reserves an upload from file creation through the final
 write. A sweep cannot remove a partial upload. The upload ID remains
 unavailable to release and preparation while the body arrives.
 
+Only a completed PUT publishes a receipt. The service remembers its
+SHA-256 until release, expiry or shutdown. Preparation captures that
+digest when it accepts a job. The worker hashes the open package and
+compares the result before parsing XLSX or ODS. A changed upload fails
+with `STALE_PLAN`. An unclaimed file in the directory has no receipt
+and returns `JOB_NOT_FOUND`. Release and reuse after hashing leave the
+worker reading its original open descriptor on macOS.
+
+An upload ID can change hands before the first preparation request
+reaches the service. For this window, preparation and upload release
+accept `upload_sha256` from the PUT receipt. A mismatch returns 409
+`STALE_PLAN` and preserves the current upload. Without the optional
+field, each request addresses the completed upload currently using
+that ID. Two identical packages share the same digest. The SDK, CLI
+and Qt pass the digest after verifying the receipt. A cancelled PUT
+may have no receipt and its temporary upload remains subject to expiry.
+
 Up to two downloads can read one or more completed exports. A reader
 holds the job and file until its descriptor closes. During a download
 both release routes and job cancellation return HTTP 409 `JOB_CONFLICT`.

@@ -269,7 +269,9 @@ class UploadTests(unittest.TestCase):
             got = upload(server, receipt['upload_id'], media['example'].encode())
             self.assertEqual(got, (200, receipt))
             post = spec['paths']['/v1/uploads/{upload}/release']['post']
-            self.assertEqual(post['requestBody']['content']['application/json']['schema']['$ref'], '#/components/schemas/JobAction')
+            self.assertEqual(post['requestBody']['content']['application/json']['schema']['$ref'], '#/components/schemas/UploadReleaseRequest')
+            for schema in ('UploadReleaseRequest', 'XlsxUploadPreparation', 'OdsUploadPreparation'):
+                self.assertEqual(schemas[schema]['properties']['upload_sha256']['pattern'], '^[0-9a-f]{64}$')
             self.assertEqual(post['responses']['200']['content']['application/json']['schema']['$ref'], '#/components/schemas/UploadReleased')
             self.assertEqual(release(server, receipt['upload_id']), (200, schemas['UploadReleased']['example']))
             if OAS30Validator is not None:

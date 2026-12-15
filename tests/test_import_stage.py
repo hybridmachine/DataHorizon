@@ -432,6 +432,25 @@ class StagingTests(Base):
             self.assertFalse(idle.exists())
             self.rejects("JOB_NOT_FOUND", staging.touch, "stage", "idle")
 
+    def test_released_and_expired_uploads_forget_receipts_and_ownership(self):
+        root = Path(self.directory.name)/"shared"
+        root.mkdir(mode=0o700)
+        with Staging(root) as staging:
+            for identifier in ("released", "expired"):
+                with staging.pin("upload", identifier, create=True) as path:
+                    path.write_bytes(b"body")
+                    staging.finish_upload(identifier, "a"*64)
+                self.assertEqual(staging.completed_upload(identifier), (path, "a"*64))
+                if identifier == "released":
+                    staging.release("upload", identifier)
+                else:
+                    os.utime(path, (1, 1))
+                    self.assertEqual(staging.sweep(), 1)
+                path.write_bytes(b"new owner")
+                self.rejects("JOB_NOT_FOUND", staging.completed_upload, identifier)
+        for identifier in ("released", "expired"):
+            self.assertEqual((root/f"upload-{identifier}.upload").read_bytes(), b"new owner")
+
     def test_directory_is_private_and_removed(self):
         staging = Staging()
         root = staging.root

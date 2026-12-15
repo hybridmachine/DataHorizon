@@ -361,7 +361,7 @@ private:
     void downloadLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result);
     void discardJob(const QString &job, std::function<void()> then = {});
     void releaseExport(const QString &exportId, std::function<void()> then = {}, int attempts = 25);
-    void releaseUpload(const QString &upload, std::function<void()> then = {});
+    void releaseUpload(const QString &upload, const QString &digest, std::function<void()> then = {});
     // The large import or export in progress, if any; reset when it ends.
     std::shared_ptr<LargeImport> m_largeImport;
     std::shared_ptr<LargeExport> m_largeExport;

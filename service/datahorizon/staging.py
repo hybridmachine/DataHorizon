@@ -107,7 +107,9 @@ class Staging:
                                      "and not group- or world-writable")
         if self._owned:
             os.chmod(self.root, 0o700)
-        self._created = set()
+        # Only live reservations belong to this service. A completed upload
+        # also records the SHA-256 returned by PUT for subsequent preparation.
+        self._created = {}
         self._pinned = {}
         self._closed = False
 
@@ -132,8 +134,23 @@ class Staging:
             require(len(self._entries(kind)) < self.capacity, "JOB_LIMIT",
                     f"At most {self.capacity} {kind} entries can be staged at once; release one first", 409)
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            self._created.add(path.name)
+            self._created[path.name] = None
             return path
+
+    def finish_upload(self, identifier, digest):
+        """Publish a complete transfer only after its output file has closed successfully."""
+        with self._lock:
+            path = self._file("upload", identifier)
+            require(path in self._pinned and path.name in self._created,
+                    "JOB_NOT_FOUND", "Upload reservation is unavailable", 404)
+            self._created[path.name] = digest
+
+    def completed_upload(self, identifier):
+        with self._lock:
+            path = self._file("upload", identifier)
+            digest = self._created.get(path.name)
+            require(digest is not None, "JOB_NOT_FOUND", "No completed upload has that ID", 404)
+            return self.path("upload", identifier), digest
 
     def path(self, kind, identifier):
         with self._lock:
@@ -171,8 +188,13 @@ class Staging:
     def release(self, kind, identifier):
         with self._lock:
             path = self._file(kind, identifier)
-            for candidate in (path, *(path.with_name(path.name+side) for side in SIDE_FILES)):
-                candidate.unlink(missing_ok=True)
+            self._remove(path)
+
+    def _remove(self, path):
+        path.unlink(missing_ok=True)
+        self._created.pop(path.name, None)
+        for side in SIDE_FILES:
+            path.with_name(path.name+side).unlink(missing_ok=True)
 
     def sweep(self):
         """Delete entries whose modification time is older than the retention; return how many were removed."""
@@ -182,7 +204,10 @@ class Staging:
                 for path in self._entries(kind):
                     try:
                         if path not in self._pinned and path.lstat().st_mtime < cutoff:
-                            path.unlink()
+                            if path.name in self._created:
+                                self._remove(path)
+                            else:
+                                path.unlink()
                             removed += 1
                     except FileNotFoundError:
                         pass

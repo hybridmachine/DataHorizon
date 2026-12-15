@@ -75,3 +75,59 @@ Follow-up probe. A preparation was paused between accepting upload
 another XLSX under the same name made the job return a review for
 Big with 100 cells instead of the original three sheets and 49 cells.
 This requires checking the upload receipt through preparation.
+
+Upload receipt verification, base 940467c
+
+Three tests first failed. The queued job accepted a replacement package.
+A same-size edit got as far as the ODS parser. A file left without
+a completed PUT could also enter preparation. The new worker verifies
+the receipt digest while hashing the already open package. It refuses
+a mismatch before parsing. A file left without a receipt is unavailable.
+The existing after-hash replacement test still reads the original XLSX.
+
+An isolated service copy ran 121 tests with one skip. Ten repetitions
+of 15 admission, expiry, cancellation, replay, socket shutdown and
+replacement cases passed in 8.112 s. These runs preceded the optional
+request field below.
+
+The second probe replaced the upload before the preparation POST.
+The SDK accepted the replacement and then released it. An invalid
+digest also passed admission. The initial negative test produced two
+failures plus a test error from checking a failed subtest's missing
+exception outside its context. The assertion is now inside the subtest.
+Preparation and release accept the PUT digest as upload_sha256.
+The SDK uses this condition for both operations. A rejected stale
+request leaves the new file available to the client that sent it.
+
+The initial desktop check missed the mismatch. A real HTTP proxy
+acknowledged the submitted XLSX while the upstream service held a
+different valid XLSX. The updated client refused review and cleanup
+of that replacement. The relocated Qt test binary with an external
+Python 3.14 interpreter passed 29 checks at each offscreen scale,
+including both upload cancellation windows and download integrity.
+
+Integrated runs on the reference Mac
+
+Through the transfer changes at 940467c, Python 3.14 discovery ran
+3,134 tests in 854.847 s with 44 skips, no warnings and no failures.
+The other 15 CTest targets passed in 666.02 s, including 682 Qt checks.
+These broad runs preceded the upload digest changes.
+
+After integrating the receipt checks, the original queued replacement
+probe failed preparation with STALE_PLAN. The rebuilt development
+preview passed its ad-hoc signature check and both smoke modes.
+Python 3.14 ran 162 tests in 46.030 s with five skips and no failures.
+The modules were test_interchange_attached, test_upload,
+test_import_stage, test_interchange_clients, test_job_openapi,
+test_large_preparation, test_stage_import, test_staging_shutdown,
+test_jobs and the ODS service tests. Python 3.12 ran 55 focused checks
+in 10.873 s with one skip. The integrated Qt selection passed 29 checks
+at each of two scales. OpenAPI request fields and examples were checked
+directly. The optional OpenAPI schema validators were unavailable.
+
+Further check. MainWindow connects a service session change to a message
+stating that nothing was imported. The connection survives submission
+until a terminal receipt. Exercise a session change before Apply and
+while the service holds a committed response. Verify the visible status
+and recovery record against the service receipt. This is a code inspection
+finding pending a controlled Qt reproduction.

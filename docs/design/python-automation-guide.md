@@ -210,6 +210,10 @@ export job, downloads to a temporary file beside the destination, checks its siz
 and SHA-256, moves it into place, and releases the export; an existing
 destination needs `overwrite=True`. `client.upload`, `client.download` and
 `client.release_upload`/`release_export` are the underlying primitives.
+If you manage the upload directly, include the PUT receipt's `sha256`
+as `upload_sha256` when preparing a job and call
+`client.release_upload(receipt['upload_id'], sha256=receipt['sha256'])`
+to avoid deleting another package that reused the same ID.
 
 The CLI prints the grouped report and asks before applying (the question goes to
 stderr); `--yes` skips the question, and without it a standard input with nothing
