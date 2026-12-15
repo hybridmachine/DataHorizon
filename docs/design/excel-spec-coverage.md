@@ -130,7 +130,7 @@ by this check (listed at the end of plan section 14).
 | --- | --- | --- | --- | --- |
 | `t="normal"` | Ordinary formula | imported; unevaluable formulas kept and reported, or replaced by the cache in mixed mode | `formula.unsupported_function`, `formula.name`, `formula.missing_sheet`, `formula.external_reference`, `formula.unsupported_reference`, `formula.syntax` | 8 |
 | `t="shared"`, `si`, `ref` | Shared formula group | expanded per stored member, any extent in the grid; a broken group rejects; large path keeps 65,536 groups open at once per sheet | — | — |
-| `t="array"`, `ref`, `aca` | Array formula | supported dynamic anchors recalculate, legacy fixed arrays retain the cache or reported fallback | `formula.array` | 8b |
+| `t="array"`, `ref`, `aca` | Array formula | supported dynamic anchors recalculate, [fixed extents](compatibility-v0.md#fixed-array-transfer) transfer at workbook scope, no separate `aca` policy | `formula.array` or formula issue | 8b |
 | `t="dataTable"`, `dt2D`, `dtr`, `r1`, `r2`, `del1`, `del2` | What-if data table | caches used or omitted | `formula.data_table` | **Call** NG (what-if tools) |
 | `ca` | Recalculate flag | no content (DataHorizon recalculates); invalid value rejects | — | — |
 | `bx` | Formula assigns a name (macro sheets) | no content outside macro sheets | — | NG macro sheets |

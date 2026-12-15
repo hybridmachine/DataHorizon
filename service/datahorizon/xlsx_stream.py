@@ -23,7 +23,7 @@ from typing import BinaryIO, Callable, Iterator, Protocol
 
 from .conversion_report import ConversionReport
 from .engine import EngineError, encoded, require
-from .xlsx_arrays import DynamicWriter, SpillCaches, dynamic_indexes
+from .xlsx_arrays import ArrayWriter, SpillCaches, dynamic_indexes
 from .interchange import (CellPositions, related_part, normalise_part_names, MAX_EXPANDED, R, S, WHOLE_EXPORT_CACHES, SharedFormulas, XlsxCellContext, convert_xlsx_cell,
                           date_system, export_cell, export_report, mode, namespaces, package_parts, read_xml,
                           shared_strings_path, styles_path, uses_future_prefix, validate_sheet_names, workbook_report,
@@ -564,7 +564,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                                       shared_formulas=SharedFormulas(ns=ns, limit=SHARED_GROUPS, budget=SHARED_BYTES) if selected_mode != "values" else None,
                                       timezone_policy=policy, date_mode=selected_date_mode, ns=ns, seen=None,
                                       defined_names=vis_names, sheet_tables=table_map,
-                                      spill_caches=SpillCaches(indexes) if indexes else None,
+                                      spill_caches=SpillCaches(indexes, merge_budget if hasattr(sink, "sheet_geometry") else None)
+                                      if selected_mode != "values" else None,
                                       color_resolver=colors,
                                       on_rich_text=_emit_rich_text)
             features = SheetFeatures(ns, Relationships(), import_geometry=True, import_attachments=True)
@@ -629,6 +630,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                     features.relationships.comments = max(1, unreadable_cm)
             features.tab_colour_resolved = geom_collector.tab_color_resolved
             geom = geom_collector.finish()
+            if context.spill_caches is not None:
+                context.spill_caches.finish(geom)
             af = af_collector.finish(ns, sheet_report, name)
             if af is not None:
                 geom["auto_filter"] = af
@@ -856,8 +859,8 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     charts were written."""
     path = Path(path)
     try:
-        require(not getattr(sheets, "fixed_arrays", ()), "FIXED_ARRAY_EXPORT",
-                "Use a values export or keep the native workbook to preserve fixed arrays", 409)
+        from .fixed_arrays import stream_ranges
+        fixed_by_name = stream_ranges(sheets)
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
         sheet_has_att = getattr(sheets, "sheet_has_attachments", None)
@@ -881,7 +884,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             if sc is not None:
                 scoped_defined_map.setdefault(fold_name(sc), set()).add(fold_name(d["name"]))
         from . import xlsx_conditional
-        context = {"arrays": DynamicWriter(), "styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
+        context = {"arrays": ArrayWriter(), "styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
         expanded, progress = _Expanded(), _WriteProgress(checkpoint)
         flags = os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os, "O_NOFOLLOW", 0)|getattr(os, "O_BINARY", 0)
         with open(os.open(path, flags, 0o600), "wb") as output:
@@ -897,6 +900,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 all_overrides = list(overrides) + table_overrides
                 att_writer = XlsxAttachmentsWriter(all_extra)
                 for index, ((name, cells), geom) in enumerate(zip(sheets, geometries), 1):
+                    context["arrays"].begin_sheet(fixed_by_name.get(name, ()))
                     vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())
                     if sheet_has_att is not None:
                         has_att = bool(sheet_has_att[index - 1])
@@ -918,6 +922,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                             has_attachments=has_att,
                             emit_att_part=lambda pname, pcontent: pending_att_parts.append((pname, pcontent)),
                         )
+                    context["arrays"].finish_sheet()
                     for part_name, part_content in pending_att_parts:
                         data = part_content if isinstance(part_content, bytes) else xml(part_content)
                         expanded.charge(len(data))

@@ -26,10 +26,14 @@ Tests cover protected edits, hooks, structure, recovery and direct refresh.
 At the 262,144-coordinate limit, the [local service measurements](evidence/excel-fidelity-8b-fixed.json)
 peaked at 196 MiB after a worker lifetime fix. Bounded workbook imports
 and the [v9 review stage](excel-fidelity-increment-8b-design.md#reviewed-import)
-now validate and install fixed arrays. The [next block](excel-fidelity-increment-8b-plan.md#e--package-transfer-and-qt)
-connects XLSX readers and writers. Legacy CSE imports still report fallback. Export
-values to XLSX or ODS for now. Formula export refuses to discard ownership.
-Qt support and cross-platform qualification remain open.
+now validate and install fixed arrays.
+Both XLSX and ODS workbook readers and writers now carry supported fixed
+arrays through review, edits and reimport. In the legacy sample, C1:C3
+recalculates to 2, 12 and 30. Only the what-if table retains a warning in
+formulas and mixed modes. The [transfer measurements](evidence/excel-fidelity-8b-transfers.json)
+cover 65,536 cells per format with explicit XLSX and repeated ODS caches.
+[Qt ownership and editing](excel-fidelity-increment-8b-plan.md#e--package-transfer-and-qt)
+come next. Vendor-saved files and cross-platform qualification remain open.
 
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
 

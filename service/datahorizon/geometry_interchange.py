@@ -108,13 +108,22 @@ def px_to_ods_cm(px):
 # ---------------------------------------------------------------------------
 
 class MergeBudget:
-    """Shared workbook-wide merge counter enforcing MAX_MERGES_PER_WORKBOOK across sheets."""
+    """Workbook-wide limits for geometry and rules across imported sheets."""
 
     def __init__(self, limit=geometry.MAX_MERGES_PER_WORKBOOK):
         self.limit = limit
         self.used = 0
         self.validation_count = 0
         self.conditional_count = 0
+        self.fixed_count = 0
+        self.fixed_cells = 0
+
+    def reserve_fixed(self, cells):
+        from .fixed_arrays import MAX_ARRAYS, MAX_RESERVED_CELLS, MAX_SPILL_CELLS
+        self.fixed_count += 1
+        self.fixed_cells += cells
+        require(cells <= MAX_SPILL_CELLS and self.fixed_cells <= MAX_RESERVED_CELLS
+                and self.fixed_count <= MAX_ARRAYS, "LIMIT", "Workbook exceeds fixed array limits")
 
     @property
     def remaining(self):

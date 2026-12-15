@@ -34,8 +34,8 @@ in force. The new dynamic XLSX reader limits cache consumption to supported
 shapes. Top-level array arithmetic on ordinary ranges requires explicit
 array context in D.
 
-**C boundaries.** The readers verify the XLDAPR chain. Unknown shapes and
-legacy CSE retain reported fallback. Single-cell metadata on consumers of
+**C boundaries.** The readers verify the XLDAPR chain. At this point unknown shapes and
+legacy CSE retained reported fallback. Single-cell metadata on consumers of
 `@` and `#` is supported, including XlsxWriter output. Formula export requests
 recalculation using a one-cell initial reference. See the [contract](compatibility-v0.md#dynamic-arrays-in-xlsx)
 for extent, ordering and selection restrictions. The service continues to
@@ -49,7 +49,7 @@ use the standard library only.
    error elements, a 65,536-cell target, child-first reads, cycles, sparse
    aggregates, cross-sheet references and a dynamic spill blocked by an
    unevaluated reservation. The tests inject bounds in memory. Workbook
-   access still uses the earlier reported fallback for legacy CSE imports.
+   access at this point used the earlier reported fallback for legacy CSE.
 2. **Native experiment complete.** The
    [catalog tests](../../tests/test_fixed_array_catalog.py) initially raised
    the ceiling only in their process. They exercise rollback from v17 to v9, open,
@@ -75,7 +75,16 @@ use the standard library only.
 
 ## E — Package transfer and Qt
 
-1. **Next.** Implement bounded and streaming XLSX transfer. Preserve
-   the data-table warning in the mixed legacy fixture. Only lift the
-   formula export guard for transfers that preserve ownership.
-2. Qualify ODS matrix formulas separately and expose ownership in Qt.
+1. **E1 complete locally.** The [XLSX tests](../../tests/test_xlsx_fixed_arrays.py)
+   cover both readers and writers, metadata separation, edits and history.
+   The [scorecard](evidence/excel-fidelity-scorecard.json) now records 15
+   stored inputs instead of 17 for the mixed legacy fixture in formulas
+   and mixed modes. The what-if table at B8 retains its warning. The clean
+   file counts are unchanged.
+2. **E2 complete locally.** The [ODS tests](../../tests/test_ods_fixed_arrays.py)
+   cover matrix dimensions, repeated runs, collisions, styles and failed
+   conversion. [Transfer measurements](evidence/excel-fidelity-8b-transfers.json)
+   exercise the 65,536-cell limit and both streamed round trips. These
+   are synthetic examples. Excel and Calc verification remain open.
+3. **Next.** Show ownership in Qt and exercise selection, keyboard edits,
+   clearing, protection and accessible descriptions across tile boundaries.

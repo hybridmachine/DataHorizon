@@ -298,11 +298,11 @@ record and an anchor-only initial extent with recalculation requested.
 expressions. Single-cell consumers may also carry this metadata. A selection
 export still refuses references to variable spill extents.
 
-Legacy CSE, unrecognized metadata and array expressions outside this subset
+Unrecognized metadata and array expressions outside this subset
 retain the reported fallback (`formula.array` or a specific formula issue).
 Formulas mode may leave a blocking cache in those cases. Mixed mode prefers
-a usable cache for unsupported expressions. ODS matrix handling and what-if
-data tables are unchanged. The tests use generated files.
+a usable cache for unsupported expressions. What-if data tables retain
+their reported fallback. The tests use generated files.
 
 ### Fixed arrays in native workbooks
 
@@ -317,10 +317,27 @@ result use the original rectangle.
 Use the shared operations endpoint to set or delete the entire array.
 Range reads return absolute `fixed_arrays` rectangles that intersect the
 requested coordinates. Full clipboard transfer of a fixed formula is
-unavailable. Use values, formats or a whole-array move. XLSX and ODS
-formula exports that touch a fixed array return `FIXED_ARRAY_EXPORT`.
-Values exports use calculated results within existing snapshot limits.
-Legacy XLSX imports retain the earlier reported fallback.
+unavailable. Use values, formats or a whole-array move.
+
+### Fixed array transfer
+
+Whole-workbook XLSX and ODS imports preserve supported formulas and
+rectangles in formulas and mixed modes. The v9 import stage carries the
+same geometry as the bounded preview. XLSX requires an array formula
+with an explicit `ref` starting at the anchor and no cell metadata index.
+ODS requires both matrix dimensions. The readers retain child formatting
+and discard the old result caches only for recognized formulas. Conflicting
+formulas, overlapping reservations and ambiguous repeated ODS runs fail
+preparation. Selected-sheet imports keep the reported fallback. Values
+mode keeps the supplied caches without reserving cells.
+
+Both XLSX writers emit the complete fixed extent and request recalculation.
+Both ODS writers emit the matrix spans. The bounded ODS writer includes
+available result caches and the streamed writer omits caches with a report.
+Formula export refuses a partial reservation, a record projection containing
+an array, or a fixed formula that ODS cannot translate. Values export uses
+calculated results within existing snapshot limits. Desktop authoring and
+qualification against vendor-saved workbooks remain open.
 
 ## Import and export
 

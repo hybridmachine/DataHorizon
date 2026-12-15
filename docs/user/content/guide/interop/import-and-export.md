@@ -78,16 +78,21 @@ B1 shows `#SPILL!`. Move or clear the blocking value to let the result expand.
 
 Use a whole-workbook formula export to keep references such as `=SUM(B1#)`.
 The exported file asks Excel to recalculate when it opens. Check the
-Conversion Report for unsupported expressions and older Ctrl+Shift+Enter arrays.
+Conversion Report for unsupported expressions.
 
 ### Fixed arrays
 
-Keep the native file to retain fixed array formulas. If a selection or
-workbook includes a fixed array, an XLSX or ODS formula export stops with
-`FIXED_ARRAY_EXPORT`. Export the calculated values to share the results.
-The managed CLI whole-workbook file export uses formulas, so it also
-stops in this case. Legacy Excel array imports still report a conversion
-issue. Review the saved values before relying on them.
+Choose **whole workbook** when importing Excel Ctrl+Shift+Enter formulas
+or ODS matrix formulas. Formulas and Mixed modes recalculate supported
+arrays and keep their fixed size. Values mode keeps the results saved by
+the source application, which may be out of date. A selected-sheet import
+reports the conversion and does not create fixed arrays.
+
+To export a formula, include the entire array and its inputs. Selecting
+only part of an array stops the export with `FIXED_ARRAY_EXPORT`. ODS
+also stops if it cannot translate a fixed formula. Export calculated values
+to share just the results. Excel what-if data tables still use cached
+results when available. Check the Conversion Report before relying on them.
 
 See [Compatibility & Limits](../../reference/compatibility-and-limits.html) for format details and size limits.
 

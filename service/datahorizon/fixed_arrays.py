@@ -208,10 +208,21 @@ def describe(book, response, rows):
     return {(box[0], box[1]) for box in ranges}
 
 
-def check_formula_export(snapshot):
-    """Fail visibly until the writer can preserve a fixed rectangle."""
-    require(not any(sheet.get("fixed_arrays") for sheet in snapshot.get("sheets", [snapshot])),
-            "FIXED_ARRAY_EXPORT", "Export values or keep the native workbook to preserve fixed arrays", 409)
+def export_ranges(ranges, bounds=None):
+    """Only a complete reservation can keep its formula in a rectangular export."""
+    if bounds is not None:
+        for r, c, bottom, right in ranges:
+            require(bounds[0] <= r <= bottom <= bounds[2] and bounds[1] <= c <= right <= bounds[3],
+                    "FIXED_ARRAY_EXPORT", "Select the complete fixed array or export values", 409)
+    return ranges
+
+
+def stream_ranges(sheets):
+    """Resolve reservations by sheet name before the snapshot becomes a sequence of cell streams."""
+    by_sheet = {}
+    for area in getattr(sheets, "fixed_arrays", ()):
+        by_sheet.setdefault(area.sheet, []).append(area.as_tuple()[1:])
+    return {name: by_sheet[sid] for sid, name in getattr(sheets, "catalog", ()) if sid in by_sheet}
 
 
 def mutate(book, request):

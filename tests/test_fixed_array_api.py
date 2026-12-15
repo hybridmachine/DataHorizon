@@ -80,7 +80,24 @@ class ArrayApi(unittest.TestCase):
             book.apply("paste", mode="values", row=1, col=2, rows=matrix)
             self.assertEqual(book.read(r1=3, r2=3, c1=2, c2=2)["cells"][0]["value"], 3)
             for fmt in ("xlsx", "ods"):
-                for scope in (dict(scope="workbook"), dict(r1=2, r2=3, c1=1, c2=1)):
+                scopes = [dict(r1=2, r2=3, c1=1, c2=1), dict(r1=1, r2=2, c1=1, c2=1)]
+                def check_formula(archive):
+                    if fmt == "xlsx":
+                        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                        self.assertEqual(sheet.find(".//{*}f").attrib, {"t":"array", "ref":"A1:A3"})
+                        self.assertNotIn("xl/metadata.xml", archive.namelist())
+                    else:
+                        doc = ET.fromstring(archive.read("content.xml"))
+                        first = doc.find(".//{*}table-cell")
+                        ns = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+                        self.assertEqual(first.get(ns+"number-matrix-rows-spanned"), "3")
+                        self.assertEqual(first.get(ns+"number-matrix-columns-spanned"), "1")
+                        self.assertTrue(first.get(ns+"formula").startswith("of:="))
+                for scope in (dict(scope="workbook"), dict(r1=1, r2=3, c1=1, c2=1)):
+                    result = book.export_spreadsheet(fmt, mode="formulas", **scope)
+                    with zipfile.ZipFile(io.BytesIO(base64.b64decode(result["file_base64"]))) as archive:
+                        check_formula(archive)
+                for scope in scopes:
                     with self.assertRaises(APIError) as error:
                         book.export_spreadsheet(fmt, mode="formulas", **scope)
                     self.assertEqual(error.exception.body["code"], "FIXED_ARRAY_EXPORT")
@@ -95,10 +112,21 @@ class ArrayApi(unittest.TestCase):
                         value = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}value"
                         self.assertEqual(float(rows[2].find("{*}table-cell").get(value)), 3)
                 path = self.path.with_suffix("." + fmt)
-                with self.assertRaises(APIError) as error:
-                    book.export_spreadsheet_file(path)
-                self.assertEqual(error.exception.body["code"], "FIXED_ARRAY_EXPORT")
-                self.assertFalse(path.exists())
+                book.export_spreadsheet_file(path)
+                with zipfile.ZipFile(path) as archive:
+                    check_formula(archive)
+
+    def test_untranslatable_matrix_stops_ods_export_before_publication(self):
+        with LocalService() as client, closing(client.open(self.path, create=True)) as book:
+            book.set_fixed_array(1, 1, 2, 1, "=2^3")
+            with self.assertRaises(APIError) as error:
+                book.export_spreadsheet("ods", scope="workbook", mode="formulas")
+            self.assertEqual(error.exception.body["code"], "FIXED_ARRAY_EXPORT")
+            path = self.path.with_suffix(".ods")
+            with self.assertRaises(APIError) as error:
+                book.export_spreadsheet_file(path)
+            self.assertEqual(error.exception.body["code"], "FIXED_ARRAY_EXPORT")
+            self.assertFalse(path.exists())
 
     def test_cli_round_trip(self):
         with LocalService() as client:

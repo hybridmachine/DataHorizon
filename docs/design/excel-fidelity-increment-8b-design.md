@@ -25,9 +25,8 @@ The object reserves all its cells, including blanks. Reject partial managed
 content edits, hook writes, overlapping arrays, merges and structural splits
 atomically. Allow styling. Moving or deleting a whole array must maintain
 history, references and derived state in the same transaction. Invalid external
-edits must be visible on refresh without repair or replay. Keep legacy
-import losses visible in the conversion report until package readers can
-carry this representation through review and application.
+edits must be visible on refresh without repair or replay. Keep unsupported formulas and selection import
+losses visible in the conversion report.
 
 ## File boundary
 
@@ -52,6 +51,24 @@ streaming without evaluating the workbook. Values exports need current results
 and must include projected children. Verify generated XML separately from
 round trips. Track ODS matrix coverage and report unsupported conversions.
 
+### Fixed workbook transfer
+
+For a supported XLSX array formula with an explicit reference and no
+cell metadata index, use the full reference as fixed bounds. Require
+the formula at the top left. Write the same reference without dynamic
+metadata even if the formula uses SEQUENCE. Keep unknown metadata on
+the reported fallback path. For ODS require both matrix dimensions.
+Reject repeated anchors, conflicting formulas and runs crossing an
+ownership boundary. Preserve styles when replacing cached child values
+with calculated results. Values imports retain file caches.
+
+Formula exports can include complete arrays subject to the usual
+reference checks. Refuse partial arrays, record projections with fixed
+ownership and untranslatable matrix anchors. Bounded ODS can include
+current results. Streamed ODS reports omitted caches. The target must
+recalculate. Selection imports cannot install reservations and report
+fallback in formulas and mixed modes.
+
 ## Acceptance
 
 Use focused parser tests, XLSX examples with deliberately stale caches,
@@ -73,7 +90,7 @@ repeats unit axes, clips larger axes and pads missing coordinates of
 non-unit axes with `#N/A`. Check this behavior against vendor-saved files
 before claiming parity. The [editing rules](https://support.microsoft.com/en-us/excel/rules-for-changing-array-formulas)
 require whole-array operations. The local service enforces those guards
-for managed writes. XLSX import still requires a reviewed transfer path.
+for managed writes. Workbook import uses the reviewed transfer path below.
 
 The isolated calculator accepts prevalidated `ArrayBounds` at construction.
 The reservation blocks a dynamic spill before the fixed anchor runs.
@@ -109,7 +126,7 @@ the array that supplied it. Calculation version 11 already covers the
 array operators. Files with no reservations retain their existing digest.
 The D2 and D3 tests first exercised v17 with the public ceiling held at
 16. The local service now accepts v17. Formula writers reject a transfer
-that would lose fixed ownership until their interchange support is ready.
+that would lose fixed ownership.
 
 ## Managed edits
 

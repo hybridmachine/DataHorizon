@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""XLSX dynamic array metadata and bounded ownership of cached spill cells."""
+"""XLSX dynamic metadata, fixed rectangles and bounded ownership of cached results."""
 import re
 import xml.etree.ElementTree as ET
 
 from .engine import EngineError, require
 from .formulas.arrays import MAX_SPILL_CELLS
 from .formulas.errors import FormulaError
-from .formulas.parser import Parser
-from .formulas.refs import coordinates
+from .formula_admission import array_expression
+from .fixed_arrays import export_ranges
+from .formulas.refs import address, coordinates
 from .formulas.registry import REGISTRY
 
 DYNAMIC_NS = "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"
@@ -28,16 +29,11 @@ def dynamic_formula(source, *, single=False):
     """Recognize array producers and single-cell consumers with dynamic syntax."""
     if not _POSSIBLE.search(source):
         return False
-    try:
-        parser = Parser(source.removeprefix("="), track_spans=True)
-        pending = [parser.parse()]
-    except FormulaError:
+    parsed = array_expression(source)
+    if parsed is None:
         return False
-    # A malformed producer must not authorize the removal of child caches.
-    for call, _, _ in parser.call_tokens:
-        spec = REGISTRY.get(call[1])
-        if spec and (len(call[2]) < spec.min_args or (spec.max_args is not None and len(call[2]) > spec.max_args)):
-            return False
+    parser, tree = parsed
+    pending = [tree]
     # XlsxWriter also marks scalar consumers such as SUM(B1#) and @B1:B3.
     # Never use that alone as authority to drop *other* cells' caches.
     if single and (parser.operator_tokens or any(node[1] in _PRODUCERS for node, _, _ in parser.call_tokens)):
@@ -92,8 +88,10 @@ class SpillCaches:
     Excel writes cells in row-major order. Refuse ambiguous ordering once a
     multi-cell extent needs tracking, including a cache preceding its anchor.
     """
-    def __init__(self, indexes):
-        self.indexes = indexes
+    def __init__(self, indexes, fixed_budget=None):
+        self.indexes = indexes or ()
+        self.fixed_budget = fixed_budget
+        self.fixed = []
         self.high = (0, 0)
         self.ends = {}
         self.columns = 0
@@ -101,40 +99,61 @@ class SpillCaches:
     def observe(self, row, col, formula):
         if self.ends:
             require((row, col) > self.high, "INVALID_SPREADSHEET",
-                    "Dynamic array caches require cells in row and column order")
+                    "Array caches require cells in row and column order")
         self.high = max(self.high, (row, col))
         covered = self.ends.get(col, 0) >= row
         require(not covered or formula is None, "INVALID_SPREADSHEET",
-                "A formula overlaps a dynamic array cache")
+                "A formula overlaps an array cache")
         return covered
 
-    def reserve(self, ref, row, col):
+    def reserve(self, ref, row, col, *, fixed=False):
         ends = ref.split(":")
         try:
             first = coordinates(ends[0])
             bottom, right = coordinates(ends[-1])
         except FormulaError as exc:
-            raise EngineError("INVALID_SPREADSHEET", "Invalid dynamic array address") from exc
+            raise EngineError("INVALID_SPREADSHEET", "Invalid array address") from exc
         require(len(ends) <= 2 and first == (row, col) and bottom >= row and right >= col,
-                "INVALID_SPREADSHEET", "Dynamic array must start at its anchor")
+                "INVALID_SPREADSHEET", "Array must start at its anchor")
+        if fixed:
+            self.fixed_budget.reserve_fixed((bottom - row + 1) * (right - col + 1))
+            self.fixed.append([row, col, bottom, right])
         if (row, col) == (bottom, right):
             return
-        require(self.high == (row, col), "INVALID_SPREADSHEET", "Dynamic array follows its cache")
+        require(self.high == (row, col), "INVALID_SPREADSHEET", "Array follows its cache")
         self.columns += right - col + 1
         require(self.columns <= 1_000_000 and (bottom - row + 1) * (right - col + 1) <= MAX_SPILL_CELLS,
-                "LIMIT", "Dynamic array cache exceeds worksheet or array bounds")
+                "LIMIT", "Array cache exceeds worksheet or array bounds")
         for c in range(col, right + 1):
-            require(self.ends.get(c, 0) < row, "INVALID_SPREADSHEET", "Overlapping dynamic arrays")
+            require(self.ends.get(c, 0) < row, "INVALID_SPREADSHEET", "Overlapping arrays")
             self.ends[c] = bottom
 
+    def finish(self, geometry):
+        if self.fixed:
+            from .fixed_arrays import import_bounds
+            geometry["fixed_arrays"] = import_bounds(sorted(self.fixed), geometry.get("merges", []))
 
-class DynamicWriter:
-    """Share one XLDAPR descriptor across all dynamic anchors in a package."""
+
+class ArrayWriter:
+    """Emit fixed extents per sheet and share one XLDAPR descriptor for dynamic anchors."""
     def __init__(self):
         self.used = False
+        self.fixed = {}
+
+    def begin_sheet(self, ranges, bounds=None):
+        for r, c, bottom, right in export_ranges(ranges, bounds):
+            anchor = address(r, c)
+            self.fixed[anchor] = anchor if (r, c) == (bottom, right) else anchor + ":" + address(bottom, right)
+
+    def finish_sheet(self):
+        require(not self.fixed, "FIXED_ARRAY_EXPORT", "Fixed array anchor missing from export", 409)
 
     def mark(self, cell, formula, source):
-        if dynamic_formula(source, single=True):
+        ref = self.fixed.pop(cell.get("r"), None)
+        if ref is not None:
+            formula.set("t", "array")
+            formula.set("ref", ref)
+        elif dynamic_formula(source, single=True):
             self.used = True
             cell.set("cm", "1")
             formula.set("t", "array")

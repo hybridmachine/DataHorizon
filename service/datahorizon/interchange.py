@@ -17,8 +17,8 @@ from .formulas.refs import parse_ref_endpoint
 from .temporal import Temporal, from_serial, export_temporal_styles, import_temporal
 from .formats import TEMPORAL_FORMATS, style_temporal_kind
 from .conversion_report import ConversionReport
-from .formula_admission import status as formula_status
-from .xlsx_arrays import DynamicWriter, SpillCaches, dynamic_formula, dynamic_indexes
+from .formula_admission import array_expression, status as formula_status
+from .xlsx_arrays import ArrayWriter, SpillCaches, dynamic_formula, dynamic_indexes
 from .xlsx_future_functions import PREFIX as FUTURE_PREFIX, encode_operators, strip_prefix
 
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -546,7 +546,8 @@ def convert_xlsx_cell(cell,*,context,deferred=False):
         # clears that coordinate on import into an existing selection.
         style=context.styles.style(cell.get("s","0"),sheet=sheet,cell=location)
         return {"row":row,"col":col,"source":"","kind":"auto","style":style,"replace_style":True}
-    dynamic_ref=None
+    array_ref=None
+    fixed=False
     value=cell.findtext(f"{{{context.ns.main}}}v")
     kind=cell.get("t","n")
     # A usable cached result: an empty <v/> (as a writer leaves for a formula it never calculated) is one only for a
@@ -563,13 +564,18 @@ def convert_xlsx_cell(cell,*,context,deferred=False):
         if formula_type in ("array","dataTable"):
             problem=("formula.array" if formula_type=="array" else "formula.data_table","")
             if formula.text: native=xlsx_formula_to_native("="+formula.text)
-            if (formula_type=="array" and native and caches is not None
-                    and cell.get("cm") in caches.indexes
-                    and dynamic_formula(native,single=formula.get("ref") in (location,location+":"+location))):
-                problem=formula_status(native,context.sheet_names,defined_names=context.defined_names,
-                                       sheet_tables=context.sheet_tables,current_sheet=sheet,current_cell=(row,col))
-                if problem is None:
-                    dynamic_ref=formula.get("ref","")
+            if formula_type=="array" and native and caches is not None:
+                ref = formula.get("ref", "")
+                # An unresolved cell metadata index is ambiguous. Never
+                # reinterpret it as a legacy CSE formula or drop its children.
+                fixed = (caches.fixed_budget is not None and cell.get("cm") is None
+                         and bool(ref) and array_expression(native) is not None)
+                if fixed or (cell.get("cm") in caches.indexes
+                             and dynamic_formula(native,single=ref in (location,location+":"+location))):
+                    problem=formula_status(native,context.sheet_names,defined_names=context.defined_names,
+                                           sheet_tables=context.sheet_tables,current_sheet=sheet,current_cell=(row,col))
+                    if problem is None:
+                        array_ref=ref
         else:
             try:
                 native=xlsx_formula_to_native(context.shared_formulas.source(cell,formula))
@@ -693,8 +699,8 @@ def convert_xlsx_cell(cell,*,context,deferred=False):
             ))
     item.update(style=style,replace_style=True)
     typed(item)
-    if dynamic_ref is not None:
-        caches.reserve(dynamic_ref,row,col)
+    if array_ref is not None:
+        caches.reserve(array_ref,row,col,fixed=fixed)
     for category,severity,detail in noted: report.add(category,severity,detail,sheet=sheet,cell=location)
     if rich_text_payload is not None and item["kind"]=="text" and item["source"] and context.on_rich_text is not None:
         context.on_rich_text(row,col,rich_text_payload)
@@ -874,7 +880,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
                                 date_mode=request.get("date_mode","native"),shift=shift,ns=ns,
                                 default_style_lookup=_default_style_for if (row_defaults or col_defaults) else None,
                                 defined_names=visible_names,sheet_tables=table_map,
-                                spill_caches=SpillCaches(indexes) if indexes else None,
+                                spill_caches=SpillCaches(indexes,merge_budget) if selected_mode!="values" else None,
                                 shared_string_runs=book.shared_runs,color_resolver=styles.colors,
                                 on_rich_text=lambda r,c,p:rich_text_by_coord.__setitem__((r,c),p))
         for cell in stored:
@@ -923,6 +929,8 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             feed_xlsx_tree(root,ns,collector)
             sheet_features.tab_colour_resolved=collector.tab_color_resolved
             geom=collector.finish()
+            if context.spill_caches is not None:
+                context.spill_caches.finish(geom)
             from .xlsx_validations import XlsxRules
             rules = XlsxRules(context, merge_budget)
             rules.read_tree(root)
@@ -1118,9 +1126,6 @@ def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names
 
 def xlsx_export(snapshot,request):
     selected_mode=mode(request)
-    if selected_mode == "formulas":
-        from .fixed_arrays import check_formula_export
-        check_formula_export(snapshot)
     require(selected_mode!="mixed","INVALID_ARGUMENT","mode mixed applies to import; export formulas or values")
     head=["Selection only, at original source coordinates, from one consistent native state.",
           "Native cell styles are mapped. Other sheets, code, queries, relationships, history, dimensions and view preferences are omitted.",
@@ -1174,12 +1179,14 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
     style_table=StyleTable(report=conversions)
     att_writer=XlsxAttachmentsWriter(all_extra)
-    arrays=DynamicWriter()
+    arrays=ArrayWriter()
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     hidden_sheets=[(g.get("properties") or {}).get("visibility")=="hidden" for g in geometries] if whole else None
     worksheets=[]
     estimated_row_bytes=0
     for index,(sheet,geom) in enumerate(zip(snapshots,geometries),1):
+        if selected_mode == "formulas":
+            arrays.begin_sheet(sheet.get("fixed_arrays", ()), None if whole else sheet.get("range"))
         sheet_hyperlinks=[]
         sheet_comments=[]
         for cell in sheet["cells"]:
@@ -1231,6 +1238,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
             row.append(export_cell(cell,cell_s,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                    whole=whole,bounds=sheet.get("range"),names=names,
                                    defined_names=vis_names,sheet_tables=table_admission_map,arrays=arrays))
+        arrays.finish_sheet()
         while next_meta is not None:
             estimated_row_bytes+=28
             require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")

@@ -232,3 +232,50 @@ sheet, handler edit and v17 upgrade. Bounds tampering and v8 reviews
 returned STALE_PLAN. Cancellation after catalog installation left a
 v9 workbook and rollback receipt. Repeat the full suite after XLSX
 integration.
+
+E1 and E2 package transfer, December 15
+
+  python3.14 -m unittest test_xlsx_fixed_arrays test_fixed_array_api \
+    test_fixed_array_import test_xlsx_arrays test_xlsx_stream \
+    test_xlsx_degrade test_xlsx_strict test_xlsx_styles \
+    test_workbook_interchange test_corpus test_export_unevaluable \
+    test_formula_admission test_geometry_interchange test_docs_build
+
+224 tests in 33.637 s with three skips and two errors. test_corpus
+and test_export_unevaluable reached the temporary ODS export guard
+after XLSX started importing C1:C3 as a fixed array. Implemented ODS
+matrix transfer and reran test_fixed_array_api test_xlsx_fixed_arrays
+test_corpus test_export_unevaluable. 29 tests passed in 16.551 s with
+one skip. The earlier test_xlsx_arrays.ArrayPackageTests and
+test_xlsx_degrade run required localhost outside the sandbox. 66 tests
+in 0.760 s with one skip and no failures.
+
+  python3.14 -m unittest test_ods_fixed_arrays test_ods_degrade \
+    test_ods_stream test_fixed_array_api test_xlsx_fixed_arrays \
+    test_xlsx_arrays test_formula_admission test_attachments_interchange \
+    test_validations_interchange test_conditional_formats_interchange
+
+168 tests in 15.756 s with five skips and no failures. Corrected a
+malformed repeat attribute in the fixture and changed bounded ODS to
+retain projected fixed caches. The latest focused package tests ran
+nine cases in 0.204 s with one skip and no failures. Streaming workbook
+tests use temporary files because BytesIO has no file descriptor.
+
+  python3.12 -m unittest test_xlsx_fixed_arrays.FixedPackages \
+    test_xlsx_arrays.ArrayPackageTests test_xlsx_arrays.OperatorTests
+
+All 18 passed in 0.509 s. XlsxWriter 3.3.5 supplied a product and
+single-cell SUM. openpyxl 3.1.5 independently read both XLSX writers'
+fixed extents and formulas. No Excel or Calc verification.
+
+  python3.14 tests/qualify_fixed_transfers.py --write-evidence \
+    docs/design/evidence/excel-fidelity-8b-transfers.json
+
+Three trials each for explicit XLSX and repeated ODS stale caches.
+Median preparation times were 1,384 and 32 ms respectively. The
+65,536-cell target used three stored inputs in each workbook. The
+dependent changed from 65,538 to 65,540 on edit. Both stream writers
+restored the recalculated values and ownership. Checked read-only
+reopen, SQLite integrity, foreign keys and refusal at 65,537 cells.
+Peak service RSS was 102.89 MiB. Local macOS runs overlapped service
+regression tests and did not clear the filesystem cache.

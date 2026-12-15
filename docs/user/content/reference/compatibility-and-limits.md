@@ -106,8 +106,9 @@ A running service reports its limits and supported features at `GET /v1/capabili
 XLSX dynamic arrays support a subset of expressions and up to 65,536
 results per array. Create [fixed arrays](@root/guide/spreadsheets/formulas-and-calculation.html#fixed-arrays)
 with the managed CLI or SDK. Native format 17 stores their formulas and
-bounds. XLSX and ODS export can share the values. Fixed array formula
-transfer and desktop authoring remain unavailable.
+bounds. Whole-workbook XLSX and ODS transfers preserve supported fixed
+formulas. See [import and export](@root/guide/interop/import-and-export.html#fixed-arrays)
+for selection and cache limits. Desktop authoring remains unavailable.
 
 ### Not supported
 

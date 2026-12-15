@@ -214,7 +214,6 @@
     "sha256": "8524f77eca131e414b4a89aab661bc577cd15d7a438b830497130a23a1ff6e45",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
     "unsupported_features": [
-      "array_formulas",
       "data_tables"
     ]
   },

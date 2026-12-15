@@ -25,6 +25,8 @@ The `dynamic-arrays.xlsx` example intentionally stores 92 and 93 in B2:B3.
 A formulas or mixed import must calculate 2 and 3 from the SEQUENCE anchor.
 A values import must retain the two cached numbers. The separate
 `array-data-table.xlsx` fixture covers legacy fixed arrays and what-if tables.
+Whole-workbook formulas and mixed imports should calculate 2, 12 and 30
+in C1:C3. Only the what-if data table at B8 still requires a report entry.
 
 ## How to read the scorecard
 
