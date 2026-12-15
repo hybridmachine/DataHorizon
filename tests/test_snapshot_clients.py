@@ -97,6 +97,68 @@ class SnapshotClients(unittest.TestCase):
         self.assertTrue(self.destination.is_symlink())
         self.assertFalse(unrelated.exists())
 
+    @unittest.skipUnless(os.name == "posix", "Requires unprivileged link creation")
+    def test_create_does_not_follow_dangling_final_links_or_journals(self):
+        target = self.source.with_name("missing.dhwb")
+        self.destination.symlink_to(target)
+        with self.assertRaises(FileExistsError):
+            Workbook(self.destination, create=True).close()
+        with sdk.LocalService() as client:
+            with self.assertRaises(sdk.APIError):
+                client.open(self.destination, create=True)
+            journal = self.source.with_name(self.source.name + "-journal")
+            journal.symlink_to(target)
+            with self.assertRaises(sdk.APIError) as failure:
+                client.open(self.source, create=True)
+            self.assertEqual(failure.exception.body["code"], "SQLITE_FILE_CONFLICT")
+        self.assertTrue(self.destination.is_symlink())
+        self.assertTrue(journal.is_symlink())
+        self.assertFalse(target.exists())
+        self.assertFalse(self.source.exists())
+
+    def test_native_destinations_cannot_take_another_workbooks_sidecar_names(self):
+        with sdk.LocalService() as client, client.open(self.source, create=True) as book:
+            book.set(1, 1, "13")
+            for suffix in ("-journal", "-wal", "-shm"):
+                target = self.source.with_name(self.source.name + suffix)
+                with self.assertRaises(sdk.APIError) as copy:
+                    book.snapshot(target)
+                self.assertEqual(copy.exception.body["code"], "SQLITE_FILE_CONFLICT")
+                self.assertEqual(copy.exception.status, 409)
+                with self.assertRaises(sdk.APIError) as create:
+                    client.open(target, create=True)
+                self.assertEqual(create.exception.body["code"], "SQLITE_FILE_CONFLICT")
+                self.assertFalse(target.exists())
+            book.set(1, 1, "17")
+            self.assertEqual(book.read(r2=1, c2=1)["cells"][0]["value"], 17)
+
+    def test_cli_preserves_recovery_files_for_both_native_commands(self):
+        Workbook(self.source, create=True).close()
+        wal = self.destination.with_name(self.destination.name + "-wal")
+        wal.write_bytes(b"external changes")
+        for args in ((self.destination, "create"), (self.source, "snapshot", self.destination)):
+            with self.subTest(command=args[1]):
+                result = self.cli(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stderr)["code"], "SQLITE_FILE_CONFLICT")
+                self.assertFalse(self.destination.exists())
+                self.assertEqual(wal.read_bytes(), b"external changes")
+
+    @unittest.skipUnless(os.name == "posix", "Requires unprivileged link creation")
+    def test_existing_opens_and_parent_links_still_resolve(self):
+        parent = self.source.parent / "alias"
+        parent.symlink_to(self.source.parent, target_is_directory=True)
+        alias = self.source.with_name("other.dhwb")
+        with sdk.LocalService() as client:
+            with client.open(parent / self.source.name, create=True) as book:
+                book.set(1, 1, "3")
+                result = book.snapshot(parent / self.destination.name)
+                self.assertEqual(result["path"], str(self.destination))
+            alias.symlink_to(self.destination)
+            with client.open(alias, readonly=True) as book:
+                self.assertEqual(book.info["path"], str(self.destination))
+                self.assertEqual(book.read(r2=1, c2=1)["cells"][0]["value"], 3)
+
     def test_lost_response_retains_the_copy_for_inspection_without_reissuing(self):
         with sdk.LocalService() as client, client.open(self.source, create=True) as book:
             book.set(1, 1, "7")
@@ -159,5 +221,7 @@ class SnapshotClients(unittest.TestCase):
         self.assertEqual(ref(inspect["requestBody"]), "InspectionRequest")
         self.assertEqual(ref(snapshot["responses"]["200"]), "SnapshotResult")
         schemas = spec["components"]["schemas"]
+        for schema, field in (("OpenRequest", "create"), ("SnapshotRequest", "path")):
+            self.assertIn("SQLITE_FILE_CONFLICT", schemas[schema]["properties"][field]["description"])
         self.assertEqual(set(schemas["SnapshotResult"]["required"]), {"outcome", "path"})
         self.assertIn("copy_outcome", schemas["Error"]["properties"])

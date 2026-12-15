@@ -116,8 +116,19 @@ the runtime requirement. Targeted startup and recovery checks passed
 at both offscreen scales. Bundled and clean-machine checks remain open
 for this revision.
 
-**Next check** — Protect existing SQLite journal and WAL files when
-reserving a new workbook or snapshot destination.
+New workbooks and snapshots now [protect SQLite recovery files](initial-contracts.md#persistence-and-outcomes).
+The original commands could erase an existing journal or WAL and
+report success. A [process-exit test](evidence/native-copy-clients-verification.txt)
+recovered an external commit present only in the preserved WAL.
+The final run covered 239 tests with ten skips, 51 passes on Python
+3.12 and 14 Qt checks per scale. The engine cannot prevent another
+process changing directory entries after its checks.
+
+**Next check** — Extend file protection to export and report paths.
+A local probe with disposable files found that SDK and CLI destination
+checks still accept the native workbook's `-journal`, `-wal` and `-shm`
+paths. Check both bounded and streamed writers, name aliases, overwrite
+and the desktop's CSV, spreadsheet and relational exports.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

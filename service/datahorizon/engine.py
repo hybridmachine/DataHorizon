@@ -43,6 +43,7 @@ from .calculation_freshness import CALCULATION_VERSION, apply as apply_verdict, 
 from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
 from .calculation_results import StoreCalculator, TransactionalStoreCalculator, UnstorableCells
 from .calculation_session import SessionCalculationStore
+from .native_paths import native_path
 
 STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~26 ms; 100k-cell digest fill (~152 ms) defers
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
@@ -396,11 +397,30 @@ def valid_uuid(value):
         return False
 
 
+def _check_sqlite_companions(path):
+    # SQLite can consume an existing journal or WAL even when the database
+    # itself is new. Also avoid creating a workbook at another file's journal.
+    for suffix in ("-journal", "-wal", "-shm"):
+        names = [path.name + suffix]
+        if len(path.name) > len(suffix) and path.name.lower().endswith(suffix):
+            names.append(path.name[:-len(suffix)])
+        for name in names:
+            try:
+                (path.parent / name).lstat()
+            except FileNotFoundError:
+                continue
+            raise EngineError("SQLITE_FILE_CONFLICT",
+                              "This destination conflicts with an existing SQLite database or recovery file. "
+                              "Preserve the files and choose another name.", 409)
+
+
 def _reserve_destination(path):
+    _check_sqlite_companions(path)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         created = os.fstat(fd)
         require(bool(created.st_ino),"FILE_IDENTITY_UNAVAILABLE","This filesystem cannot identify a reserved workbook destination; creation or copying is unavailable",409)
+        _check_sqlite_companions(path)
         return (created.st_dev,created.st_ino)
     finally:
         os.close(fd)
@@ -884,7 +904,7 @@ class Workbook(CellReader):
         create, readonly, store = boolean(create, "create"), boolean(readonly, "readonly"), boolean(store, "store")
         from .workbook_code import approval_store
         self.approved_code=approval_store(approved_code)
-        self.path = Path(path).expanduser().resolve()
+        self.path = native_path(path, create=create)
         self.readonly, self.handler = readonly, handler
         self.repair=boolean(repair,'repair')
         self.store = None
@@ -5302,10 +5322,7 @@ class Workbook(CellReader):
                 require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; preserve any destination for inspection")
 
             self.verify_file()
-            requested = Path(path).expanduser().absolute()
-            # A dangling link already occupies the requested directory entry.
-            # Let exclusive creation reject it instead of creating its target.
-            destination = requested.parent.resolve() / requested.name
+            destination = native_path(path, create=True)
             require(destination != self.path, "SAME_FILE", "Choose a different path")
             progress()
             identity = _reserve_destination(destination)

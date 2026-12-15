@@ -35,6 +35,7 @@ from .interchange import mode as import_mode, xlsx_preview, xlsx_export, prepara
 from .import_stage import ImportStage
 from .ods import ods_preview, ods_export
 from .recovery import inspect_native
+from .native_paths import native_path
 from .list_export import export_list
 from .functions import function_catalog
 from .staging import IDENTIFIER, Staging, sweep_terminated
@@ -216,13 +217,15 @@ def openapi():
     kinds = ["auto","formula","text","number","boolean","null","error","date","time","datetime"]
     scalar = {"oneOf":[{"type":"string","nullable":True},{"type":"number"},{"type":"boolean"}]}
     name = {"type":"string","minLength":1,"maxLength":31,"pattern":r"^[^\[\]:*?/\\!\x00-\x1f]+$"}
+    destination_rules = ("Choose a new path without an existing file or link. A conflict with SQLite "
+                         "journal, WAL or shared-memory files returns 409 SQLITE_FILE_CONFLICT.")
     schemas = {
         "Error": {"type":"object", "required":["code","message","outcome"], "properties":{
             "code":{"type":"string"},"message":{"type":"string"},
             "outcome":{"type":"string","enum":["rejected","rolled_back","unknown"]},"operation_id":{"type":"string"}}},
         "OpenRequest": {"type":"object","required":["path"],"properties":{
             "path":{"type":"string","description":"Absolute path on the localhost service host"},
-            "create":{"type":"boolean","default":False},"readonly":{"type":"boolean","default":False},"repair":{"type":"boolean","default":False,"description":"Restricted relationship-orphan inspection/repair handle; ordinary mutations are rejected"}},
+            "create":{"type":"boolean","default":False,"description":destination_rules},"readonly":{"type":"boolean","default":False},"repair":{"type":"boolean","default":False,"description":"Restricted relationship-orphan inspection/repair handle; ordinary mutations are rejected"}},
             "example":{"path":"/tmp/example.dhwb","create":True}},
         "RangeRequest": {"type":"object","properties":{
             "calculation":{"type":"string","enum":["fresh","cached"],"default":"fresh","description":"Stored calculation read mode. 'fresh' prioritizes requested cells on the calculation worker, waits off-lock up to 2 seconds, and returns calculation:'pending' for cells still computing. 'cached' returns immediately and registers the visible range when pending cells are seen."},
@@ -473,7 +476,7 @@ def openapi():
                 "header":{"type":"boolean","default":False,"description":"Keep the first CSV record as Text, including typed columns; do not skip it"},
                 "delimiter":{"type":"string","minLength":1,"maxLength":1,"default":",","description":"Cannot be a quote, NUL, CR or LF"}},
             "example":{"csv":"ID,Value\n00123,7"}},
-        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"New server-local destination. Existing files are never replaced."}},"example":{"path":"/tmp/copy.dhwb"}},
+        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"New server-local destination. " + destination_rules}},"example":{"path":"/tmp/copy.dhwb"}},
         "InspectionRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"Existing native workbook on the service host, opened read-only."}},"example":{"path":"/tmp/example.dhwb"}},
         "SnapshotResult":{"type":"object","required":["path","outcome"],"properties":{
             "path":{"type":"string","description":"Absolute path of the new native copy on the service host"},
@@ -1101,7 +1104,7 @@ class Service(ThreadingHTTPServer):
         require(isinstance(body.get("path"), str) and bool(body["path"]), "INVALID_PATH", "A server-local workbook path is required")
         create, readonly = boolean(body.get("create", False), "create"), boolean(body.get("readonly", False), "readonly")
         repair=boolean(body.get('repair',False),'repair')
-        path = Path(body["path"]).expanduser().resolve()
+        path = native_path(body["path"], create=create)
         with self._path_access(path):
             with self.registry_lock:
                 require(not self._stopping,"SERVICE_STOPPING","Service is stopping",503)

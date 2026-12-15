@@ -73,6 +73,18 @@ opens read-only. In attached mode the source open mode must match
 the existing service handle. The destination is on the service host.
 Exclusive creation rejects a dangling link as well as an existing file.
 
+Managed creation and snapshots reserve only the final directory entry.
+They resolve its parent and preserve the last component, including a
+dangling link. Existing opens still follow links. Before and immediately
+after exclusive creation, the engine checks for entries with the SQLite
+suffixes `-journal`, `-wal` and `-shm`. It also checks for the corresponding
+base file when a proposed name ends in one of these suffixes. Conflicts
+return HTTP 409 `SQLITE_FILE_CONFLICT`. Keep the files together for
+recovery. A late conflict can leave an empty reserved destination.
+These checks cannot lock out an external process changing directory
+entries after the check. Existing SQLite opens keep normal journal
+handling. Explicit direct database access is unchanged.
+
 The snapshot covers stored data, including workbook identity, native
 metadata and durable operation receipts. A successful response names
 the destination and reports `outcome=committed`. The service copies

@@ -3584,6 +3584,7 @@ private slots:
         QTest::newRow("another destination") << QString("wrong-path");
         QTest::newRow("missing outcome") << QString("missing-outcome");
         QTest::newRow("lost acknowledgement") << QString("lost");
+        QTest::newRow("existing recovery journal") << QString("journal");
     }
     void firstSaveRequiresAcknowledgementForTheChosenNativeCopy() {
         QFETCH(QString,fault);
@@ -3591,6 +3592,12 @@ private slots:
         QVERIFY(QDir().mkpath(temp.filePath("recovery")));
         const auto source=temp.filePath("recovery/untitled.dhwb");
         const auto destination=temp.filePath("saved copy.dhwb");
+        QFile journal(destination+"-journal");
+        if (fault=="journal") {
+            QVERIFY(journal.open(QIODevice::WriteOnly));
+            QCOMPARE(journal.write("recovery data"), 13);
+            journal.close();
+        }
         QJsonObject service;
         StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
         MainWindow owner(ownerOptions);
@@ -3625,9 +3632,11 @@ private slots:
             if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget()))dialog->reject();
         });
         picker.start(10); save->trigger(); picker.stop();
-        QTRY_VERIFY_WITH_TIMEOUT(proxy.snapshotCommitted,10000);
+        if (fault!="journal") {
+            QTRY_VERIFY_WITH_TIMEOUT(proxy.snapshotCommitted,10000);
+            QVERIFY(QFileInfo::exists(destination));
+        }
         QVERIFY(QFileInfo::exists(source));
-        QVERIFY(QFileInfo::exists(destination));
         if(fault.isEmpty()) {
             QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
             QVERIFY(window.model()->state()!=state);
@@ -3636,6 +3645,12 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains(QDir::toNativeSeparators(destination)),5000);
             QCOMPARE(opened.count(),1);
             QCOMPARE(window.model()->state(),state);
+            if (fault=="journal") {
+                QVERIFY(!proxy.snapshotCommitted);
+                QVERIFY(!QFileInfo::exists(destination));
+                QVERIFY(journal.open(QIODevice::ReadOnly));
+                QCOMPARE(journal.readAll(), QByteArray("recovery data"));
+            }
         }
         QCOMPARE(proxy.snapshotCount,1);
     }

@@ -99,3 +99,41 @@ failedStartupCanClose failedAttachKeepsCredentialsOutOfSmokeDiagnostics
 ownedServiceIgnoresAmbientPythonModules installedRuntimeResolutionNeverFallsBackToDevelopmentSources
 stoppedServiceCanRestartAndReopenStoredInputs initialWorkbookIsOpenedOnlyOnceAcrossServiceRestart
 restartPreservesDraftAndRequiresReviewOfReopenedInput firstSaveRequiresAcknowledgementForTheChosenNativeCopy
+
+SQLite companion files, base e6de47a
+
+A synthetic file next to an unused destination contained 2,200 bytes.
+Before the check, both create and snapshot reported success and lost
+the contents under -journal and -wal. Both also accepted -shm, which
+retained its bytes on this host. Four regression tests produced nine
+failures including subtests. Managed new files now refuse these names
+and refuse the reverse collision with an existing base file.
+
+A direct SQLite writer switched a native file to WAL, committed an
+update from "before" to "after" and exited with os._exit(73) before
+checkpointing. Moving only the main file exposed "before" to a separate
+immutable reader. An attempted snapshot to its original path now
+returns SQLITE_FILE_CONFLICT and preserves the exact WAL. Restoring
+the original file and reopening it recovered "after". A file arriving
+during reservation likewise survived. The empty reserved destination
+remained available for inspection.
+
+Python 3.14.10 with PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost
+python3.14 -m unittest -v test_snapshot_clients test_engine test_recovery test_service_open_lifecycle test_failure_recovery_clients test_http_limits test_admission_outcomes test_service test_staging_shutdown test_fixed_array_api test_packaging test_docs_build test_docs_examples
+239 tests in 81.009 seconds, 10 skips, no failures.
+Python 3.12.16 ran test_snapshot_clients test_service_open_lifecycle
+test_recovery test_packaging test_fixed_array_api. All 51 passed in
+6.959 seconds. The fresh relocated install reproduced the same JSON
+report as native-copy-installed.json using the updated service.
+
+Qt desktop_tests selections above for native copies passed 14 checks
+at each offscreen scale, including a first Save with an existing
+journal. Exactly one request was sent, the source stayed open with
+the same state, the journal retained its bytes and no copy appeared.
+
+Follow-up probe on stand-in files only. The independent export path
+checks in client._check_destination and cli.check_output_path accepted
+a destination formed by appending -journal, -wal or -shm to a native
+workbook name. publication.publish wrote six bytes to each one. Check
+all export and report writers, including Qt, before extending the
+native reservation guarantee to other output formats.

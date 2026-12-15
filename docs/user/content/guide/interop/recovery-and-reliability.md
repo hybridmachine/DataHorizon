@@ -10,10 +10,11 @@ DataHorizon stores every accepted edit in the workbook file as soon as it commit
 
 **File → Save a copy…** writes a consistent copy of the open workbook to a new path, checks the copy's structure and integrity, and keeps the window on the original workbook.
 
-- The path must not exist yet. Save a copy never replaces an existing file; choosing one fails with `SNAPSHOT_FAILED`.
+- Choose a new path. A file or symbolic link already at that path prevents saving.
+- If you see `SQLITE_FILE_CONFLICT`, keep the files together and choose another name. For example, `report.dhwb-wal` may hold changes to `report.dhwb` even when the main file is missing. New workbooks and native copies also protect files ending in `-journal` and `-shm`.
 - The **whole** copy, including validation, has a **5-second** budget. On `TIMEOUT`, DataHorizon preserves the original workbook and any file created at the destination.
 - If the status says **Native copy unconfirmed**, the original workbook remains open. Even a complete copy can lose its confirmation. Use the path in the Issues dock to inspect the file and verify the expected data. Choose a new path for another attempt.
-- Large workbooks can exceed the 5-second budget. To back up or duplicate a large workbook, close it in DataHorizon (and stop any service that has it open), then copy the `.dhwb` file with your operating system's file manager or `cp` / `Copy-Item`.
+- Large workbooks can exceed the 5-second budget. Before copying a large workbook in the file manager, close all applications and services using it. If a journal, WAL or shared-memory file remains alongside it, preserve the full set and use a SQLite backup tool. Copying only the `.dhwb` file can omit changes.
 
 Scripts can use the [CLI](cli-guide.html) command `snapshot backup.dhwb`
 or the [Python SDK](../python/python-sdk.html) method `book.snapshot("backup.dhwb")`.

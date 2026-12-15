@@ -19,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from urllib.parse import quote
 import uuid
 
+from .native_paths import native_path
+
 
 class APIError(Exception):
     def __init__(self, status, body):
@@ -380,7 +382,7 @@ class Client:
         return self.request(path+"/"+action, {}) if action in ("cancel","release") else self.request(path)
 
     def open(self, path, create=False, readonly=False,repair=False):
-        info = self.request("/v1/open", {"path": str(Path(path).expanduser().resolve()), "create": create, "readonly": readonly,**({"repair":True} if repair else {})})
+        info = self.request("/v1/open", {"path": str(native_path(path, create=create)), "create": create, "readonly": readonly,**({"repair":True} if repair else {})})
         return WorkbookClient(self, info)
 
 
@@ -430,9 +432,7 @@ class WorkbookClient:
         name = os.fspath(destination)
         if not isinstance(name, str) or not name or "\x00" in name:
             raise ValueError("Provide a native copy destination path")
-        target = Path(name).expanduser().absolute()
-        # Resolve the directory only. The service must reserve the final entry exclusively.
-        path = str(target.parent.resolve() / target.name)
+        path = str(native_path(name, create=True))
         path.encode("utf-8")
         try:
             result = self.client.request(self.base + "/snapshot", {"path": path})

@@ -23,6 +23,76 @@ def edit(book,source,operation="seed"):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_native_destinations_preserve_existing_sqlite_companions(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"source", create=True)) as book:
+            for operation in ("create", "snapshot"):
+                for suffix in ("-journal", "-wal", "-shm"):
+                    with self.subTest(operation=operation, suffix=suffix):
+                        path = Path(temp) / (operation + suffix + ".dhwb")
+                        companion = path.with_name(path.name + suffix)
+                        original = b"external recovery bytes" * 100
+                        companion.write_bytes(original)
+                        with self.assertRaises(EngineError) as failure:
+                            if operation == "create":
+                                Workbook(path, create=True).close()
+                            else:
+                                book.snapshot(path)
+                        self.assertEqual(failure.exception.body["code"], "SQLITE_FILE_CONFLICT")
+                        self.assertEqual(companion.read_bytes(), original)
+                        self.assertFalse(path.exists())
+
+    def test_companion_appearing_during_reservation_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp).resolve() / "new.dhwb"
+            journal = path.with_name(path.name + "-journal")
+            reserve = os.open
+            def appeared(*args, **kwargs):
+                fd = reserve(*args, **kwargs)
+                journal.write_bytes(b"external")
+                return fd
+            with patch("datahorizon.engine.os.open", side_effect=appeared):
+                with self.assertRaises(EngineError) as failure:
+                    Workbook(path, create=True).close()
+            self.assertEqual(failure.exception.body["code"], "SQLITE_FILE_CONFLICT")
+            self.assertEqual(journal.read_bytes(), b"external")
+            self.assertEqual(path.read_bytes(), b"")
+
+    def test_displaced_database_recovers_external_commit_from_preserved_wal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "original.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                edit(book, "before")
+            # Simulate an external writer exiting after COMMIT, before the
+            # last SQLite connection closes and checkpoints the WAL.
+            script = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+if db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+    raise RuntimeError("Unable to enable WAL")
+db.execute('PRAGMA wal_autocheckpoint=0')
+with db:
+    db.execute("UPDATE cells SET source='after'")
+os._exit(73)
+"""
+            result = subprocess.run([sys.executable, "-I", "-c", script, str(path)],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 73, result.stderr)
+            wal = path.with_name(path.name + "-wal")
+            original = wal.read_bytes()
+            self.assertTrue(original)
+            displaced = path.rename(path.with_name("displaced.dhwb"))
+            with closing(sqlite3.connect(displaced.resolve().as_uri() + "?immutable=1", uri=True)) as db:
+                self.assertEqual(db.execute("SELECT source FROM cells").fetchone()[0], "before")
+            with closing(Workbook(Path(temp)/"other.dhwb", create=True)) as other:
+                with self.assertRaises(EngineError) as copy:
+                    other.snapshot(path)
+                self.assertEqual(copy.exception.body["code"], "SQLITE_FILE_CONFLICT")
+            self.assertFalse(path.exists())
+            self.assertEqual(wal.read_bytes(), original)
+            displaced.rename(path)
+            with closing(Workbook(path)) as recovered:
+                self.assertEqual(recovered.read("Sheet1", {})["cells"][0]["value"], "after")
+
     def test_open_integrity_has_a_shared_deadline_and_does_not_modify_rejected_source(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"native.dhwb"
