@@ -324,3 +324,21 @@ the second. No production timeouts or calculation behavior changed.
 
 All five passed in 40.736 s, including the blocked-worker timeout
 contract. Full service discovery and the desktop regressions follow.
+
+F desktop regression, December 15
+
+  ctest --test-dir build -E '^service$' --output-on-failure -j2
+
+14 of 15 CTest targets passed in 350.77 s, including 293 desktop
+checks and all seven formula reach checks. Two of the 72 Python
+workspace checks failed. The competing name save and quoted-sheet
+macro used PATH's python3 (Xcode 3.9) for the CLI even though CMake
+selected Python 3.14 for the service and requires at least 3.11.
+The CLI could not import the formula modules. All three workspace
+subprocesses now use the existing desktop interpreter resolver.
+
+  cmake --build build --target python_workspace_tests -j 4
+  QT_QPA_PLATFORM=offscreen ./build/python_workspace_tests -silent
+
+The full workspace binary then passed all 72 checks in 64.892 s.
+This covers the previously failed target without changing PATH.

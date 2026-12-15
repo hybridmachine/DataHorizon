@@ -103,11 +103,12 @@ published result before a bounded wait at the same state and then checks
 the complete grid. The four differential tests and blocked-worker
 contract passed. The reason for the original delay remains unknown.
 
-Full regression runs started on December 15 at 01:14 and 01:16 Chicago
-time. Check the desktop CTest results in `build/Testing/Temporary/LastTest.log`
-and service discovery in `/private/tmp/dh8b-final-service-20261215-0116.log`
-before rerunning either suite. Record both outcomes here. Do not count
-offscreen Qt tests as native input or accessibility acceptance.
+The desktop regression passed 14 targets. Two workspace CLI tests
+picked Xcode Python 3.9 instead of CMake's 3.14. The workspace now
+uses the same interpreter resolver as the service and all 72 checks
+passed on rerun. Physical input and accessibility acceptance remain
+separate. Full service discovery started at 01:16 Chicago time. Check
+`/private/tmp/dh8b-final-service-20261215-0116.log` before repeating it.
 
 ### Roadmap after local qualification
 
