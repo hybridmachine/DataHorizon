@@ -291,8 +291,17 @@ expressions too. Implicit column references belong to the containing
 table. A sheet copy retargets explicit references to other copied
 tables after planning all replacement names. When a rewritten table
 formula exceeds 8,192 UTF-8 bytes, the import, rename or copy rolls
-back. See the [import](../../tests/test_import_name_capture.py) and
-[table tests](../../tests/test_sheet_table_formulas.py).
+back. The same size limit applies to rewritten defined expressions.
+
+For surviving calculated column and totals formulas, the service
+adjusts A1 references on row and column changes, sheet rename or
+deletion and bounded moves. A partial range move that cannot preserve
+the reference rejects the operation. A deletion can produce `#REF!`.
+The receipt lists affected table names once in `broken_table_formulas`.
+The Issues dock displays these separately from grid cell addresses.
+See the [import](../../tests/test_import_name_capture.py) and
+[table tests](../../tests/test_sheet_table_formulas.py). This does
+not establish that named ranges or expression names follow a Cut.
 
 ### LET and LAMBDA in XLSX
 

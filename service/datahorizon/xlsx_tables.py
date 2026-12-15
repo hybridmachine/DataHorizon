@@ -1240,7 +1240,7 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
             ctx_sheet_id = scope_sheet_id if scope_sheet_id is not None else base_sheet_id
             if bare_rename_all:
                 rew = _rewrite_formula_for_sheet(formula, ctx_sheet_id)
-                require(len(rew.encode("utf-8")) <= 8_192, "LIMIT", "Rewritten defined name formula exceeds 8,192 bytes")
+                names_mod.check_rewritten_formula(rew)
                 formula = rew
             payload = {
                 "id": nid,

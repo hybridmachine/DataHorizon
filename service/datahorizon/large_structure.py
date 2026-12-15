@@ -541,7 +541,7 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
     fixed_arrays.adjust_axis(*args)
     geometry.adjust_structure(*args)
     styles.adjust_structure(*args)
-    sheet_tables.adjust_structure(*args)
+    broken_tables = sheet_tables.adjust_structure(*args)
     validations.adjust_structure(*args)
     from . import conditional_formats
     conditional_formats.adjust(*args)
@@ -557,21 +557,24 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
     return {key: value for key, value in (
         ("broken_names", broken_names), ("broken_charts", broken_charts),
         ("charts_over_limit", over_limit_charts), ("broken_bindings", broken_bindings),
+        ("broken_table_formulas", broken_tables),
     ) if value}
 
 
 def delete_metadata(book, target):
-    from . import bindings, charts, fixed_arrays, names, validations
+    from . import bindings, charts, fixed_arrays, names, sheet_tables, validations
     if fixed_arrays.ranges_on(book, target):
         fixed_arrays.store(book, target, [])
     validations.break_sheet(book, target)
     from . import conditional_formats
     conditional_formats.remove_sheet(book,target)
+    broken_tables = sheet_tables.break_sheet(book, target)
     broken_names = names.break_sheet(book, target)
     broken_bindings = sorted(bindings.break_sheet(book, target) + bindings.scoped_to_names(book, broken_names))
     broken_charts = charts.break_sheet(book, target)
     return {key: value for key, value in (
         ("broken_names", broken_names), ("broken_charts", broken_charts), ("broken_bindings", broken_bindings),
+        ("broken_table_formulas", broken_tables),
     ) if value}
 
 

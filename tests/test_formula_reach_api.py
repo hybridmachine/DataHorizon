@@ -46,6 +46,9 @@ class FormulaReachOpenAPITests(unittest.TestCase):
         )
 
         schemas = spec["components"]["schemas"]
+        broken = schemas["Receipt"]["properties"]["broken_table_formulas"]
+        self.assertEqual(broken["maxItems"], CAPABILITIES["max_sheet_tables"])
+        self.assertEqual(broken["items"]["type"], "string")
         self.assertIn("error", schemas["CellEdit"]["properties"]["kind"]["enum"])
         for name in (
             "SheetTable",

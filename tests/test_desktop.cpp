@@ -1246,6 +1246,25 @@ private slots:
             QVERIFY(cache["tile_charge_bytes"].toInt()<=cache["tile_budget_bytes"].toInt());
         }
     }
+    void deletingReferencedRowReportsTableFormulaDamage() {
+        QTemporaryDir temp;
+        StartupOptions options;
+        options.automaticWorkbook=false;
+        MainWindow window(options);
+        window.show();
+        openFresh(window,temp.filePath("table-ref.dhwb"));
+        QSignalSpy changed(&window,&MainWindow::workbookReady);
+        QJsonObject column{{"name","Qty"},{"totals_formula","=SUM(A5:A6)"}};
+        window.submit({{"action","sheet_table_save"},{"name","Sales"},{"r1",1},{"c1",4},{"r2",3},{"c2",4},
+                       {"totals_row",true},{"columns",QJsonArray{column}}});
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,10000);
+        window.submit({{"action","rows_delete"},{"start",5},{"count",2}});
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(),2,10000);
+        auto *issues=window.findChild<QPlainTextEdit *>("operationIssues");
+        QVERIFY(issues);
+        QVERIFY2(issues->toPlainText().contains("New #REF! errors in column or totals formulas for Sales"),
+                 qPrintable(issues->toPlainText()));
+    }
     void wholeRowColumnCommandsAdjustReferencesAndWarnOnDeletion() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);

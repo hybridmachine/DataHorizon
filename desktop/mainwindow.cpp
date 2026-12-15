@@ -6443,6 +6443,9 @@ void MainWindow::reportReferenceWarnings(const QJsonObject &receipt) {
     if(!rules.isEmpty())issue(tr("Rules that no longer cover any cells: %1").arg(rules.join(", ")));
     QStringList broken;for(const auto &value:receipt["broken_names"].toArray())broken.append(value.toString());
     if(!broken.isEmpty())issue(tr("Names that no longer refer to any cells: %1").arg(broken.join(", ")));
+    QStringList tables;
+    for (const auto &value : receipt["broken_table_formulas"].toArray()) tables.append(value.toString());
+    if (!tables.isEmpty()) issue(tr("New #REF! errors in column or totals formulas for %1").arg(tables.join(", ")));
     if (receipt["reference_warnings"].toInt()<=0) return;
     QStringList locations;
     for (const auto &value:receipt["reference_issues"].toArray()) {

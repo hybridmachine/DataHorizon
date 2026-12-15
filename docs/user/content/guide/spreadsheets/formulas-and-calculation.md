@@ -58,6 +58,11 @@ Choose **Data → Name manager…** (also on the **Insert**, **Formulas**, and *
 
 Saving or deleting a name clears Undo and Redo.
 
+After deleting a sheet, row or column, check **Issues** for table
+names as well as cell addresses. A table can have a calculated column
+or totals formula with a broken reference even when no visible grid
+cell shows `#REF!`.
+
 ## Dynamic Arrays, `LET` & `LAMBDA`
 
 In the formula bar, use ordinary names such as `qty` and `price` for

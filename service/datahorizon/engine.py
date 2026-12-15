@@ -4688,6 +4688,9 @@ class Workbook(CellReader):
             validations.move_range(self, sheet, rectangle, dest_row, dest_col)
             from . import conditional_formats as cf
             cf.move(self, sheet, rectangle, dest_row, dest_col)
+            from . import sheet_tables
+            sheet_tables.transform_column_references(self, sheet, lambda src, local, target, order:
+                (move_references(src, local, target, rectangle, dr, dc, target_id=sheet, sheet_order=order), 0))
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):
@@ -4794,8 +4797,9 @@ class Workbook(CellReader):
                     formulas.append(((sheet,row,col),item))
             for key, item in formulas:
                 self.structural_put(key,item)
-            from . import attachments, names as names_mod, validations
+            from . import attachments, names as names_mod, sheet_tables, validations
             names_mod.rename_sheet(self, target, old_name, new_name)
+            sheet_tables.rename_sheet(self, target, new_name)
             attachments.rewrite_location_rename(self, old_name, new_name)
             validations.rename_sheet(self, target, old_name, new_name)
             from . import conditional_formats as cf

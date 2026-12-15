@@ -14,9 +14,19 @@ references in calculated and totals formulas. Oversized replacements
 roll back. The [local checks](evidence/worksheet-name-transfer-verification.txt)
 ran 196 tests with three skips and 30 more under Python 3.12.
 
-The next M4 issue is a stale A1 reference in table metadata after
-inserting a row and renaming a sheet. Check both structural paths,
-sheet deletion, Undo and export. Preserve transactional failure reporting.
+Calculated columns and totals also maintain A1 references across
+sheet renames, axis edits, moves and sheet deletion. The receipt and
+Issues dock identify tables with newly broken references. The final
+focused service run covered 319 tests with eight skips. The Qt warning
+passed at two offscreen scales.
+
+**Next M4 check** — A managed Cut of A1 to B2 moved the direct reference
+correctly. A range name targeting A1 and a defined expression using
+an absolute A1 reference both stayed behind. The three results were
+14 before Cut and 0, 0, 14 afterwards. Define which names follow moves
+before changing this behavior. Cover partial intersections, relative
+bases, cross-sheet scope, hooks, history, export and rollback. See the
+[reproduction](evidence/worksheet-name-transfer-verification.txt).
 
 ## M3 XLSX formula transfer, December 15, 2026
 

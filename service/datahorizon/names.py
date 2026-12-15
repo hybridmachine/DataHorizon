@@ -625,6 +625,12 @@ def mutate(book, request):
     return result
 
 
+def check_rewritten_formula(source):
+    """Reject an oversized rewrite before committing a stale definition."""
+    require(len(source.encode("utf-8")) <= MAX_FORMULA_BYTES, "LIMIT",
+            f"Rewritten defined name formula exceeds {MAX_FORMULA_BYTES} bytes")
+
+
 def adjust_structure(book, sheet_id, axis, start, count, delete):
     """Move, expand, contract or break stored names (range and expression) after a whole-row/column edit."""
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
@@ -656,7 +662,8 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
                 )
             except (Unmaintainable, FormulaError):
                 rewritten, newly_broken = item["formula"], 0
-            if rewritten != item["formula"] and len(rewritten.encode("utf-8")) <= MAX_FORMULA_BYTES:
+            if rewritten != item["formula"]:
+                check_rewritten_formula(rewritten)
                 updated["formula"] = rewritten
                 changed = True
             anchor_sid = item.get("base_sheet_id") or item.get("scope_sheet_id")
@@ -698,7 +705,8 @@ def rename_sheet(book, sheet_id, old_name, new_name):
             rewritten = rename_sheet_references(item["formula"], old_name, new_name, target_id=sheet_id)
         except (Unmaintainable, FormulaError):
             continue
-        if rewritten != item["formula"] and len(rewritten.encode("utf-8")) <= MAX_FORMULA_BYTES:
+        if rewritten != item["formula"]:
+            check_rewritten_formula(rewritten)
             relational.store(book, "name", definition(dict(item, formula=rewritten), format_version=version))
 
 
@@ -731,8 +739,7 @@ def duplicate_sheet(book, target_id, new_id, old_name, new_name, *, table_rename
             if table_renames:
                 for old_t, new_t in table_renames.items():
                     formula_src = rewrite_structured_refs(formula_src, old_t, new_t)
-            require(len(formula_src.encode("utf-8")) <= MAX_FORMULA_BYTES, "LIMIT",
-                    f"Copied defined name formula exceeds {MAX_FORMULA_BYTES} bytes")
+            check_rewritten_formula(formula_src)
             copied["formula"] = formula_src
         relational.store(book, "name", definition(copied, format_version=version))
 
@@ -764,7 +771,8 @@ def break_sheet(book, sheet_id):
                 )
             except (Unmaintainable, FormulaError):
                 rewritten, newly_broken = updated["formula"], 0
-            if rewritten != updated["formula"] and len(rewritten.encode("utf-8")) <= MAX_FORMULA_BYTES:
+            if rewritten != updated["formula"]:
+                check_rewritten_formula(rewritten)
                 updated["formula"] = rewritten
                 changed = True
             if newly_broken:

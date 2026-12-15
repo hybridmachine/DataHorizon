@@ -18,7 +18,10 @@ import uuid
 
 from . import geometry
 from .engine import EngineError, MAX_CELLS, MAX_COLS, MAX_ROWS, boolean, encoded, integer, rectangle, require, valid_uuid
-from .formula import FormulaError, adjust_interval
+from .formula import (
+    FormulaError, Unmaintainable, adjust_interval, delete_sheet_references,
+    has_sheet_reference, rename_sheet_references, transform_structure,
+)
 from .names import R1C1, rewrite_formula_names, unique_identifier, valid_name
 from .temporal import Temporal
 
@@ -799,6 +802,51 @@ def map_column_formulas(columns, transform):
     return result
 
 
+def transform_column_references(book, target, transform, *, skip_target=False, qualified_only=False):
+    """Apply the grid's reference rules to surviving table formulas in the same transaction."""
+    records = tables(book.db)
+    if not records:
+        return []
+    sheets = dict(book.db.execute("SELECT id, name FROM sheets ORDER BY position, id"))
+    order = list(sheets.values())
+    broken = set()
+    for sid, tid, table in records:
+        if skip_target and sid == target:
+            continue
+        book.check_operation()
+
+        def rewrite(source):
+            if (qualified_only or sid != target) and not has_sheet_reference(source):
+                return source
+            try:
+                updated, count = transform(source, sheets[sid], sheets[target], order)
+            except (Unmaintainable, FormulaError) as error:
+                # Column metadata has no unmaintained cell kind.
+                raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE",
+                                  f"Cannot safely transform a column formula in {table['name']}") from error
+            if count:
+                broken.add(table["name"])
+            return updated
+
+        columns = map_column_formulas(table["columns"], rewrite)
+        if columns != table["columns"]:
+            updated = validate_sheet_table(dict(table, columns=columns), expected_id=tid)
+            geometry.store_object(book, SHEET_TABLE_NAMESPACE, sid, tid, updated, require_v13=True)
+    return sorted(broken)
+
+
+def rename_sheet(book, target, new_name):
+    transform_column_references(book, target, lambda src, local, old, order:
+                                (rename_sheet_references(src, old, new_name, target_id=target), 0),
+                                qualified_only=True)
+
+
+def break_sheet(book, target):
+    return transform_column_references(book, target, lambda src, local, old, order:
+                                       delete_sheet_references(src, local, old, target_id=target),
+                                       skip_target=True)
+
+
 def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, new_name, col_renames):
     """Maintain structured references in cells, table columns, defined names and rules."""
     if old_name == new_name and not col_renames:
@@ -850,8 +898,7 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
                 continue
             rewritten = rewrite_structured_refs(item["formula"], old_name, new_name, col_renames)
             if rewritten != item["formula"]:
-                require(len(rewritten.encode("utf-8")) <= names_mod.MAX_FORMULA_BYTES,
-                        "LIMIT", f"Rewritten defined name formula exceeds {names_mod.MAX_FORMULA_BYTES} bytes")
+                names_mod.check_rewritten_formula(rewritten)
                 after_item = names_mod.definition(dict(item, formula=rewritten), format_version=version)
                 key = ("dh_relational", "name", item["id"])
                 original = book.changes[key][0] if key in book.changes else copy.deepcopy(item)
@@ -1085,7 +1132,7 @@ def _shift_filters_on_col_axis(filters, start, count, delete, new_c1, new_c2):
 def adjust_structure(book, sheet_id, axis, start, count, delete):
     """Maintain ``sheet_table`` and ``auto_filter`` objects on whole-row/column insert or delete."""
     if book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 13:
-        return
+        return []
     maximum = MAX_ROWS if axis == "row" else MAX_COLS
     end = start + count - 1
 
@@ -1162,6 +1209,10 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
         validated = validate_auto_filter(updated)
         geometry.store_object(book, AUTO_FILTER_NAMESPACE, sheet_id, AUTO_FILTER_ID, validated, require_v13=True)
 
+    return transform_column_references(book, sheet_id, lambda src, local, target, order:
+                                       transform_structure(src, local, target, axis, start, count, delete,
+                                                           target_id=sheet_id, sheet_order=order))
+
 
 def copy_sheet(book, target_id, new_id, *, old_name=None, new_name=None):
     """Duplicate ``sheet_table`` (with disambiguated names) and ``auto_filter`` onto ``new_id``.
@@ -1190,8 +1241,7 @@ def copy_sheet(book, target_id, new_id, *, old_name=None, new_name=None):
             renamed[table["name"]] = alias
 
         def retarget(source):
-            from .formula import Unmaintainable, rename_sheet_references
-            if old_name is not None and new_name is not None and "!" in source:
+            if old_name is not None and new_name is not None and has_sheet_reference(source):
                 try:
                     source = rename_sheet_references(source, old_name, new_name, target_id=target_id, new_id=new_id)
                 except (Unmaintainable, FormulaError) as exc:

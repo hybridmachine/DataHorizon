@@ -5,9 +5,9 @@ import tempfile
 import unittest
 import uuid
 
-from datahorizon.engine import Workbook
+from datahorizon.engine import EngineError, Workbook
 from datahorizon.formula import transform_structure
-from datahorizon.names import read
+from datahorizon.names import MAX_FORMULA_BYTES, read
 
 
 class NameStructureTests(unittest.TestCase):
@@ -31,6 +31,21 @@ class NameStructureTests(unittest.TestCase):
     @staticmethod
     def by_name(catalog,name):
         return next(item for item in catalog['names'] if item['name']==name)
+
+    def test_oversized_expression_rewrites_cannot_leave_a_stale_name(self):
+        self.apply("sheet_add", name="X")
+        self.apply("edit", sheet="X", cells=[dict(row=9, col=1, source="3")])
+        self.apply("name_save", name="UnitPrice", kind="expression", formula="=X!A9".ljust(MAX_FORMULA_BYTES))
+        before, state = self.read(), self.book.state()
+        for action, args in (("rows_insert", dict(start=9, count=1)), ("rows_delete", dict(start=9, count=1)),
+                             ("sheet_rename", dict(name="Inputs")), ("sheet_delete", {})):
+            with self.subTest(action=action):
+                with self.assertRaises(EngineError) as failed:
+                    self.apply(action, sheet="X", **args)
+                self.assertEqual(failed.exception.body["code"], "LIMIT")
+                self.assertEqual(self.book.state(), state)
+                self.assertEqual(self.read(), before)
+                self.assertEqual(self.book.raw(self.book.sheet("X"), 9, 1)["source"], "3")
 
     def test_rectangles_match_independent_enumeration(self):
         # Tag every named cell, move the tags the way the grid moves cells, take bounds.

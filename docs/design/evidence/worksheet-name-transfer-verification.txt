@@ -62,3 +62,66 @@ A stored totals formula =SUM(Sales[Qty])+Sheet1!A2 kept the old address
 after inserting row 2, then kept Sheet1 after renaming that sheet.
 The tabular metadata path needs A1 structural maintenance in addition
 to the table and column name handling above.
+
+A1 reference maintenance and verification
+
+Both the bounded path and the large structural job now process the
+surviving table formulas with the same A1 transforms as the grid. The
+reproduction advanced Sheet1!A2 to Sheet1!A3 and then 'Renamed'!A3.
+The OpenAPI receipt property broken_table_formulas lists the table
+names once each. It is absent when no column expressions broke.
+
+The first overlong defined-name test exposed a successful row insert
+that retained an outdated formula. The test also inspected an absent
+exception after that failed assertion. The corrected assertion scope
+and the shared byte check cover row insertion, row deletion, sheet
+rename and sheet deletion. Each case preserves the state, original
+expression and input when the rewritten expression exceeds 8,192 bytes.
+
+  python3.14 -m unittest test_import_name_capture test_sheet_table_formulas test_xlsx_lexical test_sheet_tables \
+    test_formula_names test_formula_reach_interchange test_formula_reach_api \
+    test_move_formulas test_conditional_formats_interchange test_validations_interchange test_attachments_interchange \
+    test_stage_import test_large_structure_engine test_large_structure_service \
+    test_corpus test_formula_scorecard test_docs_build test_structure \
+    test_structural_hooks test_attachments_structure test_chart_structure \
+    test_names_structure test_validation_structure test_fixed_array_edits \
+    test_formula_refs_transforms test_automation_openapi test_job_openapi
+
+318 tests in 52.391 s before the defined-name limit change.
+319 tests in 52.736 s after it. Eight skips in each run, no failures.
+The final guide-only rerun of test_docs_build ran 27 tests with one
+skip and no failures.
+
+  python3.12 -W error::UserWarning -m unittest test_sheet_table_formulas test_import_name_capture \
+    test_xlsx_lexical test_formula_reach_interchange test_formula_catalogue_interchange.IndependentReader \
+    test_names_structure test_move_formulas test_formula_reach_api.FormulaReachOpenAPITests
+
+47 tests passed in 17.253 s. Coverage includes a partial move with
+transaction rollback, cross-sheet move Undo and Redo, bounded and
+forced large deletes, literal text, absolute coordinates and the
+actual XLSX table XML after a native reopen.
+
+  cmake --build build --target desktop_tests formula_reach_desktop_tests \
+    calculation_desktop_tests development_bundle_signature --parallel 3
+  QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=1 ./build/desktop_tests \
+    deletingReferencedRowReportsTableFormulaDamage wholeRowColumnCommandsAdjustReferencesAndWarnOnDeletion \
+    mixedXlsxImportKeepsLexicalFormulasEditable
+  QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 ./build/desktop_tests deletingReferencedRowReportsTableFormulaDamage
+  ctest --test-dir build -R '^(calculation_desktop|formula_reach_desktop|development_bundle_signature)$' --output-on-failure
+
+All selected Qt checks passed. The deletion test creates a totals
+formula referring to two otherwise empty rows. Removing them shows
+the affected table even with no grid formula warning. All three CTest
+targets passed in 9.19 s. These are offscreen checks on one Mac.
+
+Next M4 reproduction, still open
+
+In a temporary Sheet1 workbook set A1 to 7, define UnitCost as a range
+on Sheet1!A1 and DoubleCost as =Sheet1!$A$1*2. Put =UnitCost*2,
+=DoubleCost and =A1*2 in C1:E1. The three results are 14. Apply move
+with the current cut_state, source A1 and destination B2. C1 and D1
+then return 0. E1 becomes =B2*2 and returns 14. This probe used the
+managed engine directly. The name contract needs explicit handling
+of complete and partial range moves, local versus global expressions,
+relative base coordinates and the relationship to any bindings.
+No move policy for names was changed in this block.

@@ -112,3 +112,75 @@ class TableFormulaTests(unittest.TestCase):
                     self.assertEqual(self.book.state(), state)
                     self.assertEqual(self.snapshot(), snapshot)
                     self.check_values()
+
+    def test_axis_edit_and_sheet_rename_retarget_local_and_qualified_columns(self):
+        mutate(self.book, action="sheet_table_save", table_id=self.sales, columns=[
+            dict(name="Qty", calculated_formula='=A2+$A$3+LEN("Sheet1!A2")', totals_formula="=SUM(A2:A3)")])
+        mutate(self.book, action="rows_insert", start=2, count=1)
+        mutate(self.book, action="columns_insert", start=1, count=1)
+        mutate(self.book, action="sheet_rename", sheet="Sheet1", name="Client's items")
+        current = self.snapshot("Client's items")
+        self.assertEqual(current["Sales"]["calculated_formula"], '=B3+$B$4+LEN("Sheet1!A2")')
+        self.assertEqual(current["Sales"]["totals_formula"], "=SUM(B3:B4)")
+        self.assertEqual(current["OtherItems"]["totals_formula"],
+                         "='Client''s items'!B3+SUM(OtherItems[Qty])+SUM(Sales[Qty])")
+        receipt = mutate(self.book, action="rows_delete", sheet="Client's items", start=3, count=2)
+        self.assertEqual(receipt["broken_table_formulas"], ["OtherItems", "Sales"])
+        after = self.snapshot("Client's items")
+        self.assertEqual(after["Sales"]["totals_formula"], "=SUM(#REF!)")
+        self.assertEqual(after["Sales"]["calculated_formula"], '=#REF!+#REF!+LEN("Sheet1!A2")')
+        self.assertEqual(after["OtherItems"]["totals_formula"], "=#REF!+SUM(OtherItems[Qty])+SUM(Sales[Qty])")
+        with closing(Workbook(self.path)) as reopened:
+            result = xlsx_export(reopened.read_workbook(), {"mode": "formulas"})
+        with ZipFile(BytesIO(base64.b64decode(result["file_base64"]))) as archive:
+            for path in archive.namelist():
+                if path.startswith("xl/tables/table"):
+                    table = ET.fromstring(archive.read(path))
+                    self.assertEqual(table.findtext(".//{*}totalsRowFormula"), after[table.get("name")]["totals_formula"][1:])
+
+    def test_cross_sheet_move_history_and_delete(self):
+        mutate(self.book, action="sheet_add", name="Inputs")
+        mutate(self.book, action="edit", sheet="Inputs", cells=[dict(row=1, col=1, source="10")])
+        mutate(self.book, action="sheet_table_save", table_id=self.sales,
+               columns=[dict(name="Qty", totals_formula="=A1+Inputs!$A$1")])
+        mutate(self.book, action="move", sheet="Inputs", r1=1, c1=1, r2=1, c2=1, row=2, col=3,
+               cut_state=self.book.state())
+        self.assertEqual(self.snapshot()["Sales"]["totals_formula"], "=A1+Inputs!$C$2")
+        mutate(self.book, action="undo")
+        self.assertEqual(self.snapshot()["Sales"]["totals_formula"], "=A1+Inputs!$A$1")
+        mutate(self.book, action="redo")
+        self.assertEqual(self.snapshot()["Sales"]["totals_formula"], "=A1+Inputs!$C$2")
+        receipt = mutate(self.book, action="sheet_delete", sheet="Inputs")
+        self.assertEqual(receipt["broken_table_formulas"], ["Sales"])
+        self.assertEqual(self.snapshot()["Sales"]["totals_formula"], "=A1+#REF!")
+
+    def test_large_axis_and_sheet_delete_preserve_metadata_warnings(self):
+        mutate(self.book, action="sheet_add", name="Inputs")
+        mutate(self.book, action="edit", sheet="Inputs", cells=[dict(row=r, col=1, source=str(r)) for r in range(1, 6)])
+        mutate(self.book, action="sheet_table_save", table_id=self.sales,
+               columns=[dict(name="Qty", calculated_formula="=Inputs!A1", totals_formula="=SUM(Inputs!A2:A5)")])
+        def large(action, **args):
+            with patch.object(large_structure, "MAX_CELLS", 2):
+                return self.book.mutate(dict(operation_id=str(uuid.uuid4()), expected_state=self.book.state(),
+                                             action=action, sheet="Inputs", confirm_large_structure=True, **args),
+                                        large_structure_progress=lambda _p: None)
+        self.assertEqual(large("rows_delete", start=1, count=1)["broken_table_formulas"], ["Sales"])
+        self.assertEqual(self.snapshot()["Sales"]["calculated_formula"], "=#REF!")
+        self.assertEqual(self.snapshot()["Sales"]["totals_formula"], "=SUM(Inputs!A1:A4)")
+        self.assertEqual(large("sheet_delete")["broken_table_formulas"], ["Sales"])
+        self.assertEqual(self.snapshot()["Sales"]["totals_formula"], "=SUM(#REF!)")
+
+    def test_partial_move_and_oversized_sheet_rename_are_atomic(self):
+        mutate(self.book, action="sheet_table_save", table_id=self.other,
+               columns=[dict(name="Qty", totals_formula="=SUM(Sheet1!A2:A3)".ljust(sheet_tables.MAX_COLUMN_FORMULA_BYTES))])
+        before, state = self.snapshot(), self.book.state()
+        with self.assertRaises(EngineError) as err:
+            mutate(self.book, action="move", sheet="Sheet1", r1=2, c1=1, r2=2, c2=1, row=5, col=2, cut_state=state)
+        self.assertEqual(err.exception.body["code"], "REFERENCE_TRANSFORM_UNAVAILABLE")
+        self.assertEqual(self.book.state(), state)
+        with self.assertRaises(EngineError) as err:
+            mutate(self.book, action="sheet_rename", sheet="Sheet1", name="Longer Sheet")
+        self.assertEqual(err.exception.body["code"], "LIMIT")
+        self.assertEqual(self.book.state(), state)
+        self.assertEqual(self.snapshot(), before)
+        self.check_values()

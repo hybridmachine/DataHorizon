@@ -168,6 +168,8 @@ def install(schemas, actions):
 
     schemas["Receipt"]["properties"].update(
         table_id={**table_id, "description": "Sheet table created, updated or deleted by this operation"},
+        broken_table_formulas={"type": "array", "maxItems": MAX_SHEET_TABLES, "items": {"type": "string"},
+                               "description": "Table names with newly broken calculated column or totals references"},
         auto_filter={"type": "object", "description": "Standalone AutoFilter set by this operation"},
     )
 
