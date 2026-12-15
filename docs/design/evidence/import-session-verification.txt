@@ -104,3 +104,17 @@ The SDK and REST staged import ID checks passed on Python 3.14. A reused
 operation ID returned OPERATION_ID_REUSED with an unknown outcome. Lookup
 returned the original edit. The 49-cell import remained available and
 committed once under a fresh ID. This matches the admission contract.
+
+Bounded sheet and visible-list exports
+
+sessionChangeStopsInlineExport reproduced five failures before the fix.
+Reconfiguring the client with the same URL and token during a CSV or ODS
+sheet read or an XLSX list read left Export disabled. Reconnecting while
+the XLSX sheet or ODS list confirmation was open left Yes available.
+Accepting that stale review replaced a file containing "retained".
+
+The fixed client ends the wait on reconfiguration, dismisses the review
+and reports the interruption in Operation Issues. All five destinations
+kept their eight bytes and Export became available again. The 27 focused
+cases passed at scales 1 and 2 in 17.7 s and 18.3 s. Both preview smoke
+modes also passed on the rebuilt macOS app.

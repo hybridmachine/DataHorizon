@@ -3890,6 +3890,53 @@ private slots:
         QCOMPARE(source->text(),QString("retained draft")); QVERIFY(source->isModified());
         source->setModified(false);
     }
+    void sessionChangeStopsInlineExport_data() {
+        QTest::addColumn<QString>("format"); QTest::addColumn<bool>("list"); QTest::addColumn<bool>("review");
+        QTest::newRow("csv-response")<<QString("csv")<<false<<false;
+        QTest::newRow("ods-response")<<QString("ods")<<false<<false;
+        QTest::newRow("list-response")<<QString("xlsx")<<true<<false;
+        QTest::newRow("sheet-review")<<QString("xlsx")<<false<<true;
+        QTest::newRow("list-review")<<QString("ods")<<true<<true;
+    }
+    void sessionChangeStopsInlineExport() {
+        QFETCH(QString,format); QFETCH(bool,list); QFETCH(bool,review);
+        QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
+        openFresh(window,temp.filePath("session.dhwb"));
+        QSignalSpy ready(&window,&MainWindow::workbookReady);
+        window.submit({{"action","edit"},{"cells",QJsonArray{
+            QJsonObject{{"row",1},{"col",1},{"source","Label"}},QJsonObject{{"row",2},{"col",1},{"source","Test"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        if(list) {
+            window.showList({{"r1",1},{"r2",2},{"c1",1},{"c2",1},{"header",true}});
+            QTRY_COMPARE_WITH_TIMEOUT(ready.count(),2,10000);
+        }
+        auto *client=window.findChild<RestClient *>();
+        bool switched=false,dismissed=false;
+        const auto reset=[&]{
+            switched=true;
+            client->configure(service["url"].toString(),service["token"].toString());
+        };
+        QTimer watch;
+        connect(&watch,&QTimer::timeout,&window,[&]{
+            auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if(!box || box->objectName()!=(list?"listExportReview":"spreadsheetExportReview")) return;
+            watch.stop(); reset(); dismissed=!box->isVisible();
+            if(!dismissed) box->button(QMessageBox::Yes)->click();
+        });
+        QFile file(temp.filePath("existing."+format)); QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("retained"),8); file.close();
+        if(review) watch.start(10);
+        if(list) window.exportListTo(file.fileName(),format);
+        else if(format=="csv") window.exportCsvTo(file.fileName());
+        else window.exportSpreadsheetTo(file.fileName(),format);
+        if(!review) reset();
+        QTRY_VERIFY_WITH_TIMEOUT(switched,5000);
+        QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(),QByteArray("retained"));
+        if(review) QVERIFY(dismissed);
+        QVERIFY(window.findChild<QAction *>("exportAction")->isEnabled());
+        QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("session changed"));
+    }
     void spreadsheetExportFailuresPreserveExistingFilesAndNativeAliases() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);

@@ -480,6 +480,12 @@ CLI report and SVG files have the same restrictions, including with
 `--overwrite`. The low-level SDK `Client.download` requires the caller
 to supply `native` for this check. Workbook exports supply it automatically.
 
+The desktop ties the sheet and visible-list export choices, snapshot
+read and confirmation to the same service session. Reconnecting, even
+at the same address, invalidates those choices. If the session changes
+during the read or review, the desktop reports the interruption and
+leaves the destination untouched. Export again to review a new snapshot.
+
 Writers check before writing and again before publishing a staged file.
 They refuse a detected alias even if it appears during review or transfer.
 These checks cannot prevent a separate process changing the directory

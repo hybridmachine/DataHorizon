@@ -258,8 +258,15 @@ to the replacement service. All 51 focused checks passed at both scales.
 REST and SDK tests also confirmed that a conflicting operation ID preserves
 the original receipt and leaves the unapplied stage available.
 
-**Next check** — Change sessions during a bounded export and during
-its review. Confirm that the existing destination survives.
+Changing sessions during a [bounded export](initial-contracts.md#managed-export-destinations)
+now ends the read or dismisses the confirmation. The [five reproductions](evidence/import-session-verification.txt)
+previously left Export disabled or let a stale review overwrite a file.
+All 27 focused Qt checks passed at both scales.
+
+**Next check** — Interrupt first Save during destination selection and
+after a native snapshot commits. Check that the source stays open, the
+desktop identifies any unconfirmed copy and no retry is sent. Interrupt
+read-only inspection separately and verify the editor draft survives.
 
 ## M3 XLSX formula transfer, December 15, 2026
 
