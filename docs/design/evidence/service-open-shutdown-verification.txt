@@ -55,3 +55,20 @@ of 24. These are injected failures on real loopback requests. A later
 disconnect after a successful send is outside this remedy.
 
 The same six cases passed in 0.398 s on Python 3.12.16.
+
+python3.14 -m unittest test_service_open_lifecycle \
+    test_service.ServiceTests.test_concurrent_opens_of_one_path_share_a_single_engine \
+    test_service.ServiceTests.test_concurrent_opens_reserve_engine_capacity_before_slow_construction \
+    test_service.ServiceTests.test_failed_open_does_not_publish_a_handle_or_leak_an_engine \
+    test_service.ServiceTests.test_open_rejects_non_json_metadata_before_publishing_a_handle \
+    test_service.ServiceTests.test_slow_workbook_open_and_close_do_not_block_unrelated_reads \
+    test_calculation_api.CalculationApiContractTests.test_close_cancels_inflight_calculation_wait_immediately \
+    test_staging_shutdown \
+    test_large_structure_service.LargeStructureServiceTests.test_orderly_shutdown_cancels_and_joins_an_active_writer \
+    test_http_limits
+
+All 28 checks passed in 3.159 s on the updated service. This rerun
+covers the two lifecycle changes separately from the broader suite
+that was already running before these changes. It includes concurrent
+open capacity and shared engines, cancellation during reads and writes,
+HTTP admission, staging cleanup and service interruption.

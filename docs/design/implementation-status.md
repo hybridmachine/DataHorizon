@@ -21,6 +21,14 @@ lookup on the original handle. A successful socket write followed by
 client loss remains undetectable. Handle expiry or an explicit client
 acknowledgement would require a separate contract.
 
+The final service changes passed 28 focused checks on Python 3.14 and
+six lifecycle cases on Python 3.12. The desktop passed 17 offscreen
+startup, close and handle-release checks. The next local compatibility
+check is M3 formula transfer. Exercise LET and LAMBDA parameters in
+independently generated XLSX files, including nested scopes and names
+that resemble function or sheet identifiers. Keep the existing
+exclusions and vendor evidence requirements in force.
+
 ## Excel fidelity 8c — Formula evaluation, December 15, 2026
 
 The [formula scorecard](evidence/excel-fidelity-formulas.json) measures
@@ -61,6 +69,9 @@ The [million-cell checks](evidence/calculation-bounded-scan.json)
 passed with a median first viewport of 9 ms and edit acknowledgements
 of 3 and 2 ms. The peak of 223.09 MiB during recovery is separate
 from the eight-workbook peak of 241.69 MiB.
+Full discovery with the compact index, scan and opening checks ran
+3,009 tests in 792.478 s with 42 skips and no failures. It started
+before the two M2 service changes above.
 
 The [native opening benchmark](native-opening-performance.md#december-15-2026-recheck)
 now copies its 270,000-row fixture without reading the whole file into

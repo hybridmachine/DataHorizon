@@ -52,3 +52,14 @@ Recovery after process termination finished in 18.1335 s from reopen.
 The direct-edit check kept 20 unaffected cells current. Structural,
 expanding prefix and overflow workloads passed. Maximum service RSS
 was 223.09 MiB across the individual workloads. All driver budgets met.
+
+cmake --build build --target all -j 4
+  ctest --test-dir build -R '^(calculation_desktop|formula_reach_desktop|development_bundle_signature)$' --output-on-failure
+
+The ad-hoc bundle verified and all three targets passed in 8.81 s.
+
+PYTHONPATH=service NO_PROXY=127.0.0.1,localhost python3.14 -m unittest discover -s tests -v
+
+3,009 tests ran in 792.478 s with 42 skips and no failures. This
+discovery included index, page and native-opening changes. Later
+service lifecycle fixes have their own 28-test verification.
