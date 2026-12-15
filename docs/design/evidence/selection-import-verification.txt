@@ -1,0 +1,57 @@
+Single-sheet XLSX and ODS imports at D3
+December 15, 2026 · macOS arm64 · Qt 6.12.0 offscreen
+
+Reproduction
+
+  Import one sheet at Sheet1!D3 in mixed mode. Inspect the attachments
+  and range through the same service, then Undo and Redo. The SDK checks
+  the complete payload and a fresh reopen. SQLite checks count inputs.
+
+  Source                                  Inputs    Attachments
+  corpus/hyperlink-comment.xlsx                2              2
+  corpus/attachments-rich-threaded.xlsx        7              6
+  corpus/attachments.ods                       3              5
+  link-only.xlsx                               0              1
+  note-only.ods                                0              1
+
+  Paths are relative to tests/fixtures. Run generate_selection_samples.py
+  there to rebuild the last two packages from the small test builders.
+
+Failures reproduced before the fix
+
+  Qt committed the first three files without their attachments. The last
+  two failed Apply. Reconfiguring the service left preparation visible or
+  the review open. A concurrent edit already invalidated the stale review.
+  The SDK accepted malformed empty optional collections such as false and
+  {} and could submit a subset. It now rejects those previews before Apply.
+  A test initially expected no range entry on a blank cell. The range API
+  returns a blank for a link or note, and SQLite confirms zero stored inputs.
+
+Results after the fix
+
+  Python 3.14.10 passed 189 tests in 56.7 s with the OpenAPI validators.
+  test_selection_import
+  test_attachments_api
+  test_attachments_interchange
+  test_cell_attachments
+  test_interchange
+  test_ods
+  test_interchange_clients
+  test_number_format_api
+  test_job_openapi
+  test_workbook_interchange
+  test_import_chart_paths
+  test_import_target
+  Python 3.12 passed 146 tests in 37.6 s with independent readers.
+  test_selection_import, test_attachments_interchange, test_import_chart_paths,
+  test_attachments_api, test_interchange_clients and test_cell_attachments.
+  The SDK tests also cover operation lookup, replacement and no-op counts,
+  invalid coordinates and rollback on a failed change handler.
+
+  desktop_tests passed 28 cases per scale (1 and 2) with a local service.
+  Includes oneSheetImportPreservesAttachments, oneSheetImportRejectsStaleReview,
+  sessionChangeStopsSelectionImport and sessionChangeStopsCsvReview. Cancel
+  submitted nothing. Apply, Undo and Redo kept content and attachments
+  together. Reconfiguring the service no longer left the window busy.
+
+These are local preview results. Native Windows and Linux checks remain open.

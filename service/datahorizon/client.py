@@ -333,11 +333,19 @@ class Client:
     def prepare_csv(self, request, job_id=None):
         return self.request("/v1/import/csv/jobs", {**request,"job_id":job_id or str(uuid.uuid4())})
 
-    def prepare_spreadsheet(self, data, *, format="xlsx", sheet_index=1, mode="formulas", scope="selection", job_id=None, timezone_policy="reject", date_mode=None):
+    def prepare_spreadsheet(self, data, *, format="xlsx", sheet_index=1, mode="formulas", scope="selection", job_id=None,
+                            timezone_policy="reject", date_mode=None, row=1, col=1):
+        """Prepare an inline package. For a selection, shift cells, charts and attachments to the one-based origin."""
         import base64
         if format not in ("xlsx","ods"): raise ValueError("Unsupported spreadsheet format")
         body = {"file_base64":base64.b64encode(data).decode(),
             "job_id":job_id or str(uuid.uuid4()),"sheet_index":sheet_index,"mode":mode,"scope":scope,"timezone_policy":timezone_policy}
+        if type(row) is not int or type(col) is not int or not (1 <= row <= 1048576 and 1 <= col <= 16384):
+            raise ValueError("Provide a one-based destination inside the grid")
+        if (row, col) != (1, 1):
+            if scope != "selection":
+                raise ValueError("Only selection imports take a destination offset")
+            body.update(row=row, col=col)
         if date_mode is not None:
             body["date_mode"] = date_mode
         return self.request("/v1/import/"+format+"/jobs", body)
@@ -1075,9 +1083,15 @@ class WorkbookClient:
             if preview.get("workbook_names"): extra["defined_names"]=preview["workbook_names"]
             return self.apply("workbook_import",sheets=preview["workbook_sheets"],label="Import workbook",**extra)
         # The selected sheet's charts and attachments are created in the same operation as its cells.
+        if not isinstance(preview.get("cells"), list):
+            raise ValueError("The selection preview must contain a list of cells")
         extra={}
-        if preview.get("charts"): extra["charts"]=preview["charts"]
-        if preview.get("attachments"): extra["attachments"]=preview["attachments"]
+        for field in ("charts", "attachments"):
+            if field in preview:
+                if not isinstance(preview[field], list):
+                    raise ValueError(f"The selection preview's {field} must be a list")
+                if preview[field]:
+                    extra[field]=preview[field]
         return self.apply("edit",sheet,cells=preview["cells"],label="Import spreadsheet",**extra)
 
     def apply(self, action, sheet="Sheet1", operation_id=None, *, request_timeout=REQUEST_SECONDS,

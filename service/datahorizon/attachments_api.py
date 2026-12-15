@@ -501,6 +501,10 @@ def install(schemas, actions):
     )
 
     schemas["Receipt"]["properties"].update(
+        changed_attachments={
+            "type": "integer", "minimum": 1,
+            "description": "Net attachment changes by coordinate and kind in edit, Undo or Redo. Absent when zero.",
+        },
         row=row,
         col=col,
         hyperlink={"$ref": "#/components/schemas/Hyperlink"},

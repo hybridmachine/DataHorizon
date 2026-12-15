@@ -167,6 +167,29 @@ Independent SQLite edits bypass hooks and never replay skipped events.
 
 ## Importing and exporting workbooks
 
+For one sheet from a small file (up to 3 MiB packed and 10,000 stored
+cells), use the inline preview. Here the source sheet's A1 maps to D3.
+Review the report and the destination before applying.
+
+```python
+from pathlib import Path
+
+with LocalService() as client, client.open(native_path) as book:
+    job = client.prepare_spreadsheet(Path('Budget.xlsx').read_bytes(),
+                                     format='xlsx', sheet_index=1,
+                                     mode='mixed', row=3, col=4)
+    preview = client.finish_job(job)
+    client.preparation(job['job_id'], 'release')
+    print(preview['sheet'], preview['totals'], preview['report_entries'])
+    if preview['can_import'] and input('Import at Sheet1!D3? [y/N] ') == 'y':
+        receipt = book.import_prepared(preview, sheet='Sheet1')
+        print(receipt['changed_cells'], receipt.get('changed_attachments', 0))
+```
+
+`row` and `col` start at one and default to A1. Use `format='ods'` for
+OpenDocument files. Keep the complete preview so that supported charts,
+links, comments and rich text travel with the cells in one undoable edit.
+
 Whole `.xlsx` and `.ods` workbooks (up to 48 MiB packed and 1,000,000 cells)
 use the large interchange path. The SDK streams files in 64-KiB chunks in both
 directions, checks SHA-256 on the way, and waits up to 330 seconds for

@@ -704,9 +704,15 @@ Either mode runs in one transaction and clears history. It raises the
 structural event and no per-cell change events. An activated required
 handler that has not opted into structural events blocks the import
 before any change. Export streams sheet by sheet from one read snapshot
-of the native file. Selection scope carries cell content only; sheet-level
-features travel, when a later increment adds them, only at whole-sheet and
-whole-workbook scope.
+of the native file.
+
+Single-sheet import at a selection carries cell inputs and formatting,
+supported charts, hyperlinks, comments and rich text. A blank cell can
+carry a link or comment without gaining a stored input. Sheet geometry
+stays with the destination. The selection applies as one managed edit
+and participates in Undo and Redo. These three actions return an optional
+`changed_attachments` count for net changes by coordinate and kind.
+Replacing a link counts once. An unchanged set omits the field.
 
 The large-path limits were measured on November 11, 2026 on an Apple M1
 MacBook Air with 8 GB (macOS 26.6.2, Python 3.14.6, SQLite 3.53.4, warm cache)

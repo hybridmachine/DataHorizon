@@ -210,11 +210,13 @@ unevaluable formulas and at least 65,536 omissions. Python 3.14 ran
 202 focused checks and both skips subsequently passed with independent
 readers. Python 3.12 passed 98 checks. Qt passed 22 checks per scale.
 
-**Next check** — The [selection previews](evidence/import-http-verification.txt)
-contain hyperlinks, comments and rich text. The desktop appears to
-drop these records when building the managed edit. Test both formats
-at D3, including Cancel, Apply, Undo, stale review and attachment-only
-imports. Follow with the grouped report for single-sheet review.
+[One-sheet imports](evidence/selection-import-verification.txt) now keep
+links, comments and rich text in the managed edit. The desktop and SDK
+check the same five files at D3, including two with no stored inputs.
+Receipts count net attachment changes. A service session change dismisses
+the inline review and stops preparation in the old session.
+
+**Next check** — Use the grouped conversion report in single-sheet review.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

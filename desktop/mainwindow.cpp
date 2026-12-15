@@ -7316,8 +7316,8 @@ void MainWindow::prepareImport(QJsonObject request, RestClient::Callback callbac
     // the job reports running and the service has not accepted one.
     struct CancelRequest { bool pending=false, accepted=false; };
     auto cancelRequest=std::make_shared<CancelRequest>();
-    auto sendCancel=[this,resource,cancelRequest]{
-        if(cancelRequest->pending || cancelRequest->accepted) return;
+    auto sendCancel=[this,resource,cancelRequest,generation=m_client->generation()]{
+        if(generation!=m_client->generation() || cancelRequest->pending || cancelRequest->accepted) return;
         cancelRequest->pending=true;
         m_client->request(resource+"/cancel",{},[cancelRequest](QJsonObject,QString error){
             cancelRequest->pending=false; cancelRequest->accepted=error.isEmpty();
@@ -7325,17 +7325,27 @@ void MainWindow::prepareImport(QJsonObject request, RestClient::Callback callbac
     };
     connect(progress,&QProgressDialog::canceled,this,[cancelled,sendCancel]{ *cancelled=true; sendCancel(); });
     auto *timer=new QTimer(progress); timer->setInterval(100);
-    auto finish=[this,progress,timer,resource,cancelled,sendCancel,callback,label](QJsonObject job,QString error) {
+    // The client drops replies from a previous session. Stop polling and leave
+    // any unreachable job to expire on the service that created it.
+    auto session=std::make_shared<QMetaObject::Connection>();
+    *session=connect(m_client,&RestClient::configured,progress,[this,progress,timer,session]{
+        QObject::disconnect(*session);
+        timer->stop(); progress->hide(); progress->deleteLater();
+        if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+        issue(tr("The service session changed during preparation. Nothing was imported."));
+    });
+    auto finish=[this,progress,timer,resource,cancelled,sendCancel,callback,label,session](QJsonObject job,QString error) {
         if(error.isEmpty() && job["status"]=="running") {
             if(*cancelled) sendCancel();
             progress->setLabelText(tr("%1 • %2 processed").arg(job["phase"].toString()).arg(job["completed"].toInt()));
             timer->start(); return;
         }
+        QObject::disconnect(*session);
         timer->stop(); progress->hide(); progress->deleteLater();
         if(error.isEmpty()) {
             m_client->request(resource+"/release",{},[](QJsonObject,QString){});
             if(*cancelled || job["status"]=="cancelled") error=tr("%1 preparation cancelled. No workbook changes were made.").arg(label);
-            else if(job["status"]!="completed") error=job["error"].toObject()["message"].toString(tr("CSV preparation failed."));
+            else if(job["status"]!="completed") error=job["error"].toObject()["message"].toString(tr("%1 preparation failed.").arg(label));
         }
         callback(error.isEmpty()?job["result"].toObject():QJsonObject{},error);
     };
@@ -7353,7 +7363,9 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
     if (target.isEmpty()) return;
     captureGridDraft(false);
     if (!resolveDraft()) return;
-    auto validTarget=[this,target]{return matchesTarget(target) && !m_model->projected();};
+    auto validTarget=[this,target,generation=m_client->generation()]{
+        return generation==m_client->generation() && matchesTarget(target) && !m_model->projected();
+    };
     if (!validTarget()) { issue("CSV import target changed; import cancelled."); return; }
     const int row=target["row"].toInt(), col=target["col"].toInt();
     const auto targetName=target["name"].toString();
@@ -7393,6 +7405,7 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
         QMessageBox review(QMessageBox::Question,tr("Review CSV import"),
             tr("Import %1 cells at %2?").arg(preview["cells"].toInt()).arg(targetName),
             QMessageBox::Yes|QMessageBox::Cancel,this);
+        connect(m_client,&RestClient::configured,&review,&QDialog::reject);
         // This review has a custom column-type action; keep its button identity
         // and disabled Apply state in the Qt widget on every platform.
         review.setOption(QMessageBox::Option::DontUseNativeDialog);
@@ -7432,6 +7445,7 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
 
 bool MainWindow::csvTypesDialog(QJsonObject &request, const QJsonObject &preview) {
     QDialog dialog(this); dialog.setWindowTitle(tr("CSV column types")); dialog.setObjectName("csvTypesDialog");
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
     QFormLayout layout(&dialog);
     QSpinBox column(&dialog); column.setObjectName("csvTypeColumn"); column.setRange(1,preview["columns"].toInt());
     QComboBox type(&dialog); type.setObjectName("csvColumnType");
@@ -8257,26 +8271,42 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
                          {"row",target["row"]},{"col",target["col"]}};
     if (format == "xlsx" && target.contains("date_mode")) prepBody["date_mode"] = target["date_mode"].toString("native");
     prepareImport(prepBody,
-        [this,target,format](QJsonObject preview,QString error) {
+        [this,target,format,generation=m_client->generation()](QJsonObject preview,QString error) {
         if(!error.isEmpty() || !matchesTarget(target) || m_model->projected()) { setBusy(false); issue(error.isEmpty()?"Import target changed; import cancelled.":error); return; }
+        if(!preview["cells"].isArray() || (preview.contains("attachments") && !preview["attachments"].isArray())
+           || (preview.contains("charts") && !preview["charts"].isArray())) {
+            setBusy(false); issue(tr("The service returned an incomplete spreadsheet preview. Nothing was imported.")); return;
+        }
         QStringList report; for(const auto &line:preview["report"].toArray()) report.append(line.toString());
         for(const auto &entry:preview["issues"].toArray()) { const auto item=entry.toObject(); report.append((item["sheet"].toString().isEmpty()?QString():item["sheet"].toString()+"!")+item["cell"].toString()+": "+item["message"].toString()); }
         const bool allowed=preview["can_import"].toBool();
         const auto sheetName=preview["sheet"].toString().left(80);
         auto what=tr("%1 stored cells").arg(preview["stored_cells"].toInt());
         if(const int charts=int(preview["charts"].toArray().size()); charts>0) what=tr("%1 and %2").arg(what,tr("%n chart(s)",nullptr,charts));
+        const auto attachments=preview["attachments"].toArray();
+        if(!attachments.isEmpty()) {
+            const auto count=tr("%n attachment(s)",nullptr,attachments.size());
+            what=preview["cells"].toArray().isEmpty() && preview["charts"].toArray().isEmpty()?count:tr("%1 and %2").arg(what,count);
+        }
         QMessageBox review(QMessageBox::Question,tr("Review spreadsheet import"),
             tr("Import %1 from %2 at %3?").arg(what,sheetName,target["name"].toString()),
             QMessageBox::Yes|QMessageBox::Cancel,this);
         review.setObjectName("spreadsheetImportReview");
+        connect(m_client,&RestClient::configured,&review,&QDialog::reject);
         review.setOption(QMessageBox::Option::DontUseNativeDialog); review.setTextFormat(Qt::PlainText); review.setDefaultButton(QMessageBox::Cancel);
         review.setInformativeText(allowed?tr("Review the conversion report in Details before applying. Unsupported features listed there are omitted; the source file is retained."):tr("Import blocked. Details lists unsupported or invalid cells. No cells will be applied."));
         review.setDetailedText(report.join('\n')); review.button(QMessageBox::Yes)->setEnabled(allowed);
-        const auto choice=review.exec(); setBusy(false);
+        const auto choice=review.exec();
+        if(generation!=m_client->generation()) {
+            if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+            issue(tr("The service session changed during review. Nothing was imported.")); return;
+        }
+        setBusy(false);
         if(choice!=QMessageBox::Yes || !allowed || !matchesTarget(target) || m_model->projected()) return;
         QJsonObject edit{{"action","edit"},{"label","Import "+format.toUpper()},{"cells",preview["cells"]},
                 {"workbook",target["workbook"]},{"sheet",target["sheet"]},{"expected_state",target["expected_state"]}};
         if(!preview["charts"].toArray().isEmpty()) edit["charts"]=preview["charts"];
+        if(!attachments.isEmpty()) edit["attachments"]=attachments;
         const auto previous=m_pendingId;
         submit(edit);
         if(m_pendingId.isEmpty() || m_pendingId==previous) return;
@@ -8290,6 +8320,10 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
             if(receipt["outcome"].toString()!="committed") return;
             auto changed=tr("%n cell(s)",nullptr,receipt["changed_cells"].toInt());
             if(const int charts=receipt["changed_charts"].toInt(); charts>0) changed=tr("%1 and %2").arg(changed,tr("%n chart(s)",nullptr,charts));
+            if(const int count=receipt["changed_attachments"].toInt(); count>0) {
+                const auto attached=tr("%n attachment(s)",nullptr,count);
+                changed=receipt["changed_cells"].toInt() || receipt["changed_charts"].toInt()?tr("%1 and %2").arg(changed,attached):attached;
+            }
             const auto text=tr("Imported %1 from %2 • Stored automatically").arg(changed,sheetName);
             m_status->setText(text);
             auto ready=std::make_shared<QMetaObject::Connection>();

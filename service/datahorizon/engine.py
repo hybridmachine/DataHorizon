@@ -4496,6 +4496,10 @@ class Workbook(CellReader):
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":sum(key[0]=='table' for key in self.changes),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
+                if kind in ("edit", "undo", "redo"):
+                    changed_attachments = sum(key[0] == "dh_attachment" for key in self.changes)
+                    if changed_attachments:
+                        result["changed_attachments"] = changed_attachments
                 result.update(reference_report)
                 if self.binding_notices:result["binding_notices"]=self.binding_notices
                 self.db.execute("INSERT INTO operations VALUES(?,?,?)", (operation, fingerprint, encoded(result)))

@@ -3857,6 +3857,156 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(output),5000);
         QFile exported(output); QVERIFY(exported.open(QIODevice::ReadOnly)); QVERIFY(exported.readAll().startsWith("PK"));
     }
+    static bool reviewSheet(MainWindow &window,const QByteArray &data,const QString &format,
+                            const std::function<void(QMessageBox *)> &inspect) {
+        QTimer answer; answer.setInterval(10); bool seen=false;
+        connect(&answer,&QTimer::timeout,&window,[&]{
+            auto *dialog=window.findChild<QMessageBox *>("spreadsheetImportReview");
+            if(!dialog || !dialog->isVisible()) return;
+            answer.stop(); seen=true; inspect(dialog);
+            if(dialog->isVisible()) dialog->reject();
+        });
+        answer.start(); window.importSpreadsheetBytes(data,format,"mixed");
+        QElapsedTimer wait; wait.start();
+        while(!seen && wait.elapsed()<10000) QTest::qWait(20);
+        return seen;
+    }
+    void oneSheetImportPreservesAttachments_data() {
+        QTest::addColumn<QString>("fixture"); QTest::addColumn<int>("cells"); QTest::addColumn<QString>("expected");
+        QTest::newRow("link and note")<<QString("corpus/hyperlink-comment.xlsx")<<2<<QString("D3:hyperlink E3:comment");
+        QTest::newRow("threads and runs")<<QString("corpus/attachments-rich-threaded.xlsx")<<7
+            <<QString("D3:comment D3:rich_text E3:comment E3:rich_text F3:hyperlink G3:hyperlink");
+        QTest::newRow("ODS annotations")<<QString("corpus/attachments.ods")<<3
+            <<QString("D3:comment D3:hyperlink D3:rich_text E3:hyperlink D4:comment");
+        QTest::newRow("empty hyperlink")<<QString("link-only.xlsx")<<0<<QString("D3:hyperlink");
+        QTest::newRow("empty annotation")<<QString("note-only.ods")<<0<<QString("D3:comment");
+    }
+    void oneSheetImportPreservesAttachments() {
+        QFETCH(QString,fixture); QFETCH(int,cells); QFETCH(QString,expected);
+        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("sheet.dhwb"));
+        auto *client=window.findChild<RestClient *>(); auto *model=window.model();
+        const auto base="/v1/workbooks/"+model->workbook();
+        const auto catalog=[&]{
+            return syncRequest(client,base+"/attachments",{{"expected_state",model->state()},{"sheet",model->sheet()}});
+        };
+        const auto inputs=[&]{
+            return syncRequest(client,base+"/range",{{"sheet",model->sheet()},{"r1",1},{"c1",1},{"r2",12},{"c2",12}});
+        };
+        auto *grid=window.findChild<QTableView *>("grid"); grid->setCurrentIndex(model->index(2,3));
+        QSignalSpy changed(&window,&MainWindow::operationFinished),ready(&window,&MainWindow::workbookReady);
+        QSignalSpy receipts(&window,&MainWindow::operationReceipt);
+        QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/")+fixture); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto data=file.readAll(); const auto format=QFileInfo(fixture).suffix();
+        const auto before=model->state();
+        QVERIFY(reviewSheet(window,data,format,[](QMessageBox *dialog){dialog->button(QMessageBox::Cancel)->click();}));
+        QCOMPARE(changed.count(),0); QCOMPARE(model->state(),before);
+        QCOMPARE(catalog()["items"].toArray().size(),0); QCOMPARE(inputs()["cells"].toArray().size(),0);
+        QString prompt;
+        QVERIFY(reviewSheet(window,data,format,[&](QMessageBox *dialog){
+            prompt=dialog->text(); dialog->button(QMessageBox::Yes)->click();
+        }));
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,10000); QVERIFY(changed.first()[0].toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        const auto after=catalog(); QVERIFY2(!after.contains("_error"),qPrintable(after["_error"].toString()));
+        const auto records=after["items"].toArray(); QStringList actual;
+        for(auto value:records) {
+            const auto record=value.toObject();
+            QVERIFY(!record["payload"].toObject().isEmpty());
+            actual<<SheetModel::columnName(record["col"].toInt())+QString::number(record["row"].toInt())+":"+record["kind"].toString();
+        }
+        QCOMPARE(actual.join(' '),expected);
+        QCOMPARE(receipts.count(),1);
+        const auto receipt=receipts.first().first().toJsonObject();
+        QCOMPARE(receipt["changed_cells"].toInt(-1),cells);
+        QCOMPARE(receipt["changed_attachments"].toInt(-1),records.size());
+        const auto visible=inputs()["cells"].toArray();
+        // Range reads include a blank display entry for an attachment without stored input.
+        QCOMPARE(visible.size(),qMax(1,cells));
+        if(!cells) QCOMPARE(visible.first().toObject()["kind"].toString(),QString("blank"));
+        const auto count=tr("%n attachment(s)",nullptr,records.size());
+        QVERIFY(prompt.contains(count)); QVERIFY(prompt.contains("!D3"));
+        auto *status=window.findChild<QLabel *>("storageStatus");
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(count),3000);
+        window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(ready.count(),2,10000);
+        const auto undone=catalog(); QVERIFY(undone["items"].isArray()); QVERIFY(undone["items"].toArray().isEmpty());
+        QVERIFY(inputs()["cells"].toArray().isEmpty());
+        window.submit({{"action","redo"}}); QTRY_COMPARE_WITH_TIMEOUT(ready.count(),3,10000);
+        QCOMPARE(catalog()["items"].toArray(),records); QCOMPARE(inputs()["cells"].toArray(),visible);
+    }
+    void oneSheetImportRejectsStaleReview() {
+        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("stale.dhwb"));
+        auto *client=window.findChild<RestClient *>(); const auto base="/v1/workbooks/"+window.model()->workbook();
+        QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/corpus/hyperlink-comment.xlsx")); QVERIFY(file.open(QIODevice::ReadOnly));
+        QSignalSpy changed(&window,&MainWindow::operationFinished);
+        QJsonObject concurrent;
+        QVERIFY(reviewSheet(window,file.readAll(),"xlsx",[&](QMessageBox *dialog){
+            concurrent=syncRequest(client,base+"/operations",{{"action","edit"},{"operation_id","second-writer"},
+                {"expected_state",window.model()->state()},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","retained"}}}}});
+            dialog->button(QMessageBox::Yes)->click();
+        }));
+        QCOMPARE(concurrent["outcome"].toString(),QString("committed"));
+        QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,10000); QVERIFY(!changed.first()[0].toBool());
+        auto check=syncRequest(client,base+"/attachments",{{"expected_state",concurrent["state"]}});
+        QVERIFY(check["items"].isArray()); QVERIFY(check["items"].toArray().isEmpty());
+        const auto cells=syncRequest(client,base+"/range",{{"r2",2},{"c2",2}})["cells"].toArray();
+        QCOMPARE(cells.size(),1); QCOMPARE(cells.first().toObject()["source"].toString(),QString("retained"));
+    }
+    void sessionChangeStopsSelectionImport_data() {
+        QTest::addColumn<bool>("duringReview");
+        QTest::newRow("preparing")<<false; QTest::newRow("reviewing")<<true;
+    }
+    void sessionChangeStopsSelectionImport() {
+        QFETCH(bool,duringReview);
+        QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); observeOwnedServiceStartup(window,service); window.show(); openFresh(window,temp.filePath("session.dhwb"));
+        auto *client=window.findChild<RestClient *>();
+        auto reset=[&]{client->configure(service["url"].toString(),service["token"].toString());};
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
+        QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/corpus/attachments.ods")); QVERIFY(file.open(QIODevice::ReadOnly));
+        if(duringReview) {
+            bool dismissed=false;
+            QVERIFY(reviewSheet(window,file.readAll(),"ods",[&](QMessageBox *dialog){
+                reset(); dismissed=!dialog->isVisible();
+            }));
+            QVERIFY(dismissed);
+        } else {
+            window.importSpreadsheetBytes(file.readAll(),"ods");
+            QVERIFY(visibleDialog(window,"odsPreparationProgress")); reset();
+            QTRY_VERIFY_WITH_TIMEOUT(!visibleDialog(window,"odsPreparationProgress"),1500);
+        }
+        QVERIFY(admitted.isEmpty()); QVERIFY(window.findChild<QAction *>("importAction")->isEnabled());
+        QVERIFY(!window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","after"}}}}}).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(window.model()->data(window.model()->index(0,0)).toString(),QString("after"),5000);
+    }
+    void sessionChangeStopsCsvReview_data() {
+        QTest::addColumn<bool>("types");
+        QTest::newRow("review")<<false; QTest::newRow("types")<<true;
+    }
+    void sessionChangeStopsCsvReview() {
+        QFETCH(bool,types);
+        QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
+        openFresh(window,temp.filePath("csv.dhwb"));
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
+        bool seen=false,dismissed=false; QTimer answer; answer.setInterval(10);
+        connect(&answer,&QTimer::timeout,&window,[&]{
+            auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if(!dialog || qobject_cast<QProgressDialog *>(dialog)) return;
+            if(types && dialog->objectName()!="csvTypesDialog") {
+                if(auto *choose=dialog->findChild<QAbstractButton *>("csvTypesButton")) choose->click();
+                return;
+            }
+            answer.stop(); seen=true;
+            window.findChild<RestClient *>()->configure(service["url"].toString(),service["token"].toString());
+            dismissed=!dialog->isVisible();
+            if(!dismissed) dialog->reject();
+        });
+        answer.start(); window.importCsvBytes("1,2","utf-8",",");
+        QTRY_VERIFY_WITH_TIMEOUT(seen,10000); QVERIFY(dismissed); QVERIFY(admitted.isEmpty());
+        QVERIFY(window.findChild<QAction *>("importAction")->isEnabled());
+    }
     void xlsxImportReviewAndExportUseTheManagedGrid() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);
