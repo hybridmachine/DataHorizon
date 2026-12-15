@@ -12,7 +12,7 @@ See the [design](excel-fidelity-increment-8b-design.md). Base revision
 - [x] D. Implement fixed array ownership, calculation and edit protection
   together. Include native format and calculation version gates, direct
   access, hooks, history, structural maintenance and managed clients.
-- [ ] E. Transfer fixed arrays, qualify ODS behavior and expose ownership
+- [x] E. Transfer fixed arrays, qualify ODS behavior and expose ownership
   in Qt. Exercise keyboard edits, selection and accessible descriptions.
 - [ ] F. Run capacity, recovery, corpus and full regression qualification.
   Update spec coverage, compatibility, user guide and evidence with limits.
@@ -86,5 +86,15 @@ use the standard library only.
    conversion. [Transfer measurements](evidence/excel-fidelity-8b-transfers.json)
    exercise the 65,536-cell limit and both streamed round trips. These
    are synthetic examples. Excel and Calc verification remain open.
-3. **Next.** Show ownership in Qt and exercise selection, keyboard edits,
-   clearing, protection and accessible descriptions across tile boundaries.
+3. **E3 complete locally.** The [Qt test](../../tests/test_formula_reach_desktop.cpp)
+   uses the formula bar and in-cell editor, a 40-row reservation, partial
+   edit and clear protection, whole-array replacement and removal, Undo,
+   projected rows, accessible descriptions and correction of a rejected
+   two-dimensional draft. The grid also rejects 65,537 cells and handles
+   entry, selection and clearing at 65,536.
+
+## F — Qualification
+
+Combine the existing service measurements, crash recovery tests and
+corpus scorecard with the full local service and Qt regressions. Record
+remaining vendor and platform gaps separately.

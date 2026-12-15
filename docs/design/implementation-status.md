@@ -32,8 +32,10 @@ arrays through review, edits and reimport. In the legacy sample, C1:C3
 recalculates to 2, 12 and 30. Only the what-if table retains a warning in
 formulas and mixed modes. The [transfer measurements](evidence/excel-fidelity-8b-transfers.json)
 cover 65,536 cells per format with explicit XLSX and repeated ODS caches.
-[Qt ownership and editing](excel-fidelity-increment-8b-plan.md#e--package-transfer-and-qt)
-come next. Vendor-saved files and cross-platform qualification remain open.
+The [Qt editor](../user/content/guide/spreadsheets/formulas-and-calculation.md#fixed-arrays)
+now supports keyboard entry, whole-array selection, editing and clearing.
+Local regression qualification is next. Vendor-saved files and
+cross-platform qualification remain open.
 
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
 

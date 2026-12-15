@@ -279,3 +279,22 @@ restored the recalculated values and ownership. Checked read-only
 reopen, SQLite integrity, foreign keys and refusal at 65,537 cells.
 Peak service RSS was 102.89 MiB. Local macOS runs overlapped service
 regression tests and did not clear the filesystem cache.
+
+E3 Qt ownership and editing, December 15
+
+  cmake --build build --target all -j 4
+  cmake --build build --target formula_reach_desktop_tests -j 4
+  QT_QPA_PLATFORM=offscreen ./build/formula_reach_desktop_tests -silent fixedArraySelectionEditingAndHistory
+  python3.14 -m unittest test_docs_build
+
+The macOS arm64 Qt 6.12.0 build verified its development bundle.
+The focused Qt run passed the case, setup and cleanup in 1.265 s.
+The test created A1:A40 from the formula bar, selected its owner from
+a separate tile, blocked partial edits and removal, replaced the whole
+formula, cleared it and restored it with Undo. It also corrected an
+invalid in-cell keypad draft without losing the 2×2 extent, checked
+source coordinates on reordered rows, retained a 65,537-cell draft
+without sending it, then submitted, selected from the last result
+and cleared 65,536 cells. Offscreen input does not qualify hardware
+keyboard or screen reader behavior. Documentation discovery ran 27
+tests in 1.662 s with the opt-in Doxygen test skipped and no failures.

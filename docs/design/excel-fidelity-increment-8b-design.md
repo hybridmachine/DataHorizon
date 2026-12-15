@@ -139,6 +139,24 @@ sheet coordinates, even if the anchor is outside the requested rows.
 Clipboard reads omit the anchor source and mark both anchors and children
 with `fixed_array_member`. Values and styles remain available.
 
+## Desktop editing
+
+Each cached tile keeps intersecting rectangles in source coordinates.
+A child on another tile can describe its owner even while calculation
+is pending. Tooltips and accessible text identify the range and anchor.
+The delegate refuses ordinary edits to members. Select fixed array
+sets the current cell to the anchor and selects the full rectangle.
+Only this exact selection enables replacement in the formula bar.
+Clear contents removes the reservation and formula in one operation.
+
+Ctrl+Shift+Enter in either editor submits a formula against the visible
+source selection with its top left active. On macOS use Command+Shift+Return.
+The service checks every input and merge even outside the viewport.
+Retain the bottom right with a rejected draft and restore the selection
+before retrying. Refuse a changed extent. The array ceiling of 65,536
+applies to this path. General address entry retains its 10,000-cell
+limit. List projections permit inspection only.
+
 ## Reviewed import
 
 Use the same `geometry.fixed_arrays` rectangles on a bounded workbook

@@ -244,7 +244,9 @@ private:
     QSet<QString> m_workbookTableNames;
     void submitName(QWidget *parent,const QJsonObject &target,QJsonObject operation,const QString &success,const QString &failure);
     void goToName(const QJsonObject &name);
-    void goToRange(int r1,int c1,int r2,int c2,int row,int col);
+    void goToRange(int r1,int c1,int r2,int c2,int row,int col,int limit = 10000);
+    QRect fixedArraySelection() const;
+    void selectFixedArray();
     NameManagerDialog *m_nameManager=nullptr;
     quint64 m_namesGeneration=0;
     bool m_namesReady=false,m_namesReadFailed=false;
@@ -442,7 +444,7 @@ private:
     void freezeAtCurrent();
     void navigateData(const QString &direction,bool extend);
     bool resolveDraft();
-    void submitDraft(bool advance = false, int direction = 1);
+    void submitDraft(bool advance = false, int direction = 1, bool asArray = false);
     QJsonObject enterDestination(const QModelIndex &index, int direction, bool horizontal = false) const;
     void applyEnterNavigation();
     void restartService();

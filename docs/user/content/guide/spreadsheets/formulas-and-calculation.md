@@ -85,19 +85,27 @@ Browse all {{count:functions}} implemented functions, with search and category f
 ## Fixed arrays
 
 Use a fixed array when a formula should always occupy the same cells.
-For example, enter 1, 3 and 5 in A1:A3 and 2, 4 and 6 in B1:B3. With
-C1:C3 blank, run the managed CLI command
-`fixed-array-set C1:C3 '=A1:A3*B1:B3'` on your workbook. Or call
-`book.set_fixed_array(1, 3, 3, 3, "=A1:A3*B1:B3")` in the Python SDK.
-The three results are 2, 12 and 30. Use `=SUM(C1:C3)` to get 44.
-
 The first fixed array upgrades the file to native format 17. Keep a copy
-before upgrading if you also use an older DataHorizon build. The desktop
-grid can display the results. To change the formula, use the same command
-with the full range. To clear it, use `fixed-array-delete C1:C3` or
-`book.delete_fixed_array(1, 3, 3, 3)`. Both preserve cell formatting.
-You can style individual cells, but changing one result or inserting a
-row through the middle of the array will fail.
+before upgrading if you also use an older DataHorizon build.
+
+1. Enter 1, 3 and 5 in A1:A3 and 2, 4 and 6 in B1:B3.
+2. Select the blank range C1:C3 starting at C1. Use a visible rectangle
+   without merged cells on the source sheet. Clear any list view first.
+3. Type `=A1:A3*B1:B3` in the formula bar. Press **Ctrl+Shift+Enter**
+   (**Command+Shift+Return** on macOS). C1:C3 shows 2, 12 and 30.
+4. Enter `=SUM(C1:C3)` in D1 and press Enter. The result is 44.
+
+To change the formula, choose any result and use **Edit → Select fixed
+array**. Edit the formula in the formula bar and press Enter. To remove
+the array, select it the same way and choose **Edit → Clear contents**.
+Formatting stays in place. You can style individual cells, but changing
+one result or inserting a row through the middle of the array will fail.
+The tooltip and **View → Read current cell…** identify the whole range.
+
+In the managed CLI use `fixed-array-set C1:C3 '=A1:A3*B1:B3'` or
+`fixed-array-delete C1:C3`. In the Python SDK use
+`book.set_fixed_array(1, 3, 3, 3, "=A1:A3*B1:B3")` or
+`book.delete_fixed_array(1, 3, 3, 3)`.
 
 If a result is larger than the reserved area, only the part that fits is
 shown. A single row or column repeats to fill that direction. When several

@@ -319,6 +319,12 @@ Range reads return absolute `fixed_arrays` rectangles that intersect the
 requested coordinates. Full clipboard transfer of a fixed formula is
 unavailable. Use values, formats or a whole-array move.
 
+In the desktop, use [fixed array entry](../user/content/guide/spreadsheets/formulas-and-calculation.md#fixed-arrays)
+on a visible source rectangle. Use Edit → Select fixed array from any
+result before editing in the formula bar or clearing the entire array.
+List projections use the original sheet coordinates for ownership and
+cannot change the array. Ordinary input editing stays disabled on members.
+
 ### Fixed array transfer
 
 Whole-workbook XLSX and ODS imports preserve supported formulas and

@@ -180,6 +180,11 @@ private:
     }
 };
 
+bool fixedArrayKey(const QKeyEvent *key) {
+    return (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
+        && (key->modifiers() & ~Qt::KeypadModifier) == (Qt::ControlModifier | Qt::ShiftModifier);
+}
+
 class CellDelegate : public QStyledItemDelegate {
 public:
     explicit CellDelegate(QObject *parent) : QStyledItemDelegate(parent) {
@@ -196,6 +201,7 @@ public:
     std::function<void(QPainter *, const QRect &, int, int)> paintLivePoint;
     std::function<bool()> canEdit;
     std::function<void(const QModelIndex &,int)> enterPressed;
+    std::function<void()> fixedArrayPressed;
     std::function<bool(const QModelIndex &,int)> tabPressed;
     std::function<bool()> escapePressed;
     std::function<bool(FormulaLineEdit *, QFocusEvent *)> keepOpenOnFocusOut;
@@ -298,6 +304,7 @@ protected:
         }
         if (object==m_editor && event->type()==QEvent::KeyPress) {
             const auto *key=static_cast<QKeyEvent *>(event);
+            if (fixedArrayKey(key) && fixedArrayPressed) { fixedArrayPressed(); return true; }
             if(auto *line=dynamic_cast<FormulaLineEdit *>(object))if(line->completionKey(key))return true;
             if(key->key()==Qt::Key_Escape && escapePressed && escapePressed())return true;
             if((key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) && !(key->modifiers()&~Qt::ShiftModifier) && tabPressed
@@ -778,8 +785,31 @@ void MainWindow::goToName(const QJsonObject &name) {
 
 // Selects a source rectangle on the current sheet with the address box's
 // draft, hidden-cell and size guards.
-void MainWindow::goToRange(int r1,int c1,int r2,int c2,int row,int col) {
-    if(qint64(r2-r1+1)*(c2-c1+1)>10000) {issue("Address range exceeds the 10,000-cell selection limit.");return;}
+QRect MainWindow::fixedArraySelection() const {
+    if (m_model->projected()) return {};
+    const auto ranges = m_grid->selectionModel()->selection();
+    if (ranges.size() != 1) return {};
+    const auto &range = ranges.first();
+    if (qint64(range.height()) * range.width() > 65536
+        || intersectsHidden(range.top()+1, range.left()+1, range.bottom()+1, range.right()+1)) return {};
+    return QRect(range.left()+1, range.top()+1, range.width(), range.height());
+}
+
+void MainWindow::selectFixedArray() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_relationalActive || m_formulaCrossSheet) return;
+    if (m_model->projected()) { issue(tr("Clear the list view to select a fixed array.")); return; }
+    const auto bounds = m_model->fixedArray(m_grid->currentIndex());
+    if (!bounds.isValid()) { issue(tr("Choose a loaded cell in a fixed array.")); return; }
+    goToRange(bounds.top(), bounds.left(), bounds.bottom(), bounds.right(), bounds.top(), bounds.left(), 65536);
+}
+
+static QJsonObject fixedArrayCommand(const QRect &bounds, const QString &action, const QString &label) {
+    return {{"action",action}, {"label",label}, {"r1",bounds.top()}, {"c1",bounds.left()},
+            {"r2",bounds.bottom()}, {"c2",bounds.right()}};
+}
+
+void MainWindow::goToRange(int r1,int c1,int r2,int c2,int row,int col,int limit) {
+    if(qint64(r2-r1+1)*(c2-c1+1)>limit) {issue("Address range exceeds the 10,000-cell selection limit.");return;}
     if(intersectsHidden(r1,c1,r2,c2)) {issue("That address range includes hidden cells. Show hidden rows or columns before navigating there.");return;}
     const auto target=targetContext();captureGridDraft(false);if(!resolveDraft())return;
     if(m_busy || !matchesTarget(target)) {issue("Navigation target changed. Enter the address again.");return;}
@@ -925,6 +955,7 @@ void MainWindow::buildUi() {
     auto *pasteAction = add(edit, tr("&Paste"), QKeySequence::Paste, [this] { paste(); }, true);pasteAction->setObjectName("pasteAction");pasteAction->setIcon(UiIcons::icon(QStringLiteral("paste")));
     add(edit, tr("Paste values only"), QKeySequence(tr("Ctrl+Shift+V")), [this] { paste(true); });
     add(edit, tr("Paste formats only"), {}, [this] { paste(false, true); });
+    add(edit, tr("Select fixed array"), {}, [this]{ selectFixedArray(); })->setObjectName("selectFixedArrayAction");
     auto *clearContentsAction = add(edit,tr("Clear contents"),QKeySequence(Qt::Key_Delete),[this]{clearCells("contents");});clearContentsAction->setObjectName("clearContentsAction");clearContentsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     auto *clearAllAction = add(edit,tr("Clear all (contents and formats)"),{},[this]{clearCells("all");});clearAllAction->setObjectName("clearAllAction");clearAllAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     add(edit, tr("Fill from top-left"), {}, [this] {
@@ -1294,6 +1325,11 @@ void MainWindow::buildUi() {
             painter->restore();
         };
         delegate->canEdit=[this]{return !m_source->isModified() && !m_formulaCrossSheet;};
+        delegate->fixedArrayPressed=[this]{
+            hideFunctionHelper(true);
+            captureGridDraft(false);
+            if (m_source->isModified()) submitDraft(false, 1, true);
+        };
         delegate->enterPressed=[this](const QModelIndex &index,int direction){m_enterRequest=enterDestination(index,direction);};
         delegate->tabPressed=[this](const QModelIndex &index,int direction){
             const bool frozenActive = m_frozenTop && (m_frozenTop->active() || m_frozenTop->columnActive());
@@ -1721,6 +1757,9 @@ void MainWindow::buildUi() {
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::queueSummary);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateAddress);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateTableActions);
+    connect(m_grid->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]{
+        if (m_model->fixedArray(m_grid->currentIndex()).isValid() && !m_source->isModified()) syncSource();
+    });
     connect(m_grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &, const QModelIndex &) {
         syncCommentsPanel(false);
         updateAttachmentActions();
@@ -6013,11 +6052,17 @@ void MainWindow::syncSource() {
     if(auto *line=dynamic_cast<FormulaLineEdit *>(m_source))line->setFormulaAllowed(m_model->cell(index)["input_kind"].toString()!="text");
     m_model->ensureSource(index);
     const bool ready=m_model->sourceReady(index);
-    m_source->setEnabled(!m_busy && !m_info["readonly"].toBool() && ready);
+    const auto owner = m_model->fixedArray(index);
+    const bool wholeArray = owner.isValid() && owner == fixedArraySelection()
+        && owner.topLeft() == QPoint(index.column()+1, index.row()+1);
+    m_source->setEnabled(!m_busy && !m_info["readonly"].toBool() && ready
+                         && (!owner.isValid() || wholeArray || m_source->isModified()));
     if(!addressDraft) m_address->setText(addressText(index));
     if (!m_source->isModified()) {
         if (!ready) { m_source->clear(); m_source->setModified(false); m_draftTarget={}; m_source->setPlaceholderText("Loading cell input…"); return; }
-        m_source->setPlaceholderText(tr("Value or formula"));
+        m_source->setPlaceholderText(owner.isValid()
+            ? tr("Fixed array %1 · Use Edit → Select fixed array").arg(SheetModel::fixedArrayAddress(owner))
+            : tr("Value or formula"));
         m_source->setText(m_model->cell(index)["source"].toString()); m_source->setModified(false);
         m_draftTarget = {{"workbook", m_info["id"]}, {"sheet", m_model->sheet()}, {"state", m_info["state"]},
                          {"row", m_model->sourceRow(index.row())+1}, {"col", index.column()+1}, {"input_kind",m_model->cell(index)["input_kind"]}};
@@ -6062,7 +6107,7 @@ void MainWindow::applyEnterNavigation() {
     if (next.isValid()) { m_grid->setCurrentIndex(next); m_frozenTop->focusCurrent(); syncSource(); }
 }
 
-void MainWindow::submitDraft(bool advance, int direction) {
+void MainWindow::submitDraft(bool advance, int direction, bool asArray) {
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
     const bool crossSheet = m_formulaCrossSheet && m_draftTarget["sheet"].toString() == m_formulaOriginSheet;
     if ((!crossSheet && !m_grid->currentIndex().isValid()) || m_draftTarget["row"].toInt()<1 || m_draftTarget["col"].toInt()<1) {
@@ -6097,6 +6142,37 @@ void MainWindow::submitDraft(bool advance, int direction) {
             issue("Reviewed draft inputs changed. Review the current target again before applying it."); return;
         }
         m_draftNeedsReview=false;
+    }
+    const auto current = m_grid->currentIndex();
+    const auto owner = crossSheet ? QRect{} : m_model->fixedArray(current);
+    const auto recoveredBounds = draft.value("fixed_array").toArray();
+    if (asArray || owner.isValid() || !recoveredBounds.isEmpty()) {
+        const auto bounds = fixedArraySelection();
+        const QJsonArray extent{bounds.bottom(), bounds.right()};
+        if (crossSheet || !bounds.isValid() || !m_model->sourceReady(current)
+            || (!recoveredBounds.isEmpty() && recoveredBounds != extent)
+            || bounds.topLeft() != QPoint(draft["col"].toInt(), draft["row"].toInt())
+            || bounds.topLeft() != QPoint(current.column()+1, current.row()+1)
+            || (owner.isValid() && bounds != owner)) {
+            issue(tr("Select a visible rectangle of up to 65,536 cells from its top left on the source sheet. "
+                     "For an existing array use Edit → Select fixed array."));
+            return;
+        }
+        if (!source.startsWith('=')) {
+            issue(tr("Enter a formula starting with =. Use Clear contents to remove a fixed array."));
+            return;
+        }
+        auto command = fixedArrayCommand(bounds, "fixed_array_set", tr("Set fixed array"));
+        command["formula"] = source;
+        clearFormulaPointSession(true);
+        m_recoveredDraft = draft;
+        m_recoveredDraft["fixed_array"] = extent;
+        m_recoveredDraft["source"] = source;
+        m_recoveredDraft["needs_review"] = false;
+        m_source->setModified(false);
+        m_draftSubmissionId = submit(command);
+        m_frozenTop->focusCurrent();
+        return;
     }
     clearFormulaPointSession(true);
     m_recoveredDraft=m_draftTarget; m_recoveredDraft["source"]=m_source->text(); m_recoveredDraft["needs_review"]=false;
@@ -6215,12 +6291,18 @@ void MainWindow::restoreRecoveredDraft() {
         applyVisibility(); saveViewState(); scheduleNativePresentationCommit();
         issue("Shown the recovered draft's original row and column for review.");
     }
+    const auto extent = m_recoveredDraft.value("fixed_array").toArray();
     {
         QSignalBlocker blocker(m_grid->selectionModel()); m_grid->setCurrentIndex(target); m_grid->scrollTo(target);
+        if (extent.size() == 2) {
+            const auto end = m_model->index(extent[0].toInt()-1, extent[1].toInt()-1);
+            if (end.isValid()) m_grid->selectionModel()->select(QItemSelection(target, end), QItemSelectionModel::ClearAndSelect);
+        }
     }
     syncSource();
     m_draftTarget={{"workbook",m_info["id"]},{"sheet",sheet},{"state",m_info["state"]},{"row",target.row()+1},{"col",target.column()+1},
                    {"input_kind",m_recoveredDraft["input_kind"]}};
+    if (!extent.isEmpty()) m_draftTarget["fixed_array"] = extent;
     m_source->setText(m_recoveredDraft["source"].toString()); m_source->setModified(true);
     m_draftNeedsReview=m_recoveredDraft["needs_review"].toBool();
     m_status->setText(m_draftNeedsReview ? "Recovered draft • Review against reopened input before applying" : !rule.isEmpty() ? rule : "Rejected edit • Draft restored for correction");
@@ -6446,6 +6528,15 @@ void MainWindow::clearCells(const QString &mode) {
     if(m_busy || m_unknown || m_info.isEmpty()) return;
     if(m_info["readonly"].toBool()) {issue("Workbook is read-only. Clearing is unavailable.");return;}
     if(!QStringList{"contents","formats","all"}.contains(mode)) {issue("Unknown clear action.");return;}
+    const auto owner = m_model->fixedArray(m_grid->currentIndex());
+    if (mode != "formats" && owner.isValid()) {
+        if (mode != "contents" || fixedArraySelection() != owner) {
+            issue(tr("Use Edit → Select fixed array, then Clear contents to remove the complete array."));
+            return;
+        }
+        submit(fixedArrayCommand(owner, "fixed_array_delete", tr("Clear fixed array")));
+        return;
+    }
     if(mode=="formats") {
         QString axis; QJsonArray axisRanges;
         if (selectedWholeAxis(&axis, &axisRanges)) {
@@ -7885,6 +7976,11 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
     if (object == m_source && event->type() == QEvent::KeyPress) {
         const auto *key=static_cast<QKeyEvent *>(event);
         ++m_referenceGeneration;
+        if (fixedArrayKey(key)) {
+            hideFunctionHelper(true);
+            submitDraft(false, 1, true);
+            return true;
+        }
         if(auto *line=dynamic_cast<FormulaLineEdit *>(m_source))if(line->completionKey(key))return true;
         if (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
             hideFunctionHelper(true);

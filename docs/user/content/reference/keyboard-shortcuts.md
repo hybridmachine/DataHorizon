@@ -24,6 +24,7 @@ Many shortcuts are Qt *standard keys*, which Qt maps to each platform's conventi
 
 | Action | macOS | Windows | Linux |
 | --- | --- | --- | --- |
+| Enter a [fixed array](@root/guide/spreadsheets/formulas-and-calculation.html#fixed-arrays) in the selected range | <kbd>⇧⌘Return</kbd> | <kbd>Ctrl+Shift+Enter</kbd> | <kbd>Ctrl+Shift+Enter</kbd> |
 | Open the active cell’s validation list | <kbd>⌥↓</kbd> | <kbd>Alt+Down</kbd> | <kbd>Alt+Down</kbd> |
 | Undo | <kbd>⌘Z</kbd> | <kbd>Ctrl+Z</kbd> (also <kbd>Alt+Backspace</kbd>) | <kbd>Ctrl+Z</kbd> |
 | Redo | <kbd>⇧⌘Z</kbd> | <kbd>Ctrl+Y</kbd> (also <kbd>Ctrl+Shift+Z</kbd>) | <kbd>Ctrl+Shift+Z</kbd> |
