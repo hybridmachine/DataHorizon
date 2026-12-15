@@ -1,0 +1,44 @@
+DataHorizon · M3–M5 staging and lists · December 15, 2026
+Local macOS arm64. Disposable workbooks, no publishing.
+
+Import staging
+
+A previous Python 3.14 discovery run took 33.924 seconds for the
+200,000-cell test. Its ceiling is 30 seconds. It passed in isolation
+in 15.759 seconds. The reason for that variation is unknown. A profile
+of the same repeated styles on 20,000 cells showed 80,000 style
+validation calls. patch_style accounted for 0.267 of 0.709 cumulative
+seconds. The digest also constructed a JSON encoder on every row.
+
+The stage now caches at most 256 flat style keys per batch for explicit
+inputs. Keys distinguish value types and replacement flags. Automatic
+inputs, clears and nested styles retain full validation. Every source
+still goes through stored_edit. Digests reuse an encoder per pass.
+
+Python 3.14.10, test_import_stage.cell fixture, 10,000 rows × 20 columns,
+1,000-cell batches, tracemalloc enabled. Time in seconds, peak in MiB.
+
+                    assemble + write    finish    total    Python peak
+95c1ba6                       10.486     3.642   14.128          5.448
+with reuse                     3.287     3.198    6.485          5.449
+                               3.255     3.184    6.439          5.449
+                               3.261     3.178    6.439          5.449
+
+All four retained 200,000 cells and produced this SHA-256 review digest
+fad7921e2d4fe77c00db2d36bf6d62d570b5761a5008c1af7e709e6c72966ea2
+
+These are local observations for repeated flat styles. The regression
+still requires <30 seconds and <64 MiB traced growth. New tests compare
+rows to per-cell storage, reconstruct the original digest including
+attachments and exercise mutation, invalid inputs and equal numeric keys.
+
+Python 3.12.16, PYTHONPATH=service:tests, NO_PROXY=127.0.0.1,localhost
+83 passed in 13.941 seconds.
+python3.12 -W error::UserWarning -m unittest test_name_transforms test_import_stage \
+  test_stage_import test_name_export test_formula_reach_interchange \
+  test_large_structure_service.LargeStructureServiceTests.test_unmaintainable_named_span_rolls_back_confirmed_job_and_keeps_history
+
+Python 3.14.10, full service discovery through staging and structural
+names, before the M5 list changes. 3,063 tests in 683.517 seconds,
+44 skips, no failures. The 200,000-cell timing and memory gate passed.
+python3.14 -m unittest discover -s tests -v

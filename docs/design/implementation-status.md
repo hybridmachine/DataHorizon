@@ -49,9 +49,15 @@ fell from 2.964 to 0.044 seconds in one local comparison. The
 [structural checks](evidence/structural-name-verification.txt) ran 276
 tests with three skips, including a 10,002-coordinate REST rollback.
 
-**Next check** — Investigate the 200,000-cell staging time above.
-Preserve per-cell validation, the review digest, the memory limit
-and the existing time ceiling. Then continue the M5 checks.
+## Import staging and M5 lists, December 15, 2026
+
+Repeated flat styles on explicitly typed imports now reuse a bounded
+per-batch cache. The [200,000-cell check](evidence/staging-sort-verification.txt)
+fell from 14.128 seconds to 6.439–6.485 seconds in local probes with the
+same digest and under 5.45 MiB traced growth. The original timing and
+memory gates are unchanged. Python 3.12 passed 83 focused tests.
+Full Python 3.14 discovery through this change ran 3,063 tests with
+44 skips and no failures, including the staging check.
 
 ## M3 XLSX formula transfer, December 15, 2026
 
