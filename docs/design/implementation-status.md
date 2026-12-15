@@ -321,10 +321,17 @@ The [session tests](evidence/import-session-verification.txt) previously
 left all three dialogs open. All 17 checks passed at both Qt scales
 and the rebuilt application passed both smoke modes.
 
-**Next check** — Check missing CSV data, malformed temporal companions
-and partial destination reporting. In particular, the desktop currently
-treats an empty JSON object as an absent companion and converts missing
-CSV text to an empty string. Test both selection and filtered-list files.
+Selection and filtered CSV now carry [separate digests](initial-contracts.md#managed-export-destinations)
+for the CSV and the date/time companion. The desktop and SDK reject
+inconsistent responses before writing. All [14 altered responses](evidence/csv-companion-verification.txt)
+previously replaced existing files. The desktop also stops on an empty
+companion, refuses dangling CSV links for paired exports and names the
+saved companion if CSV publication fails. Qt passed 51 checks per scale.
+Python 3.14 passed 210 checks and Python 3.12 ran 199 with one skip.
+
+**Next check** — Repeat the regression suites on the final combined
+revision. Check companion publication on Windows and Linux, particularly
+permission changes between the two commits. The pair is not atomic.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

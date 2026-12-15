@@ -527,6 +527,22 @@ after the final check. They cover the source of the export. They do
 not discover unrelated workbooks or control paths chosen independently
 by a REST consumer. Direct SQLite access is unchanged.
 
+For selection and visible-list CSV responses the desktop and Python
+SDK require the current state, output dimensions, readable report and
+two digest fields. `csv_sha256` covers the exact UTF-8 CSV including
+CRLF. `temporal_sha256` is null without a date/time companion. Otherwise
+it covers the compact version 1 JSON with alphabetically sorted keys.
+This second digest detects moving a date marker between two identical
+ISO strings even though the CSV bytes did not change. These are transfer
+integrity checks. They do not authenticate files edited after export.
+Older services without these fields must be updated with the clients.
+
+The desktop checks both outputs before publishing. It refuses an
+existing companion and a dangling CSV link when writing a pair.
+Each file uses a separate atomic replacement. If the CSV commit fails
+after the companion was saved, the diagnostic names that companion.
+The pair cannot commit atomically. See the [temporal interchange contract](date-time-next-ten.md).
+
 After a managed CLI export publishes a local file, `outcome=committed`
 in a failure diagnostic refers to that file. The file receipt includes
 its path and byte count. Whole-workbook exports also retain the verified

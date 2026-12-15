@@ -9,6 +9,7 @@
 #include "formatpainter.h"
 #include "servicepaths.h"
 #include "exportwriter.h"
+#include "csvexport.h"
 #include "clipboarddata.h"
 #include "relationalworkbench.h"
 #include "queryworkbench.h"
@@ -504,6 +505,21 @@ public:
                         if(snapshotFault=="wrong-path") result["path"]=result["path"].toString()+".other";
                         if(snapshotFault=="missing-outcome") result.remove("outcome");
                         if(snapshotFault=="lost") { guarded->disconnectFromHost(); return; }
+                    }
+                    if(error.isEmpty() && path.endsWith("/export/csv") && !exportFault.isEmpty()) {
+                        if(exportFault=="missing") result.remove("csv");
+                        if(exportFault=="empty") result["csv"]="";
+                        if(exportFault=="truncated") result["csv"]="123\r\n";
+                        if(exportFault=="schema") result["temporal_schema"]=QJsonObject{};
+                        if(exportFault=="lost") result.remove("temporal_schema");
+                        if(exportFault=="report") result.remove("report");
+                        if(exportFault=="moved") {
+                            auto schema=result["temporal_schema"].toObject();
+                            auto cells=schema["cells"].toArray();
+                            auto cell=cells.at(0).toObject(); cell["row"]=2;
+                            cells[0]=cell; schema["cells"]=cells; result["temporal_schema"]=schema;
+                        }
+                        patched=true;
                     }
                     if(error.isEmpty() && path.startsWith("/v1/jobs/") && result["result"].toObject().contains("export_id")) {
                         auto value=result["result"].toObject(); value["bytes"]=double(m_body.size());
@@ -1199,6 +1215,47 @@ private slots:
         QCOMPARE(result["batches"].toArray().size(),accept && !race?1:0);
         // An execution refusal remains inspectable; clear its GUI lock before teardown.
         if(race){QTimer close;connect(&close,&QTimer::timeout,&window,[&]{if(auto *dialog=window.findChild<QDialog *>("operationJobsDialog"))if(dialog->findChild<QPlainTextEdit *>("operationJobReport")->toPlainText().contains("prepared"))dialog->accept();});close.start(10);window.findChild<QAction *>("operationJobsAction")->trigger();}
+    }
+    void csvDestinationCannotPointAtItsOwnCompanion() {
+        QTemporaryDir temp;
+        const auto path=temp.filePath("dates.csv"), companion=path+".dh-types.json";
+        std::error_code ec;
+        std::filesystem::create_symlink(QFileInfo(companion).filesystemFilePath(),QFileInfo(path).filesystemFilePath(),ec);
+        if(ec) { QTest::qSkip("Filesystem cannot create symbolic links",__FILE__,__LINE__); return; }
+        QString error;
+        QVERIFY(!CsvExport::save(path,{"2024-02-29\r\n","companion"},temp.filePath("native.dhwb"),error));
+        QVERIFY(error.contains("symbolic link"));
+        QVERIFY(!error.isEmpty()); QVERIFY(QFileInfo(path).isSymLink()); QVERIFY(!QFile::exists(companion));
+    }
+    void csvCommitFailureIdentifiesOnlyPublishedCompanion() {
+        struct FailedCommit : QSaveFile {
+            using QSaveFile::QSaveFile;
+            bool commit() { cancelWriting(); return QSaveFile::commit(); }
+        };
+        QTemporaryDir temp;
+        const auto path=temp.filePath("paired.csv"), native=temp.filePath("book.dhwb");
+        QFile file(path), companion(path+".dh-types.json");
+        QVERIFY(file.open(QIODevice::WriteOnly)); file.write("previous"); file.close();
+        QString error;
+        const QByteArray bytes="2024-02-29\r\n";
+        const QJsonObject schema{{"version",1},{"sha256",CsvExport::digest(bytes)},
+            {"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"kind","date"}}}}};
+        const CsvExport::Snapshot snapshot{bytes,QJsonDocument(schema).toJson(QJsonDocument::Compact)};
+        {
+            FailedCommit csv(path);
+            QVERIFY(!CsvExport::write(path,snapshot,native,csv,error));
+            QVERIFY(error.contains("CSV commit failed"));
+            QVERIFY(error.contains(QDir::toNativeSeparators(companion.fileName())));
+        }
+        QVERIFY(companion.open(QIODevice::ReadOnly)); QCOMPARE(companion.readAll(),snapshot.companion); companion.close();
+        QVERIFY(!CsvExport::save(path,snapshot,native,error));
+        QVERIFY(error.contains("already exists"));
+        QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(),QByteArray("previous")); file.close();
+        const auto plain=temp.filePath("plain.csv");
+        FailedCommit csv(plain);
+        QVERIFY(!CsvExport::write(plain,{bytes,{}},native,csv,error));
+        QVERIFY(error.contains("CSV commit failed")); QVERIFY(!error.contains("companion"));
+        QVERIFY(!QFile::exists(plain)); QVERIFY(!QFile::exists(plain+".dh-types.json"));
     }
     void exportWriterReportsFailuresWithoutSuccess() {
         struct Sink {
@@ -2617,6 +2674,37 @@ private slots:
         }
         QVERIFY2(!status->text().contains("Background snapshot"),qPrintable(status->text()));
     }
+    void emptyCsvCompanionCannotSilentlyDisableTypeRestoration() {
+        const bool original=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,true);
+        const auto restore=qScopeGuard([original]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,original);});
+        QTemporaryDir temp;
+        QFile file(temp.filePath("input.csv")), companion(file.fileName()+".dh-types.json");
+        QVERIFY(file.open(QIODevice::WriteOnly)); file.write("2024-02-29\r\n"); file.close();
+        QVERIFY(companion.open(QIODevice::WriteOnly)); companion.write("{}"); companion.close();
+        StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("book.dhwb"));
+        auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
+        bool optionsShown=false;
+        QTimer answer;
+        connect(&answer,&QTimer::timeout,&window,[&] {
+            auto *modal=QApplication::activeModalWidget();
+            if(auto *picker=qobject_cast<QFileDialog *>(modal)) {
+                picker->setDirectory(temp.path()); picker->selectFile(file.fileName());
+                if(picker->selectedFiles()==QStringList{file.fileName()})
+                    QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
+            } else if(auto *dialog=qobject_cast<QDialog *>(modal)) {
+                optionsShown=true; dialog->reject();
+            }
+        });
+        QTimer::singleShot(5000,&window,[] {
+            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        answer.start(10); window.findChild<QAction *>("importAction")->trigger(); answer.stop();
+        QVERIFY(!optionsShown); QVERIFY(admitted.isEmpty());
+        QVERIFY(issues->toPlainText().contains("empty CSV temporal companion"));
+    }
     void temporalCsvCompanionPreviewRestoresMixedTypes() {
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("csv-temporal.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);auto *grid=window.findChild<QTableView *>("grid");grid->setCurrentIndex(window.model()->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(window.model()->loaded(window.model()->index(0,0)),5000);
         const QByteArray csv="2024-02-29\r\n2024-02-29\r\n";const QJsonObject entry{{"row",1},{"col",1},{"kind","date"}};const QJsonObject schema{{"version",1},{"sha256",QString::fromLatin1(QCryptographicHash::hash(csv,QCryptographicHash::Sha256).toHex())},{"cells",QJsonArray{entry}}};
@@ -4033,6 +4121,86 @@ private slots:
         QCOMPARE(opened.count(),1); QCOMPARE(window.model()->sheet(),sheet);
         QCOMPARE(source->text(),QString("retained draft")); QVERIFY(source->isModified());
         source->setModified(false);
+    }
+    void filteredCsvRestoresDatesAtOutputCoordinates() {
+        QTemporaryDir temp;
+        StartupOptions options; options.automaticWorkbook=false; options.viewStatePath=temp.filePath("views.ini");
+        MainWindow window(options); window.show();
+        openFresh(window,temp.filePath("source.dhwb"));
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        window.submit({{"action","edit"},{"cells",QJsonArray{
+            QJsonObject{{"row",1},{"col",1},{"source","2024-02-29"},{"kind","date"}},
+            QJsonObject{{"row",2},{"col",1},{"source","2024-02-29"},{"kind","text"}},
+            QJsonObject{{"row",1},{"col",2},{"source","2"}},QJsonObject{{"row",2},{"col",2},{"source","1"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,5000);
+        window.showList({{"r1",1},{"r2",2},{"c1",1},{"c2",2},{"header",false},
+                         {"sort",QJsonArray{QJsonObject{{"col",2},{"descending",false}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,5000);
+        QCOMPARE(window.model()->sourceRow(0),1);
+        QFile csv(temp.filePath("out.csv")), companion(csv.fileName()+".dh-types.json");
+        answerNextDialog(QMessageBox::Yes);
+        window.exportListTo(csv.fileName());
+        QTRY_VERIFY_WITH_TIMEOUT(csv.exists(),5000);
+        QVERIFY(csv.open(QIODevice::ReadOnly)); QVERIFY(companion.open(QIODevice::ReadOnly));
+        const auto data=csv.readAll();
+        QCOMPARE(data,QByteArray("2024-02-29,1\r\n2024-02-29,2\r\n"));
+        const auto schema=QJsonDocument::fromJson(companion.readAll()).object();
+        QCOMPARE(schema["sha256"].toString(),CsvExport::digest(data));
+        QCOMPARE(schema["cells"].toArray(),(QJsonArray{QJsonObject{{"row",2},{"col",1},{"kind","date"}}}));
+        window.openBook(temp.filePath("restored.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        answerNextDialog(QMessageBox::Yes);
+        window.importCsvBytes(data,"utf-8",",",{},schema);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
+        auto *model=window.model();
+        QTRY_COMPARE_WITH_TIMEOUT(model->cell(model->index(1,0))["input_kind"].toString(),QString("date"),5000);
+        QCOMPARE(model->cell(model->index(0,0))["input_kind"].toString(),QString("text"));
+    }
+    void inconsistentCsvPreservesBothDestinations_data() {
+        QTest::addColumn<bool>("list"); QTest::addColumn<QString>("fault");
+        for(bool list:{false,true})
+            for(const auto *fault:{"missing","empty","truncated","schema","lost","moved","report"})
+                QTest::addRow("%s-%s",list?"list":"selection",fault)<<list<<QString::fromLatin1(fault);
+    }
+    void inconsistentCsvPreservesBothDestinations() {
+        QFETCH(bool,list); QFETCH(QString,fault);
+        QTemporaryDir temp; QJsonObject service; StartupOptions local; local.automaticWorkbook=false;
+        MainWindow owner(local); observeOwnedServiceStartup(owner,service); QSignalSpy ready(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        ExportDigestProxy proxy(service); proxy.exportFault=fault; QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString(); options.viewStatePath=temp.filePath("views.ini");
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("dates.dhwb"));
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        // The same ISO text in both rows makes a moved date marker plausible.
+        window.submit({{"action","edit"},{"cells",QJsonArray{
+            QJsonObject{{"row",1},{"col",1},{"source","2024-02-29"},{"kind","date"}},
+            QJsonObject{{"row",2},{"col",1},{"source","2024-02-29"},{"kind","text"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,5000);
+        auto *model=window.model(); const auto state=model->state();
+        if(list) {
+            window.showList({{"r1",1},{"r2",2},{"c1",1},{"c2",1},{"header",false}});
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,5000);
+        } else {
+            auto *grid=window.findChild<QTableView *>("grid");
+            grid->selectionModel()->select(QItemSelection(model->index(0,0),model->index(1,0)),QItemSelectionModel::ClearAndSelect);
+        }
+        QFile file(temp.filePath("dates.csv")); QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("keep"),4); file.close();
+        QTimer answer; bool reviewed=false;
+        connect(&answer,&QTimer::timeout,&window,[&] {
+            auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if(box && box->objectName()=="listExportReview") { reviewed=true; box->button(QMessageBox::Yes)->click(); }
+        });
+        answer.start(10);
+        if(list) window.exportListTo(file.fileName()); else window.exportCsvTo(file.fileName());
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.patched,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QAction *>("exportAction")->isEnabled(),5000);
+        answer.stop();
+        QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(),QByteArray("keep"));
+        QVERIFY(!QFile::exists(file.fileName()+".dh-types.json")); QVERIFY(!reviewed);
+        QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("CSV"));
+        QCOMPARE(model->state(),state);
     }
     void sessionChangeStopsInlineExport_data() {
         QTest::addColumn<QString>("format"); QTest::addColumn<bool>("list"); QTest::addColumn<bool>("review");

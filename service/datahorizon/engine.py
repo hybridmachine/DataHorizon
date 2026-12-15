@@ -37,7 +37,7 @@ from .styles import (
     validate_style,
 )
 from .temporal import Temporal, utc_clock, temporal_key, KINDS as TEMPORAL_KINDS
-from .csv_types import temporal_schema
+from .csv_types import csv_snapshot
 from .calculation_store import BLOCK_ROWS, CalculationStore, TABLES as CALC_TABLES
 from .calculation_freshness import CALCULATION_VERSION, apply as apply_verdict, compare, missing_block_digests, sheets_digest, update_block_digest
 from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
@@ -5410,11 +5410,10 @@ class Workbook(CellReader):
                         output_bytes += len(encoded(text).encode())-2  # Exclude each string's enclosing quotes.
                         require(output_bytes <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
                         output.write(text)
-                    result["csv"] = output.getvalue()
+                    result.update(csv_snapshot(output.getvalue(), temporal_entries, r2-r1+1, c2-c1+1))
                     from .interchange import native_only_report
                     result["report"].extend(native_only_report(self.native_catalog()))
                     if temporal_entries:
-                        result["temporal_schema"]=temporal_schema(result["csv"],temporal_entries)
                         result["report"].append("ISO date/time values require the companion temporal_schema to restore native kinds automatically; CSV alone is untyped.")
                     require(len(encoded(result).encode()) <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
                     return result

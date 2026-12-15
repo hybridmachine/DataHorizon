@@ -289,6 +289,14 @@ Export cannot overwrite the open native workbook, including paths that identify
 the same file through a filesystem alias. CSV previews are capped at 10,000
 records and 10,000 fields; exports are capped by the complete 4-MiB JSON response.
 
+The SDK checks the CSV and companion digests for both
+`book.export_csv(r2=10, c2=4)` and `book.export_list("csv", r2=10, c2=4)`.
+Keep the result's `csv` bytes as UTF-8 with their original CRLF endings.
+Pass `temporal_schema`, when present, alongside the CSV text to preview.
+A state or digest mismatch raises `IntegrityError`. Refresh the workbook
+and request a new export. A service that predates the [digest fields](initial-contracts.md#managed-export-destinations)
+needs an update.
+
 ## CLI and Python
 
 Use Edit → Enter date/time… for an explicit ISO value in the active cell. The

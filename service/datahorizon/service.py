@@ -500,6 +500,32 @@ def openapi():
         "exclude_rows":{"type":"array","maxItems":1024,"items":row},"exclude_columns":{"type":"array","maxItems":1024,"items":col}},
         "description":"Values and styles only, including explicit header unless excluded; formulas become typed calculated values. Empty results are valid. Two seconds, 10,000 source cells, 4 MiB response. Errors withhold the entire snapshot."}
     schemas["ListExportRequest"]={**schemas["ListValuesRequest"],"properties":{**schemas["ListValuesRequest"]["properties"],"mode":{"type":"string","enum":["values"],"default":"values"}}}
+    csv_digest={"type":"string","pattern":"^[0-9a-f]{64}$"}
+    csv_axis={"type":"integer","minimum":1,"maximum":10000}
+    schemas["CsvTemporalSchema"]={
+        "type":"object","additionalProperties":False,"required":["version","sha256","cells"],
+        "description":"Version 1 date/time companion. On import the CSV hash must match the decoded text. "
+                      "Use unique, in-range coordinates without header or column-type overrides.",
+        "properties":{"version":{"type":"integer","enum":[1]},"sha256":csv_digest,
+                      "cells":{"type":"array","maxItems":10000,"items":{
+                          "type":"object","additionalProperties":False,"required":["row","col","kind"],
+                          "properties":{"row":csv_axis,"col":csv_axis,"kind":{"type":"string","enum":["date","time","datetime"]}}}}}}
+    schemas["CsvPreviewRequest"]["properties"]["temporal_schema"]={"$ref":"#/components/schemas/CsvTemporalSchema"}
+    schemas["CsvExportResult"]={
+        "type":"object","required":["state","rows","columns","csv","report","csv_sha256","temporal_sha256"],
+        "oneOf":[{"required":["temporal_schema"],"properties":{"temporal_sha256":csv_digest}},
+                 {"not":{"required":["temporal_schema"]},
+                  "properties":{"temporal_sha256":{"type":"string","nullable":True,"enum":[None]}}}],
+        "description":"Selection or visible list in output order. Check the state and both digests before saving. "
+                      "Keep the optional companion with the CSV to restore native temporal kinds at 1-based output coordinates.",
+        "properties":{
+            "state":{"type":"string","minLength":1},"rows":csv_axis,"columns":csv_axis,
+            "csv":{"type":"string","minLength":2,"description":"Exact UTF-8 CSV text with CRLF record terminators."},
+            "report":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+            "csv_sha256":{**csv_digest,"description":"SHA-256 of the exact CSV bytes without a BOM or newline conversion."},
+            "temporal_sha256":{**csv_digest,"nullable":True,"description":"Null when temporal_schema is absent. Otherwise "
+                "SHA-256 of its compact UTF-8 JSON with sorted object keys, decimal integers and no extra whitespace."},
+            "temporal_schema":{"$ref":"#/components/schemas/CsvTemporalSchema"}}}
     schemas["PreparationRequest"] = {**schemas["CsvPreviewRequest"], "required":["job_id"],
         "properties":{**schemas["CsvPreviewRequest"]["properties"],"job_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,100}$"}},
         "description":"Ephemeral, idempotent input preparation: one active job, four retained jobs, ten seconds each, five-minute retention. No mutation or chunked commit. Reuse the same ID and input after a lost acknowledgement. Apply reviewed inputs as one ordinary managed edit."}
@@ -878,6 +904,7 @@ def openapi():
                 "The source handle stays open. A copy has no operation ID. After a failed or lost response, "
                 "preserve any destination and inspect it before use or retry.")
         if path.endswith(('/workbooks/{workbook}/export/xlsx','/workbooks/{workbook}/export/ods')):response='SpreadsheetExportResult'
+        if path.endswith(('/workbooks/{workbook}/export/csv','/workbooks/{workbook}/list/export/csv')):response='CsvExportResult'
         if response:operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/'+response}}}
         if path in ('/v1/jobs/{job}/cancel', '/v1/jobs/{job}/release'):
             operation['responses']['409']['description']=(

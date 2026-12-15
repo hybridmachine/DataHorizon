@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from urllib.parse import quote
 import uuid
 
+from .csv_types import valid_csv_snapshot
 from .native_paths import check_destination, native_path
 from .publication import PublishedFileCleanupError, publish, publish_file, staged_file
 
@@ -1042,12 +1043,25 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+"/find",{"sheet":sheet,"needle":needle,"expected_state":self.state,**scope})
 
+    def _csv_snapshot(self, route, body):
+        result = self.client.request(self.base+route, body)
+        if not valid_csv_snapshot(result, self.state):
+            raise IntegrityError("CSV snapshot, date/time companion or workbook state did not match. Refresh and export again.")
+        return result
+
+    def export_csv(self, sheet="Sheet1", **rectangle):
+        """Read a checked values-only rectangle. Keep temporal_schema with the exact UTF-8 CSV when present."""
+        self._ensure_open()
+        return self._csv_snapshot("/export/csv", dict(sheet=sheet, **rectangle))
+
     def export_list(self,format="csv",sheet=None,**criteria):
         self._ensure_open()
         if format not in ("csv","xlsx","ods"):raise ValueError("Unsupported list export format")
         body={"expected_state":self.state,**criteria}
         if sheet is not None:body["sheet"]=sheet
         elif "table_id" not in criteria:body["sheet"]="Sheet1"
+        if format == "csv":
+            return self._csv_snapshot("/list/export/csv", body)
         return self.client.request(self.base+"/list/export/"+format,body)
 
     def list_values(self,sheet=None,**criteria):

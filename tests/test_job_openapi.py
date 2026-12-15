@@ -44,6 +44,22 @@ class JobOpenApiTests(unittest.TestCase):
             endpoint=self.spec['paths'][base+'/{job}/'+action]['post']
             self.assertTrue(endpoint['requestBody']['content']['application/json']['schema']['$ref'].endswith('/'+name))
 
+    def test_csv_export_responses_with_and_without_companions(self):
+        with tempfile.TemporaryDirectory() as temp, LocalService() as client, client.open(Path(temp)/"csv.dhwb",create=True) as book:
+            book.apply("edit", cells=[dict(row=1,col=1,source="2024-02-29",kind="date")])
+            for suffix,export in (("/export/csv",book.export_csv),("/list/export/csv",book.export_list)):
+                operation=self.spec["paths"]["/v1/workbooks/{workbook}"+suffix]["post"]
+                schema=operation["responses"]["200"]["content"]["application/json"]["schema"]
+                self.assertEqual(schema["$ref"],"#/components/schemas/CsvExportResult")
+                for row in (1,2):
+                    result=export(r1=row,r2=row,c2=1)
+                    self.validate("CsvExportResult",result)
+                    self.assertEqual("temporal_schema" in result,row==1)
+                    with self.assertRaises(ValidationError):
+                        self.validate("CsvExportResult",dict(result,temporal_sha256=None if row==1 else "0"*64))
+                    del result["temporal_sha256"]
+                    with self.assertRaises(ValidationError):self.validate("CsvExportResult",result)
+
     def test_edit_csv_find_and_list_examples_execute_through_rest(self):
         with tempfile.TemporaryDirectory() as temp,LocalService() as client,client.open(Path(temp)/'api.dhwb',create=True) as book:
             csv=Path(temp)/'typed.csv';csv.write_text('10\n20\n')

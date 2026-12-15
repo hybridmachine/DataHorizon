@@ -56,6 +56,20 @@ Choose **File → Export…** and pick the file type in the save dialog (Excel w
 - **Selection (CSV, XLSX, or ODS):** Exports the selected cells. A values-only CSV export stops if any selected cell has a formula error, so errors are not written out as text.
 - **Overwrite protection** covers the open workbook and its SQLite recovery files. For example, when exporting from `report.dhwb`, keep `report.dhwb-journal`, `report.dhwb-wal` and `report.dhwb-shm` free for SQLite. The app rejects these destinations even when the files are absent. The same rule applies to CLI reports and SVG output, including with `--overwrite`.
 
+### Keeping dates and times in CSV
+
+When a selection or filtered list contains native dates or times,
+DataHorizon saves a companion file beside the CSV. For example, keep
+`orders.csv` and `orders.csv.dh-types.json` together. The companion
+distinguishes a date from ordinary text that looks identical.
+Leave **Restore date/time types from the companion file** selected on
+import to restore those types. Editing the CSV can invalidate the match.
+
+Choose a new filename if the companion already exists. DataHorizon
+checks both files before saving and writes the companion first. If
+the CSV cannot be saved, the error shows the companion's location.
+Keep it separate from any older CSV and retry with a new filename.
+
 ## What Each Format Keeps
 
 | Feature | Native `.dhwb` | XLSX / ODS | CSV |

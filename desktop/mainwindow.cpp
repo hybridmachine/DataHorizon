@@ -85,6 +85,7 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include "exportwriter.h"
+#include "csvexport.h"
 #include "conversionreportview.h"
 #include "jobcloser.h"
 #include "clipboarddata.h"
@@ -122,32 +123,6 @@ QString stripMenuMnemonic(const QString &text) {
 }
 
 using ExportWriter::conflictsWithNative;
-
-bool saveCsvSnapshot(const QString &path,const QJsonObject &result,const QString &native,QString &error) {
-    const auto companion=path+".dh-types.json";
-    const auto available = [&] {
-        if (conflictsWithNative(path,native) || conflictsWithNative(companion,native)) {
-            error=ExportWriter::conflictMessage();
-            return false;
-        }
-        if (QFileInfo::exists(companion) || QFileInfo(companion).isSymLink()) {
-            error="Choose another CSV path. Its companion file already exists.";
-            return false;
-        }
-        return true;
-    };
-    if (!available()) return false;
-    const auto data=result["csv"].toString().toUtf8();QSaveFile csv(path);
-    if(!csv.open(QIODevice::WriteOnly) || csv.write(data)!=data.size()){error="CSV destination failed: "+csv.errorString();return false;}
-    if(result.contains("temporal_schema")){
-        QSaveFile types(companion);const auto metadata=QJsonDocument(result["temporal_schema"].toObject()).toJson();
-        if(!types.open(QIODevice::WriteOnly) || types.write(metadata)!=metadata.size()){error="CSV companion failed: "+types.errorString();return false;}
-        if (!available()) return false;
-        if (!types.commit()) {error="CSV companion failed: "+types.errorString();return false;}
-    }
-    if (conflictsWithNative(path,native)) {error=ExportWriter::conflictMessage();return false;}
-    if(!csv.commit()){error="CSV commit failed; any companion was preserved for inspection: "+csv.errorString();return false;}return true;
-}
 
 class ExportFileDialog : public QFileDialog {
 public:
@@ -7297,8 +7272,20 @@ void MainWindow::importFile() {
     const auto bytes=file.read(maxBytes+1);
     if (file.error()!=QFileDevice::NoError || bytes.size()>maxBytes) { issue("Import file read failed or exceeds 3 MiB."); return; }
     {
-        QJsonObject schema;QFile companion(path+".dh-types.json");
-        if(companion.exists()) {if(!companion.open(QIODevice::ReadOnly) || companion.size()>1024*1024){issue("CSV temporal companion must be readable and at most 1 MiB.");return;}QJsonParseError error;const auto doc=QJsonDocument::fromJson(companion.read(1024*1024+1),&error);if(error.error!=QJsonParseError::NoError || !doc.isObject()){issue("Invalid CSV temporal companion JSON.");return;}schema=doc.object();}
+        QJsonObject schema;
+        QFile companion(path+".dh-types.json");
+        if(companion.exists() || QFileInfo(companion).isSymLink()) {
+            constexpr int maxCompanion=1024*1024;
+            if(!QFileInfo(companion).isFile() || !companion.open(QIODevice::ReadOnly) || companion.size()>maxCompanion) {
+                issue("CSV temporal companion must be readable and at most 1 MiB."); return;
+            }
+            const auto metadata=companion.read(maxCompanion+1);
+            if(companion.error()!=QFileDevice::NoError || metadata.size()>maxCompanion) {
+                issue("CSV temporal companion read failed or exceeds 1 MiB."); return;
+            }
+            schema=QJsonDocument::fromJson(metadata).object();
+            if(schema.isEmpty()) { issue("Invalid or empty CSV temporal companion JSON."); return; }
+        }
         importCsvOptions(bytes,target,extension=="tsv"?"\t":",",schema);
     }
 }
@@ -7553,7 +7540,10 @@ void MainWindow::exportCsvTo(const QString &path, QJsonObject target) {
         if (!error.isEmpty()) { issue(error); return; }
         if (!matchesTarget(target) || result["state"]!=target["expected_state"]) { issue("Reviewed export inputs changed. Export cancelled."); return; }
         if (conflictsWithNative(path,workbookPath)) { issue(ExportWriter::conflictMessage()); return; }
-        QString failure;if(!saveCsvSnapshot(path,result,workbookPath,failure))issue(failure);
+        CsvExport::Snapshot snapshot;
+        if(!CsvExport::decode(result,snapshot)) { issue(CsvExport::invalidSnapshot()); return; }
+        QString failure;
+        if(!CsvExport::save(path,snapshot,workbookPath,failure)) issue(failure);
         else m_status->setText(result.contains("temporal_schema")?"CSV and date/time companion exported":"CSV exported • Native workbook retained");
     });
 }
@@ -9028,10 +9018,20 @@ void MainWindow::exportListTo(const QString &path,const QString &format) {
             issue(error.isEmpty()?tr("List export inputs changed. Review again."):error);
             return;
         }
+        CsvExport::Snapshot snapshot;
+        if(format=="csv" && !CsvExport::decode(result,snapshot)) {
+            setBusy(m_client->url().isEmpty());
+            issue(CsvExport::invalidSnapshot());
+            return;
+        }
         if(!reviewInlineExport(result,"list") || !current()) return;
         if(conflictsWithNative(path,native)){issue(ExportWriter::conflictMessage());return;}
-        if(format=="csv"){QString failure;if(!saveCsvSnapshot(path,result,native,failure))issue(failure);else m_status->setText("List CSV and available date/time companion exported");return;}
         QString failure;
+        if(format=="csv") {
+            if(!CsvExport::save(path,snapshot,native,failure)) issue(failure);
+            else m_status->setText(snapshot.companion.isEmpty()?"List CSV exported":"List CSV and date/time companion exported");
+            return;
+        }
         if(!ExportWriter::save(path,native,result,failure))issue(failure);
         else m_status->setText("List values exported in display order • Native workbook retained");
     });
