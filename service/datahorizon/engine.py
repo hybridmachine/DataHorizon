@@ -5297,16 +5297,19 @@ class Workbook(CellReader):
     def snapshot(self, path, *, cancel_event=None):
         with self.lock:
             deadline = time.monotonic()+SNAPSHOT_SECONDS
+            def progress(*_):
+                require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
+                require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; preserve any destination for inspection")
+
             self.verify_file()
             destination = Path(path).expanduser().resolve()
             require(destination != self.path, "SAME_FILE", "Choose a different path")
+            progress()
             identity = _reserve_destination(destination)
             target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)
             try:
                 _verify_destination(destination,identity)
-                def progress(*_):
-                    require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
-                    require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; the destination is preserved for inspection")
+                progress()
                 self.db.backup(target,pages=256,progress=progress,sleep=0.01)
                 _verify_destination(destination,identity)
                 with sql_deadline(target,deadline,cancel_event=cancel_event):
@@ -5316,6 +5319,7 @@ class Workbook(CellReader):
                 _verify_destination(destination,identity)
             finally:
                 target.close()
+            progress()
             return {"path": str(destination), "outcome": "committed"}
 
     def csv_export(self, sheet, args, *, cancel_event=None):

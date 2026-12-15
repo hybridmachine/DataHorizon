@@ -15,7 +15,7 @@ INSPECTION_BYTES = 8*1024*1024
 INSPECTION_SAMPLES = 100
 
 
-def inspect_inputs(book):
+def inspect_inputs(book, *, cancel_event=None):
     """Check stored inputs without evaluating them. A formula the calculator can evaluate is valid; one it cannot, but
     whose references the lenient scanner reads (as imports store by design), and a cell of kind unmaintained are valid
     inputs counted under unevaluable_formulas and unmaintained_formulas; a formula source that cannot even be scanned
@@ -30,8 +30,12 @@ def inspect_inputs(book):
     def counted(key,location,**detail):
         found=result[key]; found["count"]+=1
         if len(found["samples"])<INSPECTION_SAMPLES: found["samples"].append({**location,**detail})
+    def checkpoint():
+        require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Inspection cancelled", 409)
+        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
     with book.lock:
         deadline=time.monotonic()+5
+        checkpoint()
         book.refresh(deadline=deadline)
         book.db.execute("BEGIN")
         result["state"]=book.state()
@@ -39,7 +43,7 @@ def inspect_inputs(book):
         try:
             book.refresh(deadline=deadline)
             result["state"]=book.state()
-            with sql_deadline(book.db,deadline):
+            with sql_deadline(book.db,deadline,cancel_event=cancel_event):
                 format_version=book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
                 # Stored formulas name sheets by identity; either spelling is a sheet of this workbook.
                 sheet_catalog=list(book.db.execute("SELECT id,name FROM sheets"))
@@ -63,7 +67,7 @@ def inspect_inputs(book):
                 for sheet_id,name,row,col,source,kind,style in rows:
                     if result["checked_cells"]>=INSPECTION_CELLS:
                         result.update(complete=False,stop_reason="cell_limit"); break
-                    require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                    checkpoint()
                     size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (source,kind,style))
                     if result["checked_bytes"]+size>INSPECTION_BYTES:
                         result.update(complete=False,stop_reason="byte_limit"); break
@@ -105,7 +109,7 @@ def inspect_inputs(book):
                     for name,row,col,att_kind,payload in att_rows:
                         if result["checked_cells"]+result["checked_attachments"]>=INSPECTION_CELLS:
                             result.update(complete=False,stop_reason="cell_limit"); break
-                        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                        checkpoint()
                         size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (att_kind,payload))
                         if result["checked_bytes"]+size>INSPECTION_BYTES:
                             result.update(complete=False,stop_reason="byte_limit"); break
@@ -132,7 +136,7 @@ def inspect_inputs(book):
                         (validations.NAMESPACE,cf.NAMESPACE,fixed_arrays.NAMESPACE),
                     )
                     for name,obj_id,payload,namespace in val_rows:
-                        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                        checkpoint()
                         size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (obj_id,payload))
                         if result["checked_bytes"]+size>INSPECTION_BYTES:
                             result.update(complete=False,stop_reason="byte_limit"); break
@@ -176,12 +180,13 @@ def inspect_inputs(book):
     return result
 
 
-def inspect_native(path):
-    book=Workbook(path,readonly=True,store=False)
+def inspect_native(path, *, cancel_event=None):
+    book=Workbook(path,readonly=True,store=False,cancel_event=cancel_event)
     try:
         # Tie the input scan to the state whose opening integrity checks passed.
         initial_state=book.state()
-        inputs=inspect_inputs(book)
+        inputs=inspect_inputs(book,cancel_event=cancel_event)
+        require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Inspection cancelled", 409)
         result=book.info()
         # Metadata cannot silently be presented as belonging to a newer state.
         require(result["state"]==inputs["state"]==initial_state,"STALE_STATE","Workbook changed during inspection; inspect again",409)

@@ -909,7 +909,8 @@ class Service(ThreadingHTTPServer):
         self._structure_results = {}
         self._path_locks, self._opening = {}, set()
         self._reserved_handles = 0
-        self._stopping = False
+        self._stop_event = threading.Event()
+        self._inspections = 0
         self._inflight_cond = threading.Condition(self.registry_lock)
         self._book_inflight = {}
         self._book_cancel = {}
@@ -976,10 +977,14 @@ class Service(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         self.server_name, self.server_port = "localhost", self.server_address[1]
 
+    @property
+    def _stopping(self):
+        return self._stop_event.is_set()
+
     def server_close(self):
         super().server_close()
         with self.registry_lock:
-            self._stopping = True
+            self._stop_event.set()
             operations = list(self.active_operations.values())
             workers = [entry["thread"] for entry in self._structure_workers.values()]
             books = set(self.workbooks.values())
@@ -993,11 +998,10 @@ class Service(ThreadingHTTPServer):
         for worker in workers:
             worker.join()
         self.jobs.close()
-        # HTTP handlers are daemon threads. A first open can already own a
-        # database, private calculation store and worker without appearing
-        # in workbooks. Wait until each rejected lease has finished cleanup.
+        # Neither unpublished opens nor read-only recovery inspections appear
+        # in workbooks. Their daemon handlers must release resources first.
         with self._inflight_cond:
-            self._inflight_cond.wait_for(lambda: self._reserved_handles == 0)
+            self._inflight_cond.wait_for(lambda: not self._reserved_handles and not self._inspections)
         self.staging.close()
         for book in books:
             with self._path_access(book.path):
@@ -1053,6 +1057,30 @@ class Service(ThreadingHTTPServer):
                 entry[1] -= 1
                 if not entry[1]:
                     self._path_locks.pop(path)
+
+    def _inspect(self, path):
+        # Count the request before waiting on another reader of the same path.
+        # Inspections never consume a handle or start a calculation worker.
+        with self.registry_lock:
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            self._inspections += 1
+        try:
+            with self._path_access(path):
+                require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+                try:
+                    result = inspect_native(path, cancel_event=self._stop_event)
+                except EngineError as error:
+                    if error.body["code"] == "CANCELLED" and self._stopping:
+                        raise EngineError("SERVICE_STOPPING", "Service is stopping", 503) from error
+                    raise
+            with self.registry_lock:
+                require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+                return result
+        finally:
+            with self._inflight_cond:
+                self._inspections -= 1
+                if self._stopping and not self._inspections:
+                    self._inflight_cond.notify_all()
 
     def _open(self, body):
         require(isinstance(body.get("path"), str) and bool(body["path"]), "INVALID_PATH", "A server-local workbook path is required")
@@ -1391,8 +1419,7 @@ class Service(ThreadingHTTPServer):
             return self._open(body)
         if method == "POST" and path == "/v1/recovery/inspect":
             require(isinstance(body.get("path"),str) and bool(body["path"]),"INVALID_PATH","Native file path is required")
-            with self._path_access(Path(body["path"]).expanduser().resolve()):
-                return inspect_native(body["path"])
+            return self._inspect(Path(body["path"]).expanduser().resolve())
         if method == "POST" and path == "/v1/import/csv/preview":
             return preview_csv(body)
         if method == "POST" and path == "/v1/import/csv/jobs":
@@ -1983,10 +2010,13 @@ class Service(ThreadingHTTPServer):
             return self._structure_status(book, unquote(suffix[1]))
         if method == "POST" and suffix == ["snapshot"]:
             require(isinstance(body.get("path"), str), "INVALID_PATH", "Snapshot path is required")
-            try: return book.snapshot(body["path"])
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            try: return book.snapshot(body["path"], cancel_event=self._stop_event)
             except (EngineError,OSError,sqlite3.Error) as error:
                 if not isinstance(error,EngineError):
                     error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
+                elif error.body["code"] == "CANCELLED" and self._stopping:
+                    error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
                 error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=True)
                 raise error
         if method == "POST" and len(suffix) == 3 and suffix[0] == "export" and suffix[1] in LARGE_FORMATS and suffix[2] == "jobs":

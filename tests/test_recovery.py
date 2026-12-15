@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -292,7 +293,7 @@ os._exit(74)
             with patch("datahorizon.recovery.INSPECTION_BYTES",1): result=inspect_inputs(book)
             self.assertFalse(result["complete"]); self.assertEqual(result["stop_reason"],"byte_limit")
             @contextmanager
-            def expired(*args):
+            def expired(*args, **kwargs):
                 raise EngineError("TIMEOUT","injected")
                 yield
             with patch("datahorizon.recovery.sql_deadline",expired): result=inspect_inputs(book)
@@ -300,14 +301,46 @@ os._exit(74)
             self.assertFalse(book.db.in_transaction); self.assertEqual(book.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH),old)
             edit(book,"still writable","after-inspect")
 
+    def test_cancelled_inspection_stops_between_cells_and_restores_limits(self):
+        from datahorizon import recovery
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"inspect.dhwb", create=True)) as book:
+            book.mutate(dict(action="edit", operation_id="seed", expected_state=book.state(),
+                             cells=[dict(row=r, col=1, source="7") for r in range(1, 5)]))
+            limit = book.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+            cancel = threading.Event()
+            typed = recovery.typed
+
+            def cancel_after_first(item):
+                cancel.set()
+                return typed(item)
+
+            with patch.object(recovery, "typed", side_effect=cancel_after_first) as checked:
+                with self.assertRaises(EngineError) as failure:
+                    recovery.inspect_inputs(book, cancel_event=cancel)
+                self.assertEqual(failure.exception.body["code"], "CANCELLED")
+                self.assertEqual(checked.call_count, 1)
+            self.assertFalse(book.db.in_transaction)
+            self.assertEqual(book.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), limit)
+            self.assertTrue(recovery.inspect_inputs(book)["inputs_valid"])
+
+    def test_snapshot_cancelled_before_admission_creates_no_destination(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"source.dhwb", create=True)) as book:
+            target = Path(temp)/"cancelled.dhwb"
+            cancel = threading.Event()
+            cancel.set()
+            with self.assertRaises(EngineError) as failure:
+                book.snapshot(target, cancel_event=cancel)
+            self.assertEqual(failure.exception.body["code"], "CANCELLED")
+            self.assertFalse(target.exists())
+
     def test_external_commit_between_input_scan_and_metadata_requires_new_inspection(self):
         import datahorizon.recovery as recovery
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"source.dhwb"
             with closing(Workbook(path,create=True)) as book: edit(book,"old")
             scan=recovery.inspect_inputs
-            def change_after_scan(book):
-                result=scan(book)
+            def change_after_scan(book, **kwargs):
+                result=scan(book, **kwargs)
                 with closing(sqlite3.connect(path)) as db,db: db.execute("UPDATE cells SET source='external'")
                 return result
             with patch("datahorizon.recovery.inspect_inputs",side_effect=change_after_scan),self.assertRaises(EngineError) as failure:

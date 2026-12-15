@@ -88,11 +88,15 @@ flags extended cell styles stored under a pre-v11 format. Both checks
 preserve the original inputs. The [focused run](evidence/staging-sort-verification.txt)
 passed all 184 tests.
 
-**Next check** — Drain read-only recovery inspections during service
-shutdown. A local probe paused after opening a workbook without a
-registered handle. Shutdown returned before SQLite closed and the
-inspection then returned success. Cover the in-flight and queued
-cases, clean up on failure and keep inspection free of hook activation.
+Shutdown now [drains recovery inspections](initial-contracts.md#persistence-and-outcomes)
+including requests waiting for the same path. Interrupted native copies
+preserve any destination for inspection. The [verification record](evidence/service-open-shutdown-verification.txt)
+covers 231 service tests, five lifecycle repetitions, Python 3.12 and
+Qt at two offscreen scales. Filesystem waits remain cooperative.
+
+**Next check** — Bring native snapshots to the managed CLI and SDK.
+Distinguish a confirmed copy from an interrupted or unacknowledged
+request. Keep existing files untouched and verify recovery on the copy.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

@@ -72,3 +72,45 @@ covers the two lifecycle changes separately from the broader suite
 that was already running before these changes. It includes concurrent
 open capacity and shared engines, cancellation during reads and writes,
 HTTP admission, staging cleanup and service interruption.
+
+December 15, 2026 · M6 inspections and native copies
+
+The original in-process probe is recorded in staging-sort-verification.txt.
+Two new HTTP lifecycle regressions failed on 6ef36f6. Shutdown returned
+with a reader still open and a same-path waiter queued. Dispatch also
+accepted a new inspection after close. Two more cases showed that an
+already-cancelled snapshot created its target and an HTTP copy paused
+during validation reported success after shutdown started.
+
+The service now accounts for inspection requests separately from handles.
+An active scan and a same-path waiter both return HTTP 503 SERVICE_STOPPING.
+Only one reader opens in this test. Shutdown waits for that connection and
+the path lock to be released. An injected failure allows a later inspection
+to succeed. Cancellation between cells stops before the second input and
+restores the SQLite record limit and transaction state. The snapshot tests
+check that cancellation before reservation creates nothing and cancellation
+after backup leaves a destination for inspection, with copy_outcome=incomplete.
+Blocking OS calls can still delay shutdown. The test waits for resource
+cleanup, not delivery of the final HTTP response.
+
+Local macOS arm64, PYTHONPATH=service:tests, NO_PROXY=127.0.0.1,localhost
+Python 3.14.10, 231 passed in 24.935 seconds.
+python3.14 -m unittest test_service_open_lifecycle test_recovery test_failure_recovery_clients test_service test_operation_jobs test_calculation_jobs test_calculation_consumers test_fixed_array_catalog test_error_literals test_data_validation test_conditional_formats test_cell_attachments test_formula_reach_interchange test_number_format_engine
+
+A ResourceWarning during this run was traced with -X tracemalloc=6
+and -W always::ResourceWarning. All 146 tracing checks passed, but
+three sqlite3.connect calls in test_number_format_engine.py used only
+the transaction context manager. Explicit closing fixed those fixtures.
+The repeat on test_number_format_engine test_service_open_lifecycle
+test_recovery passed 38 tests in 5.810 seconds with no warnings. Five
+repetitions of test_service_open_lifecycle passed 45 tests in 3.523 s.
+
+Python 3.12.16, 43 passed in 3.704 seconds.
+python3.12 -W error::UserWarning -m unittest test_service_open_lifecycle test_recovery test_failure_recovery_clients test_number_format_engine
+
+Qt offscreen, scales 1 and 2, eight passes at each scale including setup
+and teardown. Used a temporary view-state file.
+build/desktop_tests nativeInspectionPreservesTheOpenWorkbookAndEditorDraft \
+  backgroundCalculationReportsSnapshotWithoutEdits \
+  cancellingABackgroundCalculationBeforeItIsAdmittedShowsNoSnapshot \
+  exportWriterRejectsNativeAliasesAndInvalidSnapshots windowsRecoveryPathsAreRecognized

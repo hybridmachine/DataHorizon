@@ -56,6 +56,16 @@ registry lock while waiting. A slow filesystem can still delay shutdown.
 The wait covers resource cleanup and cannot guarantee delivery of the
 final HTTP response to a disconnected client.
 
+Recovery inspection uses a private read-only connection without a
+registered workbook handle. Shutdown stops accepting inspections and
+waits for admitted readers, including requests queued on a workbook
+path. A queued inspection cannot open the file once shutdown starts.
+An interrupted scan returns HTTP 503 `SERVICE_STOPPING` after releasing
+the connection. Native copies also check for shutdown before reserving
+a destination, during backup and through validation. An interrupted
+copy may have a complete SQLite image, but the client must inspect it
+before use. The service leaves the destination in place.
+
 When the HTTP writer reports failure sending a successful `POST /v1/open`
 response, the service releases just the new handle through its normal
 close path. An earlier handle on the same workbook remains valid. A

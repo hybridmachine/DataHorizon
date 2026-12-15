@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "service"))
@@ -336,7 +337,7 @@ class NumberFormatEngineTests(unittest.TestCase):
             book.close()
 
         # Downgrading format_version to 11 while sheet_styles holds a v12 custom format must reject on open.
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             conn.execute("UPDATE dh_meta SET format_version=11")
             conn.commit()
         with self.assertRaises(EngineError) as ctx:
@@ -344,7 +345,7 @@ class NumberFormatEngineTests(unittest.TestCase):
         self.assertEqual(ctx.exception.body["code"], "INVALID_FORMAT")
 
         # Restore v12, then corrupt a cell's style JSON with missing number_format -> recovery inspect flags issue.
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             conn.execute("UPDATE dh_meta SET format_version=12")
             sid = conn.execute("SELECT id FROM sheets LIMIT 1").fetchone()[0]
             conn.execute(
@@ -408,7 +409,7 @@ class NumberFormatEngineTests(unittest.TestCase):
             book.close()
 
         # Cell-only v12 file downgraded to v11 (no sheet_styles) must reject on open!
-        with sqlite3.connect(self.path) as conn:
+        with closing(sqlite3.connect(self.path)) as conn:
             conn.execute("UPDATE dh_meta SET format_version=11")
             conn.commit()
         with self.assertRaises(EngineError) as ctx:
