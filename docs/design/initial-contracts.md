@@ -389,6 +389,17 @@ under `report_error`. Both exit 1. A later failure such as releasing
 a query returns `EXPORT_FOLLOWUP_FAILED` and preserves the original
 cause. An import report still precedes confirmation and Apply.
 
+The Python writers stage bytes in a temporary sibling, flush them and
+check the file identity before publishing. Replacement consumes the
+temporary name. A successful no-clobber link publishes the file before
+cleanup. Cleanup verifies identity before attempting to remove that
+link. A failed unlink raises `PublishedFileCleanupError` with the file
+receipt and temporary path. A cleanup failure before publication keeps
+the original exception and adds `cleanup_errors`. These checks have
+the same concurrent directory change limitation described above.
+Downloads, reports and SVG outputs retain an overwritten file's
+ordinary permission bits only.
+
 M1 reference hardware is the available Apple Silicon macOS host, SSD, at least
 8 GiB RAM; record actual OS/CPU in evidence. Target warm p95 viewport and distant
 jump <150 ms, edit acknowledgement without a worker <100 ms, with worker <500

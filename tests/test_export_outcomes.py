@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -131,3 +132,45 @@ class ExportOutcomeTests(unittest.TestCase):
         self.assertEqual(error["outcome"], "rejected")
         self.assertNotIn("receipt", error)
         self.assertFalse(output.exists())
+
+    def test_report_link_cleanup_distinguishes_export_and_import(self):
+        unlink = os.unlink
+        def deny_report_cleanup(path, **kwargs):
+            if Path(path).name.startswith(".datahorizon-write-"):
+                raise PermissionError("injected")
+            return unlink(path, **kwargs)
+        output = self.root / "written.xlsx"
+        for command in ("export-spreadsheet", "import-spreadsheet"):
+            report = self.root / (command + ".json")
+            argv = ["datahorizon.cli", str(self.source), command, str(output), "--report-json", str(report)]
+            if command == "import-spreadsheet":
+                argv.extend(["--yes", "--add-sheets"])
+            stderr = StringIO()
+            with patch.object(sys, "argv", argv), patch("os.unlink", side_effect=deny_report_cleanup), \
+                    redirect_stdout(StringIO()), redirect_stderr(stderr), self.assertRaises(SystemExit) as status:
+                cli.main()
+            self.assertEqual(status.exception.code, 1)
+            error = json.loads(stderr.getvalue())
+            self.assertEqual(error["code"], "CLEANUP_FAILED")
+            if command == "export-spreadsheet":
+                self.check_file(error, output)
+                self.assertEqual(error["receipt"]["report_path"], str(report))
+                detail = error["cause"]
+            else:
+                self.assertEqual(error["outcome"], "rejected")
+                detail = error["report"]
+            self.check_file(detail, report)
+            self.assertTrue(report.samefile(detail["temporary_path"]))
+        with LocalService() as client, client.open(self.source) as book:
+            self.assertEqual(len(book.info["sheets"]), 1)
+
+    def test_download_cleanup_failure_retains_verified_digest_and_state(self):
+        output = self.root / "download.xlsx"
+        with LocalService() as client, client.open(self.source) as book:
+            with patch("os.unlink", side_effect=PermissionError("injected")), self.assertRaises(OSError) as failure:
+                book.export_spreadsheet_file(output)
+            error = failure.exception.body
+            self.check_file(error, output)
+            self.assertEqual(error["receipt"]["state"], book.state)
+            self.assertEqual(error["receipt"]["sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
+            self.assertTrue(output.samefile(error["temporary_path"]))

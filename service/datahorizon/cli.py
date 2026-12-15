@@ -17,6 +17,7 @@ from urllib.parse import quote
 from .client import APIError, Client, LocalService, report_scope_lines, write_file
 from .conversion_report import place
 from .native_paths import conflicts_with_native
+from .publication import PublishedFileCleanupError
 from .formula import FormulaError, coordinates
 
 
@@ -95,7 +96,7 @@ def emit_result(output, result, command, cleanup=None, *, published=None, report
     if report_error is not None:
         diagnostic = dict(report_error, outcome="committed", path=published["path"], receipt=published)
         if cleanup is not None:
-            diagnostic["cleanup_errors"] = [cleanup]
+            diagnostic.setdefault("cleanup_errors", []).append(cleanup)
         try: print(json_text(diagnostic), file=sys.stderr, flush=True)
         except OSError: pass
         raise SystemExit(1)
@@ -1281,9 +1282,15 @@ def main():
                             try:
                                 write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),
                                              args.overwrite, native_workbook=book.info["path"], export_destination=args.destination)
+                            except PublishedFileCleanupError as error:
+                                published["report_path"] = error.body["path"]
+                                report_error = dict(code="CLEANUP_FAILED", phase="cleanup", message=str(error),
+                                                    report_path=error.body["path"], cause=error.body)
                             except (OSError, ValueError, RuntimeError) as error:
                                 report_error = dict(code="EXPORT_REPORT_FAILED", phase="report",
                                                     report_path=args.report_json, message=str(error))
+                                if getattr(error, "cleanup_errors", None):
+                                    report_error["cleanup_errors"] = error.cleanup_errors
                             else:
                                 published["report_path"] = str(Path(args.report_json).expanduser().absolute())
                         output = report_text(written) + "\n" + terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)")
@@ -1344,7 +1351,11 @@ def main():
         code = "INVALID_ADDRESS" if isinstance(error, FormulaError) else "READ_ONLY" if getattr(error,"sqlite_errorcode",None)==sqlite3.SQLITE_READONLY else "CLIENT_ERROR"
         fallback = {"code": code, "message": str(error), "outcome": "rejected"}
         body=dict(getattr(error, "body", fallback))
-        if published is not None:
+        if isinstance(error, PublishedFileCleanupError) and args.command == "import-spreadsheet":
+            # Only the preview report reached disk. Apply was never called.
+            body = dict(code="CLEANUP_FAILED", phase="cleanup", outcome="rejected",
+                        message="Import stopped before Apply. " + str(error), report=body)
+        elif published is not None:
             # A later failure, e.g. releasing a query job, cannot undo the file.
             body = dict(code="EXPORT_FOLLOWUP_FAILED", phase="after_export", message=str(error),
                         outcome="committed", path=published["path"], receipt=published, cause=body)

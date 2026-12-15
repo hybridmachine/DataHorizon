@@ -6,7 +6,8 @@ A `VALIDATION_FAILED` response (HTTP 422) rolls back the whole operation. Inspec
 
 ## The Error Envelope
 
-Every error has the same core fields:
+Service errors use these core fields. Client-side diagnostics can
+include a separate file receipt or cleanup details.
 
 ```json
 {"code": "STALE_STATE", "message": "Workbook changed. Refresh before …", "outcome": "rejected"}
@@ -24,7 +25,8 @@ Every error has the same core fields:
 
 - **`rejected`**: the request was refused before anything changed.
 - **`rolled_back`**: a write started, failed, and was undone completely. The failure is stored as the receipt for its `operation_id`.
-- **`unknown`**: DataHorizon cannot confirm whether the write committed. Look up the `operation_id` (CLI `outcome`, SDK `book.outcome()`, desktop **Edit → Reconcile unknown operation**) before retrying. See [Recovery, Receipts & Reliability](@root/guide/interop/recovery-and-reliability.html).
+- **`unknown`** means DataHorizon cannot confirm whether the write committed. Look up the `operation_id` (CLI `outcome`, SDK `book.outcome()`, desktop **Edit → Reconcile unknown operation**) before retrying. For a native snapshot, inspect the destination instead. See [Recovery, Receipts & Reliability](@root/guide/interop/recovery-and-reliability.html).
+- **`committed`** in a client diagnostic means the write succeeded before a later step failed. Check the receipt before repeating the command.
 
 Any error from a submitted write, including validation failures such as `STALE_STATE` or `INVALID_INPUT`, is stored as that `operation_id`'s receipt with outcome `rolled_back`: the write started, failed, and nothing changed. `rejected` is used for reads and for requests refused before an operation starts, such as handle, authentication, and request-size errors, `LARGE_STRUCTURE_CONFIRMATION_REQUIRED`, and stale state in calculation or chart jobs. The tables below show the usual outcome.
 
@@ -68,6 +70,7 @@ Any error from a submitted write, including validation failures such as `STALE_S
 | `CANCELLED` | 409 | rejected or rolled_back | The operation or job was cancelled. | Check the outcome, then retry if needed. |
 | `TIMEOUT` | 400, 408, or 409 | rejected or rolled_back | The operation ran past its time budget, for example **Save a copy** taking more than 5 seconds. | Retry with less work, or use a background job. For a large workbook, copy the closed file with your file manager. |
 | `SNAPSHOT_FAILED` | 409 | rejected | Save a copy could not write the copy, for example because the destination already exists. | Choose a new path. Inspect any partial destination file. |
+| `SQLITE_FILE_CONFLICT` | 409 | rejected | The new file name conflicts with a database, journal, WAL or shared-memory file. | Keep the files together and choose another name. |
 | `OPERATION_FAILED` | 409 | rolled_back | The write failed while running. | Read `message`, fix the cause, and retry. |
 
 ## Python Code and Rules
@@ -112,7 +115,7 @@ Errors from `ctx` calls inside a macro or rule don't reach the caller under thei
 
 ## CLI-Only Codes
 
-The CLI adds these codes for problems it detects itself. See [Exit Codes](@root/guide/interop/cli-guide.html#exit-codes).
+The CLI adds these diagnostics for local problems. The SDK also reports some of them as exceptions. See [Exit Codes](@root/guide/interop/cli-guide.html#exit-codes).
 
 | Code | Exit code | Cause | What to do |
 | --- | --- | --- | --- |
@@ -121,5 +124,8 @@ The CLI adds these codes for problems it detects itself. See [Exit Codes](@root/
 | `CLIENT_ERROR` | 1 | A local error, for example a missing source file, invalid JSON on stdin, a missing `DATAHORIZON_TOKEN` with `--url`, or a service that failed to start. | Read `message`. |
 | `INVALID_ADDRESS` | 1 | A cell address such as ZZZ0 is not valid A1 notation. | Correct the address. |
 | `UNSUPPORTED_DIRECT_SQL` | 1 | `direct-sql` was given a transaction, savepoint, PRAGMA, ATTACH, or DETACH statement. | Use the `sqlite3` shell or Python's `sqlite3` module. |
-| `CLEANUP_FAILED` | 0 | The command succeeded, but stopping its private service failed. The result is still on `stdout`. | Usually nothing; the diagnostic keeps the `operation_id`. |
-| `OUTPUT_FAILED` | 1 | The result could not be written to `stdout`, for example because a pipe closed. | Look up the `operation_id` if one is included. |
+| `CLEANUP_FAILED` | 0 or 1 | A service close failed after success (0), or removing a temporary export or report link failed (1). | Inspect the receipt and temporary path. An import can stop before Apply with a committed preview report. |
+| `OUTPUT_FAILED` | 1 | The result could not be written to `stdout`, for example because a pipe closed. | Check the file receipt or look up the `operation_id` if one is included. |
+| `EXPORT_REPORT_FAILED` | 1 | The spreadsheet reached disk but its JSON report could not be confirmed. | Check the file receipt and inspect `report_path`. |
+| `EXPORT_FOLLOWUP_FAILED` | 1 | A later step such as releasing a query job failed after publication. | Check the file receipt and `cause`. |
+| `SNAPSHOT_OUTCOME_UNKNOWN` | 1 | The native copy acknowledgement was lost or invalid. | Inspect the destination and verify the expected data. |

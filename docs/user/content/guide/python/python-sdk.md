@@ -65,6 +65,14 @@ ID. If the SDK raises `SnapshotOutcomeUnknown`, preserve the file and use
 checks storage and a bounded set of inputs. Verify that the copy contains
 the expected data before relying on it.
 
+For spreadsheet, table and query exports to a local file, catch
+`PublishedFileCleanupError` from `datahorizon.client` before a general
+`OSError`. The export reached its destination but removing its temporary
+link failed. Check `error.body["receipt"]` for the path and byte count
+and `error.body["temporary_path"]` for the leftover name. Verify both
+files before deciding what to keep. A report or export file has no
+workbook operation ID.
+
 ## `WorkbookClient` and `Client` Methods
 
 Read methods return the service's JSON as Python dictionaries. Write methods return a receipt with `outcome` and `operation_id`. The [Python SDK reference](@root/reference/python-sdk-reference.html) lists every method with its signature.

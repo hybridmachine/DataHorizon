@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run against only the relocated installed SDK/service, from a neutral directory."""
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -35,5 +36,16 @@ with tempfile.TemporaryDirectory() as temp,LocalService() as client,client.open(
         assert restored.copy_records("Rows")["rows"][0][1]["value"] == 20
         child = restored.read(r1=3, c1=3, r2=3, c2=3)
         assert child["fixed_arrays"] == [[1, 3, 3, 3]] and child["cells"][0]["value"] == 3
+        journal = backup.with_name(backup.name + "-journal")
+        try:
+            restored.export_spreadsheet_file(journal, format="xlsx", overwrite=True)
+        except ValueError as error:
+            assert "recovery files" in str(error)
+        else:
+            raise AssertionError("Installed SDK accepted a SQLite recovery destination")
+        assert not journal.exists()
+        output = backup.with_suffix(".xlsx")
+        written = restored.export_spreadsheet_file(output)
+        assert written["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert book.read(r1=1, c1=2, r2=1, c2=2)["cells"][0]["value"] == 42
-print("Installed SDK and service passed calculation, records, conversion, jobs and v17 native copy recovery")
+print("Installed SDK and service passed calculation, records, conversion, jobs, v17 recovery and protected export")

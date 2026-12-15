@@ -137,9 +137,21 @@ Closing the output pipe previously caused exit 120 and reported a
 rejected export even with a complete file. All seven new tests passed
 and Python 3.12 passed 68 checks.
 
-**Next check** — Check a failed unlink after a successful no-clobber
-link and another process reusing an export temporary name. Both probes
-exposed gaps in the Python file writers.
+The Python writers now verify temporary file ownership before publishing
+and cleaning up. They preserve a confirmed receipt if removal of a
+temporary hard link fails. A reused name after replacement stays intact.
+The [relocated app](evidence/export-destinations-installed.json) checked
+XLSX and ODS digests and a failed report on macOS. Python 3.14 discovery
+ran 3,117 tests with 44 skips and no failures. All 15 other CTest targets
+passed, including 682 Qt checks. Python 3.12 passed 99 focused tests
+and all eight optional XLSX reader checks.
+
+**Next check** — Protect a staged workbook import throughout Apply.
+The [concurrent request probe](evidence/export-destinations-verification.txt)
+showed expiry, release and preparation cancellation each removed the
+stage after operation admission. The write rolled back safely with
+`JOB_NOT_FOUND`. Check cancellation by operation ID, shutdown,
+retention sweeps and receipt replay with a reused stage ID.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

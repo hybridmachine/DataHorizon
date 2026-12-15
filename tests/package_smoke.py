@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify a relocated installation from a neutral directory, without developer overrides."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,17 @@ def smoke(prefix):
                 or run_cli(cli_book, 'read', 'A1')['cells'][0]['value'] != 8):
             raise RuntimeError('Installed CLI did not preserve independent workbook results')
 
+        output = Path(temp)/"export.ods"
+        report = Path(temp)/"missing"/"report.json"
+        failed_report = subprocess.run([*cli_command, cli_copy, "export-spreadsheet", str(output),
+                                        "--report-json", str(report)], cwd=temp, env=environment,
+                                       capture_output=True, text=True, timeout=30)
+        diagnostic = json.loads(failed_report.stderr)
+        if (failed_report.returncode != 1 or diagnostic["code"] != "EXPORT_REPORT_FAILED"
+                or diagnostic["outcome"] != "committed" or diagnostic["path"] != str(output)
+                or report.exists() or diagnostic["receipt"]["sha256"] != hashlib.sha256(output.read_bytes()).hexdigest()):
+            raise RuntimeError("Installed CLI lost the completed export after a report failure")
+
         # A broken override must fail before the smoke timeout, even when the
         # installed app includes a working runtime. Keep the chosen path private.
         bad_python = str(Path(temp)/'missing-private-interpreter')
@@ -74,6 +86,7 @@ def smoke(prefix):
             raise RuntimeError("Missing installed launcher did not fail explicitly; development fallback may be masking an incomplete package")
     return {"platform":platform.system(),"relocated_managed_edit_calculation":True,"temporal_types_and_ten_functions":True,"m3_m5_installed_sdk_service":True,"developer_overrides_removed":True,
             "native_snapshot_recovery":True,"cli_snapshot_recovery":True,
+            "sdk_protected_export":True,"cli_export_report_failure":True,
             "missing_interpreter_fails_explicitly":True,
             "missing_service_fails_explicitly":True,"python_bundled":bundled,"developer_path_removed":bundled,
             "runtime_dependency":"Bundled checksum-pinned CPython" if bundled else "Separately installed Python",

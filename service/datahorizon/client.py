@@ -11,7 +11,6 @@ from pathlib import Path
 import queue
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from urllib.error import HTTPError
@@ -20,6 +19,7 @@ from urllib.parse import quote
 import uuid
 
 from .native_paths import check_destination, native_path
+from .publication import PublishedFileCleanupError, publish, publish_file, staged_file
 
 
 class APIError(Exception):
@@ -122,40 +122,14 @@ def spreadsheet_format(path):
     return suffix[1:]
 
 
-def _new_file_mode():
-    mask = os.umask(0o022); os.umask(mask)
-    return 0o666 & ~mask
-
-
-def publish_file(temporary, target, overwrite):
-    """Move a complete temporary sibling file into place: replacing (keeping the existing file's permissions) only when
-    overwrite, otherwise with an atomic no-clobber link. The temporary file is left for the caller to remove."""
-    target = Path(target)
-    try: mode = os.stat(target).st_mode & 0o7777 if overwrite else None
-    except FileNotFoundError: mode = None
-    os.chmod(temporary, _new_file_mode() if mode is None else mode)
-    if overwrite: os.replace(temporary, target)
-    else:
-        # Atomic no-clobber publication; a concurrent creator wins safely.
-        try: os.link(temporary, target)
-        except FileExistsError: raise FileExistsError(f"Destination {target} exists; explicitly enable overwrite") from None
-        os.unlink(temporary)
-
-
 def write_file(path, data, *, overwrite=False, before_publish=None):
-    """Write bytes to `path` through a temporary sibling, published as publish_file does."""
+    """Write bytes through a temporary sibling and recheck before publishing."""
     target = Path(path).expanduser().absolute()
     check_destination(target, overwrite)
-    descriptor, temporary = tempfile.mkstemp(prefix=".datahorizon-write-", dir=target.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(data); output.flush(); os.fsync(output.fileno())
-        if before_publish is not None:
-            before_publish()
-        publish_file(temporary, target, overwrite)
-    finally:
-        try: os.unlink(temporary)
-        except FileNotFoundError: pass
+    receipt = dict(path=str(target), bytes=len(data))
+    with staged_file(target, ".datahorizon-write-", receipt, overwrite=overwrite,
+                     before_publish=before_publish, ordinary_mode=True) as output:
+        output.write(data)
 
 
 class _HashingReader:
@@ -319,24 +293,20 @@ class Client:
         check_destination(target, overwrite, native)
         request = Request(self.url + "/v1/exports/" + quote(export_id, safe=""), method="GET",
                           headers={"Authorization": "Bearer " + self.token})
-        descriptor, temporary = tempfile.mkstemp(prefix=".datahorizon-download-", dir=target.parent)
-        try:
+        receipt = {"path": str(target)}
+        with staged_file(target, ".datahorizon-download-", receipt, overwrite=overwrite, ordinary_mode=True,
+                         before_publish=lambda: check_destination(target, overwrite, native)) as output:
             digest, written = hashlib.sha256(), 0
-            with os.fdopen(descriptor, "wb") as output, self._open(request, TRANSFER_SECONDS) as response:
+            with self._open(request, TRANSFER_SECONDS) as response:
                 length = response.headers.get("Content-Length")
                 while chunk := response.read(DOWNLOAD_CHUNK):
                     digest.update(chunk); output.write(chunk); written += len(chunk)
-                output.flush(); os.fsync(output.fileno())
             if length is None or not length.isdigit() or int(length) != written:
                 raise IntegrityError("The download ended before its Content-Length", export_id=export_id)
             if expected is not None and (expected.get("bytes") != written or expected.get("sha256") != digest.hexdigest()):
                 raise IntegrityError("The downloaded file does not match the export's size and SHA-256", export_id=export_id)
-            check_destination(target, overwrite, native)
-            publish_file(temporary, target, overwrite)
-            return {"path": str(target), "bytes": written, "sha256": digest.hexdigest()}
-        finally:
-            try: os.unlink(temporary)
-            except FileNotFoundError: pass
+            receipt.update(bytes=written, sha256=digest.hexdigest())
+        return receipt
 
     def release_export(self, export_id):
         return self.request("/v1/exports/" + quote(export_id, safe="") + "/release", {})
@@ -1005,7 +975,6 @@ class WorkbookClient:
         return self.client.request(self.base+'/queries/jobs/'+quote(job_id,safe='')+'/export/'+format,dict(expected_state=self.state,**scope))
 
     def publish_export(self,snapshot,path,*,overwrite=False):
-        from .publication import publish
         def current():
             self.refresh()
             if self.state!=snapshot.get('state'):raise ValueError('Stored inputs changed; review a fresh export before publication')
@@ -1068,6 +1037,9 @@ class WorkbookClient:
         result = self.client.finish_job(view, progress, "Export")
         try:
             written = self.client.download(result["export_id"], target, overwrite=overwrite, expected=result, native=self.info.get("path"))
+        except PublishedFileCleanupError as error:
+            error.body["receipt"]["state"] = result["state"]
+            raise
         finally:
             try: self.client.release_export(result["export_id"])
             except (APIError, OSError, ValueError, HTTPException): pass  # Exports expire five minutes after last use.

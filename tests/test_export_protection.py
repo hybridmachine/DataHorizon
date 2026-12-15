@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from datahorizon import cli
-from datahorizon.client import Client, LocalService
+from datahorizon.client import Client, LocalService, write_file
 from datahorizon.publication import publish
 
 
@@ -101,6 +101,78 @@ class ExportProtectionTests(unittest.TestCase):
                 self.assertTrue(target.samefile(companion))
                 self.assertEqual(companion.read_bytes(), b"shared memory")
                 self.assertEqual(list(self.root.glob(".datahorizon-*")), [])
+
+    def write(self, kind, target, overwrite=False):
+        if kind == "bounded":
+            return publish(self.snapshot, target, self.native, current=lambda: None, overwrite=overwrite)
+        if kind == "download":
+            response = BytesIO(b"export")
+            response.headers = {"Content-Length": "6"}
+            client = Client("http://127.0.0.1:1", "test")
+            with patch.object(client, "_open", return_value=nullcontext(response)):
+                return client.download("test", target, native=self.native, overwrite=overwrite)
+        return write_file(target, b"export", overwrite=overwrite)
+
+    def test_completed_replace_never_removes_a_reused_temporary_name(self):
+        replace = os.replace
+        for kind in ("bounded", "download", "report"):
+            with self.subTest(writer=kind):
+                target = self.root / kind
+                target.write_bytes(b"old")
+                def reuse(temporary, destination):
+                    replace(temporary, destination)
+                    Path(temporary).write_bytes(b"external")
+                with patch("os.replace", side_effect=reuse) as moved:
+                    self.write(kind, target, overwrite=True)
+                self.assertEqual(target.read_bytes(), b"export")
+                self.assertEqual(Path(moved.call_args.args[0]).read_bytes(), b"external")
+
+    def test_failed_unlink_after_link_retains_committed_outcome(self):
+        for kind in ("bounded", "download", "report"):
+            with self.subTest(writer=kind):
+                target = self.root / kind
+                with patch("os.unlink", side_effect=PermissionError("injected")) as unlink:
+                    with self.assertRaises(OSError) as failure:
+                        self.write(kind, target)
+                self.assertEqual(target.read_bytes(), b"export")
+                unlink.assert_called_once()
+                body = failure.exception.body
+                self.assertEqual(body["phase"], "cleanup")
+                self.assertEqual(body["outcome"], "committed")
+                self.assertEqual(body["receipt"]["bytes"], 6)
+                self.assertEqual(body["path"], str(target))
+                self.assertTrue(target.samefile(body["temporary_path"]))
+
+    def test_replaced_stage_cannot_publish_or_delete_another_writers_data(self):
+        target = self.root / "out.csv"
+        def replace():
+            temporary, = self.root.glob(".datahorizon-export-*")
+            temporary.rename(self.root / "moved")
+            temporary.write_bytes(b"external")
+        with self.assertRaises(OSError):
+            publish(self.snapshot, target, self.native, current=replace)
+        self.assertFalse(target.exists())
+        remaining, = self.root.glob(".datahorizon-export-*")
+        self.assertEqual(remaining.read_bytes(), b"external")
+
+    def test_cleanup_failure_preserves_primary_failure(self):
+        target = self.root / "unchanged.csv"
+        def changed():
+            raise ValueError("stale source")
+        with patch("os.unlink", side_effect=PermissionError("injected")):
+            with self.assertRaisesRegex(ValueError, "stale source") as failure:
+                publish(self.snapshot, target, self.native, current=changed)
+        self.assertFalse(target.exists())
+        temporary = Path(failure.exception.cleanup_errors[0]["temporary_path"])
+        self.assertEqual(temporary.read_bytes(), b"export")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
+    def test_overwrite_copies_only_ordinary_permissions(self):
+        target = self.root / "output.xlsx"
+        target.write_bytes(b"old")
+        target.chmod(0o7640)
+        self.write("download", target, overwrite=True)
+        self.assertEqual(target.stat().st_mode & 0o7777, 0o640)
 
     def test_real_workbook_refuses_before_export_job_or_cli_report(self):
         source = self.root / "actual.dhwb"

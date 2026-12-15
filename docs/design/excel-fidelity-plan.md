@@ -1100,7 +1100,8 @@ and de-duplicated; items already fixed are not listed.
   (reported as approximated).
 - Windows has not been exercised: releasing during a download, shutdown during a
   copy and sweeping an open file may fail there. The CLI has not been run
-  against a long-lived remote service; `publish_file` copies setuid/setgid bits.
+  against a long-lived remote service. The December 15 [publication checks](evidence/export-destinations-verification.txt)
+  cover the previous copying of special permission bits by `publish_file`.
 - Desktop: the single-sheet review still shows the text report; there are no tests for a
   session change mid-import or a failed replace-target probe; two cancel tests
   are timing-sensitive; `mainwindow.cpp` grew by about 450 lines.
