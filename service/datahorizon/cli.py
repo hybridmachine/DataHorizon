@@ -132,7 +132,9 @@ def report_text(review):
     """The conversion report grouped for reading: totals by severity, then one line per entry in severity order."""
     entries = review.get("report_entries") or []
     totals = review.get("totals") or {}
-    lines = ["Conversion report: " + ", ".join(f"{severity} {totals.get(severity, 0)}" for severity in SEVERITY_ORDER)]
+    lower_bounds = {entry["severity"] for entry in entries if entry.get("at_least")}
+    lines = ["Conversion report: " + ", ".join(
+        f"{severity} {'>=' if severity in lower_bounds else ''}{totals.get(severity, 0)}" for severity in SEVERITY_ORDER)]
     # The service's fixed scope statements; one line per entry follows below, in severity order.
     lines += ["  " + line for line in report_scope_lines(review)]
     rank = {severity: index for index, severity in enumerate(SEVERITY_ORDER)}

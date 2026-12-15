@@ -24,6 +24,45 @@ class ConversionReportTests(unittest.TestCase):
         self.assertEqual(entries[-1]["count"],51)
         self.assertEqual(sum(e["count"] for e in entries),250)
 
+    def test_mixed_overflow_keeps_severity_and_lower_bounds_across_merges(self):
+        from datahorizon.cli import report_text
+        source=ConversionReport()
+        for i in range(199): source.add("style.number_format","approximated",str(i))
+        source.add("cell.error_value","converted",count=3)
+        source.add("formula.name","unevaluable",count=4)
+        source.add("sheet.feature","omitted","data_validation",count=65536,at_least=True)
+        target=ConversionReport()
+        target.add("cell.error_value","converted",count=2)
+        target.merge(source)
+        for report,converted in [(source,3),(target,5)]:
+            entries=report.entries()
+            self.assertEqual(len(entries),200)
+            self.assertEqual(report.totals(),dict(converted=converted,approximated=199,omitted=65536,unevaluable=4))
+            summary=[entry for entry in entries if entry["category"]=="report.truncated"]
+            self.assertEqual([entry["severity"] for entry in summary],list(reversed(SEVERITIES)))
+            self.assertEqual([entry["severity"] for entry in summary if entry.get("at_least")],["omitted"])
+            for severity,total in report.totals().items():
+                self.assertEqual(total,sum(e["count"] for e in entries if e["severity"]==severity))
+            text=report_text({"totals":report.totals(),"report_entries":entries,"scope_lines":[]})
+            self.assertIn("unevaluable 4, omitted >=65536, approximated 199",text.splitlines()[0])
+            self.assertTrue(any(line.startswith("at least 65536 items") for line in report.lines()))
+
+    def test_sample_iterators_stop_at_remaining_capacity(self):
+        def places():
+            yield None,None
+            yield "B","B1"
+            raise AssertionError("read beyond remaining sample slots")
+        report=ConversionReport()
+        report.add("x","converted",count=99,places=[("A","A1")]*99)
+        report.add("x","converted",count=2,places=places())
+        report.add("x","converted",count=2,places=places())
+        entry,=report.entries()
+        self.assertEqual((entry["count"],len(entry["samples"])),(103,100))
+        self.assertEqual(entry["samples"][-1],{"sheet":"B","cell":"B1"})
+
+    def test_boolean_counts_are_invalid(self):
+        with self.assertRaises(ValueError): ConversionReport().add("x","omitted",count=True)
+
     def test_unknown_severity_is_a_programming_error(self):
         with self.assertRaises(ValueError): ConversionReport().add("x","lost")
 

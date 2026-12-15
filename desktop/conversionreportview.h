@@ -116,10 +116,17 @@ public:
         QStringList totalText;
         for(const auto &severity:severities()) {
             qint64 total=qint64(totals[severity].toDouble());
-            if(!totals.contains(severity)) for(const auto &value:entries) if(value.toObject()["severity"]==severity) total+=qint64(value.toObject()["count"].toDouble());
-            totalText.append(QStringLiteral("%1 %2").arg(severityLabel(severity)).arg(total));
+            bool lowerBound=false;
+            for(const auto &value:entries) {
+                const auto entry=value.toObject();
+                if(entry["severity"]!=severity) continue;
+                if(!totals.contains(severity)) total+=entry["count"].toInteger();
+                lowerBound|=entry["at_least"].toBool();
+            }
+            const auto shownTotal=lowerBound?tr("at least %1").arg(total):QString::number(total);
+            totalText.append(QStringLiteral("%1 %2").arg(severityLabel(severity),shownTotal));
             if(total<=0) continue;
-            auto *group=new QTreeWidgetItem(m_tree,{severityLabel(severity),QString(),QString::number(total)});
+            auto *group=new QTreeWidgetItem(m_tree,{severityLabel(severity),QString(),shownTotal});
             group->setData(0,Qt::UserRole,severity); group->setFirstColumnSpanned(false);
             auto font=group->font(0); font.setBold(true); group->setFont(0,font);
             for(const auto &value:entries) {

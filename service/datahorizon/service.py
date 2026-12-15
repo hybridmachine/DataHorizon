@@ -625,10 +625,10 @@ def openapi():
                     "are tracked): the entry covers at least count items. Absent otherwise"},
         "samples":{"type":"array","maxItems":100,"description":"First locations in reading order; a null cell is sheet-wide and a null sheet is workbook-wide",
                    "items":{"type":"object","properties":{"sheet":{"type":"string","nullable":True},"cell":{"type":"string","nullable":True}}}}},
-        "description":"One merged line of a conversion report. Entries are ordered by severity (unevaluable, omitted, approximated, converted), then count; at most 200, the last of which may summarise the remainder.",
+        "description":"One merged line of a conversion report. Entries are ordered by severity (unevaluable, omitted, approximated, converted), then count. At most 200 entries including trailing report.truncated summaries, one per affected severity.",
         "example":report_example[0]}
     schemas["ReportTotals"]={"type":"object","required":list(severities),"properties":{key:{"type":"integer","minimum":0} for key in severities},
-        "description":"Counts per severity over every report entry, including any not itemized","example":totals_example}
+        "description":"Counts per severity including unitemized events. A total is a lower bound if any entry in that severity carries at_least.","example":totals_example}
     entry={"$ref":"#/components/schemas/ReportEntry"}
     totals={"$ref":"#/components/schemas/ReportTotals"}
     lines={"type":"array","items":{"type":"string"},"description":"Fixed scope statements, then one readable line per report entry"}

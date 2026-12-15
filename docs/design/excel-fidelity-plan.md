@@ -1085,7 +1085,9 @@ and de-duplicated; items already fixed are not listed.
   converted at the end of its sheet, so the samples and tie order of its report
   entries can differ from the tree reader's.
 - A full report (200 entries × 100 samples) can reach about 2.4 MiB before the
-  stage summary trims samples. `ConversionReport.add` accepts `True` as a count.
+  stage summary trims samples. The December 15 [report checks](evidence/import-http-verification.txt)
+  cover overflow by severity, saturation, boolean count rejection and
+  stopping the sample iterator when the entry is full.
 - The December 15 [HTTP checks](evidence/import-http-verification.txt)
   cover 5,000-digit lengths, `Allow` on transfer method errors and
   binary uploads and downloads in the local explorer. The old explorer

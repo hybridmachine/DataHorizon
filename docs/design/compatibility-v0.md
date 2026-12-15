@@ -640,8 +640,11 @@ still reject.
 **The report.** Each entry has a category, a severity (`converted`,
 `approximated`, `omitted`, `unevaluable`), a detail, a count and up to 100
 samples (`{sheet, cell}`; a sample without a cell stands for a whole sheet,
-one without a sheet for the workbook). At most 200 entries; totals per severity
-count every item. The tree reader (bounded path) and the streaming reader
+one without a sheet for the workbook). The 200-entry cap includes
+any `report.truncated` summaries. The report keeps the earliest details
+and groups the remaining counts by severity at the end. Each severity
+total includes its summary and is a lower bound when any of its entries
+has `at_least: true`. The tree reader (bounded path) and the streaming reader
 (large path) produce the same entries with the same counts; only the order of
 samples (and of entries that tie when sorted) can differ, for shared-formula
 members stored before their master, which the streaming reader converts at the
@@ -660,7 +663,7 @@ end of their sheet.
 | `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks` (only when unimported/over-cap), `comments` (only when unreadable/unimported), `excel_tables` (only when invalid/over-cap), `auto_filter` (only when omitted/unparseable/over-cap), `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `phonetic`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
 | `workbook.feature` | A workbook feature or package part not imported: `defined_names` (only when invalid/colliding/over-cap), `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `phonetic`, `rich_text` (only when unimported) and others |
 | `chart.*` | A chart converted or skipped on import: `chart.converted` and `chart.skipped`, see [Charts](#charts) |
-| `report.truncated` | Further distinct entries beyond 200, counted but not itemized |
+| `report.truncated` | Further items grouped into one summary per affected severity within the 200-entry cap |
 
 The [specification coverage table](excel-spec-coverage.md) lists every
 SpreadsheetML element with the entry it produces. Features in their default form

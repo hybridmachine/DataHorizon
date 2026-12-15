@@ -203,10 +203,18 @@ project's optional validators identified two invalid references to
 a null type in the table style schemas. The OpenAPI 3.0.3 document
 and 34 focused contract checks now pass.
 
-**Next check** — A report with 199 detailed entries followed by
-three conversions, four unevaluable formulas and at least 65,536
-omissions reported exactly 65,543 omissions. Preserve severity and
-lower bounds through overflow, merging and display.
+The [report cap](evidence/import-http-verification.txt) now preserves severity
+and lower bounds through merging, CLI and desktop display. A case that
+reported exactly 65,543 omissions now shows three conversions, four
+unevaluable formulas and at least 65,536 omissions. Python 3.14 ran
+202 focused checks and both skips subsequently passed with independent
+readers. Python 3.12 passed 98 checks. Qt passed 22 checks per scale.
+
+**Next check** — The [selection previews](evidence/import-http-verification.txt)
+contain hyperlinks, comments and rich text. The desktop appears to
+drop these records when building the managed edit. Test both formats
+at D3, including Cancel, Apply, Undo, stale review and attachment-only
+imports. Follow with the grouped report for single-sheet review.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

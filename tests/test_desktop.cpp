@@ -4547,6 +4547,23 @@ private slots:
         QCOMPARE(QDir(temp.filePath("out")).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList());
         QCOMPARE(opened.count(),1);
     }
+    void reportTotalsRespectLowerBounds() {
+        ConversionReportView view;
+        const QJsonObject omitted{{"category","report.truncated"},{"severity","omitted"},{"count",65536},{"at_least",true}};
+        const QJsonObject other{{"category","sheet.feature"},{"severity","omitted"},{"count",2}};
+        const QJsonObject kept{{"category","report.truncated"},{"severity","converted"},{"count",3}};
+        QJsonObject report{{"report_entries",QJsonArray{omitted,other,kept}}};
+        for(bool supplied : {false,true}) {
+            if(supplied) report["totals"]=QJsonObject{{"omitted",65538},{"converted",3}};
+            view.setReport(report);
+            QCOMPARE(view.tree()->topLevelItemCount(),2);
+            auto *group=view.tree()->topLevelItem(0);
+            QCOMPARE(group->text(2),QString("at least 65538"));
+            QCOMPARE(group->child(0)->text(2),QString("at least 65536"));
+            QCOMPARE(view.tree()->topLevelItem(1)->text(2),QString("3"));
+            QVERIFY(view.findChild<QLabel *>("conversionTotals")->text().contains("Left out at least 65538"));
+        }
+    }
     void reportViewLabelsFeatureEntries() {
         ConversionReportView view;
         const QJsonObject merged{{"category","sheet.feature"},{"severity","omitted"},{"detail","merged_cells"},{"count",2},
