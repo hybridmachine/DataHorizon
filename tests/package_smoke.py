@@ -31,6 +31,12 @@ def smoke(prefix):
         python=str(relocated/'DataHorizon.app/Contents/Resources/runtime/bin/python3') if bundled else sys.executable
         api=subprocess.run([python,'-I','-B',str(Path(__file__).with_name('installed_m3_m5.py')),str((relocated/service).parent.parent)],cwd=temp,env=environment,capture_output=True,text=True,timeout=30)
         if api.returncode:raise RuntimeError('Relocated SDK/service and recovery checks failed: '+api.stdout+' '+api.stderr)
+        supplies = subprocess.run(
+            [python, "-I", "-B", str(Path(__file__).with_name("qualify_supplies_interchange.py")),
+             "--installed-service", str((relocated/service).parent.parent)],
+            cwd=temp, env=environment, capture_output=True, text=True, timeout=60)
+        if supplies.returncode:
+            raise RuntimeError("Relocated Supplies interchange failed: "+supplies.stdout+" "+supplies.stderr)
         # Use the same isolated entry point even without a native CLI wrapper.
         cli_command = ([str(relocated/'DataHorizon.app/Contents/MacOS/datahorizon-cli')] if bundled
                        else [python, '-I', '-B', str((relocated/service).with_name('launch_cli.py'))])
@@ -86,6 +92,7 @@ def smoke(prefix):
             raise RuntimeError("Missing installed launcher did not fail explicitly; development fallback may be masking an incomplete package")
     return {"platform":platform.system(),"relocated_managed_edit_calculation":True,"temporal_types_and_ten_functions":True,"m3_m5_installed_sdk_service":True,"developer_overrides_removed":True,
             "native_snapshot_recovery":True,"cli_snapshot_recovery":True,
+            "supplies_interchange":json.loads(supplies.stdout),
             "sdk_protected_export":True,"cli_export_report_failure":True,
             "missing_interpreter_fails_explicitly":True,
             "missing_service_fails_explicitly":True,"python_bundled":bundled,"developer_path_removed":bundled,
@@ -97,4 +104,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(); parser.add_argument("prefix",type=Path); parser.add_argument("--output",type=Path)
     args=parser.parse_args(); result=smoke(args.prefix)
     if args.output: args.output.write_text(json.dumps(result,indent=2)+'\n')
-    print("Relocated app, SDK and CLI passed edit, calculation, native copy and missing-service checks")
+    print("Relocated app, SDK and CLI passed edit, calculation, native copy, Supplies interchange and missing-service checks")

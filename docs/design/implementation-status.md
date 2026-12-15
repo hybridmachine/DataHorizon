@@ -302,9 +302,16 @@ The [interruption checks](evidence/workbook-export-review.txt) passed
 at both scales, including a final state reply held across a reconnect.
 Python 3.12 passed 122 focused checks.
 
-**Next check** — Exercise the Supplies walkthrough across first Save,
-reopen, a filtered CSV, charts and reviewed XLSX and ODS round trips.
-Verify that the imported totals recalculate after further edits.
+The [installed Supplies walkthrough](evidence/supplies-installed.json)
+now runs in the relocation smoke test. The SDK reopened the native copy,
+checked six typed CSV numbers and recovered all four formulas and the
+chart in XLSX and ODS. Editing either import changed the total to 23.00
+and the chart to 2, 8, 3. The original stayed at 20.50. The [file checks](evidence/workbook-export-review.txt)
+include independent readers and the ODS cache warnings.
+
+**Next check** — Connect the desktop Supplies steps in one Qt test,
+including first Save from a draft, the filtered CSV, chart creation,
+the export and import dialogs for both formats and an edit after reopen.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

@@ -101,3 +101,34 @@ Qt passed 46 focused checks at scale 1 in 31.913 s and scale 2 in
 Both app smoke modes passed. Python 3.12 with isolated openpyxl and
 odfpy passed 122 checks in 35.941 s for report scope, ODS, records,
 table and list export, SDK and CLI receipts and destination protection.
+
+Supplies from a relocated macOS preview
+
+On deb1040, a fresh Release build with Qt 6.12.0 verified its ad hoc
+development signature. The installation used separately installed
+Python 3.14.10. The relocated app, SDK and CLI checks passed, including
+the native copy, failed report write, missing interpreter and missing
+service cases. See supplies-installed.json for the smoke test output.
+
+The Supplies walkthrough through the relocated SDK gave the same JSON
+as the source tree on Python 3.12.16 and 3.14.10. The first service
+made a native copy and changed the draft independently. The second
+opened the copy read-only. The CSV included source rows 1, 3 and 4
+and the typed preview restored all six numbers. Each mixed workbook
+import brought back one sheet, 19 stored cells including the formatted
+blank at D5, four formulas and one chart. A third service reopened
+both imports. Changing B3 from 6 to 8 changed the chart and raised the
+total from 20.50 to 23.00. The native copy retained 20.50 and B3 = 6.
+
+The initial exact source comparison failed on ODS. OpenFormula groups
+each product, so B2 times C2 comes back as =(B2*C2). The test checks
+that spelling for ODS and =B2*C2 for native and XLSX. Neither file has
+cached cell results. Both scope reports call for recalculation. ODS
+also lists D2, D3, D4 and D6 under formula.cache_omitted.
+
+Independent inspection with openpyxl 3.1.5 found 0.00 on D2 through
+D6, four formulas and no cached totals. odfpy 1.4.1 read four
+OpenFormula expressions and the embedded chart. Both readers found
+the Office Supplies title and the Sheet1 B2 through B4 series.
+These checks do not establish Excel or LibreOffice rendering, physical
+desktop interaction, a clean-machine installation or release signing.

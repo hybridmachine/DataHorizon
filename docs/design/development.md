@@ -253,6 +253,15 @@ not a physical permutation of stored cells. Row headers retain source row
 numbers. Single-cell edits use those coordinates; range operations require
 clearing the projection. After an edit, an active filter is reevaluated.
 
+Run `PYTHONPATH=service python3 tests/qualify_supplies_interchange.py`
+to check the same inputs through the SDK. Three local service processes
+in succession create a native copy, reopen it read-only, export and
+reimport the data, then reopen the imports for editing. The check
+prints JSON and uses temporary files. It verifies six numeric CSV
+fields, the chart data and SVG, and four live formulas in each workbook
+format. Changing B3 to 8 in either import should give 23.00 while the
+native copy stays at 20.50.
+
 Find/Replace All is case-sensitive within the selected rectangle, against source
 or displayed values. The Issues dock shows counts and locations. Display
 replacement preserves Text typing and leading zeros; identical replacements do
@@ -570,6 +579,8 @@ The harness removes interpreter overrides. For an unbundled installation,
 ensure `python3` on PATH provides Python 3.11+ with SQLite. On Windows the
 app also tries `python` when `python3` is absent. The harness tests the
 installed SDK and CLI by making, inspecting and reopening native copies.
+It runs the Supplies check with the relocated SDK and service under
+isolated Python. The JSON report includes `supplies_interchange`.
 It then checks an invalid interpreter override and a missing launcher.
 
 Both desktop smoke modes exit with code 4 on a detected startup failure.
