@@ -439,6 +439,13 @@ and Qt pass the digest after verifying the receipt. If the desktop
 cancels a PUT or cannot verify the receipt, it sends no release by ID
 alone. Any completed upload in that case remains subject to expiry.
 
+Desktop transfer callbacks, polling timers and release retries belong
+to the session that started the transfer. The desktop checks again
+after updating modal progress, which can process cancellation or a
+session change. Changing sessions while a window waits for transfer
+cleanup leaves the window open. The old service owns any remaining
+temporary files until expiry or shutdown.
+
 Up to two downloads can read one or more completed exports. A reader
 holds the job and file until its descriptor closes. During a download
 both release routes and job cancellation return HTTP 409 `JOB_CONFLICT`.

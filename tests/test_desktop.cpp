@@ -71,6 +71,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QNetworkReply>
+#include <QProgressBar>
 #include <QNetworkProxy>
 #include <QTabBar>
 #include <QTimer>
@@ -398,7 +399,9 @@ class ExportDigestProxy : public QTcpServer {
 public:
     bool patched=false, served=false;
     bool holdImport=false;
-    enum Pause { None, UploadReceipt, ImportStart, DownloadBody };
+    enum Pause { None, UploadReceipt, ImportStart, ExportStart, DownloadBody };
+    bool busyOnce=false, rejectTransfers=false;
+    QStringList transferRequests;
     Pause pauseAt=None;
     QPointer<QTcpSocket> heldTransfer;
     QByteArray heldResponse;
@@ -427,6 +430,21 @@ public:
                 socket->setProperty("handled",true);
                 const auto path=QString::fromLatin1(request.left(request.indexOf("\r\n")).split(' ').at(1));
                 const bool post=request.startsWith("POST ");
+                const bool job=path.startsWith("/v1/jobs/");
+                const bool download=path.startsWith("/v1/exports/");
+                if(job || download || path.startsWith("/v1/uploads/")) {
+                    transferRequests<<path;
+                    const bool busy=busyOnce && ((job && path.endsWith("/cancel")) || (download && post));
+                    if(busy || rejectTransfers) {
+                        busyOnce=false;
+                        const bool running=busy && job;
+                        const QByteArray body=running?R"({"status":"running"})":R"({"code":"JOB_CONFLICT","message":"In use"})";
+                        socket->write(QByteArray("HTTP/1.1 ")+(running?"200 OK":"409 Conflict")
+                            +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "
+                            +QByteArray::number(body.size())+"\r\n\r\n"+body);
+                        socket->disconnectFromHost(); return;
+                    }
+                }
                 if(request.startsWith("PUT ") && path.startsWith("/v1/uploads/")) {
                     // Simulate ID reuse before preparation. Acknowledge the submitted bytes
                     // while the service already holds another valid workbook under that ID.
@@ -493,7 +511,8 @@ public:
                     const auto body=QJsonDocument(error.isEmpty() || result.contains("code")?result:QJsonObject{{"code","UNAVAILABLE"},{"message",error}}).toJson(QJsonDocument::Compact);
                     const auto response=QByteArray("HTTP/1.1 ")+(error.isEmpty()?"200 OK":"409 Conflict")
                         +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n"+body;
-                    if(pauseAt==ImportStart && path=="/v1/import/xlsx/jobs" && error.isEmpty()) {
+                    if(error.isEmpty() && ((pauseAt==ImportStart && path=="/v1/import/xlsx/jobs") ||
+                                           (pauseAt==ExportStart && path.endsWith("/export/xlsx/jobs")))) {
                         heldTransfer=guarded; heldResponse=response; return;
                     }
                     guarded->write(response);
@@ -4900,6 +4919,109 @@ private slots:
         }
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
         QVERIFY(writes.isEmpty()); QVERIFY(!visibleDialog(window,"largeImportReview")); QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+    }
+    void cleanupStaysInTransferSession_data() {
+        QTest::addColumn<int>("pauseAt");
+        QTest::addColumn<bool>("changeSession");
+        QTest::addColumn<bool>("closing");
+        for(const bool change:{false,true}) {
+            const QByteArray suffix=change?"-reconfigured":"-original";
+            QTest::newRow("import-poll"+suffix)<<int(ExportDigestProxy::ImportStart)<<change<<false;
+            QTest::newRow("export-poll"+suffix)<<int(ExportDigestProxy::ExportStart)<<change<<false;
+            QTest::newRow("release-retry"+suffix)<<int(ExportDigestProxy::DownloadBody)<<change<<false;
+            QTest::newRow("close-during-download"+suffix)<<int(ExportDigestProxy::DownloadBody)<<change<<true;
+        }
+    }
+    void cleanupStaysInTransferSession() {
+        QFETCH(int,pauseAt); QFETCH(bool,changeSession); QFETCH(bool,closing);
+        QTemporaryDir temp; QJsonObject service; StartupOptions local; local.automaticWorkbook=false;
+        MainWindow owner(local); observeOwnedServiceStartup(owner,service); QSignalSpy ready(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        ExportDigestProxy original(service),replacement(service);
+        QVERIFY(original.listen(QHostAddress::LocalHost,0)); QVERIFY(replacement.listen(QHostAddress::LocalHost,0));
+        replacement.rejectTransfers=true;
+        original.pauseAt=ExportDigestProxy::Pause(pauseAt);
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(original.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("cleanup.dhwb"));
+        auto *client=window.findChild<RestClient *>(); QVERIFY(client);
+        const bool importing=original.pauseAt==ExportDigestProxy::ImportStart;
+        const bool downloading=original.pauseAt==ExportDigestProxy::DownloadBody;
+        const auto dest=temp.filePath("out.xlsx");
+        if(importing) window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
+        else window.exportWorkbookFile(dest,"xlsx");
+        auto *progress=window.findChild<QProgressDialog *>(importing?"largeImportProgress":"largeExportProgress");
+        QVERIFY(progress);
+        const auto job=progress->property("jobId").toString();
+        QTRY_VERIFY_WITH_TIMEOUT(original.heldTransfer,10000);
+        original.busyOnce=true;
+        const auto path=downloading?"/v1/exports/"+job+"/release":"/v1/jobs/"+job+"/cancel";
+        if(closing) {
+            QVERIFY(!window.close());
+            QVERIFY(!window.close()); // still draining the old transfer
+        } else progress->findChild<QPushButton *>()->click();
+        // Connect after the client so its reply handler has already queued the timer.
+        QNetworkReply *pending=nullptr;
+        for(auto *reply:client->findChildren<QNetworkReply *>()) if(reply->url().path()==path) pending=reply;
+        QVERIFY(pending);
+        bool answered=false;
+        connect(pending,&QNetworkReply::finished,&window,[&]{
+            answered=true;
+            if(changeSession) client->configure("http://127.0.0.1:"+QString::number(replacement.serverPort()),options.token);
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(answered,5000);
+        QVERIFY(!original.busyOnce);
+        if(changeSession) {
+            if(!downloading) {
+                // Deliver the original job admission after the transport has changed.
+                QVERIFY(original.heldTransfer); original.heldTransfer->write(original.heldResponse);
+                original.heldTransfer->disconnectFromHost();
+            }
+            QTest::qWait(500);  // both the 100 ms poll and the 200 ms retry are due
+            QVERIFY2(replacement.transferRequests.isEmpty(),qPrintable(replacement.transferRequests.join(", ")));
+            QVERIFY(window.isVisible());
+            if(closing) QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("window remains open"));
+        } else {
+            if(downloading) {
+                QTRY_COMPARE_WITH_TIMEOUT(original.transferRequests.count(path),2,5000);
+            } else {
+                QTRY_VERIFY_WITH_TIMEOUT(original.transferRequests.contains("/v1/jobs/"+job+"/release"),5000);
+                QVERIFY(original.heldTransfer); original.heldTransfer->write(original.heldResponse);
+                original.heldTransfer->disconnectFromHost();
+                QTRY_COMPARE_WITH_TIMEOUT(original.transferRequests.count(path),2,5000);
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+            if(closing) QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(),3000);
+        }
+        QVERIFY(!QFile::exists(dest)); QVERIFY(!visibleDialog(window,"largeImportReview"));
+    }
+    void sessionChangeAtTransferStart_data() {
+        QTest::addColumn<bool>("upload");
+        QTest::newRow("upload")<<true; QTest::newRow("download")<<false;
+    }
+    void sessionChangeAtTransferStart() {
+        QFETCH(bool,upload);
+        QTemporaryDir temp; QJsonObject service; StartupOptions local; local.automaticWorkbook=false;
+        MainWindow window(local); observeOwnedServiceStartup(window,service); window.show(); openFresh(window,temp.filePath("start.dhwb"));
+        ExportDigestProxy replacement(service); QVERIFY(replacement.listen(QHostAddress::LocalHost,0));
+        replacement.rejectTransfers=true;
+        auto *client=window.findChild<RestClient *>(); const auto dest=temp.filePath("out.xlsx");
+        if(upload) window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
+        else window.exportWorkbookFile(dest,"xlsx");
+        QPointer<QProgressDialog> progress=window.findChild<QProgressDialog *>(upload?"largeImportProgress":"largeExportProgress");
+        QVERIFY(progress);
+        auto *bar=progress->findChild<QProgressBar *>(); QVERIFY(bar);
+        bool changed=false;
+        connect(bar,&QProgressBar::valueChanged,&window,[&](int value){
+            if(changed || value!=0) return;
+            changed=true;
+            client->configure("http://127.0.0.1:"+QString::number(replacement.serverPort()),service["token"].toString());
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(changed,10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress,5000);
+        QTest::qWait(300);
+        QVERIFY2(replacement.transferRequests.isEmpty(),qPrintable(replacement.transferRequests.join(", ")));
+        QVERIFY(!QFile::exists(dest)); QVERIFY(window.findChild<QAction *>("importAction")->isEnabled());
     }
     void cancelAfterJobStartLeavesNoUploadOrJob() {
         cancelHeldTransfer(ExportDigestProxy::ImportStart);

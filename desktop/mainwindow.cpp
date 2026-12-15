@@ -7886,17 +7886,31 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     if (!m_pendingId.isEmpty() || m_unknown || m_releasing) {
         issue("Wait for a known operation outcome before closing. Committed work remains in the native workbook."); event->ignore(); return;
     }
+    if (m_largeClosing) { event->ignore(); return; }
     if (m_largeImport || m_largeExport) {
         // Release what a large import or export created on the service, as
         // Cancel does, then close. The wait is bounded like other releases.
         event->ignore();
-        if (m_largeClosing) return;
         stopCalculationStatusPolling(false);
         m_largeClosing=true;
         auto pending=std::make_shared<int>(int(bool(m_largeImport))+int(bool(m_largeExport)));
         // Deferred: the cleanup can finish synchronously inside this closeEvent,
         // where a nested close() would be ignored and the close lost.
-        auto resume=[this]{ if(!m_largeClosing) return; m_largeClosing=false; QTimer::singleShot(0,this,[this]{close();}); };
+        const auto generation=m_client->generation();
+        auto session=std::make_shared<QMetaObject::Connection>();
+        auto resume=[this,session,generation]{
+            if(!*session) return;
+            QObject::disconnect(*session);
+            QTimer::singleShot(0,this,[this,generation]{
+                m_largeClosing=false;
+                if(m_client->generation()!=generation) {
+                    issue(tr("The service session changed during transfer cleanup. The window remains open."));
+                    return;
+                }
+                close();
+            });
+        };
+        *session=connect(m_client,&RestClient::configured,this,resume);
         auto cleaned=[pending,resume]{ if(--*pending==0) resume(); };
         QTimer::singleShot(5000,this,resume);
         // Copies: finishing resets the members these would otherwise alias.
@@ -8398,21 +8412,20 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
     },format);
 }
 
-void MainWindow::discardJob(const QString &job, std::function<void()> then) {
-    // Cancel, wait until the job is no longer running, then release it. A job
-    // that does not exist (never created, or already released) ends the chain.
+void MainWindow::discardJob(const QString &job, std::function<void()> then, int poll) {
+    // Cancel once, then poll before release. Each pending reply or timer
+    // owns just its next step. Dropping an old reply frees the whole chain.
     const auto resource="/v1/jobs/"+job;
-    auto attempts=std::make_shared<int>(0);
-    auto release=[this,resource,then]{m_client->request(resource+"/release",{},[then](QJsonObject,QString){if(then)then();});};
-    auto poll=std::make_shared<std::function<void(QJsonObject,QString)>>();
-    *poll=[this,resource,attempts,release,poll,then](QJsonObject view,QString error){
-        if(!error.isEmpty() && view["code"]=="JOB_NOT_FOUND") { if(then)then(); *poll=nullptr; return; }
-        if(error.isEmpty() && view["status"]=="running" && ++*attempts<100) {
-            QTimer::singleShot(100,this,[this,resource,poll]{if(*poll)m_client->request(resource,{},*poll,false);}); return;
+    m_client->request(poll==0?resource+"/cancel":resource,{},[this,job,resource,poll,then](QJsonObject view,QString error){
+        if(!error.isEmpty() && view["code"]=="JOB_NOT_FOUND") { if(then)then(); return; }
+        if(error.isEmpty() && view["status"]=="running" && poll<99) {
+            QTimer::singleShot(100,this,[this,job,poll,then,generation=m_client->generation()]{
+                if(generation==m_client->generation()) discardJob(job,then,poll+1);
+            });
+            return;
         }
-        release(); *poll=nullptr;
-    };
-    m_client->request(resource+"/cancel",{},*poll);
+        m_client->request(resource+"/release",{},[then](QJsonObject,QString){if(then)then();});
+    },poll==0);
 }
 
 void MainWindow::releaseExport(const QString &exportId, std::function<void()> then, int attempts) {
@@ -8420,7 +8433,10 @@ void MainWindow::releaseExport(const QString &exportId, std::function<void()> th
     m_client->request(resource,{},[this,exportId,attempts,then](QJsonObject result,QString error){
         // An aborted download can still count as in progress for a moment.
         if(!error.isEmpty() && result["code"]=="JOB_CONFLICT" && attempts>1) {
-            QTimer::singleShot(200,this,[this,exportId,attempts,then]{releaseExport(exportId,then,attempts-1);}); return;
+            QTimer::singleShot(200,this,[this,exportId,attempts,then,generation=m_client->generation()]{
+                if(generation==m_client->generation()) releaseExport(exportId,then,attempts-1);
+            });
+            return;
         }
         if(then) then();
     });
@@ -8488,6 +8504,7 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
     run->progress=progress;
     connect(progress,&QProgressDialog::canceled,this,[this,run]{finishLargeImport(run,tr("Import cancelled. No workbook changes were made."));});
     progress->show();
+    if(run->finished) return;
     const auto size=source.size();
     m_client->request("/v1/capabilities",{},[this,run,size](QJsonObject capabilities,QString error){
         if(run->finished) return;
@@ -8496,6 +8513,8 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
         if(capabilities["uploads"]!=true || limit<=0) { finishLargeImport(run,tr("This service cannot receive workbook uploads.")); return; }
         if(double(size)>limit) { finishLargeImport(run,tr("The file is %1, more than the service's %2 upload limit. Nothing was uploaded.").arg(byteText(size),byteText(qint64(limit)))); return; }
         run->progress->setRange(0,1000); run->progress->setValue(0);
+        // A modal progress update can process Cancel or a session change.
+        if(run->finished) return;
         run->progress->setLabelText(tr("Uploading %1 of %2…").arg(byteText(0),byteText(size)));
         run->uploadRequested=true;
         run->reply=m_client->upload(run->upload,run->path,[this,run](QJsonObject receipt,QString error){
@@ -8528,6 +8547,7 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
         },[run](qint64 sent,qint64 total){
             if(run->finished || !run->progress || total<=0) return;
             run->progress->setValue(int(sent*1000/total));
+            if(run->finished) return;
             run->progress->setLabelText(tr("Uploading %1 of %2…").arg(byteText(sent),byteText(total)));
         });
     },false);
@@ -8720,6 +8740,7 @@ void MainWindow::exportWorkbookFile(const QString &path, const QString &format) 
     run->progress=progress;
     connect(progress,&QProgressDialog::canceled,this,[this,run]{finishLargeExport(run,tr("Export cancelled. No file was written."));});
     progress->show();
+    if(run->finished) return;
     run->jobRequested=true;
     m_client->request(base()+"/export/"+format+"/jobs",{{"job_id",run->job},{"mode","formulas"}},[this,run](QJsonObject view,QString error){
         // Cancelled while the job was being created: the cancel may have
@@ -8760,6 +8781,7 @@ void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, co
     if(!run->file->open(QIODevice::WriteOnly)) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
     const qint64 total=qint64(result["bytes"].toDouble());
     run->progress->setRange(0,1000); run->progress->setValue(0);
+    if(run->finished) return;  // Cancel also destroys the temporary destination.
     run->progress->setLabelText(tr("Downloading %1 of %2…").arg(byteText(0),byteText(total)));
     run->reply=m_client->download(run->exportId,run->file.get(),[this,run,result](QJsonObject received,QString error){
         run->reply=nullptr;
@@ -8785,6 +8807,7 @@ void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, co
     },[run](qint64 received,qint64 total){
         if(run->finished || !run->progress || total<=0) return;
         run->progress->setValue(int(received*1000/total));
+        if(run->finished) return;
         run->progress->setLabelText(tr("Downloading %1 of %2…").arg(byteText(received),byteText(total)));
     });
 }

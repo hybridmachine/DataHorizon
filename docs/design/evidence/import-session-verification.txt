@@ -58,3 +58,28 @@ with 44 skips and no failures. The other 15 CTest targets passed in
 678.12 s including 693 Qt checks. Both runs preceded the HTTP and
 report changes. The optional OpenAPI validators were installed into a
 temporary directory for subsequent isolated contract checks.
+
+Transfer cleanup after a session change · December 15, 2026
+
+Before patching, five cases sent work to the replacement loopback
+endpoint. A delayed poll after Cancel sent GET, job release and then
+upload or export release. An export release retry after JOB_CONFLICT
+also crossed sessions. The other two cases changed sessions at zero
+progress. Updating a modal progress dialog can run Qt events before
+the next instruction. This allowed the old upload PUT and download
+GET to start on the replacement service.
+
+The proxy rejected these requests and recorded their paths. The test
+uses temporary files and the same local service behind two endpoints.
+No external endpoint receives data. The original three controls passed.
+
+After the fix, cleanupStaysInTransferSession and sessionChangeAtTransferStart
+saw zero such requests. The controls complete cleanup after one busy reply.
+Two additional cases close during a partial download. An unchanged session
+finishes closing. Changing sessions during transfer cleanup interrupts that
+close and keeps the window open. Late admissions cannot restart the transfer.
+
+The focused desktop_tests run passed 38 cases at QT_SCALE_FACTOR=1 and 2
+(37.2 s and 34.4 s) with QT_QPA_PLATFORM=offscreen. This includes stale
+replies, interruption during preparation, upload and download cancellation,
+replacement uploads, single-sheet review and lost import receipt recovery.

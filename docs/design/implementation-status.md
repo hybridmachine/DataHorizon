@@ -245,9 +245,15 @@ the picker fix the rebuilt desktop target passed all 328 cases on its
 own. Across those runs 707 Qt cases passed. The new capacity checks
 ran separately on Python 3.12 and 3.14.
 
-**Next check** — Change sessions during delayed job cleanup. Check that
-pending polls, release retries and late job admission replies stay with
-the original service. A new session could use the same IDs.
+The [transfer session tests](evidence/import-session-verification.txt)
+reproduced five requests or cleanup sequences that could reach a
+replacement service. Polling, release retries and modal progress updates
+now stop when the session changes. All 38 focused Qt checks passed at
+both scales.
+
+**Next check** — Hold the final handle release during window close.
+Verify that a lost reply or transport change cannot strand the window,
+close a newer workbook or send the old handle to another service.
 
 ## M3 XLSX formula transfer, December 15, 2026
 
