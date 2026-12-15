@@ -25,9 +25,9 @@ The first two edits still took 3 and 2 ms to acknowledge. Peak service
 memory across the workloads was 238.53 MiB. These [local checks](evidence/calculation-warm-open-verification.txt)
 use warm or uncontrolled OS caches on one Mac.
 
-Full service discovery for 8c and the index change started at 01:42 CST
-on December 15. Check `/private/tmp/dh8c-warm-service-20261215-0142.log`
-for completion before starting another run.
+Full service discovery for 8c and first-viewport changes ran 2,998
+tests in 707.074 s with 42 skips and no failures. The two additional
+ODS temporal checks and multi-workbook smoke test passed separately.
 
 The [M1 multi-workbook check](qualification-next-five.md#multiple-open-formula-workbooks-december-15-2026)
 found 73.62 MiB peak service RSS for eight read-only workbooks and

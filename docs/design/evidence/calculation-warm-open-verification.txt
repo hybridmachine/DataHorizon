@@ -79,3 +79,11 @@ the 150 ms read target.
   ctest --test-dir build -R '^(calculation_desktop|formula_reach_desktop|development_bundle_signature)$' --output-on-failure
 
 Build succeeded. All three CTest targets passed in 8.48 s.
+
+PYTHONPATH=service NO_PROXY=127.0.0.1,localhost python3.14 -m unittest discover -s tests -v
+
+8c and warm-open service discovery started at 01:42 CST and completed
+at 01:54 CST. It ran 2,998 tests in 707.074 s with 42 skips and no
+failures. The test list predates the two extra temporal checks and
+the open-set smoke test. Index compaction began during this run, so
+use a subsequent run for the compact implementation.
