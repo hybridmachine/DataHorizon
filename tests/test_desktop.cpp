@@ -5035,7 +5035,8 @@ private slots:
                 if(!pickerSeen) { pickerSeen=true; picker->setDirectory(QFileInfo(path).absolutePath()); picker->findChild<QLineEdit *>("fileNameEdit")->setText(path); }
                 if(auto *buttons=picker->findChild<QDialogButtonBox *>())
                     if(auto *button=buttons->button(QDialogButtonBox::Open);button && button->isEnabled()) QTimer::singleShot(0,button,[button]{button->click();});
-            } else if(auto *dialog=qobject_cast<QDialog *>(modal);dialog && dialog->objectName()=="spreadsheetOptionsDialog" && !optionsSeen) {
+            } else if(auto *dialog=qobject_cast<QDialog *>(modal);dialog && !optionsSeen &&
+                      (dialog->objectName()=="spreadsheetOptionsDialog" || dialog->objectName()=="csvOptionsDialog")) {
                 optionsSeen=true; answer.stop(); inspect(dialog);
             }
         });
@@ -5073,17 +5074,31 @@ private slots:
         QVERIFY(proxy.targetFaultSent); QVERIFY(!enabled); QCOMPARE(target,QString("add_sheets"));
         QVERIFY(reason.contains("could not be checked")); QCOMPARE(proxy.imports,0);
     }
+    void sessionChangeClosesImportOptions_data() {
+        QTest::addColumn<QString>("extension");
+        for(const auto *extension:{"xlsx","csv","tsv","txt"})
+            QTest::newRow(extension)<<QString::fromLatin1(extension);
+    }
     void sessionChangeClosesImportOptions() {
+        QFETCH(QString,extension);
         QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        auto path=QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx");
+        if(extension!="xlsx") {
+            path=temp.filePath("private."+extension);
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("private input");
+        }
         MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
         openFresh(window,temp.filePath("options.dhwb"));
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
         bool closed=false;
-        QVERIFY(driveImportOptions(window,QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),[&](QDialog *dialog) {
+        QVERIFY(driveImportOptions(window,path,[&](QDialog *dialog) {
             window.findChild<RestClient *>()->configure(service["url"].toString(),service["token"].toString());
             closed=!dialog->isVisible();
             if(!closed) dialog->reject();
         }));
         QVERIFY(closed); QVERIFY(!visibleDialog(window,"largeImportReview"));
+        QVERIFY(!visibleDialog(window,"csvPreparationProgress")); QVERIFY(admitted.isEmpty());
         QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
     }
     void sessionChangeDuringImportReviewLeavesWorkbookAlone() {

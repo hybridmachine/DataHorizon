@@ -316,9 +316,15 @@ the new quantity. All 23 focused checks passed at both offscreen
 scales. The preceding regression run covered 3,168 Python tests with
 ten skips and all 15 other CTest targets, including 754 Qt checks.
 
-**Next check** — Verify that CSV import options stop on reconnect
-before sending the selected file to a new service. Check the temporal
-companion for missing metadata and malformed export responses.
+Reconnecting now closes CSV, TSV and TXT import options before preview.
+The [session tests](evidence/import-session-verification.txt) previously
+left all three dialogs open. All 17 checks passed at both Qt scales
+and the rebuilt application passed both smoke modes.
+
+**Next check** — Check missing CSV data, malformed temporal companions
+and partial destination reporting. In particular, the desktop currently
+treats an empty JSON object as an absent companion and converts missing
+CSV text to an empty string. Test both selection and filtered-list files.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

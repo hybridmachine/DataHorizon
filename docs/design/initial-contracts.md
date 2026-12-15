@@ -153,6 +153,9 @@ CSV import captures its workbook, sheet, state and destination cell before
 resolving an editor draft or opening the file picker. Those preconditions remain
 explicit through preview, confirmation and submission; a changed target cancels.
 An active in-cell draft must be resolved before import starts.
+Reconnecting while choosing the encoding or delimiter for CSV, TSV
+or TXT closes the options dialog. The desktop discards the selected
+bytes before starting a preview on the replacement service.
 
 ## Values and references
 

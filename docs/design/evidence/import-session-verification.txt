@@ -133,3 +133,17 @@ All 15 native targets passed in 658.85 seconds. The Qt logs record
 cases. The native binaries used the bounded export changes in 294a73e.
 The later first Save and inspection changes have separate scale 1 and
 2 checks in native-copy-clients-verification.txt.
+
+CSV encoding and delimiter choices
+
+On 94d7d7d, reconfiguring the client at the same URL during the options
+dialog closed XLSX but left CSV, TSV and TXT open. All three tabular
+cases failed. The generation check in preview started only after the
+options dialog returned. The dialog now closes on reconfiguration
+and checks the generation before passing bytes to preview.
+
+The focused Qt run passed 17 checks at scale 1 in 9.609 s and scale 2
+in 9.671 s. It covered those four options dialogs, review, column
+types, encoding, extension detection, target changes, existing drafts,
+temporal companion preview and cancellation. Both smoke modes of the
+rebuilt macOS application passed.

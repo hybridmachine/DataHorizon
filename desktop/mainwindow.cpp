@@ -7304,7 +7304,9 @@ void MainWindow::importFile() {
 }
 
 void MainWindow::importCsvOptions(const QByteArray &bytes, QJsonObject target, const QString &defaultDelimiter, QJsonObject temporalSchema) {
+    const auto generation=m_client->generation();
     QDialog dialog(this); dialog.setWindowTitle(tr("CSV import options")); dialog.setObjectName("csvOptionsDialog");
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
     QFormLayout layout(&dialog);
     QComboBox encoding(&dialog); encoding.setObjectName("csvEncoding");
     encoding.addItem(tr("UTF-8 (BOM accepted)"),"utf-8-sig"); encoding.addItem(tr("UTF-16 (BOM required)"),"utf-16");
@@ -7320,7 +7322,12 @@ void MainWindow::importCsvOptions(const QByteArray &bytes, QJsonObject target, c
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog); layout.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(dialog.exec()!=QDialog::Accepted) return;
+    const auto choice=dialog.exec();
+    if(generation!=m_client->generation()) {
+        issue(tr("The service session changed while choosing CSV options. Nothing was imported."));
+        return;
+    }
+    if(choice!=QDialog::Accepted) return;
     if (!matchesTarget(target) || m_model->projected()) { issue("CSV import target changed; import cancelled."); return; }
     importCsvBytes(bytes,encoding.currentData().toString(),delimiter.currentData().toString(),target,restore.isChecked()?temporalSchema:QJsonObject{});
 }
