@@ -788,6 +788,22 @@ class LargeOdsServiceTests(unittest.TestCase):
                    {'row': 5, 'col': 1, 'source': 'tab\tand  spaces', 'kind': 'text'},
                    {'row': 6, 'col': 1, 'source': '', 'kind': 'null', 'style': {'border': 'box'}}])
 
+    def test_export_with_only_an_untranslatable_formula_reports_the_empty_cell(self):
+        self.edit([{'row': 1, 'col': 1, 'source': '7'},
+                   {'row': 1, 'col': 2, 'source': '=DETECTLANGUAGE("hello")'}])
+        before = stored_rows(self.engine())
+        result = self.export()
+        self.assertEqual(result['totals']['omitted'], 1)
+        entry, = result['report_entries']
+        self.assertEqual((entry['category'], entry['severity']), ('formula.unsupported_syntax', 'omitted'))
+        self.assertEqual(entry['samples'], [{'sheet': 'Sheet1', 'cell': 'B1'}])
+        data, _ = self.download('export')
+        imported = self.apply(self.staged(data, 'again'), 'again')
+        self.assertEqual([(r, c) for _, r, c, *_ in stored_rows(self.engine(imported))], [(1, 1)])
+        self.assertEqual(stored_rows(self.engine()), before)
+        self.assertNotIn('current snapshot caches', ' '.join(result['scope_lines']))
+        self.assertIn('No cell formulas were written.', ' '.join(result['scope_lines']))
+
     def test_export_job_download_and_staged_reimport_preserve_cells(self):
         self.fixture_book()
         before = stored_rows(self.engine())

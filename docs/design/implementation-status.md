@@ -263,11 +263,22 @@ now ends the read or dismisses the confirmation. The [five reproductions](eviden
 previously left Export disabled or let a stale review overwrite a file.
 All 27 focused Qt checks passed at both scales.
 
+The [regression checkpoint](evidence/import-session-verification.txt)
+ran 3,162 Python tests with ten skips and no failures. All 15 native
+CTest targets passed, including 727 Qt checks. The subsequent native
+copy and ODS changes were checked separately.
+
 First Save and Save a copy now [stop on a session change](initial-contracts.md#persistence-and-outcomes).
 If the service already received the request, the desktop identifies the
 unconfirmed copy and retains the source. Read-only inspection also ends
 without losing a draft. All [31 focused checks](evidence/native-copy-clients-verification.txt)
 passed at both Qt scales.
+
+A [streamed ODS reimport](evidence/workbook-export-review.txt) kept
+only the number when the sole formula was untranslatable. The scope
+report now states that no cell formulas were written. The omission
+entry identifies the affected cell. Python 3.14 passed 128 checks
+and Python 3.12 passed 84.
 
 **Next check** — The whole-workbook formula export currently publishes
 the file before showing its conversion report. Move the review ahead

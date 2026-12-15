@@ -594,6 +594,13 @@ formula it cannot check against the selection. A `values` export still needs a
 current, error-free value in every cell; its `CALCULATION_ERROR` names the
 first 100 blocking cells (`cells`, `blocked_count`).
 
+If a streamed ODS export writes no cell formulas, its scope report says
+so. For example, a workbook containing only a number and
+`=DETECTLANGUAGE("hello")` retains the number and reports the formula
+cell as omitted with its location. The native workbook keeps both
+inputs. The XLSX writer retains the formula with its `_xlfn.` prefix
+and reports that DataHorizon cannot evaluate it.
+
 **Formats.** Transitional and strict (ISO/IEC 29500 strict namespaces) XLSX and
 ODS 1.3. The 9 canonical Excel error-literal cells (`#NULL!`..`#CALC!`) import
 and export natively as `cells.kind = "error"`; only unrecognized error tokens

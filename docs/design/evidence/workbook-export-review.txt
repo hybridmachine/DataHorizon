@@ -1,0 +1,27 @@
+DataHorizon · Whole-workbook formula export · December 15, 2026
+
+The local HTTP probe exported a numeric A1 alone, then with =A1*2 in
+B1, then with =DETECTLANGUAGE("hello") in B1. For XLSX and ODS all six
+downloads matched the reported bytes, SHA-256 and source state. Each
+release removed its job. The numeric control had no report entries.
+The arithmetic control reported an unevaluated display in both formats
+and a missing cached value in ODS. The last XLSX reported an unevaluable
+function at Sheet1!B1. The last ODS reported an omission at Sheet1!B1.
+
+The original ODS scope line claimed current snapshot caches even when
+the only formula was omitted. A new service test exported the last
+workbook, staged the downloaded bytes and applied them in a separate
+workbook. Only A1 came back. Both native inputs remained intact.
+The test initially failed on the scope line. The report now says when
+no cell formulas were written. The file bytes and fallback are unchanged.
+
+Python 3.14.10 passed 128 tests in 36.162 seconds with the isolated
+OpenAPI validators and file readers. The suites were test_ods_stream,
+test_ods_degrade, test_workbook_interchange, test_interchange_clients
+and test_job_openapi. Python 3.12.16 initially skipped the external
+ODS reader. With odfpy 1.4.1 both ODS suites passed all 84 tests
+in 7.596 seconds.
+
+In desktop/mainwindow.cpp the download completion handler commits the
+destination before showing exportReportDialog. Exercise the B1 cases
+above with an existing destination and check Cancel before publication.

@@ -26,7 +26,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, encoded, require
 from .formula import address
 from .interchange import fold_name, mode, validate_sheet_names, workbook_report, xml
-from .ods import (CACHE_CATEGORY, CACHE_DETAIL, CALCEXT_NS, F, M, MIME, N, O, OF, STYLE_DEFINITION_TAGS, T, WORKBOOK_IMPORT_LINE, WHOLE_FORMULA_LINE, X, Y, MatrixRanges, MatrixWriter, OdsCellContext, external_cache_table,
+from .ods import (CACHE_CATEGORY, CACHE_DETAIL, CALCEXT_NS, F, M, MIME, N, O, OF, STYLE_DEFINITION_TAGS, T, WORKBOOK_IMPORT_LINE, X, Y, MatrixRanges, MatrixWriter, OdsCellContext, external_cache_table,
                   OdsStyles, OdsStyleTable, convert_ods_cell, export_lines as ods_export_lines, export_ods_cell, native_to_ods, package_parts, q,
                   repeat, uses_modern_function)
 from .ods_features import (DRAW, DRAW_PREFIX, SVG, XLINK, SHEET_TAGS, TABLE_SOURCE, WORKBOOK_TAGS, LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures,
@@ -531,9 +531,9 @@ def export_lines(native: dict, modern_functions: bool, formulas: int, unevaluate
                  left_out: int = 0) -> list[str]:
     """The fixed report lines of a whole-workbook streamed ODS export, with its chart line for `charts` written and
     `left_out` left out; the conversion report's lines follow them.
-    The formula lines appear only when a formula was written."""
+    Only describe formula recalculation when a cell formula was written."""
     from .export_charts import lines as chart_lines
-    head = workbook_report()+[FORMULA_LINE if formulas else WHOLE_FORMULA_LINE]
+    head = workbook_report()+[FORMULA_LINE if formulas else "No cell formulas were written. NULL becomes empty."]
     if unevaluated_formulas: head.append(xlsx_stream.FORMULA_DISPLAY_LINE)
     return ods_export_lines(head, native, modern_functions, chart_lines(charts, left_out), include_names=False)
 

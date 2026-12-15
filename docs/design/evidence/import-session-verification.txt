@@ -118,3 +118,18 @@ and reports the interruption in Operation Issues. All five destinations
 kept their eight bytes and Export became available again. The 27 focused
 cases passed at scales 1 and 2 in 17.7 s and 18.3 s. Both preview smoke
 modes also passed on the rebuilt macOS app.
+
+Regression checkpoint through the bounded export changes
+
+Python 3.14.10 discovery ran 3,162 tests in 742.375 seconds with no
+failures. Nine PowerShell checks and the optional Doxygen build were
+skipped. The isolated dependencies enabled OpenAPI validation, external
+file readers, XlsxWriter and APSW. Python 3.12.16 separately passed
+the two operation ID checks and five single-sheet import tests in 1.354 s.
+
+ctest --test-dir build --output-on-failure -E '^service$'
+All 15 native targets passed in 658.85 seconds. The Qt logs record
+727 passes, zero failures and zero skips, including the 348 desktop
+cases. The native binaries used the bounded export changes in 294a73e.
+The later first Save and inspection changes have separate scale 1 and
+2 checks in native-copy-clients-verification.txt.
