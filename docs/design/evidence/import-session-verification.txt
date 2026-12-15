@@ -1,0 +1,27 @@
+M6 staged import session and destination checks, December 15, 2026
+macOS arm64, Qt 6.12.0, base 04bf9d7.
+
+The original Qt selection gave two failures. The service committed a
+three-sheet XLSX while a test proxy held the reply. Reconfiguring the
+REST client reported "Nothing was imported." A destination read missing
+its cells array also enabled Replace. An outright read failure and a
+session change before Apply already behaved conservatively.
+
+With the changes, a session change dismisses the options and review.
+After submission, the window preserves the workbook path and operation
+ID in its recovery directory, reports an unknown outcome and blocks
+editing. A refused receipt lookup preserved the record. A later lookup
+returned the original committed receipt and restored the three tabs.
+The proxy saw exactly one import. No old reply was delivered to the
+new session. The test switches transport generations while retaining
+access to the same service for the explicit receipt lookup.
+
+The selection included stopped and restarted local services, recovery
+on close, cancellation after job start, expired review, declined Apply
+and stale sheet protection. Scales 1 and 2 each passed 21 checks.
+
+Follow-up engine probe. A workbook with only a tab color, one with
+two frozen rows and one with two empty sheets all accepted replace_empty
+and discarded the existing sheet data. A cell at XFD1048576 blocked
+Apply but was outside the desktop's 256 by 16 check. Check the actual
+stored destination in the service for both review and Apply.

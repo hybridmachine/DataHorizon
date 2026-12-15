@@ -421,6 +421,13 @@ handlers to release their files before removing the staging directory.
 Cancellation and receipt delivery for workbook operations use separate
 requests.
 
+The desktop closes the import options and review when the service
+session changes. Before submission the workbook is unchanged. After
+submission a lost reply leaves the operation ID pending. The recovery
+file records the workbook path and operation ID. A failed lookup keeps
+the record and blocks edits. Reconciliation reads the terminal receipt
+and refreshes the workbook without resubmitting the import.
+
 ### Managed export destinations
 
 The desktop, managed CLI and workbook SDK check the destination against

@@ -1105,9 +1105,10 @@ and de-duplicated; items already fixed are not listed.
   External network deployments remain outside this preview.
   The December 15 [publication checks](evidence/export-destinations-verification.txt)
   cover the previous copying of special permission bits by `publish_file`.
-- Desktop: the single-sheet review still shows the text report; there are no tests for a
-  session change mid-import or a failed replace-target probe; two cancel tests
-  are timing-sensitive; `mainwindow.cpp` grew by about 450 lines.
+- On the desktop, the single-sheet review still shows the text report.
+  The [session tests](evidence/import-session-verification.txt) cover
+  lost import replies, failed lookups and incomplete destination checks.
+  Two cancel tests remain timing-sensitive.
 - Measurement: the limit-consistency test checks the hand-written decision, not
   each run's verdict; RSS excludes compressed and swapped pages; packages of
   48–64 MiB were never measured; an RSS-growth test can pass vacuously.

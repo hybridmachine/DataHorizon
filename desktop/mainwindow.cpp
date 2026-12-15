@@ -7231,7 +7231,9 @@ void MainWindow::importFile() {
     const auto target=csvImportTarget(); if (target.isEmpty()) return;
     captureGridDraft(false);
     if (!resolveDraft()) return;
-    auto validTarget=[this,target]{return matchesTarget(target) && !m_model->projected();};
+    auto validTarget=[this,target,generation=m_client->generation()]{
+        return generation==m_client->generation() && matchesTarget(target) && !m_model->projected();
+    };
     if (!validTarget()) { issue("Import target changed; import cancelled."); return; }
     const auto path=QFileDialog::getOpenFileName(this,tr("Import at selected cell"),{},
         tr("Supported files (*.csv *.tsv *.txt *.xlsx *.ods)"));
@@ -8193,7 +8195,10 @@ void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
         m_client->request(base()+"/range",{{"sheet",sheet},{"r1",1},{"c1",1},{"r2",256},{"c2",16},{"preview",true},{"calculation","cached"}},
             [this,answer,unchecked,reason,handle,state](QJsonObject range,QString error){
             if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-            const bool empty=m_info["id"].toString()==handle && range["state"].toString()==state && range["cells"].toArray().isEmpty();
+            if(!range["cells"].isArray() || range["state"].toString()!=state) {
+                answer(false,unchecked(tr("the service did not confirm the current cells"))); return;
+            }
+            const bool empty=m_info["id"].toString()==handle && range["cells"].toArray().isEmpty();
             answer(empty,empty?QString():reason);
         });
     });
@@ -8203,10 +8208,15 @@ void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
 void MainWindow::importSpreadsheetOptions(const QString &path, const QString &format, QJsonObject target) {
     setBusy(true,tr("Checking import targets…"));
     const auto handle=m_info["id"].toString();
-    checkReplaceTarget([this,path,format,target,handle](bool replaceAllowed,QString reason) mutable {
+    checkReplaceTarget([this,path,format,target,handle,generation=m_client->generation()](bool replaceAllowed,QString reason) mutable {
+        if(generation!=m_client->generation()) {
+            if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+            issue(tr("The service session changed while checking import targets. Nothing was imported.")); return;
+        }
         setBusy(false);
         if(m_info["id"].toString()!=handle || !matchesTarget(target)) { issue("Import target changed; import cancelled."); return; }
         QDialog dialog(this); dialog.setWindowTitle(tr("Spreadsheet import options")); dialog.setObjectName("spreadsheetOptionsDialog");
+        connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
         QFormLayout layout(&dialog);
         QComboBox mode(&dialog); mode.setObjectName("importMode"); mode.setAccessibleName(tr("Import formulas as"));
         for(const auto &value:{QString("mixed"),QString("formulas"),QString("values")}) mode.addItem(importModeLabel(value),value);
@@ -8233,7 +8243,7 @@ void MainWindow::importSpreadsheetOptions(const QString &path, const QString &fo
         connect(&scope,&QComboBox::currentIndexChanged,&dialog,scoped); scoped();
         QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog); layout.addRow(&buttons);
         connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept); connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-        if(dialog.exec()!=QDialog::Accepted || m_info["id"].toString()!=handle || !matchesTarget(target)) return;
+        if(dialog.exec()!=QDialog::Accepted || generation!=m_client->generation() || m_info["id"].toString()!=handle || !matchesTarget(target)) return;
         const auto policy=utc.isChecked()?QString("utc"):QString("reject");
         const auto selectedDateMode=(format=="xlsx")?dateMode.currentData().toString():QStringLiteral("native");
         if(scope.currentData()=="workbook") { importWorkbookFile(path,format,mode.currentData().toString(),destination.currentData().toString(),policy,selectedDateMode); return; }
@@ -8354,7 +8364,32 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
     m_largeImport=run;
     // A changed service session drops this client's callbacks: end the import
     // here instead of waiting for answers that will not come.
-    run->session=connect(m_client,&RestClient::configured,this,[this,run]{finishLargeImport(run,tr("The service session changed, so the import was stopped. Nothing was imported."));});
+    run->session=connect(m_client,&RestClient::configured,this,[this,run]{
+        if(run->operation.isEmpty()) {
+            finishLargeImport(run,tr("The service session changed, so the import was stopped. Nothing was imported."));
+            return;
+        }
+        // A submitted import can commit before its reply is delivered. The
+        // restarted service will reopen the workbook and reconcile this ID.
+        const auto operation=run->operation;
+        const bool pending=m_pendingId==operation;
+        const bool notify=pending && !m_unknown;
+        if(pending) {
+            m_unknown=true;
+            stopCalculationStatusPolling(false);
+            setBusy(true,tr("Import outcome unknown • Reconcile before editing"));
+            preserveUnknownOperation();
+        }
+        finishLargeImport(run);
+        if(pending) {
+            const auto message=tr("The service session changed. The import outcome is unknown. Check operation %1 before retrying.").arg(operation);
+            issue(message);
+            if(notify) {
+                emit operationReceipt({{"operation_id",operation},{"outcome","unknown"},{"message",message}});
+                emit operationFinished(false);
+            }
+        }
+    });
     setBusy(true,tr("Importing %1 workbook…").arg(format.toUpper()));
     auto *progress=new QProgressDialog(tr("Checking the upload limit…"),tr("Cancel"),0,0,this);
     plainLabel(progress);
@@ -8447,7 +8482,8 @@ void MainWindow::finishLargeImport(const std::shared_ptr<LargeImport> &run, cons
     if(m_client->generation()!=run->generation) { if(cleaned) cleaned(); }  // Another session: nothing of this run is reachable.
     else if(run->jobRequested) discardJob(run->job,[this,upload,digest=run->uploadDigest,cleaned]{releaseUpload(upload,digest,cleaned);});
     else releaseUpload(upload,run->uploadDigest,cleaned);
-    if(m_info["id"].toString()==run->workbook && m_pendingId.isEmpty() && !m_unknown && !m_refreshing) setBusy(false,tr("Import ended • No workbook changes"));
+    if(m_info["id"].toString()==run->workbook && !m_client->url().isEmpty() && m_pendingId.isEmpty() && !m_unknown && !m_refreshing)
+        setBusy(false,run->operation.isEmpty()?tr("Import ended • No workbook changes"):QString());
     if(!error.isEmpty()) issue(error);
 }
 

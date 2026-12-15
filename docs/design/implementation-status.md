@@ -176,11 +176,16 @@ requests. Python 3.14 ran 162 focused tests with five skips. Python
 3.12 ran 55 with one skip. Qt passed 29 checks per scale and the rebuilt
 macOS preview passed both smoke modes.
 
-**Next check** — Change the Qt service session before Apply and after
-submission. The session-change message currently says nothing was
-imported even when the operation could already have committed. Check
-the pending operation ID, recovery and receipt lookup. Follow with
-the failed replace-target probe and HTTP limits in the fidelity plan.
+The desktop now retains an unresolved import across a service session
+change. A [held commit reply](evidence/import-session-verification.txt)
+previously produced a false cancellation message. The recovery record
+survived a failed lookup and the next lookup restored three sheets
+without a second import. Qt passed 21 checks at both offscreen scales.
+
+**Next check** — Share the destination check between review and Apply.
+A probe overwrote tab colors, frozen rows and multiple blank sheets
+with `replace_empty`. The desktop also misses cells far from A1.
+Follow with the HTTP limits in the fidelity plan.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

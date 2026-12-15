@@ -578,8 +578,11 @@ report grouped by severity (formulas kept but not calculated, left out, approxim
 converted) with sheets and cell counts before one explicit Apply; the target is
 "Replace this empty workbook" (offered only when the workbook info, names, code
 and the first 256×16 cells read empty; the service checks again) or "Add as new
-sheets". Cancel at any stage, closing the window, opening another workbook or a service
-session change releases the upload and the job. Text from the file or the
+sheets". Closing the review discards its preparation on the original
+connection. A session change closes the old review and leaves any unreachable
+temporary storage to service cleanup. Once Apply has submitted a write,
+the desktop retains its operation ID and looks up the receipt before
+another edit. Text from the file or the
 service is shown as plain text, including escaped tooltips. File → Export… of
 the whole workbook with formulas runs an export job and streams the download
 into the destination's atomic save file after checking its size and SHA-256.

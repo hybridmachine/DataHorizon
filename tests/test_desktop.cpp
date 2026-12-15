@@ -397,6 +397,13 @@ private:
 class ExportDigestProxy : public QTcpServer {
 public:
     bool patched=false, served=false;
+    bool holdImport=false;
+    QPointer<QTcpSocket> heldImport;
+    QJsonObject importReceipt;
+    int imports=0;
+    bool refuseLookup=false;
+    QString targetFault;
+    bool targetFaultSent=false;
     QString replacedUpload;
     bool preservedUpload=false;
     QString snapshotFault;
@@ -421,7 +428,8 @@ public:
                     replacedUpload=path.section('/',-1);
                     const auto digest=QCryptographicHash::hash(request.mid(end+4,length),QCryptographicHash::Sha256).toHex();
                     const QPointer<QTcpSocket> guarded=socket;
-                    m_upstream.upload(replacedUpload,QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),
+                    m_upstream.upload(replacedUpload,holdImport ? QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx")
+                                                              : QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),
                         [guarded,digest,length](QJsonObject result,QString error){
                             if(!guarded) return;
                             if(!error.isEmpty()) { guarded->disconnectFromHost(); return; }
@@ -441,8 +449,24 @@ public:
                 }
                 if(path.endsWith("/snapshot"))++snapshotCount;
                 const QPointer<QTcpSocket> guarded=socket;
-                m_upstream.request(path,QJsonDocument::fromJson(request.mid(end+4)).object(),[this,guarded,path](QJsonObject result,QString error) {
+                const auto payload=QJsonDocument::fromJson(request.mid(end+4)).object();
+                const bool import=path.endsWith("/operations") && payload["action"]=="workbook_import";
+                if(import) ++imports;
+                const bool probe=path.endsWith("/range") && payload["r2"].toInt()==256 && payload["c2"].toInt()==16;
+                m_upstream.request(path,payload,[this,guarded,path,import,probe](QJsonObject result,QString error) {
                     if(!guarded) return;
+                    if(import && holdImport) { heldImport=guarded; importReceipt=result; return; }
+                    if(refuseLookup && path.endsWith("/operations/"+importReceipt["operation_id"].toString())) {
+                        error="Receipt temporarily unavailable";
+                        result={{"code","OUTCOME_UNKNOWN"},{"message",error},{"outcome","unknown"}};
+                    }
+                    if(probe && !targetFault.isEmpty()) {
+                        targetFaultSent=true;
+                        if(targetFault=="error") {
+                            error="Test target read failed";
+                            result={{"code","READ_FAILED"},{"message",error}};
+                        } else result.remove("cells");
+                    }
                     if(path=="/v1/uploads/"+replacedUpload+"/release") preservedUpload=result["code"]=="STALE_PLAN";
                     if(error.isEmpty() && path.endsWith("/snapshot")) {
                         snapshotCommitted=result["outcome"].toString()=="committed";
@@ -4318,6 +4342,101 @@ private slots:
         QElapsedTimer wait; wait.start();
         while(!optionsSeen && wait.elapsed()<16000) QTest::qWait(20);
         return optionsSeen;
+    }
+    void replaceTargetUnavailableOnFailedRead_data() {
+        QTest::addColumn<QString>("failure");
+        QTest::newRow("refused")<<QString("error");
+        QTest::newRow("missing result")<<QString("malformed");
+    }
+    void replaceTargetUnavailableOnFailedRead() {
+        QFETCH(QString,failure);
+        QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions); observeOwnedServiceStartup(owner,service); QSignalSpy ready(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        ExportDigestProxy proxy(service); QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString();
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("empty.dhwb"));
+        proxy.targetFault=failure;
+        bool enabled=true; QString target,reason;
+        QVERIFY(driveImportOptions(window,QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),[&](QDialog *dialog) {
+            auto *destination=dialog->findChild<QComboBox *>("importTarget");
+            enabled=qobject_cast<QStandardItemModel *>(destination->model())->item(0)->isEnabled();
+            target=destination->currentData().toString();
+            reason=dialog->findChild<QLabel *>("importTargetHint")->text();
+            dialog->reject();
+        }));
+        QVERIFY(proxy.targetFaultSent); QVERIFY(!enabled); QCOMPARE(target,QString("add_sheets"));
+        QVERIFY(reason.contains("could not be checked")); QCOMPARE(proxy.imports,0);
+    }
+    void sessionChangeClosesImportOptions() {
+        QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
+        openFresh(window,temp.filePath("options.dhwb"));
+        bool closed=false;
+        QVERIFY(driveImportOptions(window,QStringLiteral(DATAHORIZON_FIXTURES "/inputs.xlsx"),[&](QDialog *dialog) {
+            window.findChild<RestClient *>()->configure(service["url"].toString(),service["token"].toString());
+            closed=!dialog->isVisible();
+            if(!closed) dialog->reject();
+        }));
+        QVERIFY(closed); QVERIFY(!visibleDialog(window,"largeImportReview"));
+        QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+    }
+    void sessionChangeDuringImportReviewLeavesWorkbookAlone() {
+        QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
+        openFresh(window,temp.filePath("review.dhwb"));
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
+        window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.ods"),"ods","mixed","replace_empty");
+        QTRY_VERIFY_WITH_TIMEOUT(visibleDialog(window,"largeImportReview"),15000);
+        window.findChild<RestClient *>()->configure(service["url"].toString(),service["token"].toString());
+        QVERIFY(!visibleDialog(window,"largeImportReview"));
+        QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("Nothing was imported"));
+        QCOMPARE(admitted.count(),0); QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+        QVERIFY(QDir(options.recoveryDirectory).entryList({"operation-*.json"},QDir::Files).isEmpty());
+        QVERIFY(window.findChild<QTabBar *>("sheets")->isEnabled());
+    }
+    void sessionChangeAfterImportCommitPreservesRecoveryAndReconciles() {
+        QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions); observeOwnedServiceStartup(owner,service); QSignalSpy ready(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        ExportDigestProxy proxy(service); proxy.holdImport=true; QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        const auto path=temp.filePath("held.dhwb");
+        MainWindow window(options); window.show(); openFresh(window,path);
+        QSignalSpy receipts(&window,&MainWindow::operationReceipt);
+        window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
+        QDialog *review=nullptr; QTRY_VERIFY_WITH_TIMEOUT((review=visibleDialog(window,"largeImportReview")),15000);
+        review->findChild<QPushButton *>("importApply")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.heldImport,10000);
+        QCOMPARE(proxy.importReceipt["outcome"].toString(),QString("committed"));
+        const auto operation=proxy.importReceipt["operation_id"].toString(); QVERIFY(!operation.isEmpty());
+        window.findChild<RestClient *>()->configure(options.url,options.token);
+        const auto issues=window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText();
+        QVERIFY2(!issues.contains("Nothing was imported"),qPrintable(issues));
+        QVERIFY(issues.contains(operation)); QVERIFY(issues.contains("unknown",Qt::CaseInsensitive));
+        QVERIFY(!visibleDialog(window,"largeImportReview")); QVERIFY(!window.findChild<QTabBar *>("sheets")->isEnabled());
+        QDir recovery(options.recoveryDirectory);
+        const auto files=recovery.entryList({"operation-*.json"},QDir::Files); QCOMPARE(files.size(),1);
+        QFile record(recovery.filePath(files.first())); QVERIFY(record.open(QIODevice::ReadOnly));
+        const auto data=QJsonDocument::fromJson(record.readAll()).object();record.close();
+        QCOMPARE(data["operation_id"].toString(),operation); QCOMPARE(data["outcome"].toString(),QString("unknown"));
+        QCOMPARE(QFileInfo(data["workbook_path"].toString()).canonicalFilePath(),QFileInfo(path).canonicalFilePath());
+        QCOMPARE(receipts.count(),1); QCOMPARE(receipts.first().first().toJsonObject()["outcome"].toString(),QString("unknown"));
+        proxy.heldImport->disconnectFromHost();
+        proxy.refuseLookup=true;
+        window.findChild<QAction *>("reconcileAction")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("Outcome remains unknown"),5000);
+        QVERIFY(record.exists()); QCOMPARE(proxy.imports,1);
+        QVERIFY(!window.findChild<QTabBar *>("sheets")->isEnabled());
+        proxy.refuseLookup=false;
+        window.findChild<QAction *>("reconcileAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(tabTexts(window),QStringList({"Inputs","Summary","Empty"}),10000);
+        QVERIFY(!record.exists()); QCOMPARE(proxy.imports,1);
+        QVERIFY(!receipts.isEmpty()); QCOMPARE(receipts.last().first().toJsonObject(),proxy.importReceipt);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QTabBar *>("sheets")->isEnabled(),5000);
     }
     void importModeChooserPreselectsMixed() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
