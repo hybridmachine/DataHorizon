@@ -95,6 +95,28 @@ use the standard library only.
 
 ## F — Qualification
 
-Combine the existing service measurements, crash recovery tests and
-corpus scorecard with the full local service and Qt regressions. Record
-remaining vendor and platform gaps separately.
+The [first regression](evidence/excel-fidelity-8b-verification.txt) had
+one failure among 2,978 tests. The differential test compared a pending
+result with a number. The [fresh read contract](calculation-stage-4-plan.md)
+allows unfinished results after two seconds. The test now checks every
+published result before a bounded wait at the same state and then checks
+the complete grid. The four differential tests and blocked-worker
+contract passed. The reason for the original delay remains unknown.
+
+Full regression runs started on December 15 at 01:14 and 01:16 Chicago
+time. Check the desktop CTest results in `build/Testing/Temporary/LastTest.log`
+and service discovery in `/private/tmp/dh8b-final-service-20261215-0116.log`
+before rerunning either suite. Record both outcomes here. Do not count
+offscreen Qt tests as native input or accessibility acceptance.
+
+### Roadmap after local qualification
+
+For 8c, measure formula evaluation coverage separately from the number
+of files without warnings. The live registry contains all 22 explicitly
+named candidates in the original 8c list and 495 functions in total.
+The only unsupported function in the current scorecard is INFO in
+`unsupported.xlsx`. The [parity audit](evidence/excel-function-parity-audit.txt)
+lists INFO under host-dependent functions awaiting an owner decision.
+The other unevaluable case is an external reference. Keep both reports.
+The scorecard has no Excel-saved or LibreOffice-saved files, so it cannot
+yet establish vendor agreement.

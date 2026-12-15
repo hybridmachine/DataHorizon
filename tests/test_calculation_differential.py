@@ -89,8 +89,27 @@ def assert_book_matches_oracle(test_case: unittest.TestCase, book: Workbook, pat
                     f"{label} stale cached cell at {name}!{pos} ({cell['source']})",
                 )
 
-            # Then check fresh read: every cell must match the oracle exactly.
-            fresh = book.read(name, dict(r1=1, c1=1, r2=max_r, c2=max_c, calculation="fresh"))["cells"]
+            # A fresh read has a two-second budget. Check every published result
+            # immediately, then wait once for any explicitly pending positions.
+            bounds = dict(r1=1, c1=1, r2=max_r, c2=max_c)
+            response = book.read(name, dict(bounds, calculation="fresh"))
+            fresh = response["cells"]
+            if any(cell["calculation"] == "pending" for cell in fresh):
+                test_case.assertIsNotNone(book.worker, label)
+                test_case.assertCountEqual([(c["row"], c["col"]) for c in fresh], list(grid), label)
+                for cell in fresh:
+                    pos = (cell["row"], cell["col"])
+                    if cell["calculation"] == "pending":
+                        test_case.assertIsNone(cell["value"], label)
+                        test_case.assertEqual(cell["display"], "…", label)
+                    else:
+                        test_case.assertEqual(_normalize_cell(cell), grid[pos], f"{label} stale fresh cell {name}!{pos}")
+                waited = book.wait_for_calculation(sheet=name, **bounds, expected_state=response["state"], timeout=5)
+                test_case.assertTrue(waited["completed"], f"{label} unsettled {name}: {waited}")
+                settled = book.read(name, dict(bounds, calculation="fresh"))
+                test_case.assertEqual(settled["state"], response["state"], label)
+                fresh = settled["cells"]
+            test_case.assertNotIn("pending", {c["calculation"] for c in fresh}, label)
             actual = {(c["row"], c["col"]): _normalize_cell(c) for c in fresh}
             test_case.assertEqual(actual, grid, f"{label} fresh mismatch on {name}")
 

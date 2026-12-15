@@ -298,3 +298,29 @@ without sending it, then submitted, selected from the last result
 and cleared 65,536 cells. Offscreen input does not qualify hardware
 keyboard or screen reader behavior. Documentation discovery ran 27
 tests in 1.662 s with the opt-in Doxygen test skipped and no failures.
+
+F local qualification in progress, December 15
+
+  ctest --test-dir build -R '^service$' --output-on-failure
+
+2,978 tests in 696.955 s, 41 skipped and one failure. The background
+differential comparison saw a pending cell on Sheet1 after a clear
+at seed 2 step 15. The comparison normalized its null value and ellipsis
+to a current result instead of waiting for publication. A fresh read
+has a two-second budget and may return pending. The log did not show
+why the worker had not yet published. Twenty replays of the first 18
+steps with that seed did not reproduce the pending response.
+
+Changed the differential assertion only. Verify the complete coordinate
+set, pending markers and all already published values before waiting.
+Require completion once at the same state within five seconds and compare
+the entire fresh grid against the independent oracle. A manual injected
+pending result passed only after settlement. An incorrect neighboring
+cell failed on the first read and a persistent pending cell failed on
+the second. No production timeouts or calculation behavior changed.
+
+  python3.14 -m unittest test_calculation_differential \
+    test_calculation_api.CalculationApiContractTests.test_fresh_read_timeout_returns_pending_not_limit_error
+
+All five passed in 40.736 s, including the blocked-worker timeout
+contract. Full service discovery and the desktop regressions follow.

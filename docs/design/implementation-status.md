@@ -34,8 +34,10 @@ formulas and mixed modes. The [transfer measurements](evidence/excel-fidelity-8b
 cover 65,536 cells per format with explicit XLSX and repeated ODS caches.
 The [Qt editor](../user/content/guide/spreadsheets/formulas-and-calculation.md#fixed-arrays)
 now supports keyboard entry, whole-array selection, editing and clearing.
-Local regression qualification is next. Vendor-saved files and
-cross-platform qualification remain open.
+[Local regression qualification](excel-fidelity-increment-8b-plan.md#f--qualification)
+is in progress. A differential assertion now distinguishes pending and
+published values. Five targeted tests passed and the full regressions
+are running. Vendor-saved files and cross-platform qualification remain open.
 
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
 
