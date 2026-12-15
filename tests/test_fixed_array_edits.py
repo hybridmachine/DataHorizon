@@ -2,6 +2,9 @@
 """Whole-array preservation on managed edits, hooks and structural jobs."""
 from contextlib import closing
 import sqlite3
+import subprocess
+import sys
+import threading
 from unittest.mock import patch
 import uuid
 
@@ -152,3 +155,157 @@ class ProtectedEdits(FixedArrayCase):
                 book.db.execute("UPDATE cells SET source='oops' WHERE row=2 AND col=3")
             with patch.object(book, "run_hooks", side_effect=inject):
                 self.assert_rejected(book, "edit", code="INVALID_FORMAT", cells=[dict(row=1, col=1, source="7")])
+
+
+class WholeArrayOperations(FixedArrayCase):
+    box = dict(r1=1, c1=7, r2=3, c2=7)
+
+    def test_create_replace_delete_and_history(self):
+        with closing(Workbook(self.path)) as book:
+            op(book, "edit", cells=[dict(row=1, col=7, style={"bold": True}),
+                                    dict(row=2, col=7, style={"italic": True})])
+            request = dict(action="fixed_array_set", expected_state=book.state(), operation_id=uuid.uuid4().hex,
+                           formula="=A1:A3*B1:B3", **self.box)
+            receipt = book.mutate(request)
+            self.assertEqual(book.mutate(request), receipt)
+            self.assertEqual(receipt["fixed_array"], dict(sheet_id=self.sid, range=[1, 7, 3, 7], deleted=False))
+            self.assertEqual(cell(book, 3, 7)["value"], 30)
+            self.assertTrue(cell(book, 2, 7)["style"]["italic"])
+            op(book, "fixed_array_set", formula="=SEQUENCE(6)", **self.box)
+            self.assertEqual(cell(book, 3, 7)["value"], 3)
+            self.assertIsNone(cell(book, 4, 7))
+            self.assertTrue(op(book, "fixed_array_delete", **self.box)["fixed_array"]["deleted"])
+            self.assertTrue(cell(book, 1, 7)["style"]["bold"])
+            self.assertTrue(cell(book, 2, 7)["style"]["italic"])
+            self.assertIsNone(cell(book, 3, 7))
+            for expected in (3, 30, None):
+                op(book, "undo")
+                self.assertEqual((cell(book, 3, 7) or {}).get("value"), expected)
+            for expected in (30, 3, None):
+                op(book, "redo")
+                self.assertEqual((cell(book, 3, 7) or {}).get("value"), expected)
+
+    def test_scalar_replacement_refreshes_transitive_child_dependents(self):
+        with closing(Workbook(self.path)) as book:
+            op(book, "edit", cells=[dict(row=2, col=4, source="=D1+1")])
+            book.start_calculation_worker()
+            self.assertEqual(cell(book, 2, 4)["value"], 43)
+            op(book, "fixed_array_set", formula="=10", r1=1, c1=3, r2=3, c2=3)
+            self.assertEqual(cell(book, 2, 4)["value"], 21)
+            op(book, "undo")
+            self.assertEqual(cell(book, 2, 4)["value"], 43)
+            op(book, "redo")
+            self.assertEqual(cell(book, 2, 4)["value"], 21)
+        with closing(Workbook(self.path, readonly=True)) as book:
+            self.assertEqual(cell(book, 2, 4)["value"], 21)
+
+    def test_cached_and_current_owner_without_anchor(self):
+        with closing(Workbook(self.path)) as book:
+            for mode in ("cached", "fresh"):
+                for pinned in (False, True):
+                    result = book.read(self.sid, dict(r1=3, r2=3, c1=3, c2=5, calculation=mode),
+                                       require_current=pinned)
+                    self.assertEqual(result["fixed_arrays"], [[1, 3, 3, 3]])
+            op(book, "fixed_array_set", formula="=7", r1=2, r2=2, c1=7, c2=7)
+            result = book.read(self.sid, dict(rows=[3, 1], c1=3, c2=7))
+            self.assertEqual(result["fixed_arrays"], [[1, 3, 3, 3], [1, 5, 1, 5]])
+            self.assertNotIn("fixed_arrays", book.read(self.sid, dict(r1=8, c1=3)))
+
+    def test_conflicting_operations_and_invalid_requests(self):
+        with closing(Workbook(self.path)) as book:
+            op(book, "merge_cells", **self.box)
+            for action, box, args, code in (
+                ("fixed_array_set", self.box, {"formula": "=1"}, "FIXED_ARRAY_CONFLICT"),
+                ("fixed_array_set", dict(r1=1, c1=1, r2=3, c2=1), {"formula": "=1"}, "FIXED_ARRAY_CONFLICT"),
+                ("fixed_array_set", dict(r1=1, c1=3, r2=2, c2=3), {"formula": "=1"}, "FIXED_ARRAY_CONFLICT"),
+                ("fixed_array_delete", dict(r1=2, c1=3, r2=3, c2=3), {}, "FIXED_ARRAY_CONFLICT"),
+                ("fixed_array_delete", self.box, {}, "FIXED_ARRAY_NOT_FOUND"),
+                ("fixed_array_delete", self.box, {"formula": "=1"}, "INVALID_ARGUMENT"),
+                ("fixed_array_set", self.box, {"formula": "=1+"}, "INVALID_ARGUMENT"),
+                ("fixed_array_set", self.box, {"formula": "1"}, "INVALID_ARGUMENT"),
+                ("fixed_array_set", {"r1": 1}, {"formula": "=1"}, "INVALID_ARGUMENT"),
+                ("fixed_array_set", dict(r1=1, c1=3, r2=65537, c2=3), {"formula": "=1"}, "LIMIT"),
+            ):
+                before = book.state(), book.read_workbook()
+                with self.subTest(action=action, box=box), self.assertRaises(EngineError) as error:
+                    op(book, action, **box, **args)
+                self.assertEqual(error.exception.body["code"], code)
+                self.assertEqual(before, (book.state(), book.read_workbook()))
+
+    def test_first_set_upgrades_v9_and_failed_hook_rolls_back_catalog(self):
+        path = self.path.with_name("first.dhwb")
+        handler = self.path.with_suffix(".py")
+        handler.write_text("""def on_change(context, changes):
+    for change in changes:
+        if change['col'] == 7:
+            sid = change['sheet']
+            if context.value(sid, 1, 8) != 43:
+                raise ValueError('Stale dependency')
+            context.set(sid, 3, 7, 1)
+""")
+        with closing(Workbook(path, create=True)) as book:
+            op(book, "edit", cells=[dict(row=1, col=8, source="=G3+1")])
+            self.assertEqual(cell(book, 1, 8)["value"], 1)
+            book.handler = handler
+            with self.assertRaises(EngineError) as error:
+                op(book, "fixed_array_set", formula="=42", **self.box)
+            self.assertIn("fixed array", str(error.exception))
+            self.assertEqual(book.info()["format_version"], 9)
+            self.assertFalse(book.fixed_arrays)
+            self.assertEqual(cell(book, 1, 8)["value"], 1)
+            book.handler = None
+            op(book, "fixed_array_set", formula="=42", **self.box)
+            self.assertEqual(book.info()["format_version"], 17)
+            self.assertEqual(cell(book, 1, 8)["value"], 43)
+        with closing(Workbook(path)) as book:
+            self.assertEqual(cell(book, 3, 7)["value"], 42)
+            op(book, "fixed_array_delete", **self.box)
+            self.assertEqual(cell(book, 1, 8)["value"], 1)
+            self.assertEqual(book.info()["format_version"], 17)
+
+    def test_cancel_after_reservation_before_commit(self):
+        path = self.path.with_name("cancel.dhwb")
+        with closing(Workbook(path, create=True)) as book:
+            event = threading.Event()
+            def cancel(_):
+                self.assertTrue(book.fixed_arrays)
+                event.set()
+            request = dict(action="fixed_array_set", formula="=42", expected_state=book.state(),
+                           operation_id="cancel-fixed", **self.box)
+            with patch.object(book, "run_hooks", side_effect=cancel), self.assertRaises(EngineError) as err:
+                book.mutate(request, cancel_event=event)
+            self.assertEqual(err.exception.body["code"], "CANCELLED")
+            self.assertEqual(book.state(), request["expected_state"])
+            self.assertFalse(book.fixed_arrays)
+            self.assertEqual(book.info()["format_version"], 9)
+            self.assertIsNone(cell(book, 1, 7))
+            self.assertEqual(book.operation("cancel-fixed")["outcome"], "rolled_back")
+
+    def test_exit_before_and_after_commit_recovers_an_atomic_array(self):
+        path = self.path.with_name("interrupted.dhwb")
+        with closing(Workbook(path, create=True)):
+            pass
+        script = """
+import os, sys
+from datahorizon.engine import Workbook
+book = Workbook(sys.argv[1])
+if sys.argv[2] == 'before':
+    book.run_hooks = lambda operation: os._exit(71)
+book.mutate(dict(action='fixed_array_set', formula='=SEQUENCE(3)', r1=1, r2=3, c1=7, c2=7,
+                 operation_id='interrupted', expected_state=book.state()), on_commit=lambda: os._exit(72))
+"""
+        for phase, exit_code in (("before", 71), ("after", 72)):
+            completed = subprocess.run([sys.executable, "-c", script, str(path), phase], timeout=15)
+            self.assertEqual(completed.returncode, exit_code)
+            with closing(Workbook(path)) as book:
+                self.assertEqual(book.db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                self.assertEqual(book.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                if phase == "before":
+                    self.assertEqual(book.info()["format_version"], 9)
+                    self.assertFalse(book.fixed_arrays)
+                    self.assertIsNone(cell(book, 1, 7))
+                    self.assertFalse(book.db.execute("SELECT 1 FROM operations").fetchone())
+                else:
+                    self.assertEqual(book.info()["format_version"], 17)
+                    self.assertEqual(book.operation("interrupted")["outcome"], "committed")
+                    self.assertEqual(cell(book, 3, 7)["value"], 3)

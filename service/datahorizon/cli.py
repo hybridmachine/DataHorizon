@@ -420,6 +420,13 @@ def main():
     rtclr_cmd=commands.add_parser('rich-text-clear',help='Clear rich-text runs on a cell or range (A1 or A1:C5)')
     rtclr_cmd.add_argument('target',help='1-based A1 cell or range, such as A1 or A1:C5')
     rtclr_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    for command, description in (("fixed-array-set", "Create or replace a complete fixed array"),
+                                 ("fixed-array-delete", "Clear a complete fixed array and retain styles")):
+        array_cmd = commands.add_parser(command, help=description)
+        array_cmd.add_argument("target", help="Complete range such as C1:C3, or one cell")
+        if command == "fixed-array-set":
+            array_cmd.add_argument("formula", help="Formula beginning with =")
+        array_cmd.add_argument("--sheet", default="Sheet1", help="Sheet name")
     cf=commands.add_parser("conditional-formats",help="List conditional formatting rules in priority order")
     cf.add_argument("--sheet",help="Filter by sheet")
     filters=cf.add_mutually_exclusive_group()
@@ -699,6 +706,8 @@ def main():
             )
             if att_after is not None and not isinstance(att_after, dict):
                 raise ValueError("--after must be a JSON object")
+        elif args.command in ("fixed-array-set", "fixed-array-delete"):
+            array_bounds = parse_a1_range(args.target, allow_single=True)
         elif args.command.startswith("conditional-format-"):
             raw=sys.stdin.read(4194305)
             if len(raw.encode())>4194304:
@@ -964,6 +973,10 @@ def main():
                     elif args.command=='rich-text-clear':
                         r1,c1,r2,c2=att_target_range
                         result=book.clear_rich_text(r1,c1,sheet=args.sheet,r2=r2,c2=c2) if ':' in args.target else book.clear_rich_text(r1,c1,sheet=args.sheet)
+                    elif args.command == "fixed-array-set":
+                        result = book.set_fixed_array(*array_bounds, args.formula, sheet=args.sheet)
+                    elif args.command == "fixed-array-delete":
+                        result = book.delete_fixed_array(*array_bounds, sheet=args.sheet)
                     elif args.command.startswith("conditional-format-"):
                         result=book.apply(args.command.replace("-","_"),args.sheet,**cf_args)
                     elif args.command in ("validations","conditional-formats"):

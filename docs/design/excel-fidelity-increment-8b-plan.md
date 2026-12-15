@@ -50,17 +50,34 @@ use the standard library only.
    aggregates, cross-sheet references and a dynamic spill blocked by an
    unevaluated reservation. The tests inject bounds in memory. Workbook
    access still uses the earlier reported fallback for legacy CSE imports.
-2. **Native experiment complete behind the v16 ceiling.** The
-   [catalog tests](../../tests/test_fixed_array_catalog.py) raise the ceiling
-   only in their process. They exercise rollback from v17 to v9, open,
+2. **Native experiment complete.** The
+   [catalog tests](../../tests/test_fixed_array_catalog.py) initially raised
+   the ceiling only in their process. They exercise rollback from v17 to v9, open,
    recovery, snapshots, direct edits, cache invalidation, plain arithmetic
-   with no producer function, worker and transactional reads. No released
-   client or import path creates a reservation.
-3. **Protected edits behind the gate.** [Engine tests](../../tests/test_fixed_array_edits.py)
+   with no producer function, worker and transactional reads.
+3. **Protected edits complete locally.** [Engine tests](../../tests/test_fixed_array_edits.py)
    cover atomic rollback, style-only edits, sort projections, move and
    reference history, merges, hooks, ordinary and staged structure including
    a 10,001-row shift. Structure retains the existing history reset.
-4. **Next.** Expose whole-array replace and delete plus ownership on reads through
-   REST, OpenAPI, SDK and managed CLI. Carry metadata through the reviewed
-   import stage with a digest and version gate. Preserve the unsupported
-   data-table report in the mixed legacy fixture when the CSE portion works.
+4. **D4a complete locally.** The service now accepts v17 without a test
+   override. [Client tests](../../tests/test_fixed_array_api.py) exercise
+   whole-array set, replacement, deletion and ownership through REST,
+   OpenAPI, SDK and managed CLI. Crash tests cover both sides of commit.
+   [Capacity runs](evidence/excel-fidelity-8b-fixed.json) cover 256 owners
+   and 262,144 reserved coordinates in separate workbooks. A worker fix
+   releases per-formula calculators before cyclic garbage collection.
+5. **D4b next.** Carry fixed bounds through reviewed import, bump the v8
+   stage and cover the catalog with its digest. Verify stale, malformed,
+   cancelled and tampered imports leave the target intact. When adding
+   package support in E, preserve the data-table warning in the mixed
+   legacy fixture and replace the temporary formula-export guard only
+   for transfers that preserve ownership.
+
+For D4b, the [stage digest](../../service/datahorizon/import_stage.py)
+already covers each sheet's normalized geometry. Use the same bounds on
+inline and staged workbook imports through [geometry validation and
+application](../../service/datahorizon/geometry_interchange.py). Check
+anchors, children and workbook totals against the destination transaction
+before dispatching hooks. Exercise both replace-empty and add-sheets and
+rerun the service suite after integration. The [D4a test record](evidence/excel-fidelity-8b-verification.txt)
+includes two corrected fixture failures and the subsequent 349-test run.

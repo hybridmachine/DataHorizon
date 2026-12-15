@@ -82,6 +82,27 @@ from the same row of column B.
 
 Browse all {{count:functions}} implemented functions, with search and category filters, in the [Formula Function Reference](@root/reference/functions.html).
 
+## Fixed arrays
+
+Use a fixed array when a formula should always occupy the same cells.
+For example, enter 1, 3 and 5 in A1:A3 and 2, 4 and 6 in B1:B3. With
+C1:C3 blank, run the managed CLI command
+`fixed-array-set C1:C3 '=A1:A3*B1:B3'` on your workbook. Or call
+`book.set_fixed_array(1, 3, 3, 3, "=A1:A3*B1:B3")` in the Python SDK.
+The three results are 2, 12 and 30. Use `=SUM(C1:C3)` to get 44.
+
+The first fixed array upgrades the file to native format 17. Keep a copy
+before upgrading if you also use an older DataHorizon build. The desktop
+grid can display the results. To change the formula, use the same command
+with the full range. To clear it, use `fixed-array-delete C1:C3` or
+`book.delete_fixed_array(1, 3, 3, 3)`. Both preserve cell formatting.
+You can style individual cells, but changing one result or inserting a
+row through the middle of the array will fail.
+
+If a result is larger than the reserved area, only the part that fits is
+shown. A single row or column repeats to fill that direction. When several
+rows or columns still fall short, the remaining cells show `#N/A`.
+
 ## Recalculation & Stored Results
 
 ### How Stored Results Work

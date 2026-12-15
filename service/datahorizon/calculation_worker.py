@@ -304,31 +304,37 @@ def _evaluate_keys(
                 overflow_mode=overflow_mode,
                 clock=clock,
             )
+            following = None
             try:
                 calc.cell(sheet, row, col)
             except _BatchFull as full:
-                if calc.spills:
-                    spills.update(calc.spills)
-                if calc.spilled_cells:
-                    spilled_cells.update(calc.spilled_cells)
-                if calc.failed_spills:
-                    failed_spills.update(calc.failed_spills)
-                resolved_current = key in staged or key in staged_session
-                if resolved_current:
-                    last_coord = (row, col)
-                return False, last_coord, idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, full.following
+                following = full.following
             except FormulaError as err:
                 if not getattr(err, "storable", True) and err.code == "#LIMIT!":
                     skipped_cap = True
             except engine.EngineError as error:
                 if error.body["code"] not in {"INVALID_INPUT", "INVALID_STYLE", "UNSUPPORTED_STYLE", "PRECISION"}:
                     raise
+            finally:
+                # Each key owns a short-lived calculator. Its bound input method
+                # and scan closure otherwise retain the calculator, session
+                # snapshot and large spill maps until cyclic GC runs.
+                calc.read = calc.scan = None
             if calc.spills:
                 spills.update(calc.spills)
             if calc.spilled_cells:
-                spilled_cells.update(calc.spilled_cells)
+                if not spilled_cells:
+                    spilled_cells = calc.spilled_cells
+                else:
+                    spilled_cells.update(calc.spilled_cells)
+                calc.spilled_cells = {}
             if calc.failed_spills:
                 failed_spills.update(calc.failed_spills)
+            if following is not None:
+                resolved_current = key in staged or key in staged_session
+                if resolved_current:
+                    last_coord = (row, col)
+                return False, last_coord, idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following
         last_coord = (row, col)
     return True, last_coord, len(coords), True, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, []
 

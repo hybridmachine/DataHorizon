@@ -144,3 +144,70 @@ structure tests covered full movement, splits, grid overflow, duplication
 and deletion. A separate job shifted 10,001 populated rows and verified
 the dependent after reopening read-only. These tests use the test-only
 format ceiling described above.
+
+D4a native v17, December 15
+
+The service advertises v17, creates at v9 and upgrades on first use. The
+managed client tests exercise the receipt lookup, stale state, read-only
+reopen, bounds on child-only reads, replacement, deletion, Undo and the
+CLI. The initial ODS values test assumed visible text. It now checks the
+numeric office:value on the third row. Formula export still fails closed
+for fixed arrays in both bounded and streaming transfers. Values exports
+retain projected cells. Full paste of either an anchor or a child fails.
+Filtered records can transfer their calculated values without carrying
+the original formula into another list.
+
+Exiting a subprocess in hook dispatch left v9 with no reservation, input
+or receipt. Exiting immediately after commit left v17 with a committed
+receipt and a recalculated third cell. Both runs passed integrity_check
+and foreign_key_check. Explicit cancellation retained a rollback receipt.
+
+  python3.14 tests/qualify_fixed_arrays.py --write-evidence docs/design/evidence/excel-fidelity-8b-fixed.json
+
+The initial sample in excel-fidelity-8b-fixed-baseline.json reached
+575.61 MiB peak service RSS. Each worker calculator held a reference
+cycle through its input and scan callbacks. Releasing both at the end
+of each key and transferring the first projection map keeps completed
+calculators from accumulating. A CPython regression checks weak references
+with cyclic collection disabled for one-result and normal batches.
+The first pinned clipboard test also exposed a whole-sheet spill query
+for two rows. It now checks the exact requested range and row filter.
+
+Three runs on the development Mac during other test activity, with a new
+local service per case and no OS cache clearing, reached 195.83, 195.39
+and 195.52 MiB. Four fixed columns of 65,536 cells plus an input and
+dependent used six stored cell rows. Median and maximum times in ms
+were 206/206 to read the last child after the fourth set, 1/1 for its
+warm clipboard read, 437/456 for edit plus dependent and 257/260 for
+read-only reopen plus read. A separate 256-array file peaked at 44.61
+MiB, opened in 14/14 ms and read one child in 75/77 ms. The warm
+256-child row took 5/5 ms. Delete, Undo and read took 66/66 ms.
+Attempting 65,537 cells per array, 262,145 coordinates per workbook or
+257 reservations returned LIMIT and preserved state. These local samples
+do not qualify other platforms or workbook shapes.
+
+  ctest --test-dir build -R '^service$' --output-on-failure
+
+The intermediate service run counted 2,954 tests in 687.773 s, with 40
+skips and two failures. The OpenAPI example sequence omitted the two new
+operations and the temporal test still used 17 for an unknown version.
+The sequence now executes both examples and the temporal test uses 18.
+Both passed together in 0.443 s. Discovery predated the worker retention
+fix, pinned clipboard change and additional tests. Repeat full discovery
+after the next integration step.
+
+  python3.14 -m unittest test_fixed_array_api test_fixed_array_catalog \
+    test_fixed_array_edits formulas.test_fixed_arrays \
+    test_calculation_scheduler test_calculation_worker test_calculation_jobs \
+    test_calculation_consumers test_calculation_crash \
+    test_calculation_stage5_direct_edit test_xlsx_arrays test_docs_build \
+    test_record_operations test_validations_api test_format_v6 test_format_v7 \
+    test_format_v8 test_format_v9 test_geometry_engine test_recovery \
+    test_list_values test_list_export test_record_identity \
+    test_conditional_formats test_workbook_interchange test_service \
+    test_temporal
+
+349 tests in 55.122 s, two skips and no failures on the updated tree.
+This includes worker restart, full example execution, child-only and
+projected clipboard reads, record projection and transitive dependents
+after a fixed formula changes to a scalar and is undone and redone.

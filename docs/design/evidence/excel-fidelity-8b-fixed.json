@@ -1,0 +1,109 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "samples": [
+    {
+      "projection": {
+        "rows": 65536,
+        "one_over_array": "LIMIT",
+        "one_over_book": "LIMIT",
+        "peak_mib": 195.83,
+        "seconds": {
+          "set_column_2": 0.002,
+          "last_child_2": 0.053,
+          "set_column_3": 0.038,
+          "last_child_3": 0.102,
+          "set_column_4": 0.062,
+          "last_child_4": 0.157,
+          "set_column_5": 0.095,
+          "last_child_5": 0.206,
+          "read_dependent": 0.272,
+          "last_child_clipboard": 0.001,
+          "edit_and_read": 0.434,
+          "reopen_and_read": 0.26
+        },
+        "stored_cells": 6
+      },
+      "catalog": {
+        "reservations": 256,
+        "one_over_count": "LIMIT",
+        "peak_mib": 44.58,
+        "seconds": {
+          "open": 0.014,
+          "narrow_read": 0.075,
+          "wide_read": 0.005,
+          "delete_restore_read": 0.066
+        }
+      }
+    },
+    {
+      "projection": {
+        "rows": 65536,
+        "one_over_array": "LIMIT",
+        "one_over_book": "LIMIT",
+        "peak_mib": 195.39,
+        "seconds": {
+          "set_column_2": 0.002,
+          "last_child_2": 0.053,
+          "set_column_3": 0.036,
+          "last_child_3": 0.103,
+          "set_column_4": 0.06,
+          "last_child_4": 0.153,
+          "set_column_5": 0.066,
+          "last_child_5": 0.206,
+          "read_dependent": 0.242,
+          "last_child_clipboard": 0.001,
+          "edit_and_read": 0.456,
+          "reopen_and_read": 0.256
+        },
+        "stored_cells": 6
+      },
+      "catalog": {
+        "reservations": 256,
+        "one_over_count": "LIMIT",
+        "peak_mib": 44.53,
+        "seconds": {
+          "open": 0.013,
+          "narrow_read": 0.075,
+          "wide_read": 0.005,
+          "delete_restore_read": 0.066
+        }
+      }
+    },
+    {
+      "projection": {
+        "rows": 65536,
+        "one_over_array": "LIMIT",
+        "one_over_book": "LIMIT",
+        "peak_mib": 195.52,
+        "seconds": {
+          "set_column_2": 0.005,
+          "last_child_2": 0.071,
+          "set_column_3": 0.029,
+          "last_child_3": 0.1,
+          "set_column_4": 0.059,
+          "last_child_4": 0.154,
+          "set_column_5": 0.063,
+          "last_child_5": 0.204,
+          "read_dependent": 0.167,
+          "last_child_clipboard": 0.001,
+          "edit_and_read": 0.437,
+          "reopen_and_read": 0.257
+        },
+        "stored_cells": 6
+      },
+      "catalog": {
+        "reservations": 256,
+        "one_over_count": "LIMIT",
+        "peak_mib": 44.61,
+        "seconds": {
+          "open": 0.014,
+          "narrow_read": 0.077,
+          "wide_read": 0.005,
+          "delete_restore_read": 0.065
+        }
+      }
+    }
+  ]
+}

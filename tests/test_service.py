@@ -441,7 +441,8 @@ class ServiceTests(unittest.TestCase):
                           "rows_insert","rows_delete","columns_insert","columns_delete","metadata_set","metadata_delete","list_declare","list_reconcile","list_edit","list_forget","table_create","table_drop","table_promote","table_schema","table_insert","table_update","table_delete","index_create","index_drop","relationship_create","relationship_drop","table_repair","query_save","query_rename","query_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear",
                           "hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_resolve","comment_delete","rich_text_set","rich_text_clear",
                           "validation_set","validation_delete",
-                          "conditional_format_set","conditional_format_delete","conditional_format_reorder")
+                          "conditional_format_set","conditional_format_delete","conditional_format_reorder",
+                          "fixed_array_set","fixed_array_delete")
                 # Approved code examples execute in test_automation_clients;
                 # this service deliberately has no operator code activation.
                 # Name examples execute in test_names_clients (delete needs a live name id).

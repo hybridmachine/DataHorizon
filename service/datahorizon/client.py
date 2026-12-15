@@ -608,6 +608,14 @@ class WorkbookClient:
             raise ValueError('clear_rich_text rectangular range requires both r2 and c2')
         return self.apply('rich_text_clear',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
 
+    def set_fixed_array(self, r1, c1, r2, c2, formula, *, sheet="Sheet1", operation_id=None):
+        """Reserve blank cells or replace the formula of an exact fixed array."""
+        return self.apply("fixed_array_set", sheet, operation_id, r1=r1, c1=c1, r2=r2, c2=c2, formula=formula)
+
+    def delete_fixed_array(self, r1, c1, r2, c2, *, sheet="Sheet1", operation_id=None):
+        """Clear a complete fixed array while preserving its cell styles."""
+        return self.apply("fixed_array_delete", sheet, operation_id, r1=r1, c1=c1, r2=r2, c2=c2)
+
     def conditional_formats(self,sheet=None,*,row=None,col=None,r1=None,c1=None,r2=None,c2=None):
         """List ordered conditional formats for the current state."""
         self._ensure_open()

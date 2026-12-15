@@ -856,6 +856,8 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     charts were written."""
     path = Path(path)
     try:
+        require(not getattr(sheets, "fixed_arrays", ()), "FIXED_ARRAY_EXPORT",
+                "Use a values export or keep the native workbook to preserve fixed arrays", 409)
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
         sheet_has_att = getattr(sheets, "sheet_has_attachments", None)

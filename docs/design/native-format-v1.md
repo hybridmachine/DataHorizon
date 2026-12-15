@@ -1,4 +1,4 @@
-# Development native formats v1 through v16
+# Development native formats v1 through v17
 
 ## Sheet geometry format v10
 
@@ -773,3 +773,28 @@ Each participating sheet stores one row with its sheet UUID, namespace `conditio
 - The [canonical validator](../../service/datahorizon/conditional_formats.py) limits each sheet to 1,024 rules and 512 KiB, and the workbook to 8,192 rules. It rejects malformed catalogs and version mismatches on open and refresh. Formula operands allow 8,192 characters including the leading equals sign.
 - Nonvisual rules carry a sparse style patch. Visual rules carry thresholds, colors or an icon set. Results, statistics and visual positions are transient. Stored inputs, cell styles and calculation results remain independent. Direct edits run no hooks and refresh revalidates inputs without replay.
 - Import stage v8 includes ordered `conditional_formats` in the geometry digest. Prepare earlier stages again. Applying a reviewed import installs rules in the same transaction as the sheets, names and cells.
+
+## Fixed arrays (format v17)
+
+The first successful `fixed_array_set` upgrades the workbook inside its
+transaction. New workbooks still start at v9. Undo and deleting the final
+array leave v17 in place. This version reuses the existing SQLite tables
+and requires no triggers or callbacks. Older readers must reject v17.
+
+Each sheet with one or more fixed arrays has one `dh_objects` row with
+namespace `fixed_arrays`, id `ranges` and its sheet ID. For example,
+`{"ranges":[[1,3,3,3],[1,5,1,5]]}` reserves C1:C3 and E1. Each element is
+an inclusive, one-based rectangle in row, column, last row, last column
+order. The list is strictly sorted and nonempty. A workbook holds at most
+256 arrays and 262,144 reserved cells in total, with at most 65,536 cells
+per array and 16 KiB per sheet catalog. Shared metadata limits still apply.
+
+The upper left cell stores a parseable formula beginning with `=` in a
+`formula` or `auto` input. Other cells are absent or empty `auto` inputs
+with optional formatting. Explicit nulls, empty text, overlapping arrays
+and overlapping merges are invalid. [Validation](../../service/datahorizon/fixed_arrays.py)
+runs on open, refresh, backup validation and after managed hooks. A direct
+edit never replays a change event. The calculation store includes these
+objects in `sheets_digest` and keeps array projections in the session.
+See [managed edits](excel-fidelity-increment-8b-design.md#managed-edits)
+for moves, history and structural changes.

@@ -1105,6 +1105,9 @@ def package_parts(extra=(),manifest=(),*,gradients=()):
 
 def ods_export(snapshot,request):
     selected_mode=mode(request)
+    if selected_mode == "formulas":
+        from .fixed_arrays import check_formula_export
+        check_formula_export(snapshot)
     require(selected_mode!="mixed","INVALID_ARGUMENT","mode mixed applies to import; export formulas or values")
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
     head=["One selection at original coordinates from a consistent native state. Native direct styles map to ODS; formulas translate canonically and use current snapshot values as caches.",

@@ -1118,6 +1118,9 @@ def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names
 
 def xlsx_export(snapshot,request):
     selected_mode=mode(request)
+    if selected_mode == "formulas":
+        from .fixed_arrays import check_formula_export
+        check_formula_export(snapshot)
     require(selected_mode!="mixed","INVALID_ARGUMENT","mode mixed applies to import; export formulas or values")
     head=["Selection only, at original source coordinates, from one consistent native state.",
           "Native cell styles are mapped. Other sheets, code, queries, relationships, history, dimensions and view preferences are omitted.",

@@ -49,8 +49,7 @@ STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
 
 MAX_CELLS = 10_000
-# Advance only when the managed edit and history paths protect every reservation.
-MAX_NATIVE_FORMAT = 16
+MAX_NATIVE_FORMAT = 17
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -669,7 +668,8 @@ class WorkbookStream:
 
     def __init__(self, db, state, catalog, native):
         self.db, self.state, self.catalog, self.native = db, state, catalog, native
-        from . import attachments
+        from . import attachments, fixed_arrays
+        self.fixed_arrays = fixed_arrays.catalog(db)
         from .geometry_interchange import read_sheet_geometry
         from .xlsx_tables import collect_export_catalog
         self.geometries = [read_sheet_geometry(db, identity) for identity, _ in catalog]
@@ -1124,7 +1124,6 @@ class Workbook(CellReader):
         self.db.execute("UPDATE dh_meta SET format_version=16 WHERE format_version<16")
 
     def ensure_v17(self):
-        require(MAX_NATIVE_FORMAT >= 17, "FORMAT_VERSION", "Fixed arrays require native format 17", 409)
         self.ensure_v16()
         self.db.execute("UPDATE dh_meta SET format_version=17 WHERE format_version<17")
 
@@ -2327,6 +2326,7 @@ class Workbook(CellReader):
                 and self.store is not None
                 and not self.distrusted
                 and not self._tx_structural
+                and self._tx_fixed_arrays is None
                 and self.db.in_transaction
                 and self.store.has_results()
             ):
@@ -2422,7 +2422,7 @@ class Workbook(CellReader):
 
     def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None, require_current=False, include_merges=False):
         require(args.get('calculation','fresh') in ('fresh','cached'),'INVALID_ARGUMENT','calculation must be fresh or cached')
-        from . import conditional_display, conditional_formats as cf
+        from . import conditional_display, conditional_formats as cf, fixed_arrays
         preview=args.get("preview",False)
         require(type(preview) is bool, "INVALID_ARGUMENT", "preview must be boolean")
         if "rows" in args:
@@ -2459,7 +2459,8 @@ class Workbook(CellReader):
                 read_deadline = max(deadline, time.monotonic() + 2)
                 with sql_deadline(self.db, read_deadline, cancel_event=effective_cancel):
                     sid = self.sheet(sheet)
-                    calc.ensure_spills(sid)
+                    allowed_rows = set(rows) if "rows" in args else None
+                    calc.ensure_spills(sid, window=(r1, c1, r2, c2), allowed_rows=allowed_rows)
                     cells = []
                     response = {
                         "cells": cells,
@@ -2468,6 +2469,7 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
+                    fixed_anchors = fixed_arrays.describe(self, response, rows)
                     if native:
                         response.update(self._selection_catalog(sid, r1, c1, r2, c2))
                     if include_merges:
@@ -2493,6 +2495,9 @@ class Workbook(CellReader):
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        if include_merges and (row, col) in fixed_anchors:
+                            # Clipboard data can transfer values and styles without flattening the formula.
+                            result.update(source="", source_omitted=True, fixed_array_member=True)
                         if has_default:
                             result["effective_style"] = eff_style
                         try:
@@ -2505,7 +2510,7 @@ class Workbook(CellReader):
                             result.update(value=None, display=error.code, error=str(error), calculation="error")
                         full_text_len = len(item["value"]) if item["kind"] == "text" else 0
                         if preview:
-                            if len(source) > 128:
+                            if len(result["source"]) > 128:
                                 result.update(source=source[:128], source_omitted=True)
                             if isinstance(result["value"], str):
                                 result.update(value=None, value_omitted=True)
@@ -2518,8 +2523,7 @@ class Workbook(CellReader):
                         response_bytes += len(encoded(result).encode()) + int(bool(cells))
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
-                    allowed_rows = set(rows) if "rows" in args else None
-                    spilled_map = dict(calc.spilled_cells)
+                    spilled_map = calc.spilled_cells
                     needs_sort = False
                     if spilled_map:
                         existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
@@ -2550,6 +2554,8 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
+                            if include_merges and (ar, ac) in fixed_anchors:
+                                sp_entry["fixed_array_member"] = True
                             if sp_has_default:
                                 sp_entry["effective_style"] = sp_eff_style
                             if isinstance(sp_val, FormulaError):
@@ -2664,6 +2670,7 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
+                    fixed_anchors = fixed_arrays.describe(self, response, rows)
                     if native: response.update(self._selection_catalog(sheet, r1, c1, r2, c2))
                     if include_merges:
                         if "rows" in args:
@@ -2694,6 +2701,9 @@ class Workbook(CellReader):
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        if include_merges and (row, col) in fixed_anchors:
+                            # Clipboard data can transfer values and styles without flattening the formula.
+                            result.update(source="", source_omitted=True, fixed_array_member=True)
                         if has_default:
                             result["effective_style"] = eff_style
                         try:
@@ -2733,7 +2743,7 @@ class Workbook(CellReader):
                                 result.update(value=None, display=error.code, error=str(error), calculation="error")
                         full_text_len = len(item["value"]) if item["kind"] == "text" else 0
                         if preview:
-                            if len(source)>128:
+                            if len(result["source"]) > 128:
                                 result.update(source=source[:128], source_omitted=True)
                             if isinstance(result["value"],str):
                                 result.update(value=None, value_omitted=True)
@@ -2782,6 +2792,8 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
+                            if include_merges and (ar, ac) in fixed_anchors:
+                                sp_entry["fixed_array_member"] = True
                             if sp_has_default:
                                 sp_entry["effective_style"] = sp_eff_style
                             if isinstance(sp_val, FormulaError):
@@ -3143,7 +3155,12 @@ class Workbook(CellReader):
                 result.update(self.native_catalog(charts=True))
                 from .geometry_interchange import read_sheet_geometry
                 from .xlsx_tables import collect_export_catalog
+                from .fixed_arrays import ranges_on
                 for sheet_entry, (sheet_id, _) in zip(result["sheets"], catalog):
+                    if fixed := ranges_on(self, sheet_id):
+                        size += len(encoded(fixed).encode())
+                        require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                        sheet_entry["fixed_arrays"] = fixed
                     geom = read_sheet_geometry(self.db, sheet_id)
                     if geom:
                         size += len(encoded(geom).encode())
@@ -3882,6 +3899,8 @@ class Workbook(CellReader):
                     reference_report=attachments.mutate(self,request)
                 elif kind in cf.ACTIONS:
                     reference_report=cf.mutate(self,request)
+                elif kind in fixed_arrays.ACTIONS:
+                    reference_report = fixed_arrays.mutate(self, request)
                 elif kind in validations.ACTIONS:
                     reference_report=validations.mutate(self,request)
                 elif kind == "sheet_styles_set":
@@ -3982,6 +4001,8 @@ class Workbook(CellReader):
                             if mode == "all":
                                 att_targets.append((row, col, value))
                             edit = {"row": row, "col": col}
+                            require(mode != "all" or not value.get("fixed_array_member"), "FIXED_ARRAY_CONFLICT",
+                                    "Copy fixed arrays as values or formats, or cut the complete array", 409)
                             require(mode != "all" or not value.get("source_omitted"), "INCOMPLETE_CLIPBOARD", "Use a full clipboard read, not a viewport source preview")
                             require(mode != "values" or not value.get("value_omitted"), "INCOMPLETE_CLIPBOARD", "Use calculated clipboard values, not viewport previews")
                             if not value or value.get("kind") == "blank":

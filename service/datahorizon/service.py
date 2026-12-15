@@ -25,7 +25,8 @@ import traceback
 from urllib.parse import unquote, urlsplit
 import uuid
 
-from .engine import EngineError, MAX_CELLS, STAGE_PATH, Workbook, boolean, encoded, operation_fingerprint, require, sql_deadline
+from .engine import EngineError, MAX_CELLS, MAX_NATIVE_FORMAT, STAGE_PATH, Workbook, boolean, encoded, operation_fingerprint, require, sql_deadline
+from . import fixed_arrays
 from .large_structure import ACTIONS as LARGE_STRUCTURE_ACTIONS, needs_large
 from .formula import MAX_COLS, MAX_ROWS, SUPPORTED_FUNCTIONS
 from .csv_import import COLUMN_TYPES, ENCODINGS, preview_csv
@@ -44,7 +45,7 @@ from . import ods_stream
 from .ods_stream import read_workbook as ods_read_workbook, write_workbook as ods_write_workbook
 
 CAPABILITIES = {
-    "api_version": 1, "format_version": 16, "supported_format_versions": list(range(1,17)), "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
+    "api_version": 1, "format_version": MAX_NATIVE_FORMAT, "supported_format_versions": list(range(1, MAX_NATIVE_FORMAT + 1)), "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
     "workbook_modules":True,"atomic_macros":True,"macro_worker_seconds":2,"macro_activation":"operator-approved workbook UUID:code SHA256; set at service start-up, never over HTTP",
     "structured_tables":True,"table_types":["text","integer","number","boolean","date","time","datetime"],
     "readonly_sql":True,"query_jobs":True,"query_result_rows":100000,"query_result_values":1000000,"query_spool_bytes":64*1024*1024,
@@ -71,6 +72,10 @@ CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=Tru
 CAPABILITIES['operations'].extend(['hyperlink_set','hyperlink_delete','comment_add','comment_edit','comment_delete','comment_resolve','rich_text_set','rich_text_clear'])
 CAPABILITIES.update(cell_attachments=True,hyperlinks=True,comments=True,rich_text=True,max_attachments_per_sheet=65_536,max_attachments_per_workbook=100_000)
 CAPABILITIES['operations'].extend(['conditional_format_set','conditional_format_delete','conditional_format_reorder'])
+CAPABILITIES['operations'].extend(fixed_arrays.ACTIONS)
+CAPABILITIES.update(fixed_arrays=True, max_fixed_arrays=fixed_arrays.MAX_ARRAYS,
+                    max_fixed_array_cells=fixed_arrays.MAX_SPILL_CELLS,
+                    max_fixed_array_cells_per_workbook=fixed_arrays.MAX_RESERVED_CELLS)
 CAPABILITIES.update(conditional_formatting=True,max_conditional_formats_per_sheet=1024,
                     max_conditional_formats_per_workbook=8192,max_conditional_scan_cells=10000,
                     max_conditional_format_areas=256,max_conditional_format_bytes_per_sheet=524288,
@@ -364,6 +369,28 @@ def openapi():
     install_validations_schemas(schemas,actions)
     from . import conditional_api
     conditional_api.install(schemas,actions)
+    fixed_bounds = {"type":"array", "minItems":4, "maxItems":4,
+                    "items":{"type":"integer","minimum":1},
+                    "description":"Absolute inclusive [r1, c1, r2, c2] on the source sheet."}
+    for response in ("RangeResponse", "ClipboardResponse"):
+        schemas[response]["properties"]["fixed_arrays"] = {
+            "type":"array", "items":fixed_bounds, "maxItems":fixed_arrays.MAX_ARRAYS,
+            "description":"All fixed arrays touching requested cells, including owners outside the viewport."}
+    for key in ("kind", "input_kind"):
+        schemas["ClipboardCell"]["properties"][key]["enum"].append("spilled")
+    schemas["ClipboardCell"]["properties"]["fixed_array_member"] = {
+        "type":"boolean","description":"Fixed array anchor or child. Use values, formats or a whole-array move."}
+    schemas["Receipt"]["properties"]["fixed_array"] = {
+        "type":"object", "required":["range","sheet_id","deleted"],
+        "properties":{"range":fixed_bounds, "sheet_id":{"type":"string","format":"uuid"}, "deleted":{"type":"boolean"}}}
+    schemas["Error"]["properties"]["array_range"] = fixed_bounds
+    fixed_coords = dict(r1=row,c1=col,r2=row,c2=col)
+    fixed_example = dict(sheet="Sheet1",r1=1,c1=3,r2=3,c2=3)
+    actions["fixed_array_set"] = ([*fixed_coords,"formula"],
+        dict(fixed_coords, sheet=sheet, formula={"type":"string","pattern":"^=", "maxLength":65536,
+             "description":"Create on blank cells or replace this exact fixed array. Up to 64 KiB of UTF-8."}),
+        dict(fixed_example, formula="=A1:A3*B1:B3"))
+    actions["fixed_array_delete"] = (list(fixed_coords), dict(fixed_coords, sheet=sheet), fixed_example)
     for action, (required, properties, example) in actions.items():
         schema_name = "".join(word.title() for word in action.split("_"))+"Operation"
         mapping[action] = "#/components/schemas/"+schema_name
@@ -376,6 +403,8 @@ def openapi():
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
         if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
     install_attachments_constraints(schemas)
+    for operation in ("FixedArraySetOperation", "FixedArrayDeleteOperation"):
+        schemas[operation]["additionalProperties"] = False
     install_validations_constraints(schemas)
     schemas["ConditionalFormatDeleteOperation"]["oneOf"] = [{"required":["id"]},{"required":["r1","c1","r2","c2"]}]
     schemas["SheetPropertiesSetOperation"]["anyOf"] = [{"required": ["visibility"]}, {"required": ["tab_color"]}]

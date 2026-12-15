@@ -44,6 +44,8 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | `macro_worker_seconds` | 2 | Time budget for one macro run |
 | `max_names` | 1,024 | Defined names per workbook |
 | `max_sheet_tables` | 256 | Excel sheet tables per workbook |
+| `max_fixed_arrays` | 256 | Fixed arrays per workbook |
+| `max_fixed_array_cells` / `max_fixed_array_cells_per_workbook` | 65,536 / 262,144 | Cells per fixed array and across all fixed arrays |
 | `max_charts` | 64 | Charts per workbook |
 | `max_upload_bytes` | 48 MiB | Largest uploaded XLSX/ODS file |
 | `max_import_cells` / `max_export_cells` | 1,000,000 | Cells in one whole-workbook import or export |
@@ -99,12 +101,19 @@ A running service reports its limits and supported features at `GET /v1/capabili
 
 [Conditional Formatting](@root/guide/spreadsheets/conditional-formatting.html) supports 1,024 rules and 512 KiB per sheet, 8,192 rules per workbook, 256 areas per rule, 32 overlapping rules per cell and up to 10,000 cells of new statistics per read. Rules that exceed evaluation limits show a diagnostic.
 
+### Arrays
+
+XLSX dynamic arrays support a subset of expressions and up to 65,536
+results per array. Create [fixed arrays](@root/guide/spreadsheets/formulas-and-calculation.html#fixed-arrays)
+with the managed CLI or SDK. Native format 17 stores their formulas and
+bounds. XLSX and ODS export can share the values. Fixed array formula
+transfer and desktop authoring remain unavailable.
+
 ### Not supported
 
 These features are not available in this preview:
 
 - **Printing and page setup** (print areas, headers and footers, page breaks, print preview). Export to XLSX or ODS and print from another application.
-- Legacy fixed array (Ctrl+Shift+Enter) formulas. XLSX dynamic arrays support a subset of expressions and up to 65,536 results per array.
 - Custom Python worksheet functions (UDFs).
 - Writing data with SQL through DataHorizon (`INSERT`, `UPDATE`, `DELETE`); managed SQL is read-only. [Direct SQLite access](@root/guide/interop/direct-sqlite-access.html) can write, without DataHorizon's rules.
 - Network access from other computers (TLS, mTLS, password authentication), several people editing at once over a network, and signed installers.

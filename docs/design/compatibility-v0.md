@@ -304,6 +304,24 @@ Formulas mode may leave a blocking cache in those cases. Mixed mode prefers
 a usable cache for unsupported expressions. ODS matrix handling and what-if
 data tables are unchanged. The tests use generated files.
 
+### Fixed arrays in native workbooks
+
+The [v17 catalog](native-format-v1.md#fixed-arrays-format-v17) reserves a
+fixed result area. With `fixed_array_set`, `=A1:A3*B1:B3` can calculate
+three products. A single-cell `=SUM(A1:A3*B1:B3)` can sum those products.
+Results repeat unit axes, clip excess rows and columns and pad incomplete
+non-unit axes with `#N/A`. The fixed formula does not resize. A reference
+such as `C1#` to its anchor uses the scalar fallback. To read the whole
+result use the original rectangle.
+
+Use the shared operations endpoint to set or delete the entire array.
+Range reads return absolute `fixed_arrays` rectangles that intersect the
+requested coordinates. Full clipboard transfer of a fixed formula is
+unavailable. Use values, formats or a whole-array move. XLSX and ODS
+formula exports that touch a fixed array return `FIXED_ARRAY_EXPORT`.
+Values exports use calculated results within existing snapshot limits.
+Legacy XLSX imports retain the earlier reported fallback.
+
 ## Import and export
 
 | Feature | Native v1/v2 | CSV import / export | XLSX | ODS |

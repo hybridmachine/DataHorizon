@@ -4,7 +4,7 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
-## Excel fidelity 8b — Dynamic arrays, December 15, 2026
+## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 
 The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported
 XLSX dynamic formulas, including cached spill cells, implicit intersection
@@ -18,12 +18,16 @@ The [local measurements](evidence/excel-fidelity-8b-dynamic.json) include
 a 65,536-cell spill and rejection of a 65,537-cell extent. See the
 [compatibility limits](compatibility-v0.md#dynamic-arrays-in-xlsx)
 and [verification record](evidence/excel-fidelity-8b-verification.txt).
-The Ctrl+Shift+Enter experiment covers native catalog validation, direct
-refresh, recovery, worker and transactional reads, managed edit protection
-and structural changes in tests. The public format ceiling stays at v16.
-The [next block](excel-fidelity-increment-8b-plan.md#d--fixed-arrays)
-adds whole-array operations and client support. Transfer and Qt remain open. The
-[design](excel-fidelity-increment-8b-design.md) describes the boundary.
+
+The first managed fixed array upgrades a workbook to [native v17](excel-fidelity-increment-8b-design.md#local-v17-native-catalog).
+REST, OpenAPI, the SDK and managed CLI support whole-array set and delete.
+Reads report ownership even for a selection that contains only children.
+Tests cover protected edits, hooks, structure, recovery and direct refresh.
+At the 262,144-coordinate limit, the [local service measurements](evidence/excel-fidelity-8b-fixed.json)
+peaked at 196 MiB after a worker lifetime fix. The [next block](excel-fidelity-increment-8b-plan.md#d--fixed-arrays)
+extends reviewed imports. Legacy CSE imports still report fallback. Export
+values to XLSX or ODS for now. Formula export refuses to discard ownership.
+Qt support and cross-platform qualification remain open.
 
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
 

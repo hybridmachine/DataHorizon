@@ -4,7 +4,7 @@ import json
 import time
 
 from . import geometry
-from .engine import EngineError, require
+from .engine import EngineError, input_signature, rectangle, require, sql_deadline
 from .formulas.arrays import MAX_SPILL_CELLS
 from .formulas.errors import FormulaError
 from .formulas.parser import Parser
@@ -17,6 +17,7 @@ ID = "ranges"
 MAX_ARRAYS = 256
 MAX_RESERVED_CELLS = 262_144
 MAX_BYTES = 16 * 1024
+ACTIONS = ("fixed_array_set", "fixed_array_delete")
 
 
 def _valid(condition, message):
@@ -98,17 +99,20 @@ def validate_workbook(db, deadline):
             Parser(row[0][1:]).parse()
         except (FormulaError, RecursionError) as error:
             raise EngineError("INVALID_FORMAT", "Invalid fixed array formula", 409) from error
-        if area.shape == (1, 1):
-            continue
-        # Style-only cells use the empty auto input. Explicit nulls and empty
-        # text are stored inputs, so never silently hide them under a result.
-        conflict = db.execute(
-            "SELECT 1 FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
-            "AND (row,col)<>(?,?) AND (kind<>'auto' OR source<>'') LIMIT 1",
-            (area.sheet, area.r1, area.r2, area.c1, area.c2, area.r1, area.c1),
-        ).fetchone()
-        _valid(conflict is None, "Fixed array child has a stored input")
+        _valid(not _has_child_input(db, area), "Fixed array child has a stored input")
     return arrays
+
+
+def _has_child_input(db, area):
+    if area.shape == (1, 1):
+        return False
+    # Style-only cells use the empty auto input. Explicit nulls and empty
+    # text are stored inputs, so never silently hide them under a result.
+    return db.execute(
+        "SELECT 1 FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+        "AND (row,col)<>(?,?) AND (kind<>'auto' OR source<>'') LIMIT 1",
+        (area.sheet, area.r1, area.r2, area.c1, area.c2, area.r1, area.c1),
+    ).fetchone() is not None
 
 
 def store(book, sheet, ranges):
@@ -135,6 +139,66 @@ def check_target(arrays, sheet, r1, c1, r2, c2):
 
 def ranges_on(book, sheet):
     return [list(area.as_tuple()[1:]) for area in book.fixed_arrays if area.sheet == sheet]
+
+
+def describe(book, response, rows):
+    """Expose ownership even for pending reads and return anchors for clipboard filtering."""
+    if not book.fixed_arrays:
+        return ()
+    ranges = [list(area.as_tuple()[1:]) for area in book.fixed_arrays
+              if area.intersects(response["sheet"], *response["range"])
+              and (isinstance(rows, range) or any(area.r1 <= r <= area.r2 for r in rows))]
+    if ranges:
+        response["fixed_arrays"] = ranges
+    return {(box[0], box[1]) for box in ranges}
+
+
+def check_formula_export(snapshot):
+    """Fail visibly until the writer can preserve a fixed rectangle."""
+    require(not any(sheet.get("fixed_arrays") for sheet in snapshot.get("sheets", [snapshot])),
+            "FIXED_ARRAY_EXPORT", "Export values or keep the native workbook to preserve fixed arrays", 409)
+
+
+def mutate(book, request):
+    """Set or remove one exact rectangle without discarding unrelated stored inputs."""
+    delete = request["action"] == "fixed_array_delete"
+    coords = {"r1", "c1", "r2", "c2"}
+    allowed = coords | {"action", "sheet", "operation_id", "expected_state", "label"}
+    if not delete:
+        allowed.add("formula")
+    require(coords <= request.keys() <= allowed, "INVALID_ARGUMENT",
+            "Specify the complete fixed array rectangle and only supported fields")
+    sheet = book.sheet(request.get("sheet", "Sheet1"))
+    box = list(rectangle(request, MAX_SPILL_CELLS))
+    area = ArrayBounds(sheet, *box)
+    ranges = ranges_on(book, sheet)
+    existing = box in ranges
+    if not existing:
+        check_target(book.fixed_arrays, sheet, *box)
+        require(not delete, "FIXED_ARRAY_NOT_FOUND", "No fixed array at this rectangle", 404)
+    previous = book.raw(*area.anchor)
+    style = previous["style"] if previous else {}
+    if delete:
+        ranges.remove(box)
+        item = dict(source="", kind="auto", style=style)
+    else:
+        source = request.get("formula")
+        require(isinstance(source, str) and source.startswith("=") and len(source.encode()) <= 65_536,
+                "INVALID_ARGUMENT", "A fixed array requires a formula starting with = of at most 64 KiB")
+        try:
+            Parser(source[1:]).parse()
+        except (FormulaError, RecursionError) as error:
+            raise EngineError("INVALID_ARGUMENT", "Invalid fixed array formula") from error
+        if not existing:
+            with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
+                if (input_signature(previous) is not None or _has_child_input(book.db, area)
+                        or geometry.merges_overlapping(geometry.sheet_merges(book.db, sheet), *box)):
+                    _conflict(area, "Choose cells without inputs or merged ranges")
+            ranges.append(box)
+        item = dict(source=source, kind="formula", style=style)
+    store(book, sheet, sorted(ranges))
+    book.put(*area.anchor, item, maintain_arrays=True)
+    return {"fixed_array": {"sheet_id": sheet, "range": box, "deleted": delete}}
 
 
 def shifted_ranges(arrays, sheet, axis, start, count, delete):

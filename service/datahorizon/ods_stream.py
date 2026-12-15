@@ -813,6 +813,8 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     body = None
     owned = scratch is None
     try:
+        require(not getattr(sheets, "fixed_arrays", ()), "FIXED_ARRAY_EXPORT",
+                "Use a values export or keep the native workbook to preserve fixed arrays", 409)
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
         defined_names = export_cat.get("defined_names") or []

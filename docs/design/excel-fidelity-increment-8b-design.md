@@ -19,15 +19,15 @@ Keep the 65,536 element bound. Never persist spill results as ordinary inputs.
 A legacy Ctrl+Shift+Enter (CSE) formula owns a fixed rectangle until the user
 removes or replaces the entire array. A single-cell CSE can still evaluate an
 array expression. Clipping, repeating scalar results and padding short arrays
-need tests independent of dynamic resizing. The proposed native representation
+need tests independent of dynamic resizing. The local v17 representation
 is a versioned sheet object with bounds and an ordinary formula at its top left.
 The object reserves all its cells, including blanks. Reject partial managed
 content edits, hook writes, overlapping arrays, merges and structural splits
 atomically. Allow styling. Moving or deleting a whole array must maintain
 history, references and derived state in the same transaction. Invalid external
-edits must be visible on refresh without repair or replay. Introduce this
-representation only with open validation, history and calculation support.
-Until then keep legacy import losses visible in the conversion report.
+edits must be visible on refresh without repair or replay. Keep legacy
+import losses visible in the conversion report until package readers can
+carry this representation through review and application.
 
 ## File boundary
 
@@ -63,17 +63,17 @@ Keep synthetic evidence separate from vendor-saved workbooks.
 
 ## Fixed evaluation boundary
 
-The D1 calculator experiment accepts a parsed expression, the current
+The calculator accepts a parsed expression, the current
 anchor and a target shape. The caller owns the reservation. Evaluate
 operators inside that formula as array expressions, including products
 inside SUM. Do not pass array context into an ordinary precedent cell.
-Restore context on errors and interrupted evaluation. The prototype uses
-the existing array size limit before evaluation. Its proposed projection
+Restore context on errors and interrupted evaluation. The service checks
+the existing array size limit before evaluation. The local projection
 repeats unit axes, clips larger axes and pads missing coordinates of
 non-unit axes with `#N/A`. Check this behavior against vendor-saved files
 before claiming parity. The [editing rules](https://support.microsoft.com/en-us/excel/rules-for-changing-array-formulas)
-require whole-array operations. No XLSX or managed write path may create
-fixed ownership until the native guards are in place.
+require whole-array operations. The local service enforces those guards
+for managed writes. XLSX import still requires a reviewed transfer path.
 
 The isolated calculator accepts prevalidated `ArrayBounds` at construction.
 The reservation blocks a dynamic spill before the fixed anchor runs.
@@ -81,11 +81,12 @@ For a read of a projected cell or a sparse range that intersects children,
 the calculator resolves the owner through its normal dependency stack.
 Fixed and dynamic results share the rectangle and child indexes. Only
 dynamic results expand a spill reference. A fixed cell follows the
-existing scalar fallback for `#`. The prototype scans reservations linearly.
-Bound or index that work before admitting a large catalog. Worker and
-transactional readers must restore projections along with cached anchors.
+existing scalar fallback for `#`. The 256-owner cap bounds linear scans.
+Worker and transactional readers restore projections along with cached
+anchors. Pinned clipboard reads probe only requested rows and columns
+in the session index.
 
-## Proposed v17 native catalog
+## Local v17 native catalog
 
 Use one `dh_objects` row per participating sheet with namespace
 `fixed_arrays`, id `ranges` and payload such as
@@ -106,10 +107,20 @@ formulas whose static precedents intersect a reservation stay in the
 calculation session. This prevents a durable scalar result from outliving
 the array that supplied it. Calculation version 11 already covers the
 array operators. Files with no reservations retain their existing digest.
-The implementation keeps the public format ceiling at 16 pending edit,
-history, transfer and client guards.
+The D2 and D3 tests first exercised v17 with the public ceiling held at
+16. The local service now accepts v17. Formula writers reject a transfer
+that would lose fixed ownership until their interchange support is ready.
 
 ## Managed edits
+
+Use `fixed_array_set` to create a reservation or replace its formula at
+the same bounds. Use `fixed_array_delete` to remove the full reservation
+and anchor input. Both operations require inclusive coordinates and the
+normal managed state token. The receipt records the rectangle and deletion
+flag. A read reports intersecting rectangles in `fixed_arrays` in absolute
+sheet coordinates, even if the anchor is outside the requested rows.
+Clipboard reads omit the anchor source and mark both anchors and children
+with `fixed_array_member`. Values and styles remain available.
 
 Reject explicit content edits, including clearing an absent child, before
 hook dispatch. Check the actual input change at the shared cell writer as

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Native fixed-array experiments. Keep the public gate closed until managed edits are protected."""
+"""Native fixed-array validation, calculation and recovery."""
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -29,7 +29,6 @@ class FixedArrayCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "array.dhwb"
-        self.enterContext(patch.object(engine, "MAX_NATIVE_FORMAT", 17))
         with closing(Workbook(self.path, create=True)) as book:
             self.sid = book.sheet("Sheet1")
             op(book, "edit", cells=[

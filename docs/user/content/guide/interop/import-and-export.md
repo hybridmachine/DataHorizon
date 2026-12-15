@@ -80,6 +80,15 @@ Use a whole-workbook formula export to keep references such as `=SUM(B1#)`.
 The exported file asks Excel to recalculate when it opens. Check the
 Conversion Report for unsupported expressions and older Ctrl+Shift+Enter arrays.
 
+### Fixed arrays
+
+Keep the native file to retain fixed array formulas. If a selection or
+workbook includes a fixed array, an XLSX or ODS formula export stops with
+`FIXED_ARRAY_EXPORT`. Export the calculated values to share the results.
+The managed CLI whole-workbook file export uses formulas, so it also
+stops in this case. Legacy Excel array imports still report a conversion
+issue. Review the saved values before relying on them.
+
 See [Compatibility & Limits](../../reference/compatibility-and-limits.html) for format details and size limits.
 
 ## Importing and Exporting from the CLI
