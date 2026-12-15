@@ -4,6 +4,29 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Morning checkpoint, December 15, 2026
+
+The local macOS preview at `436c33a` passed the [relocated installation
+checks](evidence/supplies-installed.json) using a separate Python 3.14
+installation. The [Supplies walkthrough](evidence/workbook-export-review.txt)
+covered first Save, a filtered CSV, reviewed XLSX and ODS files, charts
+and recalculation after reopen. The [CSV checks](evidence/csv-companion-verification.txt)
+also restored 10,000 timestamps from the installed application.
+
+The [array work](excel-fidelity-increment-8b-plan.md) supports dynamic
+XLSX imports and protected fixed ranges in the grid and managed clients.
+The first fixed range upgrades its workbook to native v17. The
+[formula scorecard](evidence/excel-fidelity-formulas.json) evaluated
+118 of 120 cases across generated fixtures. INFO and an external
+reference remain open. Vendor-saved workbooks are still needed.
+
+The last full run before the final Supplies and CSV changes ran 3,168
+Python tests with ten skips and passed all 15 other CTest targets.
+On the final code revision, 157 focused tests passed together. Repeat
+full discovery and CTest on the combined revision before qualifying
+another candidate. Windows, Linux, physical interaction, accessibility,
+clean installation and release signing remain open.
+
 ## M4 name collisions and table formulas, December 15, 2026
 
 Adding sheets and renaming tables now [preserve name bindings](compatibility-v0.md#keeping-names-distinct-during-edits-and-imports)

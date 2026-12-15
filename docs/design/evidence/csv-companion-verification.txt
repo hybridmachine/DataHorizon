@@ -32,3 +32,24 @@ fractional digits produced 270,100 CSV bytes and 378,499 compact companion
 bytes through both SDK methods. Both previews restored all 10,000 kinds
 and values. The compact companion SHA-256 was
 ac92aaa0a75f61f9a687ed330948870fa71485a7e6915edefa909857b49fef30.
+
+Final local check on 436c33a
+
+The optimized build recorded this revision in source.json, verified
+its ad hoc signature and installed into a new temporary prefix.
+tests/package_smoke.py relocated the installation. Its complete JSON
+matched supplies-installed.json byte for byte. An isolated Python 3.14.10
+process loaded the installed SDK from outside the repository. The same
+100 by 100 export and preview check returned the sizes and digest above
+for both the selection and the list. The value in every cell was
+2024-02-29T12:34:56.123456.
+
+The combined Python 3.14 test selection passed 157 tests in 12.516 s.
+It included formulas.test_fixed_arrays, formulas.test_dynamic_arrays,
+test_ods_fixed_arrays, test_fixed_array_edits, test_xlsx_lexical,
+test_xlsx_fixed_arrays, test_name_transforms, test_fixed_array_api,
+test_fixed_array_catalog, test_fixed_array_import, test_recovery,
+test_snapshot_clients, test_list_export, test_csv_import and test_temporal.
+The documentation build and examples ran 37 tests in 53.008 s with
+ten skips for Doxygen and PowerShell. No release signing or publication
+was performed.
