@@ -17,7 +17,6 @@ from .formula import (
     MAX_COLS,
     MAX_ROWS,
     FormulaError,
-    Unmaintainable,
     adjust_interval,
     column_name,
     delete_sheet_references,
@@ -633,25 +632,45 @@ def check_rewritten_formula(source):
             f"Rewritten defined name formula exceeds {MAX_FORMULA_BYTES} bytes")
 
 
-def apply_rewrites(book, pairs):
-    """Replace existing definitions and keep both images for bindings and history."""
-    if not pairs:
+def _write_definitions(book, items, *, insert=False):
+    """Validate the final catalog once, within the parent transaction."""
+    if not items:
         return
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+    sql = ("INSERT INTO dh_relational(payload,kind,id) VALUES(?,'name',?)" if insert else
+           "UPDATE dh_relational SET payload=? WHERE kind='name' AND id=?")
+    book.db.executemany(sql, ((encoded(definition(item, format_version=version)), item["id"]) for item in items))
+    relational.objects(book.db)
+    book._catalog_changed = True
+
+
+def apply_rewrites(book, pairs):
+    """Replace existing definitions and keep both images for bindings and history."""
     updates = []
     for before, after in pairs:
         book.check_operation()
-        definition(after, format_version=version)
         book.change_bytes += len(encoded([before, after]).encode())
         require(book.change_bytes <= 8 * 1024 * 1024, "LIMIT", "Operation before/after history exceeds 8 MiB")
         key = ("dh_relational", "name", before["id"])
         original = book.changes[key][0] if key in book.changes else before
         book.changes[key] = [original, after]
-        updates.append((encoded(after), before["id"]))
-    # Check the catalog budget once for the entire batch, even on Undo/Redo.
-    book.db.executemany("UPDATE dh_relational SET payload=? WHERE kind='name' AND id=?", updates)
-    relational.objects(book.db)
-    book._catalog_changed = True
+        updates.append(after)
+    _write_definitions(book, updates)
+
+
+def _transform_expression(item, transform, *, local=False):
+    """Names lack the grid's unmaintained kind. Never keep evaluating a stale target."""
+    source = item["formula"]
+    if not local and not has_sheet_reference(source):
+        return source, 0
+    try:
+        rewritten, broken = transform(source)
+    except FormulaError as error:
+        raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE",
+                          f"Cannot safely transform defined name {item['name']}: {error}") from error
+    if rewritten != source:
+        check_rewritten_formula(rewritten)
+    return rewritten, broken
 
 
 def move_targets(book, sheet_id, target_name, sheet_order, rectangle, dr, dc):
@@ -672,20 +691,12 @@ def move_targets(book, sheet_id, target_name, sheet_order, rectangle, dr, dc):
             after = dict(item, row1=top + dr, col1=left + dc, row2=bottom + dr, col2=right + dc)
         else:
             local = item.get("scope_sheet_id") or item.get("base_sheet_id")
-            source = item["formula"]
-            if local != sheet_id and not has_sheet_reference(source):
+            rewritten, _ = _transform_expression(item, lambda src: (move_references(
+                src, target_name if local == sheet_id else "", target_name, rectangle, dr, dc,
+                target_id=sheet_id, sheet_order=sheet_order, fixed_only="base_row" in item or "base_col" in item,
+            ), 0), local=local == sheet_id)
+            if rewritten == item["formula"]:
                 continue
-            try:
-                rewritten = move_references(
-                    source, target_name if local == sheet_id else "", target_name, rectangle, dr, dc,
-                    target_id=sheet_id, sheet_order=sheet_order, fixed_only="base_row" in item or "base_col" in item,
-                )
-            except FormulaError as error:
-                raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE",
-                                  f"Cannot safely move reference in defined name {item['name']}: {error}") from error
-            if rewritten == source:
-                continue
-            check_rewritten_formula(rewritten)
             after = dict(item, formula=rewritten)
         pairs.append((item, after))
     apply_rewrites(book, pairs)
@@ -697,35 +708,19 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
     if version < 6:
         return []
     keys = ("row1", "row2") if axis == "row" else ("col1", "col2")
-    row_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (sheet_id,)).fetchone()
-    target_name = row_name[0] if row_name else sheet_id
-    sheet_order = [r[0] for r in book.db.execute("SELECT name FROM sheets ORDER BY position, id")]
-    sheet_names = {r[0]: r[1] for r in book.db.execute("SELECT id, name FROM sheets")}
-    broken = []
+    sheet_order = book.sheet_order()
+    sheet_names = dict(sheet_order)
+    target_name = sheet_names[sheet_id]
+    broken, updates = [], []
     for item in names(book.db):
+        book.check_operation()
         if item.get("kind", "range") == "expression":
             local_sid = item.get("scope_sheet_id") or item.get("base_sheet_id")
-            local_name = sheet_names.get(local_sid, "") if local_sid else ""
-            updated = dict(item)
-            changed = False
-            try:
-                rewritten, newly_broken = transform_structure(
-                    item["formula"],
-                    local_name,
-                    target_name,
-                    axis,
-                    start,
-                    count,
-                    delete=delete,
-                    target_id=sheet_id,
-                    sheet_order=sheet_order,
-                )
-            except (Unmaintainable, FormulaError):
-                rewritten, newly_broken = item["formula"], 0
-            if rewritten != item["formula"]:
-                check_rewritten_formula(rewritten)
-                updated["formula"] = rewritten
-                changed = True
+            rewritten, newly_broken = _transform_expression(item, lambda src: transform_structure(
+                src, sheet_names.get(local_sid, ""), target_name, axis, start, count,
+                delete=delete, target_id=sheet_id, sheet_order=sheet_order,
+            ), local=local_sid == sheet_id)
+            updated = dict(item, formula=rewritten)
             anchor_sid = item.get("base_sheet_id") or item.get("scope_sheet_id")
             if anchor_sid == sheet_id:
                 base_key = "base_row" if axis == "row" else "base_col"
@@ -733,11 +728,9 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
                     limit = MAX_ROWS if axis == "row" else MAX_COLS
                     moved_base = adjust_interval(item[base_key], item[base_key], start, count, delete, limit)
                     new_base = moved_base[0] if moved_base is not None else min(start, limit)
-                    if new_base != item[base_key]:
-                        updated[base_key] = new_base
-                        changed = True
-            if changed:
-                relational.store(book, "name", definition(updated, format_version=version))
+                    updated[base_key] = new_base
+            if updated != item:
+                updates.append(updated)
             if newly_broken:
                 broken.append(item["name"])
             continue
@@ -745,11 +738,11 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
             continue
         moved = adjust_interval(item[keys[0]], item[keys[1]], start, count, delete, MAX_ROWS if axis == "row" else MAX_COLS)
         if moved is None:
-            item = dict(item, row1=None, col1=None, row2=None, col2=None)
+            updates.append(dict(item, row1=None, col1=None, row2=None, col2=None))
             broken.append(item["name"])
-        else:
-            item = dict(item, **{keys[0]: moved[0], keys[1]: moved[1]})
-        relational.store(book, "name", definition(item, format_version=version))
+        elif moved != (item[keys[0]], item[keys[1]]):
+            updates.append(dict(item, **{keys[0]: moved[0], keys[1]: moved[1]}))
+    _write_definitions(book, updates)
     return sorted(set(broken))
 
 
@@ -758,16 +751,16 @@ def rename_sheet(book, sheet_id, old_name, new_name):
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version < 13:
         return
+    updates = []
     for item in names(book.db):
+        book.check_operation()
         if item.get("kind", "range") != "expression":
             continue
-        try:
-            rewritten = rename_sheet_references(item["formula"], old_name, new_name, target_id=sheet_id)
-        except (Unmaintainable, FormulaError):
-            continue
+        rewritten, _ = _transform_expression(item, lambda src: (
+            rename_sheet_references(src, old_name, new_name, target_id=sheet_id), 0))
         if rewritten != item["formula"]:
-            check_rewritten_formula(rewritten)
-            relational.store(book, "name", definition(dict(item, formula=rewritten), format_version=version))
+            updates.append(dict(item, formula=rewritten))
+    _write_definitions(book, updates)
 
 
 def duplicate_sheet(book, target_id, new_id, old_name, new_name, *, table_renames=None):
@@ -781,7 +774,9 @@ def duplicate_sheet(book, target_id, new_id, old_name, new_name, *, table_rename
         return
     require(len(existing) + len(scoped) <= MAX_NAMES, "NAME_LIMIT", f"Duplicating sheet exceeds {MAX_NAMES} names", 409)
     from .sheet_tables import rewrite_structured_refs
+    copies = []
     for item in scoped:
+        book.check_operation()
         copied = dict(item, id=str(uuid.uuid4()), scope_sheet_id=new_id)
         if copied.get("kind", "range") == "range":
             if copied.get("sheet_id") == target_id:
@@ -789,19 +784,15 @@ def duplicate_sheet(book, target_id, new_id, old_name, new_name, *, table_rename
         else:
             if copied.get("base_sheet_id") == target_id:
                 copied["base_sheet_id"] = new_id
-            formula_src = copied["formula"]
-            try:
-                formula_src = rename_sheet_references(
-                    formula_src, old_name, new_name, target_id=target_id, new_id=new_id
-                )
-            except (Unmaintainable, FormulaError):
-                pass
+            formula_src, _ = _transform_expression(item, lambda src: (
+                rename_sheet_references(src, old_name, new_name, target_id=target_id, new_id=new_id), 0))
             if table_renames:
                 for old_t, new_t in table_renames.items():
                     formula_src = rewrite_structured_refs(formula_src, old_t, new_t)
             check_rewritten_formula(formula_src)
             copied["formula"] = formula_src
-        relational.store(book, "name", definition(copied, format_version=version))
+        copies.append(copied)
+    _write_definitions(book, copies, insert=True)
 
 
 def break_sheet(book, sheet_id):
@@ -812,41 +803,29 @@ def break_sheet(book, sheet_id):
     row_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (sheet_id,)).fetchone()
     target_name = row_name[0] if row_name else sheet_id
     sheet_names = {r[0]: r[1] for r in book.db.execute("SELECT id, name FROM sheets")}
-    broken = []
+    broken, updates = [], []
     for item in names(book.db):
+        book.check_operation()
         if item.get("scope_sheet_id") == sheet_id:
             book.db.execute("DELETE FROM dh_relational WHERE kind='name' AND id=?", (item["id"],))
             continue
         if item.get("kind", "range") == "expression":
             local_sid = item.get("scope_sheet_id") or item.get("base_sheet_id")
-            local_name = sheet_names.get(local_sid, "") if local_sid else ""
-            updated = dict(item)
-            changed = False
+            rewritten, newly_broken = _transform_expression(item, lambda src: delete_sheet_references(
+                src, sheet_names.get(local_sid, ""), target_name, target_id=sheet_id,
+            ), local=local_sid == sheet_id)
+            updated = dict(item, formula=rewritten)
             if updated.get("base_sheet_id") == sheet_id:
                 updated.pop("base_sheet_id", None)
-                changed = True
-            try:
-                rewritten, newly_broken = delete_sheet_references(
-                    updated["formula"], local_name, target_name, target_id=sheet_id
-                )
-            except (Unmaintainable, FormulaError):
-                rewritten, newly_broken = updated["formula"], 0
-            if rewritten != updated["formula"]:
-                check_rewritten_formula(rewritten)
-                updated["formula"] = rewritten
-                changed = True
             if newly_broken:
                 broken.append(item["name"])
-            if changed:
-                relational.store(book, "name", definition(updated, format_version=version))
+            if updated != item:
+                updates.append(updated)
             continue
         if item["sheet_id"] != sheet_id:
             continue
         if item["row1"] is not None:
             broken.append(item["name"])
-        relational.store(
-            book,
-            "name",
-            definition(dict(item, sheet_id=None, row1=None, col1=None, row2=None, col2=None), format_version=version),
-        )
+        updates.append(dict(item, sheet_id=None, row1=None, col1=None, row2=None, col2=None))
+    _write_definitions(book, updates)
     return sorted(set(broken))

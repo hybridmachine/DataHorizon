@@ -137,7 +137,7 @@ def formula_rows(db, edit):
 def sheet_order(db, edit):
     if not edit.axis:
         return ()
-    return [name for (name,) in db.execute("SELECT name FROM sheets ORDER BY position,id")]
+    return db.execute("SELECT id,name FROM sheets ORDER BY position,id").fetchall()
 
 
 def rewrite(edit, sheet, name, row, col, source, kind, *, new_id=None, order=()):

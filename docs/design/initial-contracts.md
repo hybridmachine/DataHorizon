@@ -145,6 +145,25 @@ without structural opt-in reject atomically; successful structure changes clear
 Undo/Redo history. Opted-in handlers follow the transactional before/after
 [structure event contract](m3-m5-next-ten.md).
 
+Defined expressions share the grid's sheet span resolution. Both
+sheet names and exact IDs locate the endpoints in display order. A
+row or column edit on one sheet of a 3D span can make the original
+rectangle impossible to maintain. A grid cell can be marked
+`unmaintained`. A defined expression or table column has no such
+stored state, so the service rejects the edit with
+`REFERENCE_TRANSFORM_UNAVAILABLE` and identifies the affected name
+or table. Cut follows the same rule. A span disjoint from the edit
+stays unchanged. Deleting a whole inner sheet removes it from the
+sum, while deleting an endpoint breaks the span and reports it.
+
+If a surviving name's expression cannot be scanned, refuse any
+operation that needs to transform it. For example, an opaque
+qualified formula can block a sheet rename. An unqualified
+expression on another sheet cannot point directly to the edited
+sheet, so it does not block the edit. A name local to a deleted
+sheet disappears with the sheet. These checks apply to both
+ordinary and confirmed large edits inside the parent transaction.
+
 Same-sheet Cut follows the [bounded move/reference contract](editing-lists-next-ten.md#formula-aware-cut).
 Whole-row/column insertion and deletion use the bounded reference transformer
 described below. Sorting freeform cells with formulas is initially restricted;

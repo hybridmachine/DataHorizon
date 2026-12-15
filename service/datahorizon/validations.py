@@ -1700,7 +1700,7 @@ def move_range(book, sheet_id, src_rect, dest_row, dest_col):
     r1, c1, r2, c2 = src_rect
     dr, dc = dest_row - r1, dest_col - c1
     target_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (sheet_id,)).fetchone()[0]
-    sheet_order = [name for (name,) in book.db.execute("SELECT name FROM sheets ORDER BY position, id")]
+    sheet_order = book.sheet_order()
 
     # Rewrite cross-sheet validation formulas referencing the moved rectangle.
     for sid, sname, payload in book.db.execute(
@@ -1947,7 +1947,7 @@ def adjust_structure(book, target, axis, start, count, delete):
     if not has_any_validations(book.db):
         return
     target_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (target,)).fetchone()[0]
-    sheet_order = [name for (name,) in book.db.execute("SELECT name FROM sheets ORDER BY position, id")]
+    sheet_order = book.sheet_order()
     maximum = MAX_ROWS if axis == "row" else MAX_COLS
 
     for sid, sname, payload in book.db.execute(

@@ -807,8 +807,8 @@ def transform_column_references(book, target, transform, *, skip_target=False, q
     records = tables(book.db)
     if not records:
         return []
-    sheets = dict(book.db.execute("SELECT id, name FROM sheets ORDER BY position, id"))
-    order = list(sheets.values())
+    order = book.sheet_order()
+    sheets = dict(order)
     broken = set()
     for sid, tid, table in records:
         if skip_target and sid == target:

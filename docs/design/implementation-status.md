@@ -41,12 +41,17 @@ with 43 skips and one timing failure. Staging 200,000 cells took 33.924
 seconds against a 30-second target and passed in isolation in 15.759
 seconds. Investigate the variation before claiming that budget.
 
-**Next M4 check** — Inserting a row on the middle sheet of a 3D span
-changed a defined sum from 21 to 17 with no warning. The transform
-cannot preserve all three targets with a single rectangle. Prevent
-silent retargeting in both bounded and large structural edits. Check
-row and column edits, unaffected spans, rollback, broken names and
-the existing grid and table behavior.
+Ordinary and confirmed large edits now [reject unsafe changes](initial-contracts.md)
+to defined expressions. A row insert on the middle sheet of a 3D sum
+previously changed 21 to 17 silently. The operation now rolls back and
+identifies the name, including spans with sheet IDs. A 1,024-name insert
+fell from 2.964 to 0.044 seconds in one local comparison. The
+[structural checks](evidence/structural-name-verification.txt) ran 276
+tests with three skips, including a 10,002-coordinate REST rollback.
+
+**Next check** — Investigate the 200,000-cell staging time above.
+Preserve per-cell validation, the review digest, the memory limit
+and the existing time ceiling. Then continue the M5 checks.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

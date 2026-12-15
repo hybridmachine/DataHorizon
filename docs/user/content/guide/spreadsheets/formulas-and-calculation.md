@@ -65,6 +65,12 @@ example, moving A1 to B2 changes `=Sheet1!$A$1*2` to `=Sheet1!$B$2*2`.
 References that depend on the caller's sheet or position keep their
 original meaning. Text such as the address in `INDIRECT("A1")` stays as typed.
 
+A name such as `=SUM(Jan:Mar!A1)` uses A1 on every sheet from Jan
+through Mar. Inserting a row above A1 on Feb would move just one
+of those cells. DataHorizon stops that edit and tells you which name
+would change. If the sheets need different layouts, use separate
+references such as `=SUM(Jan!A1,Feb!A1,Mar!A1)` before inserting the row.
+
 After deleting a sheet, row or column, check **Issues** for table
 names as well as cell addresses. A table can have a calculated column
 or totals formula with a broken reference even when no visible grid

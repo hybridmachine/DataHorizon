@@ -428,8 +428,8 @@ def transform_structure(
     Absolute markers control copying, not structural edits. A range contracts
     around deleted members and expands for insertions inside its endpoints.
     Return the source and number of newly broken reference expressions.
-    sheet_order (display order of sheet names) places 3D references; without
-    it a 3D reference is edited only when the edited sheet is one of its ends.
+    sheet_order contains (id, name) pairs in display order, or plain names
+    when IDs are unavailable. Without it only the ends of a 3D span match.
     """
     if (parsed := _strict_parse(source)) is None:
         matcher = _sheet_matcher(local_sheet, target_sheet, target_id, sheet_order)
@@ -631,7 +631,16 @@ def _endpoints(item):
 def _sheet_matcher(local_sheet, target_sheet, target_id=None, sheet_order=None):
     """Return matches(sheet, sheet_last): does a reference with this prefix point at the target sheet?"""
     target = _fold(target_sheet)
-    positions = {_fold(name): index for index, name in enumerate(sheet_order or ())}
+
+    def position(name):
+        # Match the evaluator's first exact UUID or ASCII-folded sheet name.
+        # Ordinary single-sheet references need no position lookups.
+        folded = _fold(name)
+        for index, entry in enumerate(sheet_order or ()):
+            sid, label = (None, entry) if isinstance(entry, str) else entry
+            if sid == name or _fold(label) == folded:
+                return index
+        return None
 
     def named(name):
         return target_id is not None and name == target_id or _fold(name) == target
@@ -643,7 +652,7 @@ def _sheet_matcher(local_sheet, target_sheet, target_id=None, sheet_order=None):
             return named(sheet)
         if named(sheet) or named(sheet_last):
             return True
-        low, high, edited = positions.get(_fold(sheet)), positions.get(_fold(sheet_last)), positions.get(target)
+        low, high, edited = position(sheet), position(sheet_last), position(target_sheet)
         return None not in (low, high, edited) and min(low, high) <= edited <= max(low, high)
 
     matches.named = named

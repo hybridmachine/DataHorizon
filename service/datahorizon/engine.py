@@ -4639,7 +4639,7 @@ class Workbook(CellReader):
         fixed_arrays.move(self, sheet, rectangle, dr, dc)
         sources={};source_bytes=0;formulas={};scan_bytes=0;marked=[]
         target_name=self.db.execute("SELECT name FROM sheets WHERE id=?",(sheet,)).fetchone()[0]
-        sheet_order=[name for (name,) in self.db.execute("SELECT name FROM sheets ORDER BY position,id")]
+        sheet_order = self.sheet_order()
         with sql_deadline(self.db,self.deadline):
             for row in range(r1,r2+1):
                 for col in range(c1,c2+1):
@@ -4819,7 +4819,7 @@ class Workbook(CellReader):
         """Bounded whole-row/column changes, including references on other sheets."""
         target = self.sheet(request.get("sheet", "Sheet1"))
         target_name = self.db.execute("SELECT name FROM sheets WHERE id=?", (target,)).fetchone()[0]
-        sheet_order = [name for (name,) in self.db.execute("SELECT name FROM sheets ORDER BY position,id")]
+        sheet_order = self.sheet_order()
         axis = "row" if request["action"].startswith("rows_") else "col"
         maximum = MAX_ROWS if axis == "row" else MAX_COLS
         start = integer(request.get("start"), 1, maximum, "start")
