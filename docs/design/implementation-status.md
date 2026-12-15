@@ -15,6 +15,12 @@ read failure. The [shutdown contract](initial-contracts.md#persistence-and-outco
 and [verification record](evidence/service-open-shutdown-verification.txt)
 cover the race and the remaining filesystem wait limitation.
 
+The HTTP service also releases a new handle if it detects failure
+writing the open response. Lost edit responses still permit receipt
+lookup on the original handle. A successful socket write followed by
+client loss remains undetectable. Handle expiry or an explicit client
+acknowledgement would require a separate contract.
+
 ## Excel fidelity 8c — Formula evaluation, December 15, 2026
 
 The [formula scorecard](evidence/excel-fidelity-formulas.json) measures

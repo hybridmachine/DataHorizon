@@ -9,9 +9,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from datahorizon.client import APIError, Client
+from datahorizon.client import APIError, Client, UnknownOutcome
 from datahorizon.engine import Workbook
-from datahorizon.service import Service
+from datahorizon.service import RequestHandler, Service
 
 
 class ServiceOpenLifecycleTests(unittest.TestCase):
@@ -45,6 +45,36 @@ class ServiceOpenLifecycleTests(unittest.TestCase):
         self.assertEqual(self.server._reserved_handles, 0)
         with closing(self.client.open(self.path)) as reopened:
             self.assertEqual(reopened.read(r1=1, c1=2, r2=1, c2=2)["cells"][0]["value"], 12)
+
+    def test_failed_open_response_releases_only_the_undelivered_handle(self):
+        with closing(self.client.open(self.path)) as first:
+            engine = self.server.workbooks[first.info["id"]]
+            with patch.object(RequestHandler, "end_headers", side_effect=BrokenPipeError):
+                with self.assertRaises(OSError):
+                    self.client.open(self.path)
+            self.assertEqual(self.server.workbooks, {first.info["id"]: engine})
+            self.assertEqual(first.read(r1=1, c1=2, r2=1, c2=2)["cells"][0]["value"], 12)
+        self.assertFalse(self.server.workbooks)
+        self.assertIsNone(engine.worker)
+
+    def test_failed_create_response_keeps_the_file_without_a_live_lease(self):
+        path = self.path.with_name("created.dhwb")
+        with patch.object(RequestHandler, "end_headers", side_effect=TimeoutError):
+            with self.assertRaises(OSError):
+                self.client.open(path, create=True)
+        self.assertTrue(path.exists())
+        self.assertFalse(self.server.workbooks)
+        with closing(self.client.open(path, readonly=True)) as reopened:
+            self.assertEqual(reopened.info["sheets"][0]["name"], "Sheet1")
+
+    def test_failed_edit_response_keeps_its_handle_and_receipt(self):
+        with closing(self.client.open(self.path)) as book:
+            with patch.object(RequestHandler, "end_headers", side_effect=ConnectionResetError):
+                with self.assertRaises(UnknownOutcome):
+                    book.apply("edit", operation_id="lost", cells=[dict(row=1, col=1, source="8")])
+            self.assertEqual(book.pending_operation, "lost")
+            self.assertEqual(book.outcome("lost")["outcome"], "committed")
+            self.assertEqual(book.read(r1=1, c1=2, r2=1, c2=2)["cells"][0]["value"], 24)
 
     def test_shutdown_during_metadata_read_skips_worker_startup(self):
         entered, stopping = threading.Event(), threading.Event()

@@ -2069,8 +2069,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass  # The durable receipt remains available after a lost response.
+            return True
+        except OSError:
+            self.close_connection = True
+            return False
 
     def receive_upload(self, path):
         """Admit, then copy exactly Content-Length untrusted bytes to a staging file without interpreting them."""
@@ -2161,7 +2163,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                 body = json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Non-finite JSON")))
                 require(isinstance(body, dict), "INVALID_JSON", "Request body must be an object")
             result = self.server.dispatch(self.command, path, body)
-            self.respond(200, result)
+            delivered = self.respond(200, result)
+            if not delivered and self.command == "POST" and path == "/v1/open":
+                # The client cannot release a handle it never received. Use
+                # ordinary close so other leases and committed files survive.
+                # A lost mutation response still leaves its receipt intact.
+                try:
+                    self.server.dispatch("POST", f"/v1/workbooks/{result['id']}/close", {})
+                except EngineError as error:
+                    if error.body["code"] != "NOT_FOUND":  # Shutdown may already have closed it.
+                        raise
         except EngineError as error:
             self.respond(error.status, error.body)
         except (ValueError, TypeError, KeyError) as error:

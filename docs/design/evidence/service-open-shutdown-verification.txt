@@ -31,3 +31,27 @@ All 19 selected checks passed in 0.690 s under Python 3.12.16 and
 SQLite 3.55.0. These runs do not establish Python 3.11, physical
 power-loss behavior, an upper bound on filesystem waits or a
 cross-platform shutdown guarantee.
+
+QT_QPA_PLATFORM=offscreen DATAHORIZON_VIEW_STATE=/private/tmp/dh-overnight-life-20261215-0213.ini NO_PROXY=127.0.0.1,localhost ./build/desktop_tests -silent ownedJobCloseRetainsCommittedBatchesAndReleasesHandle closingActiveJobCancelsThenReleases openingWorkbookRequiresExplicitDiscardOfAnActiveCellDraft attachedHandleReleaseKeepsInteractionLocked failedAttachedHandleCleanupStillCloses releasedHandleCompletionCannotCloseANewerWorkbook ownedServiceIgnoresAmbientPythonModules failedStartupCanClose
+
+All 17 Qt checks passed in 12.195 s after the shutdown fix. These
+cover owned services, attached handle release, active jobs, editor
+drafts and startup failures using offscreen Qt.
+
+Open response failure
+
+The earlier HTTP writer silently consumed a failed reply after the
+handle had been published. With a broken pipe on a second open and
+a timeout on a create response, both new handles remained registered.
+Both regressions failed on the prior code. The revised writer reports
+delivery failure to the handler, which closes only the new handle
+through the existing service close operation. The other lease still
+works and the created file can be reopened in read-only mode.
+
+The six lifecycle cases passed in 0.412 s on Python 3.14. A simulated
+connection reset on an edit left the SDK with an unknown outcome,
+followed by a committed receipt and a recalculated dependent value
+of 24. These are injected failures on real loopback requests. A later
+disconnect after a successful send is outside this remedy.
+
+The same six cases passed in 0.398 s on Python 3.12.16.

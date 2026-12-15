@@ -56,6 +56,14 @@ registry lock while waiting. A slow filesystem can still delay shutdown.
 The wait covers resource cleanup and cannot guarantee delivery of the
 final HTTP response to a disconnected client.
 
+When the HTTP writer reports failure sending a successful `POST /v1/open`
+response, the service releases just the new handle through its normal
+close path. An earlier handle on the same workbook remains valid. A
+committed new file remains on disk. A local write that succeeds before
+a later network loss cannot establish whether the caller received the
+handle. There is no automatic expiry for that case. A failed mutation
+response keeps its existing handle and durable operation receipt.
+
 Each mutation requires a client-generated operation ID (UUID recommended,
 1–100 characters of valid Unicode text) and an expected state token. The SDK
 rejects invalid IDs before transmission or pending-write tracking.
