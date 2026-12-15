@@ -192,6 +192,12 @@ remote `IMAGE`, Windows DLL/COM, `GETPIVOTDATA`, `INFO`, `PHONETIC`, and
 locale-dependent DBCS `*B` functions) and remain protected by Increment 1's
 degrade-never-block XLSX import/export contract.
 
+The [8c results](excel-fidelity-increment-8c-plan.md) measure actual
+managed calculation and cache agreement separately from registration.
+The current corpus is generated. Neither vendor cohort has samples.
+The new examples exercise 49 functions through edits and transfers,
+including Excel date serials, Boolean caches and dynamic references.
+
 This tier supersedes the earlier baseline limitations in this section as follows:
 
 - **Parser & reference surface:** Adds dotted function names (`STDEV.S`,

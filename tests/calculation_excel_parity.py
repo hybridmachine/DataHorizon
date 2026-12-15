@@ -21,7 +21,6 @@ if str(ROOT / "service") not in sys.path:
     sys.path.insert(0, str(ROOT / "service"))
 
 from datahorizon.client import LocalService
-from datahorizon.engine import MAX_CELLS
 from datahorizon.formula import split_ref
 from datahorizon.formula_admission import status as classify_formula
 from datahorizon.formulas import VOLATILE_FUNCTIONS
@@ -104,7 +103,7 @@ def _load_shared_strings(archive: zipfile.ZipFile) -> list[str]:
     return out
 
 
-def extract_xlsx_cached_formulas(path: Path) -> dict:
+def extract_xlsx_cached_formulas(path: Path, *, max_formulas: int | None = None) -> dict:
     """Parse an XLSX package and return its worksheet formula cells and cached values."""
     with zipfile.ZipFile(path) as archive:
         wb_root = ET.fromstring(archive.read("xl/workbook.xml"))
@@ -153,8 +152,8 @@ def extract_xlsx_cached_formulas(path: Path) -> dict:
                     if f_elem is None:
                         continue
                     ref = cell_elem.get("r", "")
-                    if not ref:
-                        continue
+                    if max_formulas is not None and len(formulas) >= max_formulas:
+                        raise ValueError("XLSX formulas exceed the corpus budget")
                     row, col = _parse_cell_ref(ref)
                     formula_type = f_elem.get("t", "normal")
                     v_elem = _find_child(cell_elem, "v")
@@ -167,6 +166,8 @@ def extract_xlsx_cached_formulas(path: Path) -> dict:
                         has_cache = True
                         if cell_type == "b":
                             cached_kind = "boolean"
+                            if raw.strip().lower() not in ("0", "1", "true", "false"):
+                                raise ValueError(f"Invalid Boolean cache at {sheet_name}!{ref}")
                             cached_value = raw.strip().lower() in ("1", "true")
                         elif cell_type == "e":
                             cached_kind = "error"
@@ -177,14 +178,18 @@ def extract_xlsx_cached_formulas(path: Path) -> dict:
                         elif cell_type == "s":
                             cached_kind = "text"
                             idx = int(raw)
-                            cached_value = shared_strings[idx] if 0 <= idx < len(shared_strings) else raw
+                            if not 0 <= idx < len(shared_strings):
+                                raise ValueError(f"Invalid shared string cache at {sheet_name}!{ref}")
+                            cached_value = shared_strings[idx]
                         elif cell_type == "d":
                             cached_kind = "date_iso"
                             cached_value = raw.strip()
-                        else:
+                        elif cell_type == "n":
                             cached_kind = "number"
                             num = float(raw)
                             cached_value = int(num) if num.is_integer() and abs(num) < (1 << 53) else num
+                        else:
+                            cached_kind = "unsupported"
                     formulas.append({
                         "sheet": sheet_name,
                         "row": row,
@@ -275,54 +280,27 @@ def _transitive_volatiles(formula_sources: dict[tuple[str, int, int], str]) -> s
     return vol
 
 
-def _read_formula_cells(book, sheet_name: str, items: list[dict]) -> dict[tuple[int, int], dict]:
-    """Read all coordinates in ``items`` using bounded <= MAX_CELLS tile requests."""
-    if not items:
-        return {}
-    r1 = min(i["row"] for i in items)
-    r2 = max(i["row"] for i in items)
-    c1 = min(i["col"] for i in items)
-    c2 = max(i["col"] for i in items)
-    if (r2 - r1 + 1) * (c2 - c1 + 1) <= MAX_CELLS:
-        resp = book.read(sheet_name, r1, c1, r2, c2, calculation="fresh")
-        return {(c["row"], c["col"]): c for c in resp["cells"]}
-
-    by_row: dict[int, list[int]] = {}
-    for item in items:
-        by_row.setdefault(item["row"], []).append(item["col"])
-    sorted_rows = sorted(by_row)
-    result: dict[tuple[int, int], dict] = {}
-    idx = 0
-    while idx < len(sorted_rows):
-        row_start = sorted_rows[idx]
-        row_end = row_start
-        col_min = min(by_row[row_start])
-        col_max = max(by_row[row_start])
-        idx += 1
-        while idx < len(sorted_rows):
-            cand_row = sorted_rows[idx]
-            cand_c1 = min(col_min, min(by_row[cand_row]))
-            cand_c2 = max(col_max, max(by_row[cand_row]))
-            if (cand_row - row_start + 1) * (cand_c2 - cand_c1 + 1) <= MAX_CELLS:
-                row_end = cand_row
-                col_min, col_max = cand_c1, cand_c2
-                idx += 1
-            else:
-                break
-        if (row_end - row_start + 1) * (col_max - col_min + 1) <= MAX_CELLS:
-            resp = book.read(sheet_name, row_start, col_min, row_end, col_max, calculation="fresh")
-            for c in resp["cells"]:
-                result[(c["row"], c["col"])] = c
-        else:
-            # Single row wider than MAX_CELLS: read each formula cell individually.
-            for col in sorted(set(by_row[row_start])):
-                resp = book.read(sheet_name, row_start, col, row_start, col, calculation="fresh")
-                for c in resp["cells"]:
-                    result[(c["row"], c["col"])] = c
+def read_formula_cells(book, sheet_name: str, positions) -> dict[tuple[int, int], dict]:
+    """Read sparse source coordinates in bounded grid tiles, pinning the managed state."""
+    tiles = {}
+    for row, col in positions:
+        tiles.setdefault(((row - 1) // 32, (col - 1) // 16), set()).add((row, col))
+    result = {}
+    for tile in tiles.values():
+        rows, cols = zip(*tile)
+        response = book.read(sheet_name, min(rows), min(cols), max(rows), max(cols), calculation="fresh")
+        if response["state"] != book.state:
+            raise RuntimeError("Workbook changed during formula measurement")
+        for cell in response["cells"]:
+            key = cell["row"], cell["col"]
+            if key in tile:
+                if cell["calculation"] == "pending":
+                    raise TimeoutError(f"Pending formula after calculation wait at {sheet_name}!{key}")
+                result[key] = cell
     return result
 
 
-def _temporal_to_excel_serial(kind: str, iso_value: str, date1904: bool) -> float | None:
+def temporal_to_excel_serial(kind: str, iso_value: str, date1904: bool) -> float | None:
     try:
         if kind == "date":
             d = date.fromisoformat(iso_value)
@@ -335,15 +313,15 @@ def _temporal_to_excel_serial(kind: str, iso_value: str, date1904: bool) -> floa
             return (t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1_000_000) / 86400.0
         if kind == "datetime":
             dt = datetime.fromisoformat(iso_value)
-            d_serial = _temporal_to_excel_serial("date", dt.date().isoformat(), date1904)
-            t_serial = _temporal_to_excel_serial("time", dt.time().isoformat(), date1904)
+            d_serial = temporal_to_excel_serial("date", dt.date().isoformat(), date1904)
+            t_serial = temporal_to_excel_serial("time", dt.time().isoformat(), date1904)
             return (d_serial or 0.0) + (t_serial or 0.0)
     except ValueError:
         return None
     return None
 
 
-def _values_match(
+def matches_cache(
     actual_cell: dict,
     cached_kind: str,
     cached_value,
@@ -364,15 +342,13 @@ def _values_match(
     if cached_kind == "boolean":
         return isinstance(actual_val, bool) and actual_val is cached_value
     if cached_kind == "text":
-        if actual_val is None and cached_value == "":
-            return True
-        return isinstance(actual_val, str) and actual_val == cached_value
+        return actual_kind not in ("date", "time", "datetime") and isinstance(actual_val, str) and actual_val == cached_value
     if cached_kind == "date_iso":
         if actual_kind in ("date", "time", "datetime") and isinstance(actual_val, str):
-            return actual_val == cached_value or actual_val.startswith(cached_value) or cached_value.startswith(actual_val)
+            return actual_val == cached_value
         if isinstance(actual_val, (int, float)) and not isinstance(actual_val, bool):
             iso_kind = "datetime" if "T" in cached_value else ("time" if ":" in cached_value else "date")
-            serial = _temporal_to_excel_serial(iso_kind, cached_value, date1904)
+            serial = temporal_to_excel_serial(iso_kind, cached_value, date1904)
             if serial is not None:
                 return math.isclose(float(actual_val), serial, rel_tol=rel_tol, abs_tol=abs_tol)
         return False
@@ -380,11 +356,9 @@ def _values_match(
         if isinstance(actual_val, (int, float)) and not isinstance(actual_val, bool):
             return math.isclose(float(actual_val), float(cached_value), rel_tol=rel_tol, abs_tol=abs_tol)
         if actual_kind in ("date", "time", "datetime") and isinstance(actual_val, str):
-            serial = _temporal_to_excel_serial(actual_kind, actual_val, date1904)
+            serial = temporal_to_excel_serial(actual_kind, actual_val, date1904)
             if serial is not None:
                 return math.isclose(serial, float(cached_value), rel_tol=rel_tol, abs_tol=abs_tol)
-        if actual_val is None and cached_value == 0:
-            return True
         return False
     return False
 
@@ -457,7 +431,7 @@ def compare_workbook(
             for sheet_name, items in by_sheet.items():
                 if sheet_name not in sheet_names:
                     continue
-                actual_by_pos = _read_formula_cells(book, sheet_name, items)
+                actual_by_pos = read_formula_cells(book, sheet_name, ((i["row"], i["col"]) for i in items))
                 actual_by_sheet[sheet_name] = actual_by_pos
                 for item in items:
                     cell = actual_by_pos.get((item["row"], item["col"]))
@@ -465,11 +439,13 @@ def compare_workbook(
                         formula_sources[(sheet_name, item["row"], item["col"])] = cell["source"]
 
             volatile_keys = _transitive_volatiles(formula_sources)
+            names = book.names()["names"]
+            tables = book.sheet_tables()["tables"]
 
             for sheet_name, items in by_sheet.items():
-                if sheet_name not in sheet_names:
-                    continue
-                actual_by_pos = actual_by_sheet[sheet_name]
+                actual_by_pos = actual_by_sheet.get(sheet_name, {})
+                visible_names = [entry["name"] for entry in names
+                                 if entry.get("scope_sheet") in (None, sheet_name)]
 
                 for item in items:
                     if not item["has_cache"]:
@@ -478,8 +454,8 @@ def compare_workbook(
                     cell = actual_by_pos.get((item["row"], item["col"]))
                     source = cell.get("source", "") if cell else ""
 
-                    # Skip legacy array / dataTable formulas (degraded until Increment 8b/what-if).
-                    if item["formula_type"] in ("array", "dataTable"):
+                    # Array anchors now calculate. What-if data tables remain cached literals.
+                    if item["formula_type"] == "dataTable":
                         counts["unevaluable_skipped"] += 1
                         skipped_details.append({
                             "sheet": sheet_name,
@@ -489,17 +465,19 @@ def compare_workbook(
                         })
                         continue
 
-                    if cell is None or cell.get("kind") == "unmaintained":
+                    if cell is None or cell.get("kind") != "formula":
                         counts["unevaluable_skipped"] += 1
                         skipped_details.append({
                             "sheet": sheet_name,
                             "cell": item["cell"],
-                            "reason": "cell.missing_or_unmaintained",
+                            "reason": "cell.missing_or_converted",
                             "source": source,
                         })
                         continue
 
-                    reason = classify_formula(source, sheet_names)
+                    reason = classify_formula(source, sheet_names, defined_names=visible_names,
+                                              sheet_tables=tables, current_sheet=sheet_name,
+                                              current_cell=(item["row"], item["col"]))
                     if reason is not None:
                         counts["unevaluable_skipped"] += 1
                         skipped_details.append({
@@ -520,7 +498,7 @@ def compare_workbook(
                         })
                         continue
 
-                    if _values_match(
+                    if matches_cache(
                         cell,
                         item["cached_kind"],
                         item["cached_value"],
@@ -565,6 +543,19 @@ def _load_provenance(provenance_path: Path) -> dict[str, dict]:
     return by_rel
 
 
+def excel_status(reports):
+    """Only actual Excel samples can contribute to Excel evidence."""
+    if not reports:
+        return "open_pending_owner_excel_corpus"
+    if any(report["counts"]["mismatched"] for report in reports):
+        return "mismatches_found"
+    if any(report.get("import_skipped") for report in reports):
+        return "incomplete"
+    matched = sum(report["counts"]["matched"] for report in reports)
+    total = sum(report["counts"]["total_formulas"] for report in reports)
+    return "verified" if matched and matched == total else "incomplete"
+
+
 def run_parity_suite(paths: list[Path], *, provenance_path: Path | None = None) -> dict:
     prov_map = _load_provenance(provenance_path) if provenance_path else {}
     totals = {
@@ -577,15 +568,15 @@ def run_parity_suite(paths: list[Path], *, provenance_path: Path | None = None) 
         "missing_cache": 0,
     }
     reports: list[dict] = []
-    excel_saved_present = False
+    excel_reports = []
 
     with LocalService() as client:
         for path in paths:
             resolved = path.resolve()
             prov = prov_map.get(str(resolved))
-            if prov and "excel" in str(prov.get("producer", "")).lower() and not prov.get("hand_built", True):
-                excel_saved_present = True
             rep = compare_workbook(client, resolved, provenance_entry=prov)
+            if prov and prov.get("producer") == "Microsoft Excel" and prov.get("hand_built") is False:
+                excel_reports.append(rep)
             try:
                 rep["file"] = str(resolved.relative_to(ROOT))
             except ValueError:
@@ -602,12 +593,8 @@ def run_parity_suite(paths: list[Path], *, provenance_path: Path | None = None) 
             "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version,
         },
-        "excel_saved_corpus_present": excel_saved_present,
-        "excel_saved_criterion_status": (
-            "verified" if (excel_saved_present and totals["mismatched"] == 0)
-            else "open_pending_owner_excel_corpus" if not excel_saved_present
-            else "mismatches_found"
-        ),
+        "excel_saved_corpus_present": bool(excel_reports),
+        "excel_saved_criterion_status": excel_status(excel_reports),
         "totals": totals,
         "workbooks": reports,
     }

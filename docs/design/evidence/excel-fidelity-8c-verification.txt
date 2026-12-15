@@ -18,3 +18,55 @@ repeat limits, shared followers, array extent counting, missing and
 converted results, typed caches, error matches and both cohorts were
 checked. Both modes evaluated 57 of 59 positions and matched 39 of 40
 comparable caches. See the execution record for the two exceptions.
+
+Catalogue examples and integration
+
+  python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  python3.14 tests/corpus_scorecard.py
+  python3.14 tests/formula_scorecard.py
+  python3.14 -m unittest test_formula_catalogue_interchange \
+    test_formula_scorecard test_corpus test_export_unevaluable
+
+The initial values test for math-dates.xlsx expected no conversions.
+It correctly reported the two date serials at B7 and B8. The test now
+requires both addresses and the exact category. The first two groups
+ran 28 tests in 17.909 s without failures. After adding the Boolean
+and rounding groups, 31 tests ran in 19.989 s with one optional skip.
+All 49 new formula caches matched. The corpus contains 38 files with
+31 clean in formulas and mixed and 29 in values. No known unreported
+features were found.
+
+  python3.12 -W error::UserWarning -m unittest test_formula_catalogue_interchange.IndependentReader
+
+The first openpyxl 3.1.5 run warned about a missing default style.
+Added the Normal style to the generated date workbook and updated its
+hash. The strict rerun passed in 0.417 s. Both XLSX export paths retained
+all formula positions and spellings across all four examples.
+
+  python3.14 tests/calculation_excel_parity.py --output docs/design/evidence/excel-fidelity-8c-xlsx.json
+  python3.14 -m unittest test_calculation_excel_parity test_formula_scorecard test_formula_catalogue_interchange
+
+Sharing the original cache extractor initially changed the spelling
+of the external example's numeric 100.0 to 100. Regenerated the
+scorecard and checked the two discrepancies again. The combined run
+counted 18 tests in 5.146 s, one optional skip and no failures. The
+Stage 5 XLSX check matched 65 of 88 positions across 30 files, with
+19 missing caches, two volatile skips and two unsupported skips.
+There were no mismatches among eligible comparisons. This separate
+metric does not establish Excel parity.
+
+  python3.14 tests/qualify_calculation.py --output docs/design/evidence/excel-fidelity-8c-capacity.json
+
+Three verified opens of 1,000,003 cells including 100,003 formulas.
+Medians were 2.183 s to open, 495 ms for the first cached 32×10
+viewport, 3 ms and 2 ms for edit acknowledgements, 218.5 ms for the
+first current visible result and 11.8537 s for the whole chain. Maximum
+service RSS across workloads was 244.58 MiB. The driver also checked
+process recovery, direct SQLite edits, structural recalc and overflow
+above 140,000 indexed formulas. This is the shared scale fixture,
+separate from the small function cases.
+
+An in-process cProfile run on a newly seeded 100,000-row fixture
+measured 1.171 s for the instrumented first read. DependentsIndex
+construction used 1.162 s. The next ten reads without instrumentation
+averaged 2.996 ms. Check the initial read and edit jointly.

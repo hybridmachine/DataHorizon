@@ -7,7 +7,6 @@ import argparse
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
 import hashlib
 import math
 from pathlib import Path
@@ -16,8 +15,9 @@ from zipfile import ZipFile
 
 from corpus_scorecard import ROOT, REQUIRED_PRODUCERS, load_provenance, render
 from datahorizon.client import LocalService
-from datahorizon.formula import FormulaError, Parser, address, coordinates
-from datahorizon.interchange import date_system, read_book, read_xml, worksheet_path
+from datahorizon.formula import FormulaError, Parser, address
+from datahorizon.interchange import read_xml
+from calculation_excel_parity import extract_xlsx_cached_formulas, matches_cache, read_formula_cells
 from datahorizon.ods import O, T, q, repeat
 
 DEFAULT_OUT = ROOT / "docs/design/evidence/excel-fidelity-formulas.json"
@@ -52,23 +52,13 @@ def cache(kind, value):
     return "unsupported", None
 
 
-def xlsx_positions(archive):
-    book = read_book(archive)
-    ns = book.ns.main
-    epoch = date_system(book.workbook, book.ns)
-    for index, sheet in book.worksheets():
-        path = worksheet_path(book.mapping, book.sheets[index-1], book.ns)
-        root = read_xml(archive, path)
-        for cell in root.iter(q(ns, "c")):
-            formula = cell.find(q(ns, "f"))
-            if formula is None:
-                continue
-            row, col = coordinates(cell.attrib["r"])
-            kind = cell.get("t", "n")
-            value = cell.findtext(q(ns, "v"))
-            if kind == "s" and value:
-                kind, value = "str", book.shared[int(value)]
-            yield Position(sheet, row, col, cache(kind, value), formula.get("t") == "dataTable", epoch)
+def xlsx_positions(path):
+    extracted = extract_xlsx_cached_formulas(path, max_formulas=MAX_POSITIONS)
+    epoch = "1904" if extracted["date1904"] else "1900"
+    for item in extracted["formulas"]:
+        kind = item["cached_kind"] if item["has_cache"] else "absent"
+        yield Position(item["sheet"], item["row"], item["col"], (kind, item["cached_value"]),
+                       item["formula_type"] == "dataTable", epoch)
 
 
 def ods_positions(root):
@@ -104,25 +94,18 @@ def ods_positions(root):
 
 def census(path):
     seen, positions = set(), []
-    with ZipFile(path) as archive:
-        source = xlsx_positions(archive) if path.suffix == ".xlsx" else ods_positions(read_xml(archive, "content.xml"))
-        for pos in source:
-            key = pos.sheet, pos.row, pos.col
-            if key in seen or len(seen) >= MAX_POSITIONS:
-                raise ValueError(f"Duplicate formula or corpus budget exceeded at {key}")
-            seen.add(key)
-            positions.append(pos)
+    if path.suffix == ".xlsx":
+        source = xlsx_positions(path)
+    else:
+        with ZipFile(path) as archive:
+            source = ods_positions(read_xml(archive, "content.xml"))
+    for pos in source:
+        key = pos.sheet, pos.row, pos.col
+        if key in seen or len(seen) >= MAX_POSITIONS:
+            raise ValueError(f"Duplicate formula or corpus budget exceeded at {key}")
+        seen.add(key)
+        positions.append(pos)
     return positions
-
-
-def excel_day(iso, epoch):
-    """Compare an ISO date with an XLSX serial, leaving the fictitious day 60 unmatched."""
-    day = date.fromisoformat(iso)
-    if epoch == "1904":
-        return (day - date(1904, 1, 1)).days
-    if epoch == "1900":
-        return (day - date(1899, 12, 31)).days + int(day >= date(1900, 3, 1))
-    raise ValueError("Expected a workbook date system")
 
 
 def compare(expected, cell, epoch=None):
@@ -133,20 +116,13 @@ def compare(expected, cell, epoch=None):
     status = cell["calculation"]
     if status not in ("current", "error"):
         raise AssertionError(f"Unsettled formula at {cell['row']}, {cell['col']}")
-    actual = cell["value"]
+    matches = matches_cache(cell, kind, value, date1904=epoch == "1904", rel_tol=1e-12, abs_tol=1e-12)
     if status == "error":
-        matches = kind == "error" and value == cell["display"]
         outcome = "matched_error" if matches else "error"
     else:
         outcome = "current"
-        if cell.get("value_kind") == "date" and epoch is not None:
-            matches = kind == "number" and value == excel_day(actual, epoch)
-        elif cell.get("value_kind") in ("time", "datetime", "date"):
-            return outcome, "absent" if kind == "absent" else "unsupported"
-        elif kind == "number":
-            matches = type(actual) in (float, int) and math.isclose(value, actual, rel_tol=1e-12, abs_tol=1e-12)
-        else:
-            matches = kind in ("boolean", "text") and type(value) is type(actual) and value == actual
+        if cell.get("value_kind") in ("time", "datetime", "date") and epoch is None and kind != "absent":
+            return outcome, "unsupported"
     comparison = kind if kind in ("absent", "unsupported") else "matched" if matches else "different"
     return outcome, comparison
 
@@ -158,16 +134,16 @@ def score(book, positions):
     if not waited["completed"]:
         raise AssertionError(f"Calculation did not complete: {waited}")
     counts, comparisons, functions, issues = Counter(), Counter(), Counter(), []
+    by_sheet = {}
+    for pos in positions:
+        if not pos.data_table:
+            by_sheet.setdefault(pos.sheet, []).append((pos.row, pos.col))
+    read = {sheet: read_formula_cells(book, sheet, keys)
+            for sheet, keys in by_sheet.items() if sheet in sheets}
     for pos in positions:
         if pos.data_table:
             continue
-        cell = None
-        if pos.sheet in sheets:
-            response = book.read(pos.sheet, pos.row, pos.col, pos.row, pos.col)
-            if response["state"] != book.state:
-                raise AssertionError("Workbook changed during measurement")
-            if response["cells"]:
-                cell, = response["cells"]
+        cell = read.get(pos.sheet, {}).get((pos.row, pos.col))
         result, comparison = compare(pos.cache, cell, pos.epoch)
         counts[result] += 1
         comparisons[comparison] += 1

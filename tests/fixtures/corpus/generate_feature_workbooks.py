@@ -164,6 +164,73 @@ def defined_names():
     return book({"Names": cells}, workbook_after_sheets=names)
 
 
+def lookup_criteria():
+    cells = rows(
+        [n("A1", 10), n("B1", 2), s("C1", "red"), n("D1", 10), n("E1", 20), n("F1", 30),
+         f("G1", "VLOOKUP(20,A1:B3,2,FALSE)", 4)],
+        [n("A2", 20), n("B2", 4), s("C2", "blue"), n("D2", 11), n("E2", 22), n("F2", 33),
+         f("G2", "HLOOKUP(A2,D1:F2,2,FALSE)", 22)],
+        [n("A3", 30), n("B3", 6), s("C3", "red"), f("G3", "SUMPRODUCT(A1:A3,B1:B3)", 280)],
+        [f("G4", "COUNTBLANK(B1:B4)", 1)],
+        [f("G5", 'AVERAGEIF(C1:C3,"red",B1:B3)', 4)],
+        [f("G6", 'AVERAGEIFS(B1:B3,A1:A3,"&gt;=20",C1:C3,"red")', 6)],
+        [f("G7", '_xlfn.MAXIFS(B1:B3,C1:C3,"red")', 6)],
+        [f("G8", '_xlfn.MINIFS(B1:B3,C1:C3,"red")', 2)],
+        [f("G9", "CHOOSE(B1,A1,A2,A3)", 20)],
+        [f("G10", "OFFSET(A1,1,1)", 4)],
+        [f("G11", 'INDIRECT("B2")', 4)])
+    return book({"Lookup": cells})
+
+
+def math_dates():
+    # Excel's 1900 date system encodes 2024-02-29 as serial 45351.
+    cells = rows(
+        [n("A1", -7.25), '<c r="B1" t="str"><f>TEXT(A3,"0.00")</f><v>16.00</v></c>'],
+        [n("A2", 2), f("B2", "VALUE(B1)", 16)],
+        [n("A3", 16), f("B3", "INT(A1)", -8)],
+        [n("A4", 2024), f("B4", "MOD(A1,A2)", 0.75)],
+        [n("A5", 1), f("B5", "POWER(A3,A2)", 256)],
+        [f("B6", "SQRT(A3)", 4)],
+        [f("B7", "EDATE(DATE(A4,1,31),A5)", 45351, style=1)],
+        [f("B8", "EOMONTH(DATE(A4,1,10),A5)", 45351, style=1)],
+        [f("B9", 'DATEDIF(DATE(A4,1,1),B8,"D")', 59)],
+        [f("B10", "WEEKDAY(B7,2)", 4)],
+        [f("B11", "NETWORKDAYS(DATE(A4,2,26),B8)", 4)])
+    xfs = ('<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+           '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>')
+    normal = '<cellStyle name="Normal" xfId="0" builtinId="0"/>'
+    return book({"Math": cells}, styles_xml=styles(xfs=xfs, cell_styles=normal))
+
+
+def information_checks():
+    # Formula caches are Boolean, including a false result for a supplied blank reference.
+    checks = [
+        ("ISBLANK(A5)", True), ("ISERR(A3)", False), ("ISERROR(A3)", True),
+        ("ISEVEN(A1)", True), ("_xlfn.ISFORMULA(B1)", True), ("ISLOGICAL(A4)", True),
+        ("ISNA(A3)", True), ("ISNONTEXT(A1)", True), ("ISNUMBER(A1)", True),
+        ("ISODD(A1)", False), ("ISREF(A5)", True), ("ISTEXT(A2)", True),
+        ("_xlfn.ISOMITTED(A5)", False)]
+    inputs = {1: n("A1", 4), 2: s("A2", "word"), 3: '<c r="A3" t="e"><v>#N/A</v></c>',
+              4: '<c r="A4" t="b"><v>1</v></c>'}
+    cells = rows(*[[inputs.get(i, ""), f'<c r="B{i}" t="b"><f>{expr}</f><v>{int(value)}</v></c>']
+                   for i, (expr, value) in enumerate(checks, 1)])
+    return book({"Info": cells})
+
+
+def rounding():
+    checks = [
+        ("ROUND(A1,0)", 6), ("ROUNDUP(A2,0)", -6), ("ROUNDDOWN(A2,0)", -5),
+        ("TRUNC(A1)", 5), ("MROUND(A1,2)", 6), ("EVEN(A2)", -6), ("ODD(A1)", 7),
+        ("CEILING(A1,2)", 6), ("FLOOR(A1,2)", 4),
+        ("_xlfn.CEILING.MATH(A2,2)", -4), ("_xlfn.FLOOR.MATH(A2,2)", -6),
+        ("_xlfn.CEILING.PRECISE(A2,2)", -4), ("_xlfn.FLOOR.PRECISE(A2,2)", -6),
+        ("_xlfn.ISO.CEILING(A2,2)", -4)]
+    inputs = {1: n("A1", 5.5), 2: n("A2", -5.5)}
+    cells = rows(*[[inputs.get(i, ""), f(f"B{i}", expr, value)]
+                   for i, (expr, value) in enumerate(checks, 1)])
+    return book({"Rounding": cells})
+
+
 def dynamic_arrays():
     # Deliberately stale child caches distinguish recalculation from values mode.
     cells = rows([n("A1", 3),
@@ -658,6 +725,8 @@ def unsupported_conditional():
 
 
 FILES = {
+    "information.xlsx": information_checks, "rounding.xlsx": rounding,
+    "lookup-criteria.xlsx": lookup_criteria, "math-dates.xlsx": math_dates,
     "dynamic-arrays.xlsx": dynamic_arrays,
     "conditional-formatting.ods": ods_conditional, "conditional-unsupported.xlsx": unsupported_conditional,
     "validation-expressions.xlsx": validation_expressions, "validation-spans.ods": ods_validation_spans,

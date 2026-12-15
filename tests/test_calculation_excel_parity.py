@@ -8,6 +8,8 @@ import zipfile
 
 from calculation_excel_parity import (
     compare_workbook,
+    excel_status,
+    read_formula_cells,
     default_fixture_paths,
     extract_xlsx_cached_formulas,
     run_parity_suite,
@@ -105,12 +107,49 @@ class ExcelCachedValueParityHarnessTests(unittest.TestCase):
             self.assertEqual(report["mismatches"][0]["cached_value"], 999)
             self.assertEqual(report["mismatches"][0]["actual_value"], 11)
 
+    def test_sheet_reads_are_bounded_and_reject_state_changes(self):
+        class Book:
+            state = "original"
+
+            def __init__(self):
+                self.requests = []
+                self.changed = False
+
+            def read(self, sheet, r1, c1, r2, c2, calculation):
+                self.requests.append((r1, c1, r2, c2))
+                return {"state": "stale" if self.changed else self.state,
+                        "cells": [dict(row=r1, col=c1, calculation="current")]}
+
+        book = Book()
+        positions = [(1, 1), (1, 80), (80, 1), (80, 80), (1048576, 16384)]
+        self.assertEqual(set(read_formula_cells(book, "Test", positions)), set(positions))
+        self.assertTrue(all((bottom - top + 1) * (right - left + 1) <= 4096
+                            for top, left, bottom, right in book.requests))
+        book.changed = True
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            read_formula_cells(book, "Test", [(1, 1)])
+
+    def test_vendor_verification_requires_actual_complete_matches(self):
+        def report(total, matches, failures=0):
+            return dict(counts=dict(total_formulas=total, matched=matches, mismatched=failures))
+
+        self.assertEqual(excel_status([]), "open_pending_owner_excel_corpus")
+        self.assertEqual(excel_status([report(0, 0)]), "incomplete")
+        self.assertEqual(excel_status([report(2, 1)]), "incomplete")
+        self.assertEqual(excel_status([report(1, 1), report(1, 0, 1)]), "mismatches_found")
+        self.assertEqual(excel_status([report(2, 2)]), "verified")
+
     def test_committed_fixtures_have_zero_cached_value_mismatches(self):
         paths = default_fixture_paths()
         self.assertGreater(len(paths), 5)
         result = run_parity_suite(paths, provenance_path=ROOT / "tests" / "fixtures" / "corpus" / "provenance.json")
         self.assertEqual(result["totals"]["mismatched"], 0, result["workbooks"])
         self.assertGreater(result["totals"]["matched"], 0, result)
+        by_name = {Path(r["file"]).name: r["counts"] for r in result["workbooks"]}
+        for name, matches in (("defined-names.xlsx", 2), ("excel-table.xlsx", 1),
+                              ("array-data-table.xlsx", 2), ("dynamic-arrays.xlsx", 3)):
+            self.assertEqual(by_name[name]["matched"], matches, name)
+        self.assertEqual(by_name["array-data-table.xlsx"]["unevaluable_skipped"], 1)
         # No real Excel-saved workbook is checked into the repository yet.
         self.assertFalse(result["excel_saved_corpus_present"])
         self.assertEqual(result["excel_saved_criterion_status"], "open_pending_owner_excel_corpus")

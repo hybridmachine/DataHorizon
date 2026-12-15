@@ -56,7 +56,7 @@ that function, including calls the registry cannot evaluate. Formula
 positions with multiple calls to the same function count once. XLSX
 date results are compared as day numbers in the source workbook's
 1900 or 1904 system. The fictitious day 60 in the 1900 system cannot
-match a native date. Time and datetime comparisons remain open.
+match a native date. XLSX times use fractional days. ODS temporal comparisons remain open.
 
 Before adding the 8c examples, 17 of 34 files contained 59 formula
 positions plus a what-if table marker. In both modes 55 formulas
@@ -67,3 +67,42 @@ the expression and returned an error. Mixed mode imported its cached
 100 as a literal. Neither earned a match. INFO failed in both modes
 and had no cache. The other 18 missing caches do not enter the
 agreement rate. Neither vendor cohort has any results.
+
+## Four catalogue batches, December 15
+
+The [examples](../../tests/fixtures/corpus/README.md#formula-results)
+cover the 22 candidate functions, 13 information functions and 14
+rounding functions in four generated workbooks. No additional function
+registration was necessary. [Managed transfers](../../tests/test_formula_catalogue_interchange.py)
+check recalculation after edits, Undo and Redo, values-only imports,
+XLSX and ODS formula export, reimport and a second edit. The independent
+reader checked both XLSX writers. The [verification record](evidence/excel-fidelity-8c-verification.txt)
+includes intermediate failures.
+
+| Measure | Formulas | Mixed |
+| --- | ---: | ---: |
+| Evaluated formula positions | 106 / 108 | 106 / 108 |
+| Matched source caches | 88 / 89 | 88 / 89 |
+| Positions without a cache | 19 | 19 |
+| Files with no conversion warning | 31 / 38 | 31 / 38 |
+
+Both exceptions from the initial census remain visible. The higher
+fractions reflect added examples. No previous mismatch disappeared.
+
+The [Stage 5 XLSX comparison](evidence/excel-fidelity-8c-xlsx.json) now
+checks array anchors, defined names and table references. It shares
+the independent XLSX cache reader, typed comparisons and state-checked
+tile reads with the new scorecard. Stage 5 scans all XLSX fixtures
+including chart samples. It skips volatile functions and unsupported
+expressions. The 8c corpus includes ODS and counts errors and literal
+fallbacks. OFFSET and INDIRECT use controlled fixed inputs in the
+catalogue fixture. They participate in 8c and are skipped in Stage 5.
+The Excel-only verification flag now requires actual nonempty, complete
+Excel comparisons. No application-saved files were available.
+
+## Scale check
+
+The [million-cell rerun](evidence/excel-fidelity-8c-capacity.json) met
+the existing opening, acknowledgement and memory budgets. Its first
+cached viewport after opening took 495 ms at the median. The index
+profile in the verification record motivates the next local check.

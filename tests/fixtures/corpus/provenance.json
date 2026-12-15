@@ -525,5 +525,65 @@
     "sha256": "5c6b016c0137a13b1c0a4991f8889f2694ae660d8f9392d333506308238b37a9",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
     "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "exact lookups and conditional aggregation",
+      "OFFSET and INDIRECT dependencies"
+    ],
+    "file": "tests/fixtures/corpus/lookup-criteria.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-15",
+    "sha256": "d7dd26157fcbed822b03dc581ae35204763f242c788be2858fafff2bcb6e3f70",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "text and numeric conversion, negative rounding and arithmetic",
+      "leap-year serial dates and business days"
+    ],
+    "file": "tests/fixtures/corpus/math-dates.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-15",
+    "sha256": "a705626a77dbfd4000f4d485b0d919f75eb5643d5e1f7c7447f543a9fbf69001",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "Boolean caches and information functions",
+      "blank references, text, errors and formula inspection"
+    ],
+    "file": "tests/fixtures/corpus/information.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-15",
+    "sha256": "a984cf199551c05ff021f94aefce45a0ac6c60f8f2feeac944919d2c2ac289d0",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "signed rounding and multiples",
+      "modern CEILING and FLOOR variants"
+    ],
+    "file": "tests/fixtures/corpus/rounding.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-15",
+    "sha256": "19ee76ed5d789ba7d03b7edaec2c65de8c2b8cf9a65bf7f2ec0d42381e42caf0",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
   }
 ]

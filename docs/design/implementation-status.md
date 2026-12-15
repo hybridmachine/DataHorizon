@@ -4,6 +4,21 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel fidelity 8c — Formula evaluation, December 15, 2026
+
+The [formula scorecard](evidence/excel-fidelity-formulas.json) measures
+source formulas after managed workbook import. In both formulas and mixed
+modes, 106 of 108 positions evaluated and 88 of 89 source caches matched.
+An external reference and INFO remain unsupported. The [four new examples](excel-fidelity-increment-8c-plan.md)
+exercise 49 existing functions through edits, history, export and reimport.
+Generated files leave Excel and LibreOffice comparisons open.
+
+The [local scale rerun](evidence/excel-fidelity-8c-capacity.json) met the
+existing opening, edit acknowledgement and memory budgets. The first cached
+viewport still took 495 ms at the median. Profiling traced the delay to
+building the full dependency index. Check the first read and first edit
+together before changing index loading.
+
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 
 The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported

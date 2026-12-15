@@ -40,8 +40,15 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(card.compare(("number", 0), dict(cell, value="1904-01-01"), "1904"),
                          ("current", "matched"))
 
+    def test_datetime_cache_includes_time_of_day(self):
+        cell = dict(kind="formula", calculation="current", value="1904-01-02T06:00:00", value_kind="datetime")
+        self.assertEqual(card.compare(("number", 1.25), cell, "1904"), ("current", "matched"))
+        self.assertEqual(card.compare(("date_iso", "1904-01-02"), cell, "1904"), ("current", "different"))
+        self.assertEqual(card.compare(("number", 1.25), cell, None), ("current", "unsupported"))
+
     def test_comparisons_distinguish_types_errors_conversions_and_missing_results(self):
         cell = dict(kind="formula", calculation="current", row=1, col=1, display="1", value=1.0)
+        self.assertEqual(card.compare(("number", 0), dict(cell, value=None)), ("current", "different"))
         self.assertEqual(card.compare(("boolean", True), cell), ("current", "different"))
         self.assertEqual(card.compare(("text", "1"), cell), ("current", "different"))
         self.assertEqual(card.compare(("number", 1 + 1e-13), cell), ("current", "matched"))
@@ -82,6 +89,22 @@ class FormulaScorecardTests(unittest.TestCase):
             self.assertEqual(summary["comparable"], summary["caches"]["matched"] + 1)
             self.assertEqual(sum(summary["caches"].values()), summary["formulas"])
             self.assertEqual(summary["functions"]["INFO"], 1)
+
+    def test_catalogue_examples_are_present_and_match_all_caches(self):
+        groups = {
+            "lookup-criteria": "VLOOKUP HLOOKUP SUMPRODUCT COUNTBLANK AVERAGEIF AVERAGEIFS MAXIFS MINIFS CHOOSE OFFSET INDIRECT",
+            "math-dates": "TEXT VALUE INT MOD POWER SQRT EDATE EOMONTH DATEDIF WEEKDAY NETWORKDAYS",
+            "information": "ISBLANK ISERR ISERROR ISEVEN ISFORMULA ISLOGICAL ISNA ISNONTEXT ISNUMBER ISODD ISREF ISTEXT ISOMITTED",
+            "rounding": "ROUND ROUNDUP ROUNDDOWN TRUNC MROUND EVEN ODD CEILING FLOOR CEILING.MATH FLOOR.MATH CEILING.PRECISE FLOOR.PRECISE ISO.CEILING",
+        }
+        for stem, candidates in groups.items():
+            for mode in card.MODES:
+                with self.subTest(stem=stem, mode=mode):
+                    scored = self.result["files"][f"tests/fixtures/corpus/{stem}.xlsx"][mode]
+                    names = candidates.split()
+                    self.assertEqual(set(names) - scored["functions"].keys(), set())
+                    self.assertEqual(scored["outcomes"], {"current": len(names)})
+                    self.assertEqual(scored["caches"], {"matched": len(names)})
 
     def test_missing_vendor_evidence_is_not_a_perfect_score(self):
         for producer, _ in card.REQUIRED_PRODUCERS:
