@@ -85,3 +85,13 @@ offsets and durations. Bounded managed export and reimport matched all
 three cached results. After editing the clock, exactly two became
 different. The 38-file corpus scorecard was unchanged. Streamed ODS
 formulas omit caches by design.
+
+Installed preview, final 39-file corpus
+
+At 436c33a, PYTHONPATH pointed to DataHorizon.app/Contents/Resources/service
+in the temporary Release installation. Python 3.14.10 ran
+tests/formula_scorecard.py --check with bytecode writes disabled.
+The complete scorecard matched the checked-in JSON. Of 39 files,
+22 contained formulas. Both mixed and formulas modes evaluated 118
+of 120 positions and matched 100 of 101 comparable caches. The extra
+file compared with the earlier 38-file run is the lexical fixture.
