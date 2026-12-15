@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "mainwindow.h"
-#include "servicepaths.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QIcon>
@@ -27,12 +26,14 @@ int main(int argc, char **argv) {
     if (!smoke && !files.isEmpty()) options.initialWorkbook=files.first();
     QTemporaryDir smokeDirectory;
     if(smoke) options.viewStatePath=smokeDirectory.filePath("views.ini");
-    if(smoke && options.url.isEmpty()) {
-        const auto paths=resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON"));
-        if(!paths.error.isEmpty()) {qCritical("%s",qPrintable(paths.error));return 4;}
-    }
     bool smokeSubmitted=false;
     MainWindow window(options);
+    if (smoke) {
+        QObject::connect(&window, &MainWindow::serviceStartupFailed, &app, [&](const QString &message) {
+            qCritical("%s", qPrintable(message));
+            app.exit(4);
+        }, Qt::SingleShotConnection);
+    }
     if(relational)relationalSmoke(window,app,smokeDirectory.filePath("relational-smoke.dhwb"));
     else if (smoke) {
         QObject::connect(&window,&MainWindow::serviceReady,&window,[&]{window.openBook(smokeDirectory.filePath("smoke.dhwb"),true);},Qt::SingleShotConnection);

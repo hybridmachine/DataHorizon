@@ -538,18 +538,29 @@ or rolled back. If the outcome is still unknown, retain the operation ID for
 receipt lookup. [REST lifecycle and qualification](excel-fidelity-increment-9-plan.md)
 
 The install step deploys Qt and copies service sources. Use an absolute install
-prefix: Qt 6.8 deployment requires an absolute path when writing qt.conf on Linux
-and Windows. Python is a separately
-installed dependency, not a bundled runtime. The resulting package is a local
-development artifact, not a signed/notarized or clean-machine-qualified release.
-GUI GPLv3 text is in desktop/COPYING. Other component licensing remains open;
-no repository-wide license grant is implied.
+prefix because Qt 6.8 deployment requires one when writing qt.conf on Linux
+and Windows. The default preview requires a separately installed Python.
+See the [macOS distribution notes](macos-distribution.md) for the optional
+bundled runtime. Local installation checks leave release signing,
+notarization and clean-machine testing open. All original components use
+[GPL-3.0-only](../../LICENSES.md).
 The optional native capture experiment has a separate pinned test dependency;
 see [its isolated setup and evidence](native-capture-binding.md). It is not
 installed by the application or base runtime tests.
-`python3 tests/package_smoke.py build/package` checks the installed native app;
-on headless Linux run it with `xvfb-run -a`. Offscreen Qt is used for the regular
-desktop tests, not required in the deployed end-user bundle.
+
+`python3 tests/package_smoke.py build/package` checks a relocated installation
+using the native Qt platform plugin. On headless Linux use `xvfb-run -a`.
+The harness removes interpreter overrides. For an unbundled installation,
+ensure `python3` on PATH provides Python 3.11+ with SQLite. On Windows the
+app also tries `python` when `python3` is absent. The harness tests the
+installed SDK and CLI by making, inspecting and reopening native copies.
+It then checks an invalid interpreter override and a missing launcher.
+
+Both desktop smoke modes exit with code 4 on a detected startup failure.
+The diagnostic identifies the runtime source when process startup fails
+or the service exits before reporting readiness. The smoke log omits
+child output and credentials. A process that stays alive without
+reporting readiness is still subject to the smoke timeout.
 
 ## Interchange and recovery
 

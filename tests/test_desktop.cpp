@@ -1919,12 +1919,33 @@ private slots:
     }
     void failedStartupCanClose() {
         const auto original=qgetenv("DATAHORIZON_PYTHON");
+        const auto restore=qScopeGuard([original]{
+            if(original.isNull()) qunsetenv("DATAHORIZON_PYTHON"); else qputenv("DATAHORIZON_PYTHON",original);
+        });
         qputenv("DATAHORIZON_PYTHON","/nonexistent/datahorizon-python");
         StartupOptions options; options.automaticWorkbook=false;
-        MainWindow window(options); window.show();
+        MainWindow window(options);
+        QSignalSpy failure(&window, &MainWindow::serviceStartupFailed);
+        window.show();
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("startup failed"),5000);
+        QCOMPARE(failure.count(), 1);
+        const auto message = failure.first().first().toString();
+        QVERIFY(message.contains("Python 3.11+ with SQLite"));
+        QVERIFY(message.contains("DATAHORIZON_PYTHON"));
+        QVERIFY(!message.contains("/nonexistent/"));
         QVERIFY(window.close());
-        if(original.isNull()) qunsetenv("DATAHORIZON_PYTHON"); else qputenv("DATAHORIZON_PYTHON",original);
+    }
+    void failedAttachKeepsCredentialsOutOfSmokeDiagnostics() {
+        StartupOptions options;
+        options.url="https://invalid.invalid/private-path";
+        options.token="test-private-token";
+        MainWindow window(options);
+        QSignalSpy failure(&window, &MainWindow::serviceStartupFailed);
+        QTRY_COMPARE_WITH_TIMEOUT(failure.count(), 1, 5000);
+        const auto message = failure.first().first().toString();
+        QVERIFY(message.contains("localhost"));
+        QVERIFY(!message.contains(options.token));
+        QVERIFY(!message.contains(options.url));
     }
     void hiddenSectionsPersistMarkGapsAndGuardPaste() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;

@@ -102,8 +102,22 @@ v17 fixed array, independent edits, lost replies and existing paths.
 Focused service and documentation checks ran 333 tests with 15 skips.
 Qt passed 13 checks at each of two offscreen scales.
 
-**Next check** — Verify a relocated development install can create,
-inspect and reopen a native copy. Record the full service and desktop runs.
+Full discovery through `9aa87da` ran 3,091 tests with 44 skips and no
+failures. All 15 remaining CTest targets passed, including 678 Qt checks.
+Python 3.12 passed 95 targeted checks and all eight skipped XLSX reader
+checks. Two fixture leaks were fixed and their 72 tests rerun.
+
+The [relocated macOS preview](evidence/native-copy-installed.json) passed
+SDK and CLI copy, inspection and reopen with a separately installed
+Python 3.14. Both [desktop smoke modes](development.md) now explain
+detected startup failures. With Python 3.9 on PATH the original check
+timed out silently. The updated check returned 4 in 1.49 seconds with
+the runtime requirement. Targeted startup and recovery checks passed
+at both offscreen scales. Bundled and clean-machine checks remain open
+for this revision.
+
+**Next check** — Protect existing SQLite journal and WAL files when
+reserving a new workbook or snapshot destination.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

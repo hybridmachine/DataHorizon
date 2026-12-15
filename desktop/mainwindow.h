@@ -179,6 +179,8 @@ signals:
     // one reference was inserted while it was armed.
     void externalPickFinished(bool inserted);
     void serviceReady();
+    // Safe to print in unattended checks. Excludes process output and credentials.
+    void serviceStartupFailed(const QString &message);
     void workbookReady();
     void operationFinished(bool committed);
     void operationAdmitted(QString operationId);

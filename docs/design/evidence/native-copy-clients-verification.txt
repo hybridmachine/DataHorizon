@@ -41,3 +41,61 @@ build/desktop_tests firstSaveRequiresAcknowledgementForTheChosenNativeCopy \
 Scale 1 and 2 each passed 13 checks including setup and teardown.
 The full development build also verified its local ad-hoc signature.
 No physical input, release signing, notarization or distribution.
+
+Relocated macOS arm64 preview, Qt 6.12.0, Release, base 9aa87da
+plus the startup diagnostic changes in this checkpoint. Separate build
+tree, BUILD_TESTING=OFF, Python3_EXECUTABLE set to python3.14 and
+CMAKE_INSTALL_PREFIX set to a fresh temporary directory.
+
+cmake --build "$build" --parallel 2
+cmake --install "$build"
+PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" python3.14 \
+  tests/package_smoke.py "$prefix" --output native-copy-installed.json
+
+The first unbundled install picked up /usr/bin/python3 (3.9.6) on PATH.
+The service stopped immediately. The app waited for the 20-second
+smoke timeout and returned 2 with no diagnostic. With the new startup
+signal the same case returned 4 and identified the external interpreter
+and Python 3.11+ with SQLite requirement. The failing harness finished
+in 1.49 seconds including relocation. Interpreter precedence is unchanged.
+
+With Python 3.14.10 first on the test PATH the relocated app opened
+and calculated an ephemeral workbook. The installed SDK made a v17
+copy with a fixed array and a receipt, reopened it read-only and found
+C3 = 3 and the original record result 20 after the source became 42.
+The installed isolated launch_cli.py script created, copied, inspected
+and read a workbook. The copied formula kept 20.5 as the source became 8.
+The harness checked a missing interpreter override and missing service
+launcher separately. Both returned 4. See native-copy-installed.json.
+No bundled interpreter, developer PATH removal or clean-machine claim.
+
+The installed --relational-smoke-test also passed. Python 3.9.6, a
+missing interpreter and an invalid attach URL each returned 4 within
+an eight-second guard. Synthetic private path and token markers were
+absent from stdout and stderr.
+
+Full regression run for the service and desktop at 9aa87da
+python3.14 -m unittest discover -s tests -v
+3,091 tests in 734.296 seconds, 44 skips, no failures.
+ctest --test-dir build --output-on-failure -E '^service$'
+15/15 passed in 618.75 seconds, including 678 Qt checks.
+
+Two rejected HTTP responses and one reopened SQLite connection
+produced ResourceWarnings. Both fixture leaks reproduced together.
+After 6e82178 the 72 tests in test_chart_table_sources,
+test_attachments_api and test_charts passed in 9.283 seconds without
+warnings under -Walways::ResourceWarning.
+
+Python 3.12.16 passed 95 tests in 13.238 seconds across test_snapshot_clients,
+test_service_open_lifecycle, test_recovery, test_chart_table_sources,
+test_attachments_api, test_packaging and test_fixed_array_api.
+All eight optional XLSX reader checks skipped by Python 3.14 passed
+separately in this environment with XlsxWriter and openpyxl.
+
+After the startup diagnostic changes the full build passed with its
+development signature. These desktop_tests selections passed 13 checks
+including setup and teardown at each offscreen scale, 1 and 2.
+failedStartupCanClose failedAttachKeepsCredentialsOutOfSmokeDiagnostics
+ownedServiceIgnoresAmbientPythonModules installedRuntimeResolutionNeverFallsBackToDevelopmentSources
+stoppedServiceCanRestartAndReopenStoredInputs initialWorkbookIsOpenedOnlyOnceAcrossServiceRestart
+restartPreservesDraftAndRequiresReviewOfReopenedInput firstSaveRequiresAcknowledgementForTheChosenNativeCopy

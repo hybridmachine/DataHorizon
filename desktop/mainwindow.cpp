@@ -4975,11 +4975,18 @@ void MainWindow::startService() {
     if (!m_options.url.isEmpty()) {
         auto url = QUrl(m_options.url);
         if (url.scheme() != "http" || (url.host() != "127.0.0.1" && url.host() != "localhost") || m_options.token.isEmpty()) {
-            issue("Attach requires a localhost HTTP URL and DATAHORIZON_TOKEN. Remote connections are unavailable."); return;
+            const QString message = "Attach requires a localhost HTTP URL and DATAHORIZON_TOKEN. Remote connections are unavailable.";
+            issue(message);
+            emit serviceStartupFailed(message);
+            return;
         }
         m_client->configure(m_options.url, m_options.token);
         m_client->request("/v1/capabilities", {}, [this](QJsonObject info, QString error) {
-            if (!error.isEmpty() || info["api_version"].toInt() != 1) { issue("Incompatible or unavailable service: " + error); return; }
+            if (!error.isEmpty() || info["api_version"].toInt() != 1) {
+                issue("Incompatible or unavailable service: " + error);
+                emit serviceStartupFailed("Incompatible or unavailable service. Check the localhost URL and credentials.");
+                return;
+            }
             m_validationAvailable = info["data_validation"].toBool();
             setBusy(false, "Connected to independently running service"); emit serviceReady();
             if (m_options.automaticWorkbook) newBook();
@@ -4990,7 +4997,11 @@ void MainWindow::startService() {
     m_startup.clear();
     m_client->configure({},{});
     const auto paths=resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON"));
-    if(!paths.error.isEmpty()) {issue(paths.error);return;}
+    if (!paths.error.isEmpty()) {
+        issue(paths.error);
+        emit serviceStartupFailed(paths.error);
+        return;
+    }
     m_service.setProcessEnvironment(QProcessEnvironment::systemEnvironment());
     connect(&m_service, &QProcess::readyReadStandardOutput, this, [this] {
         if(!m_client->url().isEmpty()) { m_service.readAllStandardOutput(); return; }
@@ -4998,7 +5009,12 @@ void MainWindow::startService() {
         int newline = m_startup.indexOf('\n'); if (newline < 0) return;
         auto ready = QJsonDocument::fromJson(m_startup.left(newline)).object();
         m_startup.clear();
-        if (ready["api_version"].toInt() != 1 || ready["token"].toString().isEmpty()) { issue("Service startup protocol is incompatible."); return; }
+        if (ready["api_version"].toInt() != 1 || ready["token"].toString().isEmpty() || ready["url"].toString().isEmpty()) {
+            const QString message = "Service startup protocol is incompatible.";
+            issue(message);
+            emit serviceStartupFailed(message);
+            return;
+        }
         m_client->configure(ready["url"].toString(), ready["token"].toString());
         setBusy(false, "Local service ready"); emit serviceReady();
         if (!m_restartPath.isEmpty()) {
@@ -5012,9 +5028,17 @@ void MainWindow::startService() {
         } else if (m_options.automaticWorkbook) newBook();
     });
     connect(&m_service, &QProcess::readyReadStandardError, this, [this] { issue(QString::fromUtf8(m_service.readAllStandardError())); });
-    connect(&m_service, &QProcess::errorOccurred, this, [this] { issue("Service startup failed: " + m_service.errorString()); });
-    connect(&m_service, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+    const auto runtimeHint = QString("Check the %1 interpreter. DataHorizon requires Python 3.11+ with SQLite. "
+                                     "Set DATAHORIZON_PYTHON to select a trusted interpreter.").arg(paths.runtimeSource);
+    connect(&m_service, &QProcess::errorOccurred, this, [this, runtimeHint](QProcess::ProcessError error) {
+        issue("Service startup failed: " + m_service.errorString());
+        if (error == QProcess::FailedToStart && !m_shuttingDown)
+            emit serviceStartupFailed("Could not start the local service. " + runtimeHint);
+    });
+    connect(&m_service, &QProcess::finished, this, [this, runtimeHint](int code, QProcess::ExitStatus) {
         if (m_shuttingDown) return;
+        if (m_client->url().isEmpty())
+            emit serviceStartupFailed(QString("Local service exited before startup (code %1). ").arg(code) + runtimeHint);
         if(m_largeStructureReview)m_largeStructureReview->reject();
         if(m_mergeDiscardReview)m_mergeDiscardReview->reject();
         if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
