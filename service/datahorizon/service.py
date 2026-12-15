@@ -372,6 +372,9 @@ def openapi():
     fixed_bounds = {"type":"array", "minItems":4, "maxItems":4,
                     "items":{"type":"integer","minimum":1},
                     "description":"Absolute inclusive [r1, c1, r2, c2] on the source sheet."}
+    imported_arrays = {"type":"array", "items":fixed_bounds, "minItems":1, "maxItems":fixed_arrays.MAX_ARRAYS,
+                       "description":"Sorted disjoint fixed arrays. Supply the top-left formula and leave child inputs blank."}
+    schemas["SheetGeometryImport"]["properties"]["fixed_arrays"] = imported_arrays
     for response in ("RangeResponse", "ClipboardResponse"):
         schemas[response]["properties"]["fixed_arrays"] = {
             "type":"array", "items":fixed_bounds, "maxItems":fixed_arrays.MAX_ARRAYS,
@@ -617,7 +620,7 @@ def openapi():
         "charts":chart_listing,
         "scope":{"type":"string","enum":["workbook"]},"stage_id":{**upload_id,"description":"Equal to the job_id; names the stage for workbook_import"},
         "stage_digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Send unchanged with stage_id to workbook_import"},
-        "sheets":{"type":"array","maxItems":LARGE_SHEETS,"items":{"type":"object","required":["name","stored_cells"],"properties":{"name":name,"stored_cells":{"type":"integer","minimum":0}}}},
+        "sheets":{"type":"array","maxItems":LARGE_SHEETS,"items":{"type":"object","required":["name","stored_cells"],"properties":{"name":name,"stored_cells":{"type":"integer","minimum":0},"fixed_arrays":imported_arrays}}},
         "stored_cells":{"type":"integer","minimum":0,"maximum":LARGE_CELLS},"report":lines,"scope_lines":scope,"report_entries":{"type":"array","maxItems":200,"items":entry},"totals":totals,
         "sample":{"type":"array","description":"The first 100 stored cells of each sheet, row-major, with resolved styles; long sources are truncated and flagged",
                   "items":{"type":"object","required":["sheet","cells"],"properties":{"sheet":{"type":"string"},"cells":{"type":"array","maxItems":100,"items":{"type":"object","properties":{

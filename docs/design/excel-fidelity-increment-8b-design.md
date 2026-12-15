@@ -122,6 +122,22 @@ sheet coordinates, even if the anchor is outside the requested rows.
 Clipboard reads omit the anchor source and mark both anchors and children
 with `fixed_array_member`. Values and styles remain available.
 
+## Reviewed import
+
+Use the same `geometry.fixed_arrays` rectangles on a bounded workbook
+and in the v9 review stage. Stage summaries include the full bounds
+even when the sample omits the anchor. Stage validation checks the
+top-left formula, empty child inputs, merge intersections and limits.
+The digest already includes sheet geometry and stored inputs. On apply,
+verify it inside a pinned read transaction, then count the destination's
+existing reservations against the workbook budget. Fail invalid plans
+before the before-structure event. Install bounds in the same transaction
+as cells, validate again after name rewrites and expose projections to
+the after-structure handler. A rejected hook rolls back the entire import
+and any format upgrade. Structural import resets history as before.
+
+## Protected edits
+
 Reject explicit content edits, including clearing an absent child, before
 hook dispatch. Check the actual input change at the shared cell writer as
 well. Format changes preserve the input. Hook writes enter through ordinary

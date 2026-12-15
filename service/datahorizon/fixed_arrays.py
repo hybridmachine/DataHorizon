@@ -4,7 +4,7 @@ import json
 import time
 
 from . import geometry
-from .engine import EngineError, input_signature, rectangle, require, sql_deadline
+from .engine import EngineError, edited, encoded, input_signature, integer, rectangle, require, sql_deadline
 from .formulas.arrays import MAX_SPILL_CELLS
 from .formulas.errors import FormulaError
 from .formulas.parser import Parser
@@ -77,6 +77,65 @@ def catalog(db):
     return tuple(result)
 
 
+def import_bounds(ranges, merges):
+    """Apply the native catalog rules to a reviewed sheet before installing it."""
+    try:
+        decode("", ID, encoded({ID: ranges}))
+    except EngineError as error:
+        if error.body["code"] == "INVALID_FORMAT":
+            raise EngineError("INVALID_ARGUMENT", error.body["message"]) from error
+        raise
+    require(not merges or geometry.ranges_disjoint(sorted(merges + ranges)),
+            "INVALID_ARGUMENT", "Fixed array intersects a merge")
+    return ranges
+
+
+def check_import(geometries, *, sheets=None, stage=None, existing=(), check=None):
+    """Check ownership before structure events. Staged reads use the pinned review snapshot."""
+    count = len(existing)
+    total = sum(area.shape[0] * area.shape[1] for area in existing)
+    for pos, geom in enumerate(geometries):
+        ranges = geom.get("fixed_arrays")
+        if not ranges:
+            continue
+        count += len(ranges)
+        total += sum((b-a+1) * (d-c+1) for a, c, b, d in ranges)
+        require(count <= MAX_ARRAYS and total <= MAX_RESERVED_CELLS, "LIMIT",
+                "Import exceeds the workbook fixed array limit")
+        if stage is None:
+            # Bounded imports use the same ordered edit semantics as apply_edit.
+            inputs = {}
+            for cell in sheets[pos]["cells"]:
+                require(isinstance(cell, dict), "INVALID_ARGUMENT", "Each cell edit must be an object")
+                key = (integer(cell.get("row"), 1, MAX_ROWS, "row"), integer(cell.get("col"), 1, MAX_COLS, "col"))
+                inputs[key] = edited(inputs.get(key), cell)
+        for box in ranges:
+            if check:
+                check()
+            area = ArrayBounds(pos, *box)
+            if stage is None:
+                anchor = inputs.get((area.r1, area.c1))
+                row = (anchor["source"], anchor["kind"]) if anchor else None
+                conflict = any((r, c) != (area.r1, area.c1) and area.contains(pos, r, c)
+                               and input_signature(item) is not None for (r, c), item in inputs.items())
+            else:
+                row = stage.db.execute("SELECT source,kind FROM cells WHERE sheet=? AND row=? AND col=?",
+                                       area.anchor).fetchone()
+                conflict = _has_child_input(stage.db, area, staged=True)
+            _validate_anchor(row, "INVALID_ARGUMENT", 400)
+            require(not conflict, "INVALID_ARGUMENT", "Fixed array child has a stored input")
+
+
+def _validate_anchor(row, code, status):
+    require(row and row[1] in ("formula", "auto") and isinstance(row[0], str)
+            and row[0].startswith("=") and len(row[0].encode()) <= 65536,
+            code, "Fixed array requires a formula at its top left", status)
+    try:
+        Parser(row[0][1:]).parse()
+    except (FormulaError, RecursionError) as error:
+        raise EngineError(code, "Invalid fixed array formula", status) from error
+
+
 def validate_workbook(db, deadline):
     """Validate inside the caller's deadline and transaction. Never evaluate a formula."""
     arrays = catalog(db)
@@ -93,23 +152,19 @@ def validate_workbook(db, deadline):
             "SELECT source,kind FROM cells WHERE sheet_id=? AND row=? AND col=? "
             "AND typeof(source)='text' AND length(CAST(source AS BLOB))<=65536", area.anchor
         ).fetchone()
-        _valid(row and row[1] in ("formula", "auto") and row[0].startswith("="),
-               "Fixed array requires a formula at its top left")
-        try:
-            Parser(row[0][1:]).parse()
-        except (FormulaError, RecursionError) as error:
-            raise EngineError("INVALID_FORMAT", "Invalid fixed array formula", 409) from error
+        _validate_anchor(row, "INVALID_FORMAT", 409)
         _valid(not _has_child_input(db, area), "Fixed array child has a stored input")
     return arrays
 
 
-def _has_child_input(db, area):
+def _has_child_input(db, area, *, staged=False):
     if area.shape == (1, 1):
         return False
     # Style-only cells use the empty auto input. Explicit nulls and empty
     # text are stored inputs, so never silently hide them under a result.
+    sheet_column = "sheet" if staged else "sheet_id"
     return db.execute(
-        "SELECT 1 FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+        f"SELECT 1 FROM cells WHERE {sheet_column}=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
         "AND (row,col)<>(?,?) AND (kind<>'auto' OR source<>'') LIMIT 1",
         (area.sheet, area.r1, area.r2, area.c1, area.c2, area.r1, area.c1),
     ).fetchone() is not None

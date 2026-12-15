@@ -211,3 +211,24 @@ after the next integration step.
 This includes worker restart, full example execution, child-only and
 projected clipboard reads, record projection and transitive dependents
 after a fixed formula changes to a scalar and is undone and redone.
+
+D4b reviewed imports, December 15
+
+  python3.14 -m unittest test_fixed_array_import test_fixed_array_catalog \
+    test_fixed_array_api test_fixed_array_edits test_import_stage \
+    test_stage_import test_geometry_interchange test_import_chart_paths \
+    test_attachments_interchange test_conditional_formats_interchange \
+    test_validations_interchange test_formula_reach_interchange \
+    test_workbook_interchange test_structural_hooks test_service
+
+285 tests in 55.082 s with one skip and no failures. Two SQLite
+connections in the geometry stage test emitted ResourceWarning. The
+test now closes both explicitly. A rerun of test_geometry_interchange
+and test_fixed_array_import passed all 17 tests in 3.101 s without the
+warnings. Both import paths recalculated 2, 12, 30 and 44 after reopen.
+A spawned after-structure handler read 30 from an imported child. A
+second import that tried to write a child rolled back the imported
+sheet, handler edit and v17 upgrade. Bounds tampering and v8 reviews
+returned STALE_PLAN. Cancellation after catalog installation left a
+v9 workbook and rollback receipt. Repeat the full suite after XLSX
+integration.

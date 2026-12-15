@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 8  # Ordered conditional formats participate in reviewed sheet geometry
+VERSION = 9  # Fixed array ownership participates in reviewed sheet geometry
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -80,7 +80,7 @@ class StageReader:
         return [json.loads(payload) for (payload,) in self.db.execute("SELECT payload FROM charts ORDER BY position")]
 
     def sheet_geometries(self):
-        """Per-sheet geometry dicts (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter, data_validations), in sheet order."""
+        """Per-sheet geometry including ordered conditional formats and fixed array bounds, in sheet order."""
         by_sheet = {pos: json.loads(payload) for pos, payload in self.db.execute("SELECT sheet, payload FROM sheet_geometry")}
         return [by_sheet.get(position, {}) for position in range(len(self.sheets()))]
 
@@ -209,7 +209,7 @@ class _ReadOnlyStage(StageReader):
             raise EngineError("INVALID_STAGE", "The import stage is not a readable stage database", 409) from error
         if meta is not None and isinstance(meta.get("version"), int) and 1 <= meta["version"] < VERSION:
             db.close()
-            # Stages are throwaway: one from an earlier service holds no chart records, so it is prepared again.
+            # Older reviews can lack metadata now needed to interpret stored inputs.
             raise EngineError("STALE_PLAN", "The import stage was prepared by an earlier version; prepare the workbook again", 409)
         if meta is None or meta.get("version") != VERSION:
             db.close()
@@ -345,7 +345,7 @@ class ImportStage(StageReader):
                             [(position, encoded(record)) for position, record in enumerate(records)])
 
     def sheet_geometry(self, position, payload):
-        """Store the normalized geometry dict (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter, data_validations) for sheet `position`."""
+        """Store normalized geometry, including conditional formats and fixed arrays, for one sheet."""
         self._writable()
         require(type(position) is int and 0 <= position < self._sheet_count, "INVALID_SPREADSHEET", "Invalid sheet geometry position")
         if not payload:
@@ -421,6 +421,14 @@ class ImportStage(StageReader):
             require(len(encoded(extra).encode()) <= MAX_EXTRA, "LIMIT", "Import summary extras exceed 64 KiB")
             summary["stage_digest"] = self.digest()
             summary["sheets"] = [{"name": name, "stored_cells": total} for name, total in zip(self.sheets(), self.sheet_counts())]
+            geometries = self.sheet_geometries()
+            if any("fixed_arrays" in g for g in geometries):
+                from .fixed_arrays import check_import
+                from .geometry_interchange import validate_import_geometry
+                for item, geom in zip(summary["sheets"], geometries):
+                    if "fixed_arrays" in geom:
+                        item["fixed_arrays"] = validate_import_geometry(geom)["fixed_arrays"]
+                check_import(geometries, stage=self)
             summary["charts"] = import_charts.summary(self.chart_records(), self.sheets())
             summary.update(extra)
             summary["sample"] = self.sample(100, source_limit=SAMPLE_SOURCE)

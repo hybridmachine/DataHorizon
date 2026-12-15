@@ -9,7 +9,7 @@ See the [design](excel-fidelity-increment-8b-design.md). Base revision
   outside the anchor. Cover edit, obstruct, unblock, reopen and direct refresh.
 - [x] C. Implement bounded and streaming XLSX dynamic metadata, cache
   handling and export. Test mixed, values and formulas, styles and conflicts.
-- [ ] D. Implement fixed array ownership, calculation and edit protection
+- [x] D. Implement fixed array ownership, calculation and edit protection
   together. Include native format and calculation version gates, direct
   access, hooks, history, structural maintenance and managed clients.
 - [ ] E. Transfer fixed arrays, qualify ODS behavior and expose ownership
@@ -66,18 +66,16 @@ use the standard library only.
    [Capacity runs](evidence/excel-fidelity-8b-fixed.json) cover 256 owners
    and 262,144 reserved coordinates in separate workbooks. A worker fix
    releases per-formula calculators before cyclic garbage collection.
-5. **D4b next.** Carry fixed bounds through reviewed import, bump the v8
-   stage and cover the catalog with its digest. Verify stale, malformed,
-   cancelled and tampered imports leave the target intact. When adding
-   package support in E, preserve the data-table warning in the mixed
-   legacy fixture and replace the temporary formula-export guard only
-   for transfers that preserve ownership.
+5. **D4b complete locally.** The [v9 stage](../../service/datahorizon/import_stage.py)
+   lists fixed bounds and includes them in its geometry digest. [Import tests](../../tests/test_fixed_array_import.py)
+   cover both targets, inline and staged payloads, stale and tampered
+   plans, malformed input, workbook budgets, cancellation, hook reads
+   and rollback. [Verification](evidence/excel-fidelity-8b-verification.txt)
+   includes the corrected D4a fixtures and D4b integration run.
 
-For D4b, the [stage digest](../../service/datahorizon/import_stage.py)
-already covers each sheet's normalized geometry. Use the same bounds on
-inline and staged workbook imports through [geometry validation and
-application](../../service/datahorizon/geometry_interchange.py). Check
-anchors, children and workbook totals against the destination transaction
-before dispatching hooks. Exercise both replace-empty and add-sheets and
-rerun the service suite after integration. The [D4a test record](evidence/excel-fidelity-8b-verification.txt)
-includes two corrected fixture failures and the subsequent 349-test run.
+## E — Package transfer and Qt
+
+1. **Next.** Implement bounded and streaming XLSX transfer. Preserve
+   the data-table warning in the mixed legacy fixture. Only lift the
+   formula export guard for transfers that preserve ownership.
+2. Qualify ODS matrix formulas separately and expose ownership in Qt.

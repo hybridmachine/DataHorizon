@@ -1063,7 +1063,7 @@ def validate_import_geometry(raw):
     if raw is None:
         return {}
     require(isinstance(raw, dict), "INVALID_ARGUMENT", "Sheet geometry must be an object")
-    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations", "conditional_formats"}
+    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations", "conditional_formats", "fixed_arrays"}
     require(not unknown, "INVALID_ARGUMENT", f"Unsupported sheet geometry field(s): {', '.join(sorted(unknown))}")
     cleaned = {}
     if "conditional_formats" in raw:
@@ -1083,6 +1083,9 @@ def validate_import_geometry(raw):
                 if error.body.get("code") == "INVALID_FORMAT":
                     raise EngineError("INVALID_ARGUMENT", error.body["message"], 400) from error
                 raise
+    if "fixed_arrays" in raw:
+        from .fixed_arrays import import_bounds
+        cleaned["fixed_arrays"] = import_bounds(raw["fixed_arrays"], cleaned.get("merges", []))
     if "properties" in raw and raw["properties"] is not None:
         raw_props = raw["properties"]
         require(isinstance(raw_props, dict), "INVALID_ARGUMENT", "Sheet properties must be an object")
@@ -1170,6 +1173,9 @@ def apply_sheet_geometries(workbook, identities, geometries):
     for sheet_id, geom in zip(identities, geometries):
         if not geom:
             continue
+        if geom.get("fixed_arrays"):
+            from . import fixed_arrays
+            fixed_arrays.store(workbook, sheet_id, geom["fixed_arrays"])
         if geom.get("merges"):
             payload = encoded({"ranges": geom["merges"]})
             require(

@@ -24,8 +24,10 @@ REST, OpenAPI, the SDK and managed CLI support whole-array set and delete.
 Reads report ownership even for a selection that contains only children.
 Tests cover protected edits, hooks, structure, recovery and direct refresh.
 At the 262,144-coordinate limit, the [local service measurements](evidence/excel-fidelity-8b-fixed.json)
-peaked at 196 MiB after a worker lifetime fix. The [next block](excel-fidelity-increment-8b-plan.md#d--fixed-arrays)
-extends reviewed imports. Legacy CSE imports still report fallback. Export
+peaked at 196 MiB after a worker lifetime fix. Bounded workbook imports
+and the [v9 review stage](excel-fidelity-increment-8b-design.md#reviewed-import)
+now validate and install fixed arrays. The [next block](excel-fidelity-increment-8b-plan.md#e--package-transfer-and-qt)
+connects XLSX readers and writers. Legacy CSE imports still report fallback. Export
 values to XLSX or ODS for now. Formula export refuses to discard ownership.
 Qt support and cross-platform qualification remain open.
 

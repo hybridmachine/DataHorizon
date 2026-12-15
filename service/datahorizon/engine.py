@@ -3269,6 +3269,7 @@ class Workbook(CellReader):
         from a prepared stage, which is opened in one read snapshot and must still be what was reviewed: its content
         digest, and for a local file the source's recorded size and modification time."""
         from .interchange import validate_sheet_names
+        from .fixed_arrays import check_import
         from .import_charts import check_records
         target=request.get("target","replace_empty")
         require(target in ("replace_empty","add_sheets"),"INVALID_ARGUMENT","target must be replace_empty or add_sheets")
@@ -3283,6 +3284,7 @@ class Workbook(CellReader):
             from .geometry_interchange import validate_import_geometry
             from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(s.get("geometry")) for s in sheets]
+            check_import(geometries, sheets=sheets, existing=self.fixed_arrays, check=self.check_operation)
             defined_names=validate_import_defined_names(request.get("defined_names"),len(sheets))
             sheet_attachments=[]
             total_att=0
@@ -3335,6 +3337,8 @@ class Workbook(CellReader):
             from .geometry_interchange import validate_import_geometry
             from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(g) for g in geometries]
+            with sql_deadline(stage.db, self.deadline, cancel_event=self.cancel_event):
+                check_import(geometries, stage=stage, existing=self.fixed_arrays, check=self.check_operation)
             defined_names=validate_import_defined_names(defined_names,len(names))
         except BaseException:
             stage.close()
@@ -3423,6 +3427,11 @@ class Workbook(CellReader):
         apply_sheet_geometries(self,identities,plan.get("geometries",()))
         from .xlsx_tables import apply_imported_tables_and_names
         reach=apply_imported_tables_and_names(self,identities,names,plan.get("geometries",()),plan.get("defined_names",()))
+        if any(g.get("fixed_arrays") for g in plan["geometries"]):
+            # Verify the actual destination after name and table rewrites, before after-structure handlers.
+            from .fixed_arrays import validate_workbook
+            with sql_deadline(self.db, self.deadline, cancel_event=self.cancel_event):
+                validate_workbook(self.db, self.deadline)
         # Charts bind to the new sheets in this operation; past the workbook's chart limit they are left out and listed.
         from .import_charts import create
         made=create(self,plan["charts"],identities)

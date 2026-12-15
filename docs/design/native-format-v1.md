@@ -798,3 +798,10 @@ edit never replays a change event. The calculation store includes these
 objects in `sheets_digest` and keeps array projections in the session.
 See [managed edits](excel-fidelity-increment-8b-design.md#managed-edits)
 for moves, history and structural changes.
+
+Whole-workbook imports carry these rectangles in each sheet's
+`geometry.fixed_arrays`. The v9 review stage includes them in the
+sheet geometry digest and lists the bounds in the review summary.
+Prepare older stages again. The destination validates imported ownership
+before structure events, and verifies the installed catalog in the
+transaction after names and table references have been rewritten.
