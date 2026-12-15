@@ -296,9 +296,15 @@ values from formula export. The ODS report counts unmaintained formulas
 preserved verbatim. The API documents omissions and provides consistent
 example reports. All 135 focused Python checks passed.
 
-**Next check** — Interrupt declared-record and relational exports
-during the read, the review and the final state check. Verify that
-the destination survives and the desktop ends the wait.
+Table and query exports now end their wait when the service changes.
+They share session handling with workbook and declared-record exports.
+The [interruption checks](evidence/workbook-export-review.txt) passed
+at both scales, including a final state reply held across a reconnect.
+Python 3.12 passed 122 focused checks.
+
+**Next check** — Exercise the Supplies walkthrough across first Save,
+reopen, a filtered CSV, charts and reviewed XLSX and ODS round trips.
+Verify that the imported totals recalculate after further edits.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

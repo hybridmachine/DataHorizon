@@ -1696,7 +1696,7 @@ void MainWindow::buildUi() {
     connect(m_relational,&RelationalWorkbench::reconcileRequested,this,&MainWindow::reconcile);
     connect(m_relational,&RelationalWorkbench::cancelOperationRequested,this,[this]{cancelPendingOperation(m_pendingId);});
     connect(m_relational,&RelationalWorkbench::issue,this,&MainWindow::issue);
-    connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy);});
+    connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy || m_client->url().isEmpty());});
     connect(m_relational,&RelationalWorkbench::sheetsRequested,this,[this]{showRelational(false);});
     m_workspace=new PythonWorkspace(m_client,this);
     connect(m_workspace,&PythonWorkspace::submitRequested,this,&MainWindow::submit);
@@ -5087,20 +5087,6 @@ void MainWindow::newBook() {
     openBook(dir + "/untitled-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".dhwb", true);
 }
 
-void MainWindow::requestInSession(const QString &path, const QJsonObject &body, RestClient::Callback callback) {
-    // The transport drops old replies. Resolve the local wait even when the
-    // service changes before it acknowledges the request.
-    auto session=std::make_shared<QMetaObject::Connection>();
-    *session=connect(m_client,&RestClient::configured,this,[session,callback]{
-        QObject::disconnect(*session);
-        callback({{"code","SERVICE_CHANGED"}},tr("The service session changed. The request was not confirmed."));
-    });
-    m_client->request(path,body,[session,callback](QJsonObject result,QString error){
-        QObject::disconnect(*session);
-        callback(result,error);
-    });
-}
-
 void MainWindow::openBook(const QString &path, bool create, bool readonly,bool repair) {
     if(repair && m_refreshFailed && !m_unknown && m_pendingId.isEmpty())setBusy(false);
     if (m_busy || m_unknown) return;
@@ -5141,7 +5127,7 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         m_geometryWorkbook.clear();m_geometrySheet.clear();
         m_sheetGeometry.clear();applySheetSpans();m_viewKey.clear();
         setBusy(true,tr("Releasing the previous workbook mode…"));
-        requestInSession(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){
+        m_client->requestInSession(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){
             if(!error.isEmpty()){setBusy(m_client->url().isEmpty());issue(error);return;}
             m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();
             m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();
@@ -5156,7 +5142,7 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
     }
     keepDrafts.dismiss();
     setBusy(true, "Opening workbook…");
-    requestInSession("/v1/open", {{"path", path}, {"create", create}, {"readonly", readonly},{"repair",repair}}, [this](QJsonObject info, QString error) {
+    m_client->requestInSession("/v1/open", {{"path", path}, {"create", create}, {"readonly", readonly},{"repair",repair}}, [this](QJsonObject info, QString error) {
         if (!error.isEmpty()) { m_workspace->keepDrafts(); setBusy(m_client->url().isEmpty(), "Open failed"); issue(error); return; }
         m_workspace->commitDiscard();
         if (!m_info.isEmpty() && m_handleGeneration==m_client->generation())
@@ -6786,35 +6772,52 @@ bool MainWindow::formatPainterMouseEvent(QObject *object,QEvent *event) {
 
 void MainWindow::recordCommand() {
     if(m_busy || m_unknown || m_info.isEmpty())return;
+    const auto generation=m_client->generation();
     const auto target=targetContext();const auto criteria=m_listSpec;const auto hidden=m_hiddenRows;captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target))return;
     QDialog dialog(this);dialog.setObjectName("recordCommandDialog");dialog.setWindowTitle(tr("Work with declared records"));QFormLayout layout(&dialog);QLineEdit name("Records",&dialog);name.setObjectName("recordCommandName");name.setMaxLength(64);QComboBox action(&dialog);action.setObjectName("recordCommandMode");
     const QList<QPair<QString,QString>> actions{{tr("Copy formulas"),"copy"},{tr("Paste all"),"all"},{tr("Paste values"),"values"},{tr("Paste formats"),"formats"},{tr("Fill down from first visible record"),"fill"},{tr("Clear contents"),"clear_contents"},{tr("Clear formats"),"clear_formats"},{tr("Clear all"),"clear_all"},{tr("Export XLSX formulas"),"xlsx_formulas"},{tr("Export XLSX values"),"xlsx_values"},{tr("Export ODS formulas"),"ods_formulas"},{tr("Export ODS values"),"ods_values"},{tr("Reconcile: retain positions"),"retain_positions"},{tr("Reconcile: regenerate IDs"),"regenerate"}};for(const auto &item:actions)action.addItem(item.first,item.second);
     QSpinBox first(&dialog),last(&dialog);first.setObjectName("recordFirstColumn");last.setObjectName("recordLastColumn");first.setRange(1,16384);last.setRange(1,16384);first.setValue(m_grid->currentIndex().column()+1);last.setValue(first.value());layout.addRow(tr("Declared list"),&name);layout.addRow(tr("Operation"),&action);layout.addRow(tr("First source column"),&first);layout.addRow(tr("Last source column"),&last);QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout.addRow(&buttons);connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(dialog.exec()!=QDialog::Accepted || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
+    if(generation!=m_client->generation() || dialog.exec()!=QDialog::Accepted || generation!=m_client->generation()
+       || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
     if(first.value()>last.value()){issue("Choose ordered source columns.");return;}
     QJsonArray columns,excluded;for(int col=first.value();col<=last.value();++col)columns.append(col);for(int row:hidden)excluded.append(row+1);
     auto request=target;request.remove("workbook");request["id"]=name.text();request["columns"]=columns;request["exclude_rows"]=excluded;if(m_model->projected()){request["sort"]=criteria["sort"];request["filters"]=criteria["filters"];}
     const auto operation=action.currentData().toString();const auto clipboardGeneration=m_clipboardGeneration;
-    m_client->request(base()+"/records/read",request,[this,target,criteria,hidden,request,operation,clipboardGeneration](QJsonObject review,QString error) mutable {
+    m_client->requestInSession(base()+"/records/read",request,[this,target,criteria,hidden,request,operation,clipboardGeneration,generation](QJsonObject review,QString error) mutable {
         if(!error.isEmpty()){issue(error);return;}if(!matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows || m_source->isModified())return;
         const auto spec=review["spec"].toObject();if(m_model->projected())for(const auto &key:QStringList{"r1","c1","r2","c2"})if(criteria[key]!=spec[key]){issue("The active projection does not match this declared list.");return;}
         QJsonArray ids;for(const auto &item:review["records"].toArray())ids.append(item.toObject()["id"]);
         const bool reconcile=operation=="retain_positions" || operation=="regenerate";if(!review["verified"].toBool() && !reconcile){issue("Declared identities are unverified. Reconcile explicitly before editing or copying.");return;}
-        if(QMessageBox::question(this,tr("Review record operation"),tr("Apply %1 to %2 reviewed visible records in %3? Targets use stable IDs. Reconciliation does not replay skipped handlers.").arg(operation).arg(ids.size()).arg(request["id"].toString()),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
+        QMessageBox confirm(QMessageBox::Question,tr("Review record operation"),
+            tr("Apply %1 to %2 reviewed visible records in %3? Targets use stable IDs. Reconciliation does not replay skipped handlers.")
+                .arg(operation).arg(ids.size()).arg(request["id"].toString()),QMessageBox::Yes|QMessageBox::Cancel,this);
+        confirm.setTextFormat(Qt::PlainText); confirm.setDefaultButton(QMessageBox::Cancel);
+        connect(m_client,&RestClient::configured,&confirm,&QDialog::reject);
+        if(confirm.exec()!=QMessageBox::Yes || generation!=m_client->generation() || !matchesTarget(target)
+           || criteria!=m_listSpec || hidden!=m_hiddenRows || m_source->isModified())return;
         if(reconcile){auto command=target;command["action"]="list_reconcile";command["id"]=request["id"];command["mode"]=operation;submit(command);return;}
         if(operation.contains('_') && !operation.startsWith("clear_")){
-            const auto parts=operation.split('_');const auto path=QFileDialog::getSaveFileName(this,tr("Export declared records"),{},parts[0].toUpper()+" (*."+parts[0]+")");if(path.isEmpty() || !matchesTarget(target))return;
+            const auto parts=operation.split('_');const auto path=QFileDialog::getSaveFileName(this,tr("Export declared records"),{},parts[0].toUpper()+" (*."+parts[0]+")");
+            const auto current=[this,generation,target,criteria,hidden]{
+                return generation==m_client->generation() && matchesTarget(target) && criteria==m_listSpec
+                    && hidden==m_hiddenRows && !m_source->isModified();
+            };
+            if(path.isEmpty() || !current())return;
             const auto native=m_info["path"].toString();
             if (conflictsWithNative(path,native)) {issue(ExportWriter::conflictMessage());return;}
             request["mode"]=parts[1];
-            m_client->request(base()+"/records/export/"+parts[0],request,[this,target,path,native](QJsonObject result,QString issueText){
+            m_client->requestInSession(base()+"/records/export/"+parts[0],request,[this,target,path,native,current,generation](QJsonObject result,QString issueText){
                 if(!issueText.isEmpty()){issue(issueText);return;}
-                if(!matchesTarget(target) || result["state"]!=target["expected_state"])return;
+                if(!current() || result["state"]!=target["expected_state"])return;
                 QStringList report;for(const auto &line:result["report"].toArray())report.append(line.toString());
                 QMessageBox review(QMessageBox::Question,tr("Review declared-record export"),tr("Save this projection snapshot?"),QMessageBox::Yes|QMessageBox::Cancel,this);
                 review.setObjectName("recordExportReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);
                 review.setTextFormat(Qt::PlainText);review.setDefaultButton(QMessageBox::Cancel);review.setDetailedText(report.join('\n'));
-                if(review.exec()!=QMessageBox::Yes || !matchesTarget(target) || m_source->isModified())return;
+                connect(m_client,&RestClient::configured,&review,&QDialog::reject);
+                const auto choice=review.exec();
+                if(generation!=m_client->generation()) { issue(tr("The service session changed during export review. No file was written.")); return; }
+                if(choice!=QMessageBox::Yes || !current())return;
                 QString failure;
                 if(!ExportWriter::save(path,native,result,failure))issue(failure);
                 else m_status->setText("Declared records exported • Native IDs retained in workbook");
@@ -7118,7 +7121,7 @@ void MainWindow::saveCopy(bool firstSave) {
     }
     if (!path.endsWith(".dhwb", Qt::CaseInsensitive)) path += ".dhwb";
     setBusy(true, "Creating consistent native snapshot…");
-    requestInSession(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
+    m_client->requestInSession(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
         const QFileInfo chosen(path), reported(result["path"].toString());
         if (!error.isEmpty() || result["outcome"].toString()!="committed" || !reported.isAbsolute()
             || !chosen.isFile() || chosen.isSymLink() || reported!=chosen) {
@@ -7538,7 +7541,7 @@ void MainWindow::exportCsvTo(const QString &path, QJsonObject target) {
     const auto workbookPath=m_info["path"].toString();
     if (conflictsWithNative(path,workbookPath)) { issue("CSV destination is the open native workbook or one of its SQLite recovery files. Choose a different file."); return; }
     range["sheet"] = m_model->sheet(); setBusy(true, "Exporting consistent values…");
-    requestInSession(base()+"/export/csv", range, [this, path, workbookPath, target](QJsonObject result, QString error) {
+    m_client->requestInSession(base()+"/export/csv", range, [this, path, workbookPath, target](QJsonObject result, QString error) {
         setBusy(m_client->url().isEmpty(), error.isEmpty() ? "CSV snapshot ready" : "Export blocked");
         if (!error.isEmpty()) { issue(error); return; }
         if (!matchesTarget(target) || result["state"]!=target["expected_state"]) { issue("Reviewed export inputs changed. Export cancelled."); return; }
@@ -7981,7 +7984,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         const auto workbook=m_info["id"].toString();
         stopCalculationStatusPolling(false);
         m_releasing=true; setBusy(true,"Closing workbook…"); event->ignore();
-        requestInSession(base()+"/close",{},[this,workbook](QJsonObject result,QString error){
+        m_client->requestInSession(base()+"/close",{},[this,workbook](QJsonObject result,QString error){
             if (!m_releasing) { m_workspace->keepDrafts(); return; }
             m_releasing=false;
             if (m_info["id"].toString()!=workbook || result["code"]=="SERVICE_CHANGED") {
@@ -9008,7 +9011,7 @@ void MainWindow::exportListTo(const QString &path,const QString &format) {
     captureGridDraft(false);if(!resolveDraft())return;
     if(m_busy || generation!=m_client->generation() || !matchesTarget(target) || !m_model->projected() || m_listSpec!=criteria)return;
     auto request=target;request.remove("workbook");setBusy(true,"Preparing visible list values…");
-    requestInSession(base()+"/list/export/"+format,request,[this,target,criteria,hiddenRows,hiddenColumns,native,path,format](QJsonObject result,QString error){
+    m_client->requestInSession(base()+"/list/export/"+format,request,[this,target,criteria,hiddenRows,hiddenColumns,native,path,format](QJsonObject result,QString error){
         const auto current=[&]{
             return matchesTarget(target) && m_model->projected() && m_listSpec==criteria
                 && m_hiddenRows==hiddenRows && m_hiddenColumns==hiddenColumns;
@@ -9036,7 +9039,7 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
     const auto native=m_info["path"].toString(); if(conflictsWithNative(path,native)) { issue(ExportWriter::conflictMessage()); return; }
     auto request=target; request.remove("workbook"); request.remove("expected_state"); request["mode"]=mode;
     setBusy(true,"Preparing spreadsheet snapshot…");
-    requestInSession(base()+"/export/"+format,request,[this,path,native,target](QJsonObject result,QString error) {
+    m_client->requestInSession(base()+"/export/"+format,request,[this,path,native,target](QJsonObject result,QString error) {
         if(!error.isEmpty() || !matchesTarget(target) || result["state"]!=target["expected_state"]) {
             setBusy(m_client->url().isEmpty());
             issue(error.isEmpty()?tr("Export inputs changed. Review again."):error);
@@ -9054,7 +9057,7 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
 void MainWindow::inspectNativeFile(const QString &path) {
     if(m_busy || path.isEmpty()) return;
     setBusy(true,"Inspecting native file read-only…");
-    requestInSession("/v1/recovery/inspect",{{"path",path}},[this](QJsonObject result,QString error){
+    m_client->requestInSession("/v1/recovery/inspect",{{"path",path}},[this](QJsonObject result,QString error){
         setBusy(m_client->url().isEmpty(),error.isEmpty()?"Native inspection complete":"Native inspection failed");
         if(!error.isEmpty()) { issue(error); return; }
         QStringList report; for(const auto &line:result["report"].toArray()) report.append(line.toString());

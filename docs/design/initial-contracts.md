@@ -492,6 +492,12 @@ at the same address, invalidates those choices. If the session changes
 during the read or review, the desktop reports the interruption and
 leaves the destination untouched. Export again to review a new snapshot.
 
+Declared-record exports keep the reviewed source rows, filters, sheet
+and session through the file picker and confirmation. Table and query
+exports check the workbook again after confirmation. A session change
+during either request or the confirmation ends the export and releases
+the desktop controls. Old replies cannot complete it on a new session.
+
 For whole-workbook formula export, the desktop holds the verified XLSX
 or ODS download in a temporary file and requests release of the service
 copy before review. The dialog shows the export scope even if there are

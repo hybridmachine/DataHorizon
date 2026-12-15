@@ -312,7 +312,6 @@ private:
     void buildUi();
     void newBook();
     bool reviewInlineExport(const QJsonObject &result, const QString &scope);
-    void requestInSession(const QString &path, const QJsonObject &body, RestClient::Callback callback);
     void refresh(const QString &selectSheet = {});
     void acceptInfo(const QJsonObject &info, const QString &selectSheet = {});
     void issue(const QString &message);

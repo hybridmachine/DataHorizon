@@ -80,3 +80,24 @@ whole workbooks and declared records. The OpenAPI examples follow the
 same scope and entry counts. Python 3.14 passed 135 tests in 36.814 s,
 including both formats, ordinary and streamed exports, relational
 and list values, names, event bindings, declared records and OpenAPI.
+
+Table, query and declared-record exports
+
+The original table read and final state check lost their completion
+callbacks after a session change. The test counted only the busy signal.
+Reconnecting during the review kept the dialog open. The declared-record
+review allowed a stale Yes to create an ODS file. All four cases failed.
+
+The desktop now shares one session-aware request helper across native
+files and exports. Both table read interruptions signalled the end of
+the wait exactly once. The proxy delivered the final state reply late.
+All table destinations retained their original four bytes. Both stale
+reviews closed, and no declared-record file appeared. The unchanged
+session still exported a complete 300-row query and table. Existing
+declared-record tests also refused new XLSX and ODS native aliases.
+
+Qt passed 46 focused checks at scale 1 in 31.913 s and scale 2 in
+31.621 s. The macOS preview build verified its development signature.
+Both app smoke modes passed. Python 3.12 with isolated openpyxl and
+odfpy passed 122 checks in 35.941 s for report scope, ODS, records,
+table and list export, SDK and CLI receipts and destination protection.

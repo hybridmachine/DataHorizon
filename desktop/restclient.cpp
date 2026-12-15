@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <cmath>
+#include <memory>
 
 namespace {
 // A file that hashes what is read from it, in order. Any seek other than a
@@ -97,6 +98,19 @@ QPointer<QNetworkReply> RestClient::request(const QString &path, const QJsonObje
         reply->deleteLater();
     });
     return reply;
+}
+
+void RestClient::requestInSession(const QString &path, const QJsonObject &body, Callback callback, bool post) {
+    // request() drops old replies. Complete the local wait on reconfiguration.
+    auto session=std::make_shared<QMetaObject::Connection>();
+    *session=connect(this,&RestClient::configured,this,[session,callback]{
+        QObject::disconnect(*session);
+        callback({{"code","SERVICE_CHANGED"}},tr("The service session changed. The request was not confirmed."));
+    });
+    request(path,body,[session,callback](QJsonObject result,QString error){
+        QObject::disconnect(*session);
+        callback(result,error);
+    },post);
 }
 
 void RestClient::cancel(QNetworkReply *reply) {

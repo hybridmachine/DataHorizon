@@ -399,7 +399,7 @@ class ExportDigestProxy : public QTcpServer {
 public:
     bool patched=false, served=false;
     bool holdImport=false;
-    enum Pause { None, UploadReceipt, ImportStart, ExportStart, DownloadBody };
+    enum Pause { None, UploadReceipt, ImportStart, ExportStart, DownloadBody, ExportStateCheck };
     bool busyOnce=false, rejectTransfers=false;
     QStringList transferRequests;
     Pause pauseAt=None;
@@ -528,7 +528,8 @@ public:
                     const auto body=QJsonDocument(error.isEmpty() || result.contains("code")?result:QJsonObject{{"code","UNAVAILABLE"},{"message",error}}).toJson(QJsonDocument::Compact);
                     const auto response=QByteArray("HTTP/1.1 ")+(error.isEmpty()?"200 OK":"409 Conflict")
                         +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n"+body;
-                    if(error.isEmpty() && ((snapshotFault=="session-reply" && path.endsWith("/snapshot")) ||
+                    if(error.isEmpty() && ((pauseAt==ExportStateCheck && path.startsWith("/v1/workbooks/") && path.count('/')==3) ||
+                                           (snapshotFault=="session-reply" && path.endsWith("/snapshot")) ||
                                            (pauseAt==ImportStart && path=="/v1/import/xlsx/jobs") ||
                                            (pauseAt==ExportStart && path.endsWith("/export/xlsx/jobs")))) {
                         heldTransfer=guarded; heldResponse=response; return;
@@ -719,6 +720,60 @@ private:
 class DesktopTests : public QObject {
     Q_OBJECT
 private slots:
+    void sessionChangeStopsTableExport_data() {
+        QTest::addColumn<QString>("phase");
+        for(const auto *phase:{"read","review","state"}) QTest::newRow(phase)<<QString(phase);
+    }
+    void sessionChangeStopsTableExport() {
+        QFETCH(QString,phase);
+        QTemporaryDir temp; QJsonObject service; StartupOptions local; local.automaticWorkbook=false;
+        MainWindow owner(local); observeOwnedServiceStartup(owner,service); QSignalSpy startup(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(startup.count(),1,10000);
+        ExportDigestProxy proxy(service); QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("table.dhwb"));
+        QSignalSpy ready(&window,&MainWindow::workbookReady);
+        window.submit({{"action","table_create"},{"name","Data"},{"columns",QJsonArray{QJsonObject{{"name","Value"},{"type","integer"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        window.submit({{"action","table_insert"},{"table","Data"},{"rows",QJsonArray{QJsonObject{{"Value",7}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),2,10000);
+        window.findChild<QAction *>("relationalWorkbenchAction")->trigger();
+        auto *objects=window.findChild<QTreeWidget *>("relationalObjects");
+        QTRY_VERIFY_WITH_TIMEOUT(objects->topLevelItemCount() && objects->topLevelItem(0)->childCount(),5000);
+        objects->setCurrentItem(objects->topLevelItem(0)->child(0));
+        QTRY_COMPARE_WITH_TIMEOUT(window.findChild<QTableWidget *>("tableRecords")->rowCount(),1,5000);
+        auto *workbench=window.findChild<RelationalWorkbench *>(); QVERIFY(workbench);
+        auto *client=window.findChild<RestClient *>(); QVERIFY(client);
+        QSignalSpy busy(workbench,&RelationalWorkbench::busyRequested);
+        bool reviewed=false,dismissed=false;
+        QTimer timer;
+        connect(&timer,&QTimer::timeout,&window,[&]{
+            auto *review=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if(!review || review->objectName()!="relationalExportReview") return;
+            timer.stop(); reviewed=true;
+            if(phase=="review") { client->configure(options.url,options.token); dismissed=!review->isVisible(); }
+            if(phase=="state") proxy.pauseAt=ExportDigestProxy::ExportStateCheck;
+            if(!dismissed) review->button(QMessageBox::Yes)->click();
+        });
+        QFile output(temp.filePath("table.csv")); QVERIFY(output.open(QIODevice::WriteOnly));
+        QCOMPARE(output.write("keep"),4); output.close();
+        timer.start(10); workbench->exportTableTo(output.fileName(),"csv");
+        QCOMPARE(busy.count(),1);
+        if(phase=="read") client->configure(options.url,options.token);
+        if(phase=="state") {
+            QTRY_VERIFY_WITH_TIMEOUT(proxy.heldTransfer,5000);
+            client->configure(options.url,options.token);
+            proxy.heldTransfer->write(proxy.heldResponse); proxy.heldTransfer->disconnectFromHost();
+            QTRY_VERIFY_WITH_TIMEOUT(!proxy.heldTransfer,3000);
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(busy.count(),2,2000);
+        QVERIFY(busy.at(0).at(0).toBool()); QVERIFY(!busy.at(1).at(0).toBool());
+        QCOMPARE(reviewed,phase!="read");
+        if(phase=="review") QVERIFY(dismissed);
+        QVERIFY(workbench->findChild<QLabel *>("tableStatus")->text().contains("session changed"));
+        QVERIFY(output.open(QIODevice::ReadOnly)); QCOMPARE(output.readAll(),QByteArray("keep"));
+    }
     void savedSqlViewsReopenWithoutExecutionAndExportCompleteResults() {
         QTemporaryDir temp;const auto path=temp.filePath("views.dhwb");StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(path,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         window.submit({{"action","table_create"},{"name","Data"},{"columns",QJsonArray{QJsonObject{{"name","Value"},{"type","integer"}}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);QJsonArray rows;for(int i=0;i<300;++i)rows.append(QJsonObject{{"Value",i}});window.submit({{"action","table_insert"},{"table","Data"},{"rows",rows}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
@@ -1231,7 +1286,9 @@ private slots:
         QCOMPARE(wal.readAll(),QByteArray("keep"));
     }
     void recordExportRechecksNativeAliasAfterReview_data() {
-        QTest::addColumn<QString>("format");QTest::newRow("xlsx")<<QString("xlsx");QTest::newRow("ods")<<QString("ods");
+        QTest::addColumn<QString>("format"); QTest::addColumn<bool>("reconnect");
+        QTest::newRow("xlsx")<<QString("xlsx")<<false; QTest::newRow("ods")<<QString("ods")<<false;
+        QTest::newRow("session")<<QString("ods")<<true;
     }
     void recordExportRechecksNativeAliasAfterReview() {
         const bool nativeDialogs=QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
@@ -1245,7 +1302,8 @@ private slots:
         window.submit({{"action","list_declare"},{"id","Records"},{"spec",QJsonObject{{"r2",1},{"c2",1}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
         auto *grid=window.findChild<QTableView *>("grid");grid->setCurrentIndex(window.model()->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(window.model()->loaded(grid->currentIndex()),5000);
         QFile file(native);QVERIFY(file.open(QIODevice::ReadOnly));const auto original=file.readAll();file.close();
-        bool reviewed=false,linked=false;QTimer timer;timer.setInterval(10);
+        QFETCH(bool,reconnect);
+        bool reviewed=false,linked=false,dismissed=false;QTimer timer;timer.setInterval(10);
         connect(&timer,&QTimer::timeout,&window,[&]{
             auto *modal=QApplication::activeModalWidget();
             if(auto *dialog=window.findChild<QDialog *>("recordCommandDialog");dialog && !dialog->property("checked").toBool()){
@@ -1255,10 +1313,24 @@ private slots:
                 picker->setProperty("checked",true);picker->setDirectory(temp.path());picker->findChild<QLineEdit *>("fileNameEdit")->setText(destination);QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
             }
             if(auto *box=qobject_cast<QMessageBox *>(modal)){
-                if(box->objectName()=="recordExportReview" && !reviewed){reviewed=true;linked=QFile::link(native,destination);}
+                if(box->objectName()=="recordExportReview" && !reviewed){
+                    reviewed=true;
+                    if(reconnect) {
+                        auto *client=window.findChild<RestClient *>();
+                        client->configure(client->url(),"new-session");
+                        dismissed=!box->isVisible();
+                        if(dismissed) return;
+                    } else linked=QFile::link(native,destination);
+                }
                 if(auto *yes=box->button(QMessageBox::Yes))yes->click();
             }
         });timer.start();window.findChild<QAction *>("recordCommandAction")->trigger();
+        if(reconnect) {
+            QTRY_VERIFY_WITH_TIMEOUT(reviewed,5000); timer.stop();
+            QVERIFY(!QFile::exists(destination)); QVERIFY(dismissed);
+            QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("session changed"));
+            return;
+        }
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("destination resolves to the native workbook"),5000);timer.stop();
         QVERIFY(reviewed);QVERIFY(linked);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),original);QCOMPARE(opened.count(),3);
     }
