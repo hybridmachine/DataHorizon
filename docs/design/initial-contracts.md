@@ -360,8 +360,24 @@ and calculation jobs); a chain or range that does not finish in its time shows
 `#LIMIT!`. See the [stage 2 result](calculation-stage-2.md).
 CSV previews allow at most 10,000 records as well as 10,000 fields; blank records
 count toward the record limit. The CSV export limit covers the complete encoded
-JSON response, including escaped characters and metadata. Export destinations
-that identify the current native workbook are rejected before any file write.
+JSON response, including escaped characters and metadata.
+
+### Managed export destinations
+
+The desktop, managed CLI and workbook SDK check the destination against
+the current workbook and its SQLite `-journal`, `-wal` and `-shm` files.
+These names are protected even between transactions when the files
+are absent. The check includes existing hard links and symbolic links.
+CLI report and SVG files have the same restrictions, including with
+`--overwrite`. The low-level SDK `Client.download` requires the caller
+to supply `native` for this check. Workbook exports supply it automatically.
+
+Writers check before writing and again before publishing a staged file.
+They refuse a detected alias even if it appears during review or transfer.
+These checks cannot prevent a separate process changing the directory
+after the final check. They cover the source of the export. They do
+not discover unrelated workbooks or control paths chosen independently
+by a REST consumer. Direct SQLite access is unchanged.
 
 M1 reference hardware is the available Apple Silicon macOS host, SSD, at least
 8 GiB RAM; record actual OS/CPU in evidence. Target warm p95 viewport and distant

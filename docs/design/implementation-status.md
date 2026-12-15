@@ -124,11 +124,15 @@ The final run covered 239 tests with ten skips, 51 passes on Python
 3.12 and 14 Qt checks per scale. The engine cannot prevent another
 process changing directory entries after its checks.
 
-**Next check** — Extend file protection to export and report paths.
-A local probe with disposable files found that SDK and CLI destination
-checks still accept the native workbook's `-journal`, `-wal` and `-shm`
-paths. Check both bounded and streamed writers, name aliases, overwrite
-and the desktop's CSV, spreadsheet and relational exports.
+The desktop, CLI and workbook SDK also [protect export destinations](initial-contracts.md#managed-export-destinations).
+An original probe published six bytes to each SQLite companion name.
+Checks now cover aliases and overwrite, including changes during
+review or staging. The [export verification](evidence/export-destinations-verification.txt)
+ran 161 Python tests with one skip, 62 passes on Python 3.12 including
+that skip, and 23 Qt passes at each offscreen scale.
+
+**Next check** — Verify what a script learns when a CLI spreadsheet
+export succeeds but its optional report or standard output fails.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

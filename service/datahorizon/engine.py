@@ -43,7 +43,7 @@ from .calculation_freshness import CALCULATION_VERSION, apply as apply_verdict, 
 from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
 from .calculation_results import StoreCalculator, TransactionalStoreCalculator, UnstorableCells
 from .calculation_session import SessionCalculationStore
-from .native_paths import native_path
+from .native_paths import companion_base, companion_paths, native_path
 
 STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~26 ms; 100k-cell digest fill (~152 ms) defers
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
@@ -400,18 +400,16 @@ def valid_uuid(value):
 def _check_sqlite_companions(path):
     # SQLite can consume an existing journal or WAL even when the database
     # itself is new. Also avoid creating a workbook at another file's journal.
-    for suffix in ("-journal", "-wal", "-shm"):
-        names = [path.name + suffix]
-        if len(path.name) > len(suffix) and path.name.lower().endswith(suffix):
-            names.append(path.name[:-len(suffix)])
-        for name in names:
-            try:
-                (path.parent / name).lstat()
-            except FileNotFoundError:
-                continue
-            raise EngineError("SQLITE_FILE_CONFLICT",
-                              "This destination conflicts with an existing SQLite database or recovery file. "
-                              "Preserve the files and choose another name.", 409)
+    for candidate in (*companion_paths(path), companion_base(path)):
+        if candidate is None:
+            continue
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+        raise EngineError("SQLITE_FILE_CONFLICT",
+                          "This destination conflicts with an existing SQLite database or recovery file. "
+                          "Preserve the files and choose another name.", 409)
 
 
 def _reserve_destination(path):

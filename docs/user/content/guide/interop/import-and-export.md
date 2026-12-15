@@ -53,7 +53,7 @@ Choose **File → Export…** and pick the file type in the save dialog (Excel w
 
 - **Whole workbook (XLSX or ODS):** Runs as a background job and exports formulas, supported styles, and charts that use sheet ranges. The file is written to a temporary name and moved into place after its size and SHA-256 checksum are verified.
 - **Selection (CSV, XLSX, or ODS):** Exports the selected cells. A values-only CSV export stops if any selected cell has a formula error, so errors are not written out as text.
-- **Overwrite protection:** Export never overwrites the workbook that is open, including through links or aliases to the same file.
+- **Overwrite protection** covers the open workbook and its SQLite recovery files. For example, when exporting from `report.dhwb`, keep `report.dhwb-journal`, `report.dhwb-wal` and `report.dhwb-shm` free for SQLite. The app rejects these destinations even when the files are absent. The same rule applies to CLI reports and SVG output, including with `--overwrite`.
 
 ## What Each Format Keeps
 

@@ -15,7 +15,8 @@ inline QPair<QString,QString> destination(QWidget *parent){
 }
 inline void run(QWidget *parent,RestClient *client,const QJsonObject &info,const QString &endpoint,const QJsonObject &scope,const QString &path,const QString &format,std::function<bool()> current,std::function<void(QString)> done){
     if(path.isEmpty()){done(QObject::tr("Export cancelled."));return;}
-    const auto native=info["path"].toString();if(ExportWriter::sameFile(path,native)){done(QObject::tr("Export destination identifies the native workbook."));return;}
+    const auto native=info["path"].toString();
+    if (ExportWriter::conflictsWithNative(path,native)) { done(ExportWriter::conflictMessage()); return; }
     auto request=scope;request["expected_state"]=info["state"];QPointer<QWidget> owner=parent;
     client->request(endpoint+"/"+format,request,[owner,client,info,native,path,current,done](QJsonObject snapshot,QString error){
         if(!owner)return;if(!error.isEmpty()){done(error);return;}if(!current() || snapshot["state"]!=info["state"]){done(QObject::tr("Export inputs changed. Review a fresh snapshot."));return;}

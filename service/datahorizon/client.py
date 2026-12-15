@@ -19,7 +19,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from urllib.parse import quote
 import uuid
 
-from .native_paths import native_path
+from .native_paths import check_destination, native_path
 
 
 class APIError(Exception):
@@ -122,16 +122,6 @@ def spreadsheet_format(path):
     return suffix[1:]
 
 
-def _check_destination(target, overwrite, native=None):
-    if native is not None:
-        source = Path(native).expanduser().absolute()
-        if target == source or target.exists() and source.exists() and os.path.samefile(target, source):
-            raise ValueError("Export destination identifies the native workbook")
-    # lexists: a dangling symlink is an existing destination too.
-    if os.path.lexists(target) and not overwrite:
-        raise FileExistsError(f"Destination {target} exists; explicitly enable overwrite")
-
-
 def _new_file_mode():
     mask = os.umask(0o022); os.umask(mask)
     return 0o666 & ~mask
@@ -152,14 +142,16 @@ def publish_file(temporary, target, overwrite):
         os.unlink(temporary)
 
 
-def write_file(path, data, *, overwrite=False):
+def write_file(path, data, *, overwrite=False, before_publish=None):
     """Write bytes to `path` through a temporary sibling, published as publish_file does."""
     target = Path(path).expanduser().absolute()
-    _check_destination(target, overwrite)
+    check_destination(target, overwrite)
     descriptor, temporary = tempfile.mkstemp(prefix=".datahorizon-write-", dir=target.parent)
     try:
         with os.fdopen(descriptor, "wb") as output:
             output.write(data); output.flush(); os.fsync(output.fileno())
+        if before_publish is not None:
+            before_publish()
         publish_file(temporary, target, overwrite)
     finally:
         try: os.unlink(temporary)
@@ -324,7 +316,7 @@ class Client:
         An existing destination is refused unless overwrite. `expected` ({bytes, sha256}) is checked before the file is
         moved into place; a short or mismatched body raises and leaves no temporary file. Returns {path, bytes, sha256}."""
         target = Path(destination).expanduser().absolute()
-        _check_destination(target, overwrite, native)
+        check_destination(target, overwrite, native)
         request = Request(self.url + "/v1/exports/" + quote(export_id, safe=""), method="GET",
                           headers={"Authorization": "Bearer " + self.token})
         descriptor, temporary = tempfile.mkstemp(prefix=".datahorizon-download-", dir=target.parent)
@@ -339,7 +331,7 @@ class Client:
                 raise IntegrityError("The download ended before its Content-Length", export_id=export_id)
             if expected is not None and (expected.get("bytes") != written or expected.get("sha256") != digest.hexdigest()):
                 raise IntegrityError("The downloaded file does not match the export's size and SHA-256", export_id=export_id)
-            _check_destination(target, overwrite, native)
+            check_destination(target, overwrite, native)
             publish_file(temporary, target, overwrite)
             return {"path": str(target), "bytes": written, "sha256": digest.hexdigest()}
         finally:
@@ -1070,7 +1062,7 @@ class WorkbookClient:
         target = Path(destination).expanduser().absolute()
         format = format or spreadsheet_format(target)
         if format not in ("xlsx", "ods"): raise ValueError("Unsupported spreadsheet format")
-        _check_destination(target, overwrite, self.info.get("path"))
+        check_destination(target, overwrite, self.info.get("path"))
         job = uuid.uuid4().hex
         view = self.client.start_job(self.base + "/export/" + format + "/jobs", {"job_id": job, "mode": "formulas"})
         result = self.client.finish_job(view, progress, "Export")

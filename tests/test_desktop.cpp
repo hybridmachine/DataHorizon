@@ -632,6 +632,9 @@ private slots:
         window.findChild<QPushButton *>("runQuery")->click();auto *grid=window.findChild<QTableWidget *>("queryResults");QTRY_COMPARE_WITH_TIMEOUT(grid->rowCount(),128,10000);const auto output=temp.filePath("query.csv");window.findChild<QueryWorkbench *>()->exportTo(output,"csv");QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(output),5000);QFile result(output);QVERIFY(result.open(QIODevice::ReadOnly));const auto bytes=result.readAll();QCOMPARE(bytes.split('\n').size(),302);QVERIFY(bytes.endsWith("299\r\n"));
         window.openBook(path);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);window.findChild<QAction *>("relationalWorkbenchAction")->trigger();auto *objects=window.findChild<QTreeWidget *>("relationalObjects");QTRY_VERIFY_WITH_TIMEOUT(objects->topLevelItemCount()==3 && objects->topLevelItem(2)->childCount()==1,5000);objects->setCurrentItem(objects->topLevelItem(2)->child(0));QTRY_COMPARE_WITH_TIMEOUT(window.findChild<QLabel *>("savedQueryName")->text(),QString("Values view"),5000);QVERIFY(!window.findChild<QueryWorkbench *>()->hasActiveJob());QCOMPARE(grid->rowCount(),0);
         phase=5;pages->setCurrentIndex(0);objects->setCurrentItem(objects->topLevelItem(0)->child(0));const auto tableOutput=temp.filePath("table.csv");auto *workbench=window.findChild<RelationalWorkbench *>();workbench->exportTableTo(tableOutput,"csv");QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(tableOutput),5000);timer.stop();QCOMPARE(phase,6);
+        workbench->exportTableTo(path+"-journal","csv");
+        QVERIFY(workbench->findChild<QLabel *>("tableStatus")->text().contains("recovery files"));
+        QVERIFY(!QFileInfo::exists(path+"-journal"));
         const auto alias=temp.filePath("native-alias.csv");QVERIFY(QFile::link(path,alias));QFile native(path);QVERIFY(native.open(QIODevice::ReadOnly));const auto before=QCryptographicHash::hash(native.readAll(),QCryptographicHash::Sha256);native.close();workbench->exportTableTo(alias,"csv");QVERIFY(native.open(QIODevice::ReadOnly));QCOMPARE(QCryptographicHash::hash(native.readAll(),QCryptographicHash::Sha256),before);
     }
     void readonlySqlWorkbenchBindsParametersPagesResultsAndMarksChangesStale() {
@@ -1070,6 +1073,63 @@ private slots:
         const auto output=temp.filePath("out.xlsx");QVERIFY(!ExportWriter::save(output,native,{{"file_base64","invalid!"}},error));QVERIFY(!QFile::exists(output));
         QVERIFY(ExportWriter::save(output,native,snapshot,error));QFile exported(output);QVERIFY(exported.open(QIODevice::ReadOnly));QCOMPARE(exported.readAll(),QByteArray("export"));
         QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("retained native inputs"));
+    }
+    void exportWriterProtectsSqliteRecoveryFiles() {
+        QTemporaryDir temp;
+        const auto native=temp.filePath("native.dhwb");
+        QFile source(native);
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        source.close();
+        const QJsonObject snapshot{{"file_base64","ZXhwb3J0"}};
+        QString error;
+        for (const auto &suffix : QStringList{"-journal", "-wal", "-shm"}) {
+            const auto path=native+suffix;
+            QVERIFY(!ExportWriter::save(path,native,snapshot,error));
+            QVERIFY(!QFileInfo::exists(path));
+#ifdef Q_OS_UNIX
+            const auto link=temp.filePath("dangling"+suffix+".csv");
+            QVERIFY(QFile::link(path,link));
+            QVERIFY(!ExportWriter::save(link,native,snapshot,error));
+            QVERIFY(QFileInfo(link).isSymLink());
+            QVERIFY(!QFileInfo::exists(path));
+#endif
+            QFile journal(path);
+            QVERIFY(journal.open(QIODevice::WriteOnly));
+            journal.write("keep");
+            journal.close();
+            QVERIFY(!ExportWriter::save(path,native,snapshot,error));
+            std::error_code ec;
+            const auto alias=temp.filePath("hard"+suffix+".xlsx");
+            std::filesystem::create_hard_link(QFileInfo(path).filesystemFilePath(),QFileInfo(alias).filesystemFilePath(),ec);
+            if (!ec) QVERIFY(!ExportWriter::save(alias,native,snapshot,error));
+            QVERIFY(journal.open(QIODevice::ReadOnly));
+            QCOMPARE(journal.readAll(),QByteArray("keep"));
+        }
+        QVERIFY(ExportWriter::save(temp.filePath("other-wal"),native,snapshot,error));
+    }
+    void exportWriterRechecksRecoveryAliasBeforeCommit() {
+        QTemporaryDir temp;
+        const auto native=temp.filePath("native.dhwb"), output=temp.filePath("result.csv");
+        QFile wal(native+"-wal");
+        QVERIFY(wal.open(QIODevice::WriteOnly));
+        wal.write("keep");
+        wal.close();
+        struct Sink {
+            QString source, destination;
+            bool committed=false;
+            bool open(QIODevice::OpenMode) { return true; }
+            qint64 write(const QByteArray &data) {
+                return QFile::link(source,destination) ? data.size() : -1;
+            }
+            bool commit() { committed=true; return true; }
+            QString errorString() const { return "Could not link the test output"; }
+        } sink{wal.fileName(),output};
+        QString error;
+        QVERIFY(!ExportWriter::write(output,native,"export",sink,error));
+        QVERIFY2(error.contains("recovery files"),qPrintable(error));
+        QVERIFY(!sink.committed);
+        QVERIFY(wal.open(QIODevice::ReadOnly));
+        QCOMPARE(wal.readAll(),QByteArray("keep"));
     }
     void recordExportRechecksNativeAliasAfterReview_data() {
         QTest::addColumn<QString>("format");QTest::newRow("xlsx")<<QString("xlsx");QTest::newRow("ods")<<QString("ods");
@@ -2850,6 +2910,9 @@ private slots:
         QCOMPARE(reviews,3);QVERIFY(edits.isEmpty());const auto keep=temp.filePath("keep.csv");{QFile file(keep);QVERIFY(file.open(QIODevice::WriteOnly));file.write("keep");}
         accept=false;window.exportListTo(keep);QTRY_COMPARE_WITH_TIMEOUT(reviews,4,5000);QTest::qWait(20);{QFile file(keep);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("keep"));}
         window.exportListTo(native);QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("destination is the native workbook"));
+        window.exportListTo(native+"-shm");
+        QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("recovery files"));
+        QVERIFY(!QFileInfo::exists(native+"-shm"));
         window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",2},{"col",2},{"source","=1/0"}}}}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);window.exportListTo(keep);QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("List values blocked"),5000);QCOMPARE(reviews,4);QFile file(keep);QVERIFY(file.open(QIODevice::ReadOnly));QCOMPARE(file.readAll(),QByteArray("keep"));
     }
     void filteredCopyUsesDisplayedValuesAndStylesAndPreservesClipboardOnEmpty() {
@@ -3694,6 +3757,13 @@ private slots:
         QFile source(native); QVERIFY(source.open(QIODevice::ReadOnly)); const auto original=source.readAll(); source.close();
         const auto alias=temp.filePath("native-alias.xlsx"); QVERIFY(QFile::link(native,alias));
         auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
+        window.exportWorkbookFile(native+"-wal","xlsx");
+        QVERIFY(issues->toPlainText().contains("recovery files"));
+        QVERIFY(!QFileInfo::exists(native+"-wal"));
+        issues->clear();
+        window.exportSpreadsheetTo(native+"-shm","ods");
+        QVERIFY(issues->toPlainText().contains("recovery files"));
+        QVERIFY(!QFileInfo::exists(native+"-shm"));
         for(const auto &format:{QString("xlsx"),QString("ods")}) {
             window.exportSpreadsheetTo(alias,format); QVERIFY(issues->toPlainText().contains("native workbook"));
             const auto existing=temp.filePath("retained."+format); QFile file(existing); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("retained"); file.close();
@@ -5251,6 +5321,9 @@ private slots:
         auto *model=window.model(); auto *grid=window.findChild<QTableView *>("grid");
         QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);
         grid->setCurrentIndex(model->index(0,0));
+        window.exportCsvTo(path+"-journal");
+        QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("recovery files"));
+        QVERIFY(!QFileInfo::exists(path+"-journal"));
         window.exportCsvTo(path); window.exportCsvTo(temp.path()+"/./retained.dhwb");
 #ifdef Q_OS_UNIX
         const auto alias=temp.filePath("alias.csv"); QVERIFY(QFile::link(path,alias)); window.exportCsvTo(alias);

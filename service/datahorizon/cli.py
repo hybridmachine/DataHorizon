@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 from .client import APIError, Client, LocalService, report_scope_lines, write_file
 from .conversion_report import place
+from .native_paths import conflicts_with_native
 from .formula import FormulaError, coordinates
 
 
@@ -145,10 +146,10 @@ def report_text(review):
     return "\n".join(terminal_text(line) for line in lines)
 
 
-def write_report(path, review, keys, overwrite):
+def write_report(path, review, keys, overwrite, **protected):
     """Write the report JSON through a temporary sibling; an existing file needs overwrite."""
     data = json.dumps({key: review[key] for key in keys if key in review}, allow_nan=False, indent=2) + "\n"
-    write_file(path, data.encode("utf-8"), overwrite=overwrite)
+    write_output("--report-json", path, data.encode("utf-8"), overwrite, **protected)
 
 
 def same_file(left, right):
@@ -168,7 +169,11 @@ def check_output_path(option, path, overwrite, **protected):
     directly or through a symbolic or hard link."""
     if not path: return
     for label, other in protected.items():
-        if other and same_file(path, other):
+        if not other:
+            continue
+        if label == "native_workbook" and conflicts_with_native(path, other):
+            raise ValueError(f"{option} must not name the native workbook or one of its SQLite recovery files")
+        if label != "native_workbook" and same_file(path, other):
             raise ValueError(f"{option} must not name the {label.replace('_', ' ')} ({other})")
     if os.path.lexists(Path(path).expanduser()) and not overwrite:
         raise FileExistsError(f"{option} destination {path} exists; pass --overwrite to replace it")
@@ -176,6 +181,13 @@ def check_output_path(option, path, overwrite, **protected):
 
 def check_report_path(path, overwrite, **protected):
     check_output_path("--report-json", path, overwrite, **protected)
+
+
+def write_output(option, path, data, overwrite, **protected):
+    def check():
+        check_output_path(option, path, overwrite, **protected)
+    check()
+    write_file(path, data, overwrite=overwrite, before_publish=check)
 
 
 def show_progress(label):
@@ -238,7 +250,8 @@ def import_spreadsheet(client, book, args):
     try:
         print(report_text(summary), flush=True)
         if args.report_json:
-            write_report(args.report_json, summary, ("format", "mode", "stored_cells", "sheets", "charts", "totals", "report", "scope_lines", "report_entries"), args.overwrite)
+            write_report(args.report_json, summary, ("format", "mode", "stored_cells", "sheets", "charts", "totals", "report", "scope_lines", "report_entries"),
+                         args.overwrite, native_workbook=book.info["path"], import_source=args.source)
         if not args.yes:
             charts = f" with {plural(len(summary['charts']), 'chart')}" if summary.get("charts") else ""
             answer = confirm(f"Import {plural(summary['stored_cells'], 'cell')} into {plural(len(summary['sheets']), 'sheet')}{charts}?")
@@ -1051,7 +1064,9 @@ def main():
                                 check_output_path('--svg-out',args.svg_out,args.overwrite,native_workbook=args.file)
                                 result=book.render_chart(args.chart_id,args.width,args.height)
                                 if args.svg_out:
-                                    write_file(args.svg_out,result.pop('svg').encode('utf-8'),overwrite=args.overwrite);result['svg_path']=args.svg_out
+                                    write_output("--svg-out", args.svg_out, result.pop('svg').encode('utf-8'),
+                                                 args.overwrite, native_workbook=book.info["path"])
+                                    result['svg_path']=args.svg_out
                     elif args.command=='bindings':
                         if args.bindings_action=='read':result=book.code()['bindings']
                         elif args.bindings_action=='save':result=book.save_binding(**json.load(sys.stdin))
@@ -1239,7 +1254,9 @@ def main():
                         check_report_path(args.report_json,args.overwrite,native_workbook=args.file,export_destination=args.destination)
                         written=book.export_spreadsheet_file(args.destination,overwrite=args.overwrite,progress=show_progress('Exporting'))
                         print(report_text(written),flush=True)
-                        if args.report_json:write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),args.overwrite)
+                        if args.report_json:
+                            write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),
+                                         args.overwrite, native_workbook=book.info["path"], export_destination=args.destination)
                         output=terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)");result=None
                     elif args.command == "calculation":
                         if args.calculation_action == "status":

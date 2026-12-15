@@ -121,19 +121,31 @@ QString stripMenuMnemonic(const QString &text) {
     return out.trimmed();
 }
 
-bool sameFile(const QString &left, const QString &right) {
-    return ExportWriter::sameFile(left,right);
-}
+using ExportWriter::conflictsWithNative;
 
 bool saveCsvSnapshot(const QString &path,const QJsonObject &result,const QString &native,QString &error) {
     const auto companion=path+".dh-types.json";
-    if(sameFile(path,native) || sameFile(companion,native) || QFileInfo::exists(companion)){error="Choose another CSV path: its companion exists or a destination identifies the native workbook.";return false;}
+    const auto available = [&] {
+        if (conflictsWithNative(path,native) || conflictsWithNative(companion,native)) {
+            error=ExportWriter::conflictMessage();
+            return false;
+        }
+        if (QFileInfo::exists(companion) || QFileInfo(companion).isSymLink()) {
+            error="Choose another CSV path. Its companion file already exists.";
+            return false;
+        }
+        return true;
+    };
+    if (!available()) return false;
     const auto data=result["csv"].toString().toUtf8();QSaveFile csv(path);
     if(!csv.open(QIODevice::WriteOnly) || csv.write(data)!=data.size()){error="CSV destination failed: "+csv.errorString();return false;}
     if(result.contains("temporal_schema")){
         QSaveFile types(companion);const auto metadata=QJsonDocument(result["temporal_schema"].toObject()).toJson();
-        if(!types.open(QIODevice::WriteOnly) || types.write(metadata)!=metadata.size() || !types.commit()){error="CSV companion failed: "+types.errorString();return false;}
+        if(!types.open(QIODevice::WriteOnly) || types.write(metadata)!=metadata.size()){error="CSV companion failed: "+types.errorString();return false;}
+        if (!available()) return false;
+        if (!types.commit()) {error="CSV companion failed: "+types.errorString();return false;}
     }
+    if (conflictsWithNative(path,native)) {error=ExportWriter::conflictMessage();return false;}
     if(!csv.commit()){error="CSV commit failed; any companion was preserved for inspection: "+csv.errorString();return false;}return true;
 }
 
@@ -6756,8 +6768,9 @@ void MainWindow::recordCommand() {
         if(QMessageBox::question(this,tr("Review record operation"),tr("Apply %1 to %2 reviewed visible records in %3? Targets use stable IDs. Reconciliation does not replay skipped handlers.").arg(operation).arg(ids.size()).arg(request["id"].toString()),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
         if(reconcile){auto command=target;command["action"]="list_reconcile";command["id"]=request["id"];command["mode"]=operation;submit(command);return;}
         if(operation.contains('_') && !operation.startsWith("clear_")){
-            const auto parts=operation.split('_');const auto path=QFileDialog::getSaveFileName(this,tr("Export declared records"),{},parts[0].toUpper()+" (*."+parts[0]+")");if(path.isEmpty() || !matchesTarget(target) || sameFile(path,m_info["path"].toString()))return;
+            const auto parts=operation.split('_');const auto path=QFileDialog::getSaveFileName(this,tr("Export declared records"),{},parts[0].toUpper()+" (*."+parts[0]+")");if(path.isEmpty() || !matchesTarget(target))return;
             const auto native=m_info["path"].toString();
+            if (conflictsWithNative(path,native)) {issue(ExportWriter::conflictMessage());return;}
             request["mode"]=parts[1];
             m_client->request(base()+"/records/export/"+parts[0],request,[this,target,path,native](QJsonObject result,QString issueText){
                 if(!issueText.isEmpty()){issue(issueText);return;}
@@ -7463,13 +7476,13 @@ void MainWindow::exportCsvTo(const QString &path, QJsonObject target) {
     if (!matchesTarget(target)) { issue("Reviewed export inputs changed. Review the selection again."); return; }
     auto range=target; range.remove("workbook"); range.remove("expected_state");
     const auto workbookPath=m_info["path"].toString();
-    if (sameFile(path,workbookPath)) { issue("CSV destination is the open native workbook. Choose a different file."); return; }
+    if (conflictsWithNative(path,workbookPath)) { issue("CSV destination is the open native workbook or one of its SQLite recovery files. Choose a different file."); return; }
     range["sheet"] = m_model->sheet(); setBusy(true, "Exporting consistent values…");
     m_client->request(base()+"/export/csv", range, [this, path, workbookPath, target](QJsonObject result, QString error) {
         setBusy(false, error.isEmpty() ? "CSV snapshot ready" : "Export blocked");
         if (!error.isEmpty()) { issue(error); return; }
         if (!matchesTarget(target) || result["state"]!=target["expected_state"]) { issue("Reviewed export inputs changed. Export cancelled."); return; }
-        if (sameFile(path,workbookPath)) { issue("CSV destination resolves to the native workbook. Choose a different file."); return; }
+        if (conflictsWithNative(path,workbookPath)) { issue(ExportWriter::conflictMessage()); return; }
         QString failure;if(!saveCsvSnapshot(path,result,workbookPath,failure))issue(failure);
         else m_status->setText(result.contains("temporal_schema")?"CSV and date/time companion exported":"CSV exported • Native workbook retained");
     });
@@ -8588,7 +8601,7 @@ void MainWindow::exportWorkbookFile(const QString &path, const QString &format) 
     auto run=std::make_shared<LargeExport>();
     run->path=path; run->format=format; run->native=m_info["path"].toString();
     run->job=QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if(sameFile(path,run->native)) { issue("Export destination is the native workbook. Choose a different file."); return; }
+    if(conflictsWithNative(path,run->native)) { issue(ExportWriter::conflictMessage()); return; }
     if(QFileInfo(path).isDir()) { issue("Spreadsheet destination failed: the destination is a folder."); return; }
     run->generation=m_client->generation();
     m_largeExport=run;
@@ -8636,7 +8649,7 @@ void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, co
     run->exportId=result["export_id"].toString();
     run->progress->setProperty("exportId",run->exportId);
     if(run->exportId.isEmpty()) { finishLargeExport(run,tr("Export failed: the service returned no export.")); return; }
-    if(sameFile(run->path,run->native)) { finishLargeExport(run,"Export destination resolves to the native workbook. Choose another file."); return; }
+    if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
     run->file=std::make_unique<QSaveFile>(run->path);
     if(!run->file->open(QIODevice::WriteOnly)) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
     const qint64 total=qint64(result["bytes"].toDouble());
@@ -8649,7 +8662,7 @@ void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, co
         if(received["bytes"].toDouble()!=result["bytes"].toDouble() || received["sha256"].toString()!=result["sha256"].toString()) {
             finishLargeExport(run,tr("The downloaded file does not match the export's size and SHA-256. The destination was not changed.")); return;
         }
-        if(sameFile(run->path,run->native)) { finishLargeExport(run,"Export destination resolves to the native workbook. Choose another file."); return; }
+        if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
         if(!run->file->commit()) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
         finishLargeExport(run);
         m_status->setText(tr("Workbook exported • Native workbook retained"));
@@ -8721,7 +8734,7 @@ void MainWindow::exportListTo(const QString &path,const QString &format) {
     if(m_busy || m_unknown || path.isEmpty() || !QStringList{"csv","xlsx","ods"}.contains(format))return;
     const auto target=listValuesRequest(false);if(target.isEmpty())return;
     const auto criteria=m_listSpec;const auto hiddenRows=m_hiddenRows,hiddenColumns=m_hiddenColumns;const auto service=m_client->url();const auto native=m_info["path"].toString();
-    if(sameFile(path,native)){issue("Export destination is the native workbook. Choose another file.");return;}
+    if(conflictsWithNative(path,native)){issue("Export destination is the native workbook or one of its SQLite recovery files. Choose another file.");return;}
     captureGridDraft(false);if(!resolveDraft())return;
     if(m_busy || !matchesTarget(target) || !m_model->projected() || m_listSpec!=criteria)return;
     auto request=target;request.remove("workbook");setBusy(true,"Preparing visible list values…");
@@ -8732,7 +8745,7 @@ void MainWindow::exportListTo(const QString &path,const QString &format) {
         QMessageBox review(QMessageBox::Question,tr("Review list values export"),tr("Save this visible list snapshot?"),QMessageBox::Yes|QMessageBox::Cancel,this);review.setObjectName("listExportReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setTextFormat(Qt::PlainText);review.setDefaultButton(QMessageBox::Cancel);review.setInformativeText(report.join('\n'));
         const auto choice=review.exec();setBusy(false);
         if(choice!=QMessageBox::Yes || service!=m_client->url() || !matchesTarget(target) || !m_model->projected() || m_listSpec!=criteria || m_hiddenRows!=hiddenRows || m_hiddenColumns!=hiddenColumns)return;
-        if(sameFile(path,native)){issue("Export destination resolves to the native workbook. Choose another file.");return;}
+        if(conflictsWithNative(path,native)){issue(ExportWriter::conflictMessage());return;}
         if(format=="csv"){QString failure;if(!saveCsvSnapshot(path,result,native,failure))issue(failure);else m_status->setText("List CSV and available date/time companion exported");return;}
         QString failure;
         if(!ExportWriter::save(path,native,result,failure))issue(failure);
@@ -8746,7 +8759,7 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
     if(target.value("scope").toString()=="workbook" && mode=="formulas") { if(target.isEmpty() || matchesTarget(target)) exportWorkbookFile(path,format); return; }
     if(target.isEmpty()) { const auto range=selectedRange(); if(range.isEmpty()) return; target=targetContext(range); }
     if(!matchesTarget(target) || (target.value("scope").toString()!="workbook" && intersectsHidden(target["r1"].toInt(1),target["c1"].toInt(1),target["r2"].toInt(1),target["c2"].toInt(1)))) { issue("Review a visible export selection first."); return; }
-    const auto native=m_info["path"].toString(); if(sameFile(path,native)) { issue("Export destination is the native workbook. Choose a different file."); return; }
+    const auto native=m_info["path"].toString(); if(conflictsWithNative(path,native)) { issue(ExportWriter::conflictMessage()); return; }
     auto request=target; request.remove("workbook"); request.remove("expected_state"); request["mode"]=mode;
     setBusy(true,"Preparing spreadsheet snapshot…");
     m_client->request(base()+"/export/"+format,request,[this,path,native,target](QJsonObject result,QString error) {
@@ -8758,7 +8771,7 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
         review.setInformativeText(report.join('\n'));
         const auto choice=review.exec(); setBusy(false);
         if(choice!=QMessageBox::Yes || !matchesTarget(target)) return;
-        if(sameFile(path,native)) { issue("Export destination resolves to the native workbook. Choose another file."); return; }
+        if(conflictsWithNative(path,native)) { issue(ExportWriter::conflictMessage()); return; }
         QString failure;
         if(!ExportWriter::save(path,native,result,failure)) issue(failure);
         else m_status->setText("Spreadsheet exported • Native workbook retained");
