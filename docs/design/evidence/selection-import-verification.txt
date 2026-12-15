@@ -96,3 +96,25 @@ Cancellation and picker follow-up
   The output folder stays empty and the service forgets the export.
   Neither test needs a polling race against loopback speed.
   The focused scale 2 run passed 22 tests. Both rebuilt smoke modes passed.
+
+Local regression coverage
+
+  python3.14 -m unittest discover -s tests -v
+  3,158 tests in 763.2 seconds. No failures. The ten skips covered
+  Doxygen and nine PowerShell checks. The isolated test path included
+  the OpenAPI validators, APSW, openpyxl, odfpy and XlsxWriter.
+  This run included the selection import code. The additional measurement
+  checks landed during discovery and ran separately on both runtimes.
+  See interchange-capacity-recheck.txt.
+
+  ctest --test-dir build --output-on-failure -E '^service$'
+  14 of 15 passed in 714.9 seconds. The failing desktop executable had
+  the two picker test failures described above. The other targets passed
+  379 Qt cases plus the bundle signature and SVG probe checks.
+
+  After updating the picker driver and adding cancellation coverage,
+  the full rebuilt desktop_tests executable passed 328 of 328 cases in
+  371.7 seconds. Both spreadsheet picker rows passed, along with the
+  delayed admission, interrupted download and unverified upload receipt.
+  This was a separate offscreen rerun. The original CTest log retains
+  the two failures.

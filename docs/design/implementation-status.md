@@ -238,6 +238,13 @@ both Python runtimes verified all 1,674 XLSX and 1,672 ODS inputs after
 import, export and a second import. At one byte over and at 64 MiB the
 SDK refused upload and the local service returned `LIMIT`.
 
+The [local regression run](evidence/selection-import-verification.txt)
+covered 3,158 Python tests with ten skips for Doxygen and PowerShell.
+Fourteen of the 15 native CTest targets passed on the first run. After
+the picker fix the rebuilt desktop target passed all 328 cases on its
+own. Across those runs 707 Qt cases passed. The new capacity checks
+ran separately on Python 3.12 and 3.14.
+
 **Next check** — Change sessions during delayed job cleanup. Check that
 pending polls, release retries and late job admission replies stay with
 the original service. A new session could use the same IDs.
