@@ -1,0 +1,86 @@
+# Excel fidelity 8b — Array formulas
+
+Working design, December 14–15, 2026. Follows [the programme, §11](excel-fidelity-plan.md#11-increment-8-formula-reach)
+and the [8a deferrals](excel-fidelity-increment-8a-plan.md). This note separates
+existing behavior from proposed changes. The preview remains local.
+
+## Two kinds of ownership
+
+The calculator already evaluates array constants, lifted operators, dynamic
+functions, implicit intersection and spill references. A dynamic anchor is a
+normal stored formula. Its rectangle belongs to the calculation session.
+Only the upper left input is durable. Destination cells can have styles.
+A stored value blocks growth with `#SPILL!`. A change of shape must remove
+the old projection and refresh readers of both rectangles, even if the reader
+only references a child. This must work across reopen, direct SQLite refresh,
+the background worker, a transaction and a viewport that excludes the anchor.
+Keep the 65,536 element bound. Never persist spill results as ordinary inputs.
+
+A legacy Ctrl+Shift+Enter (CSE) formula owns a fixed rectangle until the user
+removes or replaces the entire array. A single-cell CSE can still evaluate an
+array expression. Clipping, repeating scalar results and padding short arrays
+need tests independent of dynamic resizing. The proposed native representation
+is a versioned sheet object with bounds and an ordinary formula at its top left.
+The object reserves all its cells, including blanks. Reject partial managed
+content edits, hook writes, overlapping arrays, merges and structural splits
+atomically. Allow styling. Moving or deleting a whole array must maintain
+history, references and derived state in the same transaction. Invalid external
+edits must be visible on refresh without repair or replay. Introduce this
+representation only with open validation, history and calculation support.
+Until then keep legacy import losses visible in the conversion report.
+
+## File boundary
+
+Use the shared parser's token boundaries to convert Excel's
+[operator spellings](https://xlsxwriter.readthedocs.io/working_with_formulas.html#dynamic-arrays-the-spilled-range-operator)
+for `@` and `#`. Preserve precedence, text, quoted sheets, structured
+references and error literals. Selection checks run on native expressions.
+
+For a dynamic XLSX array resolve the workbook sheetMetadata relationship,
+the cell's one-based cm index, metadata type and future block, and the
+[XLDAPR dynamic flag](https://github.com/jmcnamara/XlsxWriter/blob/main/xlsxwriter/metadata.py).
+A formula name or cm attribute alone is insufficient. In formulas and mixed
+modes, consume covered caches only for an admitted, correctly anchored
+rectangle. Preserve styles. In values mode keep the file's cached results.
+Conflicting formulas or ambiguous ownership must never silently discard
+inputs. Respect package, worksheet, array and source limits in both readers.
+What-if data tables keep the existing reported fallback.
+
+Both XLSX writers should describe dynamic anchors using one shared metadata
+part and request target recalculation. A one-cell initial reference allows
+streaming without evaluating the workbook. Values exports need current results
+and must include projected children. Verify generated XML separately from
+round trips. Track ODS matrix coverage and report unsupported conversions.
+
+## Acceptance
+
+Use focused parser tests, XLSX examples with deliberately stale caches,
+downstream edits, worker and managed-read tests, and negative cases for
+malformed packages. Qualify fixed arrays with partial and whole edits,
+Undo/Redo, cancellation, crash recovery, structural work at scale, REST
+clients and Qt. Record corpus changes only after behavioral assertions.
+Keep synthetic evidence separate from vendor-saved workbooks.
+
+## Fixed evaluation boundary
+
+The D1 calculator experiment accepts a parsed expression, the current
+anchor and a target shape. The caller owns the reservation. Evaluate
+operators inside that formula as array expressions, including products
+inside SUM. Do not pass array context into an ordinary precedent cell.
+Restore context on errors and interrupted evaluation. The prototype uses
+the existing array size limit before evaluation. Its proposed projection
+repeats unit axes, clips larger axes and pads missing coordinates of
+non-unit axes with `#N/A`. Check this behavior against vendor-saved files
+before claiming parity. The [editing rules](https://support.microsoft.com/en-us/excel/rules-for-changing-array-formulas)
+require whole-array operations. No XLSX or managed write path may create
+fixed ownership until the native guards are in place.
+
+The isolated calculator accepts prevalidated `ArrayBounds` at construction.
+The reservation blocks a dynamic spill before the fixed anchor runs.
+For a read of a projected cell or a sparse range that intersects children,
+the calculator resolves the owner through its normal dependency stack.
+Fixed and dynamic results share the rectangle and child indexes. Only
+dynamic results expand a spill reference. A fixed cell follows the
+existing scalar fallback for `#`. The prototype scans reservations linearly.
+Bound or index that work before admitting a large catalog. Worker and
+transactional readers must restore projections along with cached anchors.

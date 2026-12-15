@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from ..temporal import Temporal, temporal_arithmetic, temporal_key, utc_clock
-from .arrays import ArrayValue, broadcast_map, value_to_array
+from .arrays import ArrayValue, broadcast_map, broadcast_shapes, to_array, value_to_array
 from .coercion import MAX_TEXT_BYTES, MAX_TEXT_CHARACTERS, bounded_text, numeric, scalar_text
 from .errors import CELL_ERRORS, FormulaError, UNMAINTAINED_MESSAGE
 from .lambda_env import OMITTED, EtaFunctionValue, LambdaValue, invoke_callable, value_to_ast
@@ -24,7 +24,7 @@ from .refs import (
     translate,
 )
 from .registry import SUPPORTED_FUNCTIONS, get_function
-from .spill import SpillRect, compute_spill, resolve_spill_ref
+from .spill import ArrayBounds, SpillRect, compute_spill, resolve_spill_ref
 
 
 class Pending(Exception):
@@ -103,6 +103,7 @@ class Calculator:
         sheet_order=None,
         rng=None,
         prepare_spills=None,
+        fixed_arrays=(),
         is_row_hidden=None,
         resolve_name=None,
         resolve_table=None,
@@ -122,6 +123,9 @@ class Calculator:
         self._prepare_spills = prepare_spills
         self._spills_prepared_sheets: set[str] = set()
         self.current_cell: tuple[str, int, int] | None = None
+        self._array_anchor: tuple[str, int, int] | None = None
+        # Only accept reservations from a validated catalog, never formula text.
+        self.fixed_arrays: dict[tuple, ArrayBounds] = {area.anchor: area for area in fixed_arrays}
         # active holds every cell being evaluated: those of the current recursion, and those in following, the
         # explicit stack (outermost first) of cells whose evaluation unwound because something beneath them nested
         # too deep. nesting counts the cells of the current recursion beneath following[-1]. waiting keeps the stored
@@ -142,6 +146,23 @@ class Calculator:
         """Prepare deterministic spills for ``sheet`` once per calculator before reading it."""
         if self._prepare_spills is not None and sheet not in self._spills_prepared_sheets:
             self._prepare_spills(self, sheet)
+
+    def dynamic_spill(self, key):
+        """Fixed results participate in range reads but never expand an A1# reference."""
+        return None if key in self.fixed_arrays else self.spills.get(key)
+
+    def prepare_fixed_in(self, scope):
+        """Materialize intersecting children even when a sparse scan misses the anchor."""
+        for key, bounds in self.fixed_arrays.items():
+            if key in self.spills or not bounds.intersects(*scope):
+                continue
+            if min(scope[3], bounds.r2) == bounds.r1 and min(scope[4], bounds.c2) == bounds.c1:
+                continue  # Only the stored anchor, handled by the ordinary scan.
+            result = self.result(key)
+            if key not in self.spills:
+                if isinstance(result, FormulaError):
+                    raise result
+                raise FormulaError("#REF!", "Missing fixed array result")
 
     def _record_spill(self, key: tuple, rect: SpillRect) -> None:
         self.spills[key] = rect
@@ -281,6 +302,8 @@ class Calculator:
                     if self.bytes > 8 * 1024 * 1024:
                         raise FormulaError("#LIMIT!", "Calculation input cache exceeds 8 MiB", storable=False)
             if item is None or item["kind"] in ("blank", "null"):
+                if self.fixed_arrays and key not in self.spilled_cells:
+                    self.prepare_fixed_in((sheet, row, col, row, col))
                 spilled = self.spilled_cells.get(key)
                 if spilled is not None:
                     _, val = spilled
@@ -302,7 +325,11 @@ class Calculator:
                     if tree is None:
                         tree = Parser(item["source"][1:]).parse()
                     self.count = 0  # the count is per evaluation of a formula: one evaluated again starts from nothing
-                    result = self.evaluate(tree, sheet)
+                    fixed = self.fixed_arrays.get(key)
+                    if fixed is not None:
+                        result = self.evaluate_fixed_array(tree, key, *fixed.shape)
+                    else:
+                        result = self.evaluate(tree, sheet)
                     if (
                         isinstance(result, ReferenceValue)
                         and not result.is_single_cell
@@ -492,7 +519,7 @@ class Calculator:
             if r1 != r2 or c1 != c2:
                 raise FormulaError("#REF!", "Spill reference requires a single cell")
             self.cell(target, r1, c1)
-            rect = self.spills.get((target, r1, c1))
+            rect = self.dynamic_spill((target, r1, c1))
             if rect is not None:
                 return ((rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2),)
             return ((target, r1, c1, r1, c1),)
@@ -535,6 +562,8 @@ class Calculator:
         in CELL_ERRORS is yielded as its FormulaError. Without scan every coordinate is read through cell()."""
         target, r1, c1, r2, c2 = scope
         self.ensure_spills(target)
+        if self.fixed_arrays:
+            self.prepare_fixed_in(scope)
         if self.scan is None:
             for row in range(r1, r2 + 1):
                 for col in range(c1, c2 + 1):
@@ -621,6 +650,8 @@ class Calculator:
         _, r1, c1, r2, c2 = scopes[0]
         for scope in scopes:
             self.ensure_spills(scope[0])
+            if self.fixed_arrays:
+                self.prepare_fixed_in(scope)
         height, width = r2 - r1 + 1, c2 - c1 + 1
         if self.scan is None:
             for index in range(height * width):
@@ -1280,9 +1311,27 @@ class Calculator:
                 return ReferenceValue((resolve_structured_ref(table, "#Data", self.current_cell),))
         return _NOT_FOUND
 
+    def evaluate_fixed_array(self, node, anchor, height, width):
+        """Calculate a fixed result without reserving cells or publishing a spill."""
+        broadcast_shapes(((height, width),))  # Reject oversized targets before reading inputs.
+        previous = self.current_cell, self._array_anchor
+        self.current_cell = self._array_anchor = anchor
+        try:
+            result = to_array(self, node, anchor[0])
+            if isinstance(result.top_left, (LambdaValue, EtaFunctionValue)):
+                raise FormulaError("#CALC!", "A callable cannot be a fixed array result")
+            return result.fit(height, width, check=self.check)
+        finally:
+            self.current_cell, self._array_anchor = previous
+
     def evaluate(self, node, sheet):
         self.check()
         kind = node[0]
+        # An aggregate such as SUM(A1:A3*B1:B3) needs array arithmetic in
+        # a fixed formula. Nested precedent cells keep their own semantics.
+        if self._array_anchor is not None and self._array_anchor == self.current_cell:
+            if kind == "binary" or (kind == "unary" and node[1] in ("+", "-", "%")):
+                return to_array(self, node, sheet)
         if kind == "literal":
             if isinstance(node[1], (int, float)) and not math.isfinite(node[1]):
                 raise FormulaError("#NUM!", "Numeric literal exceeds the finite range")

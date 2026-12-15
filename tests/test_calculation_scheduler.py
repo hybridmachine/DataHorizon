@@ -345,6 +345,26 @@ class CalculationSchedulerTests(unittest.TestCase):
             self.assertGreater(ro_book.store.generation(), 0)
         self.assertEqual(path.read_bytes(), before_bytes)
 
+    def test_session_clips_spills_by_viewport_and_projected_rows(self):
+        from datahorizon.calculation_session import SessionCalculationStore
+
+        class ProbeMap(dict):
+            def items(self):
+                raise AssertionError("Narrow read scanned every spill child")
+
+        store = SessionCalculationStore()
+        origin = ("s", 1, 1)
+        children = {("s", r, c): (origin, r * c) for r in range(2, 102) for c in (1, 2)}
+        store.publish([], spilled_cells=children)
+        self.assertEqual(store.spilled_in("s", 1, 1, 1048576, 16384), children)
+        self.assertEqual(store.spilled_in("s", 1, 1, 1048576, 16384, {2}),
+                         {("s", 2, 1): (origin, 2), ("s", 2, 2): (origin, 4)})
+        store._spilled_by_sheet["s"] = ProbeMap(children)
+        self.assertEqual(store.spilled_in("s", 101, 2, 101, 2), {("s", 101, 2): (origin, 202)})
+        self.assertEqual(store.spilled_in("s", 1, 2, 101, 3, {1, 2, 101}),
+                         {("s", 2, 2): (origin, 4), ("s", 101, 2): (origin, 202)})
+        self.assertEqual(store.spilled_in("s", 1, 1, 101, 2, set()), {})
+
     def test_spill_origin_served_from_session_preserves_spills_on_fresh_and_worker_dependents(self):
         """Regression for C1: worker evaluating C2 = =A3+10 after A2 = =SEQUENCE(3), plus fresh read."""
         book = self._new_book("c1_spills.dhwb")

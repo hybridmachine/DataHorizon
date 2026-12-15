@@ -125,6 +125,10 @@ class Parser:
         # occurrences stay distinct without changing the calculator's AST.
         self.spans = {} if track_spans else None
         self.token_spans = [] if track_spans else None
+        # Complete token intervals for rewriting array operators and their
+        # file-format function spellings, including grouped operands.
+        self.operator_tokens = [] if track_spans else None
+        self.call_tokens = [] if track_spans else None
         offset = len(source) - len(source.lstrip()) if track_spans else 0
         stripped = source.strip()
 
@@ -336,6 +340,8 @@ class Parser:
             node = ("unary", value, self.expression(30, depth + 1))
         elif kind == "op" and value == "@":
             node = ("unary", "@", self.expression(46, depth + 1))
+            if self.operator_tokens is not None:
+                self.operator_tokens.append(("@", start, self.pos - 1))
         elif kind == "op" and value == "{":
             node = self._parse_array_literal(depth + 1)
         elif kind == "op" and value == "(":
@@ -366,6 +372,7 @@ class Parser:
                 node = ("call", value.upper(), args)
                 if self.spans is not None:
                     self.spans[id(node)] = self.token_spans[start]
+                    self.call_tokens.append((node, start, self.pos - 1))
                 callable_primary = True
             else:
                 node = ("name", value)
@@ -415,6 +422,8 @@ class Parser:
                 if postfix_depth > 128:
                     raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
                 node = ("unary", op, node)
+                if op == "#" and self.operator_tokens is not None:
+                    self.operator_tokens.append(("#", start, self.pos - 1))
                 callable_primary = False
                 continue
             postfix_depth = depth

@@ -1,0 +1,152 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "samples": [
+    {
+      "rows": 1000,
+      "input_bytes": 7016,
+      "staged_inputs": 3,
+      "cached_ms": {
+        "samples": [
+          0.622,
+          0.622,
+          0.557,
+          0.537,
+          0.56,
+          0.562,
+          0.542,
+          0.543,
+          0.52
+        ],
+        "median": 0.557,
+        "max": 0.622
+      },
+      "fresh_ms": {
+        "samples": [
+          0.657,
+          0.626,
+          0.612,
+          0.611,
+          0.607,
+          0.605,
+          0.579,
+          0.586,
+          0.577
+        ],
+        "median": 0.607,
+        "max": 0.657
+      },
+      "output_bytes": 2600,
+      "peak_mib": 45.06,
+      "seconds": {
+        "stage": 0.035,
+        "apply": 0.003,
+        "first_last_cell": 0.004,
+        "repeat_last_cell": 0.001,
+        "warm_cached": 0.005,
+        "warm_fresh": 0.005,
+        "stream_export": 0.034,
+        "shrink_and_read_dependent": 0.005,
+        "restage_and_read": 0.08
+      }
+    },
+    {
+      "rows": 10000,
+      "input_bytes": 51961,
+      "staged_inputs": 3,
+      "cached_ms": {
+        "samples": [
+          0.811,
+          0.607,
+          0.574,
+          0.641,
+          0.601,
+          0.582,
+          0.564,
+          0.544,
+          0.52
+        ],
+        "median": 0.582,
+        "max": 0.811
+      },
+      "fresh_ms": {
+        "samples": [
+          0.613,
+          0.597,
+          0.596,
+          0.573,
+          0.582,
+          0.671,
+          0.574,
+          0.57,
+          0.582
+        ],
+        "median": 0.582,
+        "max": 0.671
+      },
+      "output_bytes": 2600,
+      "peak_mib": 54.89,
+      "seconds": {
+        "stage": 0.241,
+        "apply": 0.003,
+        "first_last_cell": 0.013,
+        "repeat_last_cell": 0.006,
+        "warm_cached": 0.005,
+        "warm_fresh": 0.005,
+        "stream_export": 0.034,
+        "shrink_and_read_dependent": 0.006,
+        "restage_and_read": 0.088
+      }
+    },
+    {
+      "rows": 65536,
+      "input_bytes": 329273,
+      "staged_inputs": 3,
+      "cached_ms": {
+        "samples": [
+          17.778,
+          4.06,
+          3.781,
+          1.214,
+          2.12,
+          5.91,
+          1.291,
+          1.05,
+          3.353
+        ],
+        "median": 3.353,
+        "max": 17.778
+      },
+      "fresh_ms": {
+        "samples": [
+          3.659,
+          1.235,
+          1.748,
+          1.446,
+          1.218,
+          0.949,
+          0.977,
+          0.903,
+          0.691
+        ],
+        "median": 1.218,
+        "max": 3.659
+      },
+      "output_bytes": 2602,
+      "one_over": "LIMIT",
+      "peak_mib": 117.92,
+      "seconds": {
+        "stage": 1.353,
+        "apply": 0.003,
+        "first_last_cell": 0.098,
+        "repeat_last_cell": 0.034,
+        "warm_cached": 0.041,
+        "warm_fresh": 0.013,
+        "stream_export": 0.035,
+        "shrink_and_read_dependent": 0.021,
+        "restage_and_read": 0.151
+      }
+    }
+  ]
+}

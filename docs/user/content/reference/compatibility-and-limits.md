@@ -77,7 +77,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | --- | --- | --- | --- | --- |
 | **{{count:functions}} implemented worksheet functions** | Full | Full (`_xlfn.` names mapped) | Mapped (`COM.MICROSOFT.*` / OpenFormula) | Values only |
 | **{{count:unmatched_functions}} Excel functions not implemented yet** | Kept as written (`#NAME?` when calculated) | Kept with `_xlfn.`; `mixed` import keeps Excel's last value | Kept or replaced by the last value, depending on the import mode | Values only |
-| **Dynamic arrays and `LET` / `LAMBDA`** | Calculated each session; results are not stored in the file | Exported as `_xlfn.` formulas | Mapped where supported; otherwise reported | Values only |
+| **Dynamic arrays and `LET` / `LAMBDA`** | Calculated each session; results are not stored in the file | Supported dynamic formulas use Excel array metadata and `_xlfn.` names | Mapped where supported; otherwise reported | Values only |
 | **Defined names, Excel sheet tables, AutoFilter, error values** | Full (1,024 names, 256 tables) | Full round-trip | Full round-trip (structured references become A1 references) | Values only |
 | **Custom number formats and serial date import** | Full | Full round-trip (`native` or `serial` date import) | Full round-trip | Omitted |
 | **Cell styles and row/column default styles** | Full | Full round-trip (theme colors resolved, named styles flattened) | Full round-trip (some patterns and dash styles approximated and reported) | Omitted |
@@ -104,7 +104,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 These features are not available in this preview:
 
 - **Printing and page setup** (print areas, headers and footers, page breaks, print preview). Export to XLSX or ODS and print from another application.
-- Legacy array (CSE) formulas and Microsoft 365 dynamic-array metadata in XLSX interchange.
+- Legacy fixed array (Ctrl+Shift+Enter) formulas. XLSX dynamic arrays support a subset of expressions and up to 65,536 results per array.
 - Custom Python worksheet functions (UDFs).
 - Writing data with SQL through DataHorizon (`INSERT`, `UPDATE`, `DELETE`); managed SQL is read-only. [Direct SQLite access](@root/guide/interop/direct-sqlite-access.html) can write, without DataHorizon's rules.
 - Network access from other computers (TLS, mTLS, password authentication), several people editing at once over a network, and signed installers.

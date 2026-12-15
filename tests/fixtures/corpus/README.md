@@ -10,7 +10,7 @@ against. `provenance.json` lists every corpus file; `tests/corpus_scorecard.py` 
 | Group | Files | Producer |
 | --- | --- | --- |
 | Existing fixtures (referenced in place, not copied) | `tests/fixtures/{fidelity,inputs,markup,unsupported}.xlsx`, `tests/fixtures/{fidelity,inputs}.ods` | openpyxl 3.1.5 / odfpy 1.4.1 |
-| Hand-built feature workbooks | the 18 `.xlsx` and 7 `.ods` files in this directory | `generate_feature_workbooks.py` (DataHorizon test generator, standard library) |
+| Hand-built feature workbooks | the 20 `.xlsx` and 8 `.ods` files in this directory | `generate_feature_workbooks.py` (DataHorizon test generator, standard library) |
 
 The feature workbooks each exercise one feature area (merged cells, widths/heights/hidden/frozen, custom number
 formats, conditional formatting, data validation, hyperlink and comment, defined names, array and data-table
@@ -20,6 +20,11 @@ approximations** of what Excel or LibreOffice would write, kept minimal where th
 (for example the theme holds only a colour scheme and the comment drawing is a bare VML note). They await
 replacement by application-saved files and are labelled `hand_built: true`. Their producer is the generator,
 never an application.
+
+The `dynamic-arrays.xlsx` example intentionally stores 92 and 93 in B2:B3.
+A formulas or mixed import must calculate 2 and 3 from the SEQUENCE anchor.
+A values import must retain the two cached numbers. The separate
+`array-data-table.xlsx` fixture covers legacy fixed arrays and what-if tables.
 
 ## How to read the scorecard
 

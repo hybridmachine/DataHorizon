@@ -89,6 +89,11 @@ class ArrayValue:
     ) -> "ArrayValue":
         return broadcast_map((self,), lambda v: fn(v), check=check, pass_errors=pass_errors)
 
+    def fit(self, height: int, width: int, *, check=None) -> "ArrayValue":
+        """Project into a fixed result area, clipping excess and padding short axes."""
+        broadcast_shapes(((height, width),))
+        return _expand_array(self, height, width, check=check)
+
     def broadcast(
         self,
         other: Any,
@@ -134,8 +139,8 @@ def _expand_array(
             rows_out.append((_NA_ERROR,) * out_w)
         elif w == 1:
             rows_out.append((src_row[0],) * out_w)
-        elif w == out_w:
-            rows_out.append(src_row)
+        elif w >= out_w:
+            rows_out.append(src_row[:out_w])
         else:
             rows_out.append(src_row + (_NA_ERROR,) * (out_w - w))
     return ArrayValue(rows_out)
@@ -291,6 +296,16 @@ def to_array(calc, node: tuple, sheet: str) -> ArrayValue:
     """Evaluate an AST node into an ArrayValue, preserving per-cell errors in ranges."""
     calc.check()
     kind = node[0]
+    # Propagate an explicit array argument through operators, e.g. the mask
+    # in FILTER(data, B1:B3>10). Function calls still choose which arguments
+    # are arrays. @ and # keep their reference semantics in the evaluator.
+    if kind == "binary":
+        left = to_array(calc, node[2], sheet)
+        right = to_array(calc, node[3], sheet)
+        return broadcast_map((left, right), lambda a, b: calc._apply_binary(node[1], a, b), check=calc.check)
+    if kind == "unary" and node[1] in ("+", "-", "%"):
+        operand = to_array(calc, node[2], sheet)
+        return operand.map_scalar(lambda v: calc._apply_unary(node[1], v), check=calc.check)
     if kind in ("range", "union", "intersect"):
         areas = calc.resolve_areas(node, sheet)
         if len(areas) != 1:

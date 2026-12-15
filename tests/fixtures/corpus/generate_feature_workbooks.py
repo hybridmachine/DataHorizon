@@ -164,6 +164,22 @@ def defined_names():
     return book({"Names": cells}, workbook_after_sheets=names)
 
 
+def dynamic_arrays():
+    # Deliberately stale child caches distinguish recalculation from values mode.
+    cells = rows([n("A1", 3),
+                  '<c r="B1" cm="1"><f t="array" ref="B1:B3">_xlfn.SEQUENCE(A1)</f><v>1</v></c>',
+                  f("C1", "SUM(_xlfn.ANCHORARRAY(B1))", 6)],
+                 [n("B2", 92), f("C2", "_xlfn.SINGLE(B1:B3)", 2)], [n("B3", 93)])
+    metadata = (f'<metadata xmlns="{MAIN}" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray">'
+                '<metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" cellMeta="1"/></metadataTypes>'
+                '<futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}">'
+                '<xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata>'
+                '<cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>')
+    return book({"Sheet1": cells}, parts={"xl/metadata.xml": metadata},
+                overrides={"/xl/metadata.xml": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"},
+                workbook_rels=[f'<Relationship Id="rMeta" Type="{RELS}/sheetMetadata" Target="metadata.xml"/>'])
+
+
 def array_and_data_table():
     cells = rows([n("A1", 1), n("B1", 2), f("C1", "A1:A3*B1:B3", 2, extra=' t="array" ref="C1:C3"')],
                  [n("A2", 3), n("B2", 4), n("C2", 12)], [n("A3", 5), n("B3", 6), n("C3", 30)],
@@ -642,6 +658,7 @@ def unsupported_conditional():
 
 
 FILES = {
+    "dynamic-arrays.xlsx": dynamic_arrays,
     "conditional-formatting.ods": ods_conditional, "conditional-unsupported.xlsx": unsupported_conditional,
     "validation-expressions.xlsx": validation_expressions, "validation-spans.ods": ods_validation_spans,
     "merged-cells.xlsx": merged_cells, "layout-hidden-frozen.xlsx": layout, "number-formats.xlsx": number_formats,

@@ -23,11 +23,12 @@ from typing import BinaryIO, Callable, Iterator, Protocol
 
 from .conversion_report import ConversionReport
 from .engine import EngineError, encoded, require
-from .interchange import (CellPositions, normalise_part_names, MAX_EXPANDED, R, S, WHOLE_EXPORT_CACHES, SharedFormulas, XlsxCellContext, convert_xlsx_cell,
+from .xlsx_arrays import DynamicWriter, SpillCaches, dynamic_indexes
+from .interchange import (CellPositions, related_part, normalise_part_names, MAX_EXPANDED, R, S, WHOLE_EXPORT_CACHES, SharedFormulas, XlsxCellContext, convert_xlsx_cell,
                           date_system, export_cell, export_report, mode, namespaces, package_parts, read_xml,
                           shared_strings_path, styles_path, uses_future_prefix, validate_sheet_names, workbook_report,
                           worksheet_path, xlsx_text, xml)
-from .formula import address
+from .formula import FormulaError, address, coordinates
 from .temporal import export_temporal_style
 from .xlsx_features import SheetFeatures, StringFeatures, relationship_summary, sheet_kinds, workbook_features
 from .xlsx_styles import StyleTable, XlsxStyles, stylesheet
@@ -362,8 +363,8 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
     def flush():
         if batch: sink.cells(batch[:]); batch.clear()
 
-    def emit(item):
-        edit = convert_xlsx_cell(item, context=context)
+    def emit(item, *, deferred=False):
+        edit = convert_xlsx_cell(item, context=context, deferred=deferred)
         if edit is None: return
         batch.append(edit)
         if len(batch) == BATCH: flush()
@@ -424,6 +425,11 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
                 # Its group, once registered, is kept to the end of the sheet.
                 require(len(deferred) < DEFERRED_MEMBERS, "LIMIT",
                         f"More than {DEFERRED_MEMBERS:,} shared formula members precede their master in one sheet")
+                if context.spill_caches is not None:
+                    try:
+                        context.spill_caches.observe(*coordinates(item.get("r", "")), formula)
+                    except FormulaError as error:
+                        raise EngineError("INVALID_SPREADSHEET", "Invalid cell reference") from error
                 kept, size = _deferred_copy(item)
                 deferred_bytes += size
                 require(deferred_bytes <= DEFERRED_BYTES, "LIMIT",
@@ -436,7 +442,7 @@ def _read_sheet(archive, path, budget, context, sink, progress, features, geom_c
         progress.step(flush, "Reading cells")
     for item, saved_row_def in deferred:
         cur_row_default[0] = saved_row_def
-        emit(item)
+        emit(item, deferred=True)
         progress.step(flush, "Resolving shared formulas")
     cur_row_default[0] = None
     flush()
@@ -483,6 +489,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
         if style_path in archive.namelist(): _admit_whole(archive, style_path, budget)
         styles = XlsxStyles(archive, style_path, ConversionReport(), ns, relationships=relationships, budget=budget)
         conversions = ConversionReport()
+        metadata_path = related_part(relationships, "sheetMetadata", ns) if selected_mode != "values" else None
+        indexes = dynamic_indexes(_read_whole(archive, metadata_path, budget), ns) if metadata_path else None
         shared_path = shared_strings_path(archive, relationships, ns)
         string_features = StringFeatures(ns)
         count = (
@@ -556,6 +564,7 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink: Sink, checkpoint: 
                                       shared_formulas=SharedFormulas(ns=ns, limit=SHARED_GROUPS, budget=SHARED_BYTES) if selected_mode != "values" else None,
                                       timezone_policy=policy, date_mode=selected_date_mode, ns=ns, seen=None,
                                       defined_names=vis_names, sheet_tables=table_map,
+                                      spill_caches=SpillCaches(indexes) if indexes else None,
                                       color_resolver=colors,
                                       on_rich_text=_emit_rich_text)
             features = SheetFeatures(ns, Relationships(), import_geometry=True, import_attachments=True)
@@ -785,7 +794,7 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
             cell_s = context["styles"].index(raw_style)
         element = export_cell(cell, cell_s, sheet=name, mode="formulas",
                               report=context["report"], whole=True, names=context["names"],
-                              defined_names=visible_names, sheet_tables=table_map)
+                              defined_names=visible_names, sheet_tables=table_map, arrays=context["arrays"])
         emit(ET.tostring(element, encoding="unicode"))
     if current is not None: emit("</row>")
     while next_meta is not None:
@@ -870,7 +879,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             if sc is not None:
                 scoped_defined_map.setdefault(fold_name(sc), set()).add(fold_name(d["name"]))
         from . import xlsx_conditional
-        context = {"styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
+        context = {"arrays": DynamicWriter(), "styles": StyleTable(report=report), "report": report, "names": names, "future": False, "unevaluated": 0}
         expanded, progress = _Expanded(), _WriteProgress(checkpoint)
         flags = os.O_WRONLY|os.O_CREAT|os.O_TRUNC|getattr(os, "O_NOFOLLOW", 0)|getattr(os, "O_BINARY", 0)
         with open(os.open(path, flags, 0o600), "wb") as output:
@@ -915,6 +924,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 att_parts, att_overrides, wb_rels, default_types = att_writer.finalize()
                 all_extra = all_extra + att_parts
                 all_overrides = all_overrides + att_overrides
+                context["arrays"].append_parts(all_extra, all_overrides, wb_rels, S, R)
                 checkpoint(progress.cells, "Writing workbook")
                 for part_name, root in package_parts(
                     names, all_extra, all_overrides, hidden_sheets=hidden_sheets, defined_names=defined_names,

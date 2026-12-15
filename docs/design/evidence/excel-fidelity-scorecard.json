@@ -418,6 +418,41 @@
         }
       }
     },
+    "tests/fixtures/corpus/dynamic-arrays.xlsx": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 4,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 4,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
     "tests/fixtures/corpus/error-cells.xlsx": {
       "formulas": {
         "entries": [],
@@ -1364,7 +1399,7 @@
         "workbook.feature": 2
       }
     },
-    "files": 33,
+    "files": 34,
     "gaps": [
       "no Excel-saved files",
       "no LibreOffice-saved files"
@@ -1381,15 +1416,15 @@
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 26,
+        "clean": 27,
         "degraded": 7
       },
       "mixed": {
-        "clean": 26,
+        "clean": 27,
         "degraded": 7
       },
       "values": {
-        "clean": 25,
+        "clean": 26,
         "degraded": 8
       }
     },

@@ -71,6 +71,12 @@ Saving or deleting a name clears Undo and Redo.
 =MAP(B2:B10, C2:C10, LAMBDA(qty, price, qty * price))
 ```
 
+If column B contains numbers, `=FILTER(A1:B3,B1:B3>10,"None")` keeps the
+rows where column B exceeds 10. Enter it in D1 with space below and to the
+right. Use `=ROWS(D1#)` in G1 to count the result rows. When no row matches,
+the fallback text occupies one cell. Use `=@B1:B3` in G2 to read the value
+from the same row of column B.
+
 - **Spill ranges:** A formula that returns several values fills the empty cells next to it. If any of those cells is occupied or the result would extend past the edge of the sheet, the formula shows `#SPILL!` and no existing data is overwritten.
 - **Array functions:** `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `TEXTSPLIT`, `HSTACK`, `VSTACK`, `TAKE`, `DROP`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `GROUPBY`, `PIVOTBY`, `MAP`, `BYROW`, `BYCOL`, `SCAN`, `REDUCE`, `MAKEARRAY`, `ISOMITTED`, and matrix functions (`MMULT`, `MINVERSE`, `MDETERM`, `LINEST`).
 

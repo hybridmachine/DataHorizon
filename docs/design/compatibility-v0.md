@@ -270,6 +270,40 @@ Increment 8b and external workbook links as a non-goal:
   names and sheet tables so direct SQLite edits invalidate cached calculations
   reliably.
 
+### Dynamic arrays in XLSX
+
+The [8b preview](excel-fidelity-increment-8b-plan.md) uses calculation
+version 11. Array-taking functions can apply unary signs, percentages,
+arithmetic and comparisons element by element to ranges. For example,
+`FILTER(A1:B3,B1:B3>10)` computes its mask from B1:B3. Ordinary top-level
+`=A1:A3*B1:B3` retains the earlier scalar error. A direct range used as
+the argument of a scalar-only function still follows that function's rules.
+
+Both XLSX readers recognize a local sheetMetadata relationship and a cell
+metadata index resolving to an active XLDAPR record. For a supported
+`t="array"` anchor they consume the declared cache in formulas and mixed
+modes. Each physical child becomes a blank edit with its style, so importing
+over a selection clears those stored inputs. Absent cells are untouched.
+Values mode preserves saved values, even when stale. Each covered rectangle
+is limited to 65,536 coordinates. The sum of multi-cell widths per worksheet
+is limited to 1,000,000. After a multi-cell anchor the reader requires
+row-major order. A preceding cache, conflicting formula, overlapping dynamic
+rectangle or invalid anchor rejects the package.
+
+[Recognized producers](../../service/datahorizon/xlsx_arrays.py) include
+`SEQUENCE`, `FILTER`, `SORT`, `UNIQUE`, array constants, array arithmetic
+on those results and spill references. The two XLSX writers use one metadata
+record and an anchor-only initial extent with recalculation requested.
+`@` and `#` map to `_xlfn.SINGLE` and `_xlfn.ANCHORARRAY` in parseable
+expressions. Single-cell consumers may also carry this metadata. A selection
+export still refuses references to variable spill extents.
+
+Legacy CSE, unrecognized metadata and array expressions outside this subset
+retain the reported fallback (`formula.array` or a specific formula issue).
+Formulas mode may leave a blocking cache in those cases. Mixed mode prefers
+a usable cache for unsupported expressions. ODS matrix handling and what-if
+data tables are unchanged. The tests use generated files.
+
 ## Import and export
 
 | Feature | Native v1/v2 | CSV import / export | XLSX | ODS |

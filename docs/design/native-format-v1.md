@@ -100,7 +100,9 @@ dynamic-array/spill results (`#SPILL!`, `@`/`#`, `LAMBDA`), unparseable
 formulas, non-deterministic caller time-budget errors, hidden-row-sensitive
 `SUBTOTAL` / `AGGREGATE` calls, and anything reading
 them stay session-local and are never persisted to `dh_calc_results`. Current
-evaluator `CALCULATION_VERSION` is `9`. Writing derived tables changes neither
+evaluator `CALCULATION_VERSION` is `11`. The [8b array argument changes](compatibility-v0.md#dynamic-arrays-in-xlsx)
+invalidate earlier stored results on verification. Dynamic children stay
+session-local and consume no native format upgrade. Writing derived tables changes neither
 `revision`, the state token nor Undo, records no operation receipt and runs no
 hook.
 

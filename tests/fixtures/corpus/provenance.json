@@ -511,5 +511,20 @@
     "unsupported_features": [
       "conditional_formatting"
     ]
+  },
+  {
+    "exercises": [
+      "XLDAPR dynamic array with stale spill caches",
+      "SINGLE and ANCHORARRAY"
+    ],
+    "file": "tests/fixtures/corpus/dynamic-arrays.xlsx",
+    "format": "xlsx",
+    "hand_built": true,
+    "producer": "DataHorizon test generator (standard library)",
+    "producer_version": null,
+    "saved_on": "2026-12-14",
+    "sha256": "5c6b016c0137a13b1c0a4991f8889f2694ae660d8f9392d333506308238b37a9",
+    "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
+    "unsupported_features": []
   }
 ]

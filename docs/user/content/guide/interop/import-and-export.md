@@ -68,6 +68,18 @@ Choose **File → Export…** and pick the file type in the save dialog (Excel w
 | Charts that use a structured table or SQL query | Kept | Skipped and listed in the Conversion Report | Omitted |
 | Python modules and rules, structured tables, SQL queries, relationships | Kept | Omitted and listed in the Conversion Report; imported files never run code | Omitted |
 
+### Dynamic arrays in Excel files
+
+Suppose B1 contains `=SEQUENCE(A1)` and A1 contains 3. With **Mixed** or
+**Formulas**, a supported Excel dynamic array recalculates B1 through B3.
+Changing A1 to 5 extends the result through B5. If B4 already contains data,
+B1 shows `#SPILL!`. Move or clear the blocking value to let the result expand.
+**Values** keeps the numbers last saved in the file, even if they are stale.
+
+Use a whole-workbook formula export to keep references such as `=SUM(B1#)`.
+The exported file asks Excel to recalculate when it opens. Check the
+Conversion Report for unsupported expressions and older Ctrl+Shift+Enter arrays.
+
 See [Compatibility & Limits](../../reference/compatibility-and-limits.html) for format details and size limits.
 
 ## Importing and Exporting from the CLI

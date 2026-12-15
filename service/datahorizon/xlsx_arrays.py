@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""XLSX dynamic array metadata and bounded ownership of cached spill cells."""
+import re
+import xml.etree.ElementTree as ET
+
+from .engine import EngineError, require
+from .formulas.arrays import MAX_SPILL_CELLS
+from .formulas.errors import FormulaError
+from .formulas.parser import Parser
+from .formulas.refs import coordinates
+from .formulas.registry import REGISTRY
+
+DYNAMIC_NS = "http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"
+EXTENSION = "{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"
+CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml"
+# Admit explicit array producers. The engine's broader candidate scan also
+# catches scalar consumers, volatile functions and legacy range expressions.
+_PRODUCERS = frozenset("""
+    SEQUENCE FILTER SORT SORTBY UNIQUE RANDARRAY HSTACK VSTACK TAKE DROP EXPAND
+    TOCOL TOROW WRAPCOLS WRAPROWS CHOOSECOLS CHOOSEROWS TEXTSPLIT TRIMRANGE
+    MUNIT MMULT MINVERSE TRANSPOSE FREQUENCY MODE.MULT LINEST LOGEST TREND GROWTH
+    MAP SCAN BYROW BYCOL MAKEARRAY GROUPBY PIVOTBY
+""".split())
+_POSSIBLE = re.compile(r"[{#@]|\b(?:" + "|".join(map(re.escape, sorted(_PRODUCERS))) + r")\s*\(", re.I)
+
+
+def dynamic_formula(source, *, single=False):
+    """Recognize array producers and single-cell consumers with dynamic syntax."""
+    if not _POSSIBLE.search(source):
+        return False
+    try:
+        parser = Parser(source.removeprefix("="), track_spans=True)
+        pending = [parser.parse()]
+    except FormulaError:
+        return False
+    # A malformed producer must not authorize the removal of child caches.
+    for call, _, _ in parser.call_tokens:
+        spec = REGISTRY.get(call[1])
+        if spec and (len(call[2]) < spec.min_args or (spec.max_args is not None and len(call[2]) > spec.max_args)):
+            return False
+    # XlsxWriter also marks scalar consumers such as SUM(B1#) and @B1:B3.
+    # Never use that alone as authority to drop *other* cells' caches.
+    if single and (parser.operator_tokens or any(node[1] in _PRODUCERS for node, _, _ in parser.call_tokens)):
+        return True
+    while pending:
+        node = pending.pop()
+        if node[0] == "array" or (node[0] == "call" and node[1] in _PRODUCERS):
+            return True
+        if node[0] == "unary":
+            if node[1] == "#":
+                return True
+            if node[1] != "@":
+                pending.append(node[2])
+        elif node[0] == "binary":
+            pending.extend(node[2:])
+        elif node[0] == "call":
+            spec = REGISTRY.get(node[1])
+            if node[1] in ("IF", "IFERROR", "IFNA") or (spec and spec.array_lifting and not spec.takes_refs):
+                pending.extend(node[2])
+            elif node[1] == "LET" and node[2]:
+                pending.append(node[2][-1])
+    return False
+
+
+def dynamic_indexes(root, ns):
+    """Resolve cm -> cellMetadata bk -> rc type and futureMetadata block."""
+    main = "{" + ns.main + "}"
+    if root.tag != main + "metadata":
+        return frozenset()
+    types = root.findall(main + "metadataTypes/" + main + "metadataType")
+    type_ids = {str(i) for i, item in enumerate(types, 1) if item.get("name") == "XLDAPR"}
+    future = root.findall(main + "futureMetadata[@name='XLDAPR']")
+    if not type_ids or len(future) != 1:
+        return frozenset()
+    dynamic = set()
+    for i, block in enumerate(future[0].findall(main + "bk")):
+        for ext in block.findall(main + "extLst/" + main + "ext"):
+            props = ext.find(f"{{{DYNAMIC_NS}}}dynamicArrayProperties")
+            if (ext.get("uri", "").lower() == EXTENSION and props is not None
+                    and props.get("fDynamic") in ("1", "true")):
+                dynamic.add(str(i))
+    indexes = set()
+    for i, block in enumerate(root.findall(main + "cellMetadata/" + main + "bk"), 1):
+        if any(rc.get("t") in type_ids and rc.get("v") in dynamic for rc in block.findall(main + "rc")):
+            indexes.add(str(i))
+    return frozenset(indexes)
+
+
+class SpillCaches:
+    """One end row per column, independent of the size of the spilled rectangles.
+
+    Excel writes cells in row-major order. Refuse ambiguous ordering once a
+    multi-cell extent needs tracking, including a cache preceding its anchor.
+    """
+    def __init__(self, indexes):
+        self.indexes = indexes
+        self.high = (0, 0)
+        self.ends = {}
+        self.columns = 0
+
+    def observe(self, row, col, formula):
+        if self.ends:
+            require((row, col) > self.high, "INVALID_SPREADSHEET",
+                    "Dynamic array caches require cells in row and column order")
+        self.high = max(self.high, (row, col))
+        covered = self.ends.get(col, 0) >= row
+        require(not covered or formula is None, "INVALID_SPREADSHEET",
+                "A formula overlaps a dynamic array cache")
+        return covered
+
+    def reserve(self, ref, row, col):
+        ends = ref.split(":")
+        try:
+            first = coordinates(ends[0])
+            bottom, right = coordinates(ends[-1])
+        except FormulaError as exc:
+            raise EngineError("INVALID_SPREADSHEET", "Invalid dynamic array address") from exc
+        require(len(ends) <= 2 and first == (row, col) and bottom >= row and right >= col,
+                "INVALID_SPREADSHEET", "Dynamic array must start at its anchor")
+        if (row, col) == (bottom, right):
+            return
+        require(self.high == (row, col), "INVALID_SPREADSHEET", "Dynamic array follows its cache")
+        self.columns += right - col + 1
+        require(self.columns <= 1_000_000 and (bottom - row + 1) * (right - col + 1) <= MAX_SPILL_CELLS,
+                "LIMIT", "Dynamic array cache exceeds worksheet or array bounds")
+        for c in range(col, right + 1):
+            require(self.ends.get(c, 0) < row, "INVALID_SPREADSHEET", "Overlapping dynamic arrays")
+            self.ends[c] = bottom
+
+
+class DynamicWriter:
+    """Share one XLDAPR descriptor across all dynamic anchors in a package."""
+    def __init__(self):
+        self.used = False
+
+    def mark(self, cell, formula, source):
+        if dynamic_formula(source, single=True):
+            self.used = True
+            cell.set("cm", "1")
+            formula.set("t", "array")
+            formula.set("ref", cell.get("r"))
+
+    def append_parts(self, parts, overrides, relationships, main, rel):
+        if not self.used:
+            return
+        root = ET.Element("metadata", xmlns=main, **{"xmlns:xda": DYNAMIC_NS})
+        types = ET.SubElement(root, "metadataTypes", count="1")
+        flags = "cellMeta copy pasteAll pasteValues merge splitFirst rowColShift clearFormats clearComments assign coerce"
+        ET.SubElement(types, "metadataType", name="XLDAPR", minSupportedVersion="120000",
+                      **dict.fromkeys(flags.split(), "1"))
+        future = ET.SubElement(root, "futureMetadata", name="XLDAPR", count="1")
+        extensions = ET.SubElement(ET.SubElement(future, "bk"), "extLst")
+        extension = ET.SubElement(extensions, "ext", uri=EXTENSION)
+        ET.SubElement(extension, "xda:dynamicArrayProperties", fDynamic="1", fCollapsed="0")
+        blocks = ET.SubElement(root, "cellMetadata", count="1")
+        ET.SubElement(ET.SubElement(blocks, "bk"), "rc", t="1", v="0")
+        parts.append(("xl/metadata.xml", root))
+        overrides.append(("xl/metadata.xml", CONTENT_TYPE))
+        relationships.append(("metadata", rel + "/sheetMetadata", "metadata.xml"))

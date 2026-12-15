@@ -1,0 +1,104 @@
+DataHorizon · Excel fidelity 8b · Dynamic array subset · December 14–15, 2026
+Local changes from 5acf9c5 on codex/excel-fidelity-8b-arrays.
+macOS 26.6.2 arm64, Homebrew Python 3.14.10, SQLite 3.54.1.
+Use PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost.
+
+Behavior and independent readers
+
+tests/test_xlsx_arrays.py covers nested operator precedence and repetition,
+quoted names, structured headers, errors, unsupported expressions, row
+and column limits, two-dimensional overlap, deferred shared members,
+selection bounds, stale caches, styles, misordered cells, external metadata,
+strict and transitional packages, edit, obstruction, reopen, direct SQLite
+refresh, REST worker, history, both writers and re-import.
+
+XlsxWriter 3.3.5 stored scalar consumers as dynamic anchors. An initial
+probe reproduced a mixed-mode import of zero instead of SUM(B1#) and
+@B1:B3. After correction both readers returned the formulas and the engine
+returned 6 and 2. openpyxl 3.1.5 independently read the three array formula
+texts from both writers. The separate Python 3.12 environment ran
+test_xlsx_arrays.ArrayPackageTests and test_xlsx_arrays.OperatorTests
+with no skips. These libraries are optional test tools.
+
+A range mask initially gave #VALUE! in FILTER. Calculation version 11 now
+requests array operands for expressions in array arguments only. A test
+seeds a version 10 cached error for SUM(FILTER(A1:A2,A1:A2>3)). Opening
+the workbook clears the result, keeps the revision and recomputes 5.
+
+Measurements
+
+  python3.14 tests/qualify_dynamic_arrays.py --write-evidence docs/design/evidence/excel-fidelity-8b-dynamic.json
+
+The driver expands a hand-built package with stale numeric cache cells.
+Each size runs once in a new service with the OS cache retained, while
+other tests run. All three sizes staged exactly three physical inputs.
+The final spill cell, a formula reading that cell, a reduction to two rows,
+the resulting blank and dependent, export before reduction, reimport and
+SQLite integrity were asserted. The service rejected a declared 65,537-cell
+extent with LIMIT. See excel-fidelity-8b-dynamic.json for raw samples.
+
+At 65,536 rows, staging took 1.353 s. First and second fresh reads of the
+last child took 98 and 34 ms. Nine further cached reads had median 3.353 ms
+and maximum 17.778 ms. Nine fresh reads had median 1.218 ms and maximum
+3.659 ms. Peak service RSS was 117.92 MiB. The earlier sample in
+excel-fidelity-8b-dynamic-baseline.json predates viewport-sized lookups
+and has only the initial two reads, 108 and 49 ms. These samples do not
+isolate background activity. A deterministic scheduler test rejects a scan
+of the full spill map on a narrow read, including noncontiguous rows.
+
+The new dynamic-arrays.xlsx corpus file imports cleanly in all three
+modes. The scorecard counts 34 files with 27 clean in formulas and mixed,
+26 clean in values and no known_unreported items. Clean means no report
+entries. Tests separately assert that values retains the intentionally
+stale 92 and 93 while formulas and mixed recalculate 2 and 3.
+
+Local regression evidence
+
+  ctest --test-dir build -R '^service$' --output-on-failure
+
+The service target passed in 700.77 s. Its discovery run counted 2,911 tests
+with 40 skips. It began during the dynamic transfer work, before calculation
+version 11, the viewport change and the fixed-array experiment. It is an
+intermediate result. Repeat full qualification after native integration.
+The performance samples above also predate the calculation version bump.
+
+  python3.14 -m unittest test_xlsx_arrays test_xlsx_stream test_xlsx_degrade \
+    test_xlsx_strict test_xlsx_styles test_import_stage test_stage_import \
+    test_corpus test_export_unevaluable test_formula_admission \
+    test_formula_refs test_concatenation formulas.test_array_runtime \
+    test_conditional_formats_interchange test_validations_interchange \
+    test_attachments_interchange test_calculation_worker \
+    test_calculation_stage5_direct_edit test_docs_build \
+    test_calculation_scheduler test_calculation_consumers \
+    test_calculation_freshness test_cell_attachments test_data_validation \
+    test_attachments_qualification formulas.test_dynamic_arrays \
+    formulas.test_matrix_stats formulas.test_lambda_pivot test_large_export \
+    formulas.test_compat formulas.test_database formulas.test_datetime \
+    formulas.test_eng_base formulas.test_eng_complex_bessel \
+    formulas.test_fin_bonds formulas.test_fin_tvm formulas.test_fixed_arrays \
+    formulas.test_format_codes formulas.test_logical_info formulas.test_lookup \
+    formulas.test_math_agg formulas.test_math_core \
+    formulas.test_phase0_foundation formulas.test_ref_info \
+    formulas.test_special formulas.test_stats_desc formulas.test_stats_dist \
+    formulas.test_stats_reg formulas.test_text_ext formulas.test_text_format \
+    formulas.test_trig formulas.test_web_addin
+
+The subsequent run counted 989 tests in 78.728 s with four skips and no
+failures. It includes all 27 formula test modules. The calculator-only
+fixed-array cases use in-memory reservations. They check C1:C3 = 2, 12, 30,
+SUM = 44, child-only reads, sparse scans, error handling, cross-sheet
+reads, obstruction before calculation, cycle detection and fixed sizing.
+The additional values-export assertions for B1:B3 and C1 passed separately.
+These runs overlap and their counts should not be added together.
+
+  python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  python3.14 tests/corpus_scorecard.py --check
+  python3.12 -m unittest test_xlsx_arrays.ArrayPackageTests test_xlsx_arrays.OperatorTests
+
+Both checks passed. The optional environment ran all 13 tests without skips.
+
+Scope
+
+This evidence does not qualify fixed Ctrl+Shift+Enter arrays, generic
+top-level range lifting, ODS matrix interchange, desktop authoring,
+vendor-saved examples, Windows, Linux or a cross-platform release.

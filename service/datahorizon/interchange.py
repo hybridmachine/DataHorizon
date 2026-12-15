@@ -18,7 +18,8 @@ from .temporal import Temporal, from_serial, export_temporal_styles, import_temp
 from .formats import TEMPORAL_FORMATS, style_temporal_kind
 from .conversion_report import ConversionReport
 from .formula_admission import status as formula_status
-from .xlsx_future_functions import PREFIX as FUTURE_PREFIX, strip_prefix
+from .xlsx_arrays import DynamicWriter, SpillCaches, dynamic_formula, dynamic_indexes
+from .xlsx_future_functions import PREFIX as FUTURE_PREFIX, encode_operators, strip_prefix
 
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -135,6 +136,12 @@ def related_part(relationships,kind,ns=TRANSITIONAL):
     return path
 
 
+def _array_indexes(archive,book,selected_mode):
+    if selected_mode=="values": return None
+    path=related_part(book.relationships,"sheetMetadata",book.ns)
+    return dynamic_indexes(read_xml(archive,path),book.ns) if path else None
+
+
 def date_system(workbook,ns):
     properties=workbook.find(f"{{{ns.main}}}workbookPr")
     epoch=properties.get("date1904","0") if properties is not None else "0"
@@ -167,7 +174,10 @@ FUNCTION_SPELLING=re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'|([A-Za-z_][A-Z
 
 
 def map_formula_functions(source,mapping):
-    """Map only function identifiers, leaving strings and quoted sheet names intact."""
+    """Map function identifiers and XLSX operators outside strings and quoted sheet names."""
+    if mapping is FUTURE_PREFIX:
+        translated=encode_operators(source)
+        if translated is not None: return translated
     return FUNCTION_SPELLING.sub(lambda match:mapping.get(match[1].upper(),match[0]) if match[1] else match[0],source)
 
 
@@ -481,6 +491,7 @@ class XlsxCellContext:
     shared_string_runs: object = None
     color_resolver: object = None
     on_rich_text: object = None
+    spill_caches: SpillCaches | None = None
 
 
 class CellPositions:
@@ -513,7 +524,7 @@ class CellPositions:
         except FormulaError: pass
 
 
-def convert_xlsx_cell(cell,*,context):
+def convert_xlsx_cell(cell,*,context,deferred=False):
     """Convert one stored <c> to an edit, or None when it is skipped (with a report entry).
 
     Raises EngineError only when the package itself is malformed."""
@@ -529,6 +540,13 @@ def convert_xlsx_cell(cell,*,context):
         report.add(category,"omitted",detail,sheet=sheet,cell=location)
 
     formula=cell.find(f"{{{context.ns.main}}}f")
+    caches=context.spill_caches
+    if caches is not None and not deferred and caches.observe(row,col,formula):
+        # Emit a blank edit for each physical cache. It keeps styles and
+        # clears that coordinate on import into an existing selection.
+        style=context.styles.style(cell.get("s","0"),sheet=sheet,cell=location)
+        return {"row":row,"col":col,"source":"","kind":"auto","style":style,"replace_style":True}
+    dynamic_ref=None
     value=cell.findtext(f"{{{context.ns.main}}}v")
     kind=cell.get("t","n")
     # A usable cached result: an empty <v/> (as a writer leaves for a formula it never calculated) is one only for a
@@ -545,6 +563,13 @@ def convert_xlsx_cell(cell,*,context):
         if formula_type in ("array","dataTable"):
             problem=("formula.array" if formula_type=="array" else "formula.data_table","")
             if formula.text: native=xlsx_formula_to_native("="+formula.text)
+            if (formula_type=="array" and native and caches is not None
+                    and cell.get("cm") in caches.indexes
+                    and dynamic_formula(native,single=formula.get("ref") in (location,location+":"+location))):
+                problem=formula_status(native,context.sheet_names,defined_names=context.defined_names,
+                                       sheet_tables=context.sheet_tables,current_sheet=sheet,current_cell=(row,col))
+                if problem is None:
+                    dynamic_ref=formula.get("ref","")
         else:
             try:
                 native=xlsx_formula_to_native(context.shared_formulas.source(cell,formula))
@@ -668,6 +693,8 @@ def convert_xlsx_cell(cell,*,context):
             ))
     item.update(style=style,replace_style=True)
     typed(item)
+    if dynamic_ref is not None:
+        caches.reserve(dynamic_ref,row,col)
     for category,severity,detail in noted: report.add(category,severity,detail,sheet=sheet,cell=location)
     if rich_text_payload is not None and item["kind"]=="text" and item["source"] and context.on_rich_text is not None:
         context.on_rich_text(row,col,rich_text_payload)
@@ -839,12 +866,15 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
             return None
 
         rich_text_by_coord={}
+        indexes=(workbook_context["array_indexes"] if workbook_context is not None
+                 else _array_indexes(archive,book,selected_mode))
         context=XlsxCellContext(mode=selected_mode,shared_strings=shared,styles=styles,date_system=system,
                                 sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                 shared_formulas=shared_formulas,timezone_policy=request.get("timezone_policy","reject"),
                                 date_mode=request.get("date_mode","native"),shift=shift,ns=ns,
                                 default_style_lookup=_default_style_for if (row_defaults or col_defaults) else None,
                                 defined_names=visible_names,sheet_tables=table_map,
+                                spill_caches=SpillCaches(indexes) if indexes else None,
                                 shared_string_runs=book.shared_runs,color_resolver=styles.colors,
                                 on_rich_text=lambda r,c,p:rich_text_by_coord.__setitem__((r,c),p))
         for cell in stored:
@@ -1007,7 +1037,7 @@ def blocked_values(snapshots,whole):
                           cells=blocked[:100],blocked_count=len(blocked))
 
 
-def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None,defined_names=None,sheet_tables=None):
+def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None,defined_names=None,sheet_tables=None,arrays=None):
     """The <c> element of one native cell at style index `style` (or omitted when `style is None` to inherit row/col defaults). Both XLSX exporters write exactly this element.
 
     `whole` is whole-workbook scope, where `names` are the exported sheet names and every stored formula is written
@@ -1021,7 +1051,8 @@ def export_cell(cell,style,*,sheet,mode,report,whole,bounds=None,names=None,defi
     if cell["kind"]=="unmaintained" and mode=="formulas":
         node(out,"f",unmaintained_formula(cell,sheet,report,whole)[1:])
     elif cell["kind"]=="formula" and mode=="formulas":
-        node(out,"f",(whole_formula_to_xlsx(cell,sheet,report,names,defined_names=defined_names,sheet_tables=sheet_tables) if whole else native_formula_to_xlsx(cell["source"],bounds))[1:])
+        formula=node(out,"f",(whole_formula_to_xlsx(cell,sheet,report,names,defined_names=defined_names,sheet_tables=sheet_tables) if whole else native_formula_to_xlsx(cell["source"],bounds))[1:])
+        if arrays is not None: arrays.mark(out,formula,cell["source"])
     elif cell["kind"]=="error":
         out.set("t","e"); node(out,"v",cell["source"])
     else:
@@ -1140,6 +1171,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     from .geometry_interchange import xlsx_iter_row_meta, xlsx_merge_cells_element, xlsx_row_attrs, xlsx_sheet_prefix_elements
     style_table=StyleTable(report=conversions)
     att_writer=XlsxAttachmentsWriter(all_extra)
+    arrays=DynamicWriter()
     geometries=[s.get("geometry") or {} for s in snapshots] if whole else [{} for _ in snapshots]
     hidden_sheets=[(g.get("properties") or {}).get("visibility")=="hidden" for g in geometries] if whole else None
     worksheets=[]
@@ -1164,7 +1196,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
         current=None
         row=None
         for cell in sheet["cells"]:
-            if selected_mode=="formulas" and cell.get("kind")=="spilled":
+            if selected_mode=="formulas" and cell.get("kind")=="spilled" and not cell.get("style"):
                 continue
             if cell.get("kind")=="blank" and not cell.get("style"):
                 continue
@@ -1195,7 +1227,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
                 cell_s=style_table.index(raw_style)
             row.append(export_cell(cell,cell_s,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                    whole=whole,bounds=sheet.get("range"),names=names,
-                                   defined_names=vis_names,sheet_tables=table_admission_map))
+                                   defined_names=vis_names,sheet_tables=table_admission_map,arrays=arrays))
         while next_meta is not None:
             estimated_row_bytes+=28
             require(estimated_row_bytes<=MAX_EXPANDED,"LIMIT","Expanded XLSX export exceeds 16 MiB")
@@ -1220,6 +1252,7 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     att_parts,att_overrides,wb_rels,default_types=att_writer.finalize()
     all_extra=all_extra+att_parts
     all_overrides=all_overrides+att_overrides
+    arrays.append_parts(all_extra,all_overrides,wb_rels,S,R)
     styles=xlsx_conditional.stylesheet(stylesheet(style_table.styles,report=conversions),style_table)
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
@@ -1404,6 +1437,7 @@ def xlsx_preview(request,checkpoint=lambda completed,phase:None):
                     "report":workbook_report()+book.report.lines(),"scope_lines":workbook_report(),"report_entries":book.report.entries(),"totals":book.report.totals(),
                     "charts":[],"workbook_charts":[]}
             return result
+        array_indexes=_array_indexes(archive,book,mode(request))
         ws_names=[name for _,name in worksheets]
         ws_indexes=[index for index,_ in worksheets]
         ws_index_map={orig_idx:pos for pos,orig_idx in enumerate(i for i,k in enumerate(book.kinds) if k is None)}
@@ -1416,5 +1450,5 @@ def xlsx_preview(request,checkpoint=lambda completed,phase:None):
         tables_by_sheet_rid,table_map=read_xlsx_workbook_tables(
             archive,sheet_parts,book.ns,wb_budget,ws_names,defined_names,wb_report,
         )
-    wb_ctx={"defined_names":defined_names,"tables_by_sheet_rid":tables_by_sheet_rid,"table_map":table_map,"persons":persons,"budget":wb_budget}
+    wb_ctx={"array_indexes":array_indexes,"defined_names":defined_names,"tables_by_sheet_rid":tables_by_sheet_rid,"table_map":table_map,"persons":persons,"budget":wb_budget}
     return prepare_workbook(request,checkpoint,ws_names,_xlsx_preview,ws_indexes,workbook_context=wb_ctx,extra_report=wb_report)

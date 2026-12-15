@@ -327,6 +327,17 @@ class ReshapeAndGenerationTests(unittest.TestCase):
 
 
 class FilterSortUniqueTests(unittest.TestCase):
+    def test_computed_array_arguments_use_range_values_elementwise(self):
+        cells = {"A1": 2, "A2": 3, "A3": 5, "B1": 10, "B2": 20, "B3": 30}
+        assert_array_equal(self, eval_array("=FILTER(A1:B3,B1:B3>10)", cells), [[3, 20], [5, 30]])
+        assert_array_equal(self, eval_array("=FILTER(A1:A3*B1:B3,(B1:B3>10)*(A1:A3<5))", cells), [[60]])
+        assert_array_equal(self, eval_array("=SORT(-A1:A3)", cells), [[-5], [-3], [-2]])
+        assert_array_equal(self, eval_array("=TRANSPOSE(B1:B3%)", cells), [[0.1, 0.2, 0.3]])
+        assert_array_equal(self, eval_array("=TRANSPOSE(10/(A1:A3-3))", cells), [[-10, "#DIV/0!", 5]])
+        self.assertEqual(eval_formula("=FILTER(A1:A3, B1:B3>99, 7)", cells), 7)
+        assert_formula_error(self, "=FILTER(A1:A3, 10/(A1:A3-3)>0)", "#DIV/0!", cells)
+        assert_formula_error(self, "=FILTER(A1:A3,B1:B65537>1)", "#LIMIT!", cells)
+
     def test_filter_rows_columns_fallback_and_errors(self):
         cells = {
             "A1": "Alice", "B1": 100, "C1": True,

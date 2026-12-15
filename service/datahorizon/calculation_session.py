@@ -449,6 +449,18 @@ class SessionCalculationStore:
             sheet_map = self._spilled_by_sheet.get(sheet_id)
             if not sheet_map:
                 return {}
+            # A viewport may cover one child of a 65,536-cell spill. Probe
+            # the smaller set, including noncontiguous projected rows.
+            rows = range(r1, r2 + 1) if allowed_rows is None else allowed_rows
+            if len(rows) * (c2 - c1 + 1) < len(sheet_map):
+                out = {}
+                for row in rows:
+                    for col in range(c1, c2 + 1):
+                        coord = (sheet_id, row, col)
+                        entry = sheet_map.get(coord)
+                        if entry is not None:
+                            out[coord] = entry
+                return out
             out = {}
             for coord, entry in sheet_map.items():
                 _, row, col = coord

@@ -4,6 +4,26 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Excel fidelity 8b — Dynamic arrays, December 15, 2026
+
+The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported
+XLSX dynamic formulas, including cached spill cells, implicit intersection
+and spill references. The new [generated example](../../tests/fixtures/corpus/dynamic-arrays.xlsx)
+intentionally contains stale cached values. Managed reads after edits, Undo,
+Redo and streamed export with reimport are covered by service tests.
+Calculation version 11 adds computed array arguments such as
+`FILTER(A1:B3,B1:B3>10)` without changing the native schema.
+
+The [local measurements](evidence/excel-fidelity-8b-dynamic.json) include
+a 65,536-cell spill and rejection of a 65,537-cell extent. See the
+[compatibility limits](compatibility-v0.md#dynamic-arrays-in-xlsx)
+and [verification record](evidence/excel-fidelity-8b-verification.txt).
+The calculator also passes isolated Ctrl+Shift+Enter array tests with
+in-memory bounds. The [next block](excel-fidelity-increment-8b-plan.md#d--fixed-arrays)
+adds validated native ownership and integrates calculation with the worker.
+Managed edit protection, transfer and Qt remain open. The
+[design](excel-fidelity-increment-8b-design.md) describes the boundary.
+
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
 
 The [local implementation](excel-fidelity-increment-7-plan.md) adds [native v16](native-format-v1.md#conditional-formatting-format-v16)

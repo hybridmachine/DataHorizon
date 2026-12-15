@@ -238,6 +238,8 @@ def _merge_reverse_band(calc, target, band_items, spill_items, *, is_row: bool, 
 
 def _iter_vector_reverse(calc, scope):
     target, r1, c1, r2, c2 = scope
+    if calc.fixed_arrays:
+        calc.prepare_fixed_in(scope)
     is_row = r1 == r2
     length = (c2 - c1 + 1) if is_row else (r2 - r1 + 1)
     if calc.scan is None:

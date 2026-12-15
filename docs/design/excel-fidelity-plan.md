@@ -113,7 +113,7 @@ imported is reported (`sheet.feature`, `workbook.feature`, `style.*`,
 | Numbers, Booleans, strings, ISO dates, serial dates | Imported | — |
 | Error-valued cells | Imported as Text and reported (increment 1) | Engine literal (8a) |
 | Formulas | Ordinary and shared; any formula DataHorizon cannot evaluate is kept and reported (increment 1) | More functions |
-| Array formulas, data tables | Kept unevaluable or replaced by caches, reported (increment 1) | Engine (arrays 8b) |
+| Array formulas, data tables | [Dynamic XLSX subset](excel-fidelity-increment-8b-plan.md), fixed arrays and data tables still reported | Engine (arrays 8b) |
 | Defined names | Native names exist (v6) but not in formulas or interchange | Engine, importer |
 | External references | Kept unevaluable, reported (increment 1) | — (non-goal) |
 | Excel tables (`xl/tables`) | Omitted | Importer onto native lists |
