@@ -81,6 +81,8 @@ def emit_result(output, result, command, cleanup=None):
             diagnostic.update(outcome="committed",mode="direct",handlers=False)
         elif command=="create":
             diagnostic.update(outcome="committed",path=result["path"],workbook_id=result.get("workbook_id"))
+        elif command=="snapshot":
+            diagnostic.update(outcome=result["outcome"], path=result["path"], receipt=result)
         if cleanup is not None: diagnostic["cleanup_errors"]=[cleanup]
         try: print(json_text(diagnostic),file=sys.stderr,flush=True)
         except OSError: pass  # Neither output channel is available; still fail.
@@ -596,6 +598,8 @@ def main():
     table_from.add_argument('name',help='New table name')
     table_from.add_argument('--apply',action='store_true',help='Create the table from the previewed snapshot instead of only printing the preview')
     commands.add_parser("inspect",help="Inspect a native file read-only without code activation or repair")
+    snapshot = commands.add_parser("snapshot", help="Save a native workbook copy using SQLite backup")
+    snapshot.add_argument("destination", help="New path on the service host. Existing files are never replaced.")
     read = commands.add_parser("read", help="Read one cell and print the range JSON")
     read.add_argument("address", help="A1-style cell address, such as B2")
     read.add_argument("--sheet", default="Sheet1", help="Sheet name (default Sheet1)")
@@ -877,10 +881,12 @@ def main():
                 output = json.dumps(result, allow_nan=False)
                 releasing = True
             else:
-                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments", "conditional-formats", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("snapshot", "merges", "sheet-styles", "sheet-tables", "attachments", "conditional-formats", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
+                    elif args.command == "snapshot":
+                        result = book.snapshot(args.destination)
                     elif args.command=='code':
                         if args.code_action=='read':result=book.code(args.module)
                         elif args.code_action=='save':

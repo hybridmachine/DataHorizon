@@ -24,7 +24,7 @@ Edits commit to the file immediately, so saving is about **naming** a workbook o
 Both commands write the copy with the same rules:
 
 - The destination must not exist yet. An existing file is never replaced; choosing one fails with `SNAPSHOT_FAILED`.
-- The whole copy, including its validation, must finish within **5 seconds**, or it fails with `TIMEOUT` and leaves the partial destination file for you to inspect or delete. For large workbooks, close the workbook and copy the `.dhwb` file with your file manager instead.
+- The copy and validation have a **5-second** budget. If the service times out or confirmation is lost, the original stays open. Preserve the destination and [inspect the copy](recovery-and-reliability.html) before relying on it.
 
 See [Troubleshooting](troubleshooting.html#where-datahorizon-keeps-files) for where the recovery folder is on each operating system, and [Keyboard Shortcuts](@root/reference/keyboard-shortcuts.html) for all shortcuts.
 

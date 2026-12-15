@@ -5302,7 +5302,10 @@ class Workbook(CellReader):
                 require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; preserve any destination for inspection")
 
             self.verify_file()
-            destination = Path(path).expanduser().resolve()
+            requested = Path(path).expanduser().absolute()
+            # A dangling link already occupies the requested directory entry.
+            # Let exclusive creation reject it instead of creating its target.
+            destination = requested.parent.resolve() / requested.name
             require(destination != self.path, "SAME_FILE", "Choose a different path")
             progress()
             identity = _reserve_destination(destination)

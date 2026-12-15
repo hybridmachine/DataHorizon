@@ -397,6 +397,9 @@ private:
 class ExportDigestProxy : public QTcpServer {
 public:
     bool patched=false, served=false;
+    QString snapshotFault;
+    int snapshotCount=0;
+    bool snapshotCommitted=false;
     explicit ExportDigestProxy(const QJsonObject &service) : m_upstream(this) {
         m_upstream.configure(service["url"].toString(),service["token"].toString());
         connect(this,&QTcpServer::newConnection,this,[this] {
@@ -415,9 +418,16 @@ public:
                     socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: "+QByteArray::number(m_body.size())+"\r\n\r\n"+m_body);
                     socket->disconnectFromHost(); return;
                 }
+                if(path.endsWith("/snapshot"))++snapshotCount;
                 const QPointer<QTcpSocket> guarded=socket;
                 m_upstream.request(path,QJsonDocument::fromJson(request.mid(end+4)).object(),[this,guarded,path](QJsonObject result,QString error) {
                     if(!guarded) return;
+                    if(error.isEmpty() && path.endsWith("/snapshot")) {
+                        snapshotCommitted=result["outcome"].toString()=="committed";
+                        if(snapshotFault=="wrong-path") result["path"]=result["path"].toString()+".other";
+                        if(snapshotFault=="missing-outcome") result.remove("outcome");
+                        if(snapshotFault=="lost") { guarded->disconnectFromHost(); return; }
+                    }
                     if(error.isEmpty() && path.startsWith("/v1/jobs/") && result["result"].toObject().contains("export_id")) {
                         auto value=result["result"].toObject(); value["bytes"]=double(m_body.size()); value["sha256"]=QString(64,'0');
                         result["result"]=value; patched=true;
@@ -3546,6 +3556,67 @@ private slots:
             QFile result(path); QVERIFY(result.open(QIODevice::ReadOnly));
             QCOMPARE(result.readAll(),phase=="before"?QByteArray("retained"):QByteArray("replacement"));
         }
+    }
+    void firstSaveRequiresAcknowledgementForTheChosenNativeCopy_data() {
+        QTest::addColumn<QString>("fault");
+        QTest::newRow("confirmed") << QString();
+        QTest::newRow("another destination") << QString("wrong-path");
+        QTest::newRow("missing outcome") << QString("missing-outcome");
+        QTest::newRow("lost acknowledgement") << QString("lost");
+    }
+    void firstSaveRequiresAcknowledgementForTheChosenNativeCopy() {
+        QFETCH(QString,fault);
+        QTemporaryDir temp;
+        QVERIFY(QDir().mkpath(temp.filePath("recovery")));
+        const auto source=temp.filePath("recovery/untitled.dhwb");
+        const auto destination=temp.filePath("saved copy.dhwb");
+        QJsonObject service;
+        StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
+        MainWindow owner(ownerOptions);
+        observeOwnedServiceStartup(owner,service);
+        QSignalSpy serviceReady(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(serviceReady.count(),1,10000);
+        ExportDigestProxy proxy(service);
+        proxy.snapshotFault=fault;
+        QVERIFY(proxy.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false;
+        options.url="http://127.0.0.1:"+QString::number(proxy.serverPort());
+        options.token=service["token"].toString();
+        options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show();
+        QSignalSpy ready(&window,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        window.openBook(source,true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        const auto state=window.model()->state();
+        auto *save=window.findChild<QAction *>("saveAction"); QVERIFY(save);
+        QTimer picker;
+        connect(&picker,&QTimer::timeout,&window,[&] {
+            auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if(!dialog)return;
+            if(auto *name=dialog->findChild<QLineEdit *>("fileNameEdit")) {
+                picker.stop(); dialog->setDirectory(temp.path()); name->setText(destination);
+                QMetaObject::invokeMethod(dialog,"accept",Qt::QueuedConnection);
+            }
+        });
+        QTimer::singleShot(5000,&window,[]{
+            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget()))dialog->reject();
+        });
+        picker.start(10); save->trigger(); picker.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(proxy.snapshotCommitted,10000);
+        QVERIFY(QFileInfo::exists(source));
+        QVERIFY(QFileInfo::exists(destination));
+        if(fault.isEmpty()) {
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+            QVERIFY(window.model()->state()!=state);
+        } else {
+            auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
+            QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains(QDir::toNativeSeparators(destination)),5000);
+            QCOMPARE(opened.count(),1);
+            QCOMPARE(window.model()->state(),state);
+        }
+        QCOMPARE(proxy.snapshotCount,1);
     }
     void nativeInspectionPreservesTheOpenWorkbookAndEditorDraft() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;

@@ -43,13 +43,35 @@ with client.open("example.dhwb") as book:
     print(book.info["state"])
 ```
 
+## Save a native copy
+
+Use a new path on the service host. The original workbook stays open.
+This example continues with the workbook created above.
+
+<!-- doc-test: group=sdk-quick -->
+```python
+from datahorizon.client import LocalService
+
+with LocalService() as client:
+    with client.open("example.dhwb", readonly=True) as book:
+        copy = book.snapshot("example-backup.dhwb")
+    report = client.inspect_native(copy["path"])
+    print(report["sqlite_integrity"], report["inputs"]["complete"])
+```
+
+The copy result contains `path` and `outcome`. A snapshot has no operation
+ID. If the SDK raises `SnapshotOutcomeUnknown`, preserve the file and use
+`client.inspect_native(error.body["destination"])` to check it. Inspection
+checks storage and a bounded set of inputs. Verify that the copy contains
+the expected data before relying on it.
+
 ## `WorkbookClient` and `Client` Methods
 
 Read methods return the service's JSON as Python dictionaries. Write methods return a receipt with `outcome` and `operation_id`. The [Python SDK reference](@root/reference/python-sdk-reference.html) lists every method with its signature.
 
 | Area | Methods |
 | --- | --- |
-| **Workbook handle** | `refresh()`, `close()`, `info`, `state` |
+| **Workbook handle** | `refresh()`, `snapshot()`, `close()`, `info`, `state` |
 | **Cells, edits & calculation** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `calculation_status()`, `wait_for_calculation()`, `find()`, `trace()`, `summary()`, `navigate()` |
 | **Geometry, styles & formats** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()` |
 | **Excel sheet tables & AutoFilter** | `sheet_tables()`, `save_sheet_table()`, `delete_sheet_table()`, `set_auto_filter()`, `clear_auto_filter()` |

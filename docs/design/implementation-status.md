@@ -94,9 +94,16 @@ preserve any destination for inspection. The [verification record](evidence/serv
 covers 231 service tests, five lifecycle repetitions, Python 3.12 and
 Qt at two offscreen scales. Filesystem waits remain cooperative.
 
-**Next check** — Bring native snapshots to the managed CLI and SDK.
-Distinguish a confirmed copy from an interrupted or unacknowledged
-request. Keep existing files untouched and verify recovery on the copy.
+Native snapshots are available through the [CLI and SDK](initial-contracts.md#persistence-and-outcomes).
+First Save now checks the destination and committed outcome before
+switching workbooks. A lost reply keeps the recovery file open.
+The [checks](evidence/native-copy-clients-verification.txt) cover a
+v17 fixed array, independent edits, lost replies and existing paths.
+Focused service and documentation checks ran 333 tests with 15 skips.
+Qt passed 13 checks at each of two offscreen scales.
+
+**Next check** — Verify a relocated development install can create,
+inspect and reopen a native copy. Record the full service and desktop runs.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

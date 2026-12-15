@@ -7026,16 +7026,29 @@ void MainWindow::format(const QJsonObject &style, QJsonObject target, bool repla
 }
 
 void MainWindow::saveCopy(bool firstSave) {
-    if (m_busy || m_info.isEmpty()) return;
+    if (m_busy || m_unknown || m_info.isEmpty()) return;
     if (m_source->isModified()) { issue("Submit or cancel the formula-bar draft before saving a copy."); return; }
+    const auto sourceHandle = base();
     auto path = QFileDialog::getSaveFileName(this, tr("Save native copy"), {}, tr("DataHorizon (*.dhwb)"));
     if (path.isEmpty()) return;
+    if (m_busy || m_unknown || m_info.isEmpty() || base()!=sourceHandle || m_source->isModified()) {
+        issue(tr("The workbook changed while choosing a destination. Review it before saving a copy."));
+        return;
+    }
     if (!path.endsWith(".dhwb", Qt::CaseInsensitive)) path += ".dhwb";
     setBusy(true, "Creating consistent native snapshot…");
-    m_client->request(base()+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject, QString error) {
-        setBusy(false, error.isEmpty() ? "Native copy stored" : "Copy failed • Source retained");
-        if (!error.isEmpty()) issue(error);
-        else if (firstSave) openBook(path);
+    m_client->request(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
+        const QFileInfo chosen(path), reported(result["path"].toString());
+        if (!error.isEmpty() || result["outcome"].toString()!="committed" || !reported.isAbsolute()
+            || !chosen.isFile() || chosen.isSymLink() || reported!=chosen) {
+            setBusy(false, tr("Native copy unconfirmed • Source retained"));
+            const auto reason=error.isEmpty() ? tr("The service did not confirm the chosen file.") : error;
+            issue(tr("%1\nThe original workbook is still open. Inspect any file at %2 before using it or retrying.")
+                  .arg(reason, QDir::toNativeSeparators(path)));
+            return;
+        }
+        setBusy(false, tr("Native copy stored"));
+        if (firstSave) openBook(path);
     });
 }
 

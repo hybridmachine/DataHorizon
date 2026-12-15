@@ -66,6 +66,26 @@ a destination, during backup and through validation. An interrupted
 copy may have a complete SQLite image, but the client must inspect it
 before use. The service leaves the destination in place.
 
+The managed CLI command `snapshot DESTINATION` and SDK method
+`WorkbookClient.snapshot(destination)` use the desktop's
+`POST /v1/workbooks/{workbook}/snapshot` route. In file mode the CLI
+opens read-only. In attached mode the source open mode must match
+the existing service handle. The destination is on the service host.
+Exclusive creation rejects a dangling link as well as an existing file.
+
+The snapshot covers stored data, including workbook identity, native
+metadata and durable operation receipts. A successful response names
+the destination and reports `outcome=committed`. The service copies
+the current SQLite state, which may include changes since the client's
+last read. A snapshot does not allocate a new mutation ID. The SDK
+requires any unresolved write on its handle to be reconciled first.
+If it loses the response or cannot match it to the destination, the
+SDK raises `SnapshotOutcomeUnknown`. The CLI reports
+`SNAPSHOT_OUTCOME_UNKNOWN` with the destination. Neither retries.
+The desktop keeps the original workbook open when it lacks a valid
+acknowledgement. A successful inspection alone cannot prove the file
+contains the particular version the caller intended.
+
 When the HTTP writer reports failure sending a successful `POST /v1/open`
 response, the service releases just the new handle through its normal
 close path. An earlier handle on the same workbook remains valid. A

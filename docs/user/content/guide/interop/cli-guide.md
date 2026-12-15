@@ -46,6 +46,7 @@ The `read` result reports the stored `source` (`=SUM(10, 25.5)`), the calculated
 | Read a cell | `read B2` |
 | Apply many cell edits in one step | `apply` (operation JSON on stdin) |
 | Check a file without changing it | `inspect` |
+| Save a native copy to a new file | `snapshot backup.dhwb` |
 | Import a whole `.xlsx` / `.ods` file | `import-spreadsheet input.xlsx --yes` |
 | Export the whole workbook | `export-spreadsheet output.xlsx` |
 | Merge cells, freeze panes, set sizes | `merge`, `unmerge`, `sheet-freeze`, `sheet-dimensions` |
@@ -139,6 +140,8 @@ PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb auto-filter-set F1:H10 -
 # Check calculation, and inspect the file without changing it
 PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb calculation wait --timeout 5
 PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb inspect
+PYTHONPATH=service python3 -m datahorizon.cli demo.dhwb snapshot backup.dhwb
+PYTHONPATH=service python3 -m datahorizon.cli backup.dhwb inspect
 ```
 === Windows (PowerShell)
 <!-- doc-test: group=cli-basics -->
@@ -161,11 +164,20 @@ python -m datahorizon.cli demo.dhwb auto-filter-set F1:H10 --sheet Sheet1
 # Check calculation, and inspect the file without changing it
 python -m datahorizon.cli demo.dhwb calculation wait --timeout 5
 python -m datahorizon.cli demo.dhwb inspect
+python -m datahorizon.cli demo.dhwb snapshot backup.dhwb
+python -m datahorizon.cli backup.dhwb inspect
 ```
 :::
 
 > [!NOTE]
 > `merge` keeps only the top-left cell's content. If other cells in the range hold data, the merge is rolled back with `MERGE_DISCARD_REQUIRED` and lists the cells it would discard. Rerun with `--confirm-discard` only if you want that data removed.
+
+The `snapshot` command copies the stored workbook, including formulas, code
+and native metadata. It opens the source read-only in managed file mode.
+With `--url`, choose a destination on the service host and use `--readonly`
+if the service already has the source open read-only. Existing files are
+never replaced. If a response is lost, preserve the destination and use
+`inspect` before deciding whether to make another copy at a new path.
 
 ### Previewing a number format
 

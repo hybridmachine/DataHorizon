@@ -1,0 +1,43 @@
+DataHorizon · M6 native copies · December 15, 2026
+macOS arm64 local preview, disposable service paths only.
+
+The service already supported SQLite snapshots. The managed CLI and
+SDK lacked the operation. The inspect route reused the schema for new
+destinations. A dangling destination link caused a copy to be created
+under the link target instead of refusing the occupied name. All seven
+new client tests initially failed (three failures and four errors).
+
+The SDK now checks for a committed acknowledgement naming the requested
+file and refuses a pending write. A missing or malformed reply or an
+unknown service outcome tells the caller which destination to inspect.
+A simulated connection loss after a real copy sent exactly one request.
+The file passed inspection. A bad stdout after a confirmed copy still
+leaves the CLI receipt on stderr. Existing paths and dangling links
+stay untouched. The v17 case reopens a copy with its fixed array and
+original receipt, then changes the copy's result to 16 while the
+source retains 6. The CLI checks both file mode and an attached service.
+
+Python 3.14.10, PYTHONPATH=service:tests, NO_PROXY=127.0.0.1,localhost
+333 tests in 122.020 seconds, 15 skips. PowerShell was unavailable.
+python3.14 -m unittest test_snapshot_clients test_engine test_recovery test_service_open_lifecycle test_failure_recovery_clients test_http_limits test_admission_outcomes test_service test_staging_shutdown test_job_openapi test_automation_openapi test_fixed_array_api test_fixed_array_catalog test_chart_jobs test_query_jobs test_operation_jobs test_calculation_jobs test_docs_build test_docs_examples
+
+Qt 6.12.0, offscreen with a disposable view-state file, using a proxy
+to alter or drop real snapshot responses after successful backup.
+The original desktop failed three cases. A committed result naming a
+different path or a result missing its outcome could switch files.
+A lost reply gave no destination to inspect. The first test revision
+checked for a file immediately after dispatch and raced the backup.
+The fixture now counts requests at admission and separately waits for
+the upstream copy to commit. Each of four cases observed one request.
+Only the confirmed case switched away from the original recovery file.
+
+cmake --build build --parallel 4
+build/desktop_tests firstSaveRequiresAcknowledgementForTheChosenNativeCopy \
+  exportHashMismatchWritesNoFile nativeInspectionPreservesTheOpenWorkbookAndEditorDraft \
+  backgroundCalculationReportsSnapshotWithoutEdits \
+  cancellingABackgroundCalculationBeforeItIsAdmittedShowsNoSnapshot \
+  exportWriterRejectsNativeAliasesAndInvalidSnapshots windowsRecoveryPathsAreRecognized
+
+Scale 1 and 2 each passed 13 checks including setup and teardown.
+The full development build also verified its local ad-hoc signature.
+No physical input, release signing, notarization or distribution.

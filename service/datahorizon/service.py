@@ -473,7 +473,11 @@ def openapi():
                 "header":{"type":"boolean","default":False,"description":"Keep the first CSV record as Text, including typed columns; do not skip it"},
                 "delimiter":{"type":"string","minLength":1,"maxLength":1,"default":",","description":"Cannot be a quote, NUL, CR or LF"}},
             "example":{"csv":"ID,Value\n00123,7"}},
-        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"New server-local destination; never overwrite an existing file"}},"example":{"path":"/tmp/copy.dhwb"}},
+        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"New server-local destination. Existing files are never replaced."}},"example":{"path":"/tmp/copy.dhwb"}},
+        "InspectionRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"Existing native workbook on the service host, opened read-only."}},"example":{"path":"/tmp/example.dhwb"}},
+        "SnapshotResult":{"type":"object","required":["path","outcome"],"properties":{
+            "path":{"type":"string","description":"Absolute path of the new native copy on the service host"},
+            "outcome":{"type":"string","enum":["committed"]}}},
         "CloseRequest":{"type":"object","example":{}},
         "TraceRequest":{"type":"object","required":["row","col","direction","expected_state"],"properties":{"sheet":sheet,"row":row,"col":col,"direction":{"enum":["precedents","dependents"],"type":"string"},"expected_state":{"type":"string","minLength":1}},"description":"Direct syntactic edges, including lazy branches; ranges stay compressed. Snapshot checked; no evaluation or hooks. Limits: 64 sheets, 10,000 formulas/AST work, 8 MiB inputs, 1,000 targets/issues, two seconds. Invalid syntax fails the whole scan; broken references reported explicitly."},
         "FindRequest":{"type":"object","required":["needle"],"properties":{"sheet":sheet,**rectangle,**search,"offset":{"type":"integer","minimum":0,"maximum":MAX_CELLS,"default":0},"limit":{"type":"integer","minimum":1,"maximum":500,"default":500},"expected_state":{"type":"string","minLength":1}},"description":"Row-major pages of up to 500 matches, previews up to 256 characters; count is over the full bounded scope. Later pages require expected_state from the initial response; any supplied state must match the same input snapshot. Each page re-evaluates the bounded search; no result cache, retained transaction or hooks. Two seconds, 10,000 source cells and 8 MiB matched data.","example":{"sheet":"Sheet1","r2":10,"c2":4,"needle":"Pen"}},
@@ -730,6 +734,11 @@ def openapi():
     schemas["Error"]["properties"]["cells"]={"type":"array","maxItems":100,"items":{"type":"string"},"description":"CALCULATION_ERROR of a values export only: the first blocking cells, as Sheet!A1 (whole workbook) or A1 (selection)"}
     schemas["Error"]["properties"]["blocked_count"]={"type":"integer","minimum":1,"description":"CALCULATION_ERROR of a values export only: every cell without a current, error-free value"}
     schemas["Error"]["properties"]["conflicts"]={"type":"array","items":{"type":"string"},"description":"SHEET_NAME_CONFLICT only: imported sheet names that already exist"}
+    schemas["Error"]["properties"].update({
+        "destination": {"type":"string","description":"Requested native copy path"},
+        "copy_outcome": {"type":"string","enum":["incomplete"],"description":"The service could not confirm a complete copy."},
+        "destination_requires_inspection": {"type":"boolean","description":"Preserve and inspect any destination before using it."},
+    })
     schemas["ExportReleased"]={"type":"object","required":["released","export_id"],"additionalProperties":False,"properties":{"released":{"type":"boolean","enum":[True]},"export_id":export_id},
         "example":{"released":True,"export_id":"example-xlsx-export"}}
     paths = {}
@@ -744,7 +753,7 @@ def openapi():
                                    "431":{"description":"HTTP parser rejected oversized headers before dispatch; no operation receipt is implied"}},
                      "security": [{"localToken": []}]}
         if method == "post":
-            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
+            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "InspectionRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
                 "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","attachments":"AttachmentsReadRequest","conditional-formats":"ConditionalFormatsRequest","validations":"ValidationsReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
@@ -830,6 +839,12 @@ def openapi():
         response={'/v1/import/xlsx/jobs':'SpreadsheetPreparationJob','/v1/import/ods/jobs':'SpreadsheetPreparationJob','/v1/jobs/{job}':'PreparationJob',
                   '/v1/jobs/{job}/cancel':'PreparationJob','/v1/jobs/{job}/release':'JobReleased','/v1/recovery/inspect':'NativeInspection'}.get(path)
         if path.endswith(('/export/xlsx/jobs','/export/ods/jobs')):response='ExportJob'
+        if path.endswith('/snapshot'):
+            response='SnapshotResult'
+            operation["description"]=(
+                "Copy the current stored workbook using SQLite backup, including native metadata and receipts. "
+                "The source handle stays open. A copy has no operation ID. After a failed or lost response, "
+                "preserve any destination and inspect it before use or retry.")
         if path.endswith(('/workbooks/{workbook}/export/xlsx','/workbooks/{workbook}/export/ods')):response='SpreadsheetExportResult'
         if response:operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/'+response}}}
         if path.startswith('/v1/exports/') and method=='post':
@@ -2009,7 +2024,8 @@ class Service(ThreadingHTTPServer):
         if method == "GET" and len(suffix) == 3 and suffix[0] == "operations" and suffix[2] == "status":
             return self._structure_status(book, unquote(suffix[1]))
         if method == "POST" and suffix == ["snapshot"]:
-            require(isinstance(body.get("path"), str), "INVALID_PATH", "Snapshot path is required")
+            require(isinstance(body.get("path"), str) and body["path"] and "\x00" not in body["path"],
+                    "INVALID_PATH", "A native copy destination path is required")
             require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
             try: return book.snapshot(body["path"], cancel_event=self._stop_event)
             except (EngineError,OSError,sqlite3.Error) as error:

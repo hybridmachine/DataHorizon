@@ -41,6 +41,15 @@ class UnknownOutcome(RuntimeError):
         self.body={"code":"OUTCOME_UNKNOWN","message":message,"outcome":"unknown","operation_id":operation_id}
 
 
+class SnapshotOutcomeUnknown(RuntimeError):
+    """A native file copy has no operation ID to look up after a lost response."""
+
+    def __init__(self, destination):
+        super().__init__("Native copy was not acknowledged. Inspect the destination before retrying.")
+        self.body = dict(code="SNAPSHOT_OUTCOME_UNKNOWN", message=str(self), outcome="unknown",
+                         destination=destination, copy_outcome="unknown", destination_requires_inspection=True)
+
+
 class CleanupError(RuntimeError):
     """Context cleanup failed; this does not reject earlier data operations."""
 
@@ -410,6 +419,32 @@ class WorkbookClient:
         if preview is not False:
             body["preview"] = preview
         return self.client.request(self.base + "/range", body)
+
+    def snapshot(self, destination):
+        """Save a consistent native copy at a new service-local path. The handle stays on the source."""
+        self._ensure_open()
+        if self.pending_operation:
+            if self._refresh_receipt is not None:
+                raise MetadataRefreshError(self._refresh_receipt, "Refresh before making a native copy")
+            raise UnknownOutcome(self.pending_operation)
+        name = os.fspath(destination)
+        if not isinstance(name, str) or not name or "\x00" in name:
+            raise ValueError("Provide a native copy destination path")
+        target = Path(name).expanduser().absolute()
+        # Resolve the directory only. The service must reserve the final entry exclusively.
+        path = str(target.parent.resolve() / target.name)
+        path.encode("utf-8")
+        try:
+            result = self.client.request(self.base + "/snapshot", {"path": path})
+        except APIError as error:
+            if error.body.get("outcome") == "unknown" and "copy_outcome" not in error.body:
+                raise SnapshotOutcomeUnknown(path) from error
+            raise
+        except (OSError, HTTPException, ValueError) as error:
+            raise SnapshotOutcomeUnknown(path) from error
+        if not isinstance(result, dict) or result.get("outcome") != "committed" or result.get("path") != path:
+            raise SnapshotOutcomeUnknown(path)
+        return result
 
     def read_styles(self,sheet="Sheet1",r1=1,c1=1,r2=1,c2=1):
         self._ensure_open()
