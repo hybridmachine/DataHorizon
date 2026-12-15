@@ -1,0 +1,64 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "cells": 1000003,
+  "formulas": 100003,
+  "os_cache": "warm/uncontrolled",
+  "readonly": {
+    "samples": [
+      {
+        "calls": 978,
+        "cpu_ms": 748.608,
+        "prepare_ms": 0.188,
+        "background_ms": 864.051
+      },
+      {
+        "calls": 978,
+        "cpu_ms": 750.714,
+        "prepare_ms": 0.135,
+        "background_ms": 865.84
+      },
+      {
+        "calls": 978,
+        "cpu_ms": 748.903,
+        "prepare_ms": 0.131,
+        "background_ms": 864.374
+      }
+    ],
+    "median": {
+      "calls": 978,
+      "cpu_ms": 748.903,
+      "prepare_ms": 0.135,
+      "background_ms": 864.374
+    }
+  },
+  "writable": {
+    "samples": [
+      {
+        "calls": 978,
+        "cpu_ms": 671.015,
+        "prepare_ms": 342.544,
+        "background_ms": 779.757
+      },
+      {
+        "calls": 978,
+        "cpu_ms": 670.535,
+        "prepare_ms": 342.11,
+        "background_ms": 781.82
+      },
+      {
+        "calls": 978,
+        "cpu_ms": 670.917,
+        "prepare_ms": 339.736,
+        "background_ms": 779.744
+      }
+    ],
+    "median": {
+      "calls": 978,
+      "cpu_ms": 670.917,
+      "prepare_ms": 342.11,
+      "background_ms": 779.757
+    }
+  }
+}

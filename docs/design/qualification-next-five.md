@@ -95,9 +95,17 @@ share their forward links. Traced allocations on the running total fell
 from 42.90 to 21.25 MiB. In the [repeat run](evidence/calculation-open-set-offsets.json)
 all eight workbooks stayed open with 73.47 MiB peak RSS in read-only mode
 and 242.14 MiB in writable mode. The first writable open took 2.57 s and
-the remaining seven took 3.71–4.01 s each. Investigate the background
-scan that overlaps the next open. An earlier read-only run under load
+the remaining seven took 3.71–4.01 s each. An earlier read-only run under load
 reported pending results and failed the current-value assertion.
+
+The [background scan](evidence/calculation-scan-verification.txt)
+overlaps the next open. Filtering each page inside SQLite and reusing
+the connection for consecutive clean pages brought the median for
+the seven additional writable opens from 3.879 to 2.622 s in the
+[next run](evidence/calculation-open-set-bounded.json). Read-only
+opens fell from 3.661 to 2.351 s on the same measure. Peak RSS was
+241.69 MiB writable and 73.27 MiB read-only. All cached results checked
+through both handles were current.
 
 The user authorized local verification/merge while hosted Actions are blocked
 by account billing/spending limits. No successful new hosted result is claimed.

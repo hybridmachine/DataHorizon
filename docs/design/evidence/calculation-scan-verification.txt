@@ -1,0 +1,54 @@
+DataHorizon · Bounded background scan · December 15, 2026
+
+Local macOS arm64, Python 3.14.10, SQLite 3.54.1. Set
+PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost.
+
+  python3.14 tests/calculation_scan_profile.py --output docs/design/evidence/calculation-scan-<variant>.json
+
+The same script used service sources at 4845fae for baseline and the
+revised calculation_worker.py for bounded. Three repetitions per mode
+on the 1,000,003-cell fixture with all 100,003 formulas cached. CPU
+covers evaluate_page calls on the worker thread. Background wall time
+starts after worker startup and ends when idle for the opening state.
+The driver checks the final running total and unchanged calculation
+generation. The OS cache was warm or uncontrolled.
+
+  Mode             Calls        Median CPU ms       Median background ms
+  Read-only       978 → 63     748.903 → 202.299     864.374 → 283.730
+  Writable        978 → 63     670.917 → 192.797     779.757 → 268.752
+
+A preliminary query-only comparison on the running-total sheet with
+one connection per page measured 722 ms for returning all inputs,
+476 ms for a materialized page with a UNION and 312 ms for seeking
+the boundary and filtering inside one snapshot. With up to 16 pages
+per connection the respective times were 608, 338 and 190 ms. These
+single timings guided the choice. The worker measurements above
+include progress handlers and real calculation scheduling.
+
+  python3.14 -m unittest test_calculation_worker.CalculationWorkerTests.test_page_boundaries_include_stored_inputs_and_skip_cached_formulas test_calculation_worker.CalculationWorkerTests.test_page_seek_and_filter_share_one_snapshot_during_a_direct_write test_calculation_worker.CalculationWorkerTests.test_clean_page_run_yields_and_obeys_priority_before_next_page
+
+Three tests passed in 0.026 s. They exercise sparse and same-row
+boundaries, explicit and inferred formulas, cached and text cells,
+a concurrent direct insertion between the two statements in WAL mode,
+bounded connection reuse and priority preemption.
+
+python3.14 tests/calculation_open_set.py --output docs/design/evidence/calculation-open-set-bounded.json
+
+Compared calculation-open-set-offsets.json with calculation-open-set-bounded.json.
+The median for the seven additional paths went from 3,661 to 2,351 ms
+for read-only opens and from 3,879 to 2,622 ms for writable opens.
+The first writable open took 2,569 ms before and 2,687 ms after. Every
+tail result remained current. Peak RSS was 73.27 MiB read-only and
+241.69 MiB writable. The results describe two fresh service processes
+per run and do not include foreground edits, other document shapes or
+OS cache eviction.
+
+python3.14 tests/qualify_calculation.py --output docs/design/evidence/calculation-bounded-scan.json
+
+All three opens verified. Median verified open 2.566 s, first cached
+viewport 9 ms, idle and active edit acknowledgements 3 and 2 ms,
+first current visible value 234.2 ms and whole chain 11.6726 s.
+Recovery after process termination finished in 18.1335 s from reopen.
+The direct-edit check kept 20 unaffected cells current. Structural,
+expanding prefix and overflow workloads passed. Maximum service RSS
+was 223.09 MiB across the individual workloads. All driver budgets met.

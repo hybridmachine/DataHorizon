@@ -14,6 +14,7 @@ from unittest.mock import patch
 import uuid
 
 from calculation_fixture import create_fixture, expected_value
+from datahorizon import calculation_worker
 from datahorizon.calculation_worker import CalculationWorker
 from datahorizon.calculation_store import CalculationStore
 from datahorizon.client import LocalService
@@ -29,6 +30,75 @@ def edit_first(book, source):
 
 
 class CalculationWorkerTests(unittest.TestCase):
+    def test_page_boundaries_include_stored_inputs_and_skip_cached_formulas(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"pages.dhwb", create=True)) as book,
+              patch.object(calculation_worker, "PAGE_CELLS", 3)):
+            sheet = book.sheet("Sheet1")
+            db = book.db
+            db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,?,?)", [
+                (sheet, 1, 1, "=3", "formula"), (sheet, 1, 7, "=4", "text"),
+                (sheet, 1, 8, "=5", "auto"), (sheet, 1, 10, "=6", "formula"),
+                (sheet, 64, 9, "7", "auto"), (sheet, 65, 1, "=8", "formula"),
+                (sheet, 1048576, 16384, "=9", "auto"),
+            ])
+            book.store.write([((sheet, 1, 1), 3, [])])
+            cursor = (0, 0)
+            for end, expected in (((1, 8), [(sheet, 1, 8)]),
+                                  ((65, 1), [(sheet, 1, 10), (sheet, 65, 1)]),
+                                  (None, [(sheet, 1048576, 16384)])):
+                cursor, missing = calculation_worker._missing_page(db, "main", sheet, cursor)
+                self.assertEqual((cursor, missing), (end, expected))
+                self.assertFalse(db.in_transaction)
+
+    def test_page_seek_and_filter_share_one_snapshot_during_a_direct_write(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"snapshot.dhwb", create=True)) as book,
+              closing(sqlite3.connect(book.path, isolation_level=None)) as other,
+              patch.object(calculation_worker, "PAGE_CELLS", 2)):
+            sheet = book.sheet("Sheet1")
+            db = book.db
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            insert = "INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,1,'=1','formula')"
+            db.executemany(insert, [(sheet, 1), (sheet, 3)])
+            wrote = []
+            def insert_before_filter(sql):
+                if "NOT EXISTS" in sql and not wrote:
+                    other.execute(insert, (sheet, 2))
+                    wrote.append(True)
+            db.set_trace_callback(insert_before_filter)
+            first = calculation_worker._missing_page(db, "main", sheet, (0, 0))
+            db.set_trace_callback(None)
+            self.assertTrue(wrote)
+            self.assertEqual(first, ((3, 1), [(sheet, 1, 1), (sheet, 3, 1)]))
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(calculation_worker._missing_page(db, "main", sheet, (0, 0)),
+                             ((2, 1), [(sheet, 1, 1), (sheet, 2, 1)]))
+
+    def test_clean_page_run_yields_and_obeys_priority_before_next_page(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"clean.dhwb", create=True)) as book,
+              patch.object(calculation_worker, "PAGE_CELLS", 2),
+              patch.object(calculation_worker, "CLEAN_PAGES_PER_CONNECTION", 3)):
+            sheet = book.sheet("Sheet1")
+            book.db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,1,'1','number')",
+                                [(sheet, row) for row in range(1, 9)])
+            book.db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,9,1,'=42','formula')", (sheet,))
+            def evaluate(cursor, checkpoint=lambda: None):
+                return calculation_worker.evaluate_page(book.path, None, sheet, cursor, checkpoint)
+            with patch.object(calculation_worker, "_missing_page", wraps=calculation_worker._missing_page) as page:
+                def preempt():
+                    if page.call_count:
+                        raise calculation_worker._Preempt()
+                with self.assertRaises(calculation_worker._Preempt):
+                    evaluate((0, 0), preempt)
+                self.assertEqual(page.call_count, 1)
+            cursor, batch, *_ = evaluate((0, 0))
+            self.assertEqual((cursor, batch), ((6, 1), []))
+            cursor, batch, *_ = evaluate(cursor)
+            self.assertIsNone(cursor)
+            self.assertEqual([(key, value) for key, value, _ in batch], [((sheet, 9, 1), 42)])
+
     def wait_for_result(self, path, key, expected):
         with closing(sqlite3.connect(path)) as db:
             store = CalculationStore(db, "main")

@@ -34,9 +34,16 @@ found a peak of 394.44 MiB with eight writable workbooks containing
 100,003 formulas each. Sharing sparse lookup buckets and repeated
 reference offsets [reduced the peak](evidence/calculation-compact-index-verification.txt)
 to 242.14 MiB. The read-only run used 73.47 MiB. The [scale rerun](evidence/calculation-compact-index.json)
-passed first-edit, recovery, direct-edit and overflow checks. Subsequent
-opens took longer than the first. Measure the initial background scan
-for fully cached workbooks next.
+passed first-edit, recovery, direct-edit and overflow checks.
+
+The [background scan](evidence/calculation-scan-verification.txt) now
+checks 1,024 inputs at a time in SQLite and returns only missing formula
+coordinates. It can check 16 clean pages per connection. For the seven
+additional writable workbooks, median open fell from 3.879 to 2.622 s.
+The [million-cell checks](evidence/calculation-bounded-scan.json)
+passed with a median first viewport of 9 ms and edit acknowledgements
+of 3 and 2 ms. The peak of 223.09 MiB during recovery is separate
+from the eight-workbook peak of 241.69 MiB.
 
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 

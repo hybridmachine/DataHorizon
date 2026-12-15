@@ -20,6 +20,16 @@ The service starts one thread when it opens the first handle to a workbook. It s
 
 A committed root can retire once every stale result it covered has been deleted. The stored formula input survives that deletion. Scanning inputs for missing results therefore recovers both a formula that has never been read and a chain whose recalculation was interrupted. Formula inputs with no precedents follow the same rule. The [worker regressions](../../tests/test_calculation_worker.py) exercise process death with all roots retired, process death after the first worker batch, competing managed and direct writes, Undo, row insertion, hook rollback, read-only and pre-v9 workbooks, a locked store, invalid external inputs, and close during calculation.
 
+On December 15 the background scan began seeking the final coordinate
+of each 1,024-input page and reading only missing formula coordinates
+from SQLite. The seek and filter share one read transaction. Its
+snapshot ends before formula evaluation or the next page. A connection
+can check up to 16 pages in one pass, stopping on the first page with
+work. A foreground read, edit or close can interrupt inside SQLite or
+at a page boundary. A preempted pass can repeat the clean pages. The
+worker still checks state before accepting the cursor or publishing.
+See the [scan profile](evidence/calculation-scan-verification.txt).
+
 The [capacity driver](../../tests/calculation_worker_benchmark.py) seeds the million-cell fixture with stored values, makes two edits at the top of the chain, and observes the new first and last values through an independent SQLite connection. It compares thread and spawned-process evaluation on copies of the same file with the same service-side writer. It also terminates a child immediately after its first successful publication and checks that reopening finishes the remaining chain. Each wake currently scans the sheets again to find missing results. Targeted scheduling and the client-visible changes below remain open.
 
 ### Measurements and verification, November 29
