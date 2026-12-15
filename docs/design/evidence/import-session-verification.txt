@@ -83,3 +83,24 @@ The focused desktop_tests run passed 38 cases at QT_SCALE_FACTOR=1 and 2
 (37.2 s and 34.4 s) with QT_QPA_PLATFORM=offscreen. This includes stale
 replies, interruption during preparation, upload and download cancellation,
 replacement uploads, single-sheet review and lost import receipt recovery.
+
+Workbook handle delivery and window close
+
+The original code dropped a reply after reconfiguration without ending
+the wait for Open, a read-only mode switch or Close. Closing an idle
+attached workbook sent the previous handle to the replacement endpoint.
+Repeated Close could also bypass transfer cleanup. After the first fix,
+the import menu still looked available during cleanup. The menu now
+follows the busy state and read-only mode. Export remains available on
+a read-only sheet.
+
+Both Qt scales passed 51 tests (41.6 s and 41.2 s). The delayed close
+proxy covered all four handle cases and confirmed that the replacement
+service received only its own new handle on release. The tests also
+covered switching modes twice, closing on a lost same-session reply,
+late reads and opens, editor drafts and service restart.
+
+The SDK and REST staged import ID checks passed on Python 3.14. A reused
+operation ID returned OPERATION_ID_REUSED with an unknown outcome. Lookup
+returned the original edit. The 49-cell import remained available and
+committed once under a fresh ID. This matches the admission contract.

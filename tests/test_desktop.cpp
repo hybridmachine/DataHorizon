@@ -1930,6 +1930,70 @@ private slots:
         QCOMPARE(owner.findChild<QProcess *>("ownedService")->state(),QProcess::Running);
         QVERIFY(QDir(options.recoveryDirectory).entryList({"operation-*.json"},QDir::Files).isEmpty());
     }
+    void fileActionsFollowWorkbookMode() {
+        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show();
+        const auto path=temp.filePath("modes.dhwb");
+        openFresh(window,path);
+        auto *import=window.findChild<QAction *>("importAction"); QVERIFY(import);
+        auto *exportFile=window.findChild<QAction *>("exportAction"); QVERIFY(exportFile);
+        QVERIFY(import->isEnabled()); QVERIFY(exportFile->isEnabled());
+        for(const bool readonly:{true,false}) {
+            QSignalSpy opened(&window,&MainWindow::workbookReady);
+            window.openBook(path,false,readonly);
+            QVERIFY(!import->isEnabled()); QVERIFY(!exportFile->isEnabled());
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,5000);
+            QCOMPARE(import->isEnabled(),!readonly); QVERIFY(exportFile->isEnabled());
+        }
+    }
+    void handleRequestCannotFollowSessionChange_data() {
+        QTest::addColumn<QString>("phase");
+        for(const auto *phase:{"open","change-mode","close","idle-close"})
+            QTest::newRow(phase)<<QString(phase);
+    }
+    void handleRequestCannotFollowSessionChange() {
+        QFETCH(QString,phase);
+        QTemporaryDir temp; QJsonObject service; StartupOptions local; local.automaticWorkbook=false;
+        MainWindow owner(local); observeOwnedServiceStartup(owner,service); QSignalSpy ready(&owner,&MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        DelayedCloseProxy original(service),replacement(service);
+        QVERIFY(original.listen(QHostAddress::LocalHost,0)); QVERIFY(replacement.listen(QHostAddress::LocalHost,0));
+        StartupOptions options; options.automaticWorkbook=false; options.url="http://127.0.0.1:"+QString::number(original.serverPort());
+        options.token=service["token"].toString(); options.recoveryDirectory=temp.filePath("recovery");
+        MainWindow window(options); window.show();
+        const auto path=temp.filePath("old.dhwb");
+        openFresh(window,path);
+        const auto first=window.model()->workbook();
+        auto *client=window.findChild<RestClient *>(); QVERIFY(client);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        if(phase=="open") {
+            original.holdOpen=true; window.openBook(temp.filePath("pending.dhwb"),true);
+            QTRY_VERIFY_WITH_TIMEOUT(original.openReply.socket,5000);
+        } else if(phase!="idle-close") {
+            if(phase=="change-mode") window.openBook(path,false,true);
+            else QVERIFY(!window.close());
+            QTRY_VERIFY_WITH_TIMEOUT(original.closeReply.socket,5000);
+            QCOMPARE(original.closedHandle,first);
+        }
+        client->configure("http://127.0.0.1:"+QString::number(replacement.serverPort()),options.token);
+        if(phase=="idle-close") {
+            window.close();
+            QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible() || replacement.closes,2000);
+            QCOMPARE(replacement.closes,0); QVERIFY(!window.isVisible()); return;
+        }
+        if(phase=="open") original.releaseOpen(); else original.releaseClose();
+        auto *issues=window.findChild<QPlainTextEdit *>("operationIssues");
+        QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains("session changed"),2000);
+        QVERIFY(window.isVisible()); QCOMPARE(opened.count(),0); QCOMPARE(window.model()->workbook(),first);
+        QCOMPARE(replacement.opens,0); QCOMPARE(replacement.closes,0);
+        window.openBook(temp.filePath("replacement.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,5000);
+        const auto second=window.model()->workbook(); QVERIFY(second!=first);
+        QCOMPARE(replacement.opens,1); QCOMPARE(replacement.closes,0);
+        QVERIFY(!window.close()); QTRY_VERIFY_WITH_TIMEOUT(replacement.closeReply.socket,5000);
+        QCOMPARE(replacement.closedHandle,second); QCOMPARE(replacement.closes,1);
+        replacement.releaseClose(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(),3000);
+    }
     void releasedHandleCompletionCannotCloseANewerWorkbook() {
         QTemporaryDir temp; QJsonObject service; StartupOptions ownerOptions; ownerOptions.automaticWorkbook=false;
         MainWindow owner(ownerOptions); observeOwnedServiceStartup(owner,service); QSignalSpy serviceReady(&owner,&MainWindow::serviceReady);
@@ -4958,6 +5022,7 @@ private slots:
         const auto path=downloading?"/v1/exports/"+job+"/release":"/v1/jobs/"+job+"/cancel";
         if(closing) {
             QVERIFY(!window.close());
+            QVERIFY(!window.findChild<QAction *>("importAction")->isEnabled());
             QVERIFY(!window.close()); // still draining the old transfer
         } else progress->findChild<QPushButton *>()->click();
         // Connect after the client so its reply handler has already queued the timer.

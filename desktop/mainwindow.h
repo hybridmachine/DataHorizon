@@ -311,6 +311,7 @@ private:
     void startService();
     void buildUi();
     void newBook();
+    void requestHandle(const QString &path, const QJsonObject &body, RestClient::Callback callback);
     void refresh(const QString &selectSheet = {});
     void acceptInfo(const QJsonObject &info, const QString &selectSheet = {});
     void issue(const QString &message);
@@ -562,6 +563,7 @@ private:
     bool m_busy = true, m_unknown = false, m_refreshing = false;
     int m_saveMode = 0;
     bool m_releasing = false, m_released = false;
+    quint64 m_handleGeneration = 0;
     bool m_shuttingDown = false;
     QSet<int> m_wrappedRows;
     SheetGeometry m_sheetGeometry;

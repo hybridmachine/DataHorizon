@@ -31,6 +31,11 @@ An attached-service window locks editing and new workbook/sheet commands while i
 handle is being released. Late read completions cannot unlock it, and a release
 callback cannot close a different, newly opened handle. Cleanup failure still
 permits the requested exit without treating stored work as rejected.
+If the transport session changes while Open, a mode change or final
+release is pending, the desktop stops waiting, reports the interruption
+and leaves the window open. It only sends automatic handle releases on
+the session that opened that handle. A repeated Close in a replacement
+session can exit without sending the original handle there.
 If the original sheet is unavailable, retain the input visibly as a draft and
 reject applying it to another sheet. New edits require explicitly discarding the
 unavailable-target draft first; Cancel retains it for copying.

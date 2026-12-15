@@ -251,9 +251,15 @@ replacement service. Polling, release retries and modal progress updates
 now stop when the session changes. All 38 focused Qt checks passed at
 both scales.
 
-**Next check** — Hold the final handle release during window close.
-Verify that a lost reply or transport change cannot strand the window,
-close a newer workbook or send the old handle to another service.
+[Workbook handle checks](evidence/import-session-verification.txt)
+now cover session changes during Open, switching read-only mode and
+final release. The desktop stops waiting without sending the old handle
+to the replacement service. All 51 focused checks passed at both scales.
+REST and SDK tests also confirmed that a conflicting operation ID preserves
+the original receipt and leaves the unapplied stage available.
+
+**Next check** — Change sessions during a bounded export and during
+its review. Confirm that the existing destination survives.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

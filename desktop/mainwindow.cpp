@@ -510,7 +510,6 @@ void MainWindow::showRelational(bool visible) {
     }
     if (!visible) m_relational->suspend();
     for (auto *menu : m_sheetMenus) menu->setEnabled(!visible);
-    for (auto *action : m_sheetFileActions) setEditingEnabled(action, !visible);
     if (visible) m_relational->bind(m_info);
     setBusy(m_busy);
     updateNavigatorSnapshot();
@@ -5034,6 +5033,7 @@ void MainWindow::startService() {
             setBusy(true,"Reopening workbook after service restart…");
             m_client->request("/v1/open",{{"path",path},{"readonly",m_info["readonly"]}},[this](QJsonObject info,QString error){
                 if (!error.isEmpty()) { issue(error); return; }
+                m_handleGeneration=m_client->generation();
                 if (m_pendingId.isEmpty()) acceptInfo(info);
                 else { m_info=info; reconcile(); }
             });
@@ -5086,6 +5086,20 @@ void MainWindow::newBook() {
     openBook(dir + "/untitled-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".dhwb", true);
 }
 
+void MainWindow::requestHandle(const QString &path, const QJsonObject &body, RestClient::Callback callback) {
+    // The transport drops old replies. Resolve the local wait even when the
+    // service changes before it acknowledges opening or releasing a handle.
+    auto session=std::make_shared<QMetaObject::Connection>();
+    *session=connect(m_client,&RestClient::configured,this,[session,callback]{
+        QObject::disconnect(*session);
+        callback({{"code","SERVICE_CHANGED"}},tr("The service session changed. The workbook request was not confirmed."));
+    });
+    m_client->request(path,body,[session,callback](QJsonObject result,QString error){
+        QObject::disconnect(*session);
+        callback(result,error);
+    });
+}
+
 void MainWindow::openBook(const QString &path, bool create, bool readonly,bool repair) {
     if(repair && m_refreshFailed && !m_unknown && m_pendingId.isEmpty())setBusy(false);
     if (m_busy || m_unknown) return;
@@ -5116,21 +5130,37 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         m_source->setModified(false); clearRecoveredDraft(); clearFormulaPointSession(true);
     }
     m_enterRequest={}; m_enterNavigation={};
-    if(!m_info.isEmpty() && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath() && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
+    if(!m_info.isEmpty() && m_handleGeneration==m_client->generation()
+       && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath()
+       && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
         stopCalculationStatusPolling(false);
         if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
         ++m_geometryGeneration;m_presentationDirty=false;m_headerResizeDirty=false;m_presentationFetchPending=false;
         m_hadNativePresentation=false;m_lastNativePresentation={};m_nativePresentationKeys.clear();
         m_geometryWorkbook.clear();m_geometrySheet.clear();
         m_sheetGeometry.clear();applySheetSpans();m_viewKey.clear();
-        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();if(m_commentsPanel)m_commentsPanel->clear();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
+        setBusy(true,tr("Releasing the previous workbook mode…"));
+        requestHandle(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){
+            if(!error.isEmpty()){setBusy(m_client->url().isEmpty());issue(error);return;}
+            m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();
+            m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();
+            if(m_ruleBanner)m_ruleBanner->clearBanner();
+            if(m_refreshBanner)m_refreshBanner->clearBanner();
+            if(m_commentsPanel)m_commentsPanel->clear();
+            clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});
+            updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();
+            setBusy(false);openBook(path,create,readonly,repair);
+        });
+        return;
     }
     keepDrafts.dismiss();
     setBusy(true, "Opening workbook…");
-    m_client->request("/v1/open", {{"path", path}, {"create", create}, {"readonly", readonly},{"repair",repair}}, [this](QJsonObject info, QString error) {
-        if (!error.isEmpty()) { m_workspace->keepDrafts(); setBusy(false, "Open failed"); issue(error); return; }
+    requestHandle("/v1/open", {{"path", path}, {"create", create}, {"readonly", readonly},{"repair",repair}}, [this](QJsonObject info, QString error) {
+        if (!error.isEmpty()) { m_workspace->keepDrafts(); setBusy(m_client->url().isEmpty(), "Open failed"); issue(error); return; }
         m_workspace->commitDiscard();
-        if (!m_info.isEmpty()) m_client->request(base()+"/close",{},[](QJsonObject,QString){});
+        if (!m_info.isEmpty() && m_handleGeneration==m_client->generation())
+            m_client->request(base()+"/close",{},[](QJsonObject,QString){});
+        m_handleGeneration=m_client->generation();
         m_listSpec = {}; acceptInfo(info);
     });
 }
@@ -5997,12 +6027,16 @@ void MainWindow::restartService() {
 void MainWindow::setBusy(bool busy, const QString &message) {
     busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_mergeDiscardReview || m_largeStructurePending;
     if(busy){finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(false);cancelExternalReferencePick();cancelFormatPainter();cancelChartPick();}
-    m_busy = busy || m_releasing;
+    m_busy = busy || m_releasing || m_largeClosing;
     if(m_busy){clearFindResults();++m_navigationGeneration;m_navigationExtending=false;}
     for(auto *action:m_navigationActions)action->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected());
     m_model->setBusy(m_busy); m_toolbar->setEnabled(!m_busy && !m_relationalActive); m_tabs->setEnabled(!m_busy);
     const bool hasBook = !m_info.isEmpty();
     const bool readOnly = hasBook && m_info.value("readonly").toBool();
+    for (auto *action : m_sheetFileActions) {
+        const bool allowed = !readOnly || action->objectName()=="exportAction";
+        setEditingEnabled(action, hasBook && allowed && !m_busy && !m_unknown && !m_relationalActive);
+    }
     if (auto *action=findChild<QAction*>("conditionalFormatsAction"))
         action->setEnabled(hasBook && !m_busy && !m_unknown && !m_relationalActive && !m_model->projected());
     for (const auto *key : {"dataValidationAction", "circleInvalidDataAction", "clearValidationCirclesAction"}) {
@@ -7903,6 +7937,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             QObject::disconnect(*session);
             QTimer::singleShot(0,this,[this,generation]{
                 m_largeClosing=false;
+                if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
                 if(m_client->generation()!=generation) {
                     issue(tr("The service session changed during transfer cleanup. The window remains open."));
                     return;
@@ -7932,14 +7967,19 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         }
         m_source->setModified(false); clearRecoveredDraft(); clearFormulaPointSession(true);
     }
-    if (!m_options.url.isEmpty() && !m_info.isEmpty() && !m_released) {
-        const auto workbook=m_info["id"].toString(), service=m_client->url();
+    if (!m_options.url.isEmpty() && !m_info.isEmpty() && !m_released && m_handleGeneration==m_client->generation()) {
+        const auto workbook=m_info["id"].toString();
         stopCalculationStatusPolling(false);
         m_releasing=true; setBusy(true,"Closing workbook…"); event->ignore();
-        m_client->request(base()+"/close",{},[this,workbook,service](QJsonObject,QString){
+        requestHandle(base()+"/close",{},[this,workbook](QJsonObject result,QString error){
             if (!m_releasing) { m_workspace->keepDrafts(); return; }
             m_releasing=false;
-            if (m_info["id"].toString()!=workbook || m_client->url()!=service) { m_workspace->keepDrafts(); setBusy(false,"Current workbook remains open"); return; }
+            if (m_info["id"].toString()!=workbook || result["code"]=="SERVICE_CHANGED") {
+                m_workspace->keepDrafts();
+                setBusy(m_client->url().isEmpty(),"Current workbook remains open");
+                if(!error.isEmpty()) issue(error);
+                return;
+            }
             m_released=true; close();
         });
         return;
