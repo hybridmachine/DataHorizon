@@ -1,0 +1,20 @@
+DataHorizon · Excel fidelity 8c · Local verification · December 15, 2026
+macOS 26.6.2 arm64, Python 3.14.10. Use PYTHONPATH=service:tests and
+NO_PROXY=127.0.0.1,localhost. Tests use a local service with temporary
+workbooks and generated inputs. No vendor application has been run.
+
+Initial corpus measurement
+
+  python3.14 tests/formula_scorecard.py
+  python3.14 -m unittest test_formula_scorecard
+
+The first instrumentation run raised FormulaError while constructing
+the parser for the external workbook reference. The driver now catches
+unsupported syntax during both construction and parsing for the function
+inventory. It retains the managed outcome for that position. The six
+original tests passed in 1.688 s. After adding 1900 and 1904 date-cache
+comparison, all seven passed in 1.655 s. Byte-for-byte regeneration,
+repeat limits, shared followers, array extent counting, missing and
+converted results, typed caches, error matches and both cohorts were
+checked. Both modes evaluated 57 of 59 positions and matched 39 of 40
+comparable caches. See the execution record for the two exceptions.

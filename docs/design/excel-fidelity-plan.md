@@ -653,7 +653,7 @@ Runs as stages alongside the others.
   spill, `#SPILL!`, and the implicit-intersection operator. This changes the
   calculation model (one formula producing many cells) and gets its own
   design note before planning.
-- **8c. Function catalogue.** Stages of roughly ten functions, as in the
+- **[8c. Function catalogue](excel-fidelity-increment-8c-plan.md).** Stages of roughly ten functions, as in the
   existing formula batches, chosen by how often they appear as "unevaluable"
   in the corpus scorecard. The first stages are expected to cover VLOOKUP,
   HLOOKUP, SUMPRODUCT, COUNTBLANK, AVERAGEIF(S), MAXIFS/MINIFS, TEXT, VALUE,
