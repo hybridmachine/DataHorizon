@@ -496,12 +496,16 @@ Wrap/borders are native styles; sizing, hiding and freezing use local view state
 as described below.
 
 Lists are explicit presentation projections over source row coordinates, capped
-by the 10,000-cell ordinary scope. Sorting is stable with source row as tie-break;
-up to eight keys and eight AND filters are accepted by REST and the GUI
-[criteria editor](editing-lists-next-ten.md#expanded-criteria-editor). Type order is blank, number, text, boolean; text comparison is
-case-sensitive. A list header is explicit. Filter edits can remove a record from
-the view; Clear restores the source sheet. Range operations on projections are
-blocked. Portable native list definitions and a stable record-ID schema are later work.
+by the 10,000-cell ordinary scope. The [criteria editor](editing-lists-next-ten.md#expanded-criteria-editor)
+and [read jobs](m3-m5-next-ten.md) allow eight keys and eight AND filters.
+Ordinary list evaluation supports up to 64 filters and eight keys.
+Ascending order groups numbers, dates and datetimes, times, case-sensitive
+Text, Booleans, stored errors by code, then blanks and NULL. Empty Text
+stays in the Text group. Descending reverses the key order. Equal rows
+retain source order. A formula failure in any sort key of a matching row
+blocks the result, even for a single match. A list header is explicit.
+Filter edits can remove a record from the view. Clear restores the source
+sheet. Declared lists support reviewed bulk edits by stable record ID.
 Saving an edited cell keeps its source row and column selected through resorting
 while that row remains visible. If a filter removes it, select the first
 remaining row. Invalid non-object filter/sort criteria return a validation error.

@@ -15,12 +15,14 @@ import time
 import uuid
 
 from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
-from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline
+from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline,list_sort_key
 from .styles import sheet_styles_index
 from .formula import FormulaError
-from .temporal import Temporal,temporal_key,utc_clock
+from .temporal import Temporal,utc_clock
 from .csv_import import preview_csv,ENCODINGS,COLUMN_TYPES
 from .conversion import PROFILES
+
+MAX_RESULT_BYTES = 64 * 1024 * 1024
 
 JOURNAL='''CREATE TABLE meta(singleton INTEGER PRIMARY KEY,payload TEXT NOT NULL);
 CREATE TABLE cells(seq INTEGER PRIMARY KEY,row INTEGER,col INTEGER,payload TEXT NOT NULL,UNIQUE(row,col));
@@ -319,15 +321,14 @@ class OperationJobs:
                 return source.calculator(seconds=2,clock=clock,transactional=True)
             def add(payload,values=()):
                 nonlocal size,matches
-                text=encoded(payload);size+=len(text.encode());require(size<=64*1024*1024,'LIMIT','Read spool exceeds 64 MiB')
+                text=encoded(payload);size+=len(text.encode())
                 columns=[]
                 for value in values:
-                    if value is None:pair=(0,0)
-                    elif type(value) in (int,float):pair=(1,value)
-                    elif isinstance(value,Temporal):family,number=temporal_key(value);pair=(2 if family=='calendar' else 3,number)
-                    elif type(value) is str:pair=(4,value)
-                    else:pair=(5,int(value))
-                    columns.extend(pair)
+                    rank, scalar = list_sort_key(value)
+                    # Include the hidden ordering fields in the logical spool budget.
+                    size += 1 + (len(scalar.encode()) if isinstance(scalar, str) else 8)
+                    columns.extend((rank, scalar))
+                require(size<=MAX_RESULT_BYTES,'LIMIT','Read spool exceeds 64 MiB')
                 columns.extend([None]*(16-len(columns)));db.execute('INSERT INTO results VALUES('+','.join('?' for _ in range(18))+')',(matches,text,*columns));matches+=1
             if meta['action']=='find':
                 calc=make_calc()
@@ -370,6 +371,9 @@ class OperationJobs:
                             meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
                     _emit_spills_before(None)
             else:
+                from .geometry import check_list_sort
+                # Validate the entire projection before chunking away the sort keys.
+                check_list_sort(source.db, meta['sheet'], r1, c1, r2, c2, options.get('header', False), keys)
                 first=r1+int(options.get('header',False));stride=max(1,1000//(c2-c1+1))
                 shared_calc=make_calc() if use_main_store else None
                 for start in range(first,r2+1,stride):
@@ -382,7 +386,9 @@ class OperationJobs:
                     scope={**options,'r1':start,'r2':min(start+stride-1,r2),'header':False,'sort':[]}
                     with sql_deadline(source.db,deadline,cancel_event=cancel):
                         result=source._list_rows(meta['sheet'],scope,calc,deadline)
-                    for row in result['rows']:add(dict(row=row),[calc.cell(meta['sheet'],row,key['col']) for key in keys])
+                        for row in result['rows']:
+                            self.checkpoint(cancel, deadline)
+                            add(dict(row=row), (source._list_value(meta['sheet'], row, key['col'], calc) for key in keys))
                     processed+=scope['r2']-start+1;meta.update(processed=processed,matches=matches);self.save(db,meta);db.commit()
             order=','.join('k'+str(index)+suffix+(' DESC' if key.get('descending',False) else ' ASC') for index,key in enumerate(keys) for suffix in ('r','v'))
             if order:

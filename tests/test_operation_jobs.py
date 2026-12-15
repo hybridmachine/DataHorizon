@@ -171,6 +171,89 @@ class OperationJobTests(unittest.TestCase):
         stale=self.jobs.view(job['job_id']);self.assertEqual(stale['status'],'stale');self.assertNotIn('results',stale);self.jobs.release(job['job_id'])
         job=self.create(action='find',r2=11000,needle='10999');job=self.terminal(self.start(job));self.assertEqual(job['results'],[dict(row=2,col=1,text='10999')])
 
+    def test_sorted_pages_match_ordinary_list_for_mixed_types_filters_and_stable_ties(self):
+        values = [
+            ("", "null"), ("#N/A", "error"), ("TRUE", "boolean"), ("str", "text"),
+            ("12:30:00", "time"), ("2026-01-02", "date"), ("3", "number"),
+            ("", "text"), ("2026-01-02T00:00:00", "datetime"), ("#DIV/0!", "error"),
+            ("=6/2", "formula"), ("FALSE", "boolean"), None,
+        ]
+        cells = [dict(row=1, col=1, source="Value")]
+        for row in range(2, 1102):
+            item = values[(row-2) % len(values)]
+            if item:
+                cells.append(dict(row=row, col=1, source=item[0], kind=item[1]))
+            cells.append(dict(row=row, col=2, source=str(row % 5)))
+        self.book.mutate(dict(action="edit", operation_id="mixed", expected_state=self.book.state(), cells=cells))
+        before = self.book.state()
+        for descending in (False, True):
+            args = dict(r2=1101, c2=2, header=True, filters=[dict(col=2, op=">", value=0)],
+                        sort=[dict(col=1, descending=descending), dict(col=2, descending=not descending)])
+            expected = self.book.list_view("Sheet1", args)["rows"][1:]
+            job = self.terminal(self.start(self.create(action="list", **args)))
+            self.assertEqual(job["status"], "completed", job.get("error"))
+            self.assertEqual(job["matches"], len(expected))
+            rows = []
+            for offset in range(0, len(expected), 127):
+                page = self.jobs.view(job["job_id"], offset, 127)
+                rows.extend(item["row"] for item in page["results"])
+                self.assertEqual(page["has_more"], len(rows) < len(expected))
+            self.assertEqual(rows, expected)
+            self.assertEqual(self.book.state(), before)
+            self.settled(job["job_id"])
+            self.jobs.release(job["job_id"])
+
+    def test_blank_error_and_empty_text_order_is_explicit(self):
+        self.book.mutate(dict(action="edit", operation_id="sort-types", expected_state=self.book.state(), cells=[
+            dict(row=1, col=1, source="", kind="null"), dict(row=2, col=1, source="", kind="text"),
+            dict(row=3, col=1, source="TRUE"), dict(row=4, col=1, source="#N/A", kind="error"),
+            dict(row=5, col=1, source="4"), dict(row=6, col=1, source="09:00:00", kind="time"),
+            dict(row=7, col=1, source="2026-01-01", kind="date")]))
+        for descending, expected in [(False, [5, 7, 6, 2, 3, 4, 1, 8]), (True, [1, 8, 4, 3, 2, 6, 7, 5])]:
+            args = dict(r2=8, sort=[dict(col=1, descending=descending)])
+            self.assertEqual(self.book.list_view("Sheet1", args)["rows"], expected)
+            job = self.terminal(self.start(self.create(action="list", **args)))
+            self.assertEqual(job["status"], "completed", job.get("error"))
+            self.assertEqual([item["row"] for item in job["results"]], expected)
+            self.settled(job["job_id"])
+
+    def test_sort_checks_merged_rows_across_batches_before_publishing(self):
+        self.book.mutate(dict(action="merge_cells", operation_id="merge", expected_state=self.book.state(),
+                              r1=501, c1=2, r2=502, c2=2))
+        args = dict(r2=1001, c2=2, header=True, sort=[dict(col=1)])
+        with self.assertRaises(EngineError) as error:
+            self.book.list_view("Sheet1", args)
+        self.assertEqual(error.exception.body["code"], "MERGE_IN_SORT")
+        job = self.terminal(self.start(self.create(action="list", **args)))
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["error"]["code"], "MERGE_IN_SORT")
+        self.assertNotIn("results", job)
+
+    def test_formula_error_is_not_a_literal_sort_key(self):
+        self.book.mutate(dict(action="edit", operation_id="divide", expected_state=self.book.state(),
+                              cells=[dict(row=1, col=1, source="=1/0"), dict(row=1, col=2, source="5")]))
+        for options in (dict(r2=2, sort=[dict(col=1)]), dict(r2=1, sort=[dict(col=1)]),
+                        dict(r2=2, sort=[dict(col=2), dict(col=1)])):
+            with self.subTest(options=options):
+                args = dict(c2=2, **options)
+                with self.assertRaises(EngineError) as error:
+                    self.book.list_view("Sheet1", args)
+                self.assertEqual(error.exception.body["code"], "CALCULATION_ERROR")
+                job = self.terminal(self.start(self.create(action="list", **args)))
+                self.assertEqual(job["status"], "failed")
+                self.assertEqual(job["error"]["code"], "CALCULATION_ERROR")
+                self.assertNotIn("results", job)
+                self.settled(job["job_id"])
+
+    def test_spool_budget_counts_sort_text_even_when_pages_only_return_row_numbers(self):
+        self.book.mutate(dict(action="edit", operation_id="text", expected_state=self.book.state(),
+                              cells=[dict(row=r, col=1, source="é" * 64) for r in range(1, 4)]))
+        with patch("datahorizon.operation_jobs.MAX_RESULT_BYTES", 300):
+            job = self.terminal(self.start(self.create(action="list", r2=3, sort=[dict(col=1)])))
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["error"]["code"], "LIMIT")
+        self.assertNotIn("results", job)
+
     def test_rest_cancellation_does_not_wait_for_writer_lock(self):
         with Service() as server:
             info=server.dispatch('POST','/v1/open',dict(path=str(Path(self.temp.name)/'cancel.dhwb'),create=True));engine=server.workbooks[info['id']];jobs=engine.operation_jobs();base='/v1/workbooks/'+info['id']+'/operation-jobs'
@@ -226,6 +309,31 @@ class OperationJobTests(unittest.TestCase):
                     book._refresh_receipt=dict(operation_id=book.pending_operation,outcome='committed')
                     with self.assertRaises(MetadataRefreshError):book.operation_job('retained-job','start')
             finally:book.pending_operation=None;book._refresh_receipt=None
+
+    def test_cli_start_and_sdk_paging_follow_the_managed_list_order(self):
+        path = Path(self.temp.name) / "mixed-list.dhwb"
+        with LocalService() as client, client.open(path, create=True) as book:
+            book.apply("edit", cells=[dict(row=1, col=1, source="Value"), dict(row=2, col=1, source="7"),
+                                      dict(row=3, col=1, source="#N/A", kind="error"),
+                                      dict(row=4, col=1, source="2"), dict(row=6, col=1, source="TRUE")])
+            args = dict(header=True, r2=6, c2=1, sort=[dict(col=1)])
+            rows = client.request(book.base + "/list", args)["rows"]
+            self.assertEqual(rows, [1, 4, 2, 6, 3, 5])
+            self.assertEqual(book.list_values(**args)["source_rows"], rows)
+            job = book.create_job("list", **args)
+            command = [sys.executable, "-m", "datahorizon.cli", "--url", client.url, str(path),
+                       "job", "start", "--job-id", job["job_id"]]
+            output = subprocess.run(command, input=json.dumps(dict(plan_digest=job["plan_digest"])),
+                                    capture_output=True, text=True, env={**os.environ, "DATAHORIZON_TOKEN": client.token},
+                                    timeout=15)
+            self.assertEqual(output.returncode, 0, output.stderr)
+            result = json.loads(output.stdout)
+            self.assertEqual(result["status"], "completed", result.get("error"))
+            self.assertEqual([item["row"] for item in result["results"]], rows[1:])
+            page = book.operation_job(job["job_id"], offset=2, limit=2)
+            self.assertEqual([item["row"] for item in page["results"]], [6, 3])
+            book.set(2, 1, "8")
+            self.assertEqual(book.operation_job(job["job_id"])["status"], "stale")
 
     def test_rest_sdk_cli_disk_staging_and_review(self):
         with LocalService() as client,client.open(Path(self.temp.name)/'rest.dhwb',create=True) as book:

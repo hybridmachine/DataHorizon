@@ -42,3 +42,65 @@ Python 3.14.10, full service discovery through staging and structural
 names, before the M5 list changes. 3,063 tests in 683.517 seconds,
 44 skips, no failures. The 200,000-cell timing and memory gate passed.
 python3.14 -m unittest discover -s tests -v
+
+List sorting and declared records
+
+With a header, 7, a blank, 2, NULL and TRUE, the old view returned source
+rows 1,4,2,6,3,5. The job returned 3,5,4,2,6. A stored #N/A caused JOB_FAILED.
+A merge spanning multiple rows blocked the ordinary view but passed the job.
+A failing secondary key on distinct primary values escaped the ordinary
+sort. Six REST checks for a failed formula in record sort and filter criteria
+returned INTERNAL_ERROR. The managed paths now return CALCULATION_ERROR
+with the formula error. Stored literal errors still sort as data.
+
+Tests compare both directions on a filtered 1,100-row scope across batches
+and 127-row pages. They cover secondary keys, empty Text, blank and NULL,
+date/datetime ties, times, formula numbers, literal errors, multi-row merges,
+a lowered logical spool cap with multibyte text, CLI start, SDK paging and
+stale results. Headers are excluded from read job pages.
+
+A separate probe seeded a v13 workbook with 50,000 rows × 2 columns.
+A first direct seed into an older format correctly failed version validation.
+The corrected case activated error support by managed edit before seeding.
+Column A cycled number/date/time/Text/Boolean/error/NULL. B was row mod 19.
+Filtering B > 2 and sorting by A ascending then B descending matched the
+independent row-number oracle on all 42,105 results. State was unchanged.
+Completion took 3.709 seconds and reading all pages brought the elapsed time
+to 3.945 seconds, 61.234 MiB process peak RSS. Single local observation.
+
+Filtered formula exports
+
+With B2:B4 = 2,1,4, filtering out row 3 left =LAMBDA(x,x*2)(B3)
+unchanged in C2, pointing to the old B4 and yielding 8 instead of 2.
+The same problem affected the LAMBDA body, unions and dynamic references.
+A valid B4 argument was rejected. The first three regression cases had
+13 failures and three errors across their subtests before the fix.
+
+With C2 = SEQUENCE(3), rows 2 and 4 contained 1 and 3. Both formula
+writers emitted the anchor alone despite the missing middle record.
+The new spill tests initially failed in nine cases. Formula mode now
+rejects split or reordered spills and allows intact translations.
+Values mode keeps 1 and 3. SDK tests cover horizontal spills, filtering
+and nested references with the service worker running.
+
+Python 3.12.16 openpyxl read the exported C2 formulas as
+=_xlfn.LAMBDA(_xlpm.x,_xlpm.x+$B$3)(B3)
+=SUM((B2,B3))
+=SUM(B3:B3 B3:B3)
+Values exports of INDIRECT("B3"), OFFSET(B2,1,0) and the original
+LAMBDA yielded 1, 1 and 2 with openpyxl and direct ODS content.xml
+inspection. odfpy was unavailable. No Excel or Calc execution.
+
+Python 3.14.10, 360 tests in 30.275 seconds, seven skips, no failures.
+python3.14 -m unittest test_operation_jobs test_job_openapi test_list_values test_list_export test_record_identity test_temporal test_error_literals test_sheet_tables test_engine test_calculation_consumers test_find_pages test_m3_m5_contracts test_geometry_engine \
+  test_record_operations test_xlsx_lexical test_formula_admission test_name_transforms test_name_export test_formula_reach_interchange test_fixed_array_edits test_export_unevaluable formulas.test_array_runtime formulas.test_lambda_pivot test_attachments_interchange test_docs_build
+
+Qt offscreen, scale 1 and 1.5, seven passes each including init/cleanup.
+build/desktop_tests listSaveRetainsItsSourceCellAfterResorting \
+  declaredRecordClearUsesVisibleIdsAndRetainsFilteredOutInputs \
+  temporalFilterDialogRetainsExplicitKind \
+  namedListViewsPersistReopenReviewAndReevaluateCurrentInputsReadOnly \
+  operationJobReviewStagesBeforeWritingAndReportsCommittedBatches
+
+The separate tests/qualify_m3_m5.py capacity check stopped at line 52
+because it still read the removed Workbook.dependencies cache.

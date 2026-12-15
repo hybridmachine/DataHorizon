@@ -37,6 +37,12 @@ AutoFilter ranges and their filter criteria (from an imported file, or set with 
 
 For example, to show only rows whose Quantity (column B) is greater than 2, add a filter with **Source column (A=1)** `2`, **Comparison** `>`, **Value type** **Number**, and **Value** `2`.
 
+An **ascending** sort puts numbers first, followed by dates and datetimes,
+times, text, Boolean values, stored error codes, then blanks and NULL.
+Empty text sorts with text. **Descending** reverses that order. Rows tied
+on every key keep their original order. If a formula fails in a sort column
+on a matching row, fix it before sorting.
+
 How filters match:
 
 - All filters must match (AND). With no sort keys, rows keep their original order.
@@ -80,6 +86,13 @@ For lists on a sheet that you want to treat as records:
 
 - **Data → Declare selected list records…** declares the selected rectangle as a named record list.
 - **Data → Work with declared records…** lets you inspect, copy values from, and export a declared list.
+
+When you export formulas, DataHorizon adjusts references to the new row
+and column positions. If a formula needs a filtered-out record, a reordered
+range, or a reference built with `INDIRECT` or `OFFSET`, export **values**
+to keep the current results. A spilled formula also needs its entire output
+in the same order. To keep formulas that use the original layout, export
+the whole workbook.
 
 > [!TIP]
 > If your list needs typed columns, `unique` or `required` constraints, relationships between tables, or SQL queries, convert it to a structured table with **Data → Create table from selection…** (see [Structured Tables & Records](../relational/structured-tables.html)).

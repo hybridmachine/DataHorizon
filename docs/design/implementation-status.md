@@ -59,6 +59,21 @@ memory gates are unchanged. Python 3.12 passed 83 focused tests.
 Full Python 3.14 discovery through this change ran 3,063 tests with
 44 skips and no failures, including the staging check.
 
+Ordinary lists and paged read jobs share [sorting rules](m3-m5-next-ten.md).
+The 100,000-cell mixed-type job matched all 42,105 expected rows. Stored
+errors sort by code. Formula failures in criteria now return a calculation
+error across record reads, copies and exports. Hidden keys count toward
+the job's 64 MiB logical spool budget.
+
+Filtered record exports now remap nested references and refuse excluded
+targets, dynamic references and partial spills in formula mode. The
+[original example](evidence/staging-sort-verification.txt) would have
+returned 8 instead of 2. Values mode preserves 2. Focused checks ran
+360 tests with seven skips and five Qt flows at two offscreen scales.
+
+**Next check** — Replace the obsolete dependency cache probe in
+`tests/qualify_m3_m5.py` and rerun the large M5 qualification.
+
 ## M3 XLSX formula transfer, December 15, 2026
 
 Both XLSX readers and writers now translate [LET and LAMBDA parameters](compatibility-v0.md#let-and-lambda-in-xlsx)

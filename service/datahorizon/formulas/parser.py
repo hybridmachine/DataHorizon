@@ -95,8 +95,8 @@ def _is_unquoted_3d_cell_prefix(
     return None
 
 
-def scoped_identifiers(tree, *, xlsx=False):
-    """Yield name and call nodes with the visible LET/LAMBDA identifiers.
+def scoped_nodes(tree, *, xlsx=False):
+    """Yield every node with the visible LET/LAMBDA identifiers.
 
     Include each declaration in its own scope, but visit its initializer
     before binding it. Postfix call arguments belong to the outer scope.
@@ -105,8 +105,7 @@ def scoped_identifiers(tree, *, xlsx=False):
     while pending:
         node, env = pending.pop()
         kind = node[0]
-        if kind in ("name", "call"):
-            yield node, env
+        yield node, env
         if kind == "call":
             fn, args = node[1:]
             binder = fn.removeprefix("_XLFN.") if xlsx else fn
@@ -132,6 +131,13 @@ def scoped_identifiers(tree, *, xlsx=False):
                 pending.append((node[1], env))
         elif kind == "array":
             pending.extend((child, env) for row in node[1] for child in row)
+
+
+def scoped_identifiers(tree, *, xlsx=False):
+    """Yield just the identifiers from the lexical traversal."""
+    for node, env in scoped_nodes(tree, xlsx=xlsx):
+        if node[0] in ("name", "call"):
+            yield node, env
 
 
 def _is_callable_node(node) -> bool:

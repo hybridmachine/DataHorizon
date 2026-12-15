@@ -4,7 +4,6 @@
 import copy
 import csv
 from contextlib import contextmanager
-from functools import cmp_to_key
 import hashlib
 import io
 import json
@@ -139,6 +138,22 @@ class _LiteralError:
 
     def __init__(self, code: str):
         self.code = code
+
+
+def list_sort_key(value):
+    """Comparable in both Python and the two SQLite columns per job sort key."""
+    if isinstance(value, Temporal):
+        family, micros = temporal_key(value)
+        return (2 if family == "calendar" else 3), micros
+    if isinstance(value, _LiteralError):
+        return 6, value.code
+    if value is None:
+        return 7, ""
+    if type(value) in (int, float):
+        return 1, value
+    if isinstance(value, str):
+        return 4, value
+    return 5, int(value)
 
 
 def _node_may_spill(node, spill_names: frozenset[str] | None = None) -> bool:
@@ -4905,6 +4920,16 @@ class Workbook(CellReader):
         # Check in Python before addition: SQLite promotes integer overflow to REAL.
         return position+1
 
+    def _list_value(self, sheet, row, col, calc):
+        # A stored error is sortable data. A failed calculation blocks a list.
+        raw = self.raw(sheet, row, col)
+        if raw is not None and raw.get("kind") == "error":
+            return _LiteralError(raw["source"].upper())
+        try:
+            return calc.cell(sheet, row, col)
+        except FormulaError as error:
+            raise EngineError("CALCULATION_ERROR", f"List evaluation blocked: {error}") from error
+
     def _list_rows(self, sheet, args, calc, deadline):
         r1, c1, r2, c2 = rectangle(args)
         criteria, keys = args.get("filters", []), args.get("sort", [])
@@ -4932,12 +4957,10 @@ class Workbook(CellReader):
         def value(row, col):
             nonlocal cache_bytes
             if (row, col) not in cache:
-                raw_cell = self.raw(sheet, row, col)
-                if raw_cell is not None and raw_cell.get("kind") == "error":
-                    scalar = _LiteralError(raw_cell["source"].upper())
+                scalar = self._list_value(sheet, row, col, calc)
+                if isinstance(scalar, _LiteralError):
                     cache_bytes += len(scalar.code.encode()) + 16
                 else:
-                    scalar = calc.cell(sheet, row, col)
                     cache_bytes += len(encoded(scalar).encode())
                 require(cache_bytes<=4*1024*1024,"READ_LIMIT","List criteria values exceed 4 MiB")
                 cache[row, col] = scalar
@@ -4970,25 +4993,15 @@ class Workbook(CellReader):
             if all(accepts(row, criterion) for criterion in criteria):
                 rows.append(row)
 
-        def sort_value(value):
-            if isinstance(value, Temporal):
-                return 2, temporal_key(value)
-            if isinstance(value, _LiteralError):
-                return 5, value.code
-            rank = 6 if value is None else 1 if type(value) in (int, float) else 3 if isinstance(value, str) else 4
-            return rank, "" if value is None else value
+        # Stable passes keep source order for ties, even for descending keys.
+        # Evaluate every requested key on each matching row, as a read job does.
+        for key in reversed(keys):
+            def row_key(row):
+                require(time.monotonic() <= deadline, "TIMEOUT", "List evaluation exceeded its time budget")
+                return list_sort_key(value(row, key["col"]))
 
-        def compare(left, right):
-            require(time.monotonic()<=deadline,"TIMEOUT","List evaluation exceeded its time budget")
-            for key in keys:
-                a, b = sort_value(value(left, key["col"])), sort_value(value(right, key["col"]))
-                comparison = (a > b) - (a < b)
-                if comparison:
-                    return -comparison if key.get("descending") else comparison
-            return left-right
-
-        if keys:
-            rows.sort(key=cmp_to_key(compare))
+            rows.sort(key=row_key, reverse=key.get("descending", False))
+            require(time.monotonic() <= deadline, "TIMEOUT", "List evaluation exceeded its time budget")
         count = len(rows)
         if args.get("header"):
             rows.insert(0, r1)
