@@ -1,0 +1,52 @@
+M6 HTTP limits and workbook transfers in the explorer
+December 15, 2026. macOS arm64. Local development checks only.
+
+Base ed5d72d. Real sockets, temporary service and private staging.
+A decimal length of 5,000 nines gave 400 INVALID_ARGUMENT and exposed
+the interpreter's integer conversion limit. A valid length after
+5,000 leading zeros also failed. Several ambiguous JSON requests waited
+for a body. Two release requests returned 405 without Allow. Other
+wrong transfer methods returned 404 or waited for a body.
+The first fixture also mistook the private staging marker for a newly
+created file. It now compares the directory before and after requests.
+
+The three new HTTP tests cover both request types without sending
+rejected bodies, all eight wrong combinations of GET, POST and PUT on
+the four transfer paths, valid leading zeros, schema references, no
+dispatch and no files created. The transport still uses the standard
+library's aggregate header limit. No external listener was used.
+
+The unmodified validator requirements from tests/requirements-openapi.txt
+were installed into an isolated temporary directory. The initial run of
+33 tests reported two errors in the OpenAPI 3.0.3 document. SheetTable
+and SheetTableSaveOperation used a null type unsupported by the schema
+dialect. Both now reference a nullable SheetTableStyle. A separate test
+covers clearing a style, applying stripes and refusing malformed styles.
+With the fix, 34 focused contract checks passed including whole document
+validation, XLSX and ODS examples, names, bindings, automation,
+attachments, validation and calculation. The validators remain optional.
+
+The original explorer could send text using PUT. The file input now
+sends a File directly. The browser test checks the exact digest at
+upload, preparation of each fixture, managed import and export,
+downloaded bytes against the export receipt and clearing the save
+link after a 404. Browser verification compares the digest in the test.
+In interactive use the person compares it to the job result. The browser
+buffers the download. The SDK and CLI still stream to disk.
+
+Integrated browser run on macOS. Node 26.13.1, Playwright 1.62.1 and
+headless Chromium 159.0.8154.59. All 98 resources selected, no script
+errors. The upload controls fit at 390 CSS pixels. XLSX and ODS each
+prepared and imported 49 cells. The 6,122 and 2,149 uploaded bytes
+matched their respective fixture digests. The 3,034 and 1,594 downloaded
+bytes matched the new exports' sizes and digests. Browser checks on
+other platforms and with other rendering engines remain open.
+
+The three socket cases passed again on Python 3.14 with JSON and binary
+Content-Type headers. Python 3.12 passed all 26 tests in test_http_limits,
+test_upload and test_import_target in 2.578 s.
+Python 3.14 with the pinned validators ran 126 checks in 85.048 s
+with 10 skips and no failures. Modules were test_http_limits, test_upload,
+test_automation_openapi, test_job_openapi, test_service, test_import_target,
+test_docs_build, test_docs_examples, test_admission_outcomes and
+test_interchange_attached.

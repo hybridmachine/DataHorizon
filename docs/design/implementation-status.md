@@ -191,8 +191,22 @@ without removing the edit. Python 3.14 ran 121 checks and Python 3.12
 ran 109, each with four skips. Qt passed 29 checks per scale. Both
 offscreen macOS preview smoke modes passed.
 
-**Next check** — Verify oversized HTTP lengths, transfer methods and
-the interactive upload example in the fidelity plan.
+Through `ed5d72d`, Python 3.14 discovery ran 3,146 tests with 44
+skips and no failures. The other 15 CTest targets passed, including
+693 Qt checks.
+
+The [HTTP checks](evidence/import-http-verification.txt) now cover
+oversized lengths and wrong transfer methods. The local API explorer
+can upload binary files and save exports. The headless Chromium check
+selected all 98 resources and verified both formats by digest. The
+project's optional validators identified two invalid references to
+a null type in the table style schemas. The OpenAPI 3.0.3 document
+and 34 focused contract checks now pass.
+
+**Next check** — A report with 199 detailed entries followed by
+three conversions, four unevaluable formulas and at least 65,536
+omissions reported exactly 65,543 omissions. Preserve severity and
+lower bounds through overflow, merging and display.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

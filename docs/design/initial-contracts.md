@@ -312,6 +312,16 @@ the standard parser). Responses have a five-second socket-write timeout.
 These bounds do not qualify the development server for production or remote
 binding. See [admission evidence](qualification-next-five.md#http-admission).
 
+JSON POST and binary PUT require one decimal `Content-Length` and
+no `Transfer-Encoding`. Missing, multiple and nondecimal lengths
+return HTTP 411 `LENGTH_REQUIRED`. Zero and oversized lengths return
+413 `REQUEST_LIMIT`. The limit is 4 MiB for JSON and 48 MiB for file
+uploads. The server checks significant digits before conversion or
+a body read. The aggregate header limit still applies. For authenticated
+GET, POST and PUT requests to a valid transfer path, using the wrong
+method returns 405 `METHOD_NOT_ALLOWED` with the correct method in
+`Allow`. Uploads use PUT, downloads use GET and both releases use POST.
+
 Connection teardown half-closes the response, then discards at most 64 KiB of
 unread request bytes for at most 100 ms before closing. This bounded grace helps
 deliver error responses on Windows without parsing or admitting rejected input.

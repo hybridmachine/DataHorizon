@@ -10,6 +10,18 @@ except ImportError:OAS30Validator=None
 
 @unittest.skipIf(OAS30Validator is None,'Optional build-only OpenAPI validators unavailable')
 class AutomationOpenApiTests(unittest.TestCase):
+    def test_sheet_table_style_can_be_set_or_cleared(self):
+        document=openapi()
+        schemas=document['components']['schemas']
+        operation=schemas['SheetTableSaveOperation']
+        validator=OAS30Validator({**operation,'components':document['components']})
+        for style in (None, {'name':'TableStyleMedium2','show_row_stripes':True}):
+            validator.validate({**operation['example'],'style':style})
+        for style in ('TableStyleMedium2', {'show_row_stripes':1}, {'extra':True}):
+            with self.assertRaises(ValidationError):
+                validator.validate({**operation['example'],'style':style})
+        self.assertEqual(operation['properties']['style'],schemas['SheetTable']['properties']['style'])
+
     def test_code_action_examples_and_catalog_schemas(self):
         document=openapi();validate(document);schemas=document['components']['schemas']
         for name in ('ModuleSaveOperation','ModuleDeleteOperation','MacroRunOperation'):

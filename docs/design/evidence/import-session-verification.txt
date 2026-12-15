@@ -52,3 +52,9 @@ last grid cell and a tab color after reopen, XLSX and ODS Apply, Add,
 conflicts and the session selection above. The full native build
 verified its ad hoc bundle signature and both preview smoke modes
 passed on macOS. Other platforms remain unverified.
+
+Through ed5d72d, Python 3.14 discovery ran 3,146 tests in 859.814 s
+with 44 skips and no failures. The other 15 CTest targets passed in
+678.12 s including 693 Qt checks. Both runs preceded the HTTP and
+report changes. The optional OpenAPI validators were installed into a
+temporary directory for subsequent isolated contract checks.

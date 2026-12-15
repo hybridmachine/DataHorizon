@@ -49,6 +49,7 @@ def install(schemas, actions):
     }
     schemas["SheetTableStyle"] = {
         "type": "object",
+        "nullable": True,
         "additionalProperties": False,
         "properties": {
             "name": {"type": "string", "nullable": True, "minLength": 1, "maxLength": MAX_STYLE_NAME_CHARS},
@@ -75,7 +76,7 @@ def install(schemas, actions):
             "columns": {"type": "array", "minItems": 1, "maxItems": MAX_COLS, "items": {"$ref": "#/components/schemas/SheetTableColumn"}},
             "auto_filter": {"type": "boolean"},
             "filters": {"type": "array", "maxItems": MAX_FILTER_CRITERIA, "items": {"$ref": "#/components/schemas/SheetTableFilter"}},
-            "style": {"oneOf": [{"$ref": "#/components/schemas/SheetTableStyle"}, {"type": "null"}]},
+            "style": {"$ref": "#/components/schemas/SheetTableStyle"},
         },
     }
     schemas["AutoFilter"] = {
@@ -135,7 +136,7 @@ def install(schemas, actions):
             "columns": {"type": "array", "minItems": 1, "maxItems": MAX_COLS, "items": column_input, "description": "Optional on create (derived from header row cells when omitted)"},
             "auto_filter": {"type": "boolean", "default": True},
             "filters": {"type": "array", "maxItems": MAX_FILTER_CRITERIA, "items": {"$ref": "#/components/schemas/SheetTableFilter"}},
-            "style": {"oneOf": [{"$ref": "#/components/schemas/SheetTableStyle"}, {"type": "null"}]},
+            "style": {"$ref": "#/components/schemas/SheetTableStyle"},
         },
         {"sheet": "Sheet1", "name": "Sales", "r1": 1, "c1": 1, "r2": 10, "c2": 4, "header_row": True},
     )

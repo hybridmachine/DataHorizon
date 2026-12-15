@@ -1086,9 +1086,12 @@ and de-duplicated; items already fixed are not listed.
   entries can differ from the tree reader's.
 - A full report (200 entries × 100 samples) can reach about 2.4 MiB before the
   stage summary trims samples. `ConversionReport.add` accepts `True` as a count.
-- Service: an oversized `Content-Length` returns 400 with an interpreter
-  message; a 405 lacks `Allow`; the `/docs` explorer cannot send `PUT`; a retry
-  racing job expiry ends `JOB_NOT_FOUND`. A finished stage keeps freed pages.
+- The December 15 [HTTP checks](evidence/import-http-verification.txt)
+  cover 5,000-digit lengths, `Allow` on transfer method errors and
+  binary uploads and downloads in the local explorer. The old explorer
+  already sent PUT for text examples. It lacked a file picker.
+- A retry racing job expiry can return `JOB_NOT_FOUND`. A finished stage
+  keeps freed pages.
   The stage version was unchanged when normalisation changed.
   The writer lock can be held up to 300 s while a stage loads. The December 15
   [Apply changes](initial-contracts.md#staged-import-lifetime) require a

@@ -28,6 +28,7 @@ import uuid
 
 from .engine import EngineError, MAX_CELLS, MAX_NATIVE_FORMAT, STAGE_PATH, Workbook, boolean, encoded, operation_fingerprint, require, sql_deadline
 from . import fixed_arrays
+from .explorer import EXPLORER
 from .large_structure import ACTIONS as LARGE_STRUCTURE_ACTIONS, needs_large
 from .formula import MAX_COLS, MAX_ROWS, SUPPORTED_FUNCTIONS
 from .csv_import import COLUMN_TYPES, ENCODINGS, preview_csv
@@ -898,6 +899,13 @@ def openapi():
             operation['responses']['200']['description']='The job view (job_id, status, completed, phase, and result or error); poll GET /v1/jobs/{job} until it is not running'
             operation['responses']['400']['description']='INVALID_JOB, INVALID_ARGUMENT, or UNSUPPORTED for mode values or mixed'
             operation['responses']['409']['description']='JOB_CONFLICT (job_id used for different inputs), JOB_BUSY (another job running) or JOB_LIMIT (four stored jobs or exports)'
+        if method in ('put','post'):
+            operation['responses']['411']={
+                'description':'LENGTH_REQUIRED: send exactly one decimal Content-Length and no Transfer-Encoding',
+                'content':{'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}}
+            operation['responses']['413']['description']=(
+                f'REQUEST_LIMIT: body must be 1 byte to {LARGE_PACKAGE//(1024*1024)} MiB' if method=='put'
+                else 'REQUEST_LIMIT: JSON body must be 1 byte to 4 MiB')
         if method=='put':
             operation['description']=("Admission (origin, token, identifier, Content-Type, Content-Length, limits, capacity) completes before any body byte is read or file is created; "
                 "a rejected request closes the connection without reading its body. The body is read in 64-KiB chunks under one 300-second deadline from its first byte. "
@@ -905,36 +913,10 @@ def openapi():
             operation['requestBody']={'required':True,'content':{'application/octet-stream':{'schema':{'type':'string','format':'binary','minLength':1,'maxLength':LARGE_PACKAGE},'example':upload_example.decode()}}}
             operation['responses']['408']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}
             operation['responses']['409']['description']='JOB_CONFLICT (upload_id exists), JOB_LIMIT (four stored uploads) or UPLOAD_BUSY (two uploads in progress)'
-            operation['responses']['411']={'description':'LENGTH_REQUIRED: a decimal Content-Length is required; chunked transfer encoding is refused','content':{'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}}
             operation['responses']['415']={'description':'UNSUPPORTED_MEDIA_TYPE: Content-Type must be application/octet-stream','content':{'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}}
         paths[path] = {method: operation}
     return {"openapi": "3.0.3", "info": {"title": "DataHorizon local development API", "version": "0.1.0"},
             "paths": paths, "components": {"schemas":schemas,"securitySchemes": {"localToken": {"type": "http", "scheme": "bearer"}}}}
-
-
-EXPLORER = """<!doctype html><meta charset="utf-8"><title>DataHorizon API explorer</title>
-<style>body{font:16px system-ui;max-width:900px;margin:40px auto;padding:0 20px}input,select,textarea,button{font:inherit;margin:6px 0;padding:8px}textarea,input{box-sizing:border-box;width:100%}pre{white-space:pre-wrap;background:#eee;padding:16px}label{display:block}[hidden]{display:none}</style>
-<h1>DataHorizon API explorer</h1><p>Loopback development service. <a href="/openapi.json">OpenAPI schema</a>.</p>
-<label>Resource<select id="endpoint"></select></label>
-<label hidden>Operation<select id="example"></select></label>
-<label>Local bearer token<input id="token" type="password" autocomplete="off"></label>
-<label>Method<select id="method"><option>GET</option><option>POST</option><option>PUT</option></select></label>
-<label>Path<input id="path" value="/v1/capabilities"></label>
-<label>Body (JSON; raw bytes for PUT uploads)<textarea id="body" rows="8">{}</textarea></label><button id="run">Send request</button><pre id="result">Ready</pre>
-<script>fetch('/openapi.json').then(r=>r.json()).then(api=>{let select=document.querySelector('#endpoint');
-for(let [path,methods] of Object.entries(api.paths))for(let [method,op] of Object.entries(methods)){
-let option=document.createElement('option');option.textContent=method.toUpperCase()+' '+path+' — '+op.summary;option.value=JSON.stringify([path,method,op]);select.append(option)}
-select.onchange=()=>{let[path,method,op]=JSON.parse(select.value);document.querySelector('#path').value=path;document.querySelector('#method').value=method.toUpperCase();
-let ref=op.requestBody?.content?.['application/json']?.schema?.['$ref'],schema=ref?api.components.schemas[ref.split('/').pop()]:{};
-let variants=schema.oneOf?schema.oneOf.map(v=>api.components.schemas[v['$ref'].split('/').pop()]):[schema],examples=document.querySelector('#example');examples.replaceChildren();
-for(let variant of variants){let option=document.createElement('option');option.textContent=variant.title||variant.example?.action||'Request';option.value=JSON.stringify(variant.example||{});examples.append(option)}
-examples.parentElement.hidden=variants.length<2;examples.onchange=()=>{document.querySelector('#body').value=JSON.stringify(JSON.parse(examples.value),null,2)};examples.onchange();
-let raw=op.requestBody?.content?.['application/octet-stream'];if(raw)document.querySelector('#body').value=raw.example??''};select.onchange()});
-document.querySelector('#run').onclick=async()=>{let out=document.querySelector('#result');try{
-let method=document.querySelector('#method').value,path=document.querySelector('#path').value;
-if(!path.startsWith('/v1/')||path.startsWith('//'))throw Error('Use a /v1/ path');
-let r=await fetch(path,{method,headers:{'Authorization':'Bearer '+document.querySelector('#token').value,'Content-Type':method==='PUT'?'application/octet-stream':'application/json'},body:method==='GET'?undefined:document.querySelector('#body').value});
-let type=r.headers.get('Content-Type')||'';out.textContent=r.status+'\\n'+(type.startsWith('application/json')?JSON.stringify(await r.json(),null,2):type+', '+(await r.blob()).size+' bytes (save downloads with the SDK or CLI)')}catch(e){out.textContent=String(e)}};</script>"""
 
 
 class Service(ThreadingHTTPServer):
@@ -2166,11 +2148,12 @@ class RequestHandler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # Avoid logging credentials, inputs, or local file paths.
 
-    def respond(self, status, result, content_type="application/json"):
+    def respond(self, status, result, content_type="application/json", *, allow=None):
         data = encoded(result).encode() if content_type == "application/json" else result.encode()
         try:
             self.connection.settimeout(5)
             self.send_response(status)
+            if allow is not None:self.send_header("Allow",allow)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -2183,20 +2166,36 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return False
 
+    def body_length(self, maximum, label):
+        """Check the significant decimal digits before Python integer conversion or any body read."""
+        lengths=self.headers.get_all("Content-Length") or []
+        value=lengths[0].strip(" \t") if len(lengths)==1 else ""
+        require("Transfer-Encoding" not in self.headers and value.isascii() and value.isdigit(),
+                "LENGTH_REQUIRED","Send one decimal Content-Length and no Transfer-Encoding",411)
+        digits=value.lstrip("0")
+        limit=str(maximum)
+        require(digits and (len(digits),digits)<=(len(limit),limit),
+                "REQUEST_LIMIT",f"{label} must be 1 byte to {maximum//(1024*1024)} MiB",413)
+        return int(digits)
+
+    @staticmethod
+    def transfer_method(path):
+        """Return the one allowed method for a valid upload, download or release path."""
+        parts=path.split("/")
+        if len(parts) not in (4,5) or parts[:2]!=["","v1"] or parts[2] not in ("uploads","exports"):
+            return None
+        if not IDENTIFIER.fullmatch(unquote(parts[3])):return None
+        if len(parts)==5:return "POST" if parts[4]=="release" else None
+        return "PUT" if parts[2]=="uploads" else "GET"
+
     def receive_upload(self, path):
         """Admit, then copy exactly Content-Length untrusted bytes to a staging file without interpreting them."""
         self.close_connection=True  # A rejected body is never read, so the connection cannot be reused.
         require(path.startswith("/v1/uploads/"),"NOT_FOUND","Unknown API resource",404)
         identifier=unquote(path[len("/v1/uploads/"):])
-        stem,_,action=identifier.rpartition("/")
-        require(not (action=="release" and IDENTIFIER.fullmatch(stem)),"METHOD_NOT_ALLOWED","Release an upload with POST",405)
         require(IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
         require(self.headers.get_content_type()=="application/octet-stream","UNSUPPORTED_MEDIA_TYPE","Content-Type must be application/octet-stream",415)
-        lengths=self.headers.get_all("Content-Length") or []
-        require("Transfer-Encoding" not in self.headers and len(lengths)==1 and lengths[0].strip().isascii() and lengths[0].strip().isdigit(),
-                "LENGTH_REQUIRED","A decimal Content-Length is required; chunked transfer encoding is not accepted",411)
-        length=int(lengths[0])
-        require(0<length<=LARGE_PACKAGE,"REQUEST_LIMIT",f"Upload must be 1 byte to {LARGE_PACKAGE//(1024*1024)} MiB",413)
+        length=self.body_length(LARGE_PACKAGE,"Upload")
         with self.server.upload_slot(identifier) as target:
             # One total body deadline replaces the header read budget from here on.
             self.rfile.raw.deadline=time.monotonic()+UPLOAD_SECONDS
@@ -2222,8 +2221,6 @@ class RequestHandler(BaseHTTPRequestHandler):
         """Stream a completed export's file. Errors before the headers are JSON responses; afterwards a failed or
         abandoned transfer only closes the connection, and the file is always closed."""
         identifier=unquote(path[len("/v1/exports/"):])
-        stem,_,action=identifier.rpartition("/")
-        require(not (action=="release" and IDENTIFIER.fullmatch(stem)),"METHOD_NOT_ALLOWED","Release an export with POST",405)
         with self.server.download_slot(identifier) as (file,size,(content_type,filename)):
             deadline=time.monotonic()+DOWNLOAD_SECONDS
             try:
@@ -2258,6 +2255,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return self.respond(200, EXPLORER if path == "/docs" else openapi(), "text/html" if path == "/docs" else "application/json")
             require(hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token),
                     "UNAUTHORIZED", "A valid local bearer token is required", 401)
+            allowed=self.transfer_method(path)
+            if allowed and self.command!=allowed:
+                self.close_connection=True
+                return self.respond(405,{"code":"METHOD_NOT_ALLOWED","message":f"Use {allowed} for this resource",
+                                         "outcome":"rejected"},allow=allowed)
             if self.command == "PUT":
                 with self.server.transfer(self.connection):
                     receipt = self.receive_upload(path)
@@ -2267,8 +2269,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return self.send_export(path)
             body = {}
             if self.command == "POST":
-                length = int(self.headers.get("Content-Length", "0"))
-                require(0 < length <= 4 * 1024 * 1024, "REQUEST_LIMIT", "JSON body must be 1 byte to 4 MiB", 413)
+                length = self.body_length(CAPABILITIES["max_request_bytes"],"JSON body")
                 try:
                     raw = self.rfile.read(length)
                 except TimeoutError as error:

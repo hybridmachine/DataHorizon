@@ -122,6 +122,15 @@ Long-running work runs as a job that you start, poll, and then release, so each 
 | **Import / export** | `/v1/import/{xlsx,ods,csv}/jobs`, `/v1/workbooks/{wb}/export/{xlsx,ods}/jobs` | Prepare uploaded files with a Conversion Report, and export whole workbooks with a SHA-256 checksum. |
 | **Operation jobs** | `/v1/workbooks/{wb}/operation-jobs` | Stage large edits in batches (`create` → `append` → `seal` → `start` / `resume` → `release`). Batches that committed stay committed if the job is cancelled. |
 
+## Transferring Workbooks in the Explorer
+
+1. In `/docs`, select `PUT /v1/uploads/{upload}`. Replace `{upload}` with a unique ID and choose your XLSX or ODS file. The text example only tests the upload route.
+2. Click **Send request**. Copy the returned `upload_id` and use its `sha256` as `upload_sha256` in the corresponding import job. Poll `GET /v1/jobs/{job}` for the review and release the upload with the same digest.
+3. Before applying a whole-workbook import, send the destination's `expected_state` to `POST /v1/workbooks/{workbook}/import/target`. If `replace_empty` is false, read `reason` and choose a new workbook or add sheets. Apply checks the destination again.
+4. For a completed export job, request `GET /v1/exports/{export}` with its `export_id`. Compare the displayed size and SHA-256 with the job result before saving. The save link expires on your next request. Release the export after saving.
+
+The browser supplies the body length. Other clients must send one decimal `Content-Length` without chunked encoding. The service accepts up to 4 MiB of JSON or a 48 MiB file upload.
+
 ## Attaching the Desktop App or CLI
 
 Several clients can share one service and its workbooks. Edits from all of them go into the same Undo history. Set `DATAHORIZON_TOKEN`, then start the desktop app with `--connect`:

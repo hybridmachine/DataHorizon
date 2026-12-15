@@ -79,6 +79,22 @@ Clients reject service redirects instead of forwarding credentials or workbook
 payloads to another endpoint. A redirected mutation retains its pending ID for
 reconciliation; a redirect body cannot supply a terminal operation receipt.
 
+### API explorer transfer check
+
+The local explorer accepts a file for PUT or sends the text example as
+UTF-8. Changing the resource or method clears the selected file. For an
+XLSX or ODS download it shows the byte count and SHA-256 for comparison
+with the job result. The browser holds the download until another
+request or the page closes. Use the SDK or CLI for streaming transfers
+with automatic receipt checks.
+
+The optional browser test needs Node 20 or later, Playwright and
+Chromium. Run `node tests/qualify_api_explorer.cjs` with `PYTHON`
+set to a supported interpreter. Set `CHROMIUM_PATH` for an existing
+Chromium executable. It starts a private local service, checks every
+resource selector and transfers both sample workbooks. These tools
+are for development only.
+
 ## Durable job recovery and close
 
 Job create requests now have separate typed-edit, CSV, Find and list OpenAPI
