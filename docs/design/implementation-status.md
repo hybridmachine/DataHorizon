@@ -263,10 +263,16 @@ now ends the read or dismisses the confirmation. The [five reproductions](eviden
 previously left Export disabled or let a stale review overwrite a file.
 All 27 focused Qt checks passed at both scales.
 
-**Next check** — Interrupt first Save during destination selection and
-after a native snapshot commits. Check that the source stays open, the
-desktop identifies any unconfirmed copy and no retry is sent. Interrupt
-read-only inspection separately and verify the editor draft survives.
+First Save and Save a copy now [stop on a session change](initial-contracts.md#persistence-and-outcomes).
+If the service already received the request, the desktop identifies the
+unconfirmed copy and retains the source. Read-only inspection also ends
+without losing a draft. All [31 focused checks](evidence/native-copy-clients-verification.txt)
+passed at both Qt scales.
+
+**Next check** — The whole-workbook formula export currently publishes
+the file before showing its conversion report. Move the review ahead
+of publication. Verify affected locations, confirmation, Cancel, a
+session change, native file aliases and release of the staged export.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

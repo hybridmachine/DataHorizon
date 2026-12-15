@@ -511,7 +511,8 @@ public:
                     const auto body=QJsonDocument(error.isEmpty() || result.contains("code")?result:QJsonObject{{"code","UNAVAILABLE"},{"message",error}}).toJson(QJsonDocument::Compact);
                     const auto response=QByteArray("HTTP/1.1 ")+(error.isEmpty()?"200 OK":"409 Conflict")
                         +"\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+"\r\n\r\n"+body;
-                    if(error.isEmpty() && ((pauseAt==ImportStart && path=="/v1/import/xlsx/jobs") ||
+                    if(error.isEmpty() && ((snapshotFault=="session-reply" && path.endsWith("/snapshot")) ||
+                                           (pauseAt==ImportStart && path=="/v1/import/xlsx/jobs") ||
                                            (pauseAt==ExportStart && path.endsWith("/export/xlsx/jobs")))) {
                         heldTransfer=guarded; heldResponse=response; return;
                     }
@@ -3792,6 +3793,9 @@ private slots:
         QTest::newRow("another destination") << QString("wrong-path");
         QTest::newRow("missing outcome") << QString("missing-outcome");
         QTest::newRow("lost acknowledgement") << QString("lost");
+        QTest::newRow("session before picker") << QString("session-before");
+        QTest::newRow("session during picker") << QString("session-picker");
+        QTest::newRow("session after commit") << QString("session-reply");
         QTest::newRow("existing recovery journal") << QString("journal");
     }
     void firstSaveRequiresAcknowledgementForTheChosenNativeCopy() {
@@ -3827,19 +3831,40 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         const auto state=window.model()->state();
         auto *save=window.findChild<QAction *>("saveAction"); QVERIFY(save);
+        auto *client=window.findChild<RestClient *>(); QVERIFY(client);
+        auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
+        auto *exportAction=window.findChild<QAction *>("exportAction"); QVERIFY(exportAction);
         QTimer picker;
         connect(&picker,&QTimer::timeout,&window,[&] {
             auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
             if(!dialog)return;
             if(auto *name=dialog->findChild<QLineEdit *>("fileNameEdit")) {
                 picker.stop(); dialog->setDirectory(temp.path()); name->setText(destination);
+                if(fault=="session-picker") client->configure(options.url,options.token);
                 QMetaObject::invokeMethod(dialog,"accept",Qt::QueuedConnection);
             }
         });
         QTimer::singleShot(5000,&window,[]{
             if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget()))dialog->reject();
         });
+        if(fault=="session-before") client->configure(options.url,options.token);
         picker.start(10); save->trigger(); picker.stop();
+        if(fault=="session-picker" || fault=="session-before") {
+            QTRY_VERIFY_WITH_TIMEOUT(proxy.snapshotCount || issues->toPlainText().contains("session changed"),2000);
+            QCOMPARE(proxy.snapshotCount,0); QVERIFY(!QFileInfo::exists(destination));
+            QVERIFY(QFileInfo::exists(source)); QCOMPARE(opened.count(),1);
+            QCOMPARE(window.model()->state(),state); QVERIFY(exportAction->isEnabled());
+            return;
+        }
+        if(fault=="session-reply") {
+            QTRY_VERIFY_WITH_TIMEOUT(proxy.heldTransfer,10000);
+            QVERIFY(proxy.snapshotCommitted); QVERIFY(!proxy.heldResponse.isEmpty());
+            client->configure(options.url,options.token);
+            proxy.heldTransfer->write(proxy.heldResponse); proxy.heldTransfer->disconnectFromHost();
+            QTRY_VERIFY_WITH_TIMEOUT(!proxy.heldTransfer,5000);
+            QVERIFY(exportAction->isEnabled());
+            QVERIFY(issues->toPlainText().contains("session changed"));
+        }
         if (fault!="journal") {
             QTRY_VERIFY_WITH_TIMEOUT(proxy.snapshotCommitted,10000);
             QVERIFY(QFileInfo::exists(destination));
@@ -3849,7 +3874,6 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
             QVERIFY(window.model()->state()!=state);
         } else {
-            auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
             QTRY_VERIFY_WITH_TIMEOUT(issues->toPlainText().contains(QDir::toNativeSeparators(destination)),5000);
             QCOMPARE(opened.count(),1);
             QCOMPARE(window.model()->state(),state);
@@ -3862,9 +3886,15 @@ private slots:
         }
         QCOMPARE(proxy.snapshotCount,1);
     }
+    void nativeInspectionPreservesTheOpenWorkbookAndEditorDraft_data() {
+        QTest::addColumn<QString>("phase");
+        for(const auto *phase:{"complete","request","review"}) QTest::newRow(phase)<<QString(phase);
+    }
     void nativeInspectionPreservesTheOpenWorkbookAndEditorDraft() {
+        QFETCH(QString,phase);
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
-        MainWindow window(options); window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);
+        QJsonObject service; MainWindow window(options); observeOwnedServiceStartup(window,service);
+        window.show(); QSignalSpy ready(&window,&MainWindow::serviceReady);
         QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
         const auto path=temp.filePath("inspect.dhwb");
         QSignalSpy opened(&window,&MainWindow::workbookReady); window.openBook(path,true);
@@ -3872,10 +3902,16 @@ private slots:
         const auto sheet=window.model()->sheet();
         auto *source=window.findChild<QLineEdit *>("source"); QVERIFY(source);
         source->setText("retained draft"); source->setModified(true);
-        bool inspected=false; QTimer answer; answer.setInterval(10);
+        auto *client=window.findChild<RestClient *>(); QVERIFY(client);
+        const auto reconnect=[&]{client->configure(service["url"].toString(),service["token"].toString());};
+        bool inspected=false,dismissed=false; QTimer answer; answer.setInterval(10);
         connect(&answer,&QTimer::timeout,&window,[&]{
             if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-                if(box->objectName()=="nativeInspectionReview") { inspected=true; box->button(QMessageBox::Ok)->click(); }
+                if(box->objectName()=="nativeInspectionReview") {
+                    inspected=true;
+                    if(phase=="review") { reconnect(); dismissed=!box->isVisible(); }
+                    if(!dismissed) box->button(QMessageBox::Ok)->click();
+                }
             }
         });
         QTimer::singleShot(4000,&window,[]{
@@ -3885,7 +3921,15 @@ private slots:
             }
         });
         answer.start(); window.inspectNativeFile(path);
-        QTRY_VERIFY_WITH_TIMEOUT(inspected,5000); answer.stop();
+        if(phase=="request") {
+            reconnect();
+            QVERIFY(!inspected);
+            QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("session changed"));
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(inspected,5000);
+            if(phase=="review") QVERIFY(dismissed);
+        }
+        answer.stop(); QVERIFY(window.findChild<QAction *>("exportAction")->isEnabled());
         QCOMPARE(opened.count(),1); QCOMPARE(window.model()->sheet(),sheet);
         QCOMPARE(source->text(),QString("retained draft")); QVERIFY(source->isModified());
         source->setModified(false);

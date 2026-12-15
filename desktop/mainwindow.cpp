@@ -951,8 +951,9 @@ void MainWindow::buildUi() {
     });
     add(file,tr("Inspect native/recovery file…"),{},[this]{
         if(m_busy) return;
+        const auto generation=m_client->generation();
         const auto path=QFileDialog::getOpenFileName(this,tr("Inspect native file without modifying it"),recoveryDirectory(),tr("DataHorizon (*.dhwb)"));
-        if(!path.isEmpty()) inspectNativeFile(path);
+        if(!path.isEmpty() && generation==m_client->generation()) inspectNativeFile(path);
     });
     add(file,tr("Open for relationship repair…"),{},[this]{if((m_busy && !m_refreshFailed) || m_unknown)return;const auto path=QFileDialog::getOpenFileName(this,tr("Open native workbook for restricted relationship repair"),{},tr("DataHorizon (*.dhwb)"));if(!path.isEmpty())openBook(path,false,false,true);});
     file->addSeparator();
@@ -7099,20 +7100,29 @@ void MainWindow::format(const QJsonObject &style, QJsonObject target, bool repla
 void MainWindow::saveCopy(bool firstSave) {
     if (m_busy || m_unknown || m_info.isEmpty()) return;
     if (m_source->isModified()) { issue("Submit or cancel the formula-bar draft before saving a copy."); return; }
+    if (m_handleGeneration!=m_client->generation()) {
+        issue(tr("The service session changed. Reopen the workbook before saving a copy."));
+        return;
+    }
     const auto sourceHandle = base();
+    const auto generation=m_client->generation();
     auto path = QFileDialog::getSaveFileName(this, tr("Save native copy"), {}, tr("DataHorizon (*.dhwb)"));
     if (path.isEmpty()) return;
+    if (generation!=m_client->generation()) {
+        issue(tr("The service session changed while choosing a destination. No copy was requested."));
+        return;
+    }
     if (m_busy || m_unknown || m_info.isEmpty() || base()!=sourceHandle || m_source->isModified()) {
         issue(tr("The workbook changed while choosing a destination. Review it before saving a copy."));
         return;
     }
     if (!path.endsWith(".dhwb", Qt::CaseInsensitive)) path += ".dhwb";
     setBusy(true, "Creating consistent native snapshot…");
-    m_client->request(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
+    requestInSession(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
         const QFileInfo chosen(path), reported(result["path"].toString());
         if (!error.isEmpty() || result["outcome"].toString()!="committed" || !reported.isAbsolute()
             || !chosen.isFile() || chosen.isSymLink() || reported!=chosen) {
-            setBusy(false, tr("Native copy unconfirmed • Source retained"));
+            setBusy(m_client->url().isEmpty(), tr("Native copy unconfirmed • Source retained"));
             const auto reason=error.isEmpty() ? tr("The service did not confirm the chosen file.") : error;
             issue(tr("%1\nThe original workbook is still open. Inspect any file at %2 before using it or retrying.")
                   .arg(reason, QDir::toNativeSeparators(path)));
@@ -8980,8 +8990,8 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
 void MainWindow::inspectNativeFile(const QString &path) {
     if(m_busy || path.isEmpty()) return;
     setBusy(true,"Inspecting native file read-only…");
-    m_client->request("/v1/recovery/inspect",{{"path",path}},[this](QJsonObject result,QString error){
-        setBusy(false,error.isEmpty()?"Native inspection complete":"Native inspection failed");
+    requestInSession("/v1/recovery/inspect",{{"path",path}},[this](QJsonObject result,QString error){
+        setBusy(m_client->url().isEmpty(),error.isEmpty()?"Native inspection complete":"Native inspection failed");
         if(!error.isEmpty()) { issue(error); return; }
         QStringList report; for(const auto &line:result["report"].toArray()) report.append(line.toString());
         const auto inputs=result["inputs"].toObject();
@@ -8995,7 +9005,9 @@ void MainWindow::inspectNativeFile(const QString &path) {
         box.setDetailedText(details.join('\n'));
         box.setObjectName("nativeInspectionReview");
         box.setOption(QMessageBox::Option::DontUseNativeDialog); box.setTextFormat(Qt::PlainText);
-        box.setInformativeText(result["path"].toString()+"\n"+report.join('\n')); box.exec();
+        box.setInformativeText(result["path"].toString()+"\n"+report.join('\n'));
+        connect(m_client,&RestClient::configured,&box,&QDialog::reject);
+        box.exec();
     });
 }
 

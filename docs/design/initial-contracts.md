@@ -100,7 +100,13 @@ If it loses the response or cannot match it to the destination, the
 SDK raises `SnapshotOutcomeUnknown`. The CLI reports
 `SNAPSHOT_OUTCOME_UNKNOWN` with the destination. Neither retries.
 The desktop keeps the original workbook open when it lacks a valid
-acknowledgement. A successful inspection alone cannot prove the file
+acknowledgement. First Save and Save a copy require a handle opened
+in the current service session. A session change while choosing the
+destination cancels the request before submission. After submission
+the copy may already exist. The desktop identifies the destination
+for inspection and never retries automatically. A session change also
+ends a read-only inspection or dismisses its report, keeping the
+editor draft. A successful inspection alone cannot prove the file
 contains the particular version the caller intended.
 
 When the HTTP writer reports failure sending a successful `POST /v1/open`

@@ -137,3 +137,26 @@ a destination formed by appending -journal, -wal or -shm to a native
 workbook name. publication.publish wrote six bytes to each one. Check
 all export and report writers, including Qt, before extending the
 native reservation guarantee to other output formats.
+
+Session interruption on first Save and read-only inspection
+
+The original desktop failed five new cases on 294a73e. Reconnecting
+with the same URL and token before Save or during the file picker
+still sent a snapshot request using the old handle. A proxy held a
+successful snapshot response until after reconnection. The wait never
+ended. A read-only inspection also lost its reply without reporting
+the interruption, and an open report stayed visible after reconnect.
+
+After the fix both pre-submission cases sent zero requests. The proxy
+observed exactly one snapshot for the held response. Both native files
+existed, the original remained open at the same state and the Issues
+dock identified the unconfirmed destination. Releasing the held response
+did not switch files. Interrupting a read-only inspection during the
+request or report kept the same sheet and the modified formula-bar draft.
+
+Qt 6.12.0 offscreen desktop_tests passed 31 checks at scale 1 in
+20.211 s and scale 2 in 20.188 s. The selection included first Save,
+native inspection, handle changes, service restart and draft recovery,
+bounded exports and export digest rejection. The rebuilt app passed
+both smoke modes and development signature verification. Native file
+pickers on other desktops remain to be checked.
