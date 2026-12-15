@@ -2,7 +2,7 @@
 """Authenticated loopback-only development REST service; no third-party runtime."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import copy
 import hashlib
 import hmac
@@ -427,7 +427,9 @@ def openapi():
             "1,000,000 cells and 255 sheets, a 300-second budget with cooperative cancellation). A stage is loaded in one transaction "
             "that holds the workbook's writer lock for the whole load (up to 300 seconds); other writers wait for it or time out; "
             "cancellation or any failure rolls back sheets and cells and records a rolled-back receipt. Temporal inputs raise the native "
-            "format to 2. A successful apply deletes the stage and its preparation job; a refused or failed apply keeps the stage. "
+            "format to 2. Apply reserves a completed review. During Apply another consumer, job cancellation or job release "
+            "gets STAGE_IN_USE (409). Request cancellation by workbook operation ID and check its receipt. "
+            "A fresh commit consumes the review. Rollback restarts the five-minute retention period. "
             "Staged cells are stored exactly as the same cells applied as edits would be. A retry with the same operation_id returns the "
             "stored receipt and releases nothing. The reviewed charts (inline charts, or the stage's) are created on the imported sheets in the "
             "same operation, raising the native format to 8 and no chart events; charts past the workbook's 64-chart limit are left out and "
@@ -850,6 +852,10 @@ def openapi():
                 "preserve any destination and inspect it before use or retry.")
         if path.endswith(('/workbooks/{workbook}/export/xlsx','/workbooks/{workbook}/export/ods')):response='SpreadsheetExportResult'
         if response:operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/'+response}}}
+        if path in ('/v1/jobs/{job}/cancel', '/v1/jobs/{job}/release'):
+            operation['responses']['409']['description']=(
+                "STAGE_IN_USE during Apply. Use the workbook operation cancellation route and inspect the receipt."
+                + (" JOB_RUNNING while preparation is running." if path.endswith('/release') else ""))
         if path.startswith('/v1/exports/') and method=='post':
             operation['description']="Deletes the export file and forgets its completed job. JOB_NOT_FOUND unless the export job has completed; JOB_CONFLICT while a download of it is in progress."
             operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/ExportReleased'}}}
@@ -1628,33 +1634,44 @@ class Service(ThreadingHTTPServer):
         info=os.stat(path)
         return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns)
 
-    def _stage_file(self, stage_id):
-        """The stage's path for the engine and the identity of the file found there, or (None, None) when it is gone:
-        then only a stored receipt can answer."""
-        require(isinstance(stage_id,str),"INVALID_ARGUMENT","stage_id must be text")
-        try:
-            path=self.staging.path("stage",stage_id)
-            return str(path),self._file_identity(path)
-        except (EngineError,FileNotFoundError) as error:
-            if isinstance(error,EngineError) and error.body["code"] != "JOB_NOT_FOUND": raise
-            return None,None
-
-    def _consume_stage(self, stage_id, path, identity):
-        """Called only after this request committed the import: the stage it read is spent, so its job is forgotten
-        without its discard callback and the file is deleted. Stage ids are client-chosen job ids, so nothing is
-        released unless the file is still the one that was read and no preparation job is running under that id.
-        The import has committed, so a failure to delete is logged and left to the staging retention sweep."""
-        try:
-            with self.jobs.lock:
-                # Stat without staging.path, which would touch the file and change its identity.
-                try: current=self._file_identity(path)
-                except FileNotFoundError: return
-                if current!=identity: return
-                if self.jobs.consume(stage_id) or stage_id not in self.jobs.entries:
-                    self.staging.release("stage",stage_id)
-        except OSError:
-            print("Applied import stage could not be released:", file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
+    def _apply_stage(self, book, body, event):
+        """Hold both the review and its file through the transaction without holding either storage lock."""
+        stage_id = body["stage_id"]
+        with ExitStack() as held:
+            try:
+                held.enter_context(self.jobs.applying(stage_id))
+                path = held.enter_context(self.staging.pin("stage", stage_id))
+                identity = self._file_identity(path)
+            except (EngineError, FileNotFoundError) as unavailable:
+                # The engine checks the fingerprint and durable receipt before requiring a path.
+                # A previous receipt takes precedence even when a different Apply now owns this ID.
+                try:
+                    return book.mutate(body, cancel_event=event)
+                except EngineError as error:
+                    if (error.body["code"] == "JOB_NOT_FOUND" and error.body["outcome"] == "rejected"
+                            and isinstance(unavailable, EngineError) and unavailable.body["code"] != "JOB_NOT_FOUND"):
+                        unavailable.body.update(operation_id=body["operation_id"])
+                        raise unavailable from None
+                    raise
+            fresh = False
+            def committed():
+                nonlocal fresh
+                fresh = True
+            try:
+                return book.mutate({**body, STAGE_PATH:str(path)}, cancel_event=event, on_commit=committed)
+            finally:
+                if fresh:
+                    # Even if unlink fails, the file alone can never authorize another import.
+                    with self.jobs.lock:
+                        self.jobs.consume(stage_id)
+                        try:
+                            if self._file_identity(path) == identity:
+                                self.staging.release("stage", stage_id)
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            print("Applied import stage could not be released:", file=sys.stderr)
+                            traceback.print_exc(file=sys.stderr)
 
     def _cancel_operation(self,book,operation):
         with self.registry_lock:event=self.active_operations.get((book,operation))
@@ -1993,8 +2010,8 @@ class Service(ThreadingHTTPServer):
                     boolean(body["confirm_large_structure"], "confirm_large_structure")
                 operation.encode("utf-8")
                 if staged:
-                    path,identity=self._stage_file(body["stage_id"])
-                    body={**body,STAGE_PATH:path}
+                    require(isinstance(body["stage_id"],str),"INVALID_ARGUMENT","stage_id must be text")
+                    require(IDENTIFIER.fullmatch(body["stage_id"]),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
             except UnicodeEncodeError as error:
                 raise EngineError("OPERATION_ID", "Operation ID must be valid Unicode text") from error
             except EngineError as error:
@@ -2011,15 +2028,16 @@ class Service(ThreadingHTTPServer):
                     return admission
             key=(book,operation)
             with self.registry_lock:
+                if staged and self._stopping:
+                    raise EngineError("SERVICE_STOPPING", "Service is stopping", 503, operation_id=operation)
                 require(key not in self.active_operations,'OPERATION_RUNNING','Operation is active; inspect its receipt before retrying',409)
                 event=threading.Event();self.active_operations[key]=event
-            fresh=[]
-            try:receipt=book.mutate(body,cancel_event=event,on_commit=lambda:fresh.append(True))
+            try:
+                if staged:
+                    return self._apply_stage(book, body, event)
+                return book.mutate(body, cancel_event=event)
             finally:
                 with self.registry_lock:self.active_operations.pop(key,None)
-            # A replayed receipt never releases: the id may now name another preparation's stage.
-            if staged and fresh:self._consume_stage(body["stage_id"],path,identity)
-            return receipt
         if method=='POST' and len(suffix)==3 and suffix[0]=='operations' and suffix[2]=='cancel':
             return self._cancel_operation(book,unquote(suffix[1]))
         if method == "GET" and len(suffix) == 2 and suffix[0] == "operations":

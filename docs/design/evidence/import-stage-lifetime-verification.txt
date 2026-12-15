@@ -1,0 +1,45 @@
+M6 import stage lifetime, December 15, 2026
+Local macOS arm64, base 18e58ac. Python 3.14.10 and Qt 6.12.0.
+
+Three HTTP probes held Workbook.mutate after admission. In the original
+service, job expiry, release and cancellation each removed the stage.
+The operation rolled back with JOB_NOT_FOUND in each case. After the
+change the poll returned 200 completed and both destructive actions
+returned 409 STAGE_IN_USE. Each Apply committed Inputs, Summary and Empty.
+
+Seven new barrier and cleanup checks first gave four failures and two
+errors. A second workbook could consume the busy stage. Apply could use
+a review past retention without an intervening poll. A file left by an
+unlink failure could be applied again. Replaying a receipt could change
+the mtime of a newly reserved stage and defeat cleanup. The shutdown
+check also reopens the workbook to verify a durable cancellation receipt.
+
+Four additional checks first gave one failure and two errors. A cache
+failure after COMMIT left a spent review available. A reader close failure
+reported a storage error despite the commit. A failed service notification
+hid the receipt behind OUTCOME_UNKNOWN. The replacement-file check passed.
+Cleanup now runs after a known commit even if calculation maintenance
+fails. That last case still requires receipt reconciliation. Transactional
+Python handlers retain their original veto and rollback semantics.
+
+Python 3.14 ran 205 tests in 49.091 s with six skips and no failures.
+Modules were test_stage_import, test_jobs, test_large_preparation,
+test_import_stage, test_staging_shutdown, test_job_openapi,
+test_interchange_clients, test_ods_stream, test_fixed_array_edits,
+test_service_open_lifecycle and test_service_execution.
+Qt desktop_tests passed 23 checks at each offscreen scale, 1 and 2.
+The set included XLSX and ODS whole workbook review, Apply, add sheets,
+name conflict, upload cancellation, expiry, export and download cancel.
+Windows and Linux remain unverified.
+
+Python 3.12 ran 145 tests in 63.991 s with 14 skips and no failures,
+including documentation builds and executable examples. Optional
+OpenAPI validators were unavailable. The managed stage example ran
+via the service test on both interpreters.
+
+Next probe. While holding a completed export's download_slot, job
+expiry returned 404, job release returned 200, cancellation returned
+200 cancelled and a forced file sweep removed one file. In all four
+cases the existing descriptor still read every byte on macOS, but
+the next download returned 404. Check both release routes, multiple
+readers and shutdown while a socket is blocked.

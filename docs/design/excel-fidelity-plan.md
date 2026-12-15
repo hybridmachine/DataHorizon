@@ -1087,12 +1087,12 @@ and de-duplicated; items already fixed are not listed.
   stage summary trims samples. `ConversionReport.add` accepts `True` as a count.
 - Service: an oversized `Content-Length` returns 400 with an interpreter
   message; a 405 lacks `Allow`; the `/docs` explorer cannot send `PUT`; a retry
-  racing job expiry ends `JOB_NOT_FOUND`; an unfinished stage opens as
-  `INVALID_STAGE`; a finished stage keeps freed pages; the stage version was not
-  bumped when normalisation changed; the writer lock can be held up to 300 s
-  while a stage loads, and job retention expiry can delete a stage being read
-  (harmless on POSIX); an exception in `on_commit` would report a committed
-  import as `OUTCOME_UNKNOWN`; admission refusals other than `READ_ONLY` (for
+  racing job expiry ends `JOB_NOT_FOUND`. A finished stage keeps freed pages.
+  The stage version was unchanged when normalisation changed.
+  The writer lock can be held up to 300 s while a stage loads. The December 15
+  [Apply changes](initial-contracts.md#staged-import-lifetime) require a
+  completed job, protect the stage during use and preserve the receipt on a
+  failed service commit notification. Admission refusals other than `READ_ONLY` (for
   example `OPERATION_ID_REUSED`) are still reported with an unknown outcome.
 - Interchange round trips are not lexically exact: numbers can come back as
   float text (`42` as `42.0`) and ODS formula text is rewritten. A large export

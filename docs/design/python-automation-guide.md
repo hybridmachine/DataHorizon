@@ -195,7 +195,17 @@ returns a receipt with `imported: {sheets, cells}`. A failed preparation raises
 `SHEET_NAME_CONFLICT` (with `conflicts`) and `DESTINATION_NOT_EMPTY` raise from
 `import_staged` and keep the stage (a stage that is already gone is a rejected
 `JOB_NOT_FOUND`; nothing was applied), so release an unused summary with
-`client.discard_job(summary['stage_id'])`. `export_spreadsheet_file` runs an
+`client.discard_job(summary['stage_id'])`.
+
+Apply within five minutes of preparation. An active Apply holds the
+review until it finishes. A competing Apply or REST job release returns
+`STAGE_IN_USE`. The SDK's best-effort `discard_job` ignores this refusal.
+Pass an explicit `operation_id` to `import_staged`
+to request cancellation through `book.cancel_operation(operation_id)`
+from another thread. Check the receipt before retrying. Rollback renews
+the review for five minutes. A committed operation consumes the review.
+
+`export_spreadsheet_file` runs an
 export job, downloads to a temporary file beside the destination, checks its size
 and SHA-256, moves it into place, and releases the export; an existing
 destination needs `overwrite=True`. `client.upload`, `client.download` and

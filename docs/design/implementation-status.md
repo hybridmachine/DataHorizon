@@ -146,12 +146,20 @@ ran 3,117 tests with 44 skips and no failures. All 15 other CTest targets
 passed, including 682 Qt checks. Python 3.12 passed 99 focused tests
 and all eight optional XLSX reader checks.
 
-**Next check** — Protect a staged workbook import throughout Apply.
-The [concurrent request probe](evidence/export-destinations-verification.txt)
-showed expiry, release and preparation cancellation each removed the
-stage after operation admission. The write rolled back safely with
-`JOB_NOT_FOUND`. Check cancellation by operation ID, shutdown,
-retention sweeps and receipt replay with a reused stage ID.
+## M6 import and export lifetime, December 15, 2026
+
+Apply now [reserves a completed review](initial-contracts.md#staged-import-lifetime)
+across expiry, file sweeps and competing requests. Cancellation by
+operation ID rolls back and preserves the review. A committed stage
+cannot be applied again even after cleanup fails. Replaying a receipt
+leaves a newly reused ID intact. The [verification record](evidence/import-stage-lifetime-verification.txt)
+covers shutdown, recovery and post-commit failures. Python 3.14 ran
+205 tests with six skips and Python 3.12 ran 145 with 14 skips.
+Qt passed 23 tests at each of two offscreen scales.
+
+**Next check** — Preserve active downloads through job release,
+cancellation and expiry. A local probe lost the export in all three
+cases, including while the first download remained readable.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

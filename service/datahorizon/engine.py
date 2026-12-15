@@ -3809,8 +3809,8 @@ class Workbook(CellReader):
         return receipt
 
     def mutate(self, request, *, cancel_event=None, on_commit=None, large_structure_progress=None):
-        """on_commit, if given, is called with no arguments once this call itself has committed the operation;
-        it is not called when a stored receipt is returned for a retried operation ID.
+        """on_commit is a service notification after a fresh commit, including when cache maintenance fails.
+        It never runs for a receipt replay. Transactional workbook hooks run before commit.
         large_structure_progress is reserved for the service's confirmed structural worker."""
         require(isinstance(request, dict), "INVALID_ARGUMENT", "Operation must be an object")
         operation = request.get("operation_id")
@@ -4581,7 +4581,6 @@ class Workbook(CellReader):
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
                     (self.undo if self.undo else self.redo).pop(0)
-                if on_commit is not None:on_commit()
                 return result
             except Exception as error:
                 if not in_transaction:
@@ -4657,7 +4656,14 @@ class Workbook(CellReader):
                 self._tx_structural = False
                 self._in_mutation = False
                 self._tx_fixed_arrays = None
-                if import_plan is not None and import_plan["stage"] is not None:import_plan["stage"].close()
+                if not in_transaction and on_commit is not None:
+                    try: on_commit()
+                    except Exception:
+                        logging.getLogger(__name__).exception("Service notification failed after committing %s", operation)
+                if import_plan is not None and import_plan["stage"] is not None:
+                    try: import_plan["stage"].close()
+                    except (OSError, sqlite3.Error):
+                        logging.getLogger(__name__).exception("Could not close import stage for %s", operation)
 
     @staticmethod
     def history_cost(label,changes):

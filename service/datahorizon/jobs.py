@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Bounded, ephemeral preparation jobs. These never mutate a workbook."""
+from contextlib import contextmanager
 import hashlib
 import re
 import sys
@@ -18,6 +19,8 @@ class PreparationJobs:
 
     def __init__(self, *, capacity=4, seconds=10, retention=300):
         self.lock = threading.RLock()
+        self._idle = threading.Condition(self.lock)
+        self._applying = set()
         self.entries = {}
         self.capacity, self.seconds, self.retention = capacity, seconds, retention
         self.stopping = False
@@ -64,7 +67,8 @@ class PreparationJobs:
     def _expire(self):
         """Drop finished entries past retention; return them for discarding outside the lock."""
         now = time.monotonic()
-        expired = [key for key,entry in self.entries.items() if entry["finished"] is not None and now-entry["finished"] >= self.retention]
+        expired = [key for key,entry in self.entries.items() if key not in self._applying
+                   and entry["finished"] is not None and now-entry["finished"] >= self.retention]
         return [self.entries.pop(key) for key in expired]
 
     def _discard(self, *entries):
@@ -119,6 +123,8 @@ class PreparationJobs:
                 discarded = self._expire()
                 entry = self.entries.get(job_id)
                 require(entry is not None, "JOB_NOT_FOUND", "Preparation job expired or is unavailable after service restart", 404)
+                if action in ("cancel", "release"):
+                    self._check_available(job_id)
                 if action == "cancel":
                     entry["cancel"].set()
                     # Even a completed result can be discarded before Apply.
@@ -151,6 +157,29 @@ class PreparationJobs:
         finally:
             self._discard(*expired)
 
+    def _check_available(self, job_id):
+        require(job_id not in self._applying, "STAGE_IN_USE",
+                "This import is being applied. To request cancellation use the workbook operation ID.", 409)
+
+    @contextmanager
+    def applying(self, job_id):
+        """Reserve one completed workbook review until Apply consumes it or returns it for retry."""
+        with self.lock:
+            require(not self.stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            self._check_available(job_id)
+            result = self.retain(job_id, ("xlsx", "ods"))
+            require(result.get("stage_id") == job_id, "JOB_NOT_FOUND", "No import stage has that ID", 404)
+            entry = self.entries[job_id]
+            self._applying.add(job_id)
+        try:
+            yield
+        finally:
+            with self._idle:
+                if self.entries.get(job_id) is entry:
+                    entry["finished"] = time.monotonic()
+                self._applying.remove(job_id)
+                self._idle.notify_all()
+
     def consume(self, job_id):
         """The completed result was applied: forget the job without running on_discard, because the caller now
         releases what that callback owned. Return whether a completed job was consumed; a running, failed or
@@ -171,7 +200,8 @@ class PreparationJobs:
         # for at most until its own deadline (plus a grace second), capped at CLOSE_WAIT.
         for entry in entries:
             entry["worker"].join(timeout=min(max(entry["deadline"]-time.monotonic(), 0)+1, self.CLOSE_WAIT))
-        with self.lock:
+        with self._idle:
+            self._idle.wait_for(lambda: not self._applying)
             self.entries.clear()
         # A worker still running discards its own storage when it stops.
         self._discard(*(entry for entry in entries if not entry["worker"].is_alive()))

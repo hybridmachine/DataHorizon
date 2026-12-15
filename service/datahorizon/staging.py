@@ -7,6 +7,7 @@ marker (MARKER: a fixed magic string, the pid and the creation time). The servic
 SIGTERM included; sweep_terminated removes, at the next start, only such directories whose marker names a process
 that is no longer running. A directory without the marker, a caller-supplied root and anything whose owner is in
 doubt are never touched."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -107,6 +108,7 @@ class Staging:
         if self._owned:
             os.chmod(self.root, 0o700)
         self._created = set()
+        self._pinned = set()
         self._closed = False
 
     def _file(self, kind, identifier):
@@ -147,8 +149,21 @@ class Staging:
             require(path.is_file() and not path.is_symlink(), "JOB_NOT_FOUND", "Staging entry is unavailable", 404)
             self._touch(path)
 
-    @staticmethod
-    def _touch(path):
+    @contextmanager
+    def pin(self, kind, identifier):
+        """Keep a job's file out of sweeps and its mtime stable while the job owns it."""
+        with self._lock:
+            path = self.path(kind, identifier)
+            require(path not in self._pinned, "JOB_CONFLICT", "Staging entry is in use", 409)
+            self._pinned.add(path)
+        try:
+            yield path
+        finally:
+            with self._lock:
+                self._pinned.remove(path)
+
+    def _touch(self, path):
+        if path in self._pinned: return
         try: os.utime(path)
         except FileNotFoundError: pass
 
@@ -165,7 +180,7 @@ class Staging:
             for kind in SUFFIXES:
                 for path in self._entries(kind):
                     try:
-                        if path.lstat().st_mtime < cutoff:
+                        if path not in self._pinned and path.lstat().st_mtime < cutoff:
                             path.unlink()
                             removed += 1
                     except FileNotFoundError:

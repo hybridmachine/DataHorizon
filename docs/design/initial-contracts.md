@@ -362,6 +362,30 @@ CSV previews allow at most 10,000 records as well as 10,000 fields; blank record
 count toward the record limit. The CSV export limit covers the complete encoded
 JSON response, including escaped characters and metadata.
 
+### Staged import lifetime
+
+Apply requires a completed XLSX or ODS preparation job and its sealed
+stage. Five minutes after preparation the review can expire, including
+on an Apply request with no intervening poll. A file left after a failed
+cleanup cannot authorize another import. Apply still checks the reviewed
+digest, source, target state and applicable hooks in the engine.
+
+One writer reserves the review and file through Apply. Polling remains
+available. Expiry and file sweeps skip this reservation. A second Apply
+from another workbook, preparation cancellation and preparation release
+return HTTP 409 `STAGE_IN_USE`. Cancel an active write through
+`POST /v1/workbooks/{workbook}/operations/{operation}/cancel` and check
+the operation receipt. A failed write returns the review for another
+five minutes. A fresh commit consumes it. A replay returns the matching
+durable receipt even when another import owns the reused stage ID.
+
+Shutdown requests operation cancellation and waits for the reservation
+before deleting staging. The service holds no job or staging lock during
+database changes or hook execution. A service notification or stage
+cleanup error is logged separately from the transaction result. A
+post-commit calculation failure still requires receipt lookup. Cooperative
+cancellation cannot bound delays in the filesystem.
+
 ### Managed export destinations
 
 The desktop, managed CLI and workbook SDK check the destination against
