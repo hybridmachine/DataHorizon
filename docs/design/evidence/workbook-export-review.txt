@@ -132,3 +132,28 @@ OpenFormula expressions and the embedded chart. Both readers found
 the Office Supplies title and the Sheet1 B2 through B4 series.
 These checks do not establish Excel or LibreOffice rendering, physical
 desktop interaction, a clean-machine installation or release signing.
+
+Regression and desktop Supplies walkthrough
+
+Full Python 3.14.10 discovery through 8a2da09 ran 3,168 tests in
+759.090 s with no failures. The Doxygen build and nine PowerShell
+checks skipped. The run included isolated OpenAPI validators,
+openpyxl, odfpy, XlsxWriter and the optional APSW checks.
+All 15 other CTest targets through deb1040 passed in 689.35 s.
+The Qt logs recorded 754 passes without skips, including 375 desktop
+checks. These runs preceded the new Supplies scenarios.
+
+The additional Qt case starts from a temporary recovery workbook.
+It submits the grid inputs, formatting and filter programmatically.
+It checks the exact CSV bytes after confirmation, clears the filter,
+inserts a chart from the selection, enters its title and drives the
+first Save picker. Neither workbook export appeared until Save export.
+ODS review showed four approximation locations ending at Sheet1!D6.
+Both imports went through Apply. Each reopened in another window with
+a fresh service. Changing B3 to 8 gave 23.00 and a different rendered
+chart for the new state. The original reopened read-only with B3 = 6
+and 20.50. This uses Qt's offscreen plugin and widget file picker.
+
+Qt passed 23 focused checks at scale 1 in 22.799 s and scale 2 in
+23.068 s, including managedSupplies, the first Save fault cases,
+filtered export, whole-workbook review, XLSX import and chart refresh.

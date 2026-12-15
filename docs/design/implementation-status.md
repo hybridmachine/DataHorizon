@@ -309,9 +309,16 @@ chart in XLSX and ODS. Editing either import changed the total to 23.00
 and the chart to 2, 8, 3. The original stayed at 20.50. The [file checks](evidence/workbook-export-review.txt)
 include independent readers and the ODS cache warnings.
 
-**Next check** — Connect the desktop Supplies steps in one Qt test,
-including first Save from a draft, the filtered CSV, chart creation,
-the export and import dialogs for both formats and an edit after reopen.
+The [desktop walkthrough](evidence/workbook-export-review.txt) now
+connects the filtered CSV, chart title, first Save, XLSX and ODS
+reviews and edits after reopen. Both charts rendered again with
+the new quantity. All 23 focused checks passed at both offscreen
+scales. The preceding regression run covered 3,168 Python tests with
+ten skips and all 15 other CTest targets, including 754 Qt checks.
+
+**Next check** — Verify that CSV import options stop on reconnect
+before sending the selected file to a new service. Check the temporal
+companion for missing metadata and malformed export responses.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

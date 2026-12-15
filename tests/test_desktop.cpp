@@ -1739,6 +1739,16 @@ private slots:
         QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
         QCOMPARE(model.headerData(26, Qt::Horizontal, Qt::DisplayRole).toString(), QString("AA"));
     }
+    static QJsonArray suppliesCells() {
+        QJsonArray cells;
+        auto cell = [&cells](int row, int col, const QString &text) { cells.append(QJsonObject{{"row", row}, {"col", col}, {"source", text}}); };
+        cell(1,1,"Item"); cell(1,2,"Quantity"); cell(1,3,"Unit price"); cell(1,4,"Amount");
+        cell(2,1,"Notebook"); cell(2,2,"2"); cell(2,3,"3.5"); cell(2,4,"=B2*C2");
+        cell(3,1,"Pen"); cell(3,2,"4"); cell(3,3,"1.25"); cell(3,4,"=B3*C3");
+        cell(4,1,"Folder"); cell(4,2,"3"); cell(4,3,"2"); cell(4,4,"=B4*C4");
+        cell(6,3,"Total"); cell(6,4,"=SUM(D2:D4)");
+        return cells;
+    }
     void managedSupplies() {
         QTemporaryDir temp;
         StartupOptions options; options.automaticWorkbook = false;
@@ -1753,14 +1763,7 @@ private slots:
         auto *source = window.findChild<QLineEdit *>("source");
         QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)), 5000);
         QSignalSpy changed(&window, &MainWindow::operationFinished);
-        QJsonArray cells;
-        auto cell = [&cells](int row, int col, const QString &text) { cells.append(QJsonObject{{"row", row}, {"col", col}, {"source", text}}); };
-        cell(1,1,"Item"); cell(1,2,"Quantity"); cell(1,3,"Unit price"); cell(1,4,"Amount");
-        cell(2,1,"Notebook"); cell(2,2,"2"); cell(2,3,"3.5"); cell(2,4,"=B2*C2");
-        cell(3,1,"Pen"); cell(3,2,"4"); cell(3,3,"1.25"); cell(3,4,"=B3*C3");
-        cell(4,1,"Folder"); cell(4,2,"3"); cell(4,3,"2"); cell(4,4,"=B4*C4");
-        cell(6,3,"Total"); cell(6,4,"=SUM(D2:D4)");
-        window.submit({{"action","edit"},{"cells",cells}});
+        window.submit({{"action","edit"},{"cells",suppliesCells()}});
         QTRY_COMPARE_WITH_TIMEOUT(changed.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(opened.count() >= 2, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(), QString("18"), 5000);
@@ -3876,6 +3879,26 @@ private slots:
             QCOMPARE(result.readAll(),phase=="before"?QByteArray("retained"):QByteArray("replacement"));
         }
     }
+    static void saveDraftAs(MainWindow &window,const QString &destination,
+                            const std::function<void()> &duringPicker={}) {
+        auto *save=window.findChild<QAction *>("saveAction"); QVERIFY(save);
+        QTimer picker,deadline;
+        connect(&picker,&QTimer::timeout,&window,[&] {
+            auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if(!dialog) return;
+            if(auto *name=dialog->findChild<QLineEdit *>("fileNameEdit")) {
+                picker.stop(); dialog->setDirectory(QFileInfo(destination).absolutePath());
+                name->setText(destination);
+                if(duringPicker) duringPicker();
+                QMetaObject::invokeMethod(dialog,"accept",Qt::QueuedConnection);
+            }
+        });
+        connect(&deadline,&QTimer::timeout,&window,[] {
+            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        picker.start(10); deadline.start(5000);
+        save->trigger();
+    }
     void firstSaveRequiresAcknowledgementForTheChosenNativeCopy_data() {
         QTest::addColumn<QString>("fault");
         QTest::newRow("confirmed") << QString();
@@ -3919,25 +3942,13 @@ private slots:
         window.openBook(source,true);
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
         const auto state=window.model()->state();
-        auto *save=window.findChild<QAction *>("saveAction"); QVERIFY(save);
         auto *client=window.findChild<RestClient *>(); QVERIFY(client);
         auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
         auto *exportAction=window.findChild<QAction *>("exportAction"); QVERIFY(exportAction);
-        QTimer picker;
-        connect(&picker,&QTimer::timeout,&window,[&] {
-            auto *dialog=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-            if(!dialog)return;
-            if(auto *name=dialog->findChild<QLineEdit *>("fileNameEdit")) {
-                picker.stop(); dialog->setDirectory(temp.path()); name->setText(destination);
-                if(fault=="session-picker") client->configure(options.url,options.token);
-                QMetaObject::invokeMethod(dialog,"accept",Qt::QueuedConnection);
-            }
-        });
-        QTimer::singleShot(5000,&window,[]{
-            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget()))dialog->reject();
-        });
         if(fault=="session-before") client->configure(options.url,options.token);
-        picker.start(10); save->trigger(); picker.stop();
+        saveDraftAs(window,destination,[&] {
+            if(fault=="session-picker") client->configure(options.url,options.token);
+        });
         if(fault=="session-picker" || fault=="session-before") {
             QTRY_VERIFY_WITH_TIMEOUT(proxy.snapshotCount || issues->toPlainText().contains("session changed"),2000);
             QCOMPARE(proxy.snapshotCount,0); QVERIFY(!QFileInfo::exists(destination));
@@ -4561,6 +4572,130 @@ private slots:
         auto *apply=review->findChild<QPushButton *>("importApply"); QVERIFY(apply); QVERIFY(apply->isEnabled());
         QVERIFY(!apply->isDefault()); apply->click();
         QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,20000); QVERIFY(changed[0][0].toBool());
+    }
+    void suppliesFromDraftThroughReviewedFiles() {
+        QTemporaryDir temp;
+        StartupOptions options;
+        options.automaticWorkbook=false;
+        options.recoveryDirectory=temp.filePath("recovery");
+        options.viewStatePath=temp.filePath("views.ini");
+        QVERIFY(QDir().mkpath(options.recoveryDirectory));
+        const auto native=temp.filePath("Supplies.dhwb");
+        const QStringList formats{"xlsx","ods"};
+        const auto title=[](ChartLayer *layer) {
+            if(layer->overlays().size()!=1) return QString();
+            return layer->overlays().first()->chart()["spec"].toObject()["title"].toObject()["text"].toString();
+        };
+        {
+            MainWindow window(options); window.show();
+            openFresh(window,temp.filePath("recovery/untitled.dhwb"));
+            auto *model=window.model();
+            auto *grid=window.findChild<QTableView *>("grid"); QVERIFY(grid);
+            auto *layer=window.findChild<ChartLayer *>("chartLayer"); QVERIFY(layer);
+            auto total=[&]{return model->data(model->index(5,3)).toString();};
+            window.submit({{"action","edit"},{"cells",suppliesCells()}});
+            QTRY_COMPARE_WITH_TIMEOUT(total(),QString("18"),10000);
+            QJsonArray styles;
+            for(int row=2;row<=6;++row)
+                styles.append(QJsonObject{{"row",row},{"col",4},{"style",QJsonObject{{"format","fixed2"}}}});
+            window.submit({{"action","edit"},{"cells",styles}});
+            QTRY_COMPARE_WITH_TIMEOUT(total(),QString("18.00"),10000);
+            QVERIFY(model->setData(model->index(2,1),"6",Qt::EditRole));
+            QTRY_COMPARE_WITH_TIMEOUT(total(),QString("20.50"),10000);
+            window.showList({{"r1",1},{"r2",4},{"c1",1},{"c2",4},{"header",true},
+                             {"filters",QJsonArray{QJsonObject{{"col",2},{"op",">"},{"value",2}}}}});
+            QTRY_COMPARE_WITH_TIMEOUT(model->rowCount(),3,10000);
+            QCOMPARE(model->sourceRow(1),2);
+            QCOMPARE(model->sourceRow(2),3);
+            QFile csv(temp.filePath("filtered.csv"));
+            bool reviewed=false;
+            QTimer answer;
+            connect(&answer,&QTimer::timeout,&window,[&] {
+                auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                if(!box || box->objectName()!="listExportReview") return;
+                reviewed=box->informativeText().contains("formula inputs converted");
+                box->button(QMessageBox::Yes)->click();
+            });
+            answer.start(10);
+            window.exportListTo(csv.fileName(),"csv");
+            QTRY_VERIFY_WITH_TIMEOUT(csv.exists(),10000);
+            answer.stop(); QVERIFY(reviewed);
+            QVERIFY(csv.open(QIODevice::ReadOnly));
+            QCOMPARE(csv.readAll(),QByteArray("Item,Quantity,Unit price,Amount\r\nPen,6,1.25,7.5\r\nFolder,3,2,6\r\n"));
+            window.findChild<QAction *>("clearListAction")->trigger();
+            QTRY_COMPARE_WITH_TIMEOUT(total(),QString("20.50"),10000);
+            grid->setCurrentIndex(model->index(0,0));
+            grid->selectionModel()->select(QItemSelection(model->index(0,0),model->index(3,1)),QItemSelectionModel::ClearAndSelect);
+            auto *insert=window.findChild<QAction *>("insertChartAction"); QVERIFY(insert);
+            QTRY_VERIFY_WITH_TIMEOUT(insert->isEnabled(),5000);
+            insert->trigger();
+            QTRY_VERIFY_WITH_TIMEOUT(!layer->selectedChart().isEmpty(),10000);
+            auto *field=window.findChild<QLineEdit *>("chartTitle"); QVERIFY(field);
+            QTRY_VERIFY_WITH_TIMEOUT(field->isEnabled(),5000);
+            field->setFocus(); field->selectAll(); QTest::keyClicks(field,"Office Supplies");
+            QTest::keyClick(field,Qt::Key_Return);
+            QTRY_COMPARE_WITH_TIMEOUT(title(layer),QString("Office Supplies"),10000);
+
+            QSignalSpy opened(&window,&MainWindow::workbookReady);
+            saveDraftAs(window,native);
+            QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+            QVERIFY(QFile::exists(native));
+            QTRY_COMPARE_WITH_TIMEOUT(total(),QString("20.50"),10000);
+            QTRY_COMPARE_WITH_TIMEOUT(title(layer),QString("Office Supplies"),10000);
+            const auto state=model->state();
+            for(const auto &format:formats) {
+                const auto path=temp.filePath("Supplies."+format);
+                window.exportWorkbookFile(path,format);
+                QDialog *review=nullptr;
+                QTRY_VERIFY_WITH_TIMEOUT((review=visibleDialog(window,"exportReportDialog")),10000);
+                QVERIFY(!QFile::exists(path));
+                auto *tree=review->findChild<QTreeWidget *>("conversionReportTree"); QVERIFY(tree);
+                QCOMPARE(tree->topLevelItemCount(),format=="ods"?1:0);
+                if(format=="ods") {
+                    auto *group=tree->topLevelItem(0);
+                    QCOMPARE(group->data(0,Qt::UserRole).toString(),QString("approximated"));
+                    auto *entry=group->child(0); QVERIFY(entry);
+                    QCOMPARE(entry->childCount(),4);
+                    QCOMPARE(entry->child(3)->text(0),QString("Sheet1!D6"));
+                }
+                auto *save=review->findChild<QPushButton *>("exportSave"); QVERIFY(save);
+                save->click();
+                QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(path),5000);
+                QCOMPARE(model->state(),state);
+            }
+        }
+        for(const auto &format:formats) {
+            const auto path=temp.filePath(format+".dhwb");
+            {
+                MainWindow window(options); window.show();
+                openFresh(window,path);
+                importAndApply(window,temp.filePath("Supplies."+format),format,"mixed","replace_empty");
+                QTRY_COMPARE_WITH_TIMEOUT(window.model()->data(window.model()->index(5,3)).toString(),QString("20.50"),10000);
+            }
+            MainWindow reopened(options); reopened.show();
+            QSignalSpy ready(&reopened,&MainWindow::serviceReady);
+            QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+            reopened.openBook(path);
+            auto *model=reopened.model();
+            auto *layer=reopened.findChild<ChartLayer *>("chartLayer"); QVERIFY(layer);
+            QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(),QString("20.50"),10000);
+            QTRY_COMPARE_WITH_TIMEOUT(title(layer),QString("Office Supplies"),10000);
+            auto renderedCurrent=[&] {
+                return layer->overlays().size()==1 && layer->overlays().first()->hasImage()
+                    && layer->overlays().first()->renderKey().startsWith(model->state()+"|");
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(renderedCurrent(),10000);
+            const auto before=layer->overlays().first()->grab().toImage();
+            QVERIFY(model->setData(model->index(2,1),"8",Qt::EditRole));
+            QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(),QString("23.00"),10000);
+            QTRY_VERIFY_WITH_TIMEOUT(renderedCurrent(),10000);
+            QCOMPARE(title(layer),QString("Office Supplies"));
+            QVERIFY(layer->overlays().first()->grab().toImage()!=before);
+            reopened.openBook(native,false,true);
+            QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(5,3)).toString(),QString("20.50"),10000);
+            QCOMPARE(model->data(model->index(2,1)).toString(),QString("6"));
+            QTRY_COMPARE_WITH_TIMEOUT(title(layer),QString("Office Supplies"),10000);
+        }
     }
     void mixedXlsxImportKeepsLexicalFormulasEditable() {
         QTemporaryDir temp;
