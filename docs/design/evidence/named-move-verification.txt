@@ -1,0 +1,68 @@
+DataHorizon · Named references and managed moves · December 15, 2026
+Local macOS arm64. Temporary workbooks and loopback services only.
+
+Reproduction from 7b9c5cc
+-------------------------
+With A1 = 7, UnitCost pointing to A1 and DoubleCost defined as
+=Sheet1!$A$1*2, the formulas =UnitCost*2, =DoubleCost and =A1*2
+returned 14, 14, 14 before Cut. Moving A1 to B2 gave 0, 0, 14.
+The same probe now gives 14, 14, 14. The destination survives
+reopen and changing B2 to 8 gives 16, 16, 16. A second history
+problem turned up in review. Undo restored a renamed table's name
+expressions but left their changes out of the Redo record. The
+shared batch writer now records both images in both directions.
+
+Native checks
+-------------
+test_move_names exercises stored and calculated inputs, stable IDs,
+receipt retry, stale Cut, overlap, empty targets, a broken name,
+destination overwrite, other sheets' local names, base and caller
+semantics, mixed references, quoted sheets, UUIDs, 3D rejection,
+partial ranges, Undo, Redo, reopen, XLSX and ODS formula transfer.
+The initial ODS check compared spelling. OpenFormula returned
+=(B2*2.0) for =B2*2. The corrected check compares the actual target
+and recalculated result for each of the three formulas.
+
+A separate Python 3.12.16 probe seeded 1,024 expression names directly
+in a disposable v13 workbook. A managed move of a blank input changed
+all 1,024 references and reported zero changed cells. Move, Undo and
+Redo took 0.048, 0.031 and 0.031 seconds in one local run. With the
+expressions padded to 4,200 bytes each the 8 MiB combined history
+limit rejected the operation in 0.428 seconds. All original targets
+remained intact. These are observations, not performance thresholds.
+
+test_binding_execution checks a coalesced overlap in both directions,
+an identical destination with only source clears, stable approval,
+later edits, context reads and rollback of a handler write when a
+required binding raises. test_sheet_table_formulas also checks Redo
+of a defined expression rewritten during a table rename.
+
+Qt 6.12.0, cmake --build build --target desktop_tests --parallel 3
+QT_QPA_PLATFORM=offscreen, QT_SCALE_FACTOR=1 and 2
+./build/desktop_tests formulaAwareCutRetargetsDependentsAndSupportsUndo
+
+The first isolated run crashed inside the test. Its immediate
+clipboard check dereferenced null while waiting for the Cut payload.
+The test now clears the clipboard and waits for non-null MIME data
+before checking the format. After rebuilding, the same Cut/Paste,
+Undo and Redo through the managed grid passed at both scales
+(1.143 and 1.119 seconds). The offscreen platform emitted font
+alias and propagateSizeHints warnings.
+
+Python 3.12.16 with -W error::UserWarning, 83 tests in 24.437 seconds,
+all passed. PYTHONPATH=service:tests, NO_PROXY=127.0.0.1,localhost.
+python3.12 -W error::UserWarning -m unittest test_move_names \
+  test_binding_execution test_sheet_table_formulas test_import_name_capture \
+  test_xlsx_lexical test_formula_reach_interchange \
+  test_formula_catalogue_interchange.IndependentReader test_names_structure \
+  test_move_formulas test_formula_reach_api.FormulaReachOpenAPITests
+
+Full Python 3.14.10 run before the separate export changes
+--------------------------------------------------------
+PYTHONPATH=service python3.14 -m unittest discover -s tests -v
+3,046 tests in 745.846 seconds, 43 skips, one timing failure.
+test_import_stage.ImportStageTests.test_stages_200000_cells_quickly_in_bounded_memory
+stored all 200,000 cells but took 33.924 seconds against its
+30-second ceiling. An isolated rerun with the same interpreter
+passed both time and traced-memory checks in 15.759 seconds.
+No threshold changed. The elapsed-time variance remains unqualified.

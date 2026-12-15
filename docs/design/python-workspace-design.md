@@ -309,6 +309,12 @@ that produces change records in scope: GUI, REST, CLI and SDK edits, paste,
 fill, import, macros, and Undo/Redo. They never run for direct SQLite edits and
 are never replayed.
 
+For [same-sheet Cut](editing-lists-next-ten.md#defined-names-during-cut),
+the old and new rectangles together define a name binding's scope during
+the transaction. This includes the case where identical destination
+inputs leave only the source clear in the batch. The name ID and approval
+stay unchanged. Context reads see the resulting rectangle.
+
 **Call: structure.** Structure events are not in this first tier. Inserting or
 deleting rows and columns stays allowed and moves scopes with the cells, but
 does not call cell-change bindings. The guide states this limit.

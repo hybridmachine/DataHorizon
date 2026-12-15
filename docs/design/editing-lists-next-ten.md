@@ -38,6 +38,31 @@ cells, rewritten references and generated changes. No structure-event bypass or
 schema change is introduced. This is a declared scalar compatibility stage, not
 complete Excel move semantics.
 
+### Defined names during Cut
+
+Use the original target, independent of the name's visibility or scope.
+A whole named rectangle follows the source, including empty cells. Reject
+a partial intersection. Preserve the name ID, scope, comment and visibility.
+Broken and disjoint targets stay put. Names pointing to the destination
+continue to point there.
+
+For expression names, match the evaluator's choice of sheet. An explicit
+qualifier fixes the sheet, otherwise use local scope, then the base sheet.
+Without any of these the caller chooses the sheet, so leave unqualified
+references alone. With a fixed sheet and no base coordinates, even plain A1
+has a fixed target. With a base row or column, preserve the base and treat
+relative and mixed references as caller-dependent templates. Move only
+fully absolute references in those templates. Both endpoints of a range
+must be fixed. Reject partial moves of fixed ranges and unsafe rewrites.
+Addresses constructed from text stay literal.
+
+Include changed definitions in the same history and transaction as the
+cells. A cell-change binding on a name sees changes in the union of its
+old and new rectangles, once per coordinate per round, including Undo
+and Redo. Later edits use only the resulting rectangle. Literal range
+scopes stay at their addresses. Automatic maintenance creates neither a
+name-save event nor a cell event for an unchanged input.
+
 ## Cross-pane selection
 
 Frozen panes and the body mirror one source-coordinate current cell and one

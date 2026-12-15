@@ -889,9 +889,10 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
             geometry.store_object(book, SHEET_TABLE_NAMESPACE, sid, tid, updated, require_v13=True)
 
     # Rewrite expression defined names, recording changes for atomic Undo/Redo.
-    from . import names as names_mod, relational
+    from . import names as names_mod
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version >= 13:
+        rewrites = []
         for item in names_mod.names(book.db):
             book.check_operation()
             if item.get("kind", "range") != "expression":
@@ -899,11 +900,8 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
             rewritten = rewrite_structured_refs(item["formula"], old_name, new_name, col_renames)
             if rewritten != item["formula"]:
                 names_mod.check_rewritten_formula(rewritten)
-                after_item = names_mod.definition(dict(item, formula=rewritten), format_version=version)
-                key = ("dh_relational", "name", item["id"])
-                original = book.changes[key][0] if key in book.changes else copy.deepcopy(item)
-                relational.store(book, "name", after_item)
-                book.changes[key] = [original, copy.deepcopy(after_item)]
+                rewrites.append((item, dict(item, formula=rewritten)))
+        names_mod.apply_rewrites(book, rewrites)
     if version >= 15:
         from . import validations
         validations.rewrite_table_refs(book, old_name, new_name, col_renames)

@@ -58,6 +58,13 @@ Choose **Data → Name manager…** (also on the **Insert**, **Formulas**, and *
 
 Saving or deleting a name clears Undo and Redo.
 
+When you **Cut** and **Paste** a whole named range on its sheet, the name
+follows it. Undo restores the cells and the name together. A formula name
+with a specific sheet and a fixed address also follows the move. For
+example, moving A1 to B2 changes `=Sheet1!$A$1*2` to `=Sheet1!$B$2*2`.
+References that depend on the caller's sheet or position keep their
+original meaning. Text such as the address in `INDIRECT("A1")` stays as typed.
+
 After deleting a sheet, row or column, check **Issues** for table
 names as well as cell addresses. A table can have a calculated column
 or totals formula with a broken reference even when no visible grid

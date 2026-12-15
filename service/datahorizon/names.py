@@ -11,7 +11,7 @@ import re
 import uuid
 
 from . import relational
-from .engine import EngineError, boolean, integer, require, valid_uuid
+from .engine import EngineError, boolean, encoded, integer, require, valid_uuid
 from .formula import (
     ADDRESS,
     MAX_COLS,
@@ -21,6 +21,8 @@ from .formula import (
     adjust_interval,
     column_name,
     delete_sheet_references,
+    has_sheet_reference,
+    move_references,
     rename_sheet_references,
     split_ref,
     transform_structure,
@@ -629,6 +631,64 @@ def check_rewritten_formula(source):
     """Reject an oversized rewrite before committing a stale definition."""
     require(len(source.encode("utf-8")) <= MAX_FORMULA_BYTES, "LIMIT",
             f"Rewritten defined name formula exceeds {MAX_FORMULA_BYTES} bytes")
+
+
+def apply_rewrites(book, pairs):
+    """Replace existing definitions and keep both images for bindings and history."""
+    if not pairs:
+        return
+    version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+    updates = []
+    for before, after in pairs:
+        book.check_operation()
+        definition(after, format_version=version)
+        book.change_bytes += len(encoded([before, after]).encode())
+        require(book.change_bytes <= 8 * 1024 * 1024, "LIMIT", "Operation before/after history exceeds 8 MiB")
+        key = ("dh_relational", "name", before["id"])
+        original = book.changes[key][0] if key in book.changes else before
+        book.changes[key] = [original, after]
+        updates.append((encoded(after), before["id"]))
+    # Check the catalog budget once for the entire batch, even on Undo/Redo.
+    book.db.executemany("UPDATE dh_relational SET payload=? WHERE kind='name' AND id=?", updates)
+    relational.objects(book.db)
+    book._catalog_changed = True
+
+
+def move_targets(book, sheet_id, target_name, sheet_order, rectangle, dr, dc):
+    """Follow fixed targets without changing caller-relative name templates."""
+    r1, c1, r2, c2 = rectangle
+    pairs = []
+    for item in names(book.db):
+        book.check_operation()
+        if item.get("kind", "range") == "range":
+            if item["sheet_id"] != sheet_id or item["row1"] is None:
+                continue
+            top, left, bottom, right = (item[k] for k in ("row1", "col1", "row2", "col2"))
+            if bottom < r1 or top > r2 or right < c1 or left > c2:
+                continue
+            require(r1 <= top and bottom <= r2 and c1 <= left and right <= c2,
+                    "REFERENCE_TRANSFORM_UNAVAILABLE",
+                    f"Cut partially intersects defined name {item['name']}. Move the entire named range or use Copy.")
+            after = dict(item, row1=top + dr, col1=left + dc, row2=bottom + dr, col2=right + dc)
+        else:
+            local = item.get("scope_sheet_id") or item.get("base_sheet_id")
+            source = item["formula"]
+            if local != sheet_id and not has_sheet_reference(source):
+                continue
+            try:
+                rewritten = move_references(
+                    source, target_name if local == sheet_id else "", target_name, rectangle, dr, dc,
+                    target_id=sheet_id, sheet_order=sheet_order, fixed_only="base_row" in item or "base_col" in item,
+                )
+            except FormulaError as error:
+                raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE",
+                                  f"Cannot safely move reference in defined name {item['name']}: {error}") from error
+            if rewritten == source:
+                continue
+            check_rewritten_formula(rewritten)
+            after = dict(item, formula=rewritten)
+        pairs.append((item, after))
+    apply_rewrites(book, pairs)
 
 
 def adjust_structure(book, sheet_id, axis, start, count, delete):

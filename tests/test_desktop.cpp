@@ -3154,20 +3154,33 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
         QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("formula-cut.dhwb"),true);
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
-        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","7"}},
-            QJsonObject{{"row",1},{"col",2},{"source","=$A$1+1"}}}}});
+        window.submit({{"action","name_save"},{"name","UnitCost"},{"reference","Sheet1!A1"}});
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        window.submit({{"action","name_save"},{"name","DoubleCost"},{"kind","expression"},{"formula","=Sheet1!$A$1*2"}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","7"}},
+            QJsonObject{{"row",1},{"col",2},{"source","=$A$1+1"}},
+            QJsonObject{{"row",1},{"col",3},{"source","=UnitCost+DoubleCost"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
         auto *model=window.model();auto *grid=window.findChild<QTableView *>("grid");
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,1)).toString(),QString("8"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,2)).toString(),QString("21"),5000);
         QAction *cut=nullptr;for(auto *action:window.findChildren<QAction *>())if(action->shortcut().matches(QKeySequence::Cut)==QKeySequence::ExactMatch)cut=action;
-        QVERIFY(cut);grid->setCurrentIndex(model->index(0,0));grid->setFocus();cut->trigger();
-        QTRY_VERIFY_WITH_TIMEOUT(QApplication::clipboard()->mimeData()->hasFormat("application/x-datahorizon-cells"),5000);
+        QVERIFY(cut);QApplication::clipboard()->clear();
+        grid->setCurrentIndex(model->index(0,0));grid->setFocus();cut->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(QApplication::clipboard()->mimeData()
+            && QApplication::clipboard()->mimeData()->hasFormat("application/x-datahorizon-cells"),5000);
         grid->setCurrentIndex(model->index(2,0));window.findChild<QAction *>("pasteAction")->trigger();
-        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,1),Qt::EditRole).toString(),QString("=$A$3+1"),5000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(2,0)).toString(),QString("7"),5000);
-        window.submit({{"action","undo"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,2)).toString(),QString("21"),5000);
+        window.submit({{"action","undo"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,1),Qt::EditRole).toString(),QString("=$A$1+1"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,2)).toString(),QString("21"),5000);
+        window.submit({{"action","redo"}});QTRY_COMPARE_WITH_TIMEOUT(opened.count(),7,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(2,0)).toString(),QString("7"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,2)).toString(),QString("21"),5000);
     }
     void selectionSummaryReadsWholeStoredRectangleAndHandlesErrorsAndViewGuards() {
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;

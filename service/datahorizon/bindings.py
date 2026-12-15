@@ -172,8 +172,13 @@ def plan(book,cell_batch,table_batch):
         elif kind=='sheet':changes=[change for change in cell_batch if scope['sheet_id'] is not None and change['sheet']==scope['sheet_id']]
         elif kind=='range':changes=[change for change in cell_batch if _inside(change,scope['sheet_id'],scope)]
         else:
-            name=find_name(book.db,scope['name_id'])
-            changes=[change for change in cell_batch if name is not None and name.get('kind','range')=='range' and _inside(change,name['sheet_id'],name)]
+            # A Cut can clear the old location without changing the destination.
+            # Match both images once per cell, including on Undo and Redo.
+            areas = book.changes.get(("dh_relational", "name", scope["name_id"]))
+            if areas is None:
+                areas = [find_name(book.db, scope["name_id"])]
+            ranges = [area for area in areas if area and area.get("kind", "range") == "range"]
+            changes = [change for change in cell_batch if any(_inside(change, area["sheet_id"], area) for area in ranges)]
         if changes:
             module=known[item['module_id']]
             calls.append(dict(binding=item,module_name=module['name'],source=module['source'],function=item['function'],changes=changes))

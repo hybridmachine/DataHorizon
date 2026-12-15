@@ -20,13 +20,18 @@ Issues dock identify tables with newly broken references. The final
 focused service run covered 319 tests with eight skips. The Qt warning
 passed at two offscreen scales.
 
-**Next M4 check** — A managed Cut of A1 to B2 moved the direct reference
-correctly. A range name targeting A1 and a defined expression using
-an absolute A1 reference both stayed behind. The three results were
-14 before Cut and 0, 0, 14 afterwards. Define which names follow moves
-before changing this behavior. Cover partial intersections, relative
-bases, cross-sheet scope, hooks, history, export and rollback. See the
-[reproduction](evidence/worksheet-name-transfer-verification.txt).
+Same-sheet Cut now [moves fixed name targets](editing-lists-next-ten.md#defined-names-during-cut)
+in the transaction with their cells. The [original case](evidence/worksheet-name-transfer-verification.txt)
+now keeps all three results at 14. A partial named range blocks the
+move. Name-based Python rules see changed inputs in both locations.
+Undo and Redo also retain expression changes made during a table rename.
+The [checks](evidence/named-move-verification.txt) cover 1,024 names,
+rollback at the history limit, hooks and the Qt clipboard at two scales.
+
+**Next M4 check** — Formula export and reimport changed fixed references
+without dollar signs, relative names based away from A1 and references
+that depend on the caller's sheet. Verify both file formats and both
+writers. Report any case whose meaning cannot be kept.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

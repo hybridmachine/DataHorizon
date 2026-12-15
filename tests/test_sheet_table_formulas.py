@@ -45,6 +45,7 @@ class TableFormulaTests(unittest.TestCase):
         return [c["source"] for c in cells]
 
     def test_rename_updates_bound_and_free_refs_in_history_and_export(self):
+        mutate(self.book, action="name_save", name="GrandTotal", kind="expression", formula="=SUM(Sales[Qty])")
         before = self.snapshot()
         original = self.check_values()
         mutate(self.book, action="sheet_table_save", table_id=self.sales, name="Orders",
@@ -52,15 +53,18 @@ class TableFormulaTests(unittest.TestCase):
         self.assertEqual(self.check_values(), ["=LET(Orders_2,10,Orders_2+SUM(Orders))",
                                                "=LET(Sales,7,Sales+SUM(Orders[Units]))", "=SUM(Orders[Units])"])
         after = self.snapshot()
+        self.assertEqual(names.find(self.book.db, "GrandTotal")["formula"], "=SUM(Orders[Units])")
         self.assertEqual(after["Orders"]["totals_formula"], "=SUM(Orders[Units])")
         self.assertEqual(after["Orders"]["calculated_formula"], "=[@Units]+1")
         self.assertEqual(after["OtherItems"]["calculated_formula"], "=[@Qty]+SUM(Orders[Units])")
         self.assertEqual(after["OtherItems"]["totals_formula"], "=Sheet1!A2+SUM(OtherItems[Qty])+SUM(Orders[Units])")
         mutate(self.book, action="undo")
         self.assertEqual(self.snapshot(), before)
+        self.assertEqual(names.find(self.book.db, "GrandTotal")["formula"], "=SUM(Sales[Qty])")
         self.assertEqual(self.check_values(), original)
         mutate(self.book, action="redo")
         self.assertEqual(self.snapshot(), after)
+        self.assertEqual(names.find(self.book.db, "GrandTotal")["formula"], "=SUM(Orders[Units])")
         self.check_values()
         with closing(Workbook(self.path)) as reopened:
             result = xlsx_export(reopened.read_workbook(), {"mode": "formulas"})

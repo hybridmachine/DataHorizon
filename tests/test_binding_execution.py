@@ -120,6 +120,57 @@ class BindingExecutionTests(unittest.TestCase):
     def log(self,row=1):
         item=self.raw('Log',row,1);return item['source'] if item else None
 
+    def move_quantities(self, row, col):
+        return self.apply("move", sheet="Supplies", r1=2, c1=2, r2=4, c2=2,
+                          row=row, col=col, cut_state=self.book.state())
+
+    def test_named_scope_matches_both_ends_of_overlapping_cut_once(self):
+        self.bind("record", scope=dict(kind="name", name="Quantities"))
+        approved = activation(self.book)["activation_key"]
+        self.move_quantities(3, 2)
+        for action, first_row in [("move", 3), ("undo", 2), ("redo", 3)]:
+            if action != "move":
+                self.apply(action)
+            self.assertEqual(activation(self.book)["activation_key"], approved)
+            self.assertEqual(json.loads(self.log(3)), [[r, 2, action] for r in range(2, 6)])
+            self.assertEqual(self.book.resolve_name("Quantities", self.book.sheet("Supplies"))["row1"], first_row)
+        self.edit(2, 2, "11")
+        self.assertEqual(json.loads(self.log(3))[0][2], "redo")
+        self.edit(5, 2, "12")
+        self.assertEqual(json.loads(self.log(3)), [[5, 2, "edit"]])
+
+    def test_required_named_scope_cannot_be_bypassed_by_identical_destination(self):
+        for row, value in enumerate(("2", "4", "3"), 2):
+            self.edit(row, 5, value)
+        self.bind("log_a", scope=dict(kind="name", name="Quantities"), approve=False)
+        before = self.book.state()
+        failure = self.failure(lambda: self.move_quantities(2, 5))
+        self.assertEqual(failure["code"], "BINDING_NOT_APPROVED")
+        self.assertEqual(self.book.state(), before)
+        self.assertEqual(self.raw("Supplies", 2, 2)["source"], "2")
+        self.assertEqual(self.book.resolve_name("Quantities", self.book.sheet("Supplies"))["col1"], 2)
+        self.approve()
+        self.move_quantities(2, 5)
+        self.assertEqual(self.log(), "a")
+
+    def test_handler_reads_moved_name_and_binding_failure_rolls_back_generated_edit(self):
+        self.bind("refuse", scope=dict(kind="name", name="Quantities"))
+        handler = Path(self.temp.name) / "rules.py"
+        handler.write_text("def on_change(ctx, changes):\n"
+                           "    if ctx.values('Quantities') != [[2], [4], [3]]:\n"
+                           "        raise ValueError('wrong named cells')\n"
+                           "    ctx.set('Log!A1', 'seen')\n")
+        self.book.handler = handler
+        before = self.book.state()
+        failure = self.failure(lambda: self.move_quantities(2, 5))
+        self.assertEqual(failure["code"], "BINDING_FAILED")
+        self.assertIn("binding was called", failure["message"])
+        self.assertEqual(self.book.state(), before)
+        self.assertIsNone(self.log())
+        self.assertIsNone(self.raw("Supplies", 2, 5))
+        self.assertEqual(self.raw("Supplies", 2, 4)["source"], "=B2*C2")
+        self.assertEqual(self.book.resolve_name("Quantities", self.book.sheet("Supplies"))["col1"], 2)
+
     def test_rule_rejects_negative_quantity_from_every_path(self):
         self.bind('check_quantity')
         csv=preview_csv(dict(csv='-1',column_types={'1':'number'}))

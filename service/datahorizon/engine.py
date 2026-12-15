@@ -4245,6 +4245,7 @@ class Workbook(CellReader):
                     require(bool(stack), "NO_HISTORY", f"Nothing to {kind}")
                     entries=list(stack[-1][1].items())
                     att_touched_sheets=set()
+                    name_rewrites = []
                     for key, (before, after) in (reversed(entries) if kind=='undo' else entries):
                         wanted, current = (before, after) if kind == "undo" else (after, before)
                         if key[0]=='table':
@@ -4284,6 +4285,9 @@ class Workbook(CellReader):
                         elif key[0]=='dh_relational':
                             _,rkind,ident=key
                             require(relational.stored(self.db,rkind,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            if rkind == "name" and current is not None and wanted is not None:
+                                name_rewrites.append((current, wanted))
+                                continue
                             if wanted is None:
                                 self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
                             else:
@@ -4298,6 +4302,9 @@ class Workbook(CellReader):
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
                             self.put(*key, wanted, maintain_arrays=True)
+                    if name_rewrites:
+                        from .names import apply_rewrites
+                        apply_rewrites(self, name_rewrites)
                     for att_sid in att_touched_sheets:
                         attachments.check_bounds(self.db, att_sid)
                 elif kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"):
@@ -4662,6 +4669,8 @@ class Workbook(CellReader):
                     item={"source":transformed,"kind":kind,"style":json.loads(style)};typed(item)
                     if moving:sources[row,col]=item
                     else:formulas[identity,row,col]=item
+            from .names import move_targets
+            move_targets(self, sheet, target_name, sheet_order, rectangle, dr, dc)
             for row,col in sources:self.put(sheet,row,col,None,maintain_arrays=True)
             for (row,col),item in sources.items():self.put(sheet,row+dr,col+dc,item,maintain_arrays=True)
             for key,item in formulas.items():self.put(*key,item,maintain_arrays=True)
