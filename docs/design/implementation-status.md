@@ -50,6 +50,12 @@ now copies its 270,000-row fixture without reading the whole file into
 Python. All 15 opens passed, with 55.92 MiB peak driver RSS. This is
 separate from the service measurement and leaves OS-cold checks open.
 
+The [production pane benchmark](grid-frozen-row-experiment.md#production-panes-december-15-2026)
+used two frozen rows and columns at offscreen scales 1 and 2. Across
+100 moves per scale, p95 to current painted panes was 44.96 and 58.25 ms.
+The frozen editor, dependent formulas, Undo and Redo passed at both scales.
+Physical interaction and accessibility remain open.
+
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 
 The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported
