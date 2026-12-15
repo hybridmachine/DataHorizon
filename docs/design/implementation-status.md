@@ -13,11 +13,21 @@ An external reference and INFO remain unsupported. The [four new examples](excel
 exercise 49 existing functions through edits, history, export and reimport.
 Generated files leave Excel and LibreOffice comparisons open.
 
-The [local scale rerun](evidence/excel-fidelity-8c-capacity.json) met the
-existing opening, edit acknowledgement and memory budgets. The first cached
-viewport still took 495 ms at the median. Profiling traced the delay to
-building the full dependency index. Check the first read and first edit
-together before changing index loading.
+### Opening and first viewport
+
+The service now builds the dependency index during verified writable
+open. Clean read-only tiles can use stored results without loading it.
+On the million-cell [baseline](evidence/excel-fidelity-8c-capacity.json)
+and [repeat run](evidence/calculation-warm-open.json), median open
+increased from 2.183 to 2.545 s while the first cached tile fell from
+495 to 6 ms. The median sum of both requests fell from 2.681 to 2.551 s.
+The first two edits still took 3 and 2 ms to acknowledge. Peak service
+memory across the workloads was 238.53 MiB. These [local checks](evidence/calculation-warm-open-verification.txt)
+use warm or uncontrolled OS caches on one Mac.
+
+Full service discovery for 8c and the index change started at 01:42 CST
+on December 15. Check `/private/tmp/dh8c-warm-service-20261215-0142.log`
+for completion before starting another run.
 
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 

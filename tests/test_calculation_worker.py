@@ -176,6 +176,49 @@ class CalculationWorkerTests(unittest.TestCase):
                     self.assertEqual(len(book.undo), 2)
                     self.assertEqual(book.db.execute("SELECT count(*) FROM operations").fetchone()[0], 2)
 
+    def test_clean_open_prepares_writable_index_and_keeps_readonly_tiles_lazy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "warm.dhwb"
+            with closing(Workbook(path, create=True)) as seed:
+                seed.mutate(dict(action="edit", operation_id="seed", expected_state=seed.state(),
+                                 cells=[dict(row=1, col=1, source="3"), dict(row=1, col=2, source="=A1*2")]))
+                self.assertEqual(seed.read("Sheet1", dict(r1=1, c1=2, r2=1, c2=2))["cells"][0]["value"], 6)
+
+            args = dict(r1=1, c1=2, r2=1, c2=2, calculation="cached")
+            for readonly in (True, False):
+                with self.subTest(readonly=readonly), closing(Workbook(path, readonly=readonly)) as book:
+                    self.assertEqual(book.info()["calculation_status"]["pending_count"], 0)
+                    book.start_calculation_worker()
+                    with book.lock:
+                        self.assertEqual(book.index is None, readonly)
+                        with patch.object(book.store, "precedents", side_effect=AssertionError("tile loaded index")):
+                            current = book.read("Sheet1", args)["cells"][0]
+                            self.assertEqual((current["calculation"], current["value"]), ("current", 6))
+                            if not readonly:
+                                edit_first(book, "8")
+                                self.assertEqual(book.read("Sheet1", args)["cells"][0]["calculation"], "pending")
+                    if not readonly:
+                        self.assertTrue(book.wait_for_calculation(timeout=5)["completed"])
+                        self.assertEqual(book.read("Sheet1", args)["cells"][0]["value"], 16)
+
+    def test_cached_read_after_external_change_does_not_serve_old_precedents(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "refresh.dhwb"
+            with closing(Workbook(path, create=True)) as seed:
+                seed.mutate(dict(action="edit", operation_id="seed", expected_state=seed.state(),
+                                 cells=[dict(row=1, col=1, source="3"), dict(row=90, col=2, source="=A1*2")]))
+                self.assertEqual(seed.read("Sheet1", dict(r1=90, c1=2, r2=90, c2=2))["cells"][0]["value"], 6)
+
+            with closing(Workbook(path, readonly=True)) as book:
+                scope = dict(r1=90, c1=2, r2=90, c2=2)
+                self.assertEqual(book.read("Sheet1", dict(scope, calculation="cached"))["cells"][0]["value"], 6)
+                self.assertIsNone(book.index)
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("UPDATE cells SET source='9' WHERE row=1 AND col=1")
+                pending = book.read("Sheet1", dict(scope, calculation="cached"))["cells"][0]
+                self.assertEqual((pending["calculation"], pending["value"]), ("pending", None))
+                self.assertEqual(book.read("Sheet1", scope)["cells"][0]["value"], 18)
+
     def test_immediate_cached_read_undo_and_structural_edit(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)/"changes.dhwb"

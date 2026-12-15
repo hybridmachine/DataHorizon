@@ -172,7 +172,20 @@ class DependentsIndex:
         snum = self._sheet_num(key[0])
         packed_key = _pack(snum, key[1], key[2])
         if packed_key not in self._edges:
-            self.link(key, rectangles)
+            # Most stored formulas in a running total read one or two cells.
+            # During initial load those readers have no old edges to unlink.
+            # Keep the row for the block index instead of unpacking it again.
+            if len(rectangles) <= 2 and all(r == end and c == right for _, r, c, end, right in rectangles):
+                edges = []
+                for sheet, row, col, _, _ in rectangles:
+                    ps = self._sheet_num(sheet)
+                    target = _pack(ps, row, col)
+                    if target not in edges:
+                        self._add_single(target, packed_key, ps, row)
+                        edges.append(target)
+                self._edges[packed_key] = tuple(edges)
+            else:
+                self.link(key, rectangles)
             return
         # Unsorted input repeated an earlier key: reconstruct existing + new rectangles.
         existing = []

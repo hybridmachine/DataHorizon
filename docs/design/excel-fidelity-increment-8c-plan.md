@@ -104,5 +104,11 @@ Excel comparisons. No application-saved files were available.
 
 The [million-cell rerun](evidence/excel-fidelity-8c-capacity.json) met
 the existing opening, acknowledgement and memory budgets. Its first
-cached viewport after opening took 495 ms at the median. The index
-profile in the verification record motivates the next local check.
+cached viewport after opening took 495 ms at the median. The service
+now prepares the dependency index during verified writable open and
+uses the stored values directly for clean cached reads. In the
+[repeat run](evidence/calculation-warm-open.json), the median open
+grew from 2.183 to 2.545 s and the first viewport fell to 6 ms.
+The median sum of both requests fell from 2.681 to 2.551 s. The
+[verification record](evidence/calculation-warm-open-verification.txt)
+includes first-edit checks and the limits of this comparison.

@@ -22,6 +22,25 @@ class DependentsIndexTests(unittest.TestCase):
         self.assertEqual(idx.affected([(s, 1, 26, 1, 26)]), {e1})
         self.assertEqual(idx.affected([(s, 50, 50, 50, 50)]), set())
 
+    def test_bulk_single_edges_handle_duplicates_shared_readers_and_late_ranges(self):
+        first, second, third = ("B", 10, 1), ("B", 11, 1), ("B", 12, 1)
+        source = ("A", 64, 2, 64, 2)
+        other = ("C", 65, 3, 65, 3)
+        area = ("D", 1, 2, 3, 20)
+        idx = DependentsIndex([(first, source), (first, source),
+                               (second, source), (second, other),
+                               (third, source), (third, area),
+                               (first, area)])
+        self.assertEqual(idx.affected([source]), {first, second, third})
+        self.assertEqual(idx.affected([other]), {second})
+        self.assertEqual(idx.affected([("D", 2, 5, 2, 5)]), {first, third})
+        idx.unlink(first)
+        idx.link(second, [other])
+        self.assertEqual(idx.affected([source]), {third})
+        idx.unlink(third)
+        self.assertEqual(idx.affected([source, area]), set())
+        self.assertEqual(idx.affected([other]), {second})
+
     def test_rectangle_roots(self):
         s = "sheet-1"
         r64 = (s, 100, 2)

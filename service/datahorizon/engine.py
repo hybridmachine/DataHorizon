@@ -1229,6 +1229,12 @@ class Workbook(CellReader):
         from .calculation_worker import CalculationWorker
         with self.lock:
             if self.worker is None and self.store is not None:
+                # Prepare verified writable workbooks before publishing the service
+                # handle. Otherwise the first tile or first edit pays for every
+                # stored dependency while holding the interactive request lock.
+                if (self.index is None and self.verified and not self.readonly
+                        and not self.distrusted and self.store.has_precedents()):
+                    self.ready(settle=False)
                 worker = CalculationWorker(self)
                 worker.start()
                 self.worker = worker
@@ -2656,7 +2662,15 @@ class Workbook(CellReader):
                 with sql_deadline(self.db,deadline,cancel_event=effective_cancel):
                     sheet = self.sheet(sheet)
                     remaining_calc = max(0.0, wait_deadline - time.monotonic())
-                    calc = self.calculator(seconds=remaining_calc if not is_cached else 0.25)
+                    if is_cached:
+                        # Read-only snapshots and refreshed stores can serve clean
+                        # tiles without building a workbook-wide dependency index.
+                        # Outstanding invalidations must still precede cache lookup.
+                        if self.store is not None and (self._needs_mark or (self.index is None and self.store.roots())):
+                            self.ready(settle=False)
+                        calc = None
+                    else:
+                        calc = self.calculator(seconds=remaining_calc)
                     had_pending = False
                     used_calc = False
                     if not is_cached and self.worker is None:
@@ -2733,6 +2747,9 @@ class Workbook(CellReader):
                             elif item["kind"] == "error":
                                 result.update(value=None, display=item["source"], error=item["source"], calculation="current")
                             else:
+                                if item["kind"] in EVALUATED and calc is None:
+                                    # Unmaintained inputs use the normal formula error path.
+                                    calc = self.calculator(seconds=0.25)
                                 value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
                                 _apply_display(result, value, eff_style, has_default)
                         except FormulaError as error:

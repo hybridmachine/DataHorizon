@@ -472,6 +472,20 @@ value, `error` with its stored error, or `pending` with no value.
 - **Calculation jobs** (`calculations` resource): the resource and its contract
   stay, served from the store. The desktop stops using one job per tile.
 
+The service prepares the reverse dependency index before it returns the
+first handle for a verified, trusted, writable workbook with stored
+precedents. This adds work to open and holds the index in memory even
+if the user never edits. It keeps the first tile and first edit from
+blocking on the same work. The index remains proportional to the number
+of distinct dependencies. Measure open and the first cached tile together
+as well as separately. See the [local measurements](evidence/calculation-warm-open-verification.txt).
+
+Clean cached reads can use stored results directly on read-only snapshots
+and after refresh. If a change still needs marking, the reader builds the
+index as needed and marks dependents before consulting the cache. A
+pending cell cannot expose its old value. Fresh reads and transactional
+calculations retain their existing deadlines and evaluation paths.
+
 ### 8.1 Status and progress
 
 - Workbook info reports `calculation: "stored"` and a calculation status:
