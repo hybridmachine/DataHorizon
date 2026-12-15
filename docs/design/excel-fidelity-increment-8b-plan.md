@@ -14,7 +14,7 @@ See the [design](excel-fidelity-increment-8b-design.md). Base revision
   access, hooks, history, structural maintenance and managed clients.
 - [x] E. Transfer fixed arrays, qualify ODS behavior and expose ownership
   in Qt. Exercise keyboard edits, selection and accessible descriptions.
-- [ ] F. Run capacity, recovery, corpus and full regression qualification.
+- [x] F. Run capacity, recovery, corpus and full regression qualification.
   Update spec coverage, compatibility, user guide and evidence with limits.
 
 ## December 15 checkpoint
@@ -106,9 +106,10 @@ contract passed. The reason for the original delay remains unknown.
 The desktop regression passed 14 targets. Two workspace CLI tests
 picked Xcode Python 3.9 instead of CMake's 3.14. The workspace now
 uses the same interpreter resolver as the service and all 72 checks
-passed on rerun. Physical input and accessibility acceptance remain
-separate. Full service discovery started at 01:16 Chicago time. Check
-`/private/tmp/dh8b-final-service-20261215-0116.log` before repeating it.
+passed on rerun. Final service discovery ran 2,978 tests in 701.753 s
+with 41 skips and no failures. This completes the local 8b checks.
+Physical input, accessibility, Windows, Linux and vendor comparisons
+remain outside this evidence.
 
 ### Roadmap after local qualification
 

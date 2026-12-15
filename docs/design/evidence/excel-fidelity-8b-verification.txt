@@ -342,3 +342,15 @@ subprocesses now use the existing desktop interpreter resolver.
 
 The full workspace binary then passed all 72 checks in 64.892 s.
 This covers the previously failed target without changing PATH.
+
+F full service rerun, December 15
+
+  python3.14 -m unittest discover -s tests -v
+
+2,978 tests in 701.753 s, 41 skipped and no failures. This run included
+the revised differential comparison, the fixed-array process-exit and
+cancellation tests and the 34-file corpus. The later 8c measurement
+driver and additional examples have separate verification. All 15 local
+desktop targets passed across the original run and workspace rerun.
+Vendor application comparisons, physical assistive input, Windows and
+Linux remain unqualified.
