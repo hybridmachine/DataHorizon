@@ -265,5 +265,8 @@ def export(book,format,request,*,cancel_event=None):
     snapshot=dict(state=result['state'],range=[1,1,len(rowmap),len(colmap)],cells=cells)
     require(bool(rowmap),'NO_RESULTS','No records to export')
     exported=(xlsx_export if format=='xlsx' else ods_export)(snapshot,dict(mode=mode))
-    exported['report'].append('Declared records exported in reviewed order. Native record IDs remain in the source; unsupported/excluded formula referents block formula export.')
+    scope = 'Declared records exported in reviewed order. Native record IDs remain in the source.'
+    if mode == 'formulas':
+        scope += ' Unsupported or excluded references block formula export.'
+    exported['scope_lines'][0] = exported['report'][0] = scope
     return exported

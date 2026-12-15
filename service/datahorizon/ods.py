@@ -29,7 +29,7 @@ from .formats import numeric_spec
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
 from .formula_admission import array_expression, status as formula_status
-from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_attachments, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, unmaintained_formula, validate_sheet_names, workbook_report
+from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_attachments, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, spreadsheet_export_scope, unmaintained_formula, validate_sheet_names
 
 O="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 T="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
@@ -887,7 +887,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
 
 
 MODERN_FUNCTIONS=NATIVE_TO_ODS
-WHOLE_FORMULA_LINE="OpenFormula uses canonical named sheet references and current snapshot caches; sheet-relative movement semantics are not retained. NULL becomes empty."
+WHOLE_FORMULA_LINE="OpenFormula uses named sheet references and caches current results when available. Moving a formula between sheets can change its meaning."
 TEMPORAL_EXPORT_LINE="Native dates/datetimes use ISO office:date-value; times use nonnegative sub-day office:time-value durations. Date/time formats map to invariant calendar styles; default temporal displays become ISO styles. Unsupported durations/offsets reject import. Target volatile clocks and serial-date arithmetic/type coercions can differ; choose values to freeze native results."
 MODERN_FUNCTIONS_LINE="Known modern functions use COM.MICROSOFT extension identifiers; target support is required. Choose values for other targets."
 MAX_EXPORT_STYLES=64_000
@@ -1192,13 +1192,12 @@ def ods_export(snapshot,request):
     selected_mode=mode(request)
     require(selected_mode!="mixed","INVALID_ARGUMENT","mode mixed applies to import; export formulas or values")
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
-    head=["One selection at original coordinates from a consistent native state. Native direct styles map to ODS; formulas translate canonically and use current snapshot values as caches.",
-          "Other sheets, code, queries, relationships, history, dimensions and view state are omitted. NULL becomes empty. Target formula/coercion compatibility can differ; retain the native workbook."]
     whole="sheets" in snapshot
     snapshots=export_temporal_styles(snapshot["sheets"] if whole else [{**snapshot,"name":"Sheet1"}])
     names=validate_sheet_names([s["name"] for s in snapshots])
     if selected_mode=="values": blocked_values(snapshots,whole)
-    if whole: head=workbook_report()+[WHOLE_FORMULA_LINE]
+    head=spreadsheet_export_scope(whole, selected_mode, WHOLE_FORMULA_LINE if whole else
+                                  "Supported cell formulas translate to OpenFormula with current results as cached values.")
     from .export_charts import fit, snapshot_charts
     from .ods_charts import chart_document
     found=ConversionReport()

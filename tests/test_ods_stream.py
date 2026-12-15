@@ -788,6 +788,18 @@ class LargeOdsServiceTests(unittest.TestCase):
                    {'row': 5, 'col': 1, 'source': 'tab\tand  spaces', 'kind': 'text'},
                    {'row': 6, 'col': 1, 'source': '', 'kind': 'null', 'style': {'border': 'box'}}])
 
+    def test_export_counts_an_unmaintained_formula_written_verbatim(self):
+        self.edit([{'row': 5, 'col': 1, 'source': '5'}, {'row': 1, 'col': 2, 'source': '=A5 ` 1'}])
+        self.operate({'action': 'move', 'sheet': 'Sheet1', 'r1': 5, 'c1': 1, 'r2': 5, 'c2': 1,
+                      'row': 6, 'col': 1, 'cut_state': self.info()['state']})
+        result = self.export()
+        data, _ = self.download('export')
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            root = ET.fromstring(archive.read('content.xml'))
+        self.assertIn('of:=A5 ` 1', [c.get(q(T, 'formula')) for c in root.iter(q(T, 'table-cell'))])
+        self.assertIn('formula.unmaintained', [entry['category'] for entry in result['report_entries']])
+        self.assertNotIn('No cell formulas were written.', ' '.join(result['scope_lines']))
+
     def test_export_with_only_an_untranslatable_formula_reports_the_empty_cell(self):
         self.edit([{'row': 1, 'col': 1, 'source': '7'},
                    {'row': 1, 'col': 2, 'source': '=DETECTLANGUAGE("hello")'}])

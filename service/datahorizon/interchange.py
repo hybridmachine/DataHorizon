@@ -1011,7 +1011,20 @@ def native_only_report(snapshot,charts=(),*,include_names=True):
     return report
 
 
-WHOLE_EXPORT_CACHES="Formula caches are omitted; target recalculation is requested."
+WHOLE_EXPORT_CACHES="XLSX cell formulas omit cached results and request recalculation when opened."
+
+
+def spreadsheet_export_scope(whole, selected_mode, formula_line):
+    """Keep export choices distinct from import instructions and the per-entry report."""
+    if whole:
+        lines = ["All sheets from one consistent workbook state, including supported names, formatting and layout.",
+                 "Code, queries, relationships and edit history stay in the native workbook."]
+    else:
+        lines = ["Selected cells at their original coordinates from one consistent workbook state.",
+                 "Cell styles are mapped. Other sheets, code, queries, relationships, history and view preferences stay in the native workbook."]
+    lines.append("Cell formulas become calculated values." if selected_mode == "values" else formula_line)
+    lines.append("Native NULL becomes an empty cell.")
+    return lines
 TEMPORAL_EXPORT_LINE=("Typed dates/times export as ISO XLSX date cells with native precision. Supported numeric date formats are interpreted as serials on import. "
                       "Target readers may reduce subsecond precision; volatile functions recalculate using the target clock/timezone. Native civil arithmetic and "
                       "pre-March-1900/typed comparisons may differ from target serial semantics; choose values to freeze results.")
@@ -1127,14 +1140,11 @@ def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names
 def xlsx_export(snapshot,request):
     selected_mode=mode(request)
     require(selected_mode!="mixed","INVALID_ARGUMENT","mode mixed applies to import; export formulas or values")
-    head=["Selection only, at original source coordinates, from one consistent native state.",
-          "Native cell styles are mapped. Other sheets, code, queries, relationships, history, dimensions and view preferences are omitted.",
-          "Native NULL becomes an empty cell. Formula semantics follow the target application's compatibility; formula caches are omitted and recalculation is requested."]
     whole="sheets" in snapshot
     snapshots=export_temporal_styles(snapshot["sheets"] if whole else [{**snapshot,"name":"Sheet1"}])
     names=validate_sheet_names([s["name"] for s in snapshots])
     if selected_mode=="values": blocked_values(snapshots,whole)
-    if whole: head=workbook_report()+[WHOLE_EXPORT_CACHES]
+    head=spreadsheet_export_scope(whole, selected_mode, WHOLE_EXPORT_CACHES)
     from .export_charts import fit, snapshot_charts
     from .xlsx_charts import chart_part
     found=ConversionReport()

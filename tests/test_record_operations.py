@@ -144,7 +144,12 @@ class RecordOperationTests(unittest.TestCase):
                 with self.assertRaises(APIError) as error:
                     book.export_records("Horizontal", columns=cols, exclude_rows=[3])
                 self.assertEqual(error.exception.body["code"], "UNSUPPORTED_FORMULA")
-            result = xlsx_preview(book.export_records("Horizontal", columns=[2], mode="values"))
+            exported = book.export_records("Horizontal", columns=[2], mode="values")
+            self.assertIn("reviewed order", exported["scope_lines"][0])
+            self.assertNotIn("original coordinates", " ".join(exported["report"]))
+            self.assertEqual(exported["report"][:len(exported["scope_lines"])], exported["scope_lines"])
+            self.assertEqual(len(exported["report"]), len(exported["scope_lines"]) + len(exported["report_entries"]))
+            result = xlsx_preview(exported)
             self.assertEqual(float(result["cells"][0]["source"]), 2)
             result = xlsx_preview(book.export_records("Horizontal", exclude_rows=[2]))
             self.assertEqual([(c["row"], c["source"]) for c in result["cells"] if c["kind"]=="formula"],

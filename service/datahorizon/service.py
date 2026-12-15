@@ -605,15 +605,18 @@ def openapi():
         "description":schemas["XlsxExportJobRequest"]["description"].replace("Strings are written inline. Exceeding a limit, or text over Excel's 32,767-character cell limit,",
             "Formulas carry no cached values (each is itemized as approximated). Exceeding a limit")
             +" The body of content.xml is first written to a second private staging file, deleted when the job ends, because the "
-            "automatic styles that precede it are known only after every cell. As in the bounded ODS export, a formula the published "
-            "function tier cannot translate fails the job with UNSUPPORTED_FORMULA and text with XML control characters with UNSUPPORTED_CELL. "
+            "automatic styles that precede it are known only after every cell. A cell formula that cannot translate to OpenFormula "
+            "leaves an empty cell and a formula.unsupported_syntax omission with sample locations. This job does not evaluate "
+            "fallback values. Text with XML control characters fails with UNSUPPORTED_CELL. "
             "The download is served as application/vnd.oasis.opendocument.spreadsheet named export.ods.",
         "example":{"job_id":"example-ods-export","mode":"formulas"}}
     schemas["OdsExportJobRequest"]["properties"]["mode"]={**schemas["OdsExportJobRequest"]["properties"]["mode"],"description":
         "Formulas are written without cached values. values and mixed are UNSUPPORTED (400) here; the bounded POST /v1/workbooks/{workbook}/export/ods route still exports values"}
     severities=("converted","approximated","omitted","unevaluable")
-    report_example=[{"category":"style.border","severity":"approximated","detail":"Border colors map to the native default color.","count":1,"samples":[{"sheet":"Sheet1","cell":"A1"}]}]
-    totals_example={"converted":0,"approximated":1,"omitted":0,"unevaluable":0}
+    example_report=ConversionReport()
+    example_report.add("style.border","approximated","Border colors map to the native default color.",sheet="Sheet1",cell="A1")
+    report_example=example_report.entries()
+    totals_example=example_report.totals()
     schemas["ReportEntry"]={"type":"object","required":["category","severity","detail","count","samples"],"properties":{
         "category":{"type":"string","description":"Stable dotted category, such as style.border or formula.unsupported_function. "
                     "sheet.feature and workbook.feature mark a worksheet or workbook feature that is not imported; their detail is a stable feature id such as merged_cells or defined_names"},
@@ -639,7 +642,7 @@ def openapi():
         "state":{"type":"string","description":"The workbook state that was exported"},"report":lines,"scope_lines":scope,
         "report_entries":{"type":"array","maxItems":200,"items":entry},"totals":totals},
         "description":"The result of a completed XLSX or ODS export job: what to download and the conversion report (approximated cells, such as unmaintained formulas written unchanged, are itemized).",
-        "example":{"export_id":"example-xlsx-export","bytes":5120,"sha256":"0"*64,"state":"copy-from-workbook-info","report":["Formulas are written without cached values."],
+        "example":{"export_id":"example-xlsx-export","bytes":5120,"sha256":"0"*64,"state":"copy-from-workbook-info","report":["Formulas are written without cached values."]+example_report.lines(),
                    "scope_lines":["Formulas are written without cached values."],"report_entries":report_example,"totals":totals_example}}
     schemas["XlsxExportJobResult"]=schemas["ExportJobResult"]  # The earlier name of the same result, kept for clients.
     schemas["StagedImportSummary"]={"type":"object","required":["scope","stage_id","stage_digest","sheets","stored_cells","report","scope_lines","report_entries","totals","sample","can_import","charts","format","mode","source"],"properties":{
@@ -658,7 +661,7 @@ def openapi():
             "path":{"type":"string","description":"The resolved source_path"},"size":{"type":"integer","minimum":0},"mtime_ns":{"type":"integer"}}}},
         "description":"The completed result of a whole-workbook preparation from upload_id or source_path: what Apply would import and what it converts, approximates or omits. Always under 1 MiB; never the cells.",
         "example":{"scope":"workbook","stage_id":"example-xlsx-upload","stage_digest":"0"*64,"sheets":[{"name":"Sheet1","stored_cells":1}],"stored_cells":1,
-                   "report":["All sheets, names, stored inputs and mapped direct cell styles from one consistent workbook state."],
+                   "report":["All sheets, names, stored inputs and mapped direct cell styles from one consistent workbook state."]+example_report.lines(),
                    "scope_lines":["All sheets, names, stored inputs and mapped direct cell styles from one consistent workbook state."],"report_entries":report_example,"totals":totals_example,
                    "sample":[{"sheet":"Sheet1","cells":[{"row":1,"col":1,"source":"7","kind":"number","style":{}}]}],"can_import":True,"charts":[],"format":"xlsx","mode":"mixed",
                    "source":{"kind":"upload","upload_id":"example-upload","sha256":"0"*64}}}
@@ -675,7 +678,7 @@ def openapi():
         "workbook_charts":{**chart_records,"description":"Reviewed charts for workbook_import's charts (workbook scope)"},
         "workbook_names":{"type":"array","maxItems":1024,"items":{"type":"object"},"description":"Reviewed defined-name records for workbook_import's defined_names (workbook scope)"}},
         "description":"The completed result of a bounded inline (file_base64) preparation.",
-        "example":{"can_import":True,"issues":[],"report":[],"report_entries":[],"totals":dict.fromkeys(severities,0),"stored_cells":1,"scope":"workbook",
+        "example":{"can_import":True,"issues":[],"report":["All sheets from the source workbook."],"scope_lines":["All sheets from the source workbook."],"report_entries":[],"totals":dict.fromkeys(severities,0),"stored_cells":1,"scope":"workbook",
                    "workbook_sheets":[{"name":"Sheet1","cells":[{"row":1,"col":1,"source":"7","kind":"number"}]}]}}
     job_status={"type":"string","enum":["running","completed","failed","cancelled"]}
     job_view={"job_id":{"type":"string"},"status":job_status,"completed":{"type":"integer","minimum":0,"description":"Progress units of the current phase"},"phase":{"type":"string"},
@@ -695,11 +698,11 @@ def openapi():
     schemas["SpreadsheetExportResult"]={"type":"object","required":["file_base64","report","state"],"properties":{
         "file_base64":{"type":"string","format":"byte"},"report":lines,"scope_lines":scope,"report_entries":{"type":"array","maxItems":200,"items":entry},"state":{"type":"string"}},
         "description":"A bounded XLSX or ODS export: the package and its conversion report from one consistent state. At whole-workbook scope in formulas mode "
-                       "every stored formula is written: XLSX writes one DataHorizon cannot evaluate as stored and counts it (unevaluable, by formula category; "
+                       "XLSX writes a formula DataHorizon cannot evaluate as stored and counts it (unevaluable, by formula category; "
                        "formula.syntax approximated when its references cannot be read); ODS writes one that does not translate to OpenFormula as its current value "
                        "(formula.unsupported_syntax converted) or as an empty cell (omitted). Selection scope stays strict. values mode needs every cell current and "
                        "error-free, else CALCULATION_ERROR names the first 100 blocking cells (cells, blocked_count).",
-        "example":{"file_base64":"UEsDBA==","report":[],"report_entries":[],"state":"copy-from-workbook-info"}}
+        "example":{"file_base64":"UEsDBA==","report":["Selected cells at their original coordinates."],"scope_lines":["Selected cells at their original coordinates."],"report_entries":[],"state":"copy-from-workbook-info"}}
     schemas["Receipt"]["properties"]["imported"]={"type":"object","required":["sheets","cells","charts"],"properties":{"sheets":{"type":"integer","minimum":0},"cells":{"type":"integer","minimum":0},
         "charts":{"type":"integer","minimum":0,"maximum":64}},"description":"workbook_import only: sheets, stored cells and charts imported"}
     schemas["Receipt"]["properties"]["charts_left_out"]={"type":"array","minItems":1,"maxItems":64,"items":{"type":"string"},

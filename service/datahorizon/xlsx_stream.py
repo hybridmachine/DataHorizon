@@ -26,7 +26,7 @@ from .engine import EngineError, encoded, require
 from .xlsx_arrays import ArrayWriter, SpillCaches, dynamic_indexes
 from .interchange import (CellPositions, related_part, normalise_part_names, MAX_EXPANDED, R, S, WHOLE_EXPORT_CACHES, SharedFormulas, XlsxCellContext, convert_xlsx_cell,
                           date_system, export_cell, export_report, mode, namespaces, package_parts, read_xml,
-                          shared_strings_path, styles_path, uses_future_prefix, validate_sheet_names, workbook_report,
+                          shared_strings_path, spreadsheet_export_scope, styles_path, uses_future_prefix, validate_sheet_names, workbook_report,
                           worksheet_path, xlsx_text, xml)
 from .formula import FormulaError, address, coordinates
 from .temporal import export_temporal_style
@@ -687,7 +687,8 @@ def export_lines(native: dict, future_functions: bool, unevaluated_formulas: int
     `left_out` left out; the conversion report's lines follow them.
     The formula-display line appears only when an unformatted formula was written."""
     from .export_charts import lines as chart_lines
-    head = workbook_report()+[WHOLE_EXPORT_CACHES]+([FORMULA_DISPLAY_LINE] if unevaluated_formulas else [])
+    head = spreadsheet_export_scope(True, "formulas", WHOLE_EXPORT_CACHES)
+    if unevaluated_formulas: head.append(FORMULA_DISPLAY_LINE)
     return export_report(head, native, future_functions, chart_lines(charts, left_out), include_names=False)
 
 

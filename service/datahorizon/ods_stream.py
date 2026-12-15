@@ -25,7 +25,7 @@ from . import xlsx_stream
 from .conversion_report import ConversionReport
 from .engine import EngineError, encoded, require
 from .formula import address
-from .interchange import fold_name, mode, validate_sheet_names, workbook_report, xml
+from .interchange import fold_name, mode, spreadsheet_export_scope, validate_sheet_names, workbook_report, xml
 from .ods import (CACHE_CATEGORY, CACHE_DETAIL, CALCEXT_NS, F, M, MIME, N, O, OF, STYLE_DEFINITION_TAGS, T, WORKBOOK_IMPORT_LINE, X, Y, MatrixRanges, MatrixWriter, OdsCellContext, external_cache_table,
                   OdsStyles, OdsStyleTable, convert_ods_cell, export_lines as ods_export_lines, export_ods_cell, native_to_ods, package_parts, q,
                   repeat, uses_modern_function)
@@ -517,8 +517,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink, checkpoint: Callab
 
 # --- Writing ---------------------------------------------------------------------------------------------------
 
-FORMULA_LINE = ("OpenFormula uses canonical named sheet references; formula results are not evaluated during a large export, so "
-                "formulas carry no cached values and the target must recalculate them. Sheet-relative movement semantics are not retained. NULL becomes empty.")
+FORMULA_LINE = ("Supported formulas use named sheet references in OpenFormula. Cell formulas carry no cached results "
+                "and must recalculate when opened. Moving a formula between sheets can change its meaning.")
 _ROOT = (f'<office:document-content xmlns:office="{O}" xmlns:style="{Y}" xmlns:text="{X}" xmlns:table="{T}" '
          f'xmlns:fo="{F}" xmlns:number="{N}" xmlns:of="{OF}" xmlns:calcext="{CALCEXT_NS}" office:version="1.3">')
 # The chart frames carry prefixed names without declarations; a document with charts declares their namespaces.
@@ -533,7 +533,7 @@ def export_lines(native: dict, modern_functions: bool, formulas: int, unevaluate
     `left_out` left out; the conversion report's lines follow them.
     Only describe formula recalculation when a cell formula was written."""
     from .export_charts import lines as chart_lines
-    head = workbook_report()+[FORMULA_LINE if formulas else "No cell formulas were written. NULL becomes empty."]
+    head = spreadsheet_export_scope(True, "formulas", FORMULA_LINE if formulas else "No cell formulas were written.")
     if unevaluated_formulas: head.append(xlsx_stream.FORMULA_DISPLAY_LINE)
     return ods_export_lines(head, native, modern_functions, chart_lines(charts, left_out), include_names=False)
 
@@ -756,10 +756,12 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
                                      defined_names=visible_names, sheet_tables=table_map,
                                      text_styles=context["text_styles"], flags=context["flags"])
         context["matrices"].stamp(element, cell)
-        # A formula that does not translate is written empty (reported by export_ods_cell), so only a written
-        # formula counts and lacks a cache.
-        if cell["kind"] == "formula" and q(T, "formula") in element.attrib:
+        # Count actual formula attributes, including verbatim unmaintained
+        # sources. Only translated formulas participate in display analysis.
+        written_formula = q(T, "formula") in element.attrib
+        if written_formula:
             context["formulas"] += 1
+        if written_formula and cell["kind"] == "formula":
             context["modern"] = context["modern"] or uses_modern_function(cell["source"])
             where = {"sheet": name, "cell": address(row, col)}
             context["report"].add(CACHE_CATEGORY, "approximated", CACHE_DETAIL, **where)

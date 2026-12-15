@@ -58,3 +58,25 @@ The final progress callback failure cleaned up its job and retained the
 original exception. Python 3.14 passed 87 checks in 44.908 s across the
 SDK, CLI, attached service, publication, formula, scope, fixed array,
 shutdown and OpenAPI suites.
+
+What the report describes
+
+The original whole-workbook export report described import and
+replacement of sheets, claimed all dimensions were lost and used
+formula cache language in values mode. The ODS OpenAPI request said
+an unsupported formula failed the job even though the test workbook
+produced an omission. Three example reports lacked scope or entry
+lines. The new tests produced eight failures and one error before
+the fixes, including the unmaintained case below.
+
+After a Cut from A5 to A6, Sheet1!B1 retained the unmaintained source
+=A5 ` 1. The streamed ODS actually contained table:formula="of:=A5 ` 1"
+but reported zero formulas. The writer now counts that attribute and
+retains the formula.unmaintained approximation. An untranslatable
+formula written empty still contributes zero to this count.
+
+The corrected scope lines distinguish values and formulas in selections,
+whole workbooks and declared records. The OpenAPI examples follow the
+same scope and entry counts. Python 3.14 passed 135 tests in 36.814 s,
+including both formats, ordinary and streamed exports, relational
+and list values, names, event bindings, declared records and OpenAPI.

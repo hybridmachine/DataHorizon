@@ -291,8 +291,14 @@ before download. Missing report data previously caused SDK failures
 after publication. The final progress callback also participates in job
 cleanup. Python passed 87 checks and Qt passed 40 at each scale.
 
-**Next check** — Separate export scope messages from import instructions,
-check values mode and align the ODS API example with actual omissions.
+The [scope checks](evidence/workbook-export-review.txt) now distinguish
+values from formula export. The ODS report counts unmaintained formulas
+preserved verbatim. The API documents omissions and provides consistent
+example reports. All 135 focused Python checks passed.
+
+**Next check** — Interrupt declared-record and relational exports
+during the read, the review and the final state check. Verify that
+the destination survives and the desktop ends the wait.
 
 ## M3 XLSX formula transfer, December 15, 2026
 
