@@ -4,6 +4,20 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## M4 name collisions and table formulas, December 15, 2026
+
+Adding sheets and renaming tables now [preserve name bindings](compatibility-v0.md#keeping-names-distinct-during-edits-and-imports)
+when a generated name would collide with a sheet-local name or a
+LET or LAMBDA binding. A table rename that changed 17 to 20 now
+preserves 17. Table renames and sheet duplication maintain structured
+references in calculated and totals formulas. Oversized replacements
+roll back. The [local checks](evidence/worksheet-name-transfer-verification.txt)
+ran 196 tests with three skips and 30 more under Python 3.12.
+
+The next M4 issue is a stale A1 reference in table metadata after
+inserting a row and renaming a sheet. Check both structural paths,
+sheet deletion, Undo and export. Preserve transactional failure reporting.
+
 ## M3 XLSX formula transfer, December 15, 2026
 
 Both XLSX readers and writers now translate [LET and LAMBDA parameters](compatibility-v0.md#let-and-lambda-in-xlsx)
@@ -13,10 +27,8 @@ keeps all twelve formulas through mixed import and recalculation.
 Qt shows editable native formulas. The [checks](evidence/xlsx-lexical-verification.txt)
 include the formula bar and Undo at two offscreen scales.
 
-The next M4 check is adding sheets to an existing workbook. A generated
-suffix for an imported name can collide with a LET binding or a local
-sheet name. Reproduce and fix both cases before extending coverage to
-structural edits.
+Full service discovery through this M3 change and M2 lifecycle work
+ran 3,023 tests in 692.693 s with 43 skips and no failures.
 
 ## M2 service shutdown during open, December 15, 2026
 

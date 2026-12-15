@@ -62,6 +62,71 @@ def valid_name(text, *, v13=True):
     return ADDRESS.fullmatch(text) is None and upper not in ("TRUE", "FALSE") and upper not in FUNCTIONS
 
 
+def unique_identifier(base, used_lower):
+    """Return the first available workbook spelling, reserving room for its suffix."""
+    if base.lower() not in used_lower:
+        return base
+    suffix = 2
+    while True:
+        tag = f"_{suffix}"
+        cand = base[: 255 - len(tag)] + tag
+        if cand.lower() not in used_lower and valid_name(cand, v13=True):
+            return cand
+        suffix += 1
+
+
+def rewrite_formula_names(source, rename_map, *, forbidden=(), calls=True):
+    """Simultaneously rewrite bare identifier/call references in ``source`` using ``rename_map`` (folded -> new)."""
+    if not (rename_map or forbidden) or not isinstance(source, str) or not source.startswith("="):
+        return source
+    from .formulas.parser import Parser, scoped_identifiers
+    try:
+        parser = Parser(source[1:], track_spans=True)
+        tree = parser.parse()
+    except FormulaError:
+        return source
+    replacements = []
+    captured = set()
+    for node, env in scoped_identifiers(tree):
+        if node[1].upper() in env or (not calls and node[0] == "call"):
+            continue
+        folded = node[1].lower()
+        require(folded not in forbidden, "INVALID_VALIDATION",
+                f"Imported validation refers to destination-only name {node[1]}")
+        new_name = rename_map.get(folded)
+        if new_name is not None:
+            if new_name.upper() in env:
+                captured.add(new_name)
+            start, end = parser.spans[id(node)]
+            replacements.append((start + 1, end + 1, new_name))
+    if captured:
+        # A suffix chosen for a workbook name can fall inside a LET or
+        # LAMBDA of the same spelling. Give those bindings a fresh name
+        # within this formula, including every shadowing layer. Initializers
+        # and postfix arguments outside the binding keep their free names.
+        used = {value.lower() for kind, value in parser.tokens if kind == "name"}
+        used.update(value.lower() for value in rename_map.values())
+        fresh = {}
+        for name in sorted(captured):
+            alias = unique_identifier(name, used)
+            used.add(alias.lower())
+            fresh[name.upper()] = alias
+        for node, env in scoped_identifiers(tree):
+            name = node[1].upper()
+            if name in env and name in fresh:
+                start, end = parser.spans[id(node)]
+                replacements.append((start + 1, end + 1, fresh[name]))
+    if not replacements:
+        return source
+    parts = []
+    pos = 0
+    for start, end, replacement in sorted(replacements):
+        parts.extend((source[pos:start], replacement))
+        pos = end
+    parts.append(source[pos:])
+    return "".join(parts)
+
+
 def name_needs_v13(value):
     """Return True if a defined-name payload uses any native format v13 feature."""
     if not isinstance(value, dict):
@@ -666,8 +731,9 @@ def duplicate_sheet(book, target_id, new_id, old_name, new_name, *, table_rename
             if table_renames:
                 for old_t, new_t in table_renames.items():
                     formula_src = rewrite_structured_refs(formula_src, old_t, new_t)
-            if len(formula_src.encode("utf-8")) <= MAX_FORMULA_BYTES:
-                copied["formula"] = formula_src
+            require(len(formula_src.encode("utf-8")) <= MAX_FORMULA_BYTES, "LIMIT",
+                    f"Copied defined name formula exceeds {MAX_FORMULA_BYTES} bytes")
+            copied["formula"] = formula_src
         relational.store(book, "name", definition(copied, format_version=version))
 
 

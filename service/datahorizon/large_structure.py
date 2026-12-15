@@ -588,7 +588,7 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None, large=F
         if ranges := fixed_arrays.ranges_on(book, target):
             fixed_arrays.store(book, new_id, ranges)
         styles.copy_sheet(book, target, new_id)
-        table_renames = sheet_tables.copy_sheet(book, target, new_id)
+        table_renames = sheet_tables.copy_sheet(book, target, new_id, old_name=old_name, new_name=new_name)
         from . import conditional_formats
         conditional_formats.duplicate(book,target,new_id,old_name,new_name,table_renames)
         validations.copy_sheet(book, target, new_id, old_name=old_name, new_name=new_name, table_renames=table_renames)

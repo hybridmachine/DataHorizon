@@ -276,6 +276,24 @@ Increment 8b and external workbook links as a non-goal:
   names and sheet tables so direct SQLite edits invalidate cached calculations
   reliably.
 
+### Keeping names distinct during edits and imports
+
+When adding sheets, generated table and workbook names avoid the
+incoming sheet-scoped names. Original sheet-specific overrides still
+apply. If the replacement would refer to a local LET or LAMBDA name
+in a parseable formula, the service gives the local binding and its
+uses a fresh suffix. The same rule applies to bare references on a
+table rename. String literals keep their original text.
+
+Calculated column and totals formulas travel separately from the
+grid in an XLSX package. Renaming a table or column updates these
+expressions too. Implicit column references belong to the containing
+table. A sheet copy retargets explicit references to other copied
+tables after planning all replacement names. When a rewritten table
+formula exceeds 8,192 UTF-8 bytes, the import, rename or copy rolls
+back. See the [import](../../tests/test_import_name_capture.py) and
+[table tests](../../tests/test_sheet_table_formulas.py).
+
 ### LET and LAMBDA in XLSX
 
 The XLSX formula path translates the [parameter notation](https://xlsxwriter.readthedocs.io/example_lambda.html)

@@ -57,3 +57,11 @@ window and font warnings. The new case changes the local Filter formula
 through the formula bar, undoes it, edits A1 and checks four results.
 All three CTest targets passed in 8.55 s. These runs do not qualify
 physical input, screen readers or other operating systems.
+
+python3.14 -m unittest discover -s tests -v
+
+Full service discovery on the M3 code in 90da398, including the M2
+shutdown and undelivered response changes, ran 3,023 tests in 692.693 s.
+43 skipped and none failed. The optional openpyxl 3.1 case ran in the
+Python 3.12 checks above. The later M4 name and table changes have
+separate focused verification.

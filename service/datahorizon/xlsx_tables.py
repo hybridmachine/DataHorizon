@@ -10,7 +10,6 @@ from . import geometry, names as names_mod, relational, sheet_tables as st_mod
 from .conversion_report import SHEET_FEATURE, WORKBOOK_FEATURE
 from .engine import EngineError, MAX_COLS, MAX_ROWS, encoded, integer, require
 from .formula import FormulaError, address, column_name, coordinates, rename_sheet_references
-from .formulas.parser import scoped_identifiers
 from .formulas.refs import ADDRESS, parse_ref_endpoint
 from .xlsx_features import local, relationships_path
 from .xlsx_future_functions import PREFIX as FUTURE_PREFIX, strip_prefix
@@ -910,18 +909,6 @@ def validate_import_auto_filter(raw):
     return st_mod.validate_auto_filter(raw, code="INVALID_ARGUMENT", status=400)
 
 
-def _unique_identifier(base, used_lower):
-    if base.lower() not in used_lower:
-        return base
-    suffix = 2
-    while True:
-        tag = f"_{suffix}"
-        cand = base[: 255 - len(tag)] + tag
-        if cand.lower() not in used_lower and names_mod.valid_name(cand, v13=True):
-            return cand
-        suffix += 1
-
-
 def _rewrite_tables_in_formula(source, table_rename_map):
     """Simultaneously rewrite ``TableName[...]`` structured references using ``table_rename_map`` (lower -> new)."""
     if not table_rename_map or not isinstance(source, str) or not source.startswith("="):
@@ -972,35 +959,6 @@ def _rewrite_tables_in_formula(source, table_rename_map):
     return "".join(out)
 
 
-def _rewrite_names_in_formula(source, rename_map, *, forbidden=()):
-    """Simultaneously rewrite bare identifier/call references in ``source`` using ``rename_map`` (folded -> new)."""
-    if not (rename_map or forbidden) or not isinstance(source, str) or not source.startswith("="):
-        return source
-    from .formula import Parser
-    try:
-        parser = Parser(source[1:], track_spans=True)
-        tree = parser.parse()
-    except FormulaError:
-        return source
-    replacements = []
-    for node, env in scoped_identifiers(tree):
-        if node[1].upper() in env:
-            continue
-        folded = _fold(node[1])
-        require(folded not in forbidden, "INVALID_VALIDATION",
-                f"Imported validation refers to destination-only name {node[1]}")
-        new_name = rename_map.get(folded)
-        if new_name is not None:
-            start, end = parser.spans[id(node)]
-            replacements.append((start + 1, end + 1, new_name))
-    if not replacements:
-        return source
-    out = source
-    for start, end, repl in sorted(replacements, key=lambda r: r[0], reverse=True):
-        out = out[:start] + repl + out[end:]
-    return out
-
-
 def apply_imported_tables_and_names(workbook, identities, sheet_names, geometries, defined_names):
     """Persist imported ``sheet_table``, ``auto_filter``, and ``defined_names`` inside ``workbook``'s open transaction.
 
@@ -1036,6 +994,10 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
         else:
             sheet_scoped_by_id.setdefault(identities[scope_pos], set()).add(_fold(item["name"]))
 
+    # A generated workbook identifier must stay visible on every new
+    # sheet. Keep sheet-local names separate for validation admission.
+    reserved = imported_wb_idents.union(*sheet_scoped_by_id.values())
+
     # Plan final names for all imported tables and defined names before version upgrade and persistence.
     renamed_tables = []
     table_rename_map = {}
@@ -1051,7 +1013,7 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
                 continue
             orig_name = tbl["name"]
             if orig_name.lower() in used_wb_idents:
-                final_name = _unique_identifier(orig_name, used_wb_idents | imported_wb_idents)
+                final_name = names_mod.unique_identifier(orig_name, used_wb_idents | reserved)
             else:
                 final_name = orig_name
             used_wb_idents.add(final_name.lower())
@@ -1074,7 +1036,7 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
         scope_pos = item.get("scope_sheet_pos")
         if scope_pos is None:
             if orig_name.lower() in used_wb_idents:
-                final_name = _unique_identifier(orig_name, used_wb_idents | imported_wb_idents)
+                final_name = names_mod.unique_identifier(orig_name, used_wb_idents | reserved)
             else:
                 final_name = orig_name
             used_wb_idents.add(final_name.lower())
@@ -1123,7 +1085,7 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
             updated = _rewrite_tables_in_formula(updated, table_rename_map)
         eff = _effective_bare_map(sheet_id)
         if eff or forbidden:
-            updated = _rewrite_names_in_formula(updated, eff, forbidden=forbidden)
+            updated = names_mod.rewrite_formula_names(updated, eff, forbidden=forbidden)
         return updated
 
     created_af = 0
@@ -1145,19 +1107,9 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
     created_tables = 0
     for sheet_id, tbl, final_name in pending_tables:
         tid = str(uuid.uuid4())
-        cols = []
-        for col in tbl["columns"]:
-            c_copy = dict(col)
-            if bare_rename_all:
-                if c_copy.get("calculated_formula"):
-                    rew = _rewrite_formula_for_sheet(c_copy["calculated_formula"], sheet_id)
-                    if len(rew.encode("utf-8")) <= st_mod.MAX_COLUMN_FORMULA_BYTES:
-                        c_copy["calculated_formula"] = rew
-                if c_copy.get("totals_formula"):
-                    rew = _rewrite_formula_for_sheet(c_copy["totals_formula"], sheet_id)
-                    if len(rew.encode("utf-8")) <= st_mod.MAX_COLUMN_FORMULA_BYTES:
-                        c_copy["totals_formula"] = rew
-            cols.append(c_copy)
+        cols = tbl["columns"]
+        if bare_rename_all:
+            cols = st_mod.map_column_formulas(cols, lambda src: _rewrite_formula_for_sheet(src, sheet_id))
         payload = {**tbl, "id": tid, "name": final_name, "columns": cols}
         st_mod.validate_sheet_table(payload, expected_id=tid, code="INVALID_ARGUMENT", status=400)
         geometry.store_object(
@@ -1193,7 +1145,7 @@ def apply_imported_tables_and_names(workbook, identities, sheet_names, geometrie
                     if table_rename_map:
                         updated = _rewrite_tables_in_formula(updated, table_rename_map)
                     if eff_bare:
-                        updated = _rewrite_names_in_formula(updated, eff_bare)
+                        updated = names_mod.rewrite_formula_names(updated, eff_bare)
                     if updated != src:
                         require(len(updated.encode("utf-8")) <= 65_536, "LIMIT", "Rewritten formula exceeds 65,536 bytes")
                         updates.append((updated, sh_id, r, c))

@@ -60,6 +60,12 @@ Saving or deleting a name clears Undo and Redo.
 
 ## Dynamic Arrays, `LET` & `LAMBDA`
 
+In the formula bar, use ordinary names such as `qty` and `price` for
+local variables and parameters. DataHorizon handles the `_xlpm.`
+prefix used in XLSX files. If adding sheets or renaming a table would
+give a local variable and a table the same name, you may see a suffix
+such as `_2` on the variable. Its references change with it.
+
 ```formula
 =LET(
   items, FILTER(A2:D100, B2:B100 > 2, "None"),

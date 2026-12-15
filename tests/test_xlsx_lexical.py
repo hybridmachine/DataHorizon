@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from datahorizon.interchange import FUTURE_PREFIX, map_formula_functions, xlsx_formula_to_native, xlsx_preview
-from datahorizon.xlsx_tables import _rewrite_names_in_formula
+from datahorizon.names import rewrite_formula_names
 from test_export_unevaluable import ServiceCase, TESTS
 
 
@@ -72,9 +72,9 @@ class ParameterSpellingTests(unittest.TestCase):
 
     def test_import_renames_only_free_names_and_calls(self):
         source = "=LET(x,x+1,Triple,LAMBDA(x,x*2),Triple(x))+Triple(x)"
-        self.assertEqual(_rewrite_names_in_formula(source, {"x": "x_2", "triple": "Triple_2"}),
+        self.assertEqual(rewrite_formula_names(source, {"x": "x_2", "triple": "Triple_2"}),
                          "=LET(x,x_2+1,Triple,LAMBDA(x,x*2),Triple(x))+Triple_2(x_2)")
-        self.assertEqual(_rewrite_names_in_formula("=LAMBDA(x,x)(1)", {}, forbidden={"x"}), "=LAMBDA(x,x)(1)")
+        self.assertEqual(rewrite_formula_names("=LAMBDA(x,x)(1)", {}, forbidden={"x"}), "=LAMBDA(x,x)(1)")
 
     def test_bounded_preview_decodes_cells_and_named_lambda(self):
         for mode in ("formulas", "mixed"):
