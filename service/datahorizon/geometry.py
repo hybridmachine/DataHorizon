@@ -67,7 +67,7 @@ def check_objects_budget(db):
     )
 
 
-def _merge_ranges_disjoint(ranges):
+def ranges_disjoint(ranges):
     """Validate strictly sorted 1-based [r1, c1, r2, c2] ranges are pairwise disjoint in O(M log M)."""
     active_cols = []  # sorted list of (c1, c2, r2) for merges with mr1 <= cur_r1 <= mr2
     expire = []       # min-heap of (r2, c1, c2)
@@ -124,7 +124,7 @@ def validate_merges(value):
         require(prev is None or key > prev, "INVALID_FORMAT", "Merged ranges must be strictly sorted", 409)
         prev = key
         normalized.append([r1, c1, r2, c2])
-    require(_merge_ranges_disjoint(normalized), "INVALID_FORMAT", "Merged ranges must not overlap", 409)
+    require(ranges_disjoint(normalized), "INVALID_FORMAT", "Merged ranges must not overlap", 409)
     require(
         len(encoded({"ranges": normalized}).encode()) <= MAX_MERGES_PAYLOAD_BYTES,
         "LIMIT",
@@ -650,7 +650,7 @@ def prepare_paste_merges(book, sheet_id, start_row, start_col, height, width, mo
             )
             rel_merges.append([dr1, dc1, dr2, dc2])
         rel_merges.sort()
-        require(_merge_ranges_disjoint(rel_merges), "INVALID_ARGUMENT", "Clipboard merges must not overlap")
+        require(ranges_disjoint(rel_merges), "INVALID_ARGUMENT", "Clipboard merges must not overlap")
 
     if height == 1 and width == 1 and not rel_merges:
         hit = merge_containing(existing, start_row, start_col)

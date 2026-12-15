@@ -49,6 +49,8 @@ STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
 
 MAX_CELLS = 10_000
+# Advance only when the managed edit and history paths protect every reservation.
+MAX_NATIVE_FORMAT = 16
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -261,7 +263,8 @@ def _is_spill_candidate_item(item, *, spill_names: frozenset[str] | None = None,
 
 
 def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
-    """Scan stored formula cells that may produce dynamic array spills."""
+    """Find dynamic producers and fixed anchors, including plain arithmetic."""
+    from . import fixed_arrays
     spill_names, has_tables = _spill_catalog(db)
     candidates: dict[str, dict[tuple[int, int], bool]] = {}
     if spill_names or has_tables:
@@ -279,6 +282,8 @@ def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
         if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
             continue
         candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
+    for area in fixed_arrays.catalog(db):
+        candidates.setdefault(area.sheet, {}).setdefault((area.r1, area.c1), False)
     return candidates
 SCHEMA = """
 CREATE TABLE dh_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -768,6 +773,15 @@ def _is_skip_sqlite_error(error: sqlite3.Error) -> bool:
 class CellReader:
     """Cell and sheet lookups shared by a workbook and a calculation reader."""
 
+    @property
+    def fixed_arrays(self):
+        from .fixed_arrays import catalog
+        if getattr(self, "_in_mutation", False) and self._catalog_changed:
+            return catalog(self.db)
+        if getattr(self, "_fixed_arrays", None) is None:
+            self._fixed_arrays = catalog(self.db)
+        return self._fixed_arrays
+
     def sheet(self, sheet):
         require(isinstance(sheet,str) and bool(sheet), "INVALID_ARGUMENT", "Sheet must be a nonempty name or ID")
         row = self.db.execute("SELECT id FROM sheets WHERE id=? OR name=? COLLATE NOCASE", (sheet, sheet)).fetchone()
@@ -1109,6 +1123,11 @@ class Workbook(CellReader):
         self.ensure_v15()
         self.db.execute("UPDATE dh_meta SET format_version=16 WHERE format_version<16")
 
+    def ensure_v17(self):
+        require(MAX_NATIVE_FORMAT >= 17, "FORMAT_VERSION", "Fixed arrays require native format 17", 409)
+        self.ensure_v16()
+        self.db.execute("UPDATE dh_meta SET format_version=17 WHERE format_version<17")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1272,7 +1291,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in range(1, MAX_NATIVE_FORMAT + 1) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1297,7 +1316,7 @@ class Workbook(CellReader):
                     require(total_object_bytes<=byte_limit,"LIMIT",f"Native metadata exceeds {byte_limit // (1024 * 1024)} MiB")
                     try:
                         value=json.loads(payload,parse_constant=_reject_constant)
-                    except (ValueError,TypeError) as error:
+                    except (ValueError,TypeError,RecursionError) as error:
                         raise EngineError("INVALID_FORMAT","Invalid native metadata JSON",409) from error
                     if namespace in ("presentation","list"):validate(namespace,identifier,value,format_version=meta[0][0])
                     elif namespace=="chart":
@@ -1330,6 +1349,11 @@ class Workbook(CellReader):
                         from .sheet_tables import AUTO_FILTER_ID, validate_auto_filter
                         require(identifier==AUTO_FILTER_ID,"INVALID_FORMAT","Invalid AutoFilter identity",409)
                         validate_auto_filter(value)
+                    elif namespace=="fixed_arrays":
+                        from . import fixed_arrays
+                        require(meta[0][0]>=fixed_arrays.FORMAT_VERSION and identifier==fixed_arrays.ID,
+                                "INVALID_FORMAT","Invalid fixed array metadata",409)
+                        # Validate geometry and inputs together after all merge objects are checked.
                     elif namespace=="conditional_formatting":
                         from . import conditional_formats as cf
                         require(meta[0][0]>=16 and identifier==cf.ID and raw_bytes<=cf.MAX_BYTES,
@@ -1431,6 +1455,12 @@ class Workbook(CellReader):
             if meta[0][0]>=14:
                 from . import attachments
                 attachments.validate_workbook(db,deadline)
+            arrays = ()
+            if meta[0][0] >= 17:
+                from . import fixed_arrays
+                arrays = fixed_arrays.validate_workbook(db, deadline)
+            if db is self.db:
+                self._fixed_arrays = arrays
 
     def data_version(self):
         return self.db.execute("PRAGMA data_version").fetchone()[0]
@@ -2251,6 +2281,7 @@ class Workbook(CellReader):
                 )
             )
         spill_names, has_tables = _spill_catalog(self.db)
+        fixed = {(area.r1, area.c1) for area in self.fixed_arrays if area.sheet == sheet}
         primary = []
         secondary = []
         for row, col, source in self.db.execute(
@@ -2259,7 +2290,7 @@ class Workbook(CellReader):
             "ORDER BY row,col",
             (sheet,),
         ):
-            if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
+            if (row, col) not in fixed and not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
                 continue
             if _SPILL_REF_RE.search(source):
                 secondary.append((row, col))
@@ -2330,7 +2361,7 @@ class Workbook(CellReader):
                     raise FormulaError("#REF!", "Referenced sheet does not exist") from error
             read=lambda s,r,c: typed(self.raw(s,r,c))
             prepare = lambda c, s: self._prepare_sheet_spills(c, s, transactional=transactional)
-            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,is_row_hidden=self.is_row_hidden,resolve_name=self.resolve_name,resolve_table=self.resolve_table)
+            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,fixed_arrays=self.fixed_arrays,is_row_hidden=self.is_row_hidden,resolve_name=self.resolve_name,resolve_table=self.resolve_table)
         self.ready()
         calc = StoreCalculator(self, seconds, clock=clock, use_session=(self.worker is not None))
         self._calculators.append(calc)
@@ -4346,16 +4377,18 @@ class Workbook(CellReader):
                 if structural or self._catalog_changed or self.bulk_loaded:
                     self._names_cache = None
                     self._tables_cache = None
-                if structural or self._catalog_changed or self.bulk_loaded:
+                    self._fixed_arrays = None
                     self._spill_candidates = {}
                     self._spill_candidates_loaded = False
                 elif self._spill_candidates_loaded:
+                    fixed_anchors = {area.anchor for area in self.fixed_arrays}
                     for key, (_before, after) in self.changes.items():
                         if key[0] in _NON_CELL_CHANGE_KEYS:
                             continue
                         sheet_id, r, c = key
                         sheet_map = self._spill_candidates.get(sheet_id)
-                        if _is_spill_candidate_item(after, spill_names=commit_spill_names, has_tables=commit_has_tables):
+                        if (_is_spill_candidate_item(after, spill_names=commit_spill_names, has_tables=commit_has_tables)
+                                or key in fixed_anchors):
                             if sheet_map is None:
                                 sheet_map = {}
                                 self._spill_candidates[sheet_id] = sheet_map

@@ -50,14 +50,13 @@ use the standard library only.
    aggregates, cross-sheet references and a dynamic spill blocked by an
    unevaluated reservation. The tests inject bounds in memory. Workbook
    access still uses the earlier reported fallback for legacy CSE imports.
-2. **Next.** Bind ownership to a validated native sheet catalog with version gating.
-   Keep the formula in the cell. Include the catalog in freshness and
-   candidate discovery, including the worker's read-only snapshot and
-   transactional calculations. Validate the catalog, anchors, children,
-   merge conflicts and bounds on open, refresh and recovery. A direct edit
-   must never trigger a retrospective hook. Exercise migrations, rollback
-   and tampering before admitting a new format.
-3. Guard managed writes at the engine and validate the final transaction
+2. **Native experiment complete behind the v16 ceiling.** The
+   [catalog tests](../../tests/test_fixed_array_catalog.py) raise the ceiling
+   only in their process. They exercise rollback from v17 to v9, open,
+   recovery, snapshots, direct edits, cache invalidation, plain arithmetic
+   with no producer function, worker and transactional reads. No released
+   client or import path creates a reservation.
+3. **Next.** Guard managed writes at the engine and validate the final transaction
    after hooks. Cover all content edits, paste, cut, clear, fill, sort,
    replace, structural changes and history. Partial changes must roll back
    the entire operation. Styling must remain possible. Coordinate ordinary

@@ -116,7 +116,7 @@ def inspect_inputs(book):
                         except (EngineError,ValueError,TypeError,UnicodeError) as error:
                             issue(error.body["code"] if isinstance(error,EngineError) else "INVALID_FORMAT",error,location)
                 if result["complete"] and format_version>=15:
-                    from . import validations
+                    from . import validations, fixed_arrays
                     def _reject_val_constant(token):
                         raise ValueError(f"Non-standard JSON constant: {token}")
                     seen_val_ids=set()
@@ -125,8 +125,8 @@ def inspect_inputs(book):
                     total_val_rules=0
                     val_rows=book.db.execute(
                         "SELECT s.name,o.id,o.payload,o.namespace FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
-                        "WHERE o.namespace IN (?,?) ORDER BY o.sheet_id,o.id",
-                        (validations.NAMESPACE,cf.NAMESPACE),
+                        "WHERE o.namespace IN (?,?,?) ORDER BY o.sheet_id,o.id",
+                        (validations.NAMESPACE,cf.NAMESPACE,fixed_arrays.NAMESPACE),
                     )
                     for name,obj_id,payload,namespace in val_rows:
                         require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
@@ -136,6 +136,10 @@ def inspect_inputs(book):
                         result["checked_bytes"]+=size
                         location={"sheet":name,"object_id":obj_id,"namespace":namespace}
                         try:
+                            if namespace==fixed_arrays.NAMESPACE:
+                                # Workbook opening already verified anchors, children and merge conflicts.
+                                fixed_arrays.decode(name,obj_id,payload)
+                                continue
                             if namespace==cf.NAMESPACE:
                                 require(format_version>=16 and obj_id==cf.ID and isinstance(payload,str)
                                         and len(payload.encode())<=cf.MAX_BYTES,"INVALID_FORMAT","Invalid conditional formats",409)

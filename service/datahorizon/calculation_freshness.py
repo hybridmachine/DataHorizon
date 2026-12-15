@@ -108,7 +108,7 @@ def update_block_digest(db, sheet_id: str, block: int, current_digest: bytes, ch
 
 
 def sheets_digest(db) -> bytes:
-    """SHA-256 digest over sheets plus formula-relevant workbook catalog objects (defined names, sheet tables, AutoFilters)."""
+    """SHA-256 digest over sheets and calculation-relevant workbook catalogs."""
     hasher = hashlib.sha256()
     for sheet_id, name in db.execute("SELECT id, name FROM sheets ORDER BY id"):
         hasher.update(_encode_field(sheet_id))
@@ -134,6 +134,13 @@ def sheets_digest(db) -> bytes:
                 hasher.update(_encode_field(sid))
                 hasher.update(_encode_field(tid))
                 hasher.update(_encode_field(payload))
+    if version >= 17:
+        for sid, identifier, payload in db.execute(
+            "SELECT sheet_id,id,payload FROM dh_objects WHERE namespace='fixed_arrays' ORDER BY sheet_id,id"
+        ):
+            hasher.update(b"FIXED_ARRAY:")
+            for field in (sid, identifier, payload):
+                hasher.update(_encode_field(field))
     return hasher.digest()
 
 

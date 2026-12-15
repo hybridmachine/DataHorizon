@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Fixed (Ctrl+Shift+Enter) array reservations stored alongside sheet geometry."""
+import json
+import time
+
+from . import geometry
+from .engine import EngineError, require
+from .formulas.arrays import MAX_SPILL_CELLS
+from .formulas.errors import FormulaError
+from .formulas.parser import Parser
+from .formulas.refs import MAX_COLS, MAX_ROWS
+from .formulas.spill import ArrayBounds
+
+FORMAT_VERSION = 17
+NAMESPACE = "fixed_arrays"
+ID = "ranges"
+MAX_ARRAYS = 256
+MAX_RESERVED_CELLS = 262_144
+MAX_BYTES = 16 * 1024
+
+
+def _valid(condition, message):
+    require(condition, "INVALID_FORMAT", message, 409)
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    _valid(len(result) == len(pairs), "Duplicate fixed array metadata field")
+    return result
+
+
+def decode(sheet, identifier, payload):
+    """Decode a nonempty, sorted, disjoint sheet catalog. Empty catalogs are absent."""
+    _valid(identifier == ID and isinstance(payload, str), "Invalid fixed array metadata")
+    require(len(payload.encode()) <= MAX_BYTES, "LIMIT", "Fixed array metadata exceeds 16 KiB")
+    try:
+        obj = json.loads(payload, object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError) as error:
+        raise EngineError("INVALID_FORMAT", "Invalid fixed array JSON", 409) from error
+    _valid(isinstance(obj, dict) and set(obj) == {ID}, "Expected a fixed array ranges object")
+    ranges = obj[ID]
+    _valid(isinstance(ranges, list) and ranges, "Expected a nonempty list of fixed arrays")
+    require(len(ranges) <= MAX_ARRAYS, "LIMIT", f"Workbook exceeds {MAX_ARRAYS} fixed arrays")
+    result = []
+    previous = None
+    for coords in ranges:
+        _valid(isinstance(coords, list) and len(coords) == 4 and all(type(v) is int for v in coords),
+               "Each fixed array needs four integer coordinates")
+        r1, c1, r2, c2 = coords
+        _valid(1 <= r1 <= r2 <= MAX_ROWS and 1 <= c1 <= c2 <= MAX_COLS, "Fixed array outside grid")
+        _valid(previous is None or previous < coords, "Fixed arrays must be strictly sorted")
+        previous = coords
+        require((r2 - r1 + 1) * (c2 - c1 + 1) <= MAX_SPILL_CELLS, "LIMIT",
+                f"Fixed array exceeds {MAX_SPILL_CELLS:,} cells")
+        result.append(ArrayBounds(sheet, *coords))
+    _valid(geometry.ranges_disjoint(ranges), "Fixed arrays overlap")
+    return result
+
+
+def catalog(db):
+    """Read bounds from the caller's SQLite snapshot without loading any cells."""
+    if db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < FORMAT_VERSION:
+        return ()
+    result = []
+    cells = 0
+    for sheet, identifier, payload in db.execute(
+        "SELECT sheet_id,id,payload FROM dh_objects WHERE namespace=? ORDER BY sheet_id,id", (NAMESPACE,)
+    ):
+        for area in decode(sheet, identifier, payload):
+            result.append(area)
+            require(len(result) <= MAX_ARRAYS, "LIMIT", f"Workbook exceeds {MAX_ARRAYS} fixed arrays")
+            height, width = area.shape
+            cells += height * width
+            require(cells <= MAX_RESERVED_CELLS, "LIMIT",
+                    f"Workbook exceeds {MAX_RESERVED_CELLS:,} fixed array cells")
+    return tuple(result)
+
+
+def validate_workbook(db, deadline):
+    """Validate inside the caller's deadline and transaction. Never evaluate a formula."""
+    arrays = catalog(db)
+    by_sheet = {}
+    for area in arrays:
+        by_sheet.setdefault(area.sheet, []).append(list(area.as_tuple()[1:]))
+    for sheet, ranges in by_sheet.items():
+        merges = geometry.sheet_merges(db, sheet)
+        if merges:
+            _valid(geometry.ranges_disjoint(sorted(merges + ranges)), "Fixed array intersects a merge")
+    for area in arrays:
+        require(time.monotonic() <= deadline, "TIMEOUT", "Fixed array validation exceeded its time budget")
+        row = db.execute(
+            "SELECT source,kind FROM cells WHERE sheet_id=? AND row=? AND col=? "
+            "AND typeof(source)='text' AND length(CAST(source AS BLOB))<=65536", area.anchor
+        ).fetchone()
+        _valid(row and row[1] in ("formula", "auto") and row[0].startswith("="),
+               "Fixed array requires a formula at its top left")
+        try:
+            Parser(row[0][1:]).parse()
+        except (FormulaError, RecursionError) as error:
+            raise EngineError("INVALID_FORMAT", "Invalid fixed array formula", 409) from error
+        if area.shape == (1, 1):
+            continue
+        # Style-only cells use the empty auto input. Explicit nulls and empty
+        # text are stored inputs, so never silently hide them under a result.
+        conflict = db.execute(
+            "SELECT 1 FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+            "AND (row,col)<>(?,?) AND (kind<>'auto' OR source<>'') LIMIT 1",
+            (area.sheet, area.r1, area.r2, area.c1, area.c2, area.r1, area.c1),
+        ).fetchone()
+        _valid(conflict is None, "Fixed array child has a stored input")
+    return arrays
+
+
+def store(book, sheet, ranges):
+    """Write the reservation in the operation that writes its anchor. Caller validates final state."""
+    require(book.db.in_transaction, "INVALID_STATE", "Fixed arrays require a transaction", 409)
+    if ranges:
+        book.ensure_v17()
+    if geometry.store_object(book, NAMESPACE, sheet, ID, {ID: ranges} if ranges else None, require_v10=False):
+        book._catalog_changed = True

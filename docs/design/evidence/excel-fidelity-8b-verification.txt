@@ -102,3 +102,19 @@ Scope
 This evidence does not qualify fixed Ctrl+Shift+Enter arrays, generic
 top-level range lifting, ODS matrix interchange, desktop authoring,
 vendor-saved examples, Windows, Linux or a cross-platform release.
+
+D2 native catalog experiment, December 15
+
+The format ceiling stays at 16 outside tests. The catalog tests temporarily
+admit 17 and use isolated local databases. An initial test queried a missing
+revision field on info(). The tests now read the revision from state().
+The first combined run completed 259 tests with one optional skip in
+28.386 s. It covered the catalog, calculator, worker, calculation jobs,
+recovery, geometry and earlier format v9 behavior. A subsequent run of
+
+  python3.14 -m unittest test_fixed_array_catalog
+
+passed all 11 tests including a stored SUM of zero becoming 42 after only
+the catalog changed on disk, and a dynamic spill obstructed by a reserved
+child in the calculation worker. The direct resize test also verifies the
+unchanged revision and absence of retrospective hook calls.

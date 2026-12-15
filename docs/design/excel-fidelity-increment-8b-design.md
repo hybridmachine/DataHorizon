@@ -84,3 +84,27 @@ dynamic results expand a spill reference. A fixed cell follows the
 existing scalar fallback for `#`. The prototype scans reservations linearly.
 Bound or index that work before admitting a large catalog. Worker and
 transactional readers must restore projections along with cached anchors.
+
+## Proposed v17 native catalog
+
+Use one `dh_objects` row per participating sheet with namespace
+`fixed_arrays`, id `ranges` and payload such as
+`{"ranges":[[1,3,3,3],[1,5,1,5]]}`. Coordinates are inclusive, one-based
+and strictly sorted. Delete the object when the last rectangle goes away.
+Reserve at most 256 rectangles and 262,144 coordinates across the workbook,
+with at most 65,536 per rectangle and 16 KiB of metadata per sheet. These
+initial limits bound linear reservation searches and projection memory.
+Keep sheet IDs in the existing foreign key. Validate the formula syntax at
+each anchor and refuse any overlapping merge or second reservation. Only
+absent cells and empty auto inputs may be children. Explicit null and empty
+text are user content. The existing sheet digest includes catalog identity
+and payload so a direct resize invalidates old results on reopen or refresh.
+
+The workbook validates the full catalog inside its existing read budget.
+Worker snapshots load the same bounds. Single-cell fixed formulas and
+formulas whose static precedents intersect a reservation stay in the
+calculation session. This prevents a durable scalar result from outliving
+the array that supplied it. Calculation version 11 already covers the
+array operators. Files with no reservations retain their existing digest.
+The implementation keeps the public format ceiling at 16 pending edit,
+history, transfer and client guards.

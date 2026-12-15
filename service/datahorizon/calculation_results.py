@@ -93,6 +93,7 @@ class CollectingCalculator(Calculator):
         sheet_order=None,
         rng=None,
         prepare_spills=None,
+        fixed_arrays=(),
         is_row_hidden=None,
         resolve_name=None,
         resolve_table=None,
@@ -115,6 +116,7 @@ class CollectingCalculator(Calculator):
             sheet_order=sheet_order,
             rng=rng,
             prepare_spills=prepare_spills,
+            fixed_arrays=fixed_arrays,
             is_row_hidden=is_row_hidden,
             resolve_name=resolve_name,
             resolve_table=resolve_table,
@@ -128,7 +130,7 @@ class CollectingCalculator(Calculator):
             targets = set()
             clock_volatile = False
             hard_volatile = False
-            unsafe = False
+            unsafe = key in self.fixed_arrays
             seen_names: set[str] = set()
             try:
                 pending = [(Parser(item["source"][1:]).parse(), sheet)]
@@ -235,6 +237,8 @@ class CollectingCalculator(Calculator):
                 elif kind == "missing":
                     pass
             self._precedents[key] = tuple(targets)
+            if self.fixed_arrays and not unsafe:
+                unsafe = any(area.intersects(*target) for target in targets for area in self.fixed_arrays.values())
             if hard_volatile or unsafe:
                 self._cell_class[key] = "volatile"
                 self._unstorable.add(key)
@@ -369,6 +373,7 @@ class StoreCalculator(CollectingCalculator):
             decode=stored_item,
             sheet_order=sheet_order,
             prepare_spills=prepare_spills,
+            fixed_arrays=getattr(book, "fixed_arrays", ()),
             is_row_hidden=is_row_hidden,
             resolve_name=resolve_name,
             resolve_table=resolve_table,
@@ -469,6 +474,7 @@ class TransactionalStoreCalculator(Calculator):
             decode=stored_item,
             sheet_order=book.sheet_order,
             prepare_spills=prepare,
+            fixed_arrays=book.fixed_arrays,
             is_row_hidden=getattr(book, "is_row_hidden", None),
             resolve_name=getattr(book, "resolve_name", None),
             resolve_table=getattr(book, "resolve_table", None),
