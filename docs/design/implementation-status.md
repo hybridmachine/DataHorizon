@@ -28,10 +28,25 @@ Undo and Redo also retain expression changes made during a table rename.
 The [checks](evidence/named-move-verification.txt) cover 1,024 names,
 rollback at the history limit, hooks and the Qt clipboard at two scales.
 
-**Next M4 check** — Formula export and reimport changed fixed references
-without dollar signs, relative names based away from A1 and references
-that depend on the caller's sheet. Verify both file formats and both
-writers. Report any case whose meaning cannot be kept.
+Both whole-workbook writers now [preserve fixed references and relative
+origins](compatibility-v0.md#defined-expression-origins-in-xlsx-and-ods)
+where representable. The streaming ODS writer also accepts expression
+names containing cell references. In the four-name example, XLSX
+round-trips all four results. ODS retains three and reports that the
+caller-dependent name uses the first sheet. Its result changes from
+46 to 14. The [verification record](evidence/named-move-verification.txt)
+includes 219 focused tests with five skips and 58 passing on Python
+3.12. Full discovery **before the exporter changes** ran 3,046 tests,
+with 43 skips and one timing failure. Staging 200,000 cells took 33.924
+seconds against a 30-second target and passed in isolation in 15.759
+seconds. Investigate the variation before claiming that budget.
+
+**Next M4 check** — Inserting a row on the middle sheet of a 3D span
+changed a defined sum from 21 to 17 with no warning. The transform
+cannot preserve all three targets with a single rectangle. Prevent
+silent retargeting in both bounded and large structural edits. Check
+row and column edits, unaffected spans, rollback, broken names and
+the existing grid and table behavior.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

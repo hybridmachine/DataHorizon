@@ -66,3 +66,63 @@ stored all 200,000 cells but took 33.924 seconds against its
 30-second ceiling. An isolated rerun with the same interpreter
 passed both time and traced-memory checks in 15.759 seconds.
 No threshold changed. The elapsed-time variance remains unqualified.
+
+Whole-workbook expression transfer
+-----------------------------------
+On eaf1943, Sheet1 held 7 in A1, 11 in B2 and 13 in C3. Other held
+23 in A1. Its B1:B4 evaluated the following four workbook names.
+
+FixedValue    =Sheet1!A1*2       no base coordinates
+Template      =Sheet1!C3*2       base Sheet1!B2
+BasedName     =$A$1*2            base sheet Sheet1, no base coordinates
+CallerSheet   =$A$1*2            neither scope nor base
+
+                     FixedValue   Template   BasedName   CallerSheet
+Native                   14          26          14           46
+Before XLSX               0           0          46           46
+Before ODS                0          26          14           14
+After XLSX               14          26          14           46
+After ODS                14          26          14           14
+
+The original bounded exports and imports had no conversion entries.
+XLSX now reports three converted names. ODS reports one conversion and
+an approximation naming CallerSheet. Its first-sheet result is still
+different. No desktop Excel or LibreOffice calculation was performed.
+
+The first writer tests had six failed assertions and two exceptions.
+The streaming ODS writer was passing the report as a selection bound.
+It now uses explicit keywords for both local and workbook names.
+The next run incorrectly treated the streaming formula cache and
+display warnings as name warnings. The assertion now checks the
+defined-name category. The tests compare cell results, inspect both
+XML formats, use openpyxl on both XLSX outputs and inspect the
+catalog after each export. They exercise a managed Cut, export job,
+staged import, fresh calculation, follow-up edit and source Undo.
+A negative offset outside A1, a rewrite above 8 KiB and an opaque
+expression retain the original text with approximation notices.
+
+Python 3.12.16, 58 tests passed in 3.420 seconds.
+python3.12 -W error::UserWarning -m unittest test_name_export test_move_names test_formula_reach_interchange test_formula_catalogue_interchange.IndependentReader test_sheet_table_formulas test_xlsx_lexical test_conversion_report
+
+Python 3.14.10, 219 tests in 46.636 seconds, five skips, no failures.
+python3.14 -m unittest test_name_export test_move_names test_formula_reach_interchange \
+  test_import_name_capture test_conversion_report test_report_scope_lines \
+  test_ods_stream test_xlsx_stream test_interchange_clients \
+  test_docs_build test_formula_catalogue_interchange test_export_unevaluable
+
+The final Qt rerun passed at both offscreen scales. The scale-one
+run also checked managed XLSX import, review, whole-workbook export
+and large staged import. Offscreen window and keyboard warnings
+were present.
+QT_SCALE_FACTOR=1 ./build/desktop_tests formulaAwareCutRetargetsDependentsAndSupportsUndo mixedXlsxImportKeepsLexicalFormulasEditable xlsxImportReviewAndExportUseTheManagedGrid wholeWorkbookImportReplacesEmptyCatalogAndExportsSnapshot largeWorkbookImportUploadsReviewsAndApplies && QT_SCALE_FACTOR=2 ./build/desktop_tests formulaAwareCutRetargetsDependentsAndSupportsUndo mixedXlsxImportKeepsLexicalFormulasEditable
+
+Remaining structural reproduction
+---------------------------------
+Create Sheet1, Middle and Other in that order with 7, 4 and 10 in A1.
+Set Across to the expression =SUM(Sheet1:Other!A1) and Other!A2 to
+=Across. Other!A2 returns 21. Insert one row at row 1 of Middle.
+The receipt says committed, changed_cells 2, reference_warnings 0,
+reference_issues []. The expression is unchanged and now returns 17.
+The 3D rectangle cannot retarget just one member sheet. The current
+names.adjust_structure catches the failed transform and continues.
+Reproduce in both paths before changing that behavior.

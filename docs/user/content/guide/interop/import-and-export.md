@@ -68,6 +68,19 @@ Choose **File → Export…** and pick the file type in the save dialog (Excel w
 | Charts that use a structured table or SQL query | Kept | Skipped and listed in the Conversion Report | Omitted |
 | Python modules and rules, structured tables, SQL queries, relationships | Kept | Omitted and listed in the Conversion Report; imported files never run code | Omitted |
 
+### Formula names
+
+A named formula can refer to a fixed cell or use an offset from the
+cell where you enter it. For example, a fixed `=Sheet1!A1*2` can appear
+as `=Sheet1!$A$1*2` in the exported file. The native formula stays as
+you wrote it.
+
+Check the **Conversion Report** for names marked **approximated**.
+Excel export can run out of room above or to the left of A1 when
+converting offsets. In ODS, a workbook name that depends on which
+sheet uses it can refer to the first sheet instead. If the name
+should always use one sheet, include that sheet in the formula.
+
 ### Dynamic arrays in Excel files
 
 Suppose B1 contains `=SEQUENCE(A1)` and A1 contains 3. With **Mixed** or

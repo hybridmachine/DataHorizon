@@ -276,6 +276,30 @@ Increment 8b and external workbook links as a non-goal:
   names and sheet tables so direct SQLite edits invalidate cached calculations
   reliably.
 
+### Defined expression origins in XLSX and ODS
+
+Both whole-workbook writers [prepare an export copy](../../service/datahorizon/name_export.py)
+of each expression. In the native evaluator, A1 without a base row or
+column stays fixed. The writers make that explicit with dollar signs.
+For an expression with a base coordinate, XLSX export translates relative
+components to the reader's A1 origin. A workbook name with an explicit
+base sheet gains a sheet qualifier on unqualified cell references. A
+single fully qualified absolute expression gets parentheses to keep
+it distinct from a range name on reimport. ODS carries the base cell
+and sheet directly. A sheet-local definition uses its scope first.
+These checks concern direct references. Strings remain literal.
+
+The conversion report uses `workbook.defined_name` for changed formulas.
+It reports an approximation if XLSX rebasing would go outside the grid,
+an adjusted expression exceeds 8,192 UTF-8 bytes or the scanner cannot
+establish the reference boundaries. These cases keep the original
+expression. ODS also reports an approximation when a workbook name
+depends on the caller's sheet in a multi-sheet workbook. The exported
+base is then the first sheet. Check such formulas in the destination.
+The [tests](../../tests/test_name_export.py) cover XML operands, a
+separate XLSX reader, bounded and streamed output, staged import and
+recalculation. Desktop Excel and LibreOffice have not been qualified.
+
 ### Keeping names distinct during edits and imports
 
 When adding sheets, generated table and workbook names avoid the

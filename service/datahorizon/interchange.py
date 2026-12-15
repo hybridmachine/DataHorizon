@@ -1158,7 +1158,8 @@ def _xlsx_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,
     left_out+=oversize(built[len(kept):],conversions)
     (chart_parts,drawings,overrides),written=package_charts(kept,lambda pairs,notes:chart_package(pairs,names),([],{},[]),conversions)
     left_out+=len(kept)-len(written)
-    defined_names=snapshot.get("defined_names") or [] if whole else []
+    from .name_export import export_names
+    defined_names=export_names(snapshot.get("defined_names"), names, conversions, "xlsx") if whole else []
     sheet_tables_map=snapshot.get("sheet_tables") or {} if whole else {}
     auto_filters_map=snapshot.get("auto_filters") or {} if whole else {}
     tables_by_idx={idx:sheet_tables_map[sname] for idx,sname in enumerate(names,1) if sheet_tables_map.get(sname)}

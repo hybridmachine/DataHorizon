@@ -1223,7 +1223,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     left_out+=oversize(built[len(kept):],conversions)
     (objects,entries,frames),written=package_charts(kept,chart_package,([],[],{}),conversions)
     left_out+=len(kept)-len(written)
-    defined_names=snapshot.get("defined_names") or [] if whole else []
+    from .name_export import export_names
+    defined_names=export_names(snapshot.get("defined_names"), names, conversions, "ods") if whole else []
     sheet_tables_map=snapshot.get("sheet_tables") or {} if whole else {}
     auto_filters_map=snapshot.get("auto_filters") or {} if whole else {}
     table_admission_map={fold_name(t["name"]):{**t,"sheet":sname} for sname,tbls in sheet_tables_map.items() for t in tbls} if whole else None

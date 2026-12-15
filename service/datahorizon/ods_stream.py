@@ -823,12 +823,13 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
         fixed_by_name = stream_ranges(sheets)
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
-        defined_names = export_cat.get("defined_names") or []
         sheet_tables_map = export_cat.get("sheet_tables") or {}
         auto_filters_map = export_cat.get("auto_filters") or {}
         sheets = list(sheets)
         require(len(sheets) <= xlsx_stream.LARGE_SHEETS, "LIMIT", f"Whole-workbook export exceeds {xlsx_stream.LARGE_SHEETS} sheets")
         names = validate_sheet_names([name for name, _ in sheets], xlsx_stream.LARGE_SHEETS)
+        from .name_export import export_names
+        defined_names = export_names(export_cat.get("defined_names"), names, report, "ods")
         if geometries is None:
             geometries = [{} for _ in names]
         from .geometry_interchange import OdsLayoutStyles, ods_settings_element
@@ -871,14 +872,16 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                 vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())
                 sh_ne = ods_named_expressions_element(
                     defined_names, names, scope_sheet=name,
-                    convert_formula=lambda f, vn=vis_names, sn=name: native_to_ods(f, report, names, defined_names=vn, sheet_tables=table_admission_map, current_sheet=sn),
+                    convert_formula=lambda f, vn=vis_names, sn=name: native_to_ods(
+                        f, sheet_names=names, defined_names=vn, sheet_tables=table_admission_map, current_sheet=sn, report=report),
                 )
                 _write_table(out, name, cells, context, progress, frames.get(name, ()), geom,
                              visible_names=vis_names, table_map=table_admission_map, sheet_named_el=sh_ne)
                 context["matrices"].finish()
             wb_ne = ods_named_expressions_element(
                 defined_names, names, scope_sheet=None,
-                convert_formula=lambda f: native_to_ods(f, report, names, defined_names=wb_defined_set, sheet_tables=table_admission_map),
+                convert_formula=lambda f: native_to_ods(
+                    f, sheet_names=names, defined_names=wb_defined_set, sheet_tables=table_admission_map, report=report),
             )
             if wb_ne is not None: out.emit(_markup(wb_ne))
             db_el = ods_database_ranges_element(sheet_tables_map, auto_filters_map, names)

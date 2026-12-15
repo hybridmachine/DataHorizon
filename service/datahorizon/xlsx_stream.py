@@ -864,12 +864,13 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
         sheet_has_att = getattr(sheets, "sheet_has_attachments", None)
-        defined_names = export_cat.get("defined_names") or []
         sheet_tables_map = export_cat.get("sheet_tables") or {}
         auto_filters_map = export_cat.get("auto_filters") or {}
         sheets = list(sheets)
         require(len(sheets) <= LARGE_SHEETS, "LIMIT", f"Whole-workbook export exceeds {LARGE_SHEETS} sheets")
         names = validate_sheet_names([name for name, _ in sheets], LARGE_SHEETS)
+        from .name_export import export_names
+        defined_names = export_names(export_cat.get("defined_names"), names, report, "xlsx")
         if geometries is None:
             geometries = [{} for _ in names]
         hidden_sheets = [(g.get("properties") or {}).get("visibility") == "hidden" for g in geometries]

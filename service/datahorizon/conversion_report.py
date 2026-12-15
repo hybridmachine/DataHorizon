@@ -91,7 +91,7 @@ class ConversionReport:
 
     @staticmethod
     def _line(entry):
-        noun = "item" if entry["category"] in FEATURE_CATEGORIES else "cell"
+        noun = "item" if entry["category"] in (*FEATURE_CATEGORIES, "workbook.defined_name") else "cell"
         line = f"{'at least ' if entry.get('at_least') else ''}{entry['count']} {noun}{'' if entry['count'] == 1 else 's'}: {entry['detail'] or entry['category']} ({entry['severity']})"
         if entry["samples"]:
             line += f"; first at {place(entry['samples'][0])}"

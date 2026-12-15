@@ -1314,6 +1314,8 @@ def collect_export_catalog(db, catalog):
         for item in names_mod.names(db):
             desc = names_mod.describe(db, item)
             if desc.get("kind") == "expression" and desc.get("formula"):
+                if desc.get("base_sheet_id") in sheet_names_by_id:
+                    desc["base_sheet"] = sheet_names_by_id[desc["base_sheet_id"]]
                 f = desc["formula"]
                 for sid, sname in catalog:
                     if sid in f:
