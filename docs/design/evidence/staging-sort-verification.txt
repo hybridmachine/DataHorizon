@@ -104,3 +104,31 @@ build/desktop_tests listSaveRetainsItsSourceCellAfterResorting \
 
 The separate tests/qualify_m3_m5.py capacity check stopped at line 52
 because it still read the removed Workbook.dependencies cache.
+
+Capacity rerun
+
+The first revision of the replacement stored-result probe passed the
+large workload. The final revision also checks contiguous offsets, sizes,
+unique operation IDs, native receipt identity and all resumed edits. The
+small regressions reject a duplicate, skipped interval, rolled-back batch
+and mismatched receipt. The benchmark uses the same 256 MiB process
+ceiling, workload and deadlines. The result schema replaces dependency_cache
+with calculation_store. Old cache byte counts do not describe this store.
+
+python3.14 tests/qualify_m3_m5.py docs/design/evidence/m5-stored-results-qualification.json
+python3.14 tests/cache_rss_benchmark.py --samples 20 --disk-rows 270000 --output docs/design/evidence/m5-list-large-open.json
+
+The 334,921,728-byte job fixture verified 1,000 stored results and
+precedents. The second read was cached. After editing A1, 999 remained
+current and B1 went pending before refreshing to 400002. All 391 pages
+matched the independent expected source order. Releasing the read job
+removed 342,151,168 retained bytes. Cancellation stopped after the first
+1,000 edits. Resume completed exactly 20 committed batches. Peak process
+RSS was 77,824,000 bytes. The separate read-only fixture held 270,000
+long strings and 100,000 numbers. All 20 fresh starts and 20 warm reads
+succeeded. This does not qualify OS-cold or physical UI latency.
+
+Python 3.14.10, 99 passed in 3.081 seconds.
+python3.14 -m unittest test_cache_measurements test_calculation_store test_calculation_freshness test_calculation_index test_calculation_jobs test_calculation_worker
+Python 3.12.16, 51 passed in 4.380 seconds.
+python3.12 -W error::UserWarning -m unittest test_cache_measurements test_operation_jobs test_record_operations test_list_values test_list_export test_m3_m5_contracts test_temporal_interchange

@@ -71,8 +71,13 @@ targets, dynamic references and partial spills in formula mode. The
 returned 8 instead of 2. Values mode preserves 2. Focused checks ran
 360 tests with seven skips and five Qt flows at two offscreen scales.
 
-**Next check** — Replace the obsolete dependency cache probe in
-`tests/qualify_m3_m5.py` and rerun the large M5 qualification.
+The [M5 capacity check](evidence/m5-stored-results-qualification.json)
+now tests stored results. Editing one input invalidated one of 1,000
+results. The service sorted 100,000 rows in 3.76 seconds and verified
+all 20,000 edits after cancellation and resume, with peak RSS of
+74.22 MiB. The [opening recheck](evidence/m5-list-large-open.json)
+completed 20 fresh opens with p95 of 1.32 seconds through first read.
+OS caches were uncontrolled.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

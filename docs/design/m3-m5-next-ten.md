@@ -185,9 +185,18 @@ available width, verified visually and through the final native flows.
 cache reuse/invalidation, 100,000 globally sorted rows across every result page,
 background calculations and cancellation/resume without duplicate batch commits.
 Fresh-process/warm viewport measurements use `tests/cache_rss_benchmark.py`. A larger
-270,000-long-text-row fixture hit the five-second native-opening budget twice on this
-host, including a serial rerun; that case is an observed limit, not qualified support.
-No opening/operation deadlines were relaxed to qualify it. Windows/Linux, physical
+270,000-long-text-row fixture hit the five-second native-opening budget twice
+in November. The [December 15 recheck](evidence/m5-list-large-open.json)
+completed 20 fresh opens and 20 warm reads with uncontrolled OS caches.
+No opening or operation deadlines were relaxed.
+
+The [current job benchmark](evidence/m5-stored-results-qualification.json)
+measures stored results, replacing counters from the retired dependency
+cache. A cached read must match the fresh one without advancing the
+store generation. Editing A1 must make only B1 pending. The benchmark
+also checks each precedent, every sorted source row, the committed
+prefix and native receipt IDs across cancellation, and all 20,000 edited
+values after resume. Windows/Linux, physical
 input, full screen readers, clean-machine runtime, signing/notarization and distribution
 license gates remain open. Source fingerprints and exact outcomes are in the ledger.
 
