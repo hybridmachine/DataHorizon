@@ -116,5 +116,72 @@ def store(book, sheet, ranges):
     require(book.db.in_transaction, "INVALID_STATE", "Fixed arrays require a transaction", 409)
     if ranges:
         book.ensure_v17()
-    if geometry.store_object(book, NAMESPACE, sheet, ID, {ID: ranges} if ranges else None, require_v10=False):
+    changed = geometry.store_object(book, NAMESPACE, sheet, ID, {ID: ranges} if ranges else None, require_v10=False)
+    if changed and book._in_mutation:
         book._catalog_changed = True
+        book._tx_fixed_arrays = catalog(book.db)
+
+
+def _conflict(area, message):
+    raise EngineError("FIXED_ARRAY_CONFLICT", message, 409, sheet_id=area.sheet,
+                      array_range=list(area.as_tuple()[1:]))
+
+
+def check_target(arrays, sheet, r1, c1, r2, c2):
+    for area in arrays:
+        if area.intersects(sheet, r1, c1, r2, c2):
+            _conflict(area, "Change the complete fixed array with a whole-array operation")
+
+
+def ranges_on(book, sheet):
+    return [list(area.as_tuple()[1:]) for area in book.fixed_arrays if area.sheet == sheet]
+
+
+def shifted_ranges(arrays, sheet, axis, start, count, delete):
+    """An axis edit either translates, preserves or removes the whole reservation."""
+    offset = 0 if axis == "row" else 1
+    maximum = MAX_ROWS if axis == "row" else MAX_COLS
+    end = start + count - 1
+    result = []
+    for area in arrays:
+        if area.sheet != sheet:
+            continue
+        box = list(area.as_tuple()[1:])
+        lo, hi = box[offset], box[offset + 2]
+        if delete and start <= lo and hi <= end:
+            continue
+        if hi >= start:
+            if (delete and lo <= end) or (not delete and lo < start):
+                _conflict(area, "The structural edit would split a fixed array")
+            delta = -count if delete else count
+            require(hi + delta <= maximum, "GRID_OVERFLOW", "Insertion pushes a fixed array beyond the grid")
+            box[offset] += delta
+            box[offset + 2] += delta
+        result.append(box)
+    return result
+
+
+def adjust_axis(book, sheet, axis, start, count, delete):
+    if any(area.sheet == sheet for area in book.fixed_arrays):
+        store(book, sheet, shifted_ranges(book.fixed_arrays, sheet, axis, start, count, delete))
+
+
+def move(book, sheet, source, dr, dc):
+    """Move completely enclosed reservations, allowing overlap with their old positions."""
+    r1, c1, r2, c2 = source
+    ranges = []
+    moved = False
+    for area in book.fixed_arrays:
+        if area.sheet != sheet:
+            continue
+        if area.intersects(sheet, *source):
+            if not (r1 <= area.r1 and area.r2 <= r2 and c1 <= area.c1 and area.c2 <= c2):
+                _conflict(area, "Cut would split a fixed array")
+            ranges.append([area.r1 + dr, area.c1 + dc, area.r2 + dr, area.c2 + dc])
+            moved = True
+        elif area.intersects(sheet, r1 + dr, c1 + dc, r2 + dr, c2 + dc):
+            _conflict(area, "Cut destination overlaps a fixed array")
+        else:
+            ranges.append(list(area.as_tuple()[1:]))
+    if moved:
+        store(book, sheet, sorted(ranges))

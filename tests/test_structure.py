@@ -230,8 +230,8 @@ class StructureEngineTests(unittest.TestCase):
     def test_failure_after_first_write_rolls_back_all_coordinates_and_references(self):
         self.apply(cells=[{"row":2,"col":1,"source":"7"},{"row":3,"col":1,"source":"=A2"}])
         original=self.book.put; written=[]
-        def fail_after_write(*args):
-            original(*args); written.append(args)
+        def fail_after_write(*args, **kwargs):
+            original(*args, **kwargs); written.append(args)
             if len(written)==2: raise EngineError("INJECTED","Injected write failure")
         with patch.object(self.book,"put",side_effect=fail_after_write):
             self.assertRollback("rows_insert","INJECTED",start=2)

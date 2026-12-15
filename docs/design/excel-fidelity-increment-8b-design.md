@@ -108,3 +108,23 @@ the array that supplied it. Calculation version 11 already covers the
 array operators. Files with no reservations retain their existing digest.
 The implementation keeps the public format ceiling at 16 pending edit,
 history, transfer and client guards.
+
+## Managed edits
+
+Reject explicit content edits, including clearing an absent child, before
+hook dispatch. Check the actual input change at the shared cell writer as
+well. Format changes preserve the input. Hook writes enter through ordinary
+edit validation. A conflicting handler fails its parent transaction with
+the normal hook error. Recheck catalog, formulas, children and merges after
+hooks and before the revision advances. Failed operations retain a durable
+rollback receipt and leave history unchanged.
+
+A cut can enclose one or more complete arrays and may overlap its source.
+Reject a partial cut or a destination touching a stationary reservation.
+Move the catalog with the cells and let the shared reference transformer
+maintain dependents. Replay catalog and cell changes together for Undo and
+Redo. A list sort only reorders displayed row IDs. It reads projected
+values and never moves the inputs. Axis edits translate the bounds, remove
+fully deleted arrays, or reject a split or overflow, even at an unstored
+edge cell. Both structural paths share those rules. Sheet copies get their
+own reservations. As with other structural edits, success resets history.

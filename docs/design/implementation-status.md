@@ -19,9 +19,10 @@ a 65,536-cell spill and rejection of a 65,537-cell extent. See the
 [compatibility limits](compatibility-v0.md#dynamic-arrays-in-xlsx)
 and [verification record](evidence/excel-fidelity-8b-verification.txt).
 The Ctrl+Shift+Enter experiment covers native catalog validation, direct
-refresh, recovery, worker and transactional reads in tests. The public
-format ceiling stays at v16. The [next block](excel-fidelity-increment-8b-plan.md#d--fixed-arrays)
-protects managed edits. Transfer and Qt remain open. The
+refresh, recovery, worker and transactional reads, managed edit protection
+and structural changes in tests. The public format ceiling stays at v16.
+The [next block](excel-fidelity-increment-8b-plan.md#d--fixed-arrays)
+adds whole-array operations and client support. Transfer and Qt remain open. The
 [design](excel-fidelity-increment-8b-design.md) describes the boundary.
 
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026

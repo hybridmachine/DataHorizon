@@ -396,6 +396,8 @@ def _merge_cells(book, request):
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
     r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
     require(r2 > r1 or c2 > c1, "INVALID_ARGUMENT", "Merged range must span at least two cells")
+    from .fixed_arrays import check_target
+    check_target(book.fixed_arrays, sheet_id, r1, c1, r2, c2)
     confirm_discard = boolean(request.get("confirm_discard", False), "confirm_discard")
     center = boolean(request.get("center", False), "center")
 
@@ -690,7 +692,7 @@ def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=Fal
     """Ensure every stored non-anchor cell and attachment inside ``new_merges`` is cleared before merges are recorded."""
     if not new_merges:
         return
-    from . import attachments
+    from . import attachments, fixed_arrays
     covered = []
     populated = []
     populated_coords = set()
@@ -699,6 +701,7 @@ def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=Fal
     with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
         has_att = attachments.has_table(book.db)
         for r1, c1, r2, c2 in new_merges:
+            fixed_arrays.check_target(book.fixed_arrays, sheet_id, r1, c1, r2, c2)
             for row, col, source, kind in book.db.execute(
                 "SELECT row, col, source, kind FROM cells "
                 "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? ORDER BY row, col",

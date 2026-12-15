@@ -76,8 +76,8 @@ class SheetTests(unittest.TestCase):
         self.apply("sheet_add",name="Other")
         self.assertRollback("sheet_rename","OPERATION_FAILED",name="Other")
         original = self.book.put
-        def fail(*args):
-            original(*args)
+        def fail(*args, **kwargs):
+            original(*args, **kwargs)
             raise EngineError("INJECTED","write failed")
         with patch.object(self.book,"put",side_effect=fail):
             self.assertRollback("sheet_rename","INJECTED",name="New")
@@ -147,8 +147,8 @@ class SheetTests(unittest.TestCase):
             self.assertRollback("sheet_duplicate","LIMIT",name="Copy")
         self.assertRollback("sheet_duplicate","OPERATION_FAILED",name="Sheet1")
         original=self.book.put
-        def fail(*args):
-            original(*args)
+        def fail(*args, **kwargs):
+            original(*args, **kwargs)
             raise EngineError("INJECTED","copy failed")
         with patch.object(self.book,"put",side_effect=fail):
             self.assertRollback("sheet_duplicate","INJECTED",name="Copy")
@@ -214,8 +214,8 @@ class SheetTests(unittest.TestCase):
         with patch("datahorizon.engine.MAX_CELLS",2):
             self.assertRollback("sheet_delete","LIMIT")
         original=self.book.put
-        def fail(*args):
-            original(*args)
+        def fail(*args, **kwargs):
+            original(*args, **kwargs)
             if args[-1] is None:
                 raise EngineError("INJECTED","delete failed")
         with patch.object(self.book,"put",side_effect=fail):

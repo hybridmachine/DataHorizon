@@ -118,3 +118,29 @@ passed all 11 tests including a stored SUM of zero becoming 42 after only
 the catalog changed on disk, and a dynamic spill obstructed by a reserved
 child in the calculation worker. The direct resize test also verifies the
 unchanged revision and absence of retrospective hook calls.
+
+D3 managed guards, December 15
+
+  python3.14 -m unittest test_fixed_array_edits test_fixed_array_catalog \
+    test_structure test_sheets test_operation_jobs test_large_structure_engine \
+    test_large_structure_service test_structural_hooks test_geometry_engine \
+    test_geometry_api test_validation_structure test_attachments_structure \
+    test_conditional_formats test_calculation_jobs test_calculation_worker \
+    test_calculation_freshness test_calculation_scheduler test_recovery \
+    test_failure_recovery_clients test_workbook_interchange \
+    test_clear_commands test_directional_fill test_list_values \
+    test_move_formulas test_record_identity test_record_operations \
+    test_data_validation test_conditional_formats_interchange test_xlsx_arrays
+
+338 tests in 40.611 s, two skips and no failures. The initial failure
+in test_structure was an injected write wrapper that did not forward
+the new maintenance keyword. The structure and sheet fault injections
+now forward it and still check rollback. A spawned change handler read
+36 from C3 after a tentative edit, then tried to write to C2 in a
+second operation. The second edit and the handler's earlier write both
+rolled back with HOOK_FAILED and the array conflict message. Direct
+managed conflicts returned FIXED_ARRAY_CONFLICT. Staged and ordinary
+structure tests covered full movement, splits, grid overflow, duplication
+and deletion. A separate job shifted 10,001 populated rows and verified
+the dependent after reopening read-only. These tests use the test-only
+format ceiling described above.

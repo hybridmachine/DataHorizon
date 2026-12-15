@@ -775,10 +775,10 @@ class CellReader:
 
     @property
     def fixed_arrays(self):
-        from .fixed_arrays import catalog
-        if getattr(self, "_in_mutation", False) and self._catalog_changed:
-            return catalog(self.db)
+        if getattr(self, "_tx_fixed_arrays", None) is not None:
+            return self._tx_fixed_arrays
         if getattr(self, "_fixed_arrays", None) is None:
+            from .fixed_arrays import catalog
             self._fixed_arrays = catalog(self.db)
         return self._fixed_arrays
 
@@ -3471,7 +3471,7 @@ class Workbook(CellReader):
         self.bulk_loaded=loaded
         return loaded
 
-    def put(self, sheet, row, col, item):
+    def put(self, sheet, row, col, item, *, maintain_arrays=False):
         integer(row, 1, MAX_ROWS, "row")
         integer(col, 1, MAX_COLS, "col")
         if item is not None:
@@ -3494,6 +3494,9 @@ class Workbook(CellReader):
         self.check_operation()
         if before == item:
             return
+        if not maintain_arrays and self.fixed_arrays and input_signature(before) != input_signature(item):
+            from .fixed_arrays import check_target
+            check_target(self.fixed_arrays, sheet, row, col, row, col)
         cell_change_count = self._cell_change_count
         require(cell_change_count + len(self.table_field_changes) + (key not in self.changes) <= MAX_CELLS,
                 'LIMIT','Operation including generated edits exceeds 10,000 scalar fields')
@@ -3524,7 +3527,7 @@ class Workbook(CellReader):
 
     def structural_put(self, key, item, origin=None):
         """A write made by a structural rewrite. Bindings skip it unless its content came from an earlier edit in this operation."""
-        self.put(*key, item)
+        self.put(*key, item, maintain_arrays=True)
         self.structural_marks[key] = (origin or key) not in self.structure_touched
 
     def apply_edit(self, sheet, edits, *, preserve_inputs=False, copied=False, check_merges=True, attachment_mode="edit"):
@@ -3536,6 +3539,10 @@ class Workbook(CellReader):
             row, col = edit.get("row"), edit.get("col")
             integer(row, 1, MAX_ROWS, "row")
             integer(col, 1, MAX_COLS, "col")
+            if self.fixed_arrays and ("source" in edit or edit.get("clear") or edit.get("clear_input")):
+                # An explicit clear of a projected child has no stored delta.
+                from .fixed_arrays import check_target
+                check_target(self.fixed_arrays, sheet, row, col, row, col)
             coords.append((row, col))
         if check_merges:
             from . import geometry
@@ -3798,6 +3805,7 @@ class Workbook(CellReader):
             self._upgraded_calc = False
             self._hidden_rows_changed = False
             self._catalog_changed = False
+            self._tx_fixed_arrays = None
             self._rehash = True
             self._validation_exempt_coords = set()
             self._hook_edited_coords = set()
@@ -3825,7 +3833,7 @@ class Workbook(CellReader):
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
-                from . import attachments, geometry, relational, validations, conditional_formats as cf
+                from . import attachments, fixed_arrays, geometry, relational, validations, conditional_formats as cf
                 sheet_structural = isinstance(kind, str) and kind in (
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
@@ -4044,6 +4052,7 @@ class Workbook(CellReader):
                         geometry.apply_new_merges(self, sheet, new_merges)
                 elif kind == "fill":
                     r1, c1, r2, c2 = rectangle(request)
+                    fixed_arrays.check_target(self.fixed_arrays, sheet, r1, c1, r2, c2)
                     source = self.raw(sheet, r1, c1)
                     mode = request.get("mode", "copy")
                     require(mode in ("copy", "series", "down", "right"), "INVALID_ARGUMENT", "Fill mode must be copy, series, down or right")
@@ -4158,6 +4167,7 @@ class Workbook(CellReader):
                     has_att = attachments.has_sheet_attachments(self.db, sheet)
                     rt_cleared = 0
                     for match in matches:
+                        fixed_arrays.check_target(self.fixed_arrays, sheet, match["row"], match["col"], match["row"], match["col"])
                         item = self.raw(sheet, match["row"], match["col"])
                         source = match["text"] if request.get("field") == "display" else item["source"]
                         source_bytes = len(source.encode())+source.count(needle)*(replacement_bytes-needle_bytes)
@@ -4212,6 +4222,9 @@ class Workbook(CellReader):
                             if ns == cf.NAMESPACE:
                                 cf.store(self, sid, wanted["rules"] if wanted else [])
                                 continue
+                            if ns == fixed_arrays.NAMESPACE:
+                                fixed_arrays.store(self, sid, wanted["ranges"] if wanted else [])
+                                continue
                             geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12,require_v13=need_v13,require_v15=need_v15)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
@@ -4237,7 +4250,7 @@ class Workbook(CellReader):
                                 att_touched_sheets.add(sid)
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
-                            self.put(*key, wanted)
+                            self.put(*key, wanted, maintain_arrays=True)
                     for att_sid in att_touched_sheets:
                         attachments.check_bounds(self.db, att_sid)
                 elif kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"):
@@ -4301,6 +4314,11 @@ class Workbook(CellReader):
                 if large:
                     changed_cells = structural_edit.finish()
                     large_structure_progress("committing")
+                if self.fixed_arrays or self._tx_fixed_arrays is not None:
+                    with sql_deadline(self.db, self.deadline, cancel_event=self.cancel_event):
+                        actual = fixed_arrays.validate_workbook(self.db, self.deadline)
+                        require(actual == self.fixed_arrays, "FIXED_ARRAY_CONFLICT",
+                                "Fixed array ownership changed outside the operation", 409)
                 self.changes = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1] or key in self.table_schema_keys}
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
@@ -4551,6 +4569,7 @@ class Workbook(CellReader):
             finally:
                 self._tx_structural = False
                 self._in_mutation = False
+                self._tx_fixed_arrays = None
                 if import_plan is not None and import_plan["stage"] is not None:import_plan["stage"].close()
 
     @staticmethod
@@ -4561,8 +4580,9 @@ class Workbook(CellReader):
     def move_cells(self, sheet, rectangle, dest_row, dest_col):
         r1,c1,r2,c2=rectangle;dr,dc=dest_row-r1,dest_col-c1
         if dr==0 and dc==0:return {}
-        from . import geometry
+        from . import geometry, fixed_arrays
         moving_merges,staying_merges=geometry.check_move_merges(self.db,sheet,rectangle,dest_row,dest_col)
+        fixed_arrays.move(self, sheet, rectangle, dr, dc)
         sources={};source_bytes=0;formulas={};scan_bytes=0;marked=[]
         target_name=self.db.execute("SELECT name FROM sheets WHERE id=?",(sheet,)).fetchone()[0]
         sheet_order=[name for (name,) in self.db.execute("SELECT name FROM sheets ORDER BY position,id")]
@@ -4595,9 +4615,9 @@ class Workbook(CellReader):
                     item={"source":transformed,"kind":kind,"style":json.loads(style)};typed(item)
                     if moving:sources[row,col]=item
                     else:formulas[identity,row,col]=item
-            for row,col in sources:self.put(sheet,row,col,None)
-            for (row,col),item in sources.items():self.put(sheet,row+dr,col+dc,item)
-            for key,item in formulas.items():self.put(*key,item)
+            for row,col in sources:self.put(sheet,row,col,None,maintain_arrays=True)
+            for (row,col),item in sources.items():self.put(sheet,row+dr,col+dc,item,maintain_arrays=True)
+            for key,item in formulas.items():self.put(*key,item,maintain_arrays=True)
             from . import attachments
             if attachments.has_sheet_attachments(self.db, sheet):
                 src_atts = attachments.cell_attachments_in(self.db, sheet, range(r1, r2 + 1), c1, c2, self.deadline)
@@ -4746,7 +4766,8 @@ class Workbook(CellReader):
         count = integer(request.get("count", 1), 1, maximum-start+1, "count")
         delete = request["action"].endswith("_delete")
         end = start+count-1
-        from . import attachments, geometry, sheet_tables, validations
+        from . import attachments, fixed_arrays, geometry, sheet_tables, validations
+        fixed_arrays.shifted_ranges(self.fixed_arrays, target, axis, start, count, delete)
         geometry.preflight_axis_structure(self.db, target, axis, start, count, delete)
         sheet_tables.preflight_axis_structure(self.db, target, axis, start, count, delete)
         attachments.preflight_axis_structure(self.db, target, axis, start, count, delete)

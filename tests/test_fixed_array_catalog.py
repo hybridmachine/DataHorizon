@@ -24,7 +24,7 @@ def cell(book, row, col):
     return cells[0] if cells else None
 
 
-class CatalogTests(unittest.TestCase):
+class FixedArrayCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -56,6 +56,8 @@ class CatalogTests(unittest.TestCase):
     def set_ranges(self, ranges):
         self.direct("UPDATE dh_objects SET payload=? WHERE namespace='fixed_arrays'", (encoded({"ranges": ranges}),))
 
+
+class CatalogTests(FixedArrayCase):
     def test_disabled_gate_and_downgraded_catalog(self):
         with patch.object(engine, "MAX_NATIVE_FORMAT", 16):
             with self.assertRaises(EngineError) as error:
@@ -77,6 +79,7 @@ class CatalogTests(unittest.TestCase):
             finally:
                 book.db.execute("ROLLBACK")
             self.assertEqual(book.info()["format_version"], 9)
+            self.assertFalse(book.fixed_arrays)
             self.assertEqual(book.db.execute("SELECT count(*) FROM dh_objects").fetchone()[0], 0)
             self.assertFalse(book.db.execute("SELECT 1 FROM sqlite_schema WHERE name='dh_cell_attachments'").fetchone())
 

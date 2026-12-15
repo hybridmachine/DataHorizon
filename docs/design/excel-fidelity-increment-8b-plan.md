@@ -56,12 +56,11 @@ use the standard library only.
    recovery, snapshots, direct edits, cache invalidation, plain arithmetic
    with no producer function, worker and transactional reads. No released
    client or import path creates a reservation.
-3. **Next.** Guard managed writes at the engine and validate the final transaction
-   after hooks. Cover all content edits, paste, cut, clear, fill, sort,
-   replace, structural changes and history. Partial changes must roll back
-   the entire operation. Styling must remain possible. Coordinate ordinary
-   and large structural paths before enabling import.
-4. Expose whole-array replace and delete plus ownership on reads through
+3. **Protected edits behind the gate.** [Engine tests](../../tests/test_fixed_array_edits.py)
+   cover atomic rollback, style-only edits, sort projections, move and
+   reference history, merges, hooks, ordinary and staged structure including
+   a 10,001-row shift. Structure retains the existing history reset.
+4. **Next.** Expose whole-array replace and delete plus ownership on reads through
    REST, OpenAPI, SDK and managed CLI. Carry metadata through the reviewed
    import stage with a digest and version gate. Preserve the unsupported
    data-table report in the mixed legacy fixture when the CSE portion works.
