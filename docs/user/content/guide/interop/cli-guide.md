@@ -1,6 +1,6 @@
 Use the DataHorizon CLI to do from a terminal, a script, or a CI job what you do in the desktop app: create workbooks, enter values and formulas, apply many edits at once, import and export Excel and ODS files, run read-only SQL, and check what happened to a write. The CLI goes through the same managed engine as the desktop app, so Python rules, formulas, and Undo history behave the same way. Many guide pages also show the CLI command for the task they describe.
 
-Each command prints one JSON result on `stdout`. Errors print one JSON object on `stderr` and set a non-zero [exit code](#exit-codes). The CLI currently has {{count:cli_commands}} subcommands; the [CLI Reference](../../reference/cli-reference.html) lists every subcommand, flag, and default.
+Most commands print one JSON result on `stdout`. Spreadsheet import and export print a conversion report and a summary. Use `--report-json` for a report file that a script can read. Errors print a JSON object on `stderr` and set a non-zero [exit code](#exit-codes). The CLI currently has {{count:cli_commands}} subcommands. The [CLI Reference](../../reference/cli-reference.html) lists every subcommand, flag, and default.
 
 ## Running the CLI
 
@@ -260,7 +260,7 @@ See [Recovery, Receipts & Reliability](recovery-and-reliability.html#durable-ope
 
 | Exit code | Meaning | Where the details are |
 | --- | --- | --- |
-| `0` | Success. | Result JSON on `stdout`. |
+| `0` | Success. | Result on `stdout`. |
 | `1` | The request was rejected, rolled back, or its outcome is unknown, or the CLI itself failed (for example `NOT_FOUND`, `STALE_STATE`, `OUTCOME_UNKNOWN`, `CLIENT_ERROR`). | One JSON object on `stderr` with `code`, `message`, and `outcome`. |
 | `2` | Confirmation required: `import-spreadsheet` without `--yes` and with nothing to read on standard input (`CONFIRMATION_REQUIRED`). Also used by `argparse` for usage errors such as a missing argument. | JSON on `stderr`, or the usage message. |
 | `128+N` | Interrupted by signal `N`, for example `143` for `SIGTERM`. | — |
@@ -272,4 +272,5 @@ Other diagnostics:
 
 - **Error codes:** The [Error Codes](../../reference/error-codes.html) reference explains each `code` and what to do about it. Codes produced only by the CLI include `CLIENT_ERROR` (a local problem such as a missing file or environment variable), `INVALID_ADDRESS` (a malformed cell address), `CONFIRMATION_REQUIRED`, and `DECLINED` (you answered no to the import prompt).
 - **Cleanup failures:** If a command succeeds but stopping its private service fails, the CLI still prints the result on `stdout`, exits `0`, and writes a separate `CLEANUP_FAILED` diagnostic on `stderr` that keeps the `operation_id` and `operation_outcome`.
+- **An export file can be complete even after exit code 1.** Check for `outcome: committed` and the file `path` before retrying. `EXPORT_REPORT_FAILED` identifies the separate report path. `OUTPUT_FAILED` means the CLI could not print the result and can include a second failure under `report_error`. `EXPORT_FOLLOWUP_FAILED` identifies a later problem such as releasing a query. The file receipt includes its size in bytes. For a whole-workbook export it also includes a SHA-256 checksum.
 - **Unknown outcomes:** If the reply to a write is lost, the CLI exits `1` with `OUTCOME_UNKNOWN` and the `operation_id`. Run `outcome <operation-id>` before retrying, so the write is not applied twice.

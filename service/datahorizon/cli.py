@@ -58,7 +58,7 @@ def direct_sql_result(db, sql):
     return output
 
 
-def emit_result(output, result, command, cleanup=None):
+def emit_result(output, result, command, cleanup=None, *, published=None, report_error=None):
     try:
         # Flush here so a buffered pipe failure remains inside outcome handling.
         print(output.replace("\x7f","\\u007f"),flush=True)
@@ -74,7 +74,11 @@ def emit_result(output, result, command, cleanup=None):
         except (OSError,ValueError,AttributeError):
             pass
         diagnostic={"code":"OUTPUT_FAILED","phase":"output","message":str(error)}
-        if isinstance(result,dict) and "operation_id" in result and "outcome" in result:
+        if report_error is not None:
+            diagnostic["report_error"] = report_error
+        if published is not None:
+            diagnostic.update(outcome="committed", path=published["path"], receipt=published)
+        elif isinstance(result,dict) and "operation_id" in result and "outcome" in result:
             diagnostic.update(operation_id=result["operation_id"],outcome=result["outcome"],receipt=result)
         elif isinstance(result,dict) and "operation_id" in result:
             diagnostic.update(operation_id=result["operation_id"])
@@ -87,6 +91,13 @@ def emit_result(output, result, command, cleanup=None):
         if cleanup is not None: diagnostic["cleanup_errors"]=[cleanup]
         try: print(json_text(diagnostic),file=sys.stderr,flush=True)
         except OSError: pass  # Neither output channel is available; still fail.
+        raise SystemExit(1)
+    if report_error is not None:
+        diagnostic = dict(report_error, outcome="committed", path=published["path"], receipt=published)
+        if cleanup is not None:
+            diagnostic["cleanup_errors"] = [cleanup]
+        try: print(json_text(diagnostic), file=sys.stderr, flush=True)
+        except OSError: pass
         raise SystemExit(1)
     if cleanup is not None:
         try: print(json_text(cleanup),file=sys.stderr,flush=True)
@@ -682,6 +693,7 @@ def main():
     args = parser.parse_args()
     releasing = False
     result = None
+    published = report_error = None
     try:
         if args.approve_code and (args.url or args.command=="direct-sql"):raise ValueError("--approve-code configures an owned managed service; configure remote service approval at its operator startup")
         if args.command=='cancel-operation' and (not args.url or not args.handle):raise ValueError('cancel-operation requires --url and --handle for the existing service execution')
@@ -1064,8 +1076,10 @@ def main():
                                 check_output_path('--svg-out',args.svg_out,args.overwrite,native_workbook=args.file)
                                 result=book.render_chart(args.chart_id,args.width,args.height)
                                 if args.svg_out:
-                                    write_output("--svg-out", args.svg_out, result.pop('svg').encode('utf-8'),
-                                                 args.overwrite, native_workbook=book.info["path"])
+                                    svg = result.pop("svg").encode("utf-8")
+                                    write_output("--svg-out", args.svg_out, svg, args.overwrite, native_workbook=book.info["path"])
+                                    published = dict(path=str(Path(args.svg_out).expanduser().absolute()),
+                                                     bytes=len(svg), outcome="committed")
                                     result['svg_path']=args.svg_out
                     elif args.command=='bindings':
                         if args.bindings_action=='read':result=book.code()['bindings']
@@ -1179,7 +1193,10 @@ def main():
                             result=book.run_saved_query(args.saved,values=options,job_id=args.job_id) if args.saved else book.run_query(**options,**({'job_id':args.job_id} if args.job_id else {}))
                             while result['status']=='running':time.sleep(.05);result=book.query(result['job_id'])
                             if result['status']=='completed' and args.export:
-                                exported=book.export_query(result['job_id'],args.export);result['export']=book.publish_export(exported,args.output,overwrite=args.overwrite) if args.output else exported
+                                exported=book.export_query(result['job_id'],args.export)
+                                if args.output:
+                                    published = book.publish_export(exported,args.output,overwrite=args.overwrite)
+                                result["export"] = published if args.output else exported
                             elif result['status']=='completed':
                                 rows=[];columns=[col['id'] for col in result['result']['columns']];offset=0
                                 while True:
@@ -1199,7 +1216,10 @@ def main():
                         else:
                             review=book.preview_query(args.name,**json.load(sys.stdin));result=book.save_query(review) if args.view_action=='save' else review
                     elif args.command=='table-export':
-                        exported=book.export_table(args.table,args.format,**json.loads(args.scope_json));result=book.publish_export(exported,args.output,overwrite=args.overwrite) if args.output else exported
+                        result=book.export_table(args.table,args.format,**json.loads(args.scope_json))
+                        if args.output:
+                            published = book.publish_export(result,args.output,overwrite=args.overwrite)
+                            result = published
                     elif args.command=='table-create':result=book.create_table(args.name,json.load(sys.stdin))
                     elif args.command=='table-drop':result=book.drop_table(args.table,allow_data_loss=args.allow_data_loss)
                     elif args.command=='table-schema':
@@ -1253,11 +1273,20 @@ def main():
                     elif args.command=='export-spreadsheet':
                         check_report_path(args.report_json,args.overwrite,native_workbook=args.file,export_destination=args.destination)
                         written=book.export_spreadsheet_file(args.destination,overwrite=args.overwrite,progress=show_progress('Exporting'))
-                        print(report_text(written),flush=True)
+                        # Publication has completed. Keep the receipt small and independent
+                        # of both the optional report file and the stdout consumer.
+                        published = {key: written[key] for key in ("path", "bytes", "sha256", "state")}
+                        published["outcome"] = "committed"
                         if args.report_json:
-                            write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),
-                                         args.overwrite, native_workbook=book.info["path"], export_destination=args.destination)
-                        output=terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)");result=None
+                            try:
+                                write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),
+                                             args.overwrite, native_workbook=book.info["path"], export_destination=args.destination)
+                            except (OSError, ValueError, RuntimeError) as error:
+                                report_error = dict(code="EXPORT_REPORT_FAILED", phase="report",
+                                                    report_path=args.report_json, message=str(error))
+                            else:
+                                published["report_path"] = str(Path(args.report_json).expanduser().absolute())
+                        output = report_text(written) + "\n" + terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)")
                     elif args.command == "calculation":
                         if args.calculation_action == "status":
                             wait_only = [
@@ -1300,7 +1329,7 @@ def main():
                     if args.command not in ('import-spreadsheet','export-spreadsheet'):output=json.dumps(result, allow_nan=False)
                     releasing=True
         releasing=False
-        emit_result(output,result,args.command)
+        emit_result(output,result,args.command,published=published,report_error=report_error)
     except (APIError, OSError, HTTPException, ValueError, TypeError, KeyError, RuntimeError, FormulaError, sqlite3.Error) as error:
         if releasing:
             # Cleanup cannot replace a completed command's result or invite a
@@ -1308,11 +1337,17 @@ def main():
             diagnostic={"code":"CLEANUP_FAILED","phase":"cleanup","message":str(error)}
             if isinstance(result,dict) and "operation_id" in result:
                 diagnostic.update(operation_id=result["operation_id"],operation_outcome=result.get("outcome"))
-            emit_result(output,result,args.command,cleanup=diagnostic)
+            if published is not None:
+                diagnostic["receipt"] = published
+            emit_result(output,result,args.command,cleanup=diagnostic,published=published,report_error=report_error)
             return
         code = "INVALID_ADDRESS" if isinstance(error, FormulaError) else "READ_ONLY" if getattr(error,"sqlite_errorcode",None)==sqlite3.SQLITE_READONLY else "CLIENT_ERROR"
         fallback = {"code": code, "message": str(error), "outcome": "rejected"}
         body=dict(getattr(error, "body", fallback))
+        if published is not None:
+            # A later failure, e.g. releasing a query job, cannot undo the file.
+            body = dict(code="EXPORT_FOLLOWUP_FAILED", phase="after_export", message=str(error),
+                        outcome="committed", path=published["path"], receipt=published, cause=body)
         if getattr(error,"cleanup_errors",None): body["cleanup_errors"]=error.cleanup_errors
         print(json_text(body), file=sys.stderr)
         sys.exit(1)

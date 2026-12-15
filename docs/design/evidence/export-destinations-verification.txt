@@ -30,3 +30,25 @@ covered CSV, tables, query results, filtered lists, declared records,
 bounded and streamed spreadsheet exports, failed sinks and late aliases.
 No physical input or Windows/Linux qualification. Checks cannot prevent
 external renames after final validation.
+
+CLI file outcomes, base 5948b80
+
+With existing service exports, a missing report directory left a
+complete XLSX file but produced CLIENT_ERROR with outcome rejected.
+Closing stdout produced the same false rejection, exit 120 and an
+extra Python flush error. Table and query exports gave no outcome.
+The original four tests recorded three failures and two errors
+including subtests.
+
+python3.14 -m unittest test_export_outcomes
+All seven passed in 3.646 seconds after the change. A committed export
+retains its path and byte count on stderr. The test recomputed the XLSX
+digest, checked the separately written ODS report after a closed pipe,
+and observed one diagnostic on simultaneous stdout and report failure.
+CSV table and query outputs and a chart SVG also retained their receipts.
+An injected query release failure preserved the cause. Failure before
+workbook publication still reported rejection.
+
+python3.12 -m unittest test_export_outcomes test_export_protection test_interchange_clients test_chart_clients test_relational_export test_snapshot_clients
+68 passed in 29.668 seconds, including successful conversions and
+final destination checks.

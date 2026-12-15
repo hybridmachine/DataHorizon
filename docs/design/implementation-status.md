@@ -131,8 +131,15 @@ review or staging. The [export verification](evidence/export-destinations-verifi
 ran 161 Python tests with one skip, 62 passes on Python 3.12 including
 that skip, and 23 Qt passes at each offscreen scale.
 
-**Next check** — Verify what a script learns when a CLI spreadsheet
-export succeeds but its optional report or standard output fails.
+A CLI export now [retains the completed file receipt](initial-contracts.md#managed-export-destinations)
+when the report file, standard output or a later query release fails.
+Closing the output pipe previously caused exit 120 and reported a
+rejected export even with a complete file. All seven new tests passed
+and Python 3.12 passed 68 checks.
+
+**Next check** — Check a failed unlink after a successful no-clobber
+link and another process reusing an export temporary name. Both probes
+exposed gaps in the Python file writers.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

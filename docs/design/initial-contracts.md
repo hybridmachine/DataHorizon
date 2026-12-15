@@ -379,6 +379,16 @@ after the final check. They cover the source of the export. They do
 not discover unrelated workbooks or control paths chosen independently
 by a REST consumer. Direct SQLite access is unchanged.
 
+After a managed CLI export publishes a local file, `outcome=committed`
+in a failure diagnostic refers to that file. The file receipt includes
+its path and byte count. Whole-workbook exports also retain the verified
+SHA-256 digest and source state. These receipts have no workbook operation
+ID. A failed optional report returns `EXPORT_REPORT_FAILED`, while a
+broken standard output returns `OUTPUT_FAILED` with any report failure
+under `report_error`. Both exit 1. A later failure such as releasing
+a query returns `EXPORT_FOLLOWUP_FAILED` and preserves the original
+cause. An import report still precedes confirmation and Apply.
+
 M1 reference hardware is the available Apple Silicon macOS host, SSD, at least
 8 GiB RAM; record actual OS/CPU in evidence. Target warm p95 viewport and distant
 jump <150 ms, edit acknowledgement without a worker <100 ms, with worker <500
