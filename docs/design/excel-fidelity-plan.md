@@ -929,10 +929,11 @@ it turns out wrong. Task numbers refer to the
 - The CLI treats standard input at end of input as non-interactive (exit 2,
   nothing applied) and honours a piped `y`/`n`. Cost if wrong: a script piping
   `y` imports without `--yes`.
-- The desktop offers "Replace this empty workbook" from a 256 × 16 cell probe
-  plus catalog checks; the service's `DESTINATION_NOT_EMPTY` is the backstop.
-  Cost if wrong: the option is offered for a workbook with cells far from A1 and
-  Apply is then refused with a message.
+- On December 15 the desktop switched from a 256 × 16 probe to the
+  [same stored content check as Apply](initial-contracts.md#whole-workbook-import-destination).
+  The service checks the whole destination, including extra tabs and
+  metadata that sheet deletion would cascade to. A stale or incomplete
+  answer disables Replace. Apply still checks under the writer lock.
 - The SDK's `prepare_spreadsheet_file` and the CLI's `import-spreadsheet`
   default to mode `mixed`, matching the desktop's preselection, while the REST
   preparation route defaults to `formulas` when no mode is sent. This is

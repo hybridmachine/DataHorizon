@@ -1048,6 +1048,11 @@ class WorkbookClient:
             except (APIError, OSError, ValueError, HTTPException): pass  # Exports expire five minutes after last use.
         return {**written, **{key: result[key] for key in ("state", "report", "report_entries", "totals")}, "scope_lines": report_scope_lines(result)}
 
+    def import_target(self):
+        """Review whether stored content permits replace_empty at this workbook state."""
+        self._ensure_open()
+        return self.client.request(self.base+"/import/target", {"expected_state":self.state})
+
     def import_staged(self, summary, *, target="replace_empty", operation_id=None):
         """Apply a prepared stage's review summary as one workbook_import operation and return the receipt."""
         if summary.get("can_import") is not True:

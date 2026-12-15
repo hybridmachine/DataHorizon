@@ -182,10 +182,17 @@ previously produced a false cancellation message. The recovery record
 survived a failed lookup and the next lookup restored three sheets
 without a second import. Qt passed 21 checks at both offscreen scales.
 
-**Next check** — Share the destination check between review and Apply.
-A probe overwrote tab colors, frozen rows and multiple blank sheets
-with `replace_empty`. The desktop also misses cells far from A1.
-Follow with the HTTP limits in the fidelity plan.
+Review and Apply now [check the whole destination](initial-contracts.md#whole-workbook-import-destination).
+Five original cases silently lost data, including a tab color, frozen
+rows and extra blank sheets. All five now roll back. The desktop also
+detects the last cell in the grid after reopening. A direct SQLite
+edit invalidated a review and the same stage then added 49 cells
+without removing the edit. Python 3.14 ran 121 checks and Python 3.12
+ran 109, each with four skips. Qt passed 29 checks per scale. Both
+offscreen macOS preview smoke modes passed.
+
+**Next check** — Verify oversized HTTP lengths, transfer methods and
+the interactive upload example in the fidelity plan.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

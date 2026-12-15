@@ -25,3 +25,30 @@ two frozen rows and one with two empty sheets all accepted replace_empty
 and discarded the existing sheet data. A cell at XFD1048576 blocked
 Apply but was outside the desktop's 256 by 16 check. Check the actual
 stored destination in the service for both review and Apply.
+
+Destination checks after c43f99a
+
+Five of the six original replacement cases failed to raise. The extra
+two involved column defaults and a list over empty cells. The shared
+service check now reads only object kinds and existence of content.
+The writer repeats the check before DELETE. In all six cases the
+operation recorded rolled_back and the same stored rows remained.
+After reopen, content checks returned the same reason as Apply. A direct
+write to the last coordinate between review and Apply required refresh,
+blocked replacement and survived Add as new sheets from the same stage.
+
+Python 3.14 ran test_import_target, test_job_openapi, test_names,
+test_workbook_interchange, test_cell_attachments, test_charts and
+test_stage_import. 121 tests in 27.248 seconds, four optional validator
+skips. Python 3.12 ran the import target, staging, workbook, OpenAPI,
+client, large preparation and relational suites. 109 tests in 26.866
+seconds, four skips. The target schema example also ran over HTTP
+independently of those validators.
+
+Qt passed 29 checks each at offscreen scales 1 and 2. A failed read,
+missing result, text boolean, old state and contradictory reason all
+left only Add available for whole-workbook import. Cases include the
+last grid cell and a tab color after reopen, XLSX and ODS Apply, Add,
+conflicts and the session selection above. The full native build
+verified its ad hoc bundle signature and both preview smoke modes
+passed on macOS. Other platforms remain unverified.

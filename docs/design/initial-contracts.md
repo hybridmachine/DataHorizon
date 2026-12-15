@@ -362,6 +362,25 @@ CSV previews allow at most 10,000 records as well as 10,000 fields; blank record
 count toward the record limit. The CSV export limit covers the complete encoded
 JSON response, including escaped characters and metadata.
 
+### Whole-workbook import destination
+
+`POST /v1/workbooks/{workbook}/import/target` takes only `expected_state`
+and returns `state`, `replace_empty` and `reason`. The reason is empty when
+the content check passes. A stale state returns HTTP 409 `STALE_STATE`.
+Review reads a snapshot. It neither reserves the workbook nor grants
+write access. The desktop also protects local Undo and Redo history.
+If a service cannot confirm the result, the desktop keeps Add available
+and disables Replace.
+
+Replacement requires one sheet with no stored cells, sheet metadata,
+cell attachments or relational catalog entries. Even a tab color, a
+saved list or a style at the last grid coordinate counts. The sheet
+name alone does not prevent replacement. Both inline and staged Apply
+repeat the check inside the write transaction before deleting any sheet.
+`DESTINATION_NOT_EMPTY` rolls back the operation. An explicit
+`add_sheets` import can keep the destination and append nonconflicting
+sheets. Both successful import modes clear history.
+
 ### Staged import lifetime
 
 Apply requires a completed XLSX or ODS preparation job and its sealed

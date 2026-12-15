@@ -576,10 +576,10 @@ summary (where the sheets go, that the operation clears undo history, that the
 source file is unchanged; the service's scope statements sit under Details) and a
 report grouped by severity (formulas kept but not calculated, left out, approximated,
 converted) with sheets and cell counts before one explicit Apply; the target is
-"Replace this empty workbook" (offered only when the workbook info, names, code
-and the first 256×16 cells read empty; the service checks again) or "Add as new
-sheets". Closing the review discards its preparation on the original
-connection. A session change closes the old review and leaves any unreachable
+"Replace this empty workbook" or "Add as new sheets". Replace requires
+no Undo or Redo history and a [state-checked destination](initial-contracts.md#whole-workbook-import-destination)
+with one empty tab. Apply repeats the stored content check. Closing the
+review discards its preparation on the original connection. A session change closes the old review and leaves any unreachable
 temporary storage to service cleanup. Once Apply has submitted a write,
 the desktop retains its operation ID and looks up the receipt before
 another edit. Text from the file or the

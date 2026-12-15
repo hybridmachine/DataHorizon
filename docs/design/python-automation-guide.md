@@ -174,12 +174,20 @@ preparation, apply and transfers; ordinary calls keep their 15-second timeout.
 
 ```python
 with LocalService() as client, client.open(native_path) as book:
+    target = book.import_target()
+    if not target['replace_empty']:
+        raise ValueError(target['reason'])
     summary = client.prepare_spreadsheet_file('Budget.xlsx', mode='mixed')
     print(summary['totals'], summary['report_entries'][:3])
     receipt = book.import_staged(summary)            # an empty workbook
     # book.import_staged(summary, target='add_sheets') adds the sheets instead
     written = book.export_spreadsheet_file('Budget-copy.ods', overwrite=False)
 ```
+
+`book.import_target()` checks for a single blank sheet with no stored
+settings or workbook objects at the current state. The result is advisory.
+Apply checks again in the transaction. To keep the existing sheets, skip
+the replacement check and pass `target='add_sheets'` to `import_staged`.
 
 `prepare_spreadsheet_file` defaults to `mode='mixed'`, as the desktop
 preselects and the CLI defaults to, while the REST preparation route defaults

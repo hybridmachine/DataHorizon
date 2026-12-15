@@ -452,7 +452,7 @@ public:
                 const auto payload=QJsonDocument::fromJson(request.mid(end+4)).object();
                 const bool import=path.endsWith("/operations") && payload["action"]=="workbook_import";
                 if(import) ++imports;
-                const bool probe=path.endsWith("/range") && payload["r2"].toInt()==256 && payload["c2"].toInt()==16;
+                const bool probe=path.endsWith("/import/target");
                 m_upstream.request(path,payload,[this,guarded,path,import,probe](QJsonObject result,QString error) {
                     if(!guarded) return;
                     if(import && holdImport) { heldImport=guarded; importReceipt=result; return; }
@@ -465,7 +465,10 @@ public:
                         if(targetFault=="error") {
                             error="Test target read failed";
                             result={{"code","READ_FAILED"},{"message",error}};
-                        } else result.remove("cells");
+                        } else if(targetFault=="type") result["replace_empty"]="true";
+                        else if(targetFault=="stale") result["state"]="previous";
+                        else if(targetFault=="inconsistent") result["reason"]="Contains cells";
+                        else result.remove("replace_empty");
                     }
                     if(path=="/v1/uploads/"+replacedUpload+"/release") preservedUpload=result["code"]=="STALE_PLAN";
                     if(error.isEmpty() && path.endsWith("/snapshot")) {
@@ -4347,6 +4350,9 @@ private slots:
         QTest::addColumn<QString>("failure");
         QTest::newRow("refused")<<QString("error");
         QTest::newRow("missing result")<<QString("malformed");
+        QTest::newRow("wrong type")<<QString("type");
+        QTest::newRow("wrong state")<<QString("stale");
+        QTest::newRow("contradiction")<<QString("inconsistent");
     }
     void replaceTargetUnavailableOnFailedRead() {
         QFETCH(QString,failure);
@@ -4459,18 +4465,25 @@ private slots:
     }
     void replaceTargetDisabledForNonEmptyWorkbook_data() {
         QTest::addColumn<bool>("reopened");
-        // "edited": the window's undo history already rules Replace out.
-        // "stored": a reopened file has no history, so only the cell read finds the stored cell.
-        QTest::newRow("edited")<<false; QTest::newRow("stored")<<true;
+        QTest::addColumn<QString>("content");
+        QTest::newRow("edited")<<false<<QString("cell");
+        QTest::newRow("stored")<<true<<QString("cell");
+        QTest::newRow("last cell")<<true<<QString("distant");
+        QTest::newRow("tab color only")<<true<<QString("color");
     }
     void replaceTargetDisabledForNonEmptyWorkbook() {
-        QFETCH(bool,reopened);
+        QFETCH(bool,reopened); QFETCH(QString,content);
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         const auto native=temp.filePath("full.dhwb");
         if(reopened) {
             MainWindow writer(options); writer.show(); openFresh(writer,native);
             QSignalSpy written(&writer,&MainWindow::workbookReady);
-            writer.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",3},{"col",2},{"source","7"}}}}});
+            if(content=="color") writer.submit({{"action","sheet_properties_set"},{"tab_color","#112233"}});
+            else {
+                const bool distant=content=="distant";
+                writer.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{
+                    {"row",distant?1048576:3},{"col",distant?16384:2},{"source","7"}}}}});
+            }
             QTRY_COMPARE_WITH_TIMEOUT(written.count(),1,10000);
         }
         MainWindow window(options); window.show();

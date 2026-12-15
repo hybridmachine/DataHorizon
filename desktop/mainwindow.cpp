@@ -8166,15 +8166,11 @@ struct MainWindow::LargeExport {
 };
 
 void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
-    const auto reason=tr("Replace is available only for a workbook with one sheet and no cells, tables, queries, names or Python modules. Create a new workbook to replace it.");
-    // Decided conservatively from the workbook info and existing read routes;
-    // the service checks again at Apply (DESTINATION_NOT_EMPTY). Stored cells
-    // beyond the first sheet rows read here are not seen: no read route
-    // reports whether a whole sheet is empty.
+    const auto reason=tr("Replace is available only for a single blank sheet with no stored settings, workbook objects or edit history.");
+    // The desktop also protects local Undo and Redo history.
     if(!m_info["tables"].toArray().isEmpty() || !m_info["queries"].toArray().isEmpty() || m_info["sheets"].toArray().size()!=1
        || m_info["undo"].isString() || m_info["redo"].isString()) { done(false,reason); return; }
-    // The answer arrives exactly once: from the reads, from a failed read, or
-    // when the service session changes and the client drops their callbacks.
+    // A session change drops pending callbacks. Answer exactly once in either case.
     auto answered=std::make_shared<bool>(false);
     auto session=std::make_shared<QMetaObject::Connection>();
     auto answer=[done,answered,session](bool allowed,const QString &why){
@@ -8183,25 +8179,16 @@ void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
     const auto unchecked=[](const QString &error){return tr("The workbook could not be checked, so Replace is unavailable: %1").arg(error);};
     *session=connect(m_client,&RestClient::configured,this,[answer,unchecked]{answer(false,unchecked(tr("the service session changed")));});
     const auto handle=m_info["id"].toString(), state=m_info["state"].toString();
-    const auto sheet=m_info["sheets"].toArray().first().toObject()["id"].toString();
-    // Three existing reads, each state-checked: names, code modules (event
-    // bindings need a module) and the sheet's first 256 rows of 16 columns.
-    m_client->request(base()+"/names",{{"expected_state",state}},[this,answer,unchecked,reason,handle,state,sheet](QJsonObject names,QString error){
-    if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-    if(m_info["id"].toString()!=handle || !names["names"].isArray() || !names["names"].toArray().isEmpty()) { answer(false,reason); return; }
-    m_client->request(base()+"/code",{{"expected_state",state}},[this,answer,unchecked,reason,handle,state,sheet](QJsonObject code,QString error){
+    m_client->request(base()+"/import/target",{{"expected_state",state}},[this,answer,unchecked,reason,handle,state](QJsonObject result,QString error){
         if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-        if(m_info["id"].toString()!=handle || !code["modules"].isArray() || !code["modules"].toArray().isEmpty()) { answer(false,reason); return; }
-        m_client->request(base()+"/range",{{"sheet",sheet},{"r1",1},{"c1",1},{"r2",256},{"c2",16},{"preview",true},{"calculation","cached"}},
-            [this,answer,unchecked,reason,handle,state](QJsonObject range,QString error){
-            if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-            if(!range["cells"].isArray() || range["state"].toString()!=state) {
-                answer(false,unchecked(tr("the service did not confirm the current cells"))); return;
-            }
-            const bool empty=m_info["id"].toString()==handle && range["cells"].toArray().isEmpty();
-            answer(empty,empty?QString():reason);
-        });
-    });
+        const bool empty=result["replace_empty"].toBool();
+        const auto detail=result["reason"].toString().trimmed();
+        if(m_info["id"].toString()!=handle || m_info["state"].toString()!=state || state.isEmpty()
+           || result["state"].toString()!=state || !result["replace_empty"].isBool()
+           || !result["reason"].isString() || empty!=detail.isEmpty()) {
+            answer(false,unchecked(tr("the service did not confirm the current workbook contents"))); return;
+        }
+        answer(empty,empty?QString():reason+" "+detail);
     });
 }
 

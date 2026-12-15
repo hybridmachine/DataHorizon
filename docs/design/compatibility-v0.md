@@ -692,12 +692,15 @@ ODS validation names in a sheet). Section 5.2 of the
 | Review | Every prepared cell | The report and a bounded sample; cells are staged on disk |
 | Apply | One managed edit (selection) or one atomic `workbook_import` | One atomic `workbook_import` from the stage |
 
-Whole-workbook import replaces the sheets of an empty workbook, or
-(`target=add_sheets`) adds the imported sheets after the existing ones when no
-name collides (`SHEET_NAME_CONFLICT` otherwise); either way one transaction that
-clears history. It raises the structural event and no per-cell change events;
-an activated required handler that has not opted into structural events
-rejects before any change. Export streams sheet by sheet from one read snapshot
+Whole-workbook import defaults to `target=replace_empty`. This requires
+[one empty sheet](initial-contracts.md#whole-workbook-import-destination)
+with no stored cells, sheet settings or workbook objects. Extra blank
+tabs and saved formatting also block replacement. `target=add_sheets`
+appends the sheets when no name collides (`SHEET_NAME_CONFLICT` otherwise).
+Either mode runs in one transaction and clears history. It raises the
+structural event and no per-cell change events. An activated required
+handler that has not opted into structural events blocks the import
+before any change. Export streams sheet by sheet from one read snapshot
 of the native file. Selection scope carries cell content only; sheet-level
 features travel, when a later increment adds them, only at whole-sheet and
 whole-workbook scope.

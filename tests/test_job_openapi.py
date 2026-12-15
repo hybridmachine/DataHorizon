@@ -100,6 +100,7 @@ class JobOpenApiTests(unittest.TestCase):
 FIXTURES=Path(__file__).resolve().parent/'fixtures'
 # Every route of the large XLSX/ODS path, with the request schema it takes and the 200 response schema it returns.
 LARGE_ROUTES={
+    ('/v1/workbooks/{workbook}/import/target','post'):('ImportTargetRequest','ImportTarget'),
     ('/v1/uploads/{upload}','put'):(None,'UploadReceipt'),
     ('/v1/uploads/{upload}/release','post'):('UploadReleaseRequest','UploadReleased'),
     ('/v1/import/xlsx/jobs','post'):('XlsxPreparationRequest','SpreadsheetPreparationJob'),
@@ -137,7 +138,7 @@ class LargeInterchangeOpenApiTests(unittest.TestCase):
         self.assertEqual(set(self.spec['paths']['/v1/uploads/{upload}']['put']['requestBody']['content']),{'application/octet-stream'})
         self.assertEqual(set(self.spec['paths']['/v1/exports/{export}']['get']['responses']['200']['content']),
                          {'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.oasis.opendocument.spreadsheet'})
-        for name in ('ReportEntry','ReportTotals','StagedImportSummary','SpreadsheetImportPreview','ExportJobResult','PreparationJob',
+        for name in ('ImportTargetRequest','ImportTarget','ReportEntry','ReportTotals','StagedImportSummary','SpreadsheetImportPreview','ExportJobResult','PreparationJob',
                      'SpreadsheetPreparationJob','ExportJob','SpreadsheetExportResult','UploadReceipt','UploadReleased','ExportReleased','UploadReleaseRequest',
                      'XlsxUploadPreparation','XlsxPathPreparation','OdsUploadPreparation','OdsPathPreparation','SpreadsheetPreparation',
                      'XlsxExportJobRequest','OdsExportJobRequest'):

@@ -10,7 +10,7 @@ Choose **File → Import…**. DataHorizon picks the format from the file extens
 
 1. **Choose which sheets to import:**
    - **One sheet at the selected cell** imports one sheet into the active sheet, starting at the selected cell.
-   - **All sheets** prepares the whole file in the background. Choose **Replace this empty workbook** (offered only when the workbook has one empty sheet and no tables, queries, names, or Python modules) or **Add as new sheets**.
+   - **All sheets** prepares the whole file in the background. Choose **Replace this empty workbook** or **Add as new sheets**. Replace requires a single blank sheet with no saved settings, workbook objects, or Undo or Redo history. Even a tab color or a cell far outside the visible grid can block replacement. Choose Add to keep your existing sheets.
 2. **Choose how to import formulas:**
    - **Formulas where possible, values otherwise** (`mixed`): keeps every formula DataHorizon can calculate (any of the {{count:functions}} implemented functions) and uses the value Excel last calculated for the rest. This is the default in the desktop app and the CLI.
    - **Keep every formula** (`formulas`): keeps all formulas as written, including the {{count:unmatched_functions}} Excel functions DataHorizon does not implement yet (they show `#NAME?` until implemented, and keep their `_xlfn.` prefixes on export). This is the default for the REST API when a request omits `mode`.

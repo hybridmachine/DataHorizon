@@ -3401,34 +3401,61 @@ class Workbook(CellReader):
         return {"target":plan["target"],"sheets":[{"name":name,"cells":count} for name,count in zip(plan["names"],plan["counts"])],
                 "charts":len(plan["charts"])}
 
+    def _replacement_blocker(self):
+        """Check stored content in the caller's snapshot, without loading cells or object payloads."""
+        from . import attachments
+        version=self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        present=set()
+        # Deleting sheets cascades to every namespace, including ones added in future versions.
+        if version>=3:
+            present.update(row[0] for row in self.db.execute("SELECT DISTINCT namespace FROM dh_objects"))
+        if version>=4:
+            present.update(row[0] for row in self.db.execute("SELECT DISTINCT kind FROM dh_relational"))
+        if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone():
+            present.add("attachment")
+        if present:
+            labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes",
+                    "name":"names","module":"Python modules","binding":"event bindings","chart":"charts",
+                    "merges":"merged cells","sheet_table":"sheet tables","auto_filter":"auto-filters",
+                    "attachment":"cell attachments","data_validation":"data validation rules",
+                    "conditional_formatting":"conditional formatting","presentation":"sheet layout settings",
+                    "list":"lists","records":"record identities","sheet_properties":"sheet properties",
+                    "sheet_styles":"row or column styles","fixed_arrays":"fixed arrays"}
+            found=[label for kind,label in labels.items() if kind in present]
+            if present-labels.keys():found.append("other workbook metadata")
+            listed=found[0] if len(found)==1 else ", ".join(found[:-1])+" or "+found[-1]
+            return f"Whole-workbook import requires a destination without {listed}; create a new workbook"
+        if self.db.execute("SELECT 1 FROM sheets LIMIT 1 OFFSET 1").fetchone():
+            return "Whole-workbook import requires a single empty sheet; create a new workbook"
+        if self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone():
+            return "Whole-workbook import requires an empty destination; create a new workbook"
+        return ""
+
+    def import_target(self,args):
+        """Review replacement eligibility. Apply checks again inside the write transaction."""
+        expected=args.get("expected_state")
+        require(set(args)=={"expected_state"} and isinstance(expected,str) and bool(expected),
+                "INVALID_ARGUMENT","Import target review requires only expected_state")
+        with self.lock:
+            deadline=time.monotonic()+2
+            self.refresh(deadline=deadline,settle=False)
+            self.db.execute("BEGIN")
+            try:
+                self.refresh(deadline=deadline,settle=False)
+                require(expected==self.state(),"STALE_STATE","Workbook changed. Review the import target again",409)
+                with sql_deadline(self.db,deadline):
+                    reason=self._replacement_blocker()
+                return {"state":expected,"replace_empty":not reason,"reason":reason}
+            finally:
+                if self.db.in_transaction:self.db.execute("ROLLBACK")
+
     def import_workbook(self,plan):
         """Load a planned import in the open operation: replace an empty workbook's sheets, or add sheets after the existing ones."""
         from .interchange import fold_name
         names=plan["names"]
         if plan["target"]=="replace_empty":
-            from .relational import objects
-            present={kind for kind,_ in objects(self.db)}
-            from .charts import objects as chart_objects
-            if chart_objects(self):present.add("chart")
-            from . import attachments, geometry, sheet_tables, validations
-            if geometry.workbook_merge_count(self.db):present.add("merge")
-            if sheet_tables.tables(self.db):present.add("sheet_table")
-            if sheet_tables.auto_filters(self.db):present.add("auto_filter")
-            if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone() is not None:
-                present.add("attachment")
-            if validations.has_any_validations(self.db):present.add("data_validation")
-            from . import conditional_formats as cf
-            if cf.enabled(self.db) and self.db.execute("SELECT 1 FROM dh_objects WHERE namespace='conditional_formatting' LIMIT 1").fetchone():
-                present.add("conditional_formatting")
-            if present:
-                labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
-                    ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells"),
-                    ("sheet_table","sheet tables"),("auto_filter","auto-filters"),("attachment","cell attachments"),
-                    ("data_validation","data validation rules")) if kind in present]
-                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter","attachment","data_validation"))
-                listed=labels[0] if len(labels)==1 else ", ".join(labels[:-1])+" or "+labels[-1]
-                raise EngineError("DESTINATION_NOT_EMPTY",f"Whole-workbook import requires a destination without {listed}; create a new workbook")
-            require(self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone() is None,"DESTINATION_NOT_EMPTY","Whole-workbook import requires an empty destination; create a new workbook")
+            reason=self._replacement_blocker()
+            require(not reason,"DESTINATION_NOT_EMPTY",reason)
             self.db.execute("DELETE FROM sheets")
             start=0
         else:

@@ -112,6 +112,7 @@ CAPABILITIES.update(export_jobs=True,max_export_cells=LARGE_CELLS,export_job_sec
 
 ROUTES = {
     "/v1/workbooks/{workbook}/code": ("post", "Inspect inert workbook modules and the exact service-local activation key"),
+    "/v1/workbooks/{workbook}/import/target": ("post", "Check whether stored content permits whole-workbook replacement"),
     "/v1/workbooks/{workbook}/names": ("post", "Read the state-checked workbook name catalog"),
     "/v1/workbooks/{workbook}/merges": ("post", "Read state-checked merged ranges for a sheet, optionally filtered to a rectangle"),
     "/v1/workbooks/{workbook}/sheet-styles": ("post", "Read palette-deduplicated RLE row and column default styles for a sheet"),
@@ -511,6 +512,15 @@ def openapi():
     schemas["SpreadsheetExport"] = {**schemas["CsvExportRequest"],"properties":{**schemas["CsvExportRequest"]["properties"],
         "scope":{"type":"string","enum":["selection","workbook"],"default":"selection"},
         "mode":{"type":"string","enum":["formulas","values"],"default":"formulas"}}}
+    schemas["ImportTargetRequest"] = {
+        "type":"object","required":["expected_state"],"additionalProperties":False,
+        "properties":{"expected_state":{"type":"string","minLength":1}},
+        "example":{"expected_state":"copy-from-workbook-info"}}
+    schemas["ImportTarget"] = {
+        "type":"object","required":["state","replace_empty","reason"],
+        "properties":{"state":{"type":"string","minLength":1},"replace_empty":{"type":"boolean"},
+                      "reason":{"type":"string","description":"Empty when eligible, otherwise the reason replacement is unavailable."}},
+        "example":{"state":"copy-from-workbook-info","replace_empty":True,"reason":""}}
     schemas["JobAction"] = {"type":"object","properties":{}}
     schemas['CalculationRequest']={'type':'object','required':['job_id','expected_state'],'properties':{**schemas['RangeRequest']['properties'],'job_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{1,100}$'},'expected_state':{'type':'string'},'stream_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{1,64}$','default':'default'}},'description':'Read-only snapshot up to 10,000 cells, 4 MiB, two-second evaluation. State and per-stream generation guard publication; one UTC clock; cancellation never writes workbook inputs. Independent streams keep viewport work from superseding explicit client calculations. Omitted stream_id retains the default shared stream. Optional preview retains bounded source/display previews.'}
     schemas['RecordRequest']={'type':'object','required':['id','expected_state'],'properties':{**schemas['ListRequest']['properties'],'id':{'type':'string'},'expected_state':{'type':'string'},'columns':{'type':'array','items':col},'mode':{'type':'string'},'include_header':{'type':'boolean'},'exclude_rows':{'type':'array','items':row}}}
@@ -765,6 +775,7 @@ def openapi():
                      "security": [{"localToken": []}]}
         if method == "post":
             name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "InspectionRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
+                "target":"ImportTargetRequest",
                 "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","attachments":"AttachmentsReadRequest","conditional-formats":"ConditionalFormatsRequest","validations":"ValidationsReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
             if path == "/v1/uploads/{upload}/release": schema={"$ref":"#/components/schemas/UploadReleaseRequest"}
@@ -851,6 +862,11 @@ def openapi():
         response={'/v1/import/xlsx/jobs':'SpreadsheetPreparationJob','/v1/import/ods/jobs':'SpreadsheetPreparationJob','/v1/jobs/{job}':'PreparationJob',
                   '/v1/jobs/{job}/cancel':'PreparationJob','/v1/jobs/{job}/release':'JobReleased','/v1/recovery/inspect':'NativeInspection'}.get(path)
         if path.endswith(('/export/xlsx/jobs','/export/ods/jobs')):response='ExportJob'
+        if path.endswith('/import/target'):
+            response='ImportTarget'
+            operation["description"]=(
+                "Review a single sheet for stored cells, sheet metadata and workbook objects at expected_state. "
+                "This check does not reserve a destination or grant write access. Apply checks again in its transaction.")
         if path.endswith('/snapshot'):
             response='SnapshotResult'
             operation["description"]=(
@@ -1958,6 +1974,8 @@ class Service(ThreadingHTTPServer):
             return {"closed":True}
         if method == "GET" and not suffix:
             return {**book.info(), "id": handle, "workbook_id": book.id}
+        if method == "POST" and suffix == ["import","target"]:
+            return book.import_target(body)
         if method == "POST" and suffix == ["names"]:
             from .names import read as read_names
             return read_names(book,body)
