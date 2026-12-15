@@ -70,3 +70,18 @@ An in-process cProfile run on a newly seeded 100,000-row fixture
 measured 1.171 s for the instrumented first read. DependentsIndex
 construction used 1.162 s. The next ten reads without instrumentation
 averaged 2.996 ms. Check the initial read and edit jointly.
+
+ODS temporal comparisons, December 15
+
+  python3.14 -m unittest \
+    test_formula_scorecard.SourceTests.test_ods_temporal_caches_are_typed_and_never_assume_an_excel_epoch \
+    test_formula_catalogue_interchange.IndependentReader.test_ods_temporal_caches_survive_managed_transfer
+  python3.14 tests/formula_scorecard.py --check
+
+The two added tests passed in 0.095 s separately from the service
+discovery already in progress. Checked leap days, ISO local datetimes,
+clock normalization through microseconds, type mismatches and unsupported
+offsets and durations. Bounded managed export and reimport matched all
+three cached results. After editing the clock, exactly two became
+different. The 38-file corpus scorecard was unchanged. Streamed ODS
+formulas omit caches by design.

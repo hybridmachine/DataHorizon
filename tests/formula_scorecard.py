@@ -7,9 +7,11 @@ import argparse
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import date, datetime, time
 import hashlib
 import math
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
@@ -61,6 +63,28 @@ def xlsx_positions(path):
                        item["formula_type"] == "dataTable", epoch)
 
 
+def ods_temporal(kind, source):
+    """Read local ISO dates and sub-day ODF durations independently of the importer."""
+    if not source:
+        return "absent", None
+    try:
+        if kind == "date":
+            if re.fullmatch(r"\d{4}-\d\d-\d\d", source):
+                return "date", date.fromisoformat(source).isoformat()
+            if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?", source):
+                return "datetime", datetime.fromisoformat(source).isoformat()
+        elif kind == "time":
+            match = re.fullmatch(r"P(?:0D)?T(?:(\d{1,5})H)?(?:(\d{1,5})M)?(?:(\d{1,5})(?:\.(\d{1,6}))?S)?", source)
+            if match and any(match.groups()):
+                h, m, s, fraction = match.groups("0")
+                minutes, seconds = divmod(int(s), 60)
+                hours, minutes = divmod(int(m) + minutes, 60)
+                return "time", time(int(h) + hours, minutes, seconds, int(fraction.ljust(6, "0"))).isoformat()
+    except ValueError:
+        pass  # Invalid dates and durations outside a clock day have no native counterpart.
+    return "unsupported", None
+
+
 def ods_positions(root):
     spreadsheet = root.find(f"{q(O, 'body')}/{q(O, 'spreadsheet')}")
     for sheet in spreadsheet.findall(q(T, "table")):
@@ -81,6 +105,8 @@ def ods_positions(root):
                         result = cache("n", cell.get(q(O, "value")))
                     elif kind == "boolean":
                         result = cache("b", cell.get(q(O, "boolean-value")))
+                    elif kind in ("date", "time"):
+                        result = ods_temporal(kind, cell.get(q(O, kind + "-value")))
                     elif kind == "string" and q(O, "string-value") in cell.attrib:
                         result = cache("str", cell.get(q(O, "string-value")))
                     else:
@@ -116,12 +142,15 @@ def compare(expected, cell, epoch=None):
     status = cell["calculation"]
     if status not in ("current", "error"):
         raise AssertionError(f"Unsettled formula at {cell['row']}, {cell['col']}")
-    matches = matches_cache(cell, kind, value, date1904=epoch == "1904", rel_tol=1e-12, abs_tol=1e-12)
+    if kind in ("date", "time", "datetime"):
+        matches = status == "current" and cell.get("value_kind") == kind and cell.get("value") == value
+    else:
+        matches = matches_cache(cell, kind, value, date1904=epoch == "1904", rel_tol=1e-12, abs_tol=1e-12)
     if status == "error":
         outcome = "matched_error" if matches else "error"
     else:
         outcome = "current"
-        if cell.get("value_kind") in ("time", "datetime", "date") and epoch is None and kind != "absent":
+        if cell.get("value_kind") in ("time", "datetime", "date") and epoch is None and kind == "number":
             return outcome, "unsupported"
     comparison = kind if kind in ("absent", "unsupported") else "matched" if matches else "different"
     return outcome, comparison

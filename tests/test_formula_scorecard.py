@@ -46,6 +46,29 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(card.compare(("date_iso", "1904-01-02"), cell, "1904"), ("current", "different"))
         self.assertEqual(card.compare(("number", 1.25), cell, None), ("current", "unsupported"))
 
+    def test_ods_temporal_caches_are_typed_and_never_assume_an_excel_epoch(self):
+        for kind, raw, expected in (
+            ("date", "2024-02-29", ("date", "2024-02-29")),
+            ("date", "2024-02-29T00:00:00.0", ("datetime", "2024-02-29T00:00:00")),
+            ("time", "P0DT75M0.125S", ("time", "01:15:00.125000")),
+            ("time", "PT0S", ("time", "00:00:00")),
+            ("time", "PT86399.999999S", ("time", "23:59:59.999999")),
+        ):
+            with self.subTest(raw=raw):
+                cache = card.ods_temporal(kind, raw)
+                self.assertEqual(cache, expected)
+                cell = dict(kind="formula", calculation="current", value_kind=expected[0], value=expected[1])
+                self.assertEqual(card.compare(cache, cell), ("current", "matched"))
+                self.assertEqual(card.compare(cache, dict(cell, value_kind="text")), ("current", "different"))
+                self.assertEqual(card.compare(cache, dict(cell, value=0)), ("current", "different"))
+                self.assertEqual(card.compare(("text", expected[1]), cell), ("current", "different"))
+                self.assertEqual(card.compare(("number", 0), cell), ("current", "unsupported"))
+        for raw in ("PT", "-PT1H", "P1DT0S", "PT24H", "PT1440M", "PT0.1234567S"):
+            self.assertEqual(card.ods_temporal("time", raw), ("unsupported", None))
+        for raw in ("1900-02-29", "2024-02-29T01:00:00Z", "2024-02-29T12:00:00+03:00"):
+            self.assertEqual(card.ods_temporal("date", raw), ("unsupported", None))
+        self.assertEqual(card.ods_temporal("time", None), ("absent", None))
+
     def test_comparisons_distinguish_types_errors_conversions_and_missing_results(self):
         cell = dict(kind="formula", calculation="current", row=1, col=1, display="1", value=1.0)
         self.assertEqual(card.compare(("number", 0), dict(cell, value=None)), ("current", "different"))

@@ -56,7 +56,15 @@ that function, including calls the registry cannot evaluate. Formula
 positions with multiple calls to the same function count once. XLSX
 date results are compared as day numbers in the source workbook's
 1900 or 1904 system. The fictitious day 60 in the 1900 system cannot
-match a native date. XLSX times use fractional days. ODS temporal comparisons remain open.
+match a native date. XLSX times use fractional days.
+
+For ODS, compare explicit local dates, datetimes and clock durations
+against the matching native type. Normalize fractional seconds through
+microseconds. Offsets, negative or multi-day durations and ambiguous
+numeric serials remain unsupported. A managed ODS round trip checks
+three typed caches and then changes the time formula. The clock and
+dependent datetime must differ from the original caches while the date
+still matches. This test uses a temporary file outside the corpus.
 
 Before adding the 8c examples, 17 of 34 files contained 59 formula
 positions plus a what-if table marker. In both modes 55 formulas

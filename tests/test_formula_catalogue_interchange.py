@@ -92,6 +92,27 @@ class CatalogueTransfers(ServiceCase):
 
 
 class IndependentReader(ServiceCase):
+    def test_ods_temporal_caches_survive_managed_transfer(self):
+        from formula_scorecard import census, score
+
+        out = self.temp / "temporal.ods"
+        with closing(self.client.open(self.temp / "temporal.dhwb", create=True)) as book:
+            book.apply("edit", sheet="Sheet1", cells=[
+                dict(row=1, col=1, source="=DATE(2024,2,29)"),
+                dict(row=2, col=1, source="=TIME(1,2,3)"),
+                dict(row=3, col=1, source="=A1+A2"),
+            ])
+            self.assertTrue(book.wait_for_calculation(timeout=5)["completed"])
+            export = book.export_spreadsheet("ods", scope="workbook", mode="formulas")
+            out.write_bytes(base64.b64decode(export["file_base64"]))
+        positions = census(out)
+        self.assertEqual([p.cache for p in positions], [
+            ("date", "2024-02-29"), ("time", "01:02:03"), ("datetime", "2024-02-29T01:02:03")])
+        with closing(self.imported(out, "restored.dhwb")) as restored:
+            self.assertEqual(score(restored, positions)["caches"], {"matched": 3})
+            restored.set(2, 1, "=TIME(2,2,3)")
+            self.assertEqual(score(restored, positions)["caches"], {"matched": 1, "different": 2})
+
     def test_xlsx_writers_retain_function_spellings(self):
         try:
             import openpyxl
