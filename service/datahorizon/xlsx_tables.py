@@ -10,6 +10,7 @@ from . import geometry, names as names_mod, relational, sheet_tables as st_mod
 from .conversion_report import SHEET_FEATURE, WORKBOOK_FEATURE
 from .engine import EngineError, MAX_COLS, MAX_ROWS, encoded, integer, require
 from .formula import FormulaError, address, column_name, coordinates, rename_sheet_references
+from .formulas.parser import scoped_identifiers
 from .formulas.refs import ADDRESS, parse_ref_endpoint
 from .xlsx_features import local, relationships_path
 from .xlsx_future_functions import PREFIX as FUTURE_PREFIX, strip_prefix
@@ -982,57 +983,16 @@ def _rewrite_names_in_formula(source, rename_map, *, forbidden=()):
     except FormulaError:
         return source
     replacements = []
-    pending = [(tree, frozenset())]
-    while pending:
-        node, env = pending.pop()
-        kind = node[0]
-        if kind == "name":
-            if node[1].upper() not in env:
-                require(_fold(node[1]) not in forbidden, "INVALID_VALIDATION",
-                        f"Imported validation refers to destination-only name {node[1]}")
-                new_name = rename_map.get(_fold(node[1]))
-                if new_name is not None:
-                    span = parser.spans.get(id(node))
-                    if span is not None:
-                        replacements.append((span[0] + 1, span[1] + 1, new_name))
-        elif kind == "call":
-            fn, args = node[1], node[2]
-            fn_low = _fold(fn)
-            require(fn in env or fn_low not in forbidden, "INVALID_VALIDATION",
-                    f"Imported validation refers to destination-only name {fn}")
-            if fn not in env and fn_low in rename_map:
-                span = parser.spans.get(id(node))
-                if span is not None and _fold(source[span[0] + 1 : span[1] + 1]) == fn_low:
-                    replacements.append((span[0] + 1, span[1] + 1, rename_map[fn_low]))
-            if fn == "LET" and fn not in env and len(args) >= 3 and len(args) % 2 == 1:
-                cur_env = env
-                for i in range(0, len(args) - 1, 2):
-                    pending.append((args[i + 1], cur_env))
-                    if args[i][0] == "name":
-                        cur_env = cur_env | {args[i][1].upper()}
-                pending.append((args[-1], cur_env))
-            elif fn == "LAMBDA" and fn not in env and len(args) >= 1:
-                pnames = {p[1].upper() for p in args[:-1] if p[0] == "name"}
-                pending.append((args[-1], env | frozenset(pnames)))
-            else:
-                for arg in args:
-                    pending.append((arg, env))
-        elif kind in ("binary", "range", "intersect"):
-            pending.append((node[2], env))
-            pending.append((node[3], env))
-        elif kind == "unary":
-            pending.append((node[2], env))
-        elif kind == "union":
-            for ch in node[2]:
-                pending.append((ch, env))
-        elif kind == "array":
-            for r_items in node[1]:
-                for ch in r_items:
-                    pending.append((ch, env))
-        elif kind == "call_expr":
-            pending.append((node[1], env))
-            for arg in node[2]:
-                pending.append((arg, env))
+    for node, env in scoped_identifiers(tree):
+        if node[1].upper() in env:
+            continue
+        folded = _fold(node[1])
+        require(folded not in forbidden, "INVALID_VALIDATION",
+                f"Imported validation refers to destination-only name {node[1]}")
+        new_name = rename_map.get(folded)
+        if new_name is not None:
+            start, end = parser.spans[id(node)]
+            replacements.append((start + 1, end + 1, new_name))
     if not replacements:
         return source
     out = source

@@ -276,6 +276,20 @@ Increment 8b and external workbook links as a non-goal:
   names and sheet tables so direct SQLite edits invalidate cached calculations
   reliably.
 
+### LET and LAMBDA in XLSX
+
+The XLSX formula path translates the [parameter notation](https://xlsxwriter.readthedocs.io/example_lambda.html)
+in parseable LET and LAMBDA expressions. The formula bar shows ordinary
+identifiers. Each LET initializer sees only earlier bindings and outer
+names. LAMBDA parameters apply to the body, with invocation arguments
+evaluated in the surrounding scope. Both writers restore `_xlpm.` on
+declarations and local references, including calls to local functions.
+Text, sheet references, table headers and free names keep their spelling.
+If stripping the marker would produce a cell address, Boolean, reserved
+prefix or conflicting reference, the reader retains it. This subset of
+the [XLSX grammar](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0)
+does not translate optional parameter markers.
+
 ### Dynamic arrays in XLSX
 
 The [8b preview](excel-fidelity-increment-8b-plan.md) uses calculation
@@ -303,6 +317,11 @@ record and an anchor-only initial extent with recalculation requested.
 `@` and `#` map to `_xlfn.SINGLE` and `_xlfn.ANCHORARRAY` in parseable
 expressions. Single-cell consumers may also carry this metadata. A selection
 export still refuses references to variable spill extents.
+
+The readers also accept XLDAPR references confined to the anchor for
+`LAMBDA`, `REDUCE`, `SWITCH` and `XLOOKUP`. These calls alone cannot claim
+adjacent cached cells. A locally bound function named `FILTER` or
+`SEQUENCE` has no built-in array privileges.
 
 Unrecognized metadata and array expressions outside this subset
 retain the reported fallback (`formula.array` or a specific formula issue).

@@ -585,5 +585,21 @@
     "sha256": "19ee76ed5d789ba7d03b7edaec2c65de8c2b8cf9a65bf7f2ec0d42381e42caf0",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py",
     "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "LET and LAMBDA parameters",
+      "defined and local function calls",
+      "single-cell dynamic formulas"
+    ],
+    "file": "tests/fixtures/lexical.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "XlsxWriter",
+    "producer_version": "3.3.5",
+    "saved_on": "2026-12-15",
+    "sha256": "dd10dd94a782dd387cba1a92b08a92fde033b4ce1018cf642095b3b21424dd84",
+    "source": "tests/fixtures/generate_lexical.py (supplied parameter spelling and expected caches)",
+    "unsupported_features": []
   }
 ]

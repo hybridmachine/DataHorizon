@@ -18,6 +18,7 @@ from zipfile import ZipFile
 from corpus_scorecard import ROOT, REQUIRED_PRODUCERS, load_provenance, render
 from datahorizon.client import LocalService
 from datahorizon.formula import FormulaError, Parser, address
+from datahorizon.formulas.parser import scoped_identifiers
 from datahorizon.interchange import read_xml
 from calculation_excel_parity import extract_xlsx_cached_formulas, matches_cache, read_formula_cells
 from datahorizon.ods import O, T, q, repeat
@@ -178,12 +179,12 @@ def score(book, positions):
         comparisons[comparison] += 1
         if cell and cell["kind"] == "formula":
             try:
-                parser = Parser(cell["source"][1:], track_spans=True)
-                parser.parse()
+                tree = Parser(cell["source"][1:]).parse()
             except (FormulaError, RecursionError):
                 pass  # External references can be retained as unsupported source.
             else:
-                functions.update({call[1] for call, _, _ in parser.call_tokens})
+                functions.update({node[1] for node, env in scoped_identifiers(tree)
+                                  if node[0] == "call" and node[1] not in env})
         if result not in ("current", "matched_error") or comparison in ("different", "unsupported"):
             issues.append(dict(sheet=pos.sheet, cell=address(pos.row, pos.col), outcome=result, cache=comparison,
                                displayed=cell["display"] if cell else None, expected=pos.cache[1]))

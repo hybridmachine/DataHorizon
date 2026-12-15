@@ -129,6 +129,14 @@ class FormulaScorecardTests(unittest.TestCase):
                     self.assertEqual(scored["outcomes"], {"current": len(names)})
                     self.assertEqual(scored["caches"], {"matched": len(names)})
 
+    def test_xlsxwriter_lexical_calls_are_not_counted_as_builtin_functions(self):
+        for mode in card.MODES:
+            scored = self.result["files"]["tests/fixtures/lexical.xlsx"][mode]
+            self.assertEqual(scored["outcomes"], {"current": 12})
+            self.assertEqual(scored["caches"], {"matched": 12})
+            self.assertEqual(scored["functions"], {"LET": 7, "LAMBDA": 4, "TRIPLE": 1,
+                                                   "XLOOKUP": 1, "SWITCH": 1, "REDUCE": 1})
+
     def test_missing_vendor_evidence_is_not_a_perfect_score(self):
         for producer, _ in card.REQUIRED_PRODUCERS:
             for mode in card.MODES:

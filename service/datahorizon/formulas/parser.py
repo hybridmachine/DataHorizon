@@ -95,6 +95,45 @@ def _is_unquoted_3d_cell_prefix(
     return None
 
 
+def scoped_identifiers(tree, *, xlsx=False):
+    """Yield name and call nodes with the visible LET/LAMBDA identifiers.
+
+    Include each declaration in its own scope, but visit its initializer
+    before binding it. Postfix call arguments belong to the outer scope.
+    """
+    pending = [(tree, frozenset())]
+    while pending:
+        node, env = pending.pop()
+        kind = node[0]
+        if kind in ("name", "call"):
+            yield node, env
+        if kind == "call":
+            fn, args = node[1:]
+            binder = fn.removeprefix("_XLFN.") if xlsx else fn
+            if fn not in env and binder == "LET" and len(args) >= 3 and len(args) % 2:
+                for name, value in zip(args[:-1:2], args[1::2]):
+                    pending.append((value, env))
+                    if name[0] == "name":
+                        env = env | {name[1].upper()}
+                    pending.append((name, env))
+                pending.append((args[-1], env))
+            elif fn not in env and binder == "LAMBDA" and args:
+                env = env | {arg[1].upper() for arg in args[:-1] if arg[0] == "name"}
+                pending.extend((arg, env) for arg in args)
+            else:
+                pending.extend((arg, env) for arg in args)
+        elif kind in ("binary", "range", "intersect"):
+            pending.extend((child, env) for child in node[2:])
+        elif kind == "unary":
+            pending.append((node[2], env))
+        elif kind in ("union", "call_expr"):
+            pending.extend((child, env) for child in node[2])
+            if kind == "call_expr":
+                pending.append((node[1], env))
+        elif kind == "array":
+            pending.extend((child, env) for row in node[1] for child in row)
+
+
 def _is_callable_node(node) -> bool:
     """Return True when ``node`` can evaluate to a callable (LAMBDA, curried call_expr, or branch returning one)."""
     kind = node[0]

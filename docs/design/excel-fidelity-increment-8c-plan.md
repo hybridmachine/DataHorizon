@@ -108,6 +108,30 @@ catalogue fixture. They participate in 8c and are skipped in Stage 5.
 The Excel-only verification flag now requires actual nonempty, complete
 Excel comparisons. No application-saved files were available.
 
+## XlsxWriter parameters and single-cell arrays
+
+The [twelve-formula example](../../tests/fixtures/generate_lexical.py)
+uses a named LAMBDA, immediate invocation, closures, nested shadowing,
+sequential LET bindings and function, workbook and sheet name collisions.
+XlsxWriter marks seven expressions as one-cell arrays. Before the
+[compatibility update](compatibility-v0.md#let-and-lambda-in-xlsx),
+mixed mode could turn these into constants. Parameter markers also
+appeared in editable source and were absent from newly authored exports.
+
+The [tests](../../tests/test_xlsx_lexical.py) compare the XML of both
+writers with the independent input. All twelve formulas recalculate
+after edits. The function inventory excludes locally bound calls.
+For example, this workbook uses a one-argument local function named
+Filter and exercises no built-in FILTER call.
+
+Across 39 files, formulas and mixed import each had 32 clean files.
+Both modes evaluated 118 of 120 formula positions and matched 100 of
+101 comparable caches. The two previously identified issues remain.
+The separate Stage 5 check counted 100 positions across 31 XLSX files,
+with 77 matches, 19 absent caches and four skips. The new example
+supplies its expected results. See the [verification record](evidence/xlsx-lexical-verification.txt)
+for the generation and independent reader checks.
+
 ## Scale check
 
 The [million-cell rerun](evidence/excel-fidelity-8c-capacity.json) met

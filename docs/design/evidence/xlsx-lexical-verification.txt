@@ -1,0 +1,59 @@
+DataHorizon · M3 XLSX parameter transfer · December 15, 2026
+Local macOS 26.6.2 arm64. PYTHONPATH=service:tests and
+NO_PROXY=127.0.0.1,localhost. Temporary workbooks and services only.
+
+Reproduction and independent file
+
+XlsxWriter 3.3.5 wrote a single-cell array reference and XLDAPR
+metadata on an immediately invoked LAMBDA. Formulas mode reported
+formula.array and mixed mode substituted the supplied 4. The original
+LET source also exposed _xlpm.x to the user. Newly authored native
+formulas exported without parameter prefixes. A second package
+reproduced the same array fallback on XLOOKUP, SWITCH and REDUCE.
+
+The first generator draft used Rate as a workbook name. RATE is a
+registered function and was correctly rejected. The committed example
+uses TaxRate to exercise the supported local and global shadowing case.
+
+  python3.12 tests/fixtures/generate_lexical.py
+  python3.14 tests/corpus_scorecard.py
+  python3.14 tests/formula_scorecard.py
+  python3.14 tests/calculation_excel_parity.py --output docs/design/evidence/excel-fidelity-8c-xlsx.json
+
+A second generation into a temporary directory matched the committed
+file byte for byte. The SHA-256 digest is in tests/fixtures/corpus/provenance.json.
+The generator provides the expected caches and explicit parameter
+spellings. No Excel or LibreOffice calculation or save was involved.
+All twelve positions matched in both managed calculation modes. The
+values import preserved all twelve supplied answers after an input edit.
+
+  python3.14 -m unittest test_xlsx_lexical test_formula_admission test_xlsx_arrays \
+    test_formula_reach_interchange test_xlsx_degrade test_formula_catalogue_interchange \
+    test_fixed_array_import test_xlsx_fixed_arrays test_ods_fixed_arrays test_formula_scorecard \
+    test_calculation_excel_parity test_corpus test_export_unevaluable
+
+Initial nine-formula version ran 154 checks in 21.807 s with three
+optional skips and no failures. Extended the file to twelve positions
+and added independent parsing of defined names and single-cell arrays.
+
+  python3.12 -W error::UserWarning -m unittest test_xlsx_lexical test_xlsx_arrays \
+    test_formula_catalogue_interchange.IndependentReader
+
+24 checks passed in 1.500 s with openpyxl 3.1.5 and Python 3.12.16.
+Verified raw formula text, all three defined names, seven single-cell
+array references, both export paths, second edits after reimport,
+and no sibling cache removal based only on a local function or
+single-cell consumer. The production service has no new dependency.
+
+  cmake --build build --target desktop_tests --parallel 3
+  QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=1 ./build/desktop_tests \
+    mixedXlsxImportKeepsLexicalFormulasEditable xlsxImportReviewAndExportUseTheManagedGrid \
+    wholeWorkbookImportReplacesEmptyCatalogAndExportsSnapshot largeWorkbookImportUploadsReviewsAndApplies
+  QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 ./build/desktop_tests mixedXlsxImportKeepsLexicalFormulasEditable
+  ctest --test-dir build -R '^(calculation_desktop|formula_reach_desktop|development_bundle_signature)$' --output-on-failure
+
+Both Qt 6.12.0 runs passed with the offscreen plugin's usual keyboard,
+window and font warnings. The new case changes the local Filter formula
+through the formula bar, undoes it, edits A1 and checks four results.
+All three CTest targets passed in 8.55 s. These runs do not qualify
+physical input, screen readers or other operating systems.

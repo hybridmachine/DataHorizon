@@ -1,5 +1,5 @@
 {
-  "recorded_at_utc": "2026-12-15T07:34:17.058328+00:00",
+  "recorded_at_utc": "2026-12-15T08:27:30.145570+00:00",
   "host": {
     "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
     "python": "3.14.10",
@@ -8,9 +8,9 @@
   "excel_saved_corpus_present": false,
   "excel_saved_criterion_status": "open_pending_owner_excel_corpus",
   "totals": {
-    "workbooks": 30,
-    "total_formulas": 88,
-    "matched": 65,
+    "workbooks": 31,
+    "total_formulas": 100,
+    "matched": 77,
     "mismatched": 0,
     "unevaluable_skipped": 2,
     "volatile_skipped": 2,
@@ -73,6 +73,21 @@
         "unevaluable_skipped": 0,
         "volatile_skipped": 0,
         "missing_cache": 1
+      },
+      "mismatches": [],
+      "skipped": []
+    },
+    {
+      "file": "tests/fixtures/lexical.xlsx",
+      "producer": "XlsxWriter",
+      "hand_built": false,
+      "counts": {
+        "total_formulas": 12,
+        "matched": 12,
+        "mismatched": 0,
+        "unevaluable_skipped": 0,
+        "volatile_skipped": 0,
+        "missing_cache": 0
       },
       "mismatches": [],
       "skipped": []

@@ -4,6 +4,20 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## M3 XLSX formula transfer, December 15, 2026
+
+Both XLSX readers and writers now translate [LET and LAMBDA parameters](compatibility-v0.md#let-and-lambda-in-xlsx)
+in their lexical scope. They also handle single-cell dynamic metadata
+on LAMBDA, REDUCE, SWITCH and XLOOKUP. The [XlsxWriter example](excel-fidelity-increment-8c-plan.md#xlsxwriter-parameters-and-single-cell-arrays)
+keeps all twelve formulas through mixed import and recalculation.
+Qt shows editable native formulas. The [checks](evidence/xlsx-lexical-verification.txt)
+include the formula bar and Undo at two offscreen scales.
+
+The next M4 check is adding sheets to an existing workbook. A generated
+suffix for an imported name can collide with a LET binding or a local
+sheet name. Reproduce and fix both cases before extending coverage to
+structural edits.
+
 ## M2 service shutdown during open, December 15, 2026
 
 An HTTP open could own a calculation thread and private SQLite store
@@ -23,17 +37,13 @@ acknowledgement would require a separate contract.
 
 The final service changes passed 28 focused checks on Python 3.14 and
 six lifecycle cases on Python 3.12. The desktop passed 17 offscreen
-startup, close and handle-release checks. The next local compatibility
-check is M3 formula transfer. Exercise LET and LAMBDA parameters in
-independently generated XLSX files, including nested scopes and names
-that resemble function or sheet identifiers. Keep the existing
-exclusions and vendor evidence requirements in force.
+startup, close and handle-release checks.
 
 ## Excel fidelity 8c — Formula evaluation, December 15, 2026
 
 The [formula scorecard](evidence/excel-fidelity-formulas.json) measures
 source formulas after managed workbook import. In both formulas and mixed
-modes, 106 of 108 positions evaluated and 88 of 89 source caches matched.
+modes, 118 of 120 positions evaluated and 100 of 101 source caches matched.
 An external reference and INFO remain unsupported. The [four new examples](excel-fidelity-increment-8c-plan.md)
 exercise 49 existing functions through edits, history, export and reimport.
 Generated files leave Excel and LibreOffice comparisons open.

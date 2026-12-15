@@ -3816,6 +3816,40 @@ private slots:
         QVERIFY(!apply->isDefault()); apply->click();
         QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,20000); QVERIFY(changed[0][0].toBool());
     }
+    void mixedXlsxImportKeepsLexicalFormulasEditable() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        StartupOptions options;
+        options.automaticWorkbook=false;
+        options.viewStatePath=temp.filePath("views.ini");
+        MainWindow window(options);
+        window.show();
+        openFresh(window,temp.filePath("parameters.dhwb"));
+        importAndApply(window,QStringLiteral(DATAHORIZON_FIXTURES "/lexical.xlsx"),"xlsx","mixed","replace_empty");
+        auto *model=window.model();
+        auto *grid=window.findChild<QTableView *>("grid");
+        auto *source=window.findChild<QLineEdit *>("source");
+        auto *undo=window.findChild<QAction *>("undoAction");
+        QVERIFY(grid && source && undo);
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(5,1).data().toString(),QString("2"),5000);
+        grid->setCurrentIndex(model->index(5,1));
+        QTRY_COMPARE_WITH_TIMEOUT(source->text(),QString("=LET(Filter,LAMBDA(n,n-1),Filter(A1))"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled(),5000);
+        source->setFocus();
+        source->selectAll();
+        QTest::keyClicks(source,"=LET(Filter,LAMBDA(n,n+2),Filter(A1))");
+        QTest::keyClick(source,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(5,1).data().toString(),QString("5"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(undo->isEnabled(),5000);
+        undo->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(5,1).data().toString(),QString("2"),5000);
+        QCOMPARE(model->index(5,1).data(Qt::EditRole).toString(),QString("=LET(Filter,LAMBDA(n,n-1),Filter(A1))"));
+        QVERIFY(model->setData(model->index(0,0),"5",Qt::EditRole));
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(5,1).data().toString(),QString("4"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(2,1).data().toString(),QString("15"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(11,1).data().toString(),QString("6"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(model->index(8,1).data().toString(),QString("_xlpm.x=5"),5000);
+    }
     void largeWorkbookImportUploadsReviewsAndApplies() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); openFresh(window,temp.filePath("large.dhwb"));

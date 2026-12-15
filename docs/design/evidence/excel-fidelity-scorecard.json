@@ -1412,6 +1412,41 @@
         }
       }
     },
+    "tests/fixtures/lexical.xlsx": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 13,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 13,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 13,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
     "tests/fixtures/markup.xlsx": {
       "formulas": {
         "entries": [],
@@ -1532,7 +1567,7 @@
         "workbook.feature": 2
       }
     },
-    "files": 38,
+    "files": 39,
     "gaps": [
       "no Excel-saved files",
       "no LibreOffice-saved files"
@@ -1544,20 +1579,21 @@
     },
     "producers": [
       "DataHorizon test generator (standard library)",
+      "XlsxWriter",
       "odfpy",
       "openpyxl"
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 31,
+        "clean": 32,
         "degraded": 7
       },
       "mixed": {
-        "clean": 31,
+        "clean": 32,
         "degraded": 7
       },
       "values": {
-        "clean": 29,
+        "clean": 30,
         "degraded": 9
       }
     },

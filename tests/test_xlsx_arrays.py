@@ -221,6 +221,17 @@ class ArrayPackageTests(unittest.TestCase):
             self.assertIn(entries[0]["category"], ("formula.array", "formula.unsupported_function"))
             self.assertEqual([c["source"] for c in cells if c["col"] == 2], ["91", "92", "93"])
 
+    def test_lambda_and_shadowed_producers_do_not_claim_sibling_caches(self):
+        for expression in ("_xlfn.LAMBDA(_xlpm.n,_xlpm.n+1)(A1)",
+                           "_xlfn.XLOOKUP(A1,A1:A1,A1:A1)", "_xlfn.SWITCH(A1,3,10,0)",
+                           "_xlfn.REDUCE(1,A1:A1,SUM)",
+                           "_xlfn.LET(_xlpm.Filter,_xlfn.LAMBDA(_xlpm.n,_xlpm.n),_xlpm.Filter(A1))",
+                           "_xlfn.LET(_xlpm.SEQUENCE,1,_xlpm.SEQUENCE(3))"):
+            with self.subTest(expression=expression):
+                cells, entries = self.both(package(ROWS.replace("_xlfn.SEQUENCE(A1)", expression)), "mixed")
+                self.assertEqual(entries[0]["category"], "formula.array")
+                self.assertEqual([c["source"] for c in cells if c["col"] == 2], ["91", "92", "93"])
+
     def test_horizontal_overlap_and_deferred_shared_members(self):
         first = '<row r="1"><c r="C1" cm="2"><f t="array" ref="C1:D2">_xlfn.SEQUENCE(2,2)</f></c></row>'
         overlap = '<row r="2"><c r="A2" cm="2"><f t="array" ref="A2:C2">_xlfn.SEQUENCE(1,3)</f></c></row>'

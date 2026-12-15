@@ -22,7 +22,10 @@ _PRODUCERS = frozenset("""
     MUNIT MMULT MINVERSE TRANSPOSE FREQUENCY MODE.MULT LINEST LOGEST TREND GROWTH
     MAP SCAN BYROW BYCOL MAKEARRAY GROUPBY PIVOTBY
 """.split())
-_POSSIBLE = re.compile(r"[{#@]|\b(?:" + "|".join(map(re.escape, sorted(_PRODUCERS))) + r")\s*\(", re.I)
+# XlsxWriter also tags these calls when their result is scalar. Only
+# accept that extra evidence for a reference confined to the anchor.
+_SINGLE_CELL = _PRODUCERS | {"LAMBDA", "REDUCE", "SWITCH", "XLOOKUP"}
+_POSSIBLE = re.compile(r"[{#@]|\b(?:" + "|".join(map(re.escape, sorted(_SINGLE_CELL))) + r")\s*\(", re.I)
 
 
 def dynamic_formula(source, *, single=False):
@@ -32,14 +35,17 @@ def dynamic_formula(source, *, single=False):
     parsed = array_expression(source)
     if parsed is None:
         return False
-    parser, tree = parsed
+    parser, tree, local_calls = parsed
     pending = [tree]
     # XlsxWriter also marks scalar consumers such as SUM(B1#) and @B1:B3.
     # Never use that alone as authority to drop *other* cells' caches.
-    if single and (parser.operator_tokens or any(node[1] in _PRODUCERS for node, _, _ in parser.call_tokens)):
+    if single and (parser.operator_tokens or any(
+            node[1] in _SINGLE_CELL and id(node) not in local_calls for node, _, _ in parser.call_tokens)):
         return True
     while pending:
         node = pending.pop()
+        if id(node) in local_calls:
+            continue
         if node[0] == "array" or (node[0] == "call" and node[1] in _PRODUCERS):
             return True
         if node[0] == "unary":

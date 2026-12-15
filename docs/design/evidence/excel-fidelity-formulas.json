@@ -671,6 +671,45 @@
       },
       "producer": "openpyxl"
     },
+    "tests/fixtures/lexical.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 12
+        },
+        "functions": {
+          "LAMBDA": 4,
+          "LET": 7,
+          "REDUCE": 1,
+          "SWITCH": 1,
+          "TRIPLE": 1,
+          "XLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 12
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 12
+        },
+        "functions": {
+          "LAMBDA": 4,
+          "LET": 7,
+          "REDUCE": 1,
+          "SWITCH": 1,
+          "TRIPLE": 1,
+          "XLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 12
+        }
+      },
+      "producer": "XlsxWriter"
+    },
     "tests/fixtures/unsupported.xlsx": {
       "data_tables": 0,
       "formulas": {
@@ -719,20 +758,20 @@
       "producer": "openpyxl"
     }
   },
-  "formula_files": 21,
-  "scanned": 38,
+  "formula_files": 22,
+  "scanned": 39,
   "summary": {
     "formulas": {
-      "agreement_rate": 0.988764,
+      "agreement_rate": 0.990099,
       "caches": {
         "absent": 19,
         "different": 1,
-        "matched": 88
+        "matched": 100
       },
-      "comparable": 89,
-      "evaluated": 106,
-      "evaluation_rate": 0.981481,
-      "formulas": 108,
+      "comparable": 101,
+      "evaluated": 118,
+      "evaluation_rate": 0.983333,
+      "formulas": 120,
       "functions": {
         "AVERAGEIF": 1,
         "AVERAGEIFS": 1,
@@ -768,6 +807,8 @@
         "ISOMITTED": 1,
         "ISREF": 1,
         "ISTEXT": 1,
+        "LAMBDA": 4,
+        "LET": 7,
         "MAXIFS": 1,
         "MINIFS": 1,
         "MOD": 1,
@@ -776,6 +817,7 @@
         "ODD": 1,
         "OFFSET": 1,
         "POWER": 1,
+        "REDUCE": 1,
         "ROUND": 1,
         "ROUNDDOWN": 1,
         "ROUNDUP": 1,
@@ -783,29 +825,32 @@
         "SQRT": 1,
         "SUM": 10,
         "SUMPRODUCT": 1,
+        "SWITCH": 1,
         "TEXT": 1,
+        "TRIPLE": 1,
         "TRUNC": 1,
         "VALUE": 1,
         "VLOOKUP": 1,
-        "WEEKDAY": 1
+        "WEEKDAY": 1,
+        "XLOOKUP": 1
       },
       "outcomes": {
-        "current": 104,
+        "current": 116,
         "error": 2,
         "matched_error": 2
       }
     },
     "mixed": {
-      "agreement_rate": 0.988764,
+      "agreement_rate": 0.990099,
       "caches": {
         "absent": 19,
-        "matched": 88,
+        "matched": 100,
         "uncomputed": 1
       },
-      "comparable": 89,
-      "evaluated": 106,
-      "evaluation_rate": 0.981481,
-      "formulas": 108,
+      "comparable": 101,
+      "evaluated": 118,
+      "evaluation_rate": 0.983333,
+      "formulas": 120,
       "functions": {
         "AVERAGEIF": 1,
         "AVERAGEIFS": 1,
@@ -841,6 +886,8 @@
         "ISOMITTED": 1,
         "ISREF": 1,
         "ISTEXT": 1,
+        "LAMBDA": 4,
+        "LET": 7,
         "MAXIFS": 1,
         "MINIFS": 1,
         "MOD": 1,
@@ -849,6 +896,7 @@
         "ODD": 1,
         "OFFSET": 1,
         "POWER": 1,
+        "REDUCE": 1,
         "ROUND": 1,
         "ROUNDDOWN": 1,
         "ROUNDUP": 1,
@@ -856,15 +904,18 @@
         "SQRT": 1,
         "SUM": 10,
         "SUMPRODUCT": 1,
+        "SWITCH": 1,
         "TEXT": 1,
+        "TRIPLE": 1,
         "TRUNC": 1,
         "VALUE": 1,
         "VLOOKUP": 1,
-        "WEEKDAY": 1
+        "WEEKDAY": 1,
+        "XLOOKUP": 1
       },
       "outcomes": {
         "converted": 1,
-        "current": 104,
+        "current": 116,
         "error": 1,
         "matched_error": 2
       }

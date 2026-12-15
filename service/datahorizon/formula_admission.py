@@ -5,6 +5,7 @@ import re
 
 from .formula import SUPPORTED_FUNCTIONS, FormulaError, Parser
 from .formula_refs import RefRange, scan
+from .formulas.parser import scoped_identifiers
 from .formulas.registry import REGISTRY
 from .formulas.refs import ADDRESS, DYNAMIC_REF_FUNCTIONS, parse_ref_endpoint, split_sheet_prefix
 from .sheet_tables import parse_structured_spec
@@ -26,11 +27,17 @@ def array_expression(source):
         tree = parser.parse()
     except (FormulaError, RecursionError):
         return None
-    for call, _, _ in parser.call_tokens:
+    local_calls = set()
+    for call, env in scoped_identifiers(tree):
+        if call[0] != "call":
+            continue
+        if call[1] in env:
+            local_calls.add(id(call))
+            continue
         spec = REGISTRY.get(call[1])
         if spec and (len(call[2]) < spec.min_args or (spec.max_args is not None and len(call[2]) > spec.max_args)):
             return None
-    return parser, tree
+    return parser, tree, local_calls
 
 
 def status(source, sheet_names, *, defined_names=None, sheet_tables=None, current_sheet=None, current_cell=None):

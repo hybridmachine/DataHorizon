@@ -10,6 +10,7 @@ against. `provenance.json` lists every corpus file; `tests/corpus_scorecard.py` 
 | Group | Files | Producer |
 | --- | --- | --- |
 | Existing fixtures (referenced in place, not copied) | `tests/fixtures/{fidelity,inputs,markup,unsupported}.xlsx`, `tests/fixtures/{fidelity,inputs}.ods` | openpyxl 3.1.5 / odfpy 1.4.1 |
+| Parameter and single-cell array example | [lexical.xlsx](../lexical.xlsx) | XlsxWriter 3.3.5 |
 | Hand-built feature workbooks | the 24 `.xlsx` and 8 `.ods` files in this directory | `generate_feature_workbooks.py` (DataHorizon test generator, standard library) |
 
 The feature workbooks each exercise one feature area (merged cells, widths/heights/hidden/frozen, custom number
@@ -47,6 +48,15 @@ and change inputs again.
 | `math-dates.xlsx` | Text, arithmetic and dates across a leap year. Values mode reports two serial-to-date conversions. |
 | `information.xlsx` | Boolean formula caches and inspection of blanks, references, errors and formulas |
 | `rounding.xlsx` | Signed multiples, half values and modern CEILING and FLOOR spellings |
+
+The [XlsxWriter generator](../generate_lexical.py) supplies the parameter
+prefixes and twelve expected caches. XlsxWriter creates the package and
+the single-cell dynamic metadata. Rebuild with
+`python3 tests/fixtures/generate_lexical.py` in a build environment with
+XlsxWriter 3.3.5. [Managed transfers](../../test_xlsx_lexical.py) check
+the actual expressions after edits, history and reimport. The optional
+openpyxl 3.1 test reads both outputs independently. Neither library
+calculates the supplied answers.
 
 ## How to read the scorecard
 
