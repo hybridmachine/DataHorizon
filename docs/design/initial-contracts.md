@@ -492,6 +492,15 @@ at the same address, invalidates those choices. If the session changes
 during the read or review, the desktop reports the interruption and
 leaves the destination untouched. Export again to review a new snapshot.
 
+For whole-workbook formula export, the desktop holds the verified XLSX
+or ODS download in a temporary file and requests release of the service
+copy before review. The dialog shows the export scope even if there are
+no conversion entries. Expand a category for sample locations. Save
+export accepts the reported conversions and omissions and publishes
+the verified file after another destination and workbook context check.
+Cancel, Return, closing the review or window and changing sessions all
+discard the temporary file. The native workbook remains the source.
+
 Writers check before writing and again before publishing a staged file.
 They refuse a detected alias even if it appears during review or transfer.
 These checks cannot prevent a separate process changing the directory

@@ -280,10 +280,15 @@ report now states that no cell formulas were written. The omission
 entry identifies the affected cell. Python 3.14 passed 128 checks
 and Python 3.12 passed 84.
 
-**Next check** — The whole-workbook formula export currently publishes
-the file before showing its conversion report. Move the review ahead
-of publication. Verify affected locations, confirmation, Cancel, a
-session change, native file aliases and release of the staged export.
+The desktop now [reviews whole-workbook formula exports](initial-contracts.md#managed-export-destinations)
+before replacing a file. The verified local copy survives release of
+the server job while the user reviews omissions and sample locations.
+All [30 Qt checks](evidence/workbook-export-review.txt) passed at both
+offscreen scales.
+
+**Next check** — Check that a stale state, mismatched job identifier
+or incomplete conversion report cannot lead to publication. Separate
+export scope messages from import instructions and check values mode.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

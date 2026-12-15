@@ -8303,8 +8303,10 @@ struct MainWindow::LargeImport {
 
 struct MainWindow::LargeExport {
     QString path, format, job, exportId, native;
+    QJsonObject target;
     QPointer<QNetworkReply> reply;
     QPointer<QProgressDialog> progress;
+    QPointer<QDialog> review;
     std::unique_ptr<QSaveFile> file;
     QMetaObject::Connection session;
     quint64 generation=0;
@@ -8775,6 +8777,7 @@ void MainWindow::largeImportReceipt(const std::shared_ptr<LargeImport> &run, con
 void MainWindow::exportWorkbookFile(const QString &path, const QString &format) {
     if(m_busy || m_unknown || m_info.isEmpty() || path.isEmpty() || !QStringList{"xlsx","ods"}.contains(format)) return;
     auto run=std::make_shared<LargeExport>();
+    run->target=targetContext();
     run->path=path; run->format=format; run->native=m_info["path"].toString();
     run->job=QUuid::createUuid().toString(QUuid::WithoutBraces);
     if(conflictsWithNative(path,run->native)) { issue(ExportWriter::conflictMessage()); return; }
@@ -8840,26 +8843,71 @@ void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, co
         if(received["bytes"].toDouble()!=result["bytes"].toDouble() || received["sha256"].toString()!=result["sha256"].toString()) {
             finishLargeExport(run,tr("The downloaded file does not match the export's size and SHA-256. The destination was not changed.")); return;
         }
-        if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
-        if(!run->file->commit()) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
-        finishLargeExport(run);
-        m_status->setText(tr("Workbook exported • Native workbook retained"));
-        if(result["report_entries"].toArray().isEmpty()) return;
-        auto *dialog=new QDialog(this); dialog->setObjectName("exportReportDialog"); dialog->setWindowTitle(tr("Export conversion report"));
-        dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(640,420);
-        auto *layout=new QVBoxLayout(dialog);
-        auto *heading=new QLabel(tr("The workbook was exported. These features were converted, approximated or left out:"),dialog); heading->setWordWrap(true);
-        heading->setTextFormat(Qt::PlainText); layout->addWidget(heading);
-        auto *view=new ConversionReportView(dialog); view->setReport(result); layout->addWidget(view,1);
-        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,dialog); layout->addWidget(buttons);
-        connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::close);
-        dialog->show();
+        reviewLargeExport(run,result);
     },[run](qint64 received,qint64 total){
         if(run->finished || !run->progress || total<=0) return;
         run->progress->setValue(int(received*1000/total));
         if(run->finished) return;
         run->progress->setLabelText(tr("Downloading %1 of %2…").arg(byteText(received),byteText(total)));
     });
+}
+
+void MainWindow::reviewLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result) {
+    // The verified bytes stay in QSaveFile. Release the server copy now so
+    // neither its retention period nor a reconnect can affect the review.
+    releaseExport(run->exportId);
+    run->exportId.clear();
+    run->jobRequested=false;
+    run->progress->hide();
+    if(run->finished) return;
+    if(!matchesTarget(run->target) || result["state"]!=run->target["expected_state"]) {
+        finishLargeExport(run,tr("Export inputs changed. Refresh the workbook and export again."));
+        return;
+    }
+    auto *dialog=new QDialog(this);
+    run->review=dialog;
+    dialog->setObjectName("exportReportDialog");
+    dialog->setWindowTitle(tr("Review %1 export").arg(run->format.toUpper()));
+    dialog->resize(680,480);
+    auto *layout=new QVBoxLayout(dialog);
+    auto *heading=new QLabel(tr("Save this workbook as %1?").arg(oneLine(QFileInfo(run->path).fileName(),120)),dialog);
+    heading->setToolTip(plainTip(QDir::toNativeSeparators(run->path)));
+    heading->setWordWrap(true); heading->setTextFormat(Qt::PlainText);
+    layout->addWidget(heading);
+    auto *scope=new QPlainTextEdit(dialog);
+    scope->setObjectName("exportReviewScope"); scope->setAccessibleName(tr("Export details"));
+    scope->setReadOnly(true); scope->setPlainText(reportScopeLines(result).join('\n'));
+    auto *view=new ConversionReportView(dialog); view->setReport(result);
+    const bool entries=view->tree()->topLevelItemCount()>0;
+    if(entries) scope->setMaximumHeight(120);
+    layout->addWidget(scope,entries?0:1);
+    view->setVisible(entries); layout->addWidget(view,1);
+    auto *note=new QLabel(entries
+        ? tr("Expand an item to see affected locations. Saving accepts these changes in the export. Your native workbook stays unchanged.")
+        : tr("Your native workbook stays unchanged."),dialog);
+    note->setWordWrap(true); layout->addWidget(note);
+    auto *buttons=new QDialogButtonBox(dialog);
+    auto *save=buttons->addButton(tr("Save export"),QDialogButtonBox::AcceptRole);
+    save->setObjectName("exportSave"); save->setAutoDefault(false); save->setDefault(false);
+    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel);
+    cancel->setObjectName("exportCancel"); cancel->setDefault(true); cancel->setFocus();
+    layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+    connect(dialog,&QDialog::finished,this,[this,run](int choice){
+        if(run->finished) return;
+        if(choice!=QDialog::Accepted) { finishLargeExport(run,tr("Export cancelled. No file was written.")); return; }
+        if(!matchesTarget(run->target) || run->generation!=m_client->generation()) {
+            finishLargeExport(run,tr("Export inputs changed. Refresh the workbook and export again."));
+            return;
+        }
+        if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
+        if(!run->file->commit()) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
+        finishLargeExport(run);
+        m_status->setText(tr("Workbook exported • Native workbook retained"));
+    });
+    m_status->setText(tr("Review the export before saving"));
+    dialog->open();
 }
 
 void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, const QString &error, std::function<void()> cleaned) {
@@ -8869,6 +8917,7 @@ void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, cons
     disconnect(run->session);
     if(run->reply) RestClient::cancel(run->reply);
     if(run->file) { run->file->cancelWriting(); run->file.reset(); }
+    if(run->review) { run->review->hide(); run->review->deleteLater(); }
     if(run->progress) { run->progress->hide(); run->progress->deleteLater(); }
     // Releasing the export also forgets its job; before the export exists the
     // job itself is cancelled and released.
@@ -8876,7 +8925,7 @@ void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, cons
     else if(!run->exportId.isEmpty()) releaseExport(run->exportId,cleaned);
     else if(run->jobRequested) { const auto job=run->job; discardJob(job,[this,job,cleaned]{releaseExport(job,cleaned,1);}); }
     else if(cleaned) cleaned();
-    setBusy(false,error.isEmpty()?QString():tr("Export ended • No file written"));
+    setBusy(m_client->url().isEmpty(),error.isEmpty()?QString():tr("Export ended • No file written"));
     if(!error.isEmpty()) issue(error);
 }
 

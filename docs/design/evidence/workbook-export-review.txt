@@ -22,6 +22,20 @@ and test_job_openapi. Python 3.12.16 initially skipped the external
 ODS reader. With odfpy 1.4.1 both ODS suites passed all 84 tests
 in 7.596 seconds.
 
-In desktop/mainwindow.cpp the download completion handler commits the
-destination before showing exportReportDialog. Exercise the B1 cases
-above with an existing destination and check Cancel before publication.
+On 6ea5d30 all eight new desktop tests failed. The download completion
+handler replaced the destination before showing exportReportDialog.
+The B1 examples replaced eight original bytes with 2,033 XLSX bytes
+or 1,219 ODS bytes. The numeric control had no review at all.
+
+After the fix the verified download stays in QSaveFile during review.
+The tests read the report tree and found Sheet1!B1 under unevaluable
+in XLSX and omitted in ODS. The native state stayed fixed. Both jobs
+and server files were released during review. Explicit Save export
+published a package. Cancel, Return, closing the window and changing
+the service session preserved the old bytes and left no temporary file.
+A link to the native file installed during review blocked publication.
+The numeric case showed the scope without a conversion tree.
+
+Qt 6.12.0 offscreen, 30 passes per scale in 28.475 s and 27.556 s.
+The selection included the unified picker, cancellation, interrupted
+transfers, release retries, hash mismatch and normalized file names.

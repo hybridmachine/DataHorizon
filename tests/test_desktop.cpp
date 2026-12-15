@@ -4680,6 +4680,77 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
         QCOMPARE(changed.count(),0); QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
     }
+    void workbookExportWaitsForReview_data() {
+        QTest::addColumn<QString>("format"); QTest::addColumn<QString>("decision");
+        QTest::newRow("keep-xlsx")<<QString("xlsx")<<QString("save");
+        QTest::newRow("omit-ods")<<QString("ods")<<QString("save");
+        QTest::newRow("cancel")<<QString("ods")<<QString("cancel");
+        QTest::newRow("return")<<QString("xlsx")<<QString("return");
+        QTest::newRow("session")<<QString("ods")<<QString("session");
+        QTest::newRow("alias")<<QString("xlsx")<<QString("alias");
+        QTest::newRow("close")<<QString("ods")<<QString("close");
+        QTest::newRow("no-entries")<<QString("xlsx")<<QString("empty");
+    }
+    void workbookExportWaitsForReview() {
+        QFETCH(QString,format); QFETCH(QString,decision);
+        QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
+        const auto native=temp.filePath("source.dhwb");
+        openFresh(window,native);
+        QSignalSpy ready(&window,&MainWindow::workbookReady);
+        QJsonArray cells{QJsonObject{{"row",1},{"col",1},{"source","7"}}};
+        if(decision!="empty") cells.append(QJsonObject{{"row",1},{"col",2},{"source","=DETECTLANGUAGE(\"hello\")"}});
+        window.submit({{"action","edit"},{"cells",cells}});
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        const auto state=window.model()->state();
+        const auto out=temp.filePath("out"); QVERIFY(QDir().mkpath(out));
+        QFile file(out+"/retained."+format); QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("original"),8); file.close();
+        window.exportWorkbookFile(file.fileName(),format);
+        auto *progress=window.findChild<QProgressDialog *>("largeExportProgress"); QVERIFY(progress);
+        const auto job=progress->property("jobId").toString();
+        QPointer<QDialog> review;
+        QTRY_VERIFY_WITH_TIMEOUT((review=visibleDialog(window,"exportReportDialog")) || QFileInfo(file).size()!=8,10000);
+        QCOMPARE(QFileInfo(file).size(),8);
+        QVERIFY(review && review->isModal()); QVERIFY(!visibleDialog(window,"largeExportProgress"));
+        auto *scope=review->findChild<QPlainTextEdit *>("exportReviewScope"); QVERIFY(scope && scope->isReadOnly());
+        QVERIFY(scope->toPlainText().contains("Code, queries"));
+        auto *tree=review->findChild<QTreeWidget *>("conversionReportTree"); QVERIFY(tree);
+        if(decision=="empty") {
+            QCOMPARE(tree->topLevelItemCount(),0);
+        } else {
+            auto *group=tree->topLevelItem(0); QVERIFY(group);
+            QCOMPARE(group->data(0,Qt::UserRole).toString(),format=="ods"?QString("omitted"):QString("unevaluable"));
+            auto *entry=group->child(0); QVERIFY(entry && entry->child(0));
+            QCOMPARE(entry->child(0)->text(0),QString("Sheet1!B1"));
+        }
+        auto *save=review->findChild<QPushButton *>("exportSave"); QVERIFY(save && !save->isDefault());
+        auto *cancel=review->findChild<QPushButton *>("exportCancel"); QVERIFY(cancel && cancel->isDefault());
+        auto *action=window.findChild<QAction *>("exportAction"); QVERIFY(action && !action->isEnabled());
+        // A human review can take longer than the export's retention period.
+        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+        QCOMPARE(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"));
+        if(decision=="save") save->click();
+        else if(decision=="return") QTest::keyClick(review,Qt::Key_Return);
+        else if(decision=="close") { QVERIFY(!window.close()); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(),5000); }
+        else if(decision=="session") {
+            window.findChild<RestClient *>()->configure(service["url"].toString(),service["token"].toString());
+            QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("session changed"));
+        } else if(decision=="alias") {
+            QVERIFY(file.remove()); QVERIFY(QFile::link(native,file.fileName()));
+            save->click();
+            QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("native workbook"));
+            QCOMPARE(QFileInfo(file).canonicalFilePath(),QFileInfo(native).canonicalFilePath());
+        } else cancel->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!review,3000);
+        if(decision!="close") QVERIFY(action->isEnabled());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        if(decision=="save") QVERIFY(file.readAll().startsWith("PK"));
+        else if(decision=="alias") QVERIFY(file.readAll().startsWith("SQLite format 3"));
+        else QCOMPARE(file.readAll(),QByteArray("original"));
+        QCOMPARE(QDir(out).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot).size(),1);
+        QCOMPARE(window.model()->state(),state); QCOMPARE(ready.count(),1);
+    }
     void wholeWorkbookExportDownloadsThroughJob() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); openFresh(window,temp.filePath("native.dhwb"));
@@ -4690,6 +4761,10 @@ private slots:
         window.exportWorkbookFile(output,"xlsx");
         QPointer<QProgressDialog> progress=window.findChild<QProgressDialog *>("largeExportProgress"); QVERIFY(progress);
         const auto job=progress->property("jobId").toString();
+        QDialog *review=nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT((review=visibleDialog(window,"exportReportDialog")),10000);
+        QVERIFY(!QFile::exists(output));
+        review->findChild<QPushButton *>("exportSave")->click();
         QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(output),20000); QTRY_VERIFY_WITH_TIMEOUT(!progress,5000);
         QFile file(output); QVERIFY(file.open(QIODevice::ReadOnly)); const auto data=file.readAll();
         QVERIFY(data.startsWith("PK")); QVERIFY(data.contains("xl/workbook.xml"));
@@ -5297,6 +5372,9 @@ private slots:
             } else if(auto *input=qobject_cast<QInputDialog *>(modal)) {
                 if(whole) input->setTextValue(input->comboBoxItems().value(2));
                 input->accept();
+            }
+            else if(modal && modal->objectName()=="exportReportDialog") {
+                modal->findChild<QPushButton *>("exportSave")->click();
             }
             else if(auto *box=qobject_cast<QMessageBox *>(modal)) {
                 if(auto *button=box->button(QMessageBox::Yes)) button->click();

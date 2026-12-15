@@ -362,6 +362,7 @@ private:
     void finishLargeExport(const std::shared_ptr<LargeExport> &run, const QString &error = {}, std::function<void()> cleaned = {});
     void pollLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &view, const QString &error);
     void downloadLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result);
+    void reviewLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result);
     void discardJob(const QString &job, std::function<void()> then = {}, int poll = 0);
     void releaseExport(const QString &exportId, std::function<void()> then = {}, int attempts = 25);
     void releaseUpload(const QString &upload, const QString &digest, std::function<void()> then = {});

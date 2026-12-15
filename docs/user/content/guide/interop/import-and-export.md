@@ -51,7 +51,8 @@ The month/day orders apply to dates only; times must use the ISO `HH:MM:SS` form
 
 Choose **File → Export…** and pick the file type in the save dialog (Excel workbook `.xlsx`, OpenDocument spreadsheet `.ods`, or CSV):
 
-- **Whole workbook (XLSX or ODS):** Runs as a background job and exports formulas, supported styles, and charts that use sheet ranges. The file is written to a temporary name and moved into place after its size and SHA-256 checksum are verified.
+- **Whole workbook with formulas (XLSX or ODS)** runs in the background. DataHorizon checks the size and SHA-256 checksum of the temporary file, then shows the Conversion Report. Expand an item to see affected cells. For example, an unsupported formula may survive in XLSX but leave an empty cell in ODS. Choose **Save export** to accept the changes or **Cancel** to keep the existing destination. Pressing Return cancels. Your native workbook stays unchanged.
+- **Whole workbook with calculated values** saves current results in place of cell formulas. An error can block this choice. Correct the error or review the formula export.
 - **Selection (CSV, XLSX, or ODS):** Exports the selected cells. A values-only CSV export stops if any selected cell has a formula error, so errors are not written out as text.
 - **Overwrite protection** covers the open workbook and its SQLite recovery files. For example, when exporting from `report.dhwb`, keep `report.dhwb-journal`, `report.dhwb-wal` and `report.dhwb-shm` free for SQLite. The app rejects these destinations even when the files are absent. The same rule applies to CLI reports and SVG output, including with `--overwrite`.
 
@@ -60,7 +61,7 @@ Choose **File → Export…** and pick the file type in the save dialog (Excel w
 | Feature | Native `.dhwb` | XLSX / ODS | CSV |
 | --- | --- | --- | --- |
 | Typed values and leading zeros | Kept | Kept | Untyped text; empty values, NULL, and blanks all become an empty field |
-| Formulas | Kept and calculated | Kept (Excel `_xlfn.` names and OpenFormula mapped; 3D references, whole-row and whole-column references, array constants) | Values only |
+| Formulas | Kept and calculated | Supported formulas are mapped to Excel or OpenFormula. Check the report for formulas left out or kept without calculation. | Values only |
 | Error values, defined names, Excel sheet tables, AutoFilter | Kept | Kept (structured references become A1 references in ODS) | Values only |
 | Cell styles, row and column default styles, custom number formats | Kept | Kept, with approximations reported (theme colors resolved, named styles flattened, patterns, gradients, 13 border line styles, diagonals, up to 64,000 styles) | Omitted |
 | Sheet layout: merges, row and column sizes, hidden rows and columns, frozen panes, hidden sheets, tab colors | Kept | Kept | Omitted |
