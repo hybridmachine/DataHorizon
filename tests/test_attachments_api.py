@@ -2,7 +2,7 @@
 """REST, OpenAPI, Python SDK, and Managed CLI parity tests for Increment 5 (Native Format v14 Cell Attachments)."""
 
 import ast
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 import uuid
 
 from datahorizon import attachments
@@ -496,9 +496,10 @@ class AttachmentsRestSdkCliTests(unittest.TestCase):
                     headers={"Authorization": "Bearer wrong-token", "Content-Type": "application/json"},
                 )
                 with self.assertRaises(HTTPError) as http_err:
-                    urlopen(req_unauth, timeout=10)
-                self.assertEqual(http_err.exception.code, 401)
-                self.assertEqual(json.load(http_err.exception)["code"], "UNAUTHORIZED")
+                    client._opener.open(req_unauth, timeout=10)
+                with closing(http_err.exception) as response:
+                    self.assertEqual(response.code, 401)
+                    self.assertEqual(json.load(response)["code"], "UNAUTHORIZED")
 
                 req_arr = Request(
                     client.url + book.base + "/attachments",
@@ -506,9 +507,10 @@ class AttachmentsRestSdkCliTests(unittest.TestCase):
                     headers={"Authorization": "Bearer " + client.token, "Content-Type": "application/json"},
                 )
                 with self.assertRaises(HTTPError) as http_err:
-                    urlopen(req_arr, timeout=10)
-                self.assertEqual(http_err.exception.code, 400)
-                self.assertEqual(json.load(http_err.exception)["code"], "INVALID_JSON")
+                    client._opener.open(req_arr, timeout=10)
+                with closing(http_err.exception) as response:
+                    self.assertEqual(response.code, 400)
+                    self.assertEqual(json.load(response)["code"], "INVALID_JSON")
 
                 for bad_body in (
                     {},

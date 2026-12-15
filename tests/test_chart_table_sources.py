@@ -257,6 +257,7 @@ class Spec(Fixture):
         path = self.book.path
         self.book.close()
         self.book = Workbook(path)
+        self.addCleanup(self.book.close)
         values, _ = self.sources()
         self.assertEqual((values["table_id"], values["column_id"]), (None, None))
         with self.assertRaises(EngineError) as caught:
