@@ -4,6 +4,17 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## M2 service shutdown during open, December 15, 2026
+
+An HTTP open could own a calculation thread and private SQLite store
+before its handle appeared in the registry. Shutdown returned while
+that open still held the resources. The service now waits for pending
+reservations and rejects late publication. The [lifecycle tests](../../tests/test_service_open_lifecycle.py)
+also cover shutdown before worker startup and retry after an index
+read failure. The [shutdown contract](initial-contracts.md#persistence-and-outcomes)
+and [verification record](evidence/service-open-shutdown-verification.txt)
+cover the race and the remaining filesystem wait limitation.
+
 ## Excel fidelity 8c — Formula evaluation, December 15, 2026
 
 The [formula scorecard](evidence/excel-fidelity-formulas.json) measures

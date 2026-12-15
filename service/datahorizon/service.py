@@ -993,6 +993,11 @@ class Service(ThreadingHTTPServer):
         for worker in workers:
             worker.join()
         self.jobs.close()
+        # HTTP handlers are daemon threads. A first open can already own a
+        # database, private calculation store and worker without appearing
+        # in workbooks. Wait until each rejected lease has finished cleanup.
+        with self._inflight_cond:
+            self._inflight_cond.wait_for(lambda: self._reserved_handles == 0)
         self.staging.close()
         for book in books:
             with self._path_access(book.path):
@@ -1074,6 +1079,8 @@ class Service(ThreadingHTTPServer):
                     book = Workbook(path, create=create, readonly=readonly, handler=self.handler,repair=repair,approved_code=self.approved_code)
                 info = book.info()
                 if fresh:
+                    with self.registry_lock:
+                        require(not self._stopping,"SERVICE_STOPPING","Service is stopping",503)
                     book.start_calculation_worker()
                 handle = str(uuid.uuid4())
                 try:
@@ -1101,6 +1108,8 @@ class Service(ThreadingHTTPServer):
                         self._reserved_handles -= 1
                         if fresh:
                             self._opening.discard(path)
+                        if self._stopping and not self._reserved_handles:
+                            self._inflight_cond.notify_all()
 
     @contextmanager
     def upload_slot(self, identifier):

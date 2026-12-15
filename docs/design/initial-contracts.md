@@ -45,6 +45,17 @@ file exclusively and require a usable filesystem identity; copy verifies it
 before and after SQLite backup and rejects detected replacement. A filesystem
 that cannot identify the reserved file returns `FILE_IDENTITY_UNAVAILABLE`.
 
+An admitted open reserves a handle while it constructs the workbook,
+reads metadata and starts the calculation worker. Orderly service
+shutdown rejects further publication with `SERVICE_STOPPING`. If
+shutdown has begun by the end of metadata loading, the service skips
+worker startup. If it begins during startup, the open closes the
+unpublished engine and its private calculation store before releasing
+the reservation. Shutdown waits for these reservations, releasing the
+registry lock while waiting. A slow filesystem can still delay shutdown.
+The wait covers resource cleanup and cannot guarantee delivery of the
+final HTTP response to a disconnected client.
+
 Each mutation requires a client-generated operation ID (UUID recommended,
 1–100 characters of valid Unicode text) and an expected state token. The SDK
 rejects invalid IDs before transmission or pending-write tracking.

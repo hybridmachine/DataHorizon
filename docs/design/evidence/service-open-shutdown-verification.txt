@@ -1,0 +1,33 @@
+DataHorizon · Closing a service during workbook open · December 15, 2026
+
+Local macOS 26.6.2 arm64. PYTHONPATH=service:tests and
+NO_PROXY=127.0.0.1,localhost. The tests use a temporary workbook with
+a verified formula and communicate with a loopback HTTP service.
+
+  python3.14 -m unittest test_service_open_lifecycle
+
+Before the change the test holding a read-only open after worker
+startup failed in 0.038 s. Server close returned before that request
+could release the worker, private store and database connection.
+The HTTP request thread was a daemon and its workbook was absent
+from the registry snapshot.
+
+After the change the reproducer passed in 0.197 s. The shutdown path
+waits on the existing condition for admitted open reservations. The
+rejected request closes any private engine before returning its slot.
+An already published engine remains owned by the normal close path.
+
+Three tests passed under Python 3.14.10 and SQLite 3.54.1 in 0.266 s.
+They covered failure while preparing the index followed by successful
+retry, shutdown during metadata loading before worker startup, and
+shutdown during worker startup. Both shutdown requests returned 503
+SERVICE_STOPPING while connected. The late worker had exited, the
+temporary calculation directory was gone, the SQLite connection was
+closed and no handle or open slot remained.
+
+  python3.12 -m unittest test_service_open_lifecycle test_opening_benchmark test_calculation_index test_cache_measurements.CacheMeasurementTests.test_multiple_open_workbooks_have_independent_process_peaks_by_mode test_calculation_worker.CalculationWorkerTests.test_page_boundaries_include_stored_inputs_and_skip_cached_formulas test_calculation_worker.CalculationWorkerTests.test_page_seek_and_filter_share_one_snapshot_during_a_direct_write test_calculation_worker.CalculationWorkerTests.test_clean_page_run_yields_and_obeys_priority_before_next_page
+
+All 19 selected checks passed in 0.690 s under Python 3.12.16 and
+SQLite 3.55.0. These runs do not establish Python 3.11, physical
+power-loss behavior, an upper bound on filesystem waits or a
+cross-platform shutdown guarantee.
