@@ -6,23 +6,39 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import shutil
 import sqlite3
 import sys
 import tempfile
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'service'))
-from datahorizon.calculation_freshness import apply as apply_verdict, compare
 from datahorizon.engine import Workbook,EngineError,encoded
+from datahorizon.calculation_store import BLOCK_ROWS
 from cache_rss_benchmark import distribution,peak_rss
 
 
 def fingerprint(db):
-    digest=hashlib.sha256(); count=0
-    for table,order in (('dh_meta','singleton'),('sheets','id'),('cells','sheet_id,row,col'),('operations','id')):
-        for row in db.execute('SELECT * FROM '+table+' ORDER BY '+order):
-            digest.update(encoded(row).encode());digest.update(b'\n');count+=table=='cells'
-    return digest.hexdigest(),count
+    """Stream the fixture's persistent tables in key order, including BLOB digests."""
+    def quote(name):
+        return '"' + name.replace('"', '""') + '"'
+
+    digest = hashlib.sha256()
+    count = 0
+    for table, in db.execute("SELECT name FROM sqlite_schema WHERE type='table' "
+                             "AND name NOT GLOB 'sqlite_*' ORDER BY name"):
+        keys = [quote(name) for name, in db.execute(
+            "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk", (table,))]
+        if not keys:
+            raise ValueError(f"Fixture table {table!r} needs a stable key for comparison")
+        rows = db.execute(f"SELECT * FROM {quote(table)} ORDER BY {','.join(keys)}")
+        digest.update(encoded(dict(table=table, columns=[column[0] for column in rows.description])).encode())
+        for row in rows:
+            fields = [dict(blob=value.hex()) if isinstance(value, bytes) else value for value in row]
+            digest.update(encoded(fields).encode())
+            digest.update(b'\n')
+            count += table == 'cells'
+    return digest.hexdigest(), count
 
 
 def measure(path,samples,last_row,*,readonly=True):
@@ -32,18 +48,25 @@ def measure(path,samples,last_row,*,readonly=True):
         try:
             with closing(Workbook(path,readonly=readonly)) as book:
                 cells=book.read('Sheet1',dict(r1=last_row,r2=last_row,c1=1,c2=1))['cells']
-                assert len(cells)==1 and cells[0]['source']=='x'*1024
+                if len(cells) != 1 or cells[0]['source'] != 'x'*1024:
+                    raise AssertionError("Expected a final 1-KiB text cell in the opening fixture")
             times.append((time.perf_counter()-start)*1000)
         except EngineError as error:
             failures.append(dict(code=error.body['code'],milliseconds=round((time.perf_counter()-start)*1000,3)))
     return dict(successful=distribution(times) if times else None,failures=failures)
 
 
-def digest_all_blocks(path):
+def digest_all_blocks(path, rows):
     """Ensure every block digest of a v9 file is stored before measuring repeated opens."""
     with closing(Workbook(path)) as book:
-        assert book.verified
-        assert book.store.digest(book.sheet('Sheet1'), 0) is not None
+        if not book.verified:
+            raise AssertionError("Could not verify the disposable copy within the opening budget")
+        sheet = book.sheet('Sheet1')
+        block_count = (rows + BLOCK_ROWS - 1) // BLOCK_ROWS
+        for block in range(block_count):
+            if book.store.digest(sheet, block) is None:
+                raise AssertionError(f"Missing digest for block {block}")
+        return block_count
 
 
 def benchmark(rows,samples,legacy=None):
@@ -61,18 +84,23 @@ def benchmark(rows,samples,legacy=None):
             # layout, not source data. It never updates or replaces the source.
             db.execute('PRAGMA page_size=8192');db.execute('PRAGMA synchronous=FULL')
             started=time.perf_counter();db.execute('VACUUM INTO ?', (str(new),));copy_ms=(time.perf_counter()-started)*1000
-            assert fingerprint(db)==(before,count)
+            if fingerprint(db) != (before, count):
+                raise AssertionError("Source changed during the maintenance copy")
         with closing(sqlite3.connect(new)) as db:
-            assert fingerprint(db)==(before,count)
-            assert db.execute('PRAGMA page_size').fetchone()[0]==8192
+            if fingerprint(db) != (before, count):
+                raise AssertionError("Copied rows or table columns differ from the source")
+            if db.execute('PRAGMA page_size').fetchone()[0] != 8192:
+                raise AssertionError("SQLite did not create the requested 8-KiB page layout")
         digested = root / 'digested.dhwb'
-        digested.write_bytes(new.read_bytes())
-        digest_all_blocks(digested)
+        shutil.copyfile(new, digested)
+        block_count = digest_all_blocks(digested, count)
         return dict(platform=platform.platform(),python=platform.python_version(),sqlite=sqlite3.sqlite_version,
-                    cells=count,source_fingerprint=before,logical_content_preserved=True,copy_ms=round(copy_ms,3),
+                    cells=count,source_fingerprint=before,fingerprint_scope="all keyed tables, columns and rows",
+                    logical_content_preserved=True,copy_ms=round(copy_ms,3),
                     legacy=dict(page_bytes=page,file_bytes=old.stat().st_size,**measure(old,samples,count)),
                     optimized=dict(page_bytes=8192,file_bytes=new.stat().st_size,**measure(new,samples,count)),
-                    digested_v9=dict(page_bytes=8192,file_bytes=digested.stat().st_size,**measure(digested,samples,count,readonly=False)),
+                    digested_v9=dict(page_bytes=8192,file_bytes=digested.stat().st_size,verified_blocks=block_count,
+                                     **measure(digested,samples,count,readonly=False)),
                     driver_peak_rss_bytes=peak_rss(),opening_budget_seconds=5,
                     limitations=['Fresh connections with uncontrolled OS cache state; this is not OS-cold qualification.',
                                  'Source fingerprints and the maintenance copy warm OS caches before opening measurements.',

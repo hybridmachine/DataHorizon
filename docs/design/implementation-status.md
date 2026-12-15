@@ -45,6 +45,11 @@ passed with a median first viewport of 9 ms and edit acknowledgements
 of 3 and 2 ms. The peak of 223.09 MiB during recovery is separate
 from the eight-workbook peak of 241.69 MiB.
 
+The [native opening benchmark](native-opening-performance.md#december-15-2026-recheck)
+now copies its 270,000-row fixture without reading the whole file into
+Python. All 15 opens passed, with 55.92 MiB peak driver RSS. This is
+separate from the service measurement and leaves OS-cold checks open.
+
 ## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
 
 The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported

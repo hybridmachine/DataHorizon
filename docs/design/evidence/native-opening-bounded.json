@@ -1,0 +1,49 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "cells": 270000,
+  "source_fingerprint": "cdfdef09c018464a545f75d0705b8f47ea3a4dbf5e4bb8e3cc80097f472a1768",
+  "fingerprint_scope": "all keyed tables, columns and rows",
+  "logical_content_preserved": true,
+  "copy_ms": 846.478,
+  "legacy": {
+    "page_bytes": 4096,
+    "file_bytes": 1263976448,
+    "successful": {
+      "samples": 5,
+      "median_ms": 1879.91,
+      "p95_ms": 1907.528
+    },
+    "failures": []
+  },
+  "optimized": {
+    "page_bytes": 8192,
+    "file_bytes": 316145664,
+    "successful": {
+      "samples": 5,
+      "median_ms": 991.784,
+      "p95_ms": 1210.54
+    },
+    "failures": []
+  },
+  "digested_v9": {
+    "page_bytes": 8192,
+    "file_bytes": 316424192,
+    "verified_blocks": 4219,
+    "successful": {
+      "samples": 5,
+      "median_ms": 977.53,
+      "p95_ms": 1281.604
+    },
+    "failures": []
+  },
+  "driver_peak_rss_bytes": 58638336,
+  "opening_budget_seconds": 5,
+  "limitations": [
+    "Fresh connections with uncontrolled OS cache state; this is not OS-cold qualification.",
+    "Source fingerprints and the maintenance copy warm OS caches before opening measurements.",
+    "The driver peak includes SQLite copying and fingerprinting; it is not isolated service RSS.",
+    "Existing native files retain their page size until explicitly copied; no automatic rewrite."
+  ]
+}
