@@ -1123,8 +1123,9 @@ and de-duplicated; items already fixed are not listed.
 - The [capacity recheck](evidence/interchange-capacity-recheck.txt)
   reproduces each run's verdict and byte ceilings. The export regression
   test samples current residency at writer checkpoints on macOS and Linux.
-  RSS excludes compressed and swapped pages. Packages of 48–64 MiB remain
-  unmeasured.
+  RSS excludes compressed and swapped pages. Generated packages at
+  exactly 48 MiB kept every cell through export and reimport. The SDK
+  and local service refused 48 MiB plus one byte and 64 MiB.
 - Code structure: `formula_admission` duplicates `fold_name` and the formula
   walk; about 240 lines of reference fallback helpers live in `formula.py`;
   `ods_stream` uses private helpers of `xlsx_stream`; preparation logic lives in

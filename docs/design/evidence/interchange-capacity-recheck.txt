@@ -46,3 +46,28 @@ Both runtimes used a fresh local service for each phase group in the
 5,000-cell-per-format smoke run. This is a recheck of historical evidence,
 not a new million-cell or cross-platform qualification. Sampled resident
 memory excludes compressed and swapped pages and can miss brief peaks.
+
+Packed file boundary · December 15, 2026 · service at 24e7791
+
+  PYTHONPATH=service python3 tests/qualify_package_boundary.py
+
+  The generator streams one column of distinct hexadecimal text into
+  uncompressed ZIP parts. Each row contains about 30,000 characters.
+  The last row fills the remaining bytes. These minimal test packages
+  are generated locally using the existing test builders.
+
+  Format    Input bytes   Inputs   Export bytes   Python 3.14   Python 3.12
+  XLSX       50,331,648    1,674     28,637,546      10.176 s       8.834 s
+  ODS        50,331,648    1,672     29,362,334      12.168 s      11.393 s
+
+  Each row above covers SDK upload, preparation, Apply, reopen and
+  reading every stored input, followed by export, download and another
+  import into a second workbook. SHA-256 matched for every input in
+  both reopened files. Elapsed time excludes generating the source
+  and starting the service. Other local tests were running concurrently.
+
+  For both formats at 50,331,649 and 67,108,864 bytes, the SDK stopped
+  before uploading. The service rejected local path preparation with
+  LIMIT. No larger transfer is claimed. This checks the size boundary
+  for a particular generated content mix. Vendor files, OS-cold behavior
+  and other operating systems remain separate qualification work.

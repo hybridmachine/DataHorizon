@@ -233,8 +233,14 @@ arrived. Cleanup now requires a verified digest. Two picker tests still
 expected the old Yes button and failed in the first desktop run. Both
 passed after switching to Apply. The focused scale 2 run passed 22 tests.
 
-**Next check** — Exercise large XLSX and ODS packages at the 48 MiB
-transfer boundary with the current service.
+At the [48 MiB packed limit](evidence/interchange-capacity-recheck.txt),
+both Python runtimes verified all 1,674 XLSX and 1,672 ODS inputs after
+import, export and a second import. At one byte over and at 64 MiB the
+SDK refused upload and the local service returned `LIMIT`.
+
+**Next check** — Change sessions during delayed job cleanup. Check that
+pending polls, release retries and late job admission replies stay with
+the original service. A new session could use the same IDs.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

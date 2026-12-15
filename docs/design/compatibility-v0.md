@@ -723,7 +723,11 @@ and hold for that host only; see
 500,000 cells with the generated standard mix; at 1,000,000 cells it qualified
 only for a mix without long text, because DataHorizon's ODS export of the
 standard mix exceeds the 256-MiB expanded limit and is rejected with `LIMIT`.
-ODS at other mixes and sizes, OS-cold opening and other hosts were not measured.
+On December 15 the [packed file checks](evidence/interchange-capacity-recheck.txt)
+also exercised a single column of long text at exactly 48 MiB. Both
+formats kept every input through export and reimport. At 48 MiB plus
+one byte and at 64 MiB the SDK refused upload and the service rejected
+local path preparation. OS-cold opening and other hosts remain unmeasured.
 
 **Clients.** REST with OpenAPI; the SDK's `prepare_spreadsheet_file`,
 `import_staged` and `export_spreadsheet_file`; the CLI's `import-spreadsheet`
