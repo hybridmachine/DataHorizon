@@ -42,7 +42,7 @@ public:
         m_tree->header()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
 
         m_totals=new QLabel(this); m_totals->setObjectName("conversionTotals"); m_totals->setTextFormat(Qt::PlainText);
-        m_totals->setAccessibleName(tr("Conversion totals"));
+        m_totals->setAccessibleName(tr("Conversion totals")); m_totals->setWordWrap(true);
         layout->addWidget(m_tree); layout->addWidget(m_totals);
     }
     static QStringList severities() { return {"unevaluable","omitted","approximated","converted"}; }

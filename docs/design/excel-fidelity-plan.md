@@ -1111,7 +1111,10 @@ and de-duplicated; items already fixed are not listed.
   External network deployments remain outside this preview.
   The December 15 [publication checks](evidence/export-destinations-verification.txt)
   cover the previous copying of special permission bits by `publish_file`.
-- On the desktop, the single-sheet review still shows the text report.
+- On the desktop, [one-sheet review](evidence/selection-import-review.png)
+  and whole-workbook review now share the grouped report and a scrollable
+  Details section. The [selection checks](evidence/selection-import-verification.txt)
+  cover links, notes, rich text and the empty-sheet case.
   The [session tests](evidence/import-session-verification.txt) cover
   lost import replies, failed lookups and incomplete destination checks.
   Two cancel tests remain timing-sensitive.

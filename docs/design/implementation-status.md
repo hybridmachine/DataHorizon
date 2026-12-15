@@ -216,7 +216,13 @@ check the same five files at D3, including two with no stored inputs.
 Receipts count net attachment changes. A service session change dismisses
 the inline review and stops preparation in the old session.
 
-**Next check** — Use the grouped conversion report in single-sheet review.
+The [one-sheet review](evidence/selection-import-review.png) now groups
+conversions just like whole-workbook review. An empty sheet disables
+Apply. Return cancels by default. All 39 focused Qt checks passed at
+both scales, along with both macOS preview smoke modes.
+
+**Next check** — Recompute the capacity limits from the recorded run
+data, including the failed million-cell ODS case with long text.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

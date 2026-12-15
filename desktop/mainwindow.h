@@ -349,6 +349,7 @@ private:
     void prepareImport(QJsonObject request, RestClient::Callback callback, const QString &format = "csv");
     void importSpreadsheetOptions(const QString &path, const QString &format, QJsonObject target);
     void checkReplaceTarget(std::function<void(bool,QString)> done);
+    struct ImportReview;
     struct LargeImport;
     struct LargeExport;
     void finishLargeImport(const std::shared_ptr<LargeImport> &run, const QString &error = {}, std::function<void()> cleaned = {});

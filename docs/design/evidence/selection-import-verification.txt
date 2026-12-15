@@ -55,3 +55,23 @@ Results after the fix
   together. Reconfiguring the service no longer left the window busy.
 
 These are local preview results. Native Windows and Linux checks remain open.
+
+Grouped review
+
+  The old question box hid the report in Details. Both import paths now
+  show severity groups, quantities and expandable source locations. Details
+  holds scrollable plain text. The one-sheet prompt identifies the target
+  and explains Undo. Apply stays disabled on an empty source sheet.
+
+  With the final layout, desktop_tests passed 39 cases at each scale
+  (1 and 2, 34.8 s and 35.0 s). The rebuilt macOS preview passed
+  --smoke-test and --relational-smoke-test.
+
+  oneSheetReviewGroupsConversionsAndDefaultsToCancel showed a single
+  unevaluable INFO at Data!B1 from unsupported.xlsx. Return closed the
+  dialog without a write. Set DATAHORIZON_SELECTION_REVIEW_SCREENSHOT
+  to a PNG path to capture the expanded row (selection-import-review.png).
+  oneSheetReviewBlocksEmptySheetsAndShowsLiteralNames checked both third
+  sheets of fidelity.xlsx and fidelity.ods, literal markup.xlsx sheet names
+  and Escape. Chart, attachment, stale-target, conversion totals, CSV,
+  workbook review and session change coverage also passed.

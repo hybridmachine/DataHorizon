@@ -586,12 +586,17 @@ supported files; unsupported extensions also reject after selection. TSV default
 to Tab while CSV/TXT default to Comma, with the existing encoding/delimiter review.
 XLSX/ODS options choose the formula mode ("Formulas where possible, values
 otherwise" preselected, "Keep every formula", "Values only") and either one
-sheet at the selected cell (the bounded inline path) or All sheets. All sheets
-streams the file to an upload, prepares a stage in a job, and shows a short
-summary (where the sheets go, that the operation clears undo history, that the
-source file is unchanged; the service's scope statements sit under Details) and a
-report grouped by severity (formulas kept but not calculated, left out, approximated,
-converted) with sheets and cell counts before one explicit Apply; the target is
+sheet at the selected cell (the bounded inline path) or All sheets. Both
+reviews show the destination, formula mode and report grouped by severity
+(formulas kept but not calculated, left out, approximated, converted).
+Details opens a scrollable text view of scope and issues. Return defaults
+to Cancel. A one-sheet import shows cell, chart and attachment counts and
+submits a single undoable edit. A sheet with only links or notes can be
+imported. An empty sheet disables Apply.
+
+All sheets streams the file to an upload and prepares a stage in a job.
+Review lists sheets and counts and warns that Apply clears undo history.
+The target is
 "Replace this empty workbook" or "Add as new sheets". Replace requires
 no Undo or Redo history and a [state-checked destination](initial-contracts.md#whole-workbook-import-destination)
 with one empty tab. Apply repeats the stored content check. Closing the

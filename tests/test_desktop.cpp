@@ -3858,18 +3858,78 @@ private slots:
         QFile exported(output); QVERIFY(exported.open(QIODevice::ReadOnly)); QVERIFY(exported.readAll().startsWith("PK"));
     }
     static bool reviewSheet(MainWindow &window,const QByteArray &data,const QString &format,
-                            const std::function<void(QMessageBox *)> &inspect) {
+                            const std::function<void(QDialog *)> &inspect,int sheetIndex=1) {
         QTimer answer; answer.setInterval(10); bool seen=false;
         connect(&answer,&QTimer::timeout,&window,[&]{
-            auto *dialog=window.findChild<QMessageBox *>("spreadsheetImportReview");
+            auto *dialog=window.findChild<QDialog *>("spreadsheetImportReview");
             if(!dialog || !dialog->isVisible()) return;
             answer.stop(); seen=true; inspect(dialog);
             if(dialog->isVisible()) dialog->reject();
         });
-        answer.start(); window.importSpreadsheetBytes(data,format,"mixed");
+        answer.start(); window.importSpreadsheetBytes(data,format,"mixed",sheetIndex);
         QElapsedTimer wait; wait.start();
         while(!seen && wait.elapsed()<10000) QTest::qWait(20);
         return seen;
+    }
+    void oneSheetReviewGroupsConversionsAndDefaultsToCancel() {
+        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("report.dhwb"));
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
+        QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/unsupported.xlsx")); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto before=window.model()->state();
+        QVERIFY(reviewSheet(window,file.readAll(),"xlsx",[](QDialog *dialog){
+            auto *heading=dialog->findChild<QLabel *>("importReviewSummary"); QVERIFY(heading);
+            QCOMPARE(heading->textFormat(),Qt::PlainText); QVERIFY(heading->text().contains("Import 2 stored cells from Data"));
+            QVERIFY(dialog->findChild<QLabel *>("importReviewUndo")->text().contains("undo the import in one step"));
+            QVERIFY(dialog->findChild<QLabel *>("importReviewMode")->text().contains("Formulas where possible"));
+            auto *report=dialog->findChild<ConversionReportView *>("conversionReport"); QVERIFY(report);
+            auto *tree=report->tree(); QVERIFY(tree->isVisible()); QCOMPARE(tree->topLevelItemCount(),1);
+            auto *group=tree->topLevelItem(0); QVERIFY(group->isExpanded());
+            QCOMPARE(group->text(0),QString("Formulas kept but not calculated")); QCOMPARE(group->text(2),QString("1"));
+            QCOMPARE(group->childCount(),1); auto *row=group->child(0);
+            QCOMPARE(row->text(0),QString("Unsupported function")); QCOMPARE(row->text(1),QString("INFO"));
+            QCOMPARE(row->childCount(),1); QCOMPARE(row->child(0)->text(0),QString("Data!B1"));
+            QVERIFY(report->findChild<QLabel *>("conversionTotals")->text().contains("Formulas kept but not calculated 1"));
+            auto *details=dialog->findChild<QPlainTextEdit *>("importReviewScope"); QVERIFY(details);
+            QVERIFY(details->isReadOnly()); QVERIFY(!details->isVisible()); QVERIFY(!details->toPlainText().isEmpty());
+            auto *toggle=dialog->findChild<QToolButton *>("importReviewDetailsToggle"); QVERIFY(toggle);
+            toggle->click(); QVERIFY(details->isVisible()); toggle->click(); QVERIFY(!details->isVisible());
+            auto *cancel=dialog->findChild<QPushButton *>("importCancel"); QVERIFY(cancel); QVERIFY(cancel->isDefault());
+            auto *apply=dialog->findChild<QPushButton *>("importApply"); QVERIFY(apply); QVERIFY(apply->isEnabled());
+            QVERIFY(!apply->autoDefault()); QVERIFY(!apply->isDefault());
+            if(qEnvironmentVariableIsSet("DATAHORIZON_SELECTION_REVIEW_SCREENSHOT")) {
+                row->setExpanded(true);
+                dialog->layout()->activate();
+                QVERIFY(dialog->grab().save(qEnvironmentVariable("DATAHORIZON_SELECTION_REVIEW_SCREENSHOT")));
+            }
+            QTest::keyClick(dialog,Qt::Key_Return);
+            QVERIFY(!dialog->isVisible()); QCOMPARE(dialog->result(),int(QDialog::Rejected));
+        }));
+        QCOMPARE(window.model()->state(),before); QVERIFY(admitted.isEmpty());
+    }
+    void oneSheetReviewBlocksEmptySheetsAndShowsLiteralNames() {
+        QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("empty.dhwb"));
+        QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
+        for(const QString &format:{QString("xlsx"),QString("ods")}) {
+            QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.")+format); QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(reviewSheet(window,file.readAll(),format,[](QDialog *dialog){
+                auto *apply=dialog->findChild<QPushButton *>("importApply"); QVERIFY(apply); QVERIFY(!apply->isEnabled());
+                auto *message=dialog->findChild<QLabel *>("importReviewMessage"); QVERIFY(message); QVERIFY(message->isVisible());
+                QVERIFY(message->text().contains("no cells or attachments"));
+                QVERIFY(dialog->findChild<QLabel *>("importReviewSummary")->text().contains("Empty"));
+                apply->click(); QVERIFY(dialog->isVisible()); dialog->reject();
+            },3));
+        }
+        QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/markup.xlsx")); QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(reviewSheet(window,file.readAll(),"xlsx",[](QDialog *dialog){
+            auto *heading=dialog->findChild<QLabel *>("importReviewSummary"); QVERIFY(heading);
+            QCOMPARE(heading->textFormat(),Qt::PlainText); QVERIFY(heading->text().contains("<b>x<b>"));
+            QVERIFY(dialog->findChild<QPushButton *>("importApply")->isEnabled());
+            QVERIFY(!dialog->findChild<QTreeWidget *>("conversionReportTree")->isVisible());
+            QTest::keyClick(dialog,Qt::Key_Escape); QVERIFY(!dialog->isVisible());
+        }));
+        QVERIFY(admitted.isEmpty());
     }
     void oneSheetImportPreservesAttachments_data() {
         QTest::addColumn<QString>("fixture"); QTest::addColumn<int>("cells"); QTest::addColumn<QString>("expected");
@@ -3899,12 +3959,12 @@ private slots:
         QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/")+fixture); QVERIFY(file.open(QIODevice::ReadOnly));
         const auto data=file.readAll(); const auto format=QFileInfo(fixture).suffix();
         const auto before=model->state();
-        QVERIFY(reviewSheet(window,data,format,[](QMessageBox *dialog){dialog->button(QMessageBox::Cancel)->click();}));
+        QVERIFY(reviewSheet(window,data,format,[](QDialog *dialog){dialog->findChild<QPushButton *>("importCancel")->click();}));
         QCOMPARE(changed.count(),0); QCOMPARE(model->state(),before);
         QCOMPARE(catalog()["items"].toArray().size(),0); QCOMPARE(inputs()["cells"].toArray().size(),0);
         QString prompt;
-        QVERIFY(reviewSheet(window,data,format,[&](QMessageBox *dialog){
-            prompt=dialog->text(); dialog->button(QMessageBox::Yes)->click();
+        QVERIFY(reviewSheet(window,data,format,[&](QDialog *dialog){
+            prompt=dialog->findChild<QLabel *>("importReviewSummary")->text(); dialog->findChild<QPushButton *>("importApply")->click();
         }));
         QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,10000); QVERIFY(changed.first()[0].toBool());
         QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
@@ -3941,10 +4001,10 @@ private slots:
         QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/corpus/hyperlink-comment.xlsx")); QVERIFY(file.open(QIODevice::ReadOnly));
         QSignalSpy changed(&window,&MainWindow::operationFinished);
         QJsonObject concurrent;
-        QVERIFY(reviewSheet(window,file.readAll(),"xlsx",[&](QMessageBox *dialog){
+        QVERIFY(reviewSheet(window,file.readAll(),"xlsx",[&](QDialog *dialog){
             concurrent=syncRequest(client,base+"/operations",{{"action","edit"},{"operation_id","second-writer"},
                 {"expected_state",window.model()->state()},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","retained"}}}}});
-            dialog->button(QMessageBox::Yes)->click();
+            dialog->findChild<QPushButton *>("importApply")->click();
         }));
         QCOMPARE(concurrent["outcome"].toString(),QString("committed"));
         QTRY_COMPARE_WITH_TIMEOUT(changed.count(),1,10000); QVERIFY(!changed.first()[0].toBool());
@@ -3967,7 +4027,7 @@ private slots:
         QFile file(QStringLiteral(DATAHORIZON_FIXTURES "/corpus/attachments.ods")); QVERIFY(file.open(QIODevice::ReadOnly));
         if(duringReview) {
             bool dismissed=false;
-            QVERIFY(reviewSheet(window,file.readAll(),"ods",[&](QMessageBox *dialog){
+            QVERIFY(reviewSheet(window,file.readAll(),"ods",[&](QDialog *dialog){
                 reset(); dismissed=!dialog->isVisible();
             }));
             QVERIFY(dismissed);
@@ -4066,13 +4126,13 @@ private slots:
         bool reviewed=false, resurfaced=false;
         QTimer watch; watch.setInterval(50);
         connect(&watch,&QTimer::timeout,&window,[&]{
-            auto *review=window.findChild<QMessageBox *>("spreadsheetImportReview");
+            auto *review=window.findChild<QDialog *>("spreadsheetImportReview");
             if(!review || !review->isVisible()) return;
             watch.stop();
             QTimer::singleShot(4500,&window,[&]{
                 for(auto *progress:window.findChildren<QProgressDialog *>("xlsxPreparationProgress")) resurfaced=resurfaced || progress->isVisible();
                 reviewed=true;
-                if(auto *open=window.findChild<QMessageBox *>("spreadsheetImportReview")) open->reject();
+                if(auto *open=window.findChild<QDialog *>("spreadsheetImportReview")) open->reject();
             });
         });
         // Run inside an event loop, as the application does: there the finished
@@ -4269,13 +4329,13 @@ private slots:
         QDialog *review=nullptr; QTRY_VERIFY_WITH_TIMEOUT((review=visibleDialog(window,"largeImportReview")),20000);
         QTRY_VERIFY_WITH_TIMEOUT(!progress,5000);
         // The service's scope statements sit in a collapsed Details section.
-        auto *scopeLines=review->findChild<QLabel *>("importReviewScope"); QVERIFY(!scopeLines->isVisibleTo(review));
+        auto *scopeLines=review->findChild<QPlainTextEdit *>("importReviewScope"); QVERIFY(!scopeLines->isVisibleTo(review));
         review->findChild<QToolButton *>("importReviewDetailsToggle")->click(); QVERIFY(scopeLines->isVisibleTo(review));
         QVERIFY(review->findChild<QLabel *>("importReviewSummary")->text().contains("cannot be undone"));
         auto *sheets=review->findChild<QTreeWidget *>("importSheets"); QVERIFY(sheets); QCOMPARE(sheets->topLevelItemCount(),3);
         QCOMPARE(sheets->topLevelItem(0)->text(0),QString("Inputs")); QCOMPARE(sheets->topLevelItem(0)->text(1),QString("48"));
         QVERIFY(review->findChild<ConversionReportView *>("conversionReport"));
-        QVERIFY(!review->findChild<QLabel *>("importReviewScope")->text().isEmpty());
+        QVERIFY(!review->findChild<QPlainTextEdit *>("importReviewScope")->toPlainText().isEmpty());
         // The upload is released once the stage is prepared; the job holds the stage until Apply.
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/uploads/"+upload+"/release").first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
         QCOMPARE(serviceCall(window,"/v1/jobs/"+job,false).first["status"].toString(),QString("completed"));
@@ -5989,7 +6049,7 @@ private slots:
                 QVERIFY2(!status->text().contains("(s)") && !status->text().contains("1 charts"),qPrintable(status->text()));
             } else {
                 // The destination is charts.dhwb; the count names no chart.
-                QVERIFY2(review.startsWith("Import 1 stored cells from ") && !review.contains("chart from"),qPrintable(review));
+                QVERIFY2(review.startsWith("Import 1 stored cell from ") && !review.contains("chart from"),qPrintable(review));
                 QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("Imported 1 cell from"),5000);
                 QVERIFY2(!status->text().contains("chart"),qPrintable(status->text()));
             }
@@ -6370,6 +6430,13 @@ private:
     static void answerNextDialog(QMessageBox::StandardButton button, QString *message=nullptr,QString *details=nullptr) {
         auto *timer=new QTimer(qApp); timer->setInterval(10);
         connect(timer,&QTimer::timeout,timer,[timer,button,message,details]{
+            if(auto *review=QApplication::activeModalWidget(); review && review->objectName()=="spreadsheetImportReview") {
+                if(message) *message=review->findChild<QLabel *>("importReviewSummary")->text();
+                if(details) *details=review->findChild<QPlainTextEdit *>("importReviewScope")->toPlainText();
+                timer->stop(); timer->deleteLater();
+                review->findChild<QPushButton *>(button==QMessageBox::Yes?"importApply":"importCancel")->click();
+                return;
+            }
             if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
                 if(message) *message=box->text();
                 if(details)*details=box->detailedText()+box->informativeText();

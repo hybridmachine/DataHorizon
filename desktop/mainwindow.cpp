@@ -8155,6 +8155,74 @@ QString oneLine(QString text, int length = 80) {
 }
 }
 
+// Both reviews display the same service report. The caller owns the
+// destination, lifetime and Apply behavior (one edit or a staged import).
+struct MainWindow::ImportReview {
+    QLabel *message;
+    QPushButton *apply;
+
+    ImportReview(QDialog *dialog,const QJsonObject &summary,const QString &description,
+                 const QString &formulaMode,QTreeWidget *sheetList=nullptr) {
+        auto *layout=new QVBoxLayout(dialog);
+        auto *heading=new QLabel(description,dialog);
+        heading->setObjectName("importReviewSummary"); heading->setTextFormat(Qt::PlainText); heading->setWordWrap(true);
+        layout->addWidget(heading);
+        if(!sheetList) {
+            auto font=heading->font(); font.setBold(true); heading->setFont(font);
+        }
+        auto *mode=new QLabel(tr("Formula mode: %1").arg(importModeLabel(formulaMode)),dialog);
+        mode->setObjectName("importReviewMode"); mode->setTextFormat(Qt::PlainText); mode->setWordWrap(true);
+        layout->addWidget(mode);
+
+        QStringList lines;
+        for(const auto &line:reportScopeLines(summary)) lines.append(oneLine(line,400));
+        for(const auto &entry:summary["issues"].toArray()) {
+            if(entry.isString()) { lines.append(oneLine(entry.toString(),400)); continue; }
+            const auto issue=entry.toObject();
+            const auto sheet=issue["sheet"].toString();
+            lines.append(oneLine((sheet.isEmpty()?QString():sheet+"!")+issue["cell"].toString()+": "+issue["message"].toString(),400));
+        }
+        auto *details=new QToolButton(dialog); details->setObjectName("importReviewDetailsToggle"); details->setText(tr("Details"));
+        details->setAccessibleName(tr("Show import details")); details->setCheckable(true);
+        details->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); details->setArrowType(Qt::RightArrow); details->setAutoRaise(true);
+        details->setVisible(!lines.isEmpty()); layout->addWidget(details);
+        auto *scope=new QPlainTextEdit(dialog); scope->setObjectName("importReviewScope");
+        scope->setAccessibleName(tr("Import details")); scope->setReadOnly(true); scope->setPlainText(lines.join('\n'));
+        scope->setMaximumHeight(120); scope->hide(); layout->addWidget(scope);
+        connect(details,&QToolButton::toggled,scope,[details,scope](bool shown){
+            scope->setVisible(shown); details->setArrowType(shown?Qt::DownArrow:Qt::RightArrow);
+        });
+
+        if(sheetList) layout->addWidget(sheetList);
+        auto *view=new ConversionReportView(dialog); view->setReport(summary);
+        if(view->tree()->topLevelItemCount()) view->setMinimumHeight(150);
+        layout->addWidget(view,1);
+        message=new QLabel(dialog); message->setObjectName("importReviewMessage");
+        message->setTextFormat(Qt::PlainText); message->setWordWrap(true);
+        message->setAccessibleName(tr("Import problem")); layout->addWidget(message);
+        auto *buttons=new QDialogButtonBox(dialog);
+        apply=buttons->addButton(tr("Apply"),QDialogButtonBox::AcceptRole);
+        apply->setObjectName("importApply"); apply->setAccessibleName(tr("Apply import"));
+        auto *cancel=buttons->addButton(QDialogButtonBox::Cancel); cancel->setObjectName("importCancel");
+        // Return cancels. Apply requires a click or Space on the button.
+        apply->setAutoDefault(false); apply->setDefault(false); cancel->setDefault(true);
+        const bool allowed=summary["can_import"].toBool();
+        apply->setEnabled(allowed);
+        if(allowed && !sheetList) {
+            auto *note=new QLabel(tr("You can undo the import in one step. The source file stays unchanged."),dialog);
+            note->setObjectName("importReviewUndo"); note->setTextFormat(Qt::PlainText); note->setWordWrap(true);
+            layout->addWidget(note);
+        }
+        if(!allowed) message->setText(!sheetList && summary["issues"].toArray().isEmpty()
+            ? tr("This sheet has no cells or attachments to import.")
+            : tr("Import blocked. Review the report and Details. Nothing will be applied."));
+        message->setVisible(!allowed);
+        layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+        cancel->setFocus();
+    }
+};
+
 struct MainWindow::LargeImport {
     QString path, format, mode, target, timezone, dateMode = QStringLiteral("native"), workbook, upload, uploadDigest, job, operation;
     QPointer<QNetworkReply> reply;
@@ -8271,38 +8339,36 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
                          {"row",target["row"]},{"col",target["col"]}};
     if (format == "xlsx" && target.contains("date_mode")) prepBody["date_mode"] = target["date_mode"].toString("native");
     prepareImport(prepBody,
-        [this,target,format,generation=m_client->generation()](QJsonObject preview,QString error) {
+        [this,target,format,mode,generation=m_client->generation()](QJsonObject preview,QString error) {
         if(!error.isEmpty() || !matchesTarget(target) || m_model->projected()) { setBusy(false); issue(error.isEmpty()?"Import target changed; import cancelled.":error); return; }
         if(!preview["cells"].isArray() || (preview.contains("attachments") && !preview["attachments"].isArray())
            || (preview.contains("charts") && !preview["charts"].isArray())) {
             setBusy(false); issue(tr("The service returned an incomplete spreadsheet preview. Nothing was imported.")); return;
         }
-        QStringList report; for(const auto &line:preview["report"].toArray()) report.append(line.toString());
-        for(const auto &entry:preview["issues"].toArray()) { const auto item=entry.toObject(); report.append((item["sheet"].toString().isEmpty()?QString():item["sheet"].toString()+"!")+item["cell"].toString()+": "+item["message"].toString()); }
         const bool allowed=preview["can_import"].toBool();
-        const auto sheetName=preview["sheet"].toString().left(80);
-        auto what=tr("%1 stored cells").arg(preview["stored_cells"].toInt());
-        if(const int charts=int(preview["charts"].toArray().size()); charts>0) what=tr("%1 and %2").arg(what,tr("%n chart(s)",nullptr,charts));
+        const auto sheetName=oneLine(preview["sheet"].toString(),255);
         const auto attachments=preview["attachments"].toArray();
-        if(!attachments.isEmpty()) {
-            const auto count=tr("%n attachment(s)",nullptr,attachments.size());
-            what=preview["cells"].toArray().isEmpty() && preview["charts"].toArray().isEmpty()?count:tr("%1 and %2").arg(what,count);
-        }
-        QMessageBox review(QMessageBox::Question,tr("Review spreadsheet import"),
-            tr("Import %1 from %2 at %3?").arg(what,sheetName,target["name"].toString()),
-            QMessageBox::Yes|QMessageBox::Cancel,this);
-        review.setObjectName("spreadsheetImportReview");
+        QStringList counts;
+        if(const int cells=int(preview["cells"].toArray().size()); cells>0) counts<<tr("%n stored cell(s)",nullptr,cells);
+        if(const int charts=int(preview["charts"].toArray().size()); charts>0) counts<<tr("%n chart(s)",nullptr,charts);
+        if(!attachments.isEmpty()) counts<<tr("%n attachment(s)",nullptr,int(attachments.size()));
+        const auto description=allowed
+            ? tr("Import %1 from %2 at %3?").arg(QLocale().createSeparatedList(counts),sheetName,target["name"].toString())
+            : tr("Cannot import %1 at %2.").arg(sheetName,target["name"].toString());
+        QDialog review(this); review.setObjectName("spreadsheetImportReview");
+        review.setWindowTitle(tr("Review spreadsheet import")); review.setAccessibleName(review.windowTitle());
+        ImportReview controls(&review,preview,description,mode);
+        if(!preview["report_entries"].toArray().isEmpty()) review.resize(740,440);
+        else review.resize(560,review.sizeHint().height());
+        connect(controls.apply,&QPushButton::clicked,&review,&QDialog::accept);
         connect(m_client,&RestClient::configured,&review,&QDialog::reject);
-        review.setOption(QMessageBox::Option::DontUseNativeDialog); review.setTextFormat(Qt::PlainText); review.setDefaultButton(QMessageBox::Cancel);
-        review.setInformativeText(allowed?tr("Review the conversion report in Details before applying. Unsupported features listed there are omitted; the source file is retained."):tr("Import blocked. Details lists unsupported or invalid cells. No cells will be applied."));
-        review.setDetailedText(report.join('\n')); review.button(QMessageBox::Yes)->setEnabled(allowed);
         const auto choice=review.exec();
         if(generation!=m_client->generation()) {
             if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
             issue(tr("The service session changed during review. Nothing was imported.")); return;
         }
         setBusy(false);
-        if(choice!=QMessageBox::Yes || !allowed || !matchesTarget(target) || m_model->projected()) return;
+        if(choice!=QDialog::Accepted || !allowed || !matchesTarget(target) || m_model->projected()) return;
         QJsonObject edit{{"action","edit"},{"label","Import "+format.toUpper()},{"cells",preview["cells"]},
                 {"workbook",target["workbook"]},{"sheet",target["sheet"]},{"expected_state",target["expected_state"]}};
         if(!preview["charts"].toArray().isEmpty()) edit["charts"]=preview["charts"];
@@ -8516,7 +8582,6 @@ void MainWindow::reviewLargeImport(const std::shared_ptr<LargeImport> &run, cons
     dialog->setAccessibleName(tr("Review workbook import")); dialog->setWindowModality(Qt::WindowModal);
     dialog->setProperty("jobId",run->job); dialog->resize(760,620);
     run->review=dialog;
-    auto *layout=new QVBoxLayout(dialog);
     const auto sheets=summary["sheets"].toArray();
     const qint64 cells=qint64(summary["stored_cells"].toDouble());
     const auto sheetCount=tr("%n sheet(s)",nullptr,int(sheets.size()));
@@ -8530,18 +8595,6 @@ void MainWindow::reviewLargeImport(const std::shared_ptr<LargeImport> &run, cons
         : tr("%1 with %2 will be added after this workbook's sheets.").arg(sheetCount,cellCount));
     sentences << tr("The import is one operation that clears this workbook's undo history, so it cannot be undone.");
     sentences << tr("The source file is not changed.");
-    auto *heading=new QLabel(sentences.join(' '),dialog);
-    heading->setObjectName("importReviewSummary"); heading->setTextFormat(Qt::PlainText); heading->setWordWrap(true);
-    layout->addWidget(heading);
-    auto *mode=new QLabel(tr("Formulas: %1").arg(importModeLabel(run->mode)),dialog); mode->setTextFormat(Qt::PlainText); layout->addWidget(mode);
-    QStringList scopeLines; for(const auto &line:reportScopeLines(summary)) scopeLines.append(oneLine(line,400));
-    auto *details=new QToolButton(dialog); details->setObjectName("importReviewDetailsToggle"); details->setText(tr("Details"));
-    details->setAccessibleName(tr("Show import details")); details->setCheckable(true); details->setChecked(false);
-    details->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); details->setArrowType(Qt::RightArrow); details->setAutoRaise(true);
-    details->setVisible(!scopeLines.isEmpty()); layout->addWidget(details);
-    auto *scope=new QLabel(scopeLines.join('\n'),dialog); scope->setObjectName("importReviewScope"); scope->setTextFormat(Qt::PlainText); scope->setWordWrap(true);
-    scope->setVisible(false); layout->addWidget(scope);
-    connect(details,&QToolButton::toggled,scope,[details,scope](bool shown){scope->setVisible(shown);details->setArrowType(shown?Qt::DownArrow:Qt::RightArrow);});
     auto *sheetList=new QTreeWidget(dialog); sheetList->setObjectName("importSheets"); sheetList->setAccessibleName(tr("Sheets to import"));
     sheetList->setHeaderLabels({tr("Sheet"),tr("Stored cells")}); sheetList->setRootIsDecorated(false); sheetList->setUniformRowHeights(true);
     sheetList->setTextElideMode(Qt::ElideMiddle); sheetList->setWordWrap(false); sheetList->setMaximumHeight(110);
@@ -8552,27 +8605,14 @@ void MainWindow::reviewLargeImport(const std::shared_ptr<LargeImport> &run, cons
         auto *item=new QTreeWidgetItem(sheetList,{oneLine(sheet["name"].toString(),255),QString::number(qint64(sheet["stored_cells"].toDouble()))});
         item->setToolTip(0,plainTip(oneLine(sheet["name"].toString(),255)));
     }
-    layout->addWidget(sheetList);
-    auto *view=new ConversionReportView(dialog); view->setReport(summary); view->setMinimumHeight(200); layout->addWidget(view,1);
-    auto *message=new QLabel(dialog); message->setObjectName("importReviewMessage"); message->setTextFormat(Qt::PlainText); message->setWordWrap(true);
-    message->setAccessibleName(tr("Import problem")); run->message=message; layout->addWidget(message);
-    auto *buttons=new QDialogButtonBox(dialog);
-    auto *apply=buttons->addButton(tr("Apply"),QDialogButtonBox::AcceptRole); apply->setObjectName("importApply"); apply->setAccessibleName(tr("Apply import"));
-    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel); cancel->setObjectName("importCancel");
-    // Return activates Cancel; Apply needs an explicit click or Space on it.
-    apply->setAutoDefault(false); apply->setDefault(false); cancel->setDefault(true);
-    run->apply=apply; layout->addWidget(buttons);
-    const bool allowed=summary["can_import"].toBool();
-    apply->setEnabled(allowed);
-    if(!allowed) message->setText(tr("Import blocked: the report lists content that cannot be imported. No cells will be applied."));
-    message->setVisible(!allowed);
-    connect(apply,&QPushButton::clicked,this,[this,run]{applyLargeImport(run);});
-    connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+    ImportReview controls(dialog,summary,sentences.join(' '),run->mode,sheetList);
+    run->apply=controls.apply;
+    run->message=controls.message;
+    connect(controls.apply,&QPushButton::clicked,this,[this,run]{applyLargeImport(run);});
     connect(dialog,&QDialog::rejected,this,[this,run]{
         if(run->finished || !run->operation.isEmpty()) return;
         finishLargeImport(run);
     });
-    cancel->setFocus();
     dialog->open();
 }
 

@@ -9,7 +9,7 @@ Choose **File → Import…**. DataHorizon picks the format from the file extens
 ### Excel (`.xlsx`) and OpenDocument (`.ods`)
 
 1. **Choose which sheets to import:**
-   - **One sheet at the selected cell** imports one sheet into the active sheet, starting at the selected cell.
+   - **One sheet at the selected cell** places the source sheet's A1 at the selected cell. Check the destination and the counts of cells, charts and attachments. Links and notes can come from otherwise blank cells. One **Undo** reverses the import.
    - **All sheets** prepares the whole file in the background. Choose **Replace this empty workbook** or **Add as new sheets**. Replace requires a single blank sheet with no saved settings, workbook objects, or Undo or Redo history. Even a tab color or a cell far outside the visible grid can block replacement. Choose Add to keep your existing sheets.
 2. **Choose how to import formulas:**
    - **Formulas where possible, values otherwise** (`mixed`): keeps every formula DataHorizon can calculate (any of the {{count:functions}} implemented functions) and uses the value Excel last calculated for the rest. This is the default in the desktop app and the CLI.
@@ -18,11 +18,11 @@ Choose **File → Import…**. DataHorizon picks the format from the file extens
 3. **Choose how to import Excel serial dates** (XLSX only):
    - **Convert date-formatted serials to native dates** (`native`, the default): date- and time-formatted serial numbers become DataHorizon `date`, `time`, and `datetime` values. Both the `1900` and `1904` Excel date systems are handled. Elapsed durations such as `[h]:mm:ss` stay numeric.
    - **Keep numeric serials (display with format code)** (`serial`): keeps the serial numbers and their number formats.
-4. **Review the Conversion Report.** It groups entries by severity (formulas kept but not calculated, left out, approximated, converted) with sheet names, cell counts, and the first affected cell. Click **Apply import** to import, or cancel to discard the prepared import without touching the workbook.
-
-### CSV, TSV, and TXT
+4. **Review the Conversion Report.** Expand an entry to see examples of affected sheets or cells. The groups show formulas kept but not calculated, items left out, approximations and conversions. Open **Details** for the conversion rules. Choose **Apply** to import or **Cancel** to leave your workbook unchanged. Importing all sheets clears Undo history.
 
 ![Workbook Import Review dialog showing sheet summary, scope, and Conversion Report before Apply](@root/assets/img/import-review.png)
+
+### CSV, TSV, and TXT
 
 - **Encoding and delimiter:** Choose **UTF-8 (BOM accepted)**, **UTF-16 (BOM required)**, **Windows-1252**, or **Latin-1**, and a **Comma**, **Semicolon**, **Tab** (the default for `.tsv`), or **Pipe** delimiter. Bytes that are invalid for the chosen encoding stop the preview instead of being replaced.
 
