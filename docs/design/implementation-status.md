@@ -157,9 +157,16 @@ covers shutdown, recovery and post-commit failures. Python 3.14 ran
 205 tests with six skips and Python 3.12 ran 145 with 14 skips.
 Qt passed 23 tests at each of two offscreen scales.
 
-**Next check** — Preserve active downloads through job release,
-cancellation and expiry. A local probe lost the export in all three
-cases, including while the first download remained readable.
+[Active downloads and uploads](initial-contracts.md#active-file-transfers)
+now survive sweeps. Release and cancellation refuse a busy export.
+Shutdown interrupts stalled transfers and drains file handles before
+cleanup. The loopback CLI and SDK shared an open workbook over five
+exports, and the CLI cancelled a staged SDK write by operation ID.
+Python 3.12 ran 127 checks with one skip.
+
+**Next check** — Bind preparation to the upload receipt. A reused
+upload ID changed a queued review from 49 cells to a different 100
+cells before the worker opened the file.
 
 ## M3 XLSX formula transfer, December 15, 2026
 

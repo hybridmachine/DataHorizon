@@ -108,7 +108,7 @@ class Staging:
         if self._owned:
             os.chmod(self.root, 0o700)
         self._created = set()
-        self._pinned = set()
+        self._pinned = {}
         self._closed = False
 
     def _file(self, kind, identifier):
@@ -150,20 +150,21 @@ class Staging:
             self._touch(path)
 
     @contextmanager
-    def pin(self, kind, identifier):
-        """Keep a job's file out of sweeps and its mtime stable while the job owns it."""
+    def pin(self, kind, identifier, *, create=False):
+        """Exclude a file from sweeps through the last concurrent use."""
         with self._lock:
-            path = self.path(kind, identifier)
-            require(path not in self._pinned, "JOB_CONFLICT", "Staging entry is in use", 409)
-            self._pinned.add(path)
+            path = self.new(kind, identifier) if create else self.path(kind, identifier)
+            self._pinned[path] = self._pinned.get(path, 0)+1
         try:
             yield path
         finally:
             with self._lock:
-                self._pinned.remove(path)
+                self._pinned[path] -= 1
+                if not self._pinned[path]: del self._pinned[path]
 
     def _touch(self, path):
-        if path in self._pinned: return
+        # Only Apply uses mtime to detect a replacement before cleanup.
+        if path.suffix == SUFFIXES["stage"] and path in self._pinned: return
         try: os.utime(path)
         except FileNotFoundError: pass
 

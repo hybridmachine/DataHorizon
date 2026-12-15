@@ -1098,9 +1098,12 @@ and de-duplicated; items already fixed are not listed.
   float text (`42` as `42.0`) and ODS formula text is rewritten. A large export
   gives no date display to an unformatted formula with a temporal result
   (reported as approximated).
-- Windows has not been exercised: releasing during a download, shutdown during a
-  copy and sweeping an open file may fail there. The CLI has not been run
-  against a long-lived remote service. The December 15 [publication checks](evidence/export-destinations-verification.txt)
+- Windows transfer and copy behavior remains unverified. The December 15
+  [transfer checks](evidence/import-stage-lifetime-verification.txt) cover
+  release, expiry and blocked peers on macOS. Separate CLI processes and
+  an SDK client shared one persistent authenticated loopback service.
+  External network deployments remain outside this preview.
+  The December 15 [publication checks](evidence/export-destinations-verification.txt)
   cover the previous copying of special permission bits by `publish_file`.
 - Desktop: the single-sheet review still shows the text report; there are no tests for a
   session change mid-import or a failed replace-target probe; two cancel tests

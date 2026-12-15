@@ -580,7 +580,8 @@ def openapi():
             f"to a private snapshot, then writes every sheet into a private staging file cell by cell: at most {LARGE_CELLS:,} cells, {LARGE_SHEETS} sheets, "
             f"{LARGE_EXPANDED//(1024*1024)} MiB uncompressed and 1,024 distinct styles, within {EXPORT_JOB_SECONDS} seconds, without holding the workbook while it writes. "
             "Strings are written inline. Exceeding a limit, or text over Excel's 32,767-character cell limit, fails the job with LIMIT and deletes the partial file; "
-            "cancelling deletes it too. The job holds the file: releasing or cancelling the job, or its five-minute expiry after the last download, deletes it. "
+            "cancelling deletes it too. An active download blocks cancellation and release (JOB_CONFLICT). "
+            "After the last download closes, cancellation, release or five minutes of inactivity deletes the file. "
             "A retry with the same job_id and inputs from the same workbook returns the existing job; any other reuse is JOB_CONFLICT. "
             "At most four exports are stored at once (JOB_LIMIT), and one preparation or export job runs at a time (JOB_BUSY)."),
         "example":{"job_id":"example-xlsx-export","mode":"formulas"}}
@@ -854,7 +855,8 @@ def openapi():
         if response:operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/'+response}}}
         if path in ('/v1/jobs/{job}/cancel', '/v1/jobs/{job}/release'):
             operation['responses']['409']['description']=(
-                "STAGE_IN_USE during Apply. Use the workbook operation cancellation route and inspect the receipt."
+                "STAGE_IN_USE during Apply. Use the workbook operation cancellation route and inspect the receipt. "
+                "JOB_CONFLICT while a download is active. Retry after the last download closes."
                 + (" JOB_RUNNING while preparation is running." if path.endswith('/release') else ""))
         if path.startswith('/v1/exports/') and method=='post':
             operation['description']="Deletes the export file and forgets its completed job. JOB_NOT_FOUND unless the export job has completed; JOB_CONFLICT while a download of it is in progress."
@@ -946,8 +948,7 @@ class Service(ThreadingHTTPServer):
         # Uploads, import stages and exports; a supplied root lets tests inspect staged files.
         self.staging = Staging(staging_root)
         self._uploads, self._upload_lock = set(), threading.Lock()
-        # In-progress downloads per export id. Lock order: jobs.lock, the upload lock, the download lock, the staging lock.
-        self._downloads, self._download_lock = {}, threading.Lock()
+        self._transfers = set()
         super().__init__(("127.0.0.1", port), RequestHandler)
 
     def process_request(self, request, client_address):
@@ -1010,6 +1011,7 @@ class Service(ThreadingHTTPServer):
         with self.registry_lock:
             self._stop_event.set()
             operations = list(self.active_operations.values())
+            transfers = list(self._transfers)
             workers = [entry["thread"] for entry in self._structure_workers.values()]
             books = set(self.workbooks.values())
             for book in books:
@@ -1019,13 +1021,18 @@ class Service(ThreadingHTTPServer):
                 book.worker.notify_progress()
         for event in operations:
             event.set()
+        # An idle peer can block a body read or a socket write for minutes.
+        # Wake only the binary transfers, leaving mutation replies deliverable.
+        for connection in transfers:
+            try: connection.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
         for worker in workers:
             worker.join()
         self.jobs.close()
         # Neither unpublished opens nor read-only recovery inspections appear
         # in workbooks. Their daemon handlers must release resources first.
         with self._inflight_cond:
-            self._inflight_cond.wait_for(lambda: not self._reserved_handles and not self._inspections)
+            self._inflight_cond.wait_for(lambda: not self._reserved_handles and not self._inspections and not self._transfers)
         self.staging.close()
         for book in books:
             with self._path_access(book.path):
@@ -1164,20 +1171,34 @@ class Service(ThreadingHTTPServer):
                             self._inflight_cond.notify_all()
 
     @contextmanager
-    def upload_slot(self, identifier):
-        """Reserve an in-progress upload and its staging file; release the file unless the body completes."""
-        with self._upload_lock:
-            require(len(self._uploads)<MAX_UPLOADS,"UPLOAD_BUSY",f"At most {MAX_UPLOADS} uploads can be in progress; retry when one finishes",409)
-            target=self.staging.new("upload",identifier)
-            self._uploads.add(identifier)
+    def transfer(self, connection):
+        with self._inflight_cond:
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            self._transfers.add(connection)
         try:
-            yield target
-        except BaseException:
-            self.staging.release("upload",identifier)
-            raise
+            yield
         finally:
+            with self._inflight_cond:
+                self._transfers.remove(connection)
+                self._inflight_cond.notify_all()
+
+    @contextmanager
+    def upload_slot(self, identifier):
+        """Reserve an in-progress upload and its staging file. Delete partial files on failure."""
+        with ExitStack() as held:
             with self._upload_lock:
-                self._uploads.discard(identifier)
+                require(len(self._uploads)<MAX_UPLOADS,"UPLOAD_BUSY",f"At most {MAX_UPLOADS} uploads can be in progress; retry when one finishes",409)
+                require(identifier not in self._uploads, "JOB_CONFLICT", "The upload is still in progress", 409)
+                target = held.enter_context(self.staging.pin("upload", identifier, create=True))
+                self._uploads.add(identifier)
+            try:
+                yield target
+            except BaseException:
+                self.staging.release("upload", identifier)
+                raise
+            finally:
+                with self._upload_lock:
+                    self._uploads.discard(identifier)
 
     def _release_upload(self, identifier):
         with self._upload_lock:
@@ -1389,35 +1410,19 @@ class Service(ThreadingHTTPServer):
         """Reserve one of MAX_DOWNLOADS in-progress downloads of a completed export; yield its open file, its size and
         (content type, file name) for the format the job wrote. The export's retention restarts."""
         require(isinstance(identifier,str) and IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
-        with self.jobs.lock:
-            result = self.jobs.retain(identifier,tuple(DOWNLOADS))
-            served = DOWNLOADS[self.jobs.entries[identifier]["kind"]]
-            with self._download_lock:
-                require(sum(self._downloads.values())<MAX_DOWNLOADS,"DOWNLOAD_BUSY",
-                        f"At most {MAX_DOWNLOADS} downloads can be in progress; retry when one finishes",409)
-                path = self.staging.path("export",identifier)
-                file = open(os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0)),"rb")
-                try:
+        with self.jobs.downloading(identifier, tuple(DOWNLOADS), MAX_DOWNLOADS) as (result, kind):
+            with self.staging.pin("export", identifier) as path:
+                descriptor = os.open(path, os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0))
+                with open(descriptor, "rb") as file:
                     size = os.fstat(file.fileno()).st_size
-                    require(size==result["bytes"],"STORAGE_ERROR","The export file no longer matches its job; release it and export again",409)
-                except BaseException:
-                    file.close()
-                    raise
-                self._downloads[identifier] = self._downloads.get(identifier,0)+1
-        try:
-            yield file,size,served
-        finally:
-            file.close()
-            with self._download_lock:
-                remaining = self._downloads.pop(identifier)-1
-                if remaining: self._downloads[identifier] = remaining
+                    require(size == result["bytes"], "STORAGE_ERROR",
+                            "The export file no longer matches its job. Release it and export again.", 409)
+                    yield file, size, DOWNLOADS[kind]
 
     def _release_export(self, identifier):
         require(IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
         with self.jobs.lock:
             self.jobs.retain(identifier,tuple(DOWNLOADS))
-            with self._download_lock:
-                require(identifier not in self._downloads,"JOB_CONFLICT","A download of this export is in progress; retry when it finishes",409)
             # The job is forgotten without its discard callback, which this release replaces.
             self.jobs.consume(identifier)
             self.staging.release("export",identifier)
@@ -2215,9 +2220,12 @@ class RequestHandler(BaseHTTPRequestHandler):
             require(hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token),
                     "UNAUTHORIZED", "A valid local bearer token is required", 401)
             if self.command == "PUT":
-                return self.respond(200, self.receive_upload(path))
+                with self.server.transfer(self.connection):
+                    receipt = self.receive_upload(path)
+                return self.respond(200, receipt)
             if self.command == "GET" and path.startswith("/v1/exports/"):
-                return self.send_export(path)
+                with self.server.transfer(self.connection):
+                    return self.send_export(path)
             body = {}
             if self.command == "POST":
                 length = int(self.headers.get("Content-Length", "0"))

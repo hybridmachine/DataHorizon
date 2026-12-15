@@ -211,6 +211,36 @@ class UploadTests(unittest.TestCase):
             wait_idle(server)
             self.assertEqual(upload(server, 'third', b'data')[0], 200)
 
+    def test_incomplete_upload_cannot_be_swept_or_replaced(self):
+        with running() as (server, _), socket.create_connection(server.server_address) as peer:
+            peer.sendall(headers_only(server, 'held', 8)+b'1234')
+            for _ in range(200):
+                if staged(server): break
+                time.sleep(.01)
+            self.assertTrue(staged(server))
+            with patch.object(server.staging, 'retention', -1):
+                self.assertEqual(server.staging.sweep(), 0)
+                self.assertEqual(upload(server, 'held', b'other')[0], 409)
+            peer.sendall(b'5678')
+            self.assertEqual(raw_response(peer)[0], 200)
+            self.assertEqual(server.staging.path('upload', 'held').read_bytes(), b'12345678')
+            self.assertEqual(release(server, 'held')[0], 200)
+
+    def test_shutdown_wakes_the_upload_reader_before_removing_staging(self):
+        with running() as (server, _), socket.create_connection(server.server_address) as peer:
+            peer.sendall(headers_only(server, 'held', 8)+b'1234')
+            for _ in range(200):
+                if staged(server): break
+                time.sleep(.01)
+            self.assertTrue(staged(server))
+            server.shutdown()
+            started = time.monotonic()
+            server.server_close()
+            self.assertLess(time.monotonic()-started, 3)
+            self.assertFalse(server._uploads)
+            self.assertFalse(server.staging.root.exists())
+            wait_idle(server)
+
     def test_put_elsewhere_is_a_json_not_found(self):
         with running() as (server, _):
             for path in ('/v1/capabilities', '/v1/uploads', '/v1/uploads/a/release', '/docs'):

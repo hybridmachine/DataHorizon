@@ -357,7 +357,7 @@ class LargeExportTests(unittest.TestCase):
         peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
         peer.close()
         self.wait_idle()
-        self.assertEqual(self.service._downloads, {})
+        self.assertEqual(self.service.jobs.downloads, {})
         open_handles = []
         for name in os.listdir('/dev/fd') if os.path.isdir('/dev/fd') else ():
             try: info = os.fstat(int(name))
@@ -423,6 +423,77 @@ class LargeExportTests(unittest.TestCase):
         with self.service.jobs.lock:
             self.assertLess(time.monotonic()-self.service.jobs.entries['export']['finished'], 100)
 
+    def test_each_download_protects_the_job_and_file_until_the_last_close(self):
+        result = self.export()
+        with self.service.download_slot('export') as (first, _, _):
+            with self.service.download_slot('export') as (second, _, _):
+                for action in ('cancel', 'release'):
+                    status, error = self.request('POST', '/v1/jobs/export/'+action)
+                    self.assertEqual((status, error.get('code')), (409, 'JOB_CONFLICT'))
+                with patch.object(self.service.staging, 'retention', -1):
+                    self.assertEqual(self.service.staging.sweep(), 0)
+                self.assertEqual(hashlib.sha256(second.read()).hexdigest(), result['sha256'])
+            self.assertTrue(second.closed)
+            with self.service.jobs.lock:
+                self.service.jobs.entries['export']['finished'] -= 3600
+            self.assertEqual(self.call('/v1/jobs/export', method='GET')['result'], result)
+            for path in ('/v1/jobs/export/release', '/v1/exports/export/release'):
+                status, error = self.request('POST', path)
+                self.assertEqual((status, error.get('code')), (409, 'JOB_CONFLICT'))
+            self.assertEqual(hashlib.sha256(first.read()).hexdigest(), result['sha256'])
+        self.assertTrue(first.closed)
+        self.assertEqual(hashlib.sha256(self.downloaded('export')).hexdigest(), result['sha256'])
+        self.assertTrue(self.call('/v1/jobs/export/release')['released'])
+        self.assertFalse(self.export_file('export').exists())
+
+    def test_expiry_and_sweep_skip_only_the_open_export(self):
+        self.export('kept')
+        self.export('old')
+        with self.service.download_slot('kept'):
+            with self.service.jobs.lock:
+                for name in ('kept', 'old'):
+                    self.service.jobs.entries[name]['finished'] -= 3600
+            self.assertEqual(self.request('GET', '/v1/jobs/old')[0], 404)
+            self.assertFalse(self.export_file('old').exists())
+            self.assertTrue(self.export_file('kept').is_file())
+            with patch.object(self.service.staging, 'retention', -1):
+                self.assertEqual(self.service.staging.sweep(), 0)
+        self.assertEqual(self.request('GET', '/v1/jobs/kept')[0], 200)
+        self.assertTrue(self.call('/v1/exports/kept/release')['released'])
+
+    def test_failed_download_admission_returns_job_and_file_to_cleanup(self):
+        self.export()
+        self.export_file('export').write_bytes(b'broken')
+        status, _, error = self.download('export')
+        self.assertEqual((status, error['code']), (409, 'STORAGE_ERROR'))
+        self.assertFalse(self.service.jobs.downloads)
+        self.assertTrue(self.call('/v1/jobs/export/release')['released'])
+        self.assertFalse(self.export_file('export').exists())
+        for action in ('cancel', 'release'):
+            operation = openapi()['paths']['/v1/jobs/{job}/'+action]['post']
+            self.assertIn('JOB_CONFLICT', operation['responses']['409']['description'])
+
+    def test_shutdown_interrupts_a_blocked_download_before_staging_close(self):
+        self.export()
+        # A sparse file exceeds socket buffers without generating a huge workbook.
+        size = 32*1024*1024
+        with self.export_file('export').open('r+b') as file: file.truncate(size)
+        with self.service.jobs.lock:
+            self.service.jobs.entries['export']['result']['bytes'] = size
+        with socket.socket() as peer:
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            peer.settimeout(5)
+            peer.connect(self.service.server_address)
+            peer.sendall(f'GET /v1/exports/export HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {self.service.token}\r\n\r\n'.encode())
+            self.assertTrue(peer.recv(1024).startswith(b'HTTP/1.0 200'))
+            self.service.shutdown()
+            started = time.monotonic()
+            self.service.server_close()
+            self.assertLess(time.monotonic()-started, 3)
+            self.assertFalse(self.service.staging.root.exists())
+            self.assertFalse(self.service.jobs.downloads)
+            self.wait_idle()
+
     def test_import_job_ids_are_not_downloads(self):
         status, _ = self.request('PUT', '/v1/uploads/imported', b'not a zip', 'application/octet-stream')
         self.assertEqual(status, 200)
@@ -453,7 +524,7 @@ class LargeExportTests(unittest.TestCase):
             self.assertEqual((status, error['code']), (409, 'DOWNLOAD_BUSY'))
             status, error = self.request('POST', '/v1/exports/export/release')
             self.assertEqual((status, error['code']), (409, 'JOB_CONFLICT'))
-        self.assertEqual(self.service._downloads, {})
+        self.assertEqual(self.service.jobs.downloads, {})
         self.assertEqual(self.download('export')[0], 200)
 
     def test_values_and_mixed_modes_and_bad_requests_are_refused(self):

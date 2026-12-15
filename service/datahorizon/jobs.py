@@ -21,6 +21,7 @@ class PreparationJobs:
         self.lock = threading.RLock()
         self._idle = threading.Condition(self.lock)
         self._applying = set()
+        self.downloads = {}
         self.entries = {}
         self.capacity, self.seconds, self.retention = capacity, seconds, retention
         self.stopping = False
@@ -67,7 +68,7 @@ class PreparationJobs:
     def _expire(self):
         """Drop finished entries past retention; return them for discarding outside the lock."""
         now = time.monotonic()
-        expired = [key for key,entry in self.entries.items() if key not in self._applying
+        expired = [key for key,entry in self.entries.items() if key not in self._applying and key not in self.downloads
                    and entry["finished"] is not None and now-entry["finished"] >= self.retention]
         return [self.entries.pop(key) for key in expired]
 
@@ -160,15 +161,40 @@ class PreparationJobs:
     def _check_available(self, job_id):
         require(job_id not in self._applying, "STAGE_IN_USE",
                 "This import is being applied. To request cancellation use the workbook operation ID.", 409)
+        self._check_downloads(job_id)
+
+    def _check_downloads(self, job_id):
+        require(job_id not in self.downloads, "JOB_CONFLICT",
+                "A download of this export is in progress. Retry when it finishes.", 409)
+
+    @contextmanager
+    def downloading(self, job_id, kinds, limit):
+        """Share the completed export between readers, renewing retention at the last close."""
+        with self.lock:
+            require(not self.stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            result = self.retain(job_id, kinds)
+            require(sum(self.downloads.values()) < limit, "DOWNLOAD_BUSY",
+                    f"At most {limit} downloads can be in progress. Retry when one finishes.", 409)
+            entry = self.entries[job_id]
+            self.downloads[job_id] = self.downloads.get(job_id, 0)+1
+        try:
+            yield result, entry["kind"]
+        finally:
+            with self._idle:
+                self.downloads[job_id] -= 1
+                if not self.downloads[job_id]:
+                    del self.downloads[job_id]
+                    entry["finished"] = time.monotonic()
+                    self._idle.notify_all()
 
     @contextmanager
     def applying(self, job_id):
         """Reserve one completed workbook review until Apply consumes it or returns it for retry."""
         with self.lock:
             require(not self.stopping, "SERVICE_STOPPING", "Service is stopping", 503)
-            self._check_available(job_id)
             result = self.retain(job_id, ("xlsx", "ods"))
             require(result.get("stage_id") == job_id, "JOB_NOT_FOUND", "No import stage has that ID", 404)
+            self._check_available(job_id)
             entry = self.entries[job_id]
             self._applying.add(job_id)
         try:
@@ -187,6 +213,7 @@ class PreparationJobs:
         with self.lock:
             entry = self.entries.get(job_id)
             if entry is None or entry["status"] != "completed": return False
+            self._check_downloads(job_id)
             self.entries.pop(job_id).pop("on_discard", None)
             return True
 
@@ -201,7 +228,7 @@ class PreparationJobs:
         for entry in entries:
             entry["worker"].join(timeout=min(max(entry["deadline"]-time.monotonic(), 0)+1, self.CLOSE_WAIT))
         with self._idle:
-            self._idle.wait_for(lambda: not self._applying)
+            self._idle.wait_for(lambda: not self._applying and not self.downloads)
             self.entries.clear()
         # A worker still running discards its own storage when it stops.
         self._discard(*(entry for entry in entries if not entry["worker"].is_alive()))

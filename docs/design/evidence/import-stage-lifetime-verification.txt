@@ -43,3 +43,35 @@ expiry returned 404, job release returned 200, cancellation returned
 cases the existing descriptor still read every byte on macOS, but
 the next download returned 404. Check both release routes, multiple
 readers and shutdown while a socket is blocked.
+
+Active transfer verification, base cc99a33
+
+All five initial tests failed. Two readers lost their export to job
+cancellation or expiry. An incomplete upload could be swept. Service
+close returned with both a blocked upload and a blocked download still
+owning their files. The download test uses a sparse 32 MiB file and a
+peer with a 4 KiB receive buffer. The upload sends half its body.
+
+After the change the expiry poll returned 200 completed, release and
+cancellation both returned 409 JOB_CONFLICT, and a forced sweep removed
+zero files. Each open file yielded all bytes and all four repeat
+downloads returned 200. The two-reader test checks both SHA-256 digests,
+both release routes and the five-minute renewal on last close. An
+incorrect file size fails admission and returns the download slot.
+Both shutdown tests completed inside three seconds.
+
+Python 3.14 passed eight targeted transfer and replay checks. Python
+3.12 ran 127 tests in 36.753 s with one skip across large export,
+upload, HTTP limits, attached interchange, stage import, ODS service,
+jobs, shutdown and SDK and CLI interchange. Both attached tests also
+passed on 3.14. They used one authenticated loopback service, one
+retained SDK handle and separate CLI processes. Five exports alternated
+XLSX and ODS, verifying every hash, state and 49-cell reimport review.
+Another process cancelled an SDK Apply and retrieved its durable
+rollback receipt. Retrying with a fresh operation ID committed 49 cells.
+
+Follow-up probe. A preparation was paused between accepting upload
+"same" and opening its package. Releasing the upload and sending
+another XLSX under the same name made the job return a review for
+Big with 100 cells instead of the original three sheets and 49 cells.
+This requires checking the upload receipt through preparation.

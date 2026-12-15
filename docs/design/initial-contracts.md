@@ -386,6 +386,24 @@ cleanup error is logged separately from the transaction result. A
 post-commit calculation failure still requires receipt lookup. Cooperative
 cancellation cannot bound delays in the filesystem.
 
+### Active file transfers
+
+The service reserves an upload from file creation through the final
+write. A sweep cannot remove a partial upload. The upload ID remains
+unavailable to release and preparation while the body arrives.
+
+Up to two downloads can read one or more completed exports. A reader
+holds the job and file until its descriptor closes. During a download
+both release routes and job cancellation return HTTP 409 `JOB_CONFLICT`.
+After the last reader leaves, the export has another five minutes of
+retention. A failed or interrupted download frees its slot. Clients can
+check the job's size and SHA-256 when they retry.
+
+Service shutdown interrupts binary transfer sockets and waits for
+handlers to release their files before removing the staging directory.
+Cancellation and receipt delivery for workbook operations use separate
+requests.
+
 ### Managed export destinations
 
 The desktop, managed CLI and workbook SDK check the destination against
