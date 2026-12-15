@@ -475,6 +475,9 @@ class ServiceStageImportTests(unittest.TestCase):
         with self.assertRaises(APIError) as raised:
             self.call(f'/v1/workbooks/{self.book}/operations', {**request, 'target': 'add_sheets'})
         self.assertEqual(raised.exception.body['code'], 'OPERATION_ID_REUSED')
+        self.assertEqual(raised.exception.body['outcome'], 'unknown')
+        self.assertEqual(raised.exception.body['operation_id'], 'apply-once')
+        self.assertEqual(self.call(f'/v1/workbooks/{self.book}/operations/apply-once', method='GET'), first)
 
     def replay_after_reusing_the_stage_id(self, hold_preparation):
         """Apply X from stage S, prepare a new workbook under job id S, then retry X after a lost response."""

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from datahorizon import cli as cli_module
-from datahorizon.client import APIError, Client, IntegrityError, LocalService
+from datahorizon.client import APIError, Client, IntegrityError, LocalService, UnknownOutcome
 from datahorizon.engine import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -76,6 +76,27 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(strip(after), strip(before))
             self.assertEqual([sheet['name'] for sheet in after], FIDELITY_SHEETS)
             self.assertFalse([name for name in os.listdir(self.temp) if name.startswith('.datahorizon-')])
+
+    def test_reused_import_id_requires_lookup_and_keeps_the_unapplied_stage(self):
+        with LocalService() as client, client.open(self.temp/'reuse.dhwb', create=True) as book:
+            original = book.apply('edit', operation_id='original', cells=[{'row': 1, 'col': 1, 'source': 'kept'}])
+            summary = client.prepare_spreadsheet_file(FIXTURES/'fidelity.xlsx')
+            with self.assertRaises(UnknownOutcome) as conflict:
+                book.import_staged(summary, target='add_sheets', operation_id='original')
+            self.assertEqual(conflict.exception.operation_id, 'original')
+            self.assertEqual(conflict.exception.__cause__.body['code'], 'OPERATION_ID_REUSED')
+            self.assertEqual(book.pending_operation, 'original')
+            with self.assertRaises(UnknownOutcome):
+                book.import_staged(summary, target='add_sheets', operation_id='new')
+            self.assertEqual(book.outcome('original'), original)
+            self.assertIsNone(book.pending_operation)
+            self.assertEqual(book.state, original['state'])
+            self.assertEqual([s['name'] for s in book.info['sheets']], ['Sheet1'])
+            self.assertEqual(book.read()['cells'][0]['source'], 'kept')
+            receipt = book.import_staged(summary, target='add_sheets', operation_id='new')
+            self.assertEqual(receipt['imported']['cells'], 49)
+            self.assertEqual(book.outcome('original'), original)
+            self.assertEqual(book.outcome('new'), receipt)
 
     def test_local_path_sends_source_path_and_uploads_nothing(self):
         with LocalService() as client, client.open(self.temp/'local.dhwb', create=True) as book:

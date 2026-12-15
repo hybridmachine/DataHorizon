@@ -1098,8 +1098,11 @@ and de-duplicated; items already fixed are not listed.
   The writer lock can be held up to 300 s while a stage loads. The December 15
   [Apply changes](initial-contracts.md#staged-import-lifetime) require a
   completed job, protect the stage during use and preserve the receipt on a
-  failed service commit notification. Admission refusals other than `READ_ONLY` (for
-  example `OPERATION_ID_REUSED`) are still reported with an unknown outcome.
+  failed service commit notification. A reused operation ID with different
+  arguments requires lookup of the original receipt under the
+  [admission contract](initial-contracts.md#persistence-and-outcomes).
+  The SDK blocks another Apply until lookup and refresh succeed. The
+  conflicting request leaves the new stage available for a fresh ID.
 - Interchange round trips are not lexically exact: numbers can come back as
   float text (`42` as `42.0`) and ODS formula text is rewritten. A large export
   gives no date display to an unformatted formula with a temporal result

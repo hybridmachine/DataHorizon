@@ -228,6 +228,13 @@ returns a receipt with `imported: {sheets, cells}`. A failed preparation raises
 `JOB_NOT_FOUND`; nothing was applied), so release an unused summary with
 `client.discard_job(summary['stage_id'])`.
 
+Use a fresh operation ID for a different import. If you reuse the ID
+of a previous edit, the SDK raises `UnknownOutcome` and pauses writes.
+Look up `book.outcome(error.operation_id)` to recover the original receipt.
+Check the refreshed workbook and the reviewed stage before applying it
+with a new ID. A committed receipt from the earlier edit only confirms
+that edit.
+
 Apply within five minutes of preparation. An active Apply holds the
 review until it finishes. A competing Apply or REST job release returns
 `STAGE_IN_USE`. The SDK's best-effort `discard_job` ignores this refusal.
