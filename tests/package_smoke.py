@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify a relocated installation from a neutral directory, without developer overrides."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -29,14 +30,60 @@ def smoke(prefix):
         if result.returncode: raise RuntimeError(f"Relocated installed application failed ({result.returncode}): {result.stdout} {result.stderr}")
         python=str(relocated/'DataHorizon.app/Contents/Resources/runtime/bin/python3') if bundled else sys.executable
         api=subprocess.run([python,'-I','-B',str(Path(__file__).with_name('installed_m3_m5.py')),str((relocated/service).parent.parent)],cwd=temp,env=environment,capture_output=True,text=True,timeout=30)
-        if api.returncode:raise RuntimeError('Relocated M3–M5 SDK/service checks failed: '+api.stdout+' '+api.stderr)
-        if bundled:
-            cli_path=str(relocated/'DataHorizon.app/Contents/MacOS/datahorizon-cli')
-            cli_book=str(Path(temp)/'cli.dhwb')
-            for arguments in ([cli_book,'create'],[cli_book,'set','A1','=SUM(7,13.5)'],[cli_book,'read','A1']):
-                cli=subprocess.run([cli_path,*arguments],cwd=temp,env=environment,capture_output=True,text=True,timeout=20)
-                if cli.returncode:raise RuntimeError('Bundled managed CLI failed: '+cli.stdout+' '+cli.stderr)
-            if json.loads(cli.stdout)['cells'][0]['value']!=20.5:raise RuntimeError('Bundled CLI calculation result differs')
+        if api.returncode:raise RuntimeError('Relocated SDK/service and recovery checks failed: '+api.stdout+' '+api.stderr)
+        supplies = subprocess.run(
+            [python, "-I", "-B", str(Path(__file__).with_name("qualify_supplies_interchange.py")),
+             "--installed-service", str((relocated/service).parent.parent)],
+            cwd=temp, env=environment, capture_output=True, text=True, timeout=60)
+        if supplies.returncode:
+            raise RuntimeError("Relocated Supplies interchange failed: "+supplies.stdout+" "+supplies.stderr)
+        # Use the same isolated entry point even without a native CLI wrapper.
+        cli_command = ([str(relocated/'DataHorizon.app/Contents/MacOS/datahorizon-cli')] if bundled
+                       else [python, '-I', '-B', str((relocated/service).with_name('launch_cli.py'))])
+
+        def run_cli(*arguments):
+            cli = subprocess.run([*cli_command, *arguments], cwd=temp, env=environment,
+                                 capture_output=True, text=True, timeout=20)
+            if cli.returncode:
+                raise RuntimeError('Installed managed CLI failed: '+cli.stdout+' '+cli.stderr)
+            return json.loads(cli.stdout)
+
+        cli_book = str(Path(temp)/'cli.dhwb')
+        cli_copy = str(Path(temp)/'backup.dhwb')
+        run_cli(cli_book, 'create')
+        run_cli(cli_book, 'set', 'A1', '=SUM(7,13.5)')
+        if run_cli(cli_book, 'read', 'A1')['cells'][0]['value'] != 20.5:
+            raise RuntimeError('Installed CLI calculation result differs')
+        result = run_cli(cli_book, 'snapshot', cli_copy)
+        if result != dict(path=str(Path(cli_copy).resolve()), outcome="committed"):
+            raise RuntimeError('Installed CLI did not acknowledge the selected copy')
+        run_cli(cli_book, 'set', 'A1', '8')
+        if not run_cli(cli_copy, 'inspect')['inputs']['inputs_valid']:
+            raise RuntimeError('Installed CLI native copy failed inspection')
+        if (run_cli(cli_copy, 'read', 'A1')['cells'][0]['value'] != 20.5
+                or run_cli(cli_book, 'read', 'A1')['cells'][0]['value'] != 8):
+            raise RuntimeError('Installed CLI did not preserve independent workbook results')
+
+        output = Path(temp)/"export.ods"
+        report = Path(temp)/"missing"/"report.json"
+        failed_report = subprocess.run([*cli_command, cli_copy, "export-spreadsheet", str(output),
+                                        "--report-json", str(report)], cwd=temp, env=environment,
+                                       capture_output=True, text=True, timeout=30)
+        diagnostic = json.loads(failed_report.stderr)
+        if (failed_report.returncode != 1 or diagnostic["code"] != "EXPORT_REPORT_FAILED"
+                or diagnostic["outcome"] != "committed" or diagnostic["path"] != str(output)
+                or report.exists() or diagnostic["receipt"]["sha256"] != hashlib.sha256(output.read_bytes()).hexdigest()):
+            raise RuntimeError("Installed CLI lost the completed export after a report failure")
+
+        # A broken override must fail before the smoke timeout, even when the
+        # installed app includes a working runtime. Keep the chosen path private.
+        bad_python = str(Path(temp)/'missing-private-interpreter')
+        failed = subprocess.run(command, cwd=temp, env={**environment, "DATAHORIZON_PYTHON": bad_python},
+                                capture_output=True, text=True, timeout=10)
+        if (failed.returncode != 4 or 'Python 3.11+ with SQLite' not in failed.stderr
+                or 'DATAHORIZON_PYTHON' not in failed.stderr
+                or 'missing-private-interpreter' in failed.stdout + failed.stderr):
+            raise RuntimeError("Invalid interpreter did not produce a safe startup diagnostic")
         launcher=relocated/service; disabled=launcher.with_name("launch.disabled")
         launcher.rename(disabled)
         try: missing=subprocess.run(command,cwd=temp,env=environment,capture_output=True,text=True,timeout=10)
@@ -44,6 +91,10 @@ def smoke(prefix):
         if missing.returncode!=4 or "installation is incomplete" not in missing.stderr:
             raise RuntimeError("Missing installed launcher did not fail explicitly; development fallback may be masking an incomplete package")
     return {"platform":platform.system(),"relocated_managed_edit_calculation":True,"temporal_types_and_ten_functions":True,"m3_m5_installed_sdk_service":True,"developer_overrides_removed":True,
+            "native_snapshot_recovery":True,"cli_snapshot_recovery":True,
+            "supplies_interchange":json.loads(supplies.stdout),
+            "sdk_protected_export":True,"cli_export_report_failure":True,
+            "missing_interpreter_fails_explicitly":True,
             "missing_service_fails_explicitly":True,"python_bundled":bundled,"developer_path_removed":bundled,
             "runtime_dependency":"Bundled checksum-pinned CPython" if bundled else "Separately installed Python",
             "clean_machine_qualified":False}
@@ -53,4 +104,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(); parser.add_argument("prefix",type=Path); parser.add_argument("--output",type=Path)
     args=parser.parse_args(); result=smoke(args.prefix)
     if args.output: args.output.write_text(json.dumps(result,indent=2)+'\n')
-    print("Relocated installed application: managed edit/calculation and missing-service rejection passed")
+    print("Relocated app, SDK and CLI passed edit, calculation, native copy, Supplies interchange and missing-service checks")

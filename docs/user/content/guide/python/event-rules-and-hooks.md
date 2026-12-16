@@ -34,6 +34,13 @@ A workbook holds up to 16 rules. A range scope moves and resizes when rows or co
 
 Each rule call receives only the changes inside its scope.
 
+When you cut and paste a named range, a rule attached to the name receives
+changed inputs from both the original and new locations. An overlapping
+cell appears once per round. The same applies to Undo and Redo. During the
+call, `ctx.values("Quantities")` reads the resulting range. Subsequent
+edits use that location alone. A rule attached to a literal address
+stays at that address during Cut.
+
 For **cells change**, each item is:
 
 | Key | Value |

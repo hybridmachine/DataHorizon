@@ -7,6 +7,7 @@ marker (MARKER: a fixed magic string, the pid and the creation time). The servic
 SIGTERM included; sweep_terminated removes, at the next start, only such directories whose marker names a process
 that is no longer running. A directory without the marker, a caller-supplied root and anything whose owner is in
 doubt are never touched."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -106,7 +107,10 @@ class Staging:
                                      "and not group- or world-writable")
         if self._owned:
             os.chmod(self.root, 0o700)
-        self._created = set()
+        # Only live reservations belong to this service. A completed upload
+        # also records the SHA-256 returned by PUT for subsequent preparation.
+        self._created = {}
+        self._pinned = {}
         self._closed = False
 
     def _file(self, kind, identifier):
@@ -130,8 +134,23 @@ class Staging:
             require(len(self._entries(kind)) < self.capacity, "JOB_LIMIT",
                     f"At most {self.capacity} {kind} entries can be staged at once; release one first", 409)
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            self._created.add(path.name)
+            self._created[path.name] = None
             return path
+
+    def finish_upload(self, identifier, digest):
+        """Publish a complete transfer only after its output file has closed successfully."""
+        with self._lock:
+            path = self._file("upload", identifier)
+            require(path in self._pinned and path.name in self._created,
+                    "JOB_NOT_FOUND", "Upload reservation is unavailable", 404)
+            self._created[path.name] = digest
+
+    def completed_upload(self, identifier):
+        with self._lock:
+            path = self._file("upload", identifier)
+            digest = self._created.get(path.name)
+            require(digest is not None, "JOB_NOT_FOUND", "No completed upload has that ID", 404)
+            return self.path("upload", identifier), digest
 
     def path(self, kind, identifier):
         with self._lock:
@@ -147,16 +166,35 @@ class Staging:
             require(path.is_file() and not path.is_symlink(), "JOB_NOT_FOUND", "Staging entry is unavailable", 404)
             self._touch(path)
 
-    @staticmethod
-    def _touch(path):
+    @contextmanager
+    def pin(self, kind, identifier, *, create=False):
+        """Exclude a file from sweeps through the last concurrent use."""
+        with self._lock:
+            path = self.new(kind, identifier) if create else self.path(kind, identifier)
+            self._pinned[path] = self._pinned.get(path, 0)+1
+        try:
+            yield path
+        finally:
+            with self._lock:
+                self._pinned[path] -= 1
+                if not self._pinned[path]: del self._pinned[path]
+
+    def _touch(self, path):
+        # Only Apply uses mtime to detect a replacement before cleanup.
+        if path.suffix == SUFFIXES["stage"] and path in self._pinned: return
         try: os.utime(path)
         except FileNotFoundError: pass
 
     def release(self, kind, identifier):
         with self._lock:
             path = self._file(kind, identifier)
-            for candidate in (path, *(path.with_name(path.name+side) for side in SIDE_FILES)):
-                candidate.unlink(missing_ok=True)
+            self._remove(path)
+
+    def _remove(self, path):
+        path.unlink(missing_ok=True)
+        self._created.pop(path.name, None)
+        for side in SIDE_FILES:
+            path.with_name(path.name+side).unlink(missing_ok=True)
 
     def sweep(self):
         """Delete entries whose modification time is older than the retention; return how many were removed."""
@@ -165,8 +203,11 @@ class Staging:
             for kind in SUFFIXES:
                 for path in self._entries(kind):
                     try:
-                        if path.lstat().st_mtime < cutoff:
-                            path.unlink()
+                        if path not in self._pinned and path.lstat().st_mtime < cutoff:
+                            if path.name in self._created:
+                                self._remove(path)
+                            else:
+                                path.unlink()
                             removed += 1
                     except FileNotFoundError:
                         pass

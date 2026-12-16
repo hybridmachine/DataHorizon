@@ -18,8 +18,11 @@ import uuid
 
 from . import geometry
 from .engine import EngineError, MAX_CELLS, MAX_COLS, MAX_ROWS, boolean, encoded, integer, rectangle, require, valid_uuid
-from .formula import FormulaError, adjust_interval
-from .names import R1C1, valid_name
+from .formula import (
+    FormulaError, Unmaintainable, adjust_interval, delete_sheet_references,
+    has_sheet_reference, rename_sheet_references, transform_structure,
+)
+from .names import R1C1, rewrite_formula_names, unique_identifier, valid_name
 from .temporal import Temporal
 
 SHEET_TABLE_NAMESPACE = "sheet_table"
@@ -649,6 +652,7 @@ def _match_balanced_brackets(source, pos):
     return None
 
 
+_LOCAL_BINDERS = re.compile(r"\b(?:LET|LAMBDA)\s*\(", re.I)
 _IDENT_RE = re.compile(r"[A-Za-z_\\][A-Za-z0-9_.\\]*")
 _STRING_RE = re.compile(r'"(?:[^"]|"")*"')
 _QUOTED_SHEET_RE = re.compile(r"'(?:[^']|'')+'")
@@ -664,6 +668,17 @@ def rewrite_structured_refs(source, old_table, new_table, col_renames=None, *, r
     if not isinstance(source, str) or not source.startswith("="):
         return source
     old_lower = old_table.lower()
+    # Use lexical scope for bare references whenever a local binding can
+    # shadow either side of a rename. Structured references are distinct.
+    scoped = old_table != new_table and _LOCAL_BINDERS.search(source) is not None
+    unresolved_scope = False
+    if scoped:
+        try:
+            source = rewrite_formula_names(source, {old_lower: new_table}, calls=False, strict=True)
+        except FormulaError:
+            # The scanner below can still distinguish strings and structured
+            # references. A bare identifier may be a local binding.
+            unresolved_scope = True
     col_map = {k.lower(): v for k, v in (col_renames or {}).items()}
     out = []
     pos = 0
@@ -732,9 +747,11 @@ def rewrite_structured_refs(source, old_table, new_table, col_renames=None, *, r
                     pos = br_end
                     continue
             # Bare table identifier (not followed by `(`, `!`, or `[`)
-            if ident.lower() == old_lower and old_table != new_table:
+            if (not scoped or unresolved_scope) and ident.lower() == old_lower and old_table != new_table:
                 nxt = source[end] if end < n else ""
                 if nxt not in ("(", "!", "["):
+                    require(not unresolved_scope, "REFERENCE_TRANSFORM_UNAVAILABLE",
+                            f"Cannot determine the scope of {old_table} in a formula", 409)
                     out.append(new_table)
                     pos = end
                     continue
@@ -778,8 +795,68 @@ def _derive_columns_from_header(book, sheet_id, r1, c1, c2, header_row):
     return cols
 
 
+def map_column_formulas(columns, transform):
+    """Transform both formula slots without altering the source table or dropping an overlong update."""
+    result = []
+    for column in columns:
+        updated = dict(column)
+        for key in ("calculated_formula", "totals_formula"):
+            if column.get(key):
+                source = transform(column[key])
+                require(len(source.encode("utf-8")) <= MAX_COLUMN_FORMULA_BYTES,
+                        "LIMIT", f"Rewritten table formula exceeds {MAX_COLUMN_FORMULA_BYTES} bytes")
+                updated[key] = source
+        result.append(updated)
+    return result
+
+
+def transform_column_references(book, target, transform, *, skip_target=False, qualified_only=False):
+    """Apply the grid's reference rules to surviving table formulas in the same transaction."""
+    records = tables(book.db)
+    if not records:
+        return []
+    order = book.sheet_order()
+    sheets = dict(order)
+    broken = set()
+    for sid, tid, table in records:
+        if skip_target and sid == target:
+            continue
+        book.check_operation()
+
+        def rewrite(source):
+            if (qualified_only or sid != target) and not has_sheet_reference(source):
+                return source
+            try:
+                updated, count = transform(source, sheets[sid], sheets[target], order)
+            except (Unmaintainable, FormulaError) as error:
+                # Column metadata has no unmaintained cell kind.
+                raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE",
+                                  f"Cannot safely transform a column formula in {table['name']}") from error
+            if count:
+                broken.add(table["name"])
+            return updated
+
+        columns = map_column_formulas(table["columns"], rewrite)
+        if columns != table["columns"]:
+            updated = validate_sheet_table(dict(table, columns=columns), expected_id=tid)
+            geometry.store_object(book, SHEET_TABLE_NAMESPACE, sid, tid, updated, require_v13=True)
+    return sorted(broken)
+
+
+def rename_sheet(book, target, new_name):
+    transform_column_references(book, target, lambda src, local, old, order:
+                                (rename_sheet_references(src, old, new_name, target_id=target), 0),
+                                qualified_only=True)
+
+
+def break_sheet(book, target):
+    return transform_column_references(book, target, lambda src, local, old, order:
+                                       delete_sheet_references(src, local, old, target_id=target),
+                                       skip_target=True)
+
+
 def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, new_name, col_renames):
-    """Rewrite structured references across workbook formula cells and expression defined names."""
+    """Maintain structured references in cells, table columns, defined names and rules."""
     if old_name == new_name and not col_renames:
         return
     tr1, tc1, tr2, tc2 = table_rect
@@ -808,21 +885,31 @@ def _rewrite_workbook_structured_refs(book, table_sheet, table_rect, old_name, n
                 )
         last_sid, last_r, last_c = batch[-1][0], batch[-1][1], batch[-1][2]
 
+    # Calculated column and totals expressions are exported separately
+    # from the grid. Only implicit references in the renamed table point
+    # to its columns. Other tables can still use explicit references.
+    for sid, tid, table in tables(book.db):
+        book.check_operation()
+        columns = map_column_formulas(table["columns"], lambda src: rewrite_structured_refs(
+            src, old_name, new_name, col_renames, rewrite_implicit=table["name"] == new_name))
+        if columns != table["columns"]:
+            updated = validate_sheet_table(dict(table, columns=columns), expected_id=tid)
+            geometry.store_object(book, SHEET_TABLE_NAMESPACE, sid, tid, updated, require_v13=True)
+
     # Rewrite expression defined names, recording changes for atomic Undo/Redo.
-    from . import names as names_mod, relational
+    from . import names as names_mod
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version >= 13:
+        rewrites = []
         for item in names_mod.names(book.db):
             book.check_operation()
             if item.get("kind", "range") != "expression":
                 continue
             rewritten = rewrite_structured_refs(item["formula"], old_name, new_name, col_renames)
-            if rewritten != item["formula"] and len(rewritten.encode("utf-8")) <= names_mod.MAX_FORMULA_BYTES:
-                after_item = names_mod.definition(dict(item, formula=rewritten), format_version=version)
-                key = ("dh_relational", "name", item["id"])
-                original = book.changes[key][0] if key in book.changes else copy.deepcopy(item)
-                relational.store(book, "name", after_item)
-                book.changes[key] = [original, copy.deepcopy(after_item)]
+            if rewritten != item["formula"]:
+                names_mod.check_rewritten_formula(rewritten)
+                rewrites.append((item, dict(item, formula=rewritten)))
+        names_mod.apply_rewrites(book, rewrites)
     if version >= 15:
         from . import validations
         validations.rewrite_table_refs(book, old_name, new_name, col_renames)
@@ -1051,7 +1138,7 @@ def _shift_filters_on_col_axis(filters, start, count, delete, new_c1, new_c2):
 def adjust_structure(book, sheet_id, axis, start, count, delete):
     """Maintain ``sheet_table`` and ``auto_filter`` objects on whole-row/column insert or delete."""
     if book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 13:
-        return
+        return []
     maximum = MAX_ROWS if axis == "row" else MAX_COLS
     end = start + count - 1
 
@@ -1128,20 +1215,12 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
         validated = validate_auto_filter(updated)
         geometry.store_object(book, AUTO_FILTER_NAMESPACE, sheet_id, AUTO_FILTER_ID, validated, require_v13=True)
 
-
-def _unique_table_name(base_name, taken_lower):
-    suffix = 2
-    while True:
-        candidate = f"{base_name}_{suffix}"
-        if len(candidate) > 255:
-            candidate = f"{base_name[:255 - len(str(suffix)) - 1]}_{suffix}"
-        if candidate.lower() not in taken_lower and valid_name(candidate, v13=True):
-            taken_lower.add(candidate.lower())
-            return candidate
-        suffix += 1
+    return transform_column_references(book, sheet_id, lambda src, local, target, order:
+                                       transform_structure(src, local, target, axis, start, count, delete,
+                                                           target_id=sheet_id, sheet_order=order))
 
 
-def copy_sheet(book, target_id, new_id):
+def copy_sheet(book, target_id, new_id, *, old_name=None, new_name=None):
     """Duplicate ``sheet_table`` (with disambiguated names) and ``auto_filter`` onto ``new_id``.
 
     Returns ``{old_table_name: new_table_name}`` so callers can rewrite same-sheet structured
@@ -1158,20 +1237,37 @@ def copy_sheet(book, target_id, new_id):
         taken = {p["name"].lower() for _, _, p in all_existing}
         from .names import names as load_names
         for item in load_names(book.db):
-            if item.get("scope_sheet_id") is None:
+            if item.get("scope_sheet_id") in (None, target_id):
                 taken.add(item["name"].lower())
+        # Plan all names first. A column may reference another table
+        # that has not yet been copied.
         for _, table in src_tables:
+            alias = unique_identifier(table["name"], taken)
+            taken.add(alias.lower())
+            renamed[table["name"]] = alias
+
+        def retarget(source):
+            if old_name is not None and new_name is not None and has_sheet_reference(source):
+                try:
+                    source = rename_sheet_references(source, old_name, new_name, target_id=target_id, new_id=new_id)
+                except (Unmaintainable, FormulaError) as exc:
+                    raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE", "Cannot retarget a table column formula") from exc
+            lower = source.lower()
+            for old, new in renamed.items():
+                if old.lower() in lower:
+                    source = rewrite_structured_refs(source, old, new)
+            return source
+
+        for _, table in src_tables:
+            book.check_operation()
             new_tid = str(uuid.uuid4())
-            new_name = _unique_table_name(table["name"], taken)
-            copied = copy.deepcopy(table)
-            copied["id"] = new_tid
-            copied["name"] = new_name
+            copied = dict(table, id=new_tid, name=renamed[table["name"]],
+                          columns=map_column_formulas(table["columns"], retarget))
             validated = validate_sheet_table(copied, expected_id=new_tid)
             book.db.execute(
                 "INSERT INTO dh_objects VALUES(?,?,?,?)",
                 (SHEET_TABLE_NAMESPACE, new_tid, new_id, encoded(validated)),
             )
-            renamed[table["name"]] = new_name
 
     for _, af in auto_filters(book.db, target_id):
         book.db.execute(

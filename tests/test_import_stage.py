@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import hashlib
 import json
 import os
 try:
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from datahorizon import xlsx_stream
 from datahorizon.conversion_report import ConversionReport
-from datahorizon.engine import EngineError
+from datahorizon.engine import EngineError, encoded, stored_edit
 from datahorizon.import_stage import ImportStage, SCHEMA, SUMMARY_LIMIT, open_readonly
 from datahorizon.staging import Staging
 from test_xlsx_stream import FIXTURE, ListSink
@@ -81,6 +82,73 @@ class ImportStageTests(Base):
         renamed = self.sheets()
         renamed[1] = ("Three", renamed[1][1])
         self.assertNotEqual(first["stage_digest"], self.build(renamed)[1]["stage_digest"])
+
+    def test_repeated_styles_match_engine_inputs_and_original_digest(self):
+        styles = [{}, {"format": "text"}, {"decimals": 2}, {"bold": True, "rotation": 0},
+                  {"background": "#FFABCD"}, {"fill": {"type": "pattern", "pattern": "solid", "fg_color": "#ABCDEF"}}]
+        inputs = [("text", 'é\n"quoted"'), ("number", "12.50"), ("formula", "=A1+1"), ("text", ""),
+                  ("null", ""), ("error", "#ref!"), ("boolean", "TRUE"), ("date", "2026-12-15"),
+                  ("auto", "1.50%"), ("auto", "=B3"), ("auto", "")]
+        cells = []
+        for replace in (False, True):
+            for style in styles:
+                for kind, source in inputs:
+                    cells.append(dict(cell(len(cells)+1, 1, source, kind, dict(style)), replace_style=replace))
+        cells.append(dict(cell(len(cells)+1, 1, style={"bold": True}), clear=True))
+        cells.append(dict(cell(len(cells)+1, 1, style={"bold": True}), clear_input=True))
+        expected = [(edit["row"], 1, item["source"], item["kind"], encoded(item["style"]))
+                    for edit in cells if (item := stored_edit(edit)) is not None]
+        note = encoded({"text": "review Ω"})
+        digest = hashlib.sha256(encoded(["Big"]).encode())
+        for row in expected:
+            digest.update(b"\n" + json.dumps([0, *row], separators=(",", ":")).encode())
+        digest.update(b"\n[]\n[{}]\n[]")
+        digest.update(b"\nA" + json.dumps([0, 1, 1, "comment", note], separators=(",", ":")).encode())
+        with ImportStage(self.path()) as stage:
+            stage.sheet("Big")
+            stage.cells(cells)
+            stage.put_attachment(0, 1, 1, "comment", note)
+            summary = stage.finish(ConversionReport(), {})
+            self.assertEqual([row for rows in stage.iter_cells(0) for row in rows], expected)
+            self.assertEqual(summary["stage_digest"], digest.hexdigest())
+
+    def test_style_hits_never_admit_invalid_input_or_confuse_equal_python_values(self):
+        seed = cell(1, 1, style={"bold": True, "indent": 1})
+        for changes, code in [
+            (dict(kind="number", source="no"), "INVALID_INPUT"),
+            (dict(kind="formula", source="text"), "INVALID_INPUT"),
+            (dict(kind="unmaintained", source="=A1"), "INVALID_INPUT"),
+            (dict(source="é" * 32769), "INVALID_INPUT"),
+            (dict(style={"bold": 1, "indent": 1}), "INVALID_STYLE"),
+            (dict(style={"bold": True, "indent": True}), "INVALID_STYLE"),
+            (dict(style={"bold": True, "indent": 1.0}), "INVALID_STYLE"),
+            (dict(replace_style=0), "INVALID_ARGUMENT"),
+            (dict(clear=0), "INVALID_ARGUMENT"),
+        ]:
+            with self.subTest(code=code, fields=list(changes)), ImportStage(self.path()) as stage:
+                stage.sheet("Big")
+                self.rejects(code, stage.cells, [seed, dict(seed, row=2, **changes)])
+                self.assertEqual(stage.count(), 0)
+
+    def test_style_reuse_is_bounded_and_observes_mutation_within_batch(self):
+        def edits():
+            shared = {"bold": True}
+            yield cell(1, 1, style=shared)
+            shared["bold"] = False
+            yield cell(2, 1, style=shared)
+            for i in range(300):
+                yield cell(i+3, 1, style={"background": f"#{i:06x}"})
+            yield cell(303, 1, style={"bold": False})
+
+        with ImportStage(self.path()) as stage:
+            stage.sheet("Big")
+            stage.cells(edits())
+            rows = [row for batch in stage.iter_cells(0) for row in batch]
+            self.assertEqual(len(rows), 303)
+            self.assertEqual(json.loads(rows[0][-1]), {"bold": True})
+            self.assertEqual(json.loads(rows[1][-1]), {"bold": False})
+            self.assertEqual(rows[-1][-1], rows[1][-1])
+            self.assertEqual(json.loads(rows[-2][-1]), {"background": "#00012b"})
 
     def test_sample_is_first_cells_per_sheet_in_row_major_order(self):
         stage, summary = self.build(self.sheets())
@@ -363,6 +431,25 @@ class StagingTests(Base):
             self.assertEqual(staging.sweep(), 1)
             self.assertFalse(idle.exists())
             self.rejects("JOB_NOT_FOUND", staging.touch, "stage", "idle")
+
+    def test_released_and_expired_uploads_forget_receipts_and_ownership(self):
+        root = Path(self.directory.name)/"shared"
+        root.mkdir(mode=0o700)
+        with Staging(root) as staging:
+            for identifier in ("released", "expired"):
+                with staging.pin("upload", identifier, create=True) as path:
+                    path.write_bytes(b"body")
+                    staging.finish_upload(identifier, "a"*64)
+                self.assertEqual(staging.completed_upload(identifier), (path, "a"*64))
+                if identifier == "released":
+                    staging.release("upload", identifier)
+                else:
+                    os.utime(path, (1, 1))
+                    self.assertEqual(staging.sweep(), 1)
+                path.write_bytes(b"new owner")
+                self.rejects("JOB_NOT_FOUND", staging.completed_upload, identifier)
+        for identifier in ("released", "expired"):
+            self.assertEqual((root/f"upload-{identifier}.upload").read_bytes(), b"new owner")
 
     def test_directory_is_private_and_removed(self):
         staging = Staging()

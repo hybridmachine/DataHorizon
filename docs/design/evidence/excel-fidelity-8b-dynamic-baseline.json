@@ -1,0 +1,56 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "samples": [
+    {
+      "rows": 1000,
+      "input_bytes": 7016,
+      "staged_inputs": 3,
+      "output_bytes": 2600,
+      "peak_mib": 45.59,
+      "seconds": {
+        "stage": 0.037,
+        "apply": 0.005,
+        "first_last_cell": 0.005,
+        "repeat_last_cell": 0.001,
+        "stream_export": 0.032,
+        "shrink_and_read_dependent": 0.008,
+        "restage_and_read": 0.051
+      }
+    },
+    {
+      "rows": 10000,
+      "input_bytes": 51961,
+      "staged_inputs": 3,
+      "output_bytes": 2600,
+      "peak_mib": 54.8,
+      "seconds": {
+        "stage": 0.394,
+        "apply": 0.004,
+        "first_last_cell": 0.017,
+        "repeat_last_cell": 0.009,
+        "stream_export": 0.034,
+        "shrink_and_read_dependent": 0.008,
+        "restage_and_read": 0.057
+      }
+    },
+    {
+      "rows": 65536,
+      "input_bytes": 329273,
+      "staged_inputs": 3,
+      "output_bytes": 2602,
+      "one_over": "LIMIT",
+      "peak_mib": 116.8,
+      "seconds": {
+        "stage": 1.337,
+        "apply": 0.004,
+        "first_last_cell": 0.108,
+        "repeat_last_cell": 0.049,
+        "stream_export": 0.034,
+        "shrink_and_read_dependent": 0.012,
+        "restage_and_read": 0.125
+      }
+    }
+  ]
+}

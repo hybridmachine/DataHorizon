@@ -192,6 +192,12 @@ remote `IMAGE`, Windows DLL/COM, `GETPIVOTDATA`, `INFO`, `PHONETIC`, and
 locale-dependent DBCS `*B` functions) and remain protected by Increment 1's
 degrade-never-block XLSX import/export contract.
 
+The [8c results](excel-fidelity-increment-8c-plan.md) measure actual
+managed calculation and cache agreement separately from registration.
+The current corpus is generated. Neither vendor cohort has samples.
+The new examples exercise 49 functions through edits and transfers,
+including Excel date serials, Boolean caches and dynamic references.
+
 This tier supersedes the earlier baseline limitations in this section as follows:
 
 - **Parser & reference surface:** Adds dotted function names (`STDEV.S`,
@@ -270,6 +276,157 @@ Increment 8b and external workbook links as a non-goal:
   names and sheet tables so direct SQLite edits invalidate cached calculations
   reliably.
 
+### Defined expression origins in XLSX and ODS
+
+Both whole-workbook writers [prepare an export copy](../../service/datahorizon/name_export.py)
+of each expression. In the native evaluator, A1 without a base row or
+column stays fixed. The writers make that explicit with dollar signs.
+For an expression with a base coordinate, XLSX export translates relative
+components to the reader's A1 origin. A workbook name with an explicit
+base sheet gains a sheet qualifier on unqualified cell references. A
+single fully qualified absolute expression gets parentheses to keep
+it distinct from a range name on reimport. ODS carries the base cell
+and sheet directly. A sheet-local definition uses its scope first.
+These checks concern direct references. Strings remain literal.
+
+The conversion report uses `workbook.defined_name` for changed formulas.
+It reports an approximation if XLSX rebasing would go outside the grid,
+an adjusted expression exceeds 8,192 UTF-8 bytes or the scanner cannot
+establish the reference boundaries. These cases keep the original
+expression. ODS also reports an approximation when a workbook name
+depends on the caller's sheet in a multi-sheet workbook. The exported
+base is then the first sheet. Check such formulas in the destination.
+The [tests](../../tests/test_name_export.py) cover XML operands, a
+separate XLSX reader, bounded and streamed output, staged import and
+recalculation. Desktop Excel and LibreOffice have not been qualified.
+
+### Keeping names distinct during edits and imports
+
+When adding sheets, generated table and workbook names avoid the
+incoming sheet-scoped names. Original sheet-specific overrides still
+apply. If the replacement would refer to a local LET or LAMBDA name
+in a parseable formula, the service gives the local binding and its
+uses a fresh suffix. The same rule applies to bare references on a
+table rename. String literals keep their original text.
+
+Calculated column and totals formulas travel separately from the
+grid in an XLSX package. Renaming a table or column updates these
+expressions too. Implicit column references belong to the containing
+table. A sheet copy retargets explicit references to other copied
+tables after planning all replacement names. When a rewritten table
+formula exceeds 8,192 UTF-8 bytes, the import, rename or copy rolls
+back. The same size limit applies to rewritten defined expressions.
+
+For surviving calculated column and totals formulas, the service
+adjusts A1 references on row and column changes, sheet rename or
+deletion and bounded moves. A partial range move that cannot preserve
+the reference rejects the operation. A deletion can produce `#REF!`.
+The receipt lists affected table names once in `broken_table_formulas`.
+The Issues dock displays these separately from grid cell addresses.
+See the [import](../../tests/test_import_name_capture.py) and
+[table tests](../../tests/test_sheet_table_formulas.py). This does
+not establish that named ranges or expression names follow a Cut.
+
+### LET and LAMBDA in XLSX
+
+The XLSX formula path translates the [parameter notation](https://xlsxwriter.readthedocs.io/example_lambda.html)
+in parseable LET and LAMBDA expressions. The formula bar shows ordinary
+identifiers. Each LET initializer sees only earlier bindings and outer
+names. LAMBDA parameters apply to the body, with invocation arguments
+evaluated in the surrounding scope. Both writers restore `_xlpm.` on
+declarations and local references, including calls to local functions.
+Text, sheet references, table headers and free names keep their spelling.
+If stripping the marker would produce a cell address, Boolean, reserved
+prefix or conflicting reference, the reader retains it. This subset of
+the [XLSX grammar](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0)
+does not translate optional parameter markers.
+
+### Dynamic arrays in XLSX
+
+The [8b preview](excel-fidelity-increment-8b-plan.md) uses calculation
+version 11. Array-taking functions can apply unary signs, percentages,
+arithmetic and comparisons element by element to ranges. For example,
+`FILTER(A1:B3,B1:B3>10)` computes its mask from B1:B3. Ordinary top-level
+`=A1:A3*B1:B3` retains the earlier scalar error. A direct range used as
+the argument of a scalar-only function still follows that function's rules.
+
+Both XLSX readers recognize a local sheetMetadata relationship and a cell
+metadata index resolving to an active XLDAPR record. For a supported
+`t="array"` anchor they consume the declared cache in formulas and mixed
+modes. Each physical child becomes a blank edit with its style, so importing
+over a selection clears those stored inputs. Absent cells are untouched.
+Values mode preserves saved values, even when stale. Each covered rectangle
+is limited to 65,536 coordinates. The sum of multi-cell widths per worksheet
+is limited to 1,000,000. After a multi-cell anchor the reader requires
+row-major order. A preceding cache, conflicting formula, overlapping dynamic
+rectangle or invalid anchor rejects the package.
+
+[Recognized producers](../../service/datahorizon/xlsx_arrays.py) include
+`SEQUENCE`, `FILTER`, `SORT`, `UNIQUE`, array constants, array arithmetic
+on those results and spill references. The two XLSX writers use one metadata
+record and an anchor-only initial extent with recalculation requested.
+`@` and `#` map to `_xlfn.SINGLE` and `_xlfn.ANCHORARRAY` in parseable
+expressions. Single-cell consumers may also carry this metadata. A selection
+export still refuses references to variable spill extents.
+
+The readers also accept XLDAPR references confined to the anchor for
+`LAMBDA`, `REDUCE`, `SWITCH` and `XLOOKUP`. These calls alone cannot claim
+adjacent cached cells. For multi-cell results the readers follow array
+producers through LET bindings, immediate LAMBDA calls and conditional
+branches. XLOOKUP with a vector of lookup keys can also claim its spill.
+A locally bound function named `FILTER` or
+`SEQUENCE` has no built-in array privileges.
+
+Unrecognized metadata and array expressions outside this subset
+retain the reported fallback (`formula.array` or a specific formula issue).
+Formulas mode may leave a blocking cache in those cases. Mixed mode prefers
+a usable cache for unsupported expressions. What-if data tables retain
+their reported fallback. The tests use generated files.
+
+### Fixed arrays in native workbooks
+
+The [v17 catalog](native-format-v1.md#fixed-arrays-format-v17) reserves a
+fixed result area. With `fixed_array_set`, `=A1:A3*B1:B3` can calculate
+three products. A single-cell `=SUM(A1:A3*B1:B3)` can sum those products.
+Results repeat unit axes, clip excess rows and columns and pad incomplete
+non-unit axes with `#N/A`. The fixed formula does not resize. A reference
+such as `C1#` to its anchor uses the scalar fallback. To read the whole
+result use the original rectangle.
+
+Use the shared operations endpoint to set or delete the entire array.
+A new rectangle can retain an identical formula at its anchor. Other
+stored inputs and merged ranges block creation. Structural changes that
+cannot maintain a fixed formula fail before the after-hooks run.
+Range reads return absolute `fixed_arrays` rectangles that intersect the
+requested coordinates. Full clipboard transfer of a fixed formula is
+unavailable. Use values, formats or a whole-array move.
+
+In the desktop, use [fixed array entry](../user/content/guide/spreadsheets/formulas-and-calculation.md#fixed-arrays)
+on a visible source rectangle. Use Edit → Select fixed array from any
+result before editing in the formula bar or clearing the entire array.
+List projections use the original sheet coordinates for ownership and
+cannot change the array. Ordinary input editing stays disabled on members.
+
+### Fixed array transfer
+
+Whole-workbook XLSX and ODS imports preserve supported formulas and
+rectangles in formulas and mixed modes. The v9 import stage carries the
+same geometry as the bounded preview. XLSX requires an array formula
+with an explicit `ref` starting at the anchor and no cell metadata index.
+ODS requires both matrix dimensions. The readers retain child formatting
+and discard the old result caches only for recognized formulas. Conflicting
+formulas, overlapping reservations and ambiguous repeated ODS runs fail
+preparation. Selected-sheet imports keep the reported fallback. Values
+mode keeps the supplied caches without reserving cells.
+
+Both XLSX writers emit the complete fixed extent and request recalculation.
+Both ODS writers emit the matrix spans. The bounded ODS writer includes
+available result caches and the streamed writer omits caches with a report.
+Formula export refuses a partial reservation, a record projection containing
+an array, or a fixed formula that ODS cannot translate. Values export uses
+calculated results within existing snapshot limits. Desktop authoring and
+qualification against vendor-saved workbooks remain open.
+
 ## Import and export
 
 | Feature | Native v1/v2 | CSV import / export | XLSX | ODS |
@@ -345,12 +502,19 @@ Wrap/borders are native styles; sizing, hiding and freezing use local view state
 as described below.
 
 Lists are explicit presentation projections over source row coordinates, capped
-by the 10,000-cell ordinary scope. Sorting is stable with source row as tie-break;
-up to eight keys and eight AND filters are accepted by REST and the GUI
-[criteria editor](editing-lists-next-ten.md#expanded-criteria-editor). Type order is blank, number, text, boolean; text comparison is
-case-sensitive. A list header is explicit. Filter edits can remove a record from
-the view; Clear restores the source sheet. Range operations on projections are
-blocked. Portable native list definitions and a stable record-ID schema are later work.
+by the 10,000-cell ordinary scope. The [criteria editor](editing-lists-next-ten.md#expanded-criteria-editor)
+and [read jobs](m3-m5-next-ten.md) allow eight keys and eight AND filters.
+Ordinary list evaluation supports up to 64 filters and eight keys.
+Ascending order groups numbers, dates and datetimes, times, case-sensitive
+Text, Booleans, stored errors by code, then blanks and NULL. Empty Text
+stays in the Text group. Descending reverses the key order. Equal rows
+retain source order. An automatic input such as `#ref!` stored by an
+external writer in a v13 workbook sorts as the error `#REF!`. An explicit
+Text input with the same spelling still sorts as Text.
+A formula failure in any sort key of a matching row
+blocks the result, even for a single match. A list header is explicit.
+Filter edits can remove a record from the view. Clear restores the source
+sheet. Declared lists support reviewed bulk edits by stable record ID.
 Saving an edited cell keeps its source row and column selected through resorting
 while that row remains visible. If a filter removes it, select the first
 remaining row. Invalid non-object filter/sort criteria return a validation error.
@@ -436,6 +600,13 @@ formula it cannot check against the selection. A `values` export still needs a
 current, error-free value in every cell; its `CALCULATION_ERROR` names the
 first 100 blocking cells (`cells`, `blocked_count`).
 
+If a streamed ODS export writes no cell formulas, its scope report says
+so. For example, a workbook containing only a number and
+`=DETECTLANGUAGE("hello")` retains the number and reports the formula
+cell as omitted with its location. The native workbook keeps both
+inputs. The XLSX writer retains the formula with its `_xlfn.` prefix
+and reports that DataHorizon cannot evaluate it.
+
 **Formats.** Transitional and strict (ISO/IEC 29500 strict namespaces) XLSX and
 ODS 1.3. The 9 canonical Excel error-literal cells (`#NULL!`..`#CALC!`) import
 and export natively as `cells.kind = "error"`; only unrecognized error tokens
@@ -482,8 +653,11 @@ still reject.
 **The report.** Each entry has a category, a severity (`converted`,
 `approximated`, `omitted`, `unevaluable`), a detail, a count and up to 100
 samples (`{sheet, cell}`; a sample without a cell stands for a whole sheet,
-one without a sheet for the workbook). At most 200 entries; totals per severity
-count every item. The tree reader (bounded path) and the streaming reader
+one without a sheet for the workbook). The 200-entry cap includes
+any `report.truncated` summaries. The report keeps the earliest details
+and groups the remaining counts by severity at the end. Each severity
+total includes its summary and is a lower bound when any of its entries
+has `at_least: true`. The tree reader (bounded path) and the streaming reader
 (large path) produce the same entries with the same counts; only the order of
 samples (and of entries that tie when sorted) can differ, for shared-formula
 members stored before their master, which the streaming reader converts at the
@@ -502,7 +676,7 @@ end of their sheet.
 | `sheet.feature` | A worksheet feature not imported; the detail is its feature id (`conditional_formatting`, `data_validation`, `hyperlinks` (only when unimported/over-cap), `comments` (only when unreadable/unimported), `excel_tables` (only when invalid/over-cap), `auto_filter` (only when omitted/unparseable/over-cap), `outline`, `row_column_styles`, `split_panes`, `sheet_view`, `tab_colour` (only when unresolved/invalid), `sheet_protection`, `page_setup`, `phonetic`, `drawings` (not reported for a drawing that held only charts; see [Charts](#charts)) and others); the count is items (ranges, rules, links, rows or columns) |
 | `workbook.feature` | A workbook feature or package part not imported: `defined_names` (only when invalid/colliding/over-cap), `external_references`, `workbook_protection`, `calculation_settings`, `pivot_tables`, `vba`, `custom_xml`, `phonetic`, `rich_text` (only when unimported) and others |
 | `chart.*` | A chart converted or skipped on import: `chart.converted` and `chart.skipped`, see [Charts](#charts) |
-| `report.truncated` | Further distinct entries beyond 200, counted but not itemized |
+| `report.truncated` | Further items grouped into one summary per affected severity within the 200-entry cap |
 
 The [specification coverage table](excel-spec-coverage.md) lists every
 SpreadsheetML element with the entry it produces. Features in their default form
@@ -534,15 +708,24 @@ ODS validation names in a sheet). Section 5.2 of the
 | Review | Every prepared cell | The report and a bounded sample; cells are staged on disk |
 | Apply | One managed edit (selection) or one atomic `workbook_import` | One atomic `workbook_import` from the stage |
 
-Whole-workbook import replaces the sheets of an empty workbook, or
-(`target=add_sheets`) adds the imported sheets after the existing ones when no
-name collides (`SHEET_NAME_CONFLICT` otherwise); either way one transaction that
-clears history. It raises the structural event and no per-cell change events;
-an activated required handler that has not opted into structural events
-rejects before any change. Export streams sheet by sheet from one read snapshot
-of the native file. Selection scope carries cell content only; sheet-level
-features travel, when a later increment adds them, only at whole-sheet and
-whole-workbook scope.
+Whole-workbook import defaults to `target=replace_empty`. This requires
+[one empty sheet](initial-contracts.md#whole-workbook-import-destination)
+with no stored cells, sheet settings or workbook objects. Extra blank
+tabs and saved formatting also block replacement. `target=add_sheets`
+appends the sheets when no name collides (`SHEET_NAME_CONFLICT` otherwise).
+Either mode runs in one transaction and clears history. It raises the
+structural event and no per-cell change events. An activated required
+handler that has not opted into structural events blocks the import
+before any change. Export streams sheet by sheet from one read snapshot
+of the native file.
+
+Single-sheet import at a selection carries cell inputs and formatting,
+supported charts, hyperlinks, comments and rich text. A blank cell can
+carry a link or comment without gaining a stored input. Sheet geometry
+stays with the destination. The selection applies as one managed edit
+and participates in Undo and Redo. These three actions return an optional
+`changed_attachments` count for net changes by coordinate and kind.
+Replacing a link counts once. An unchanged set omits the field.
 
 The large-path limits were measured on November 11, 2026 on an Apple M1
 MacBook Air with 8 GB (macOS 26.6.2, Python 3.14.6, SQLite 3.53.4, warm cache)
@@ -553,7 +736,11 @@ and hold for that host only; see
 500,000 cells with the generated standard mix; at 1,000,000 cells it qualified
 only for a mix without long text, because DataHorizon's ODS export of the
 standard mix exceeds the 256-MiB expanded limit and is rejected with `LIMIT`.
-ODS at other mixes and sizes, OS-cold opening and other hosts were not measured.
+On December 15 the [packed file checks](evidence/interchange-capacity-recheck.txt)
+also exercised a single column of long text at exactly 48 MiB. Both
+formats kept every input through export and reimport. At 48 MiB plus
+one byte and at 64 MiB the SDK refused upload and the service rejected
+local path preparation. OS-cold opening and other hosts remain unmeasured.
 
 **Clients.** REST with OpenAPI; the SDK's `prepare_spreadsheet_file`,
 `import_staged` and `export_spreadsheet_file`; the CLI's `import-spreadsheet`

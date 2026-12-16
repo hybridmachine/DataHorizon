@@ -1,0 +1,41 @@
+{
+    "architecture": "arm64",
+    "dataset": "10,000 rows, 160 headers, 100 pairs of dependent formulas, two frozen rows and columns",
+    "device_pixel_ratio": 1,
+    "edit_to_current_formulas_ms": 81.082917,
+    "event_loop_gap": {
+        "max_ms": 18.545208,
+        "median_ms": 3.110646,
+        "p95_ms": 12.187458,
+        "samples": 638
+    },
+    "focused_address_retention_checked_all_samples": true,
+    "gui_peak_rss_bytes": 104726528,
+    "limitations": "Synthetic input and Qt paints exclude physical interaction, screen readers and compositor delay.",
+    "managed_editor_requests": 1,
+    "os": "macOS Tahoe (26.6.2)",
+    "platform_plugin": "offscreen",
+    "qt": "6.12.0",
+    "recorded_at_utc": "2026-12-15T08:08:07Z",
+    "sampled_peak_source_bytes": 0,
+    "sampled_peak_tile_bytes": 14680064,
+    "sampled_peak_tiles": 16,
+    "scroll_range_responses": 450,
+    "scroll_to_current_panes": {
+        "max_ms": 47.786125,
+        "median_ms": 26.384999999999998,
+        "p95_ms": 44.964541,
+        "samples": 100
+    },
+    "synthetic_address_key_dispatch": {
+        "max_ms": 0.461042,
+        "median_ms": 0.1825205,
+        "p95_ms": 0.215083,
+        "samples": 100
+    },
+    "targets": {
+        "input_stall_ms": 50,
+        "viewport_p95_ms": 150
+    },
+    "undo_redo_checked": true
+}

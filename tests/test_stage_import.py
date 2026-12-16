@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Applying a prepared import stage as one workbook_import operation, replacing an empty workbook or adding sheets."""
 import base64
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import copy
 import http.client
 import json
@@ -146,10 +147,181 @@ class ServiceStageImportTests(unittest.TestCase):
         if target is not None: request['target'] = target
         return self.operate(request, book)
 
+    def prepare_cells(self, job_id, sheets):
+        stage = self.service.staging.new('stage', job_id)
+        self.service.jobs.start({'job_id': job_id}, lambda payload, checkpoint: build_stage(stage, sheets), 'xlsx',
+                                on_discard=lambda: self.service.staging.release('stage', job_id))
+        return self.wait(job_id)
+
     def stage_exists(self, stage_id):
         try: self.service.staging.path('stage', stage_id)
         except EngineError: return False
         return True
+
+    @contextmanager
+    def held_apply(self, summary, book=None):
+        """Pause an admitted operation while another handler exercises the shared job."""
+        book = book or self.book
+        engine = self.service.workbooks[book]
+        original = engine.mutate
+        admitted, resume = threading.Event(), threading.Event()
+        def held(*args, **kwargs):
+            admitted.set()
+            if not resume.wait(10): raise AssertionError("Timed out waiting for concurrent request")
+            return original(*args, **kwargs)
+        body = dict(action='workbook_import', stage_id=summary['stage_id'], stage_digest=summary['stage_digest'],
+                    operation_id='held', expected_state=self.info(book)['state'])
+        with patch.object(engine, 'mutate', held), ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.request, 'POST', f'/v1/workbooks/{book}/operations', body)
+            try:
+                self.assertTrue(admitted.wait(5))
+                yield future
+            finally:
+                resume.set()
+
+    def age_review(self):
+        with self.service.jobs.lock:
+            self.service.jobs.entries['stage']['finished'] = time.monotonic()-3600
+
+    def test_apply_holds_job_and_file_during_expiry_release_and_cancel(self):
+        review = self.prepare()
+        with self.held_apply(review) as future:
+            self.age_review()
+            self.assertEqual(self.call('/v1/jobs/stage', method='GET')['result'], review)
+            for action in ('release', 'cancel'):
+                status, error = self.request('POST', '/v1/jobs/stage/'+action)
+                self.assertEqual((status, error['code']), (409, 'STAGE_IN_USE'))
+            with patch.object(self.service.staging, 'retention', -1):
+                self.assertEqual(self.service.staging.sweep(), 0)
+            self.assertTrue(self.stage_exists('stage'))
+            self.assertTrue(self.prepare(job_id='other')['can_import'])
+        status, receipt = future.result()
+        self.assertEqual((status, receipt['outcome']), (200, 'committed'))
+        self.assertFalse(self.stage_exists('stage'))
+        self.assertEqual(self.request('GET', '/v1/jobs/stage')[0], 404)
+        self.assertTrue(self.stage_exists('other'))
+
+    def test_second_workbook_cannot_consume_a_busy_stage(self):
+        review = self.prepare()
+        other = self.open(self.temp/'other.dhwb', create=True)
+        with self.held_apply(review) as future:
+            with self.assertRaises(APIError) as raised:
+                self.apply(review, book=other, operation_id='second')
+            error = raised.exception.body
+            self.assertEqual((raised.exception.status, error['code'], error['operation_id'], error['outcome']),
+                             (409, 'STAGE_IN_USE', 'second', 'rejected'))
+            self.assertEqual(self.info(other)['sheets'][0]['name'], 'Sheet1')
+        self.assertEqual(future.result()[1]['outcome'], 'committed')
+        self.assertFalse(self.stage_exists('stage'))
+
+    def test_cancel_operation_rolls_back_and_renews_stage_retention(self):
+        review = self.prepare()
+        path = f'/v1/workbooks/{self.book}/operations/held'
+        with self.held_apply(review) as future:
+            self.age_review()
+            self.assertTrue(self.call(path+'/cancel')['cancel_requested'])
+        error = future.result()[1]
+        self.assertEqual((error['code'], error['outcome']), ('CANCELLED', 'rolled_back'))
+        self.assertEqual(self.call(path, method='GET')['code'], 'CANCELLED')
+        self.assertEqual(self.sheet_names(), ['Sheet1'])
+        self.assertEqual(self.call('/v1/jobs/stage', method='GET')['result'], review)
+        self.assertEqual(self.apply(review)['outcome'], 'committed')
+
+    def test_shutdown_drains_apply_before_cleaning_review_storage(self):
+        review = self.prepare()
+        stage = self.service.staging.path('stage', 'stage')
+        with ThreadPoolExecutor(1) as executor:
+            with self.held_apply(review) as future:
+                event = self.service.active_operations[self.service.workbooks[self.book], 'held']
+                self.service.shutdown()
+                closed = executor.submit(self.service.server_close)
+                self.assertTrue(event.wait(3))
+                deadline = time.monotonic()+3
+                while not self.service.jobs.stopping and time.monotonic() < deadline:
+                    time.sleep(.005)
+                self.assertTrue(self.service.jobs.stopping)
+                self.assertTrue(stage.is_file())
+                self.assertFalse(closed.done())
+            closed.result(timeout=5)
+        self.assertFalse(self.service.staging.root.exists())
+        self.assertEqual(future.result()[1]['code'], 'CANCELLED')
+        with closing(Workbook(self.temp/'book.dhwb')) as reopened:
+            self.assertEqual(reopened.operation('held')['outcome'], 'rolled_back')
+            self.assertEqual([s['name'] for s in reopened.info()['sheets']], ['Sheet1'])
+
+    def test_expired_review_cannot_apply_without_an_intervening_poll(self):
+        review = self.prepare()
+        self.age_review()
+        with self.assertRaises(APIError) as raised: self.apply(review)
+        self.assertEqual((raised.exception.status, raised.exception.body['code']), (404, 'JOB_NOT_FOUND'))
+        self.assertFalse(self.stage_exists('stage'))
+        self.assertEqual(self.sheet_names(), ['Sheet1'])
+
+    def test_failed_stage_deletion_keeps_receipt_and_prevents_reuse(self):
+        review = self.prepare()
+        with patch.object(self.service.staging, 'release', side_effect=PermissionError('busy stage')), \
+                patch.object(service_module, 'sys') as log:
+            receipt = self.apply(review)
+        self.assertTrue(log.stderr.write.called)
+        self.assertEqual(receipt['outcome'], 'committed')
+        self.assertTrue(self.stage_exists('stage'))
+        other = self.open(self.temp/'other.dhwb', create=True)
+        with self.assertRaises(APIError) as raised: self.apply(review, book=other)
+        self.assertEqual((raised.exception.status, raised.exception.body['code']), (404, 'JOB_NOT_FOUND'))
+        with patch.object(self.service.staging, 'retention', -1):
+            self.assertEqual(self.service.staging.sweep(), 1)
+
+    def test_replay_during_another_apply_does_not_disturb_new_review(self):
+        review = self.prepare()
+        body = dict(action='workbook_import', stage_id='stage', stage_digest=review['stage_digest'],
+                    operation_id='first', expected_state=self.state())
+        path = f'/v1/workbooks/{self.book}/operations'
+        receipt = self.call(path, body)
+        other = self.open(self.temp/'other.dhwb', create=True)
+        new = self.prepare(large_workbook(3))
+        with self.held_apply(new, other) as future:
+            self.assertEqual(self.call(path, body), receipt)
+            self.assertEqual(self.call('/v1/jobs/stage', method='GET')['result'], new)
+        self.assertEqual(future.result()[1]['outcome'], 'committed')
+        self.assertFalse(self.stage_exists('stage'))
+
+    def test_committed_stage_is_spent_even_when_calculation_reset_fails(self):
+        review = self.prepare()
+        engine = self.service.workbooks[self.book]
+        with patch.object(engine.session, 'on_commit', side_effect=RuntimeError('cache failure')):
+            with self.assertRaises(APIError) as raised: self.apply(review, operation_id='reconcile')
+        self.assertEqual(raised.exception.body['outcome'], 'unknown')
+        receipt = self.call(f'/v1/workbooks/{self.book}/operations/reconcile', method='GET')
+        self.assertEqual(receipt['outcome'], 'committed')
+        self.assertFalse(self.stage_exists('stage'))
+        self.assertEqual(self.request('GET', '/v1/jobs/stage')[0], 404)
+
+    def test_stage_reader_close_error_preserves_the_recorded_result(self):
+        review = self.prepare()
+        original = StageReader.close
+        def fail_close(reader):
+            original(reader)
+            raise sqlite3.OperationalError('stage close failed')
+        with patch.object(StageReader, 'close', fail_close), self.assertLogs(engine_module.__name__, 'ERROR'):
+            receipt = self.apply(review, operation_id='finished')
+        self.assertEqual(receipt['outcome'], 'committed')
+        self.assertEqual(self.call(f'/v1/workbooks/{self.book}/operations/finished', method='GET'), receipt)
+        self.assertFalse(self.stage_exists('stage'))
+
+    def test_replacement_after_commit_is_left_alone(self):
+        review = self.prepare()
+        stage = self.service.staging.path('stage', 'stage')
+        engine = self.service.workbooks[self.book]
+        original = engine.mutate
+        def replace(*args, **kwargs):
+            result = original(*args, **kwargs)
+            stage.rename(self.temp/'spent.stage')
+            stage.write_bytes(b'other file')
+            return result
+        with patch.object(engine, 'mutate', replace):
+            self.assertEqual(self.apply(review)['outcome'], 'committed')
+        self.assertEqual(stage.read_bytes(), b'other file')
+        self.assertEqual(self.request('GET', '/v1/jobs/stage')[0], 404)
 
     def test_stage_altered_after_review_is_refused(self):
         summary = self.prepare(FIDELITY)
@@ -250,8 +422,7 @@ class ServiceStageImportTests(unittest.TestCase):
         self.assertEqual(stored_rows(self.service.workbooks[self.book]), stored_rows(self.service.workbooks[small]))
 
     def test_staged_cells_are_stored_exactly_as_edits_would_store_them(self):
-        stage = self.service.staging.new('stage', 'normalised')
-        summary = build_stage(stage, [('Inputs', copy.deepcopy(NORMALISED))])
+        summary = self.prepare_cells('normalised', [('Inputs', copy.deepcopy(NORMALISED))])
         self.assertEqual(summary['stored_cells'], len(NORMALISED)-1)
         staged_receipt = self.apply(summary)
         small = self.open(self.temp/'small.dhwb', create=True)
@@ -304,6 +475,9 @@ class ServiceStageImportTests(unittest.TestCase):
         with self.assertRaises(APIError) as raised:
             self.call(f'/v1/workbooks/{self.book}/operations', {**request, 'target': 'add_sheets'})
         self.assertEqual(raised.exception.body['code'], 'OPERATION_ID_REUSED')
+        self.assertEqual(raised.exception.body['outcome'], 'unknown')
+        self.assertEqual(raised.exception.body['operation_id'], 'apply-once')
+        self.assertEqual(self.call(f'/v1/workbooks/{self.book}/operations/apply-once', method='GET'), first)
 
     def replay_after_reusing_the_stage_id(self, hold_preparation):
         """Apply X from stage S, prepare a new workbook under job id S, then retry X after a lost response."""
@@ -365,8 +539,7 @@ class ServiceStageImportTests(unittest.TestCase):
         self.assertEqual(raised.exception.body['code'], 'JOB_NOT_FOUND')
 
     def test_temporal_kinds_raise_the_format_version(self):
-        stage = self.service.staging.new('stage', 'temporal')
-        summary = build_stage(stage, [('Dates', [{'row': 1, 'col': 1, 'source': '2024-02-29', 'kind': 'date', 'style': {'format': 'date_iso'}}])])
+        summary = self.prepare_cells('temporal', [('Dates', [{'row': 1, 'col': 1, 'source': '2024-02-29', 'kind': 'date', 'style': {'format': 'date_iso'}}])])
         self.assertEqual(self.info()['format_version'], 9)
         self.apply(summary)
         self.assertEqual(self.info()['format_version'], 9)
@@ -374,6 +547,10 @@ class ServiceStageImportTests(unittest.TestCase):
 
     def test_openapi_staged_example_executes(self):
         spec = openapi(); schema = spec['components']['schemas']['WorkbookImportOperation']
+        self.assertIn('STAGE_IN_USE', schema['description'])
+        for action in ('cancel', 'release'):
+            responses = spec['paths']['/v1/jobs/{job}/'+action]['post']['responses']
+            self.assertIn('STAGE_IN_USE', responses['409']['description'])
         self.assertEqual(schema['properties']['target']['enum'], ['replace_empty', 'add_sheets'])
         self.assertNotIn(STAGE_PATH, schema['properties'])
         inline, staged = schema['oneOf']
@@ -408,6 +585,20 @@ class EngineStageImportTests(unittest.TestCase):
 
     def revision(self):
         return self.book.db.execute('SELECT revision FROM dh_meta').fetchone()[0]
+
+    def test_failing_commit_notification_preserves_the_receipt_and_is_never_replayed(self):
+        path, summary = self.stage([('One', number_cells(3))])
+        request = self.request(path, summary)
+        calls = []
+        def notify():
+            calls.append(self.book.db.in_transaction)
+            raise OSError('notification failed')
+        with self.assertLogs(engine_module.__name__, 'ERROR'):
+            receipt = self.book.mutate(request, on_commit=notify)
+        self.assertEqual(self.book.mutate(request, on_commit=notify), receipt)
+        self.assertEqual(self.book.operation('import'), receipt)
+        self.assertEqual(calls, [False])
+        self.assertEqual(receipt['outcome'], 'committed')
 
     def test_failure_midway_rolls_back_sheets_cells_and_receipt(self):
         path, summary = self.stage([('One', number_cells(5)), ('Two', number_cells(5))])

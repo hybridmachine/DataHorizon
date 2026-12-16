@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "mainwindow.h"
 #include "pythonworkspace.h"
+#include "servicepaths.h"
 #include "macrodeclarationpanel.h"
 #include "codeeditor.h"
 #include "codeapprovaldialog.h"
@@ -46,6 +47,11 @@
 #include <memory>
 
 namespace {
+
+// Use the same interpreter as the service even when PATH points at an older system Python.
+QString workspacePython() {
+    return resolveServicePaths(QCoreApplication::applicationDirPath(), qEnvironmentVariable("DATAHORIZON_PYTHON")).python;
+}
 
 // Answers modal dialogs while a test drives the workspace; handle() returns
 // true when it acted on the dialog.
@@ -270,7 +276,7 @@ bool approveCode(PythonWorkspace *workspace) {
 // external SQLite tool would; no DataHorizon behavior runs.
 bool editModuleDirectly(const QString &path,const QString &source) {
     QProcess direct;
-    direct.start(qEnvironmentVariable("DATAHORIZON_PYTHON","python3"),{"-c",
+    direct.start(workspacePython(),{"-c",
         "import json,sqlite3,sys\n"
         "db=sqlite3.connect(sys.argv[1],isolation_level=None)\n"
         "value=json.loads(db.execute(\"SELECT payload FROM dh_relational WHERE kind='module'\").fetchone()[0])\n"
@@ -1252,14 +1258,18 @@ private slots:
         // Right after the next commit, while the post-commit refresh is already
         // in flight, another process stores a name in the same file. The
         // refreshed state the window accepts is then stale when it reads names.
-        bool competed=false;int exitCode=-1;
+        bool competed=false;int exitCode=-1;QByteArray diagnostic;
         connect(&window,&MainWindow::operationReceipt,this,[&](QJsonObject receipt){
             if(competed || receipt["outcome"]!="committed")return;competed=true;
             QProcess cli;auto environment=QProcessEnvironment::systemEnvironment();environment.insert("PYTHONPATH",QString(DATAHORIZON_FIXTURES)+"/../../service");cli.setProcessEnvironment(environment);
-            cli.start("python3",{"-m","datahorizon.cli",path,"names","save"});cli.write(R"({"name":"Remote","reference":"Sheet1!C1"})");cli.closeWriteChannel();
-            if(cli.waitForFinished(30000))exitCode=cli.exitCode();});
+            cli.start(workspacePython(),{"-m","datahorizon.cli",path,"names","save"});cli.write(R"({"name":"Remote","reference":"Sheet1!C1"})");cli.closeWriteChannel();
+            if(cli.waitForFinished(30000)) {
+                exitCode=cli.exitCode();
+                diagnostic=cli.readAllStandardError();
+            } else diagnostic=cli.errorString().toUtf8();
+        });
         window.submit({{"action","name_save"},{"name","Local"},{"reference","Sheet1!B1"}});
-        QTRY_VERIFY_WITH_TIMEOUT(competed,10000);QCOMPARE(exitCode,0);
+        QTRY_VERIFY_WITH_TIMEOUT(competed,10000);QVERIFY2(exitCode==0,diagnostic.constData());
         // No manual refresh: the stale names reply refreshes the workbook and reads again.
         QTRY_VERIFY_WITH_TIMEOUT(!findName(window,"Remote").isEmpty(),15000);
         QVERIFY(!findName(window,"Local").isEmpty());QVERIFY(!findName(window,"Total").isEmpty());
@@ -1402,7 +1412,7 @@ private slots:
         QVERIFY(apply(window,{{"action","module_save"},{"name","quoted"},{"source",source},{"macros",QJsonArray{declaration}},{"fingerprint",readCode(window)["fingerprint"]}}));
         const auto code=readCode(window);QVERIFY(!code["activation_key"].toString().isEmpty());
         QProcess cli;auto environment=QProcessEnvironment::systemEnvironment();environment.insert("PYTHONPATH",QString(DATAHORIZON_FIXTURES)+"/../../service");cli.setProcessEnvironment(environment);
-        cli.start("python3",{"-m","datahorizon.cli","--approve-code",code["activation_key"].toString(),setup.temp.filePath("quoted.dhwb"),"macro","quoted","run","--fingerprint",code["fingerprint"].toString()});
+        cli.start(workspacePython(),{"-m","datahorizon.cli","--approve-code",code["activation_key"].toString(),setup.temp.filePath("quoted.dhwb"),"macro","quoted","run","--fingerprint",code["fingerprint"].toString()});
         cli.write("{}");cli.closeWriteChannel();QVERIFY(cli.waitForFinished(30000));
         const auto output=cli.readAllStandardOutput();QVERIFY2(cli.exitCode()==0,(output+cli.readAllStandardError()).constData());
         QCOMPARE(QJsonDocument::fromJson(output).object()["macro_result"].toDouble(),42.0);

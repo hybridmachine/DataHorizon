@@ -1,0 +1,36 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "projection": {
+    "rows": 65536,
+    "one_over_array": "LIMIT",
+    "one_over_book": "LIMIT",
+    "peak_mib": 575.61,
+    "seconds": {
+      "set_column_2": 0.002,
+      "last_child_2": 0.051,
+      "set_column_3": 0.035,
+      "last_child_3": 0.101,
+      "set_column_4": 0.027,
+      "last_child_4": 0.157,
+      "set_column_5": 0.004,
+      "last_child_5": 0.209,
+      "read_dependent": 0.161,
+      "edit_and_read": 0.41,
+      "reopen_and_read": 0.254
+    },
+    "stored_cells": 6
+  },
+  "catalog": {
+    "reservations": 256,
+    "one_over_count": "LIMIT",
+    "peak_mib": 45.39,
+    "seconds": {
+      "open": 0.014,
+      "narrow_read": 0.073,
+      "wide_read": 0.005,
+      "delete_restore_read": 0.067
+    }
+  }
+}

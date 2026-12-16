@@ -43,8 +43,8 @@ PHASE_SECONDS = 300
 SERVICE_MEMORY_TARGET = 256*1024*1024  # macos-capacity-qualification.md
 OPENING_BUDGET_SECONDS = 5  # native-opening-performance.md
 VIEWPORT = {"r1": 1, "c1": 1, "r2": 32, "c2": 16}
-QUALIFYING = ("upload", "prepare", "create_workbook", "apply", "close", "open", "first_viewport", "export", "download",
-              "reimport_upload", "reimport_prepare", "reimport_apply")
+BASE_PHASES = ("upload", "prepare", "create_workbook", "apply", "close", "open", "first_viewport", "export", "download")
+REIMPORT_PHASES = ("reimport_upload", "reimport_prepare", "reimport_create_workbook", "reimport_apply")
 
 
 class _RUsageInfoV2(ctypes.Structure):
@@ -154,13 +154,16 @@ def package_sizes(path):
 
 def prepare(client, path, fmt):
     """Upload, then prepare as Client.prepare_spreadsheet_file does, but returning each step so it can be timed apart."""
-    upload = client.upload(path)["upload_id"]
+    upload = client.upload(path)
     job = uuid.uuid4().hex
     def run():
-        view = client.start_job("/v1/import/"+fmt+"/jobs", {"job_id": job, "scope": "workbook", "mode": "mixed",
-                                                             "timezone_policy": "reject", "upload_id": upload})
-        try: return client.finish_job(view, None, "Preparation")
-        finally: client.release_upload(upload)
+        try:
+            view = client.start_job("/v1/import/"+fmt+"/jobs", {
+                "job_id": job, "scope": "workbook", "mode": "mixed", "timezone_policy": "reject",
+                "upload_id": upload["upload_id"], "upload_sha256": upload["sha256"]})
+            return client.finish_job(view, None, "Preparation")
+        finally:
+            client.release_upload(upload["upload_id"], sha256=upload["sha256"])
     return job, run
 
 
@@ -281,27 +284,39 @@ def run_case(work, size, fmt, args, *, reimport, kept_native=None, log=print):
     return case
 
 
-def judge(case):
+def judge(case, *, require_reimport=False):
     """The qualification rule applied to one case, with its arithmetic."""
-    phases = [p for p in case["phases"] if p["name"] in QUALIFYING]
-    slowest = max(phases, key=lambda p: p["seconds"], default=None)
-    largest = max(phases, key=lambda p: p["peak_rss_bytes"], default=None)
-    exits = [s["ru_maxrss_at_exit_bytes"] for s in case["services"] if s["ru_maxrss_at_exit_bytes"] is not None]
-    by_name = {p["name"]: p for p in phases}
+    phases = case["phases"]
+    counts = case["counts"]
+    names = tuple(p["name"] for p in phases)
+    reimport = (require_reimport or any(name in REIMPORT_PHASES for name in names)
+                or "reimport_matches" in counts or "reimported" in counts)
+    required = BASE_PHASES + REIMPORT_PHASES if reimport else BASE_PHASES
+    timed = [p for p in phases if p.get("seconds") is not None]
+    sampled = [p for p in phases if p.get("peak_rss_bytes") is not None]
+    slowest = max(timed, key=lambda p: p["seconds"], default=None)
+    largest = max(sampled, key=lambda p: p["peak_rss_bytes"], default=None)
+    exits = [s["ru_maxrss_at_exit_bytes"] for s in case["services"] if s.get("ru_maxrss_at_exit_bytes") is not None]
+    by_name = {p["name"]: p for p in timed}
     opening = by_name["open"]["seconds"]+by_name["first_viewport"]["seconds"] if {"open", "first_viewport"} <= set(by_name) else None
     checks = {
-        "completed": "error" not in case,
-        "time": slowest is not None and slowest["seconds"] <= PHASE_SECONDS,
-        "sampled_memory": largest is not None and largest["peak_rss_bytes"] < SERVICE_MEMORY_TARGET,
-        "exit_memory": bool(exits) and max(exits) < SERVICE_MEMORY_TARGET,
+        "completed": "error" not in case and names == required and not any(p.get("failed") for p in phases),
+        "time": len(timed) == len(phases) > 0 and all(0 <= p["seconds"] <= PHASE_SECONDS for p in timed),
+        "sampled_memory": len(sampled) == len(phases) > 0 and all(
+            p.get("samples", 0) > 0 and 0 < p["peak_rss_bytes"] < SERVICE_MEMORY_TARGET for p in sampled),
+        "exit_memory": ([s["role"] for s in case["services"]] == ["import", "reopen"]
+                        and len(exits) == 2 and all(0 < value < SERVICE_MEMORY_TARGET for value in exits)),
         "reopen": opening is not None and opening <= OPENING_BUDGET_SECONDS and case["counts"].get("first_viewport_cells", 0) > 0,
-        "counts": case["counts"].get("imported") == case["cells"] and case["counts"].get("reimport_matches", True),
+        "counts": (counts.get("prepared") == counts.get("imported") == case["cells"]
+                   and (not reimport or (counts.get("reimported") == case["cells"] and counts.get("reimport_matches") is True))),
     }
     arithmetic = []
-    if slowest: arithmetic.append(f"slowest phase {slowest['name']} {slowest['seconds']} s {'<=' if checks['time'] else '>'} {PHASE_SECONDS} s")
+    if slowest: arithmetic.append(f"slowest phase {slowest['name']} {slowest['seconds']} s {'<=' if slowest['seconds'] <= PHASE_SECONDS else '>'} {PHASE_SECONDS} s")
     if largest: arithmetic.append(f"largest sampled service RSS {largest['peak_rss_bytes']:,} B in {largest['name']} "
-                                  f"{'<' if checks['sampled_memory'] else '>='} {SERVICE_MEMORY_TARGET:,} B")
-    if exits: arithmetic.append(f"largest service ru_maxrss at exit {max(exits):,} B {'<' if checks['exit_memory'] else '>='} {SERVICE_MEMORY_TARGET:,} B")
+                                  f"{'<' if largest['peak_rss_bytes'] < SERVICE_MEMORY_TARGET else '>='} {SERVICE_MEMORY_TARGET:,} B")
+    if exits: arithmetic.append(f"largest service ru_maxrss at exit {max(exits):,} B {'<' if max(exits) < SERVICE_MEMORY_TARGET else '>='} {SERVICE_MEMORY_TARGET:,} B")
+    if "error" not in case and not all(checks.values()):
+        arithmetic.append("failed checks: " + ", ".join(name for name, passed in checks.items() if not passed))
     if opening is not None: arithmetic.append(f"open {by_name['open']['seconds']} s + first viewport {by_name['first_viewport']['seconds']} s = "
                                               f"{round(opening, 3)} s {'<=' if opening <= OPENING_BUDGET_SECONDS else '>'} {OPENING_BUDGET_SECONDS} s opening budget")
     arithmetic.append(f"imported {case['counts'].get('imported')} of {case['cells']} cells"
@@ -312,7 +327,8 @@ def judge(case):
 
 
 def decide(cases, formats):
-    verdicts = [judge(case) for case in cases]
+    largest_run = max((case["cells"] for case in cases), default=None)
+    verdicts = [judge(case, require_reimport=case["cells"] == largest_run) for case in cases]
     per_format = {}
     for fmt in formats:
         mine = [v for v in verdicts if v["format"] == fmt]
@@ -322,8 +338,10 @@ def decide(cases, formats):
         largest = max((size for size in passing if all(other > size for other in failing)), default=None)
         per_format[fmt] = {"measured": sorted(v["cells"] for v in mine), "qualified": passing, "not_qualified": failing,
                            "largest_qualifying_cells": largest}
-    limits = [entry["largest_qualifying_cells"] for entry in per_format.values()]
-    cells = min(limits) if limits and None not in limits else None
+    # A minimum of two maxima could name a size never run for one format.
+    passing_sizes = [{size for size in entry["qualified"] if size <= (entry["largest_qualifying_cells"] or 0)}
+                     for entry in per_format.values()]
+    cells = max(set.intersection(*passing_sizes), default=None) if passing_sizes else None
     at_limit = [case for case in cases if case["cells"] == cells and "error" not in case]
     sizes = [case["source"] for case in at_limit]+[case["files"]["export"] for case in at_limit if "export" in case["files"]]
     return {"rule": (f"A size qualifies for a format when every phase finishes within {PHASE_SECONDS} s, the service's peak RSS stays "
@@ -361,7 +379,7 @@ def limits():
 
 
 def qualify(sizes, formats, work, args, log=print):
-    """Run every case under `work`; return the report."""
+    """Isolate generated files from any existing files in the chosen work directory."""
     report = {"recorded_at_utc": datetime.now(timezone.utc).isoformat(), "host": host(),
               "python": platform.python_version(), "python_executable": sys.executable, "sqlite": sqlite3.sqlite_version,
               "commit": git("rev-parse", "HEAD"), "uncommitted_paths": (git("status", "--porcelain") or "").splitlines(),
@@ -375,17 +393,15 @@ def qualify(sizes, formats, work, args, log=print):
               "cases": []}
     largest = max(sizes)
     for size in sorted(sizes):
-        kept = None
-        for fmt in formats:
-            log(f"{fmt} {size:,} cells")
-            case = run_case(work, size, fmt, args, reimport=size == largest, kept_native=kept, log=log)
-            report["cases"].append(case)
-            native = work/f"{fmt}-{size}.dhwb"
-            if fmt == "xlsx" and "error" not in case: kept = native
-            elif native.exists(): native.unlink()
-        if kept is not None: kept.unlink(missing_ok=True)
-        for path in work.glob(f"*-{size}*"):
-            if path.is_file(): path.unlink()
+        with tempfile.TemporaryDirectory(dir=work, prefix="dh-run-") as directory:
+            scratch = Path(directory)
+            kept = None
+            for fmt in formats:
+                log(f"{fmt} {size:,} cells")
+                case = run_case(scratch, size, fmt, args, reimport=size == largest, kept_native=kept, log=log)
+                report["cases"].append(case)
+                if fmt == "xlsx" and "error" not in case:
+                    kept = scratch/f"{fmt}-{size}.dhwb"
     report["decision"] = decide(report["cases"], formats)
     return report
 

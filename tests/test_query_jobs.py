@@ -122,7 +122,11 @@ class QueryJobTests(unittest.TestCase):
     def save(self,sql,**options):
         review=preview(self.book,dict(name=options.pop('name','Saved '+str(uuid.uuid4())),sql=sql,expected_state=self.book.state(),**options));return self.apply('query_save',**review['source_request'],review_digest=review['review_digest'])['query']
     def once(self,query_id,**options):
-        arguments=dict(state=self.book.state(),cancel_event=threading.Event(),seconds=5,max_rows=100);arguments.update(options);return self.jobs.run_once(query_id,**arguments)
+        if "state" not in options:
+            options["state"] = self.book.state()
+        arguments = dict(cancel_event=threading.Event(), seconds=5, max_rows=100)
+        arguments.update(options)
+        return self.jobs.run_once(query_id, **arguments)
     def code(self,call):
         with self.assertRaises(EngineError) as failure:call()
         return failure.exception.body['code'],failure.exception.status
@@ -182,12 +186,15 @@ class QueryJobTests(unittest.TestCase):
         self.assertEqual(self.jobs.runs,set())
     def test_run_once_honours_cancellation_and_its_deadline_while_waiting_for_the_workbook(self):
         item=self.save('SELECT Name FROM Customers ORDER BY ID');held=threading.Event();release=threading.Event();self.addCleanup(release.set)
+        # The caller already has the revision. Time the cancellable acquisition
+        # in run_once, without performing a separate blocking revision read.
+        state = self.book.state()
         def hold():
             with self.book.lock:held.set();release.wait(4)
         holder=threading.Thread(target=hold);holder.start();self.addCleanup(holder.join);self.assertTrue(held.wait(2))
         cancel=threading.Event();timer=threading.Timer(.2,cancel.set);timer.start();self.addCleanup(timer.cancel);started=time.monotonic()
-        self.assertEqual(self.code(lambda:self.once(item['id'],cancel_event=cancel,seconds=5))[0],'CANCELLED');self.assertLess(time.monotonic()-started,2)
-        started=time.monotonic();self.assertEqual(self.code(lambda:self.once(item['id'],seconds=5,deadline=time.monotonic()+.2))[0],'TIMEOUT');self.assertLess(time.monotonic()-started,2)
+        self.assertEqual(self.code(lambda:self.once(item['id'],state=state,cancel_event=cancel,seconds=5))[0],'CANCELLED');self.assertLess(time.monotonic()-started,2)
+        started=time.monotonic();self.assertEqual(self.code(lambda:self.once(item['id'],state=state,seconds=5,deadline=time.monotonic()+.2))[0],'TIMEOUT');self.assertLess(time.monotonic()-started,2)
         self.assertEqual(self.jobs.runs,set());release.set();holder.join(5);self.assertEqual(self.once(item['id'])['rows'],[['Ada'],['Grace']])
     def test_run_once_refuses_blob_results(self):
         item=self.save("SELECT x'0102' AS b");self.assertEqual(self.code(lambda:self.once(item['id'])),('QUERY_VALUE',409))

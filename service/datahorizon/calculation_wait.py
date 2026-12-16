@@ -119,12 +119,14 @@ class StoredValueReader:
             self._fallback = self.book.calculator(seconds=secs)
         return self._fallback
 
-    def ensure_spills(self, sheet: str):
+    def ensure_spills(self, sheet: str, *, window=None, allowed_rows=None):
+        """Hydrate once per sheet. A scoped reader must stay within its initial window."""
         if not self.include_spills or sheet in self._spills_hydrated:
             return
         self._spills_hydrated.add(sheet)
         if self._use_stored:
-            spilled = self.book.session.spilled_in(sheet, 1, 1, MAX_ROWS, MAX_COLS)
+            bounds = window or (1, 1, MAX_ROWS, MAX_COLS)
+            spilled = self.book.session.spilled_in(sheet, *bounds, allowed_rows=allowed_rows)
             if spilled:
                 self.spilled_cells.update(spilled)
         else:

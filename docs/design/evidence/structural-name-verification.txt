@@ -1,0 +1,50 @@
+DataHorizon · M4 structural names · December 15, 2026
+Local macOS arm64. Disposable workbooks and temporary loopback services.
+
+On 488f450 the three-sheet example in named-move-verification.txt
+changed 21 to 17 without a warning in both the ordinary path and
+the large job path (routing threshold lowered for the small case).
+The latter reached updating_metadata and committed. Initial tests
+recorded twelve failures and one error across seven cases. These
+included cascading failures after the first unexpected commit
+cleared history. A separate test confirmed a table's calculated
+column already rejected the same shift and a grid-only formula
+was stored as unmaintained with a warning.
+
+The name transform now rejects operations that would leave an
+unmaintainable expression active. It preserves disjoint ranges and
+unrelated expressions. Resolving spans by tab name alone still let
+the same shift change 21 to 17 when both endpoints were quoted
+UUIDs. Both structural paths and Cut now supply ordered identities
+and names to the reference matcher. Mixed and reversed endpoints
+have regression tests.
+
+test_name_transforms exercises all four axis edits on both paths,
+the original sum after reopen, an unaffected prior Undo record,
+rollback of a before-structure hook's edit, quoted and hidden
+expressions, disjoint edits, deletion of an inner sheet and an
+endpoint, opaque references, copy, rename and the table/grid
+comparison. The large branch uses a two-cell routing threshold.
+test_large_structure_service also triggers an actual confirmation
+by inserting 6,000 rows above 5,001 inputs. The error receipt,
+state, source, destination, Undo and calculated result survived
+the attempted shift of 10,002 coordinates.
+
+A Python 3.14.10 probe seeded 1,024 expression names directly in
+a disposable v13 file. All pointed to =Sheet1!$A$1. A managed
+one-row insert updated all 1,024 to =Sheet1!$A$2. Wall time was
+2.964 seconds before and 0.044 seconds after batching catalog
+validation. These are single observations. The regression checks
+for repeated full catalog reads on insert, rename and delete.
+
+Final focused run, Python 3.14.10, PYTHONPATH=service:tests
+NO_PROXY=127.0.0.1,localhost. 276 tests in 79.000 seconds,
+three skips, no failures.
+python3.14 -m unittest test_name_transforms test_names_structure test_formula_names \
+  test_names test_names_clients test_move_names \
+  test_move_formulas test_binding_execution test_formula_refs_transforms \
+  test_sheet_table_formulas test_sheet_tables test_structure \
+  test_structural_hooks test_large_structure_engine test_large_structure_service \
+  test_formula_reach_api test_import_name_capture test_name_export \
+  test_fixed_array_edits test_conditional_formats test_data_validation \
+  test_validation_structure test_conditional_formats_api test_validations_api

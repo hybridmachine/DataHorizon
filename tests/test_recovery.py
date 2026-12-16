@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -22,6 +23,76 @@ def edit(book,source,operation="seed"):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_native_destinations_preserve_existing_sqlite_companions(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"source", create=True)) as book:
+            for operation in ("create", "snapshot"):
+                for suffix in ("-journal", "-wal", "-shm"):
+                    with self.subTest(operation=operation, suffix=suffix):
+                        path = Path(temp) / (operation + suffix + ".dhwb")
+                        companion = path.with_name(path.name + suffix)
+                        original = b"external recovery bytes" * 100
+                        companion.write_bytes(original)
+                        with self.assertRaises(EngineError) as failure:
+                            if operation == "create":
+                                Workbook(path, create=True).close()
+                            else:
+                                book.snapshot(path)
+                        self.assertEqual(failure.exception.body["code"], "SQLITE_FILE_CONFLICT")
+                        self.assertEqual(companion.read_bytes(), original)
+                        self.assertFalse(path.exists())
+
+    def test_companion_appearing_during_reservation_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp).resolve() / "new.dhwb"
+            journal = path.with_name(path.name + "-journal")
+            reserve = os.open
+            def appeared(*args, **kwargs):
+                fd = reserve(*args, **kwargs)
+                journal.write_bytes(b"external")
+                return fd
+            with patch("datahorizon.engine.os.open", side_effect=appeared):
+                with self.assertRaises(EngineError) as failure:
+                    Workbook(path, create=True).close()
+            self.assertEqual(failure.exception.body["code"], "SQLITE_FILE_CONFLICT")
+            self.assertEqual(journal.read_bytes(), b"external")
+            self.assertEqual(path.read_bytes(), b"")
+
+    def test_displaced_database_recovers_external_commit_from_preserved_wal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "original.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                edit(book, "before")
+            # Simulate an external writer exiting after COMMIT, before the
+            # last SQLite connection closes and checkpoints the WAL.
+            script = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+if db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+    raise RuntimeError("Unable to enable WAL")
+db.execute('PRAGMA wal_autocheckpoint=0')
+with db:
+    db.execute("UPDATE cells SET source='after'")
+os._exit(73)
+"""
+            result = subprocess.run([sys.executable, "-I", "-c", script, str(path)],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 73, result.stderr)
+            wal = path.with_name(path.name + "-wal")
+            original = wal.read_bytes()
+            self.assertTrue(original)
+            displaced = path.rename(path.with_name("displaced.dhwb"))
+            with closing(sqlite3.connect(displaced.resolve().as_uri() + "?immutable=1", uri=True)) as db:
+                self.assertEqual(db.execute("SELECT source FROM cells").fetchone()[0], "before")
+            with closing(Workbook(Path(temp)/"other.dhwb", create=True)) as other:
+                with self.assertRaises(EngineError) as copy:
+                    other.snapshot(path)
+                self.assertEqual(copy.exception.body["code"], "SQLITE_FILE_CONFLICT")
+            self.assertFalse(path.exists())
+            self.assertEqual(wal.read_bytes(), original)
+            displaced.rename(path)
+            with closing(Workbook(path)) as recovered:
+                self.assertEqual(recovered.read("Sheet1", {})["cells"][0]["value"], "after")
+
     def test_open_integrity_has_a_shared_deadline_and_does_not_modify_rejected_source(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"native.dhwb"
@@ -160,6 +231,30 @@ os._exit(74)
             self.assertEqual({i["row"] for i in report["inputs"]["issues"]},{2,3,4,5})
             self.assertEqual(report["inputs"]["issue_count"],4)
 
+    def test_inspection_checks_external_styles_against_native_format_without_upgrading(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "styles.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                sheet = book.sheet("Sheet1")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO cells VALUES(?,?,1,'x','text',?)", [
+                    (sheet, 1, '{"bold":true,"font_size":12}'),
+                    (sheet, 2, '{"rotation":15}'), (sheet, 3, '{"font_size":12.5}'),
+                    (sheet, 4, '{"align":"distributed"}'), (sheet, 5, '{"border_top":"double"}')])
+            original = path.read_bytes()
+            inputs = inspect_native(path)["inputs"]
+            self.assertEqual(path.read_bytes(), original)
+            self.assertTrue(inputs["complete"])
+            self.assertFalse(inputs["inputs_valid"])
+            self.assertEqual([(i["row"], i["code"]) for i in inputs["issues"]],
+                             [(r, "INVALID_FORMAT") for r in range(2, 6)])
+            with closing(Workbook(path)) as book:
+                book.mutate(dict(action="edit", operation_id="upgrade", expected_state=book.state(),
+                                 cells=[dict(row=6, col=1, style={"rotation": 30})]))
+            report = inspect_native(path)
+            self.assertEqual(report["format_version"], 11)
+            self.assertTrue(report["inputs"]["inputs_valid"], report)
+
     def test_formulas_the_calculator_cannot_evaluate_and_unmaintained_cells_are_valid_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"degraded.dhwb"
@@ -268,7 +363,7 @@ os._exit(74)
             with patch("datahorizon.recovery.INSPECTION_BYTES",1): result=inspect_inputs(book)
             self.assertFalse(result["complete"]); self.assertEqual(result["stop_reason"],"byte_limit")
             @contextmanager
-            def expired(*args):
+            def expired(*args, **kwargs):
                 raise EngineError("TIMEOUT","injected")
                 yield
             with patch("datahorizon.recovery.sql_deadline",expired): result=inspect_inputs(book)
@@ -276,14 +371,46 @@ os._exit(74)
             self.assertFalse(book.db.in_transaction); self.assertEqual(book.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH),old)
             edit(book,"still writable","after-inspect")
 
+    def test_cancelled_inspection_stops_between_cells_and_restores_limits(self):
+        from datahorizon import recovery
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"inspect.dhwb", create=True)) as book:
+            book.mutate(dict(action="edit", operation_id="seed", expected_state=book.state(),
+                             cells=[dict(row=r, col=1, source="7") for r in range(1, 5)]))
+            limit = book.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+            cancel = threading.Event()
+            typed = recovery.typed
+
+            def cancel_after_first(item):
+                cancel.set()
+                return typed(item)
+
+            with patch.object(recovery, "typed", side_effect=cancel_after_first) as checked:
+                with self.assertRaises(EngineError) as failure:
+                    recovery.inspect_inputs(book, cancel_event=cancel)
+                self.assertEqual(failure.exception.body["code"], "CANCELLED")
+                self.assertEqual(checked.call_count, 1)
+            self.assertFalse(book.db.in_transaction)
+            self.assertEqual(book.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), limit)
+            self.assertTrue(recovery.inspect_inputs(book)["inputs_valid"])
+
+    def test_snapshot_cancelled_before_admission_creates_no_destination(self):
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"source.dhwb", create=True)) as book:
+            target = Path(temp)/"cancelled.dhwb"
+            cancel = threading.Event()
+            cancel.set()
+            with self.assertRaises(EngineError) as failure:
+                book.snapshot(target, cancel_event=cancel)
+            self.assertEqual(failure.exception.body["code"], "CANCELLED")
+            self.assertFalse(target.exists())
+
     def test_external_commit_between_input_scan_and_metadata_requires_new_inspection(self):
         import datahorizon.recovery as recovery
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/"source.dhwb"
             with closing(Workbook(path,create=True)) as book: edit(book,"old")
             scan=recovery.inspect_inputs
-            def change_after_scan(book):
-                result=scan(book)
+            def change_after_scan(book, **kwargs):
+                result=scan(book, **kwargs)
                 with closing(sqlite3.connect(path)) as db,db: db.execute("UPDATE cells SET source='external'")
                 return result
             with patch("datahorizon.recovery.inspect_inputs",side_effect=change_after_scan),self.assertRaises(EngineError) as failure:

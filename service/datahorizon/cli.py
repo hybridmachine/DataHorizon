@@ -16,6 +16,8 @@ from urllib.parse import quote
 
 from .client import APIError, Client, LocalService, report_scope_lines, write_file
 from .conversion_report import place
+from .native_paths import conflicts_with_native
+from .publication import PublishedFileCleanupError
 from .formula import FormulaError, coordinates
 
 
@@ -57,7 +59,7 @@ def direct_sql_result(db, sql):
     return output
 
 
-def emit_result(output, result, command, cleanup=None):
+def emit_result(output, result, command, cleanup=None, *, published=None, report_error=None):
     try:
         # Flush here so a buffered pipe failure remains inside outcome handling.
         print(output.replace("\x7f","\\u007f"),flush=True)
@@ -73,7 +75,11 @@ def emit_result(output, result, command, cleanup=None):
         except (OSError,ValueError,AttributeError):
             pass
         diagnostic={"code":"OUTPUT_FAILED","phase":"output","message":str(error)}
-        if isinstance(result,dict) and "operation_id" in result and "outcome" in result:
+        if report_error is not None:
+            diagnostic["report_error"] = report_error
+        if published is not None:
+            diagnostic.update(outcome="committed", path=published["path"], receipt=published)
+        elif isinstance(result,dict) and "operation_id" in result and "outcome" in result:
             diagnostic.update(operation_id=result["operation_id"],outcome=result["outcome"],receipt=result)
         elif isinstance(result,dict) and "operation_id" in result:
             diagnostic.update(operation_id=result["operation_id"])
@@ -81,9 +87,18 @@ def emit_result(output, result, command, cleanup=None):
             diagnostic.update(outcome="committed",mode="direct",handlers=False)
         elif command=="create":
             diagnostic.update(outcome="committed",path=result["path"],workbook_id=result.get("workbook_id"))
+        elif command=="snapshot":
+            diagnostic.update(outcome=result["outcome"], path=result["path"], receipt=result)
         if cleanup is not None: diagnostic["cleanup_errors"]=[cleanup]
         try: print(json_text(diagnostic),file=sys.stderr,flush=True)
         except OSError: pass  # Neither output channel is available; still fail.
+        raise SystemExit(1)
+    if report_error is not None:
+        diagnostic = dict(report_error, outcome="committed", path=published["path"], receipt=published)
+        if cleanup is not None:
+            diagnostic.setdefault("cleanup_errors", []).append(cleanup)
+        try: print(json_text(diagnostic), file=sys.stderr, flush=True)
+        except OSError: pass
         raise SystemExit(1)
     if cleanup is not None:
         try: print(json_text(cleanup),file=sys.stderr,flush=True)
@@ -117,7 +132,9 @@ def report_text(review):
     """The conversion report grouped for reading: totals by severity, then one line per entry in severity order."""
     entries = review.get("report_entries") or []
     totals = review.get("totals") or {}
-    lines = ["Conversion report: " + ", ".join(f"{severity} {totals.get(severity, 0)}" for severity in SEVERITY_ORDER)]
+    lower_bounds = {entry["severity"] for entry in entries if entry.get("at_least")}
+    lines = ["Conversion report: " + ", ".join(
+        f"{severity} {'>=' if severity in lower_bounds else ''}{totals.get(severity, 0)}" for severity in SEVERITY_ORDER)]
     # The service's fixed scope statements; one line per entry follows below, in severity order.
     lines += ["  " + line for line in report_scope_lines(review)]
     rank = {severity: index for index, severity in enumerate(SEVERITY_ORDER)}
@@ -143,10 +160,10 @@ def report_text(review):
     return "\n".join(terminal_text(line) for line in lines)
 
 
-def write_report(path, review, keys, overwrite):
+def write_report(path, review, keys, overwrite, **protected):
     """Write the report JSON through a temporary sibling; an existing file needs overwrite."""
     data = json.dumps({key: review[key] for key in keys if key in review}, allow_nan=False, indent=2) + "\n"
-    write_file(path, data.encode("utf-8"), overwrite=overwrite)
+    write_output("--report-json", path, data.encode("utf-8"), overwrite, **protected)
 
 
 def same_file(left, right):
@@ -166,7 +183,11 @@ def check_output_path(option, path, overwrite, **protected):
     directly or through a symbolic or hard link."""
     if not path: return
     for label, other in protected.items():
-        if other and same_file(path, other):
+        if not other:
+            continue
+        if label == "native_workbook" and conflicts_with_native(path, other):
+            raise ValueError(f"{option} must not name the native workbook or one of its SQLite recovery files")
+        if label != "native_workbook" and same_file(path, other):
             raise ValueError(f"{option} must not name the {label.replace('_', ' ')} ({other})")
     if os.path.lexists(Path(path).expanduser()) and not overwrite:
         raise FileExistsError(f"{option} destination {path} exists; pass --overwrite to replace it")
@@ -174,6 +195,13 @@ def check_output_path(option, path, overwrite, **protected):
 
 def check_report_path(path, overwrite, **protected):
     check_output_path("--report-json", path, overwrite, **protected)
+
+
+def write_output(option, path, data, overwrite, **protected):
+    def check():
+        check_output_path(option, path, overwrite, **protected)
+    check()
+    write_file(path, data, overwrite=overwrite, before_publish=check)
 
 
 def show_progress(label):
@@ -236,7 +264,8 @@ def import_spreadsheet(client, book, args):
     try:
         print(report_text(summary), flush=True)
         if args.report_json:
-            write_report(args.report_json, summary, ("format", "mode", "stored_cells", "sheets", "charts", "totals", "report", "scope_lines", "report_entries"), args.overwrite)
+            write_report(args.report_json, summary, ("format", "mode", "stored_cells", "sheets", "charts", "totals", "report", "scope_lines", "report_entries"),
+                         args.overwrite, native_workbook=book.info["path"], import_source=args.source)
         if not args.yes:
             charts = f" with {plural(len(summary['charts']), 'chart')}" if summary.get("charts") else ""
             answer = confirm(f"Import {plural(summary['stored_cells'], 'cell')} into {plural(len(summary['sheets']), 'sheet')}{charts}?")
@@ -420,6 +449,13 @@ def main():
     rtclr_cmd=commands.add_parser('rich-text-clear',help='Clear rich-text runs on a cell or range (A1 or A1:C5)')
     rtclr_cmd.add_argument('target',help='1-based A1 cell or range, such as A1 or A1:C5')
     rtclr_cmd.add_argument('--sheet',default='Sheet1',help='Sheet name (default Sheet1)')
+    for command, description in (("fixed-array-set", "Create or replace a complete fixed array"),
+                                 ("fixed-array-delete", "Clear a complete fixed array and retain styles")):
+        array_cmd = commands.add_parser(command, help=description)
+        array_cmd.add_argument("target", help="Complete range such as C1:C3, or one cell")
+        if command == "fixed-array-set":
+            array_cmd.add_argument("formula", help="Formula beginning with =")
+        array_cmd.add_argument("--sheet", default="Sheet1", help="Sheet name")
     cf=commands.add_parser("conditional-formats",help="List conditional formatting rules in priority order")
     cf.add_argument("--sheet",help="Filter by sheet")
     filters=cf.add_mutually_exclusive_group()
@@ -589,6 +625,8 @@ def main():
     table_from.add_argument('name',help='New table name')
     table_from.add_argument('--apply',action='store_true',help='Create the table from the previewed snapshot instead of only printing the preview')
     commands.add_parser("inspect",help="Inspect a native file read-only without code activation or repair")
+    snapshot = commands.add_parser("snapshot", help="Save a native workbook copy using SQLite backup")
+    snapshot.add_argument("destination", help="New path on the service host. Existing files are never replaced.")
     read = commands.add_parser("read", help="Read one cell and print the range JSON")
     read.add_argument("address", help="A1-style cell address, such as B2")
     read.add_argument("--sheet", default="Sheet1", help="Sheet name (default Sheet1)")
@@ -658,6 +696,7 @@ def main():
     args = parser.parse_args()
     releasing = False
     result = None
+    published = report_error = None
     try:
         if args.approve_code and (args.url or args.command=="direct-sql"):raise ValueError("--approve-code configures an owned managed service; configure remote service approval at its operator startup")
         if args.command=='cancel-operation' and (not args.url or not args.handle):raise ValueError('cancel-operation requires --url and --handle for the existing service execution')
@@ -699,6 +738,8 @@ def main():
             )
             if att_after is not None and not isinstance(att_after, dict):
                 raise ValueError("--after must be a JSON object")
+        elif args.command in ("fixed-array-set", "fixed-array-delete"):
+            array_bounds = parse_a1_range(args.target, allow_single=True)
         elif args.command.startswith("conditional-format-"):
             raw=sys.stdin.read(4194305)
             if len(raw.encode())>4194304:
@@ -868,10 +909,12 @@ def main():
                 output = json.dumps(result, allow_nan=False)
                 releasing = True
             else:
-                ro = args.readonly or (not args.url and args.command in ("merges", "sheet-styles", "sheet-tables", "attachments", "conditional-formats", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
+                ro = args.readonly or (not args.url and args.command in ("snapshot", "merges", "sheet-styles", "sheet-tables", "attachments", "conditional-formats", "validations", "validation-choices", "validation-audit")) or (args.command == "charts" and args.charts_action in ("list", "suggest", "resolve", "render"))
                 with client.open(args.file, create=args.command == "create", readonly=ro,repair=args.repair) as book:
                     if args.command in ("create", "info"):
                         result = book.info
+                    elif args.command == "snapshot":
+                        result = book.snapshot(args.destination)
                     elif args.command=='code':
                         if args.code_action=='read':result=book.code(args.module)
                         elif args.code_action=='save':
@@ -964,6 +1007,10 @@ def main():
                     elif args.command=='rich-text-clear':
                         r1,c1,r2,c2=att_target_range
                         result=book.clear_rich_text(r1,c1,sheet=args.sheet,r2=r2,c2=c2) if ':' in args.target else book.clear_rich_text(r1,c1,sheet=args.sheet)
+                    elif args.command == "fixed-array-set":
+                        result = book.set_fixed_array(*array_bounds, args.formula, sheet=args.sheet)
+                    elif args.command == "fixed-array-delete":
+                        result = book.delete_fixed_array(*array_bounds, sheet=args.sheet)
                     elif args.command.startswith("conditional-format-"):
                         result=book.apply(args.command.replace("-","_"),args.sheet,**cf_args)
                     elif args.command in ("validations","conditional-formats"):
@@ -1032,7 +1079,11 @@ def main():
                                 check_output_path('--svg-out',args.svg_out,args.overwrite,native_workbook=args.file)
                                 result=book.render_chart(args.chart_id,args.width,args.height)
                                 if args.svg_out:
-                                    write_file(args.svg_out,result.pop('svg').encode('utf-8'),overwrite=args.overwrite);result['svg_path']=args.svg_out
+                                    svg = result.pop("svg").encode("utf-8")
+                                    write_output("--svg-out", args.svg_out, svg, args.overwrite, native_workbook=book.info["path"])
+                                    published = dict(path=str(Path(args.svg_out).expanduser().absolute()),
+                                                     bytes=len(svg), outcome="committed")
+                                    result['svg_path']=args.svg_out
                     elif args.command=='bindings':
                         if args.bindings_action=='read':result=book.code()['bindings']
                         elif args.bindings_action=='save':result=book.save_binding(**json.load(sys.stdin))
@@ -1145,7 +1196,10 @@ def main():
                             result=book.run_saved_query(args.saved,values=options,job_id=args.job_id) if args.saved else book.run_query(**options,**({'job_id':args.job_id} if args.job_id else {}))
                             while result['status']=='running':time.sleep(.05);result=book.query(result['job_id'])
                             if result['status']=='completed' and args.export:
-                                exported=book.export_query(result['job_id'],args.export);result['export']=book.publish_export(exported,args.output,overwrite=args.overwrite) if args.output else exported
+                                exported=book.export_query(result['job_id'],args.export)
+                                if args.output:
+                                    published = book.publish_export(exported,args.output,overwrite=args.overwrite)
+                                result["export"] = published if args.output else exported
                             elif result['status']=='completed':
                                 rows=[];columns=[col['id'] for col in result['result']['columns']];offset=0
                                 while True:
@@ -1165,7 +1219,10 @@ def main():
                         else:
                             review=book.preview_query(args.name,**json.load(sys.stdin));result=book.save_query(review) if args.view_action=='save' else review
                     elif args.command=='table-export':
-                        exported=book.export_table(args.table,args.format,**json.loads(args.scope_json));result=book.publish_export(exported,args.output,overwrite=args.overwrite) if args.output else exported
+                        result=book.export_table(args.table,args.format,**json.loads(args.scope_json))
+                        if args.output:
+                            published = book.publish_export(result,args.output,overwrite=args.overwrite)
+                            result = published
                     elif args.command=='table-create':result=book.create_table(args.name,json.load(sys.stdin))
                     elif args.command=='table-drop':result=book.drop_table(args.table,allow_data_loss=args.allow_data_loss)
                     elif args.command=='table-schema':
@@ -1219,9 +1276,26 @@ def main():
                     elif args.command=='export-spreadsheet':
                         check_report_path(args.report_json,args.overwrite,native_workbook=args.file,export_destination=args.destination)
                         written=book.export_spreadsheet_file(args.destination,overwrite=args.overwrite,progress=show_progress('Exporting'))
-                        print(report_text(written),flush=True)
-                        if args.report_json:write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),args.overwrite)
-                        output=terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)");result=None
+                        # Publication has completed. Keep the receipt small and independent
+                        # of both the optional report file and the stdout consumer.
+                        published = {key: written[key] for key in ("path", "bytes", "sha256", "state")}
+                        published["outcome"] = "committed"
+                        if args.report_json:
+                            try:
+                                write_report(args.report_json,written,('path','bytes','sha256','state','report','scope_lines','report_entries','totals'),
+                                             args.overwrite, native_workbook=book.info["path"], export_destination=args.destination)
+                            except PublishedFileCleanupError as error:
+                                published["report_path"] = error.body["path"]
+                                report_error = dict(code="CLEANUP_FAILED", phase="cleanup", message=str(error),
+                                                    report_path=error.body["path"], cause=error.body)
+                            except (OSError, ValueError, RuntimeError) as error:
+                                report_error = dict(code="EXPORT_REPORT_FAILED", phase="report",
+                                                    report_path=args.report_json, message=str(error))
+                                if getattr(error, "cleanup_errors", None):
+                                    report_error["cleanup_errors"] = error.cleanup_errors
+                            else:
+                                published["report_path"] = str(Path(args.report_json).expanduser().absolute())
+                        output = report_text(written) + "\n" + terminal_text(f"Wrote {written['path']} ({written['bytes']} bytes)")
                     elif args.command == "calculation":
                         if args.calculation_action == "status":
                             wait_only = [
@@ -1264,7 +1338,7 @@ def main():
                     if args.command not in ('import-spreadsheet','export-spreadsheet'):output=json.dumps(result, allow_nan=False)
                     releasing=True
         releasing=False
-        emit_result(output,result,args.command)
+        emit_result(output,result,args.command,published=published,report_error=report_error)
     except (APIError, OSError, HTTPException, ValueError, TypeError, KeyError, RuntimeError, FormulaError, sqlite3.Error) as error:
         if releasing:
             # Cleanup cannot replace a completed command's result or invite a
@@ -1272,11 +1346,21 @@ def main():
             diagnostic={"code":"CLEANUP_FAILED","phase":"cleanup","message":str(error)}
             if isinstance(result,dict) and "operation_id" in result:
                 diagnostic.update(operation_id=result["operation_id"],operation_outcome=result.get("outcome"))
-            emit_result(output,result,args.command,cleanup=diagnostic)
+            if published is not None:
+                diagnostic["receipt"] = published
+            emit_result(output,result,args.command,cleanup=diagnostic,published=published,report_error=report_error)
             return
         code = "INVALID_ADDRESS" if isinstance(error, FormulaError) else "READ_ONLY" if getattr(error,"sqlite_errorcode",None)==sqlite3.SQLITE_READONLY else "CLIENT_ERROR"
         fallback = {"code": code, "message": str(error), "outcome": "rejected"}
         body=dict(getattr(error, "body", fallback))
+        if isinstance(error, PublishedFileCleanupError) and args.command == "import-spreadsheet":
+            # Only the preview report reached disk. Apply was never called.
+            body = dict(code="CLEANUP_FAILED", phase="cleanup", outcome="rejected",
+                        message="Import stopped before Apply. " + str(error), report=body)
+        elif published is not None:
+            # A later failure, e.g. releasing a query job, cannot undo the file.
+            body = dict(code="EXPORT_FOLLOWUP_FAILED", phase="after_export", message=str(error),
+                        outcome="committed", path=published["path"], receipt=published, cause=body)
         if getattr(error,"cleanup_errors",None): body["cleanup_errors"]=error.cleanup_errors
         print(json_text(body), file=sys.stderr)
         sys.exit(1)

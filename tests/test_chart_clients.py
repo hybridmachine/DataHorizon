@@ -164,12 +164,14 @@ class ChartClientTests(unittest.TestCase):
         def render(target, *extra):
             return cli(path, "charts", "render", chart_id, "--width", "320", "--height", "200", "--svg-out", str(target), *extra)
 
-        for target in (path, symlink, hardlink):
+        journal = path.with_name(path.name + "-journal")
+        for target in (path, symlink, hardlink, journal):
             for extra in ((), ("--overwrite",)):
                 refused = render(target, *extra)
                 self.assertNotEqual(refused.returncode, 0, (target, extra))
                 self.assertEqual(refused.stdout, "")
                 self.assertEqual(path.read_bytes(), before, (target, extra))
+                self.assertFalse(journal.exists())
         other = Path(self.temp.name) / "existing.svg"
         other.write_text("keep", encoding="utf-8")
         refused = render(other)

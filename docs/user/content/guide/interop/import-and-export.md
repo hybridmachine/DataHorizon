@@ -9,8 +9,8 @@ Choose **File → Import…**. DataHorizon picks the format from the file extens
 ### Excel (`.xlsx`) and OpenDocument (`.ods`)
 
 1. **Choose which sheets to import:**
-   - **One sheet at the selected cell** imports one sheet into the active sheet, starting at the selected cell.
-   - **All sheets** prepares the whole file in the background. Choose **Replace this empty workbook** (offered only when the workbook has one empty sheet and no tables, queries, names, or Python modules) or **Add as new sheets**.
+   - **One sheet at the selected cell** places the source sheet's A1 at the selected cell. Check the destination and the counts of cells, charts and attachments. Links and notes can come from otherwise blank cells. One **Undo** reverses the import.
+   - **All sheets** prepares the whole file in the background. Choose **Replace this empty workbook** or **Add as new sheets**. Replace requires a single blank sheet with no saved settings, workbook objects, or Undo or Redo history. Even a tab color or a cell far outside the visible grid can block replacement. Choose Add to keep your existing sheets.
 2. **Choose how to import formulas:**
    - **Formulas where possible, values otherwise** (`mixed`): keeps every formula DataHorizon can calculate (any of the {{count:functions}} implemented functions) and uses the value Excel last calculated for the rest. This is the default in the desktop app and the CLI.
    - **Keep every formula** (`formulas`): keeps all formulas as written, including the {{count:unmatched_functions}} Excel functions DataHorizon does not implement yet (they show `#NAME?` until implemented, and keep their `_xlfn.` prefixes on export). This is the default for the REST API when a request omits `mode`.
@@ -18,11 +18,11 @@ Choose **File → Import…**. DataHorizon picks the format from the file extens
 3. **Choose how to import Excel serial dates** (XLSX only):
    - **Convert date-formatted serials to native dates** (`native`, the default): date- and time-formatted serial numbers become DataHorizon `date`, `time`, and `datetime` values. Both the `1900` and `1904` Excel date systems are handled. Elapsed durations such as `[h]:mm:ss` stay numeric.
    - **Keep numeric serials (display with format code)** (`serial`): keeps the serial numbers and their number formats.
-4. **Review the Conversion Report.** It groups entries by severity (formulas kept but not calculated, left out, approximated, converted) with sheet names, cell counts, and the first affected cell. Click **Apply import** to import, or cancel to discard the prepared import without touching the workbook.
-
-### CSV, TSV, and TXT
+4. **Review the Conversion Report.** Expand an entry to see examples of affected sheets or cells. The groups show formulas kept but not calculated, items left out, approximations and conversions. Open **Details** for the conversion rules. Choose **Apply** to import or **Cancel** to leave your workbook unchanged. Importing all sheets clears Undo history.
 
 ![Workbook Import Review dialog showing sheet summary, scope, and Conversion Report before Apply](@root/assets/img/import-review.png)
+
+### CSV, TSV, and TXT
 
 - **Encoding and delimiter:** Choose **UTF-8 (BOM accepted)**, **UTF-16 (BOM required)**, **Windows-1252**, or **Latin-1**, and a **Comma**, **Semicolon**, **Tab** (the default for `.tsv`), or **Pipe** delimiter. Bytes that are invalid for the chosen encoding stop the preview instead of being replaced.
 
@@ -51,22 +51,76 @@ The month/day orders apply to dates only; times must use the ISO `HH:MM:SS` form
 
 Choose **File → Export…** and pick the file type in the save dialog (Excel workbook `.xlsx`, OpenDocument spreadsheet `.ods`, or CSV):
 
-- **Whole workbook (XLSX or ODS):** Runs as a background job and exports formulas, supported styles, and charts that use sheet ranges. The file is written to a temporary name and moved into place after its size and SHA-256 checksum are verified.
+- **Whole workbook with formulas (XLSX or ODS)** runs in the background. DataHorizon checks the size and SHA-256 checksum of the temporary file, then shows the Conversion Report. Expand an item to see affected cells. For example, an unsupported formula may survive in XLSX but leave an empty cell in ODS. Choose **Save export** to accept the changes or **Cancel** to keep the existing destination. Pressing Return cancels. Your native workbook stays unchanged.
+- **Whole workbook with calculated values** saves current results in place of cell formulas. An error can block this choice. Correct the error or review the formula export.
 - **Selection (CSV, XLSX, or ODS):** Exports the selected cells. A values-only CSV export stops if any selected cell has a formula error, so errors are not written out as text.
-- **Overwrite protection:** Export never overwrites the workbook that is open, including through links or aliases to the same file.
+- **Overwrite protection** covers the open workbook and its SQLite recovery files. For example, when exporting from `report.dhwb`, keep `report.dhwb-journal`, `report.dhwb-wal` and `report.dhwb-shm` free for SQLite. The app rejects these destinations even when the files are absent. The same rule applies to CLI reports and SVG output, including with `--overwrite`.
+
+### Keeping dates and times in CSV
+
+When a selection or filtered list contains native dates or times,
+DataHorizon saves a companion file beside the CSV. For example, keep
+`orders.csv` and `orders.csv.dh-types.json` together. The companion
+distinguishes a date from ordinary text that looks identical.
+Leave **Restore date/time types from the companion file** selected on
+import to restore those types. Editing the CSV can invalidate the match.
+
+Choose a new filename if the companion already exists. DataHorizon
+checks both files before saving and writes the companion first. If
+the CSV cannot be saved, the error shows the companion's location.
+Keep it separate from any older CSV and retry with a new filename.
 
 ## What Each Format Keeps
 
 | Feature | Native `.dhwb` | XLSX / ODS | CSV |
 | --- | --- | --- | --- |
 | Typed values and leading zeros | Kept | Kept | Untyped text; empty values, NULL, and blanks all become an empty field |
-| Formulas | Kept and calculated | Kept (Excel `_xlfn.` names and OpenFormula mapped; 3D references, whole-row and whole-column references, array constants) | Values only |
+| Formulas | Kept and calculated | Supported formulas are mapped to Excel or OpenFormula. Check the report for formulas left out or kept without calculation. | Values only |
 | Error values, defined names, Excel sheet tables, AutoFilter | Kept | Kept (structured references become A1 references in ODS) | Values only |
 | Cell styles, row and column default styles, custom number formats | Kept | Kept, with approximations reported (theme colors resolved, named styles flattened, patterns, gradients, 13 border line styles, diagonals, up to 64,000 styles) | Omitted |
 | Sheet layout: merges, row and column sizes, hidden rows and columns, frozen panes, hidden sheets, tab colors | Kept | Kept | Omitted |
 | Charts that use sheet ranges (6 types) | Kept | Kept as native Excel or ODS charts | Omitted |
 | Charts that use a structured table or SQL query | Kept | Skipped and listed in the Conversion Report | Omitted |
 | Python modules and rules, structured tables, SQL queries, relationships | Kept | Omitted and listed in the Conversion Report; imported files never run code | Omitted |
+
+### Formula names
+
+A named formula can refer to a fixed cell or use an offset from the
+cell where you enter it. For example, a fixed `=Sheet1!A1*2` can appear
+as `=Sheet1!$A$1*2` in the exported file. The native formula stays as
+you wrote it.
+
+Check the **Conversion Report** for names marked **approximated**.
+Excel export can run out of room above or to the left of A1 when
+converting offsets. In ODS, a workbook name that depends on which
+sheet uses it can refer to the first sheet instead. If the name
+should always use one sheet, include that sheet in the formula.
+
+### Dynamic arrays in Excel files
+
+Suppose B1 contains `=SEQUENCE(A1)` and A1 contains 3. With **Mixed** or
+**Formulas**, a supported Excel dynamic array recalculates B1 through B3.
+Changing A1 to 5 extends the result through B5. If B4 already contains data,
+B1 shows `#SPILL!`. Move or clear the blocking value to let the result expand.
+**Values** keeps the numbers last saved in the file, even if they are stale.
+
+Use a whole-workbook formula export to keep references such as `=SUM(B1#)`.
+The exported file asks Excel to recalculate when it opens. Check the
+Conversion Report for unsupported expressions.
+
+### Fixed arrays
+
+Choose **whole workbook** when importing Excel Ctrl+Shift+Enter formulas
+or ODS matrix formulas. Formulas and Mixed modes recalculate supported
+arrays and keep their fixed size. Values mode keeps the results saved by
+the source application, which may be out of date. A selected-sheet import
+reports the conversion and does not create fixed arrays.
+
+To export a formula, include the entire array and its inputs. Selecting
+only part of an array stops the export with `FIXED_ARRAY_EXPORT`. ODS
+also stops if it cannot translate a fixed formula. Export calculated values
+to share just the results. Excel what-if data tables still use cached
+results when available. Check the Conversion Report before relying on them.
 
 See [Compatibility & Limits](../../reference/compatibility-and-limits.html) for format details and size limits.
 

@@ -58,8 +58,10 @@ class Plan:
         return "sheet_id=?", (self.target,)
 
     def check_grid(self, db):
-        from . import attachments, geometry, sheet_tables, validations
+        from . import attachments, fixed_arrays, geometry, sheet_tables, validations
         if self.axis:
+            fixed_arrays.shifted_ranges(fixed_arrays.catalog(db), self.target, self.axis, self.start,
+                                        self.count, self.delete)
             if not self.delete:
                 maximum = MAX_ROWS if self.axis == "row" else MAX_COLS
                 overflow = db.execute(
@@ -135,7 +137,7 @@ def formula_rows(db, edit):
 def sheet_order(db, edit):
     if not edit.axis:
         return ()
-    return [name for (name,) in db.execute("SELECT name FROM sheets ORDER BY position,id")]
+    return db.execute("SELECT id,name FROM sheets ORDER BY position,id").fetchall()
 
 
 def rewrite(edit, sheet, name, row, col, source, kind, *, new_id=None, order=()):
@@ -534,11 +536,12 @@ class StagedEdit:
 
 
 def axis_metadata(book, target, axis, start, count, delete, *, large=False):
-    from . import attachments, bindings, charts, geometry, names, sheet_tables, styles, validations
+    from . import attachments, bindings, charts, fixed_arrays, geometry, names, sheet_tables, styles, validations
     args = book, target, axis, start, count, delete
+    fixed_arrays.adjust_axis(*args)
     geometry.adjust_structure(*args)
     styles.adjust_structure(*args)
-    sheet_tables.adjust_structure(*args)
+    broken_tables = sheet_tables.adjust_structure(*args)
     validations.adjust_structure(*args)
     from . import conditional_formats
     conditional_formats.adjust(*args)
@@ -554,19 +557,24 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
     return {key: value for key, value in (
         ("broken_names", broken_names), ("broken_charts", broken_charts),
         ("charts_over_limit", over_limit_charts), ("broken_bindings", broken_bindings),
+        ("broken_table_formulas", broken_tables),
     ) if value}
 
 
 def delete_metadata(book, target):
-    from . import bindings, charts, names, validations
+    from . import bindings, charts, fixed_arrays, names, sheet_tables, validations
+    if fixed_arrays.ranges_on(book, target):
+        fixed_arrays.store(book, target, [])
     validations.break_sheet(book, target)
     from . import conditional_formats
     conditional_formats.remove_sheet(book,target)
+    broken_tables = sheet_tables.break_sheet(book, target)
     broken_names = names.break_sheet(book, target)
     broken_bindings = sorted(bindings.break_sheet(book, target) + bindings.scoped_to_names(book, broken_names))
     broken_charts = charts.break_sheet(book, target)
     return {key: value for key, value in (
         ("broken_names", broken_names), ("broken_charts", broken_charts), ("broken_bindings", broken_bindings),
+        ("broken_table_formulas", broken_tables),
     ) if value}
 
 
@@ -574,14 +582,16 @@ def copy_metadata(book, target, new_id, *, old_name=None, new_name=None, large=F
     table_renames = {}
     version = book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
     if version >= 3:
-        from . import attachments, geometry, names, sheet_tables, styles, validations
+        from . import attachments, fixed_arrays, geometry, names, sheet_tables, styles, validations
         book.db.execute(
             "INSERT INTO dh_objects SELECT namespace,id,?,payload FROM dh_objects"
             " WHERE sheet_id=? AND namespace IN ('presentation','list')", (new_id, target),
         )
         geometry.copy_sheet(book, target, new_id)
+        if ranges := fixed_arrays.ranges_on(book, target):
+            fixed_arrays.store(book, new_id, ranges)
         styles.copy_sheet(book, target, new_id)
-        table_renames = sheet_tables.copy_sheet(book, target, new_id)
+        table_renames = sheet_tables.copy_sheet(book, target, new_id, old_name=old_name, new_name=new_name)
         from . import conditional_formats
         conditional_formats.duplicate(book,target,new_id,old_name,new_name,table_renames)
         validations.copy_sheet(book, target, new_id, old_name=old_name, new_name=new_name, table_renames=table_renames)

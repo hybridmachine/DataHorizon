@@ -25,8 +25,8 @@ from . import xlsx_stream
 from .conversion_report import ConversionReport
 from .engine import EngineError, encoded, require
 from .formula import address
-from .interchange import fold_name, mode, validate_sheet_names, workbook_report, xml
-from .ods import (CACHE_CATEGORY, CACHE_DETAIL, CALCEXT_NS, F, M, MIME, N, O, OF, STYLE_DEFINITION_TAGS, T, WORKBOOK_IMPORT_LINE, WHOLE_FORMULA_LINE, X, Y, OdsCellContext, external_cache_table,
+from .interchange import fold_name, mode, spreadsheet_export_scope, validate_sheet_names, workbook_report, xml
+from .ods import (CACHE_CATEGORY, CACHE_DETAIL, CALCEXT_NS, F, M, MIME, N, O, OF, STYLE_DEFINITION_TAGS, T, WORKBOOK_IMPORT_LINE, X, Y, MatrixRanges, MatrixWriter, OdsCellContext, external_cache_table,
                   OdsStyles, OdsStyleTable, convert_ods_cell, export_lines as ods_export_lines, export_ods_cell, native_to_ods, package_parts, q,
                   repeat, uses_modern_function)
 from .ods_features import (DRAW, DRAW_PREFIX, SVG, XLINK, SHEET_TAGS, TABLE_SOURCE, WORKBOOK_TAGS, LayoutStyles, OdsSheetFeatures, OdsWorkbookFeatures,
@@ -272,6 +272,7 @@ class _SheetReader:
         edit = None
         if meaningful:
             context.row, context.col, context.count = self.row, col, self.repeats*count
+            context.repeats = self.repeats
             edit = convert_ods_cell(element, context=context)
             if edit is not None and not (edit["kind"] == "auto" and edit["source"] == "" and not edit["style"]):
                 # Checked before any copy is made: a repeat is never materialised past the limit.
@@ -382,6 +383,8 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
                 sheet = styles.report = ConversionReport()
                 vis_names = visible_names_for_sheet(defined_names, pos)
                 context = OdsCellContext(report=sheet, sheet=name, styles=styles, defined_names=vis_names, sheet_tables=table_map, **base)
+                if context.mode != "values" and hasattr(sink, "sheet_geometry"):
+                    context.matrices = MatrixRanges(merge_budget)
                 sink.sheet(name)
                 table_style = item.get(q(T, "style-name"))
                 tab_color = layout.tab_colors.get(table_style) or settings_colors.get(name)
@@ -439,6 +442,8 @@ def _read_sheets(archive, names, styles, base, sink, progress, conversions, surv
             if omitted_af_by_pos.get(pos): extra_feats.append(("auto_filter", omitted_af_by_pos[pos]))
             if omitted_tbl_by_pos.get(pos): extra_feats.append(("excel_tables", omitted_tbl_by_pos[pos]))
             geom = geom_collector.finish()
+            if context.matrices is not None:
+                context.matrices.finish(geom)
             reader.rules.finish(geom)
             reader.conditional.finish(geom,features)
             features.report(sheet, name, extra_feats)
@@ -512,8 +517,8 @@ def read_workbook(path: Path | BinaryIO, request: dict, sink, checkpoint: Callab
 
 # --- Writing ---------------------------------------------------------------------------------------------------
 
-FORMULA_LINE = ("OpenFormula uses canonical named sheet references; formula results are not evaluated during a large export, so "
-                "formulas carry no cached values and the target must recalculate them. Sheet-relative movement semantics are not retained. NULL becomes empty.")
+FORMULA_LINE = ("Supported formulas use named sheet references in OpenFormula. Cell formulas carry no cached results "
+                "and must recalculate when opened. Moving a formula between sheets can change its meaning.")
 _ROOT = (f'<office:document-content xmlns:office="{O}" xmlns:style="{Y}" xmlns:text="{X}" xmlns:table="{T}" '
          f'xmlns:fo="{F}" xmlns:number="{N}" xmlns:of="{OF}" xmlns:calcext="{CALCEXT_NS}" office:version="1.3">')
 # The chart frames carry prefixed names without declarations; a document with charts declares their namespaces.
@@ -526,9 +531,9 @@ def export_lines(native: dict, modern_functions: bool, formulas: int, unevaluate
                  left_out: int = 0) -> list[str]:
     """The fixed report lines of a whole-workbook streamed ODS export, with its chart line for `charts` written and
     `left_out` left out; the conversion report's lines follow them.
-    The formula lines appear only when a formula was written."""
+    Only describe formula recalculation when a cell formula was written."""
     from .export_charts import lines as chart_lines
-    head = workbook_report()+[FORMULA_LINE if formulas else WHOLE_FORMULA_LINE]
+    head = spreadsheet_export_scope(True, "formulas", FORMULA_LINE if formulas else "No cell formulas were written.")
     if unevaluated_formulas: head.append(xlsx_stream.FORMULA_DISPLAY_LINE)
     return ods_export_lines(head, native, modern_functions, chart_lines(charts, left_out), include_names=False)
 
@@ -750,10 +755,13 @@ def _write_table(out, name, cells, context, progress, frames=(), geom=None, *, v
                                      report=context["report"], whole=True, names=context["names"], caches=False,
                                      defined_names=visible_names, sheet_tables=table_map,
                                      text_styles=context["text_styles"], flags=context["flags"])
-        # A formula that does not translate is written empty (reported by export_ods_cell), so only a written
-        # formula counts and lacks a cache.
-        if cell["kind"] == "formula" and q(T, "formula") in element.attrib:
+        context["matrices"].stamp(element, cell)
+        # Count actual formula attributes, including verbatim unmaintained
+        # sources. Only translated formulas participate in display analysis.
+        written_formula = q(T, "formula") in element.attrib
+        if written_formula:
             context["formulas"] += 1
+        if written_formula and cell["kind"] == "formula":
             context["modern"] = context["modern"] or uses_modern_function(cell["source"])
             where = {"sheet": name, "cell": address(row, col)}
             context["report"].add(CACHE_CATEGORY, "approximated", CACHE_DETAIL, **where)
@@ -813,14 +821,17 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     body = None
     owned = scratch is None
     try:
+        from .fixed_arrays import stream_ranges
+        fixed_by_name = stream_ranges(sheets)
         geometries = getattr(sheets, "geometries", None)
         export_cat = getattr(sheets, "export_catalog", None) or {}
-        defined_names = export_cat.get("defined_names") or []
         sheet_tables_map = export_cat.get("sheet_tables") or {}
         auto_filters_map = export_cat.get("auto_filters") or {}
         sheets = list(sheets)
         require(len(sheets) <= xlsx_stream.LARGE_SHEETS, "LIMIT", f"Whole-workbook export exceeds {xlsx_stream.LARGE_SHEETS} sheets")
         names = validate_sheet_names([name for name, _ in sheets], xlsx_stream.LARGE_SHEETS)
+        from .name_export import export_names
+        defined_names = export_names(export_cat.get("defined_names"), names, report, "ods")
         if geometries is None:
             geometries = [{} for _ in names]
         from .geometry_interchange import OdsLayoutStyles, ods_settings_element
@@ -858,17 +869,21 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             if len(defs):
                 out.emit(_markup(defs))
             for (name, cells), geom in zip(sheets, geometries):
+                context["matrices"] = MatrixWriter(fixed_by_name.get(name, ()))
                 checkpoint(progress.cells, "Writing sheet "+name)
                 vis_names = wb_defined_set | scoped_defined_map.get(fold_name(name), set())
                 sh_ne = ods_named_expressions_element(
                     defined_names, names, scope_sheet=name,
-                    convert_formula=lambda f, vn=vis_names, sn=name: native_to_ods(f, report, names, defined_names=vn, sheet_tables=table_admission_map, current_sheet=sn),
+                    convert_formula=lambda f, vn=vis_names, sn=name: native_to_ods(
+                        f, sheet_names=names, defined_names=vn, sheet_tables=table_admission_map, current_sheet=sn, report=report),
                 )
                 _write_table(out, name, cells, context, progress, frames.get(name, ()), geom,
                              visible_names=vis_names, table_map=table_admission_map, sheet_named_el=sh_ne)
+                context["matrices"].finish()
             wb_ne = ods_named_expressions_element(
                 defined_names, names, scope_sheet=None,
-                convert_formula=lambda f: native_to_ods(f, report, names, defined_names=wb_defined_set, sheet_tables=table_admission_map),
+                convert_formula=lambda f: native_to_ods(
+                    f, sheet_names=names, defined_names=wb_defined_set, sheet_tables=table_admission_map, report=report),
             )
             if wb_ne is not None: out.emit(_markup(wb_ne))
             db_el = ods_database_ranges_element(sheet_tables_map, auto_filters_map, names)

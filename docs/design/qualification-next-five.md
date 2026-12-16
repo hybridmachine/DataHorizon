@@ -60,6 +60,53 @@ benchmark now separately reports its process peak RSS for its 10,000-cell GUI
 workload. [GUI evidence](evidence/desktop-rss-benchmark.json) keeps that scope
 distinct from the larger service fixture.
 
+### Multiple open formula workbooks, December 15, 2026
+
+Run `python3.14 tests/calculation_open_set.py --output docs/design/evidence/calculation-open-set.json`.
+The [baseline](evidence/calculation-open-set.json) uses two separate
+service processes, one per access mode. Each opens eight copies of a
+verified 1,000,003-cell workbook with 100,003 cached formulas at separate
+paths. After each open, the driver reads the last running total through
+two handles, closes the second handle, then checks every remaining
+handle again at full occupancy. There are no edits or fresh reads.
+The memory route reports process lifetime peaks, so it cannot establish
+memory released on close.
+
+| Open paths | Read-only peak MiB | Writable peak MiB |
+| ---: | ---: | ---: |
+| 1 | 63.17 | 105.89 |
+| 4 | 72.36 | 244.33 |
+| 5 | 72.83 | 287.59 |
+| 8 | 73.62 | 394.44 |
+
+All reads returned the correct current value. The fifth writable
+workbook took the service past 256 MiB. This is a dense multi-workbook
+stress case outside the single sparse workbook target. Each writable
+open prepares a reverse dependency index. Shared handles for the same
+path added at most 1.2 MiB to the observed high-water mark. A separate
+test process was active, so use this run for memory diagnosis only.
+The two-workbook smoke test in `test_cache_measurements.py` passed in
+0.353 s.
+
+The [compact index](evidence/calculation-compact-index-verification.txt)
+combines reverse lookup and rectangle enumeration in the same block
+dictionaries. Consecutive readers with the same relative point references
+share their forward links. Traced allocations on the running total fell
+from 42.90 to 21.25 MiB. In the [repeat run](evidence/calculation-open-set-offsets.json)
+all eight workbooks stayed open with 73.47 MiB peak RSS in read-only mode
+and 242.14 MiB in writable mode. The first writable open took 2.57 s and
+the remaining seven took 3.71–4.01 s each. An earlier read-only run under load
+reported pending results and failed the current-value assertion.
+
+The [background scan](evidence/calculation-scan-verification.txt)
+overlaps the next open. Filtering each page inside SQLite and reusing
+the connection for consecutive clean pages brought the median for
+the seven additional writable opens from 3.879 to 2.622 s in the
+[next run](evidence/calculation-open-set-bounded.json). Read-only
+opens fell from 3.661 to 2.351 s on the same measure. Peak RSS was
+241.69 MiB writable and 73.27 MiB read-only. All cached results checked
+through both handles were current.
+
 The user authorized local verification/merge while hosted Actions are blocked
 by account billing/spending limits. No successful new hosted result is claimed.
 

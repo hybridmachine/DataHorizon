@@ -9,15 +9,19 @@ from collections import deque
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import quote
 import uuid
+
+from .csv_types import valid_csv_snapshot
+from .native_paths import check_destination, native_path
+from .publication import PublishedFileCleanupError, publish, publish_file, staged_file
 
 
 class APIError(Exception):
@@ -39,6 +43,15 @@ class UnknownOutcome(RuntimeError):
         super().__init__(message)
         self.operation_id=operation_id
         self.body={"code":"OUTCOME_UNKNOWN","message":message,"outcome":"unknown","operation_id":operation_id}
+
+
+class SnapshotOutcomeUnknown(RuntimeError):
+    """A native file copy has no operation ID to look up after a lost response."""
+
+    def __init__(self, destination):
+        super().__init__("Native copy was not acknowledged. Inspect the destination before retrying.")
+        self.body = dict(code="SNAPSHOT_OUTCOME_UNKNOWN", message=str(self), outcome="unknown",
+                         destination=destination, copy_outcome="unknown", destination_requires_inspection=True)
 
 
 class CleanupError(RuntimeError):
@@ -81,7 +94,7 @@ def _exit_context(owner, error):
 
 
 class IntegrityError(ValueError):
-    """Bytes sent or received do not match what the service reported."""
+    """A transfer receipt is inconsistent or the bytes do not match it."""
 
     def __init__(self, message, **identifiers):
         super().__init__(message)
@@ -104,6 +117,34 @@ def report_scope_lines(result):
     return list(report[:len(report)-len(entries)])
 
 
+def _valid_export_report(result):
+    """Check every group a client will present before replacing the destination."""
+    lines, entries, totals = (result.get(key) for key in ("report", "report_entries", "totals"))
+    if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+        return False
+    if not isinstance(entries, list) or len(entries) > 200 or len(lines) <= len(entries):
+        return False
+    if "scope_lines" in result and result["scope_lines"] != lines[:len(lines)-len(entries)]:
+        return False
+    counts = dict.fromkeys(("unevaluable", "omitted", "approximated", "converted"), 0)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return False
+        severity, count, samples = (entry.get(key) for key in ("severity", "count", "samples"))
+        if (not isinstance(severity, str) or severity not in counts or type(count) is not int or count < 1
+                or not isinstance(entry.get("category"), str) or not entry["category"]
+                or not isinstance(entry.get("detail"), str) or entry.get("at_least", True) is not True
+                or not isinstance(samples, list) or len(samples) > 100):
+            return False
+        for sample in samples:
+            if not isinstance(sample, dict) or any(sample.get(key) is not None and not isinstance(sample[key], str)
+                                                   for key in ("sheet", "cell")):
+                return False
+        counts[severity] += count
+    return (isinstance(totals, dict) and totals.keys() == counts.keys()
+            and all(type(totals[key]) is int and totals[key] == count for key, count in counts.items()))
+
+
 def spreadsheet_format(path):
     """xlsx or ods from a file name's extension."""
     suffix = Path(path).suffix.lower()
@@ -111,48 +152,14 @@ def spreadsheet_format(path):
     return suffix[1:]
 
 
-def _check_destination(target, overwrite, native=None):
-    if native is not None:
-        source = Path(native).expanduser().absolute()
-        if target == source or target.exists() and source.exists() and os.path.samefile(target, source):
-            raise ValueError("Export destination identifies the native workbook")
-    # lexists: a dangling symlink is an existing destination too.
-    if os.path.lexists(target) and not overwrite:
-        raise FileExistsError(f"Destination {target} exists; explicitly enable overwrite")
-
-
-def _new_file_mode():
-    mask = os.umask(0o022); os.umask(mask)
-    return 0o666 & ~mask
-
-
-def publish_file(temporary, target, overwrite):
-    """Move a complete temporary sibling file into place: replacing (keeping the existing file's permissions) only when
-    overwrite, otherwise with an atomic no-clobber link. The temporary file is left for the caller to remove."""
-    target = Path(target)
-    try: mode = os.stat(target).st_mode & 0o7777 if overwrite else None
-    except FileNotFoundError: mode = None
-    os.chmod(temporary, _new_file_mode() if mode is None else mode)
-    if overwrite: os.replace(temporary, target)
-    else:
-        # Atomic no-clobber publication; a concurrent creator wins safely.
-        try: os.link(temporary, target)
-        except FileExistsError: raise FileExistsError(f"Destination {target} exists; explicitly enable overwrite") from None
-        os.unlink(temporary)
-
-
-def write_file(path, data, *, overwrite=False):
-    """Write bytes to `path` through a temporary sibling, published as publish_file does."""
+def write_file(path, data, *, overwrite=False, before_publish=None):
+    """Write bytes through a temporary sibling and recheck before publishing."""
     target = Path(path).expanduser().absolute()
-    _check_destination(target, overwrite)
-    descriptor, temporary = tempfile.mkstemp(prefix=".datahorizon-write-", dir=target.parent)
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(data); output.flush(); os.fsync(output.fileno())
-        publish_file(temporary, target, overwrite)
-    finally:
-        try: os.unlink(temporary)
-        except FileNotFoundError: pass
+    check_destination(target, overwrite)
+    receipt = dict(path=str(target), bytes=len(data))
+    with staged_file(target, ".datahorizon-write-", receipt, overwrite=overwrite,
+                     before_publish=before_publish, ordinary_mode=True) as output:
+        output.write(data)
 
 
 class _HashingReader:
@@ -223,14 +230,17 @@ class Client:
                                        "Content-Length": str(size)})
             with self._open(request, TRANSFER_SECONDS) as response:
                 receipt = json.load(response)
-        if reader.sent != size or not isinstance(receipt, dict) or receipt.get("bytes") != size or receipt.get("sha256") != reader.digest.hexdigest():
-            try: self.release_upload(upload)
+        if (reader.sent != size or not isinstance(receipt, dict) or receipt.get("upload_id") != upload
+                or receipt.get("bytes") != size or receipt.get("sha256") != reader.digest.hexdigest()):
+            try: self.release_upload(upload, sha256=reader.digest.hexdigest())
             except (APIError, OSError, ValueError, HTTPException): pass
-            raise IntegrityError("The service received different bytes than were read from the file; the upload was released", upload_id=upload)
+            raise IntegrityError("The upload receipt does not match the file or upload ID", upload_id=upload)
         return receipt
 
-    def release_upload(self, upload_id):
-        return self.request("/v1/uploads/" + quote(upload_id, safe="") + "/release", {})
+    def release_upload(self, upload_id, *, sha256=None):
+        """Pass the receipt digest to preserve any replacement stored under this ID."""
+        body = {} if sha256 is None else {"upload_sha256": sha256}
+        return self.request("/v1/uploads/" + quote(upload_id, safe="") + "/release", body)
 
     def prepare_spreadsheet_file(self, path, *, format=None, mode="mixed", job_id=None, local=False, timezone_policy="reject", date_mode=None, progress=None):
         """Prepare a whole XLSX or ODS workbook file into an import stage and return the completed review summary.
@@ -257,20 +267,29 @@ class Client:
             if local:
                 request["source_path"] = str(source.resolve())
             else:
-                upload = self.upload(source)["upload_id"]
-                request["upload_id"] = upload
+                upload = self.upload(source)
+                request.update(upload_id=upload["upload_id"], upload_sha256=upload["sha256"])
             view = self.start_job("/v1/import/" + format + "/jobs", request)
             return self.finish_job(view, progress, "Preparation")
         finally:
             if upload is not None:
-                try: self.release_upload(upload)
+                try: self.release_upload(upload["upload_id"], sha256=upload["sha256"])
                 except (APIError, OSError, ValueError, HTTPException): pass  # Uploads expire after 15 minutes.
+
+    @staticmethod
+    def _check_job(view, job):
+        if not isinstance(view, dict) or view.get("job_id") != job:
+            raise IntegrityError("The service replied for a different job", job_id=job)
+        if view.get("status") not in ("running", "completed", "failed", "cancelled"):
+            raise IntegrityError("The service returned an invalid job status", job_id=job)
 
     def start_job(self, path, request):
         """Send a job-creating request. When it ends without the service's answer (a timeout, a lost connection or an
         interruption) the job may exist, so it is discarded; a structured refusal created nothing and discards nothing."""
         try:
-            return self.request(path, request)
+            view = self.request(path, request)
+            self._check_job(view, request["job_id"])
+            return view
         except APIError:
             raise
         except BaseException:
@@ -282,17 +301,23 @@ class Client:
         an exhausted wait cancels the job and releases it once it has stopped."""
         job, deadline, pause = view["job_id"], time.monotonic() + JOB_WAIT_SECONDS, 0.02
         try:
-            while view["status"] == "running":
+            while True:
+                self._check_job(view, job)
+                if view["status"] != "running":
+                    break
                 if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"{label} job {job} did not finish within {JOB_WAIT_SECONDS} seconds; it was cancelled")
                 time.sleep(pause); pause = min(pause * 2, 0.5)
                 view = self.preparation(job)
+            if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
+            if view["status"] == "completed":
+                if not isinstance(view.get("result"), dict):
+                    raise IntegrityError("The completed job has no result", job_id=job)
+                return view["result"]
         except BaseException:
             self.discard_job(job)
             raise
-        if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
-        if view["status"] == "completed": return view["result"]
         self.discard_job(job)
         error = view.get("error") if isinstance(view.get("error"), dict) else {"code": "JOB_" + view["status"].upper(), "message": label + " did not complete", "outcome": "rejected"}
         raise APIError(None, {**error, "job_id": job})
@@ -313,27 +338,24 @@ class Client:
         An existing destination is refused unless overwrite. `expected` ({bytes, sha256}) is checked before the file is
         moved into place; a short or mismatched body raises and leaves no temporary file. Returns {path, bytes, sha256}."""
         target = Path(destination).expanduser().absolute()
-        _check_destination(target, overwrite, native)
+        check_destination(target, overwrite, native)
         request = Request(self.url + "/v1/exports/" + quote(export_id, safe=""), method="GET",
                           headers={"Authorization": "Bearer " + self.token})
-        descriptor, temporary = tempfile.mkstemp(prefix=".datahorizon-download-", dir=target.parent)
-        try:
+        receipt = {"path": str(target)}
+        with staged_file(target, ".datahorizon-download-", receipt, overwrite=overwrite, ordinary_mode=True,
+                         before_publish=lambda: check_destination(target, overwrite, native)) as output:
             digest, written = hashlib.sha256(), 0
-            with os.fdopen(descriptor, "wb") as output, self._open(request, TRANSFER_SECONDS) as response:
+            with self._open(request, TRANSFER_SECONDS) as response:
                 length = response.headers.get("Content-Length")
                 while chunk := response.read(DOWNLOAD_CHUNK):
                     digest.update(chunk); output.write(chunk); written += len(chunk)
-                output.flush(); os.fsync(output.fileno())
-            if length is None or not length.isdigit() or int(length) != written:
+            length = (length or "").strip(" \t")
+            if not length.isascii() or not length.isdigit() or (length.lstrip("0") or "0") != str(written):
                 raise IntegrityError("The download ended before its Content-Length", export_id=export_id)
             if expected is not None and (expected.get("bytes") != written or expected.get("sha256") != digest.hexdigest()):
                 raise IntegrityError("The downloaded file does not match the export's size and SHA-256", export_id=export_id)
-            _check_destination(target, overwrite, native)
-            publish_file(temporary, target, overwrite)
-            return {"path": str(target), "bytes": written, "sha256": digest.hexdigest()}
-        finally:
-            try: os.unlink(temporary)
-            except FileNotFoundError: pass
+            receipt.update(bytes=written, sha256=digest.hexdigest())
+        return receipt
 
     def release_export(self, export_id):
         return self.request("/v1/exports/" + quote(export_id, safe="") + "/release", {})
@@ -357,11 +379,19 @@ class Client:
     def prepare_csv(self, request, job_id=None):
         return self.request("/v1/import/csv/jobs", {**request,"job_id":job_id or str(uuid.uuid4())})
 
-    def prepare_spreadsheet(self, data, *, format="xlsx", sheet_index=1, mode="formulas", scope="selection", job_id=None, timezone_policy="reject", date_mode=None):
+    def prepare_spreadsheet(self, data, *, format="xlsx", sheet_index=1, mode="formulas", scope="selection", job_id=None,
+                            timezone_policy="reject", date_mode=None, row=1, col=1):
+        """Prepare an inline package. For a selection, shift cells, charts and attachments to the one-based origin."""
         import base64
         if format not in ("xlsx","ods"): raise ValueError("Unsupported spreadsheet format")
         body = {"file_base64":base64.b64encode(data).decode(),
             "job_id":job_id or str(uuid.uuid4()),"sheet_index":sheet_index,"mode":mode,"scope":scope,"timezone_policy":timezone_policy}
+        if type(row) is not int or type(col) is not int or not (1 <= row <= 1048576 and 1 <= col <= 16384):
+            raise ValueError("Provide a one-based destination inside the grid")
+        if (row, col) != (1, 1):
+            if scope != "selection":
+                raise ValueError("Only selection imports take a destination offset")
+            body.update(row=row, col=col)
         if date_mode is not None:
             body["date_mode"] = date_mode
         return self.request("/v1/import/"+format+"/jobs", body)
@@ -371,7 +401,7 @@ class Client:
         return self.request(path+"/"+action, {}) if action in ("cancel","release") else self.request(path)
 
     def open(self, path, create=False, readonly=False,repair=False):
-        info = self.request("/v1/open", {"path": str(Path(path).expanduser().resolve()), "create": create, "readonly": readonly,**({"repair":True} if repair else {})})
+        info = self.request("/v1/open", {"path": str(native_path(path, create=create)), "create": create, "readonly": readonly,**({"repair":True} if repair else {})})
         return WorkbookClient(self, info)
 
 
@@ -410,6 +440,30 @@ class WorkbookClient:
         if preview is not False:
             body["preview"] = preview
         return self.client.request(self.base + "/range", body)
+
+    def snapshot(self, destination):
+        """Save a consistent native copy at a new service-local path. The handle stays on the source."""
+        self._ensure_open()
+        if self.pending_operation:
+            if self._refresh_receipt is not None:
+                raise MetadataRefreshError(self._refresh_receipt, "Refresh before making a native copy")
+            raise UnknownOutcome(self.pending_operation)
+        name = os.fspath(destination)
+        if not isinstance(name, str) or not name or "\x00" in name:
+            raise ValueError("Provide a native copy destination path")
+        path = str(native_path(name, create=True))
+        path.encode("utf-8")
+        try:
+            result = self.client.request(self.base + "/snapshot", {"path": path})
+        except APIError as error:
+            if error.body.get("outcome") == "unknown" and "copy_outcome" not in error.body:
+                raise SnapshotOutcomeUnknown(path) from error
+            raise
+        except (OSError, HTTPException, ValueError) as error:
+            raise SnapshotOutcomeUnknown(path) from error
+        if not isinstance(result, dict) or result.get("outcome") != "committed" or result.get("path") != path:
+            raise SnapshotOutcomeUnknown(path)
+        return result
 
     def read_styles(self,sheet="Sheet1",r1=1,c1=1,r2=1,c2=1):
         self._ensure_open()
@@ -607,6 +661,14 @@ class WorkbookClient:
         if r2 is None or c2 is None:
             raise ValueError('clear_rich_text rectangular range requires both r2 and c2')
         return self.apply('rich_text_clear',sheet,operation_id,r1=row,c1=col,r2=r2,c2=c2)
+
+    def set_fixed_array(self, r1, c1, r2, c2, formula, *, sheet="Sheet1", operation_id=None):
+        """Reserve blank cells or replace the formula of an exact fixed array."""
+        return self.apply("fixed_array_set", sheet, operation_id, r1=r1, c1=c1, r2=r2, c2=c2, formula=formula)
+
+    def delete_fixed_array(self, r1, c1, r2, c2, *, sheet="Sheet1", operation_id=None):
+        """Clear a complete fixed array while preserving its cell styles."""
+        return self.apply("fixed_array_delete", sheet, operation_id, r1=r1, c1=c1, r2=r2, c2=c2)
 
     def conditional_formats(self,sheet=None,*,row=None,col=None,r1=None,c1=None,r2=None,c2=None):
         """List ordered conditional formats for the current state."""
@@ -970,7 +1032,6 @@ class WorkbookClient:
         return self.client.request(self.base+'/queries/jobs/'+quote(job_id,safe='')+'/export/'+format,dict(expected_state=self.state,**scope))
 
     def publish_export(self,snapshot,path,*,overwrite=False):
-        from .publication import publish
         def current():
             self.refresh()
             if self.state!=snapshot.get('state'):raise ValueError('Stored inputs changed; review a fresh export before publication')
@@ -990,12 +1051,25 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+"/find",{"sheet":sheet,"needle":needle,"expected_state":self.state,**scope})
 
+    def _csv_snapshot(self, route, body):
+        result = self.client.request(self.base+route, body)
+        if not valid_csv_snapshot(result, self.state):
+            raise IntegrityError("CSV snapshot, date/time companion or workbook state did not match. Refresh and export again.")
+        return result
+
+    def export_csv(self, sheet="Sheet1", **rectangle):
+        """Read a checked values-only rectangle. Keep temporal_schema with the exact UTF-8 CSV when present."""
+        self._ensure_open()
+        return self._csv_snapshot("/export/csv", dict(sheet=sheet, **rectangle))
+
     def export_list(self,format="csv",sheet=None,**criteria):
         self._ensure_open()
         if format not in ("csv","xlsx","ods"):raise ValueError("Unsupported list export format")
         body={"expected_state":self.state,**criteria}
         if sheet is not None:body["sheet"]=sheet
         elif "table_id" not in criteria:body["sheet"]="Sheet1"
+        if format == "csv":
+            return self._csv_snapshot("/list/export/csv", body)
         return self.client.request(self.base+"/list/export/"+format,body)
 
     def list_values(self,sheet=None,**criteria):
@@ -1027,16 +1101,28 @@ class WorkbookClient:
         target = Path(destination).expanduser().absolute()
         format = format or spreadsheet_format(target)
         if format not in ("xlsx", "ods"): raise ValueError("Unsupported spreadsheet format")
-        _check_destination(target, overwrite, self.info.get("path"))
+        check_destination(target, overwrite, self.info.get("path"))
         job = uuid.uuid4().hex
         view = self.client.start_job(self.base + "/export/" + format + "/jobs", {"job_id": job, "mode": "formulas"})
         result = self.client.finish_job(view, progress, "Export")
         try:
-            written = self.client.download(result["export_id"], target, overwrite=overwrite, expected=result, native=self.info.get("path"))
+            if (result.get("export_id") != job or type(result.get("bytes")) is not int or result["bytes"] <= 0
+                    or not isinstance(result.get("sha256"), str) or not re.fullmatch("[0-9a-f]{64}", result["sha256"])
+                    or not isinstance(result.get("state"), str) or not result["state"] or not _valid_export_report(result)):
+                raise IntegrityError("Incomplete or inconsistent export receipt", export_id=job)
+            written = self.client.download(job, target, overwrite=overwrite, expected=result, native=self.info.get("path"))
+        except PublishedFileCleanupError as error:
+            error.body["receipt"]["state"] = result["state"]
+            raise
         finally:
-            try: self.client.release_export(result["export_id"])
+            try: self.client.release_export(job)
             except (APIError, OSError, ValueError, HTTPException): pass  # Exports expire five minutes after last use.
         return {**written, **{key: result[key] for key in ("state", "report", "report_entries", "totals")}, "scope_lines": report_scope_lines(result)}
+
+    def import_target(self):
+        """Review whether stored content permits replace_empty at this workbook state."""
+        self._ensure_open()
+        return self.client.request(self.base+"/import/target", {"expected_state":self.state})
 
     def import_staged(self, summary, *, target="replace_empty", operation_id=None):
         """Apply a prepared stage's review summary as one workbook_import operation and return the receipt."""
@@ -1060,9 +1146,15 @@ class WorkbookClient:
             if preview.get("workbook_names"): extra["defined_names"]=preview["workbook_names"]
             return self.apply("workbook_import",sheets=preview["workbook_sheets"],label="Import workbook",**extra)
         # The selected sheet's charts and attachments are created in the same operation as its cells.
+        if not isinstance(preview.get("cells"), list):
+            raise ValueError("The selection preview must contain a list of cells")
         extra={}
-        if preview.get("charts"): extra["charts"]=preview["charts"]
-        if preview.get("attachments"): extra["attachments"]=preview["attachments"]
+        for field in ("charts", "attachments"):
+            if field in preview:
+                if not isinstance(preview[field], list):
+                    raise ValueError(f"The selection preview's {field} must be a list")
+                if preview[field]:
+                    extra[field]=preview[field]
         return self.apply("edit",sheet,cells=preview["cells"],label="Import spreadsheet",**extra)
 
     def apply(self, action, sheet="Sheet1", operation_id=None, *, request_timeout=REQUEST_SECONDS,

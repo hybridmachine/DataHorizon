@@ -160,6 +160,8 @@ def _iter_area_cells(
     self-references always surface ``#CYCLE!``.
     """
     target, r1, c1, r2, c2 = scope
+    if calc.fixed_arrays:
+        calc.prepare_fixed_in(scope)
     seen = 0
     if calc.scan is None:
         for row in range(r1, r2 + 1):

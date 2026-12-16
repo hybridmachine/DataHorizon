@@ -10,7 +10,8 @@ against. `provenance.json` lists every corpus file; `tests/corpus_scorecard.py` 
 | Group | Files | Producer |
 | --- | --- | --- |
 | Existing fixtures (referenced in place, not copied) | `tests/fixtures/{fidelity,inputs,markup,unsupported}.xlsx`, `tests/fixtures/{fidelity,inputs}.ods` | openpyxl 3.1.5 / odfpy 1.4.1 |
-| Hand-built feature workbooks | the 18 `.xlsx` and 7 `.ods` files in this directory | `generate_feature_workbooks.py` (DataHorizon test generator, standard library) |
+| Parameter and single-cell array example | [lexical.xlsx](../lexical.xlsx) | XlsxWriter 3.3.5 |
+| Hand-built feature workbooks | the 24 `.xlsx` and 8 `.ods` files in this directory | `generate_feature_workbooks.py` (DataHorizon test generator, standard library) |
 
 The feature workbooks each exercise one feature area (merged cells, widths/heights/hidden/frozen, custom number
 formats, conditional formatting, data validation, hyperlink and comment, defined names, array and data-table
@@ -20,6 +21,42 @@ approximations** of what Excel or LibreOffice would write, kept minimal where th
 (for example the theme holds only a colour scheme and the comment drawing is a bare VML note). They await
 replacement by application-saved files and are labelled `hand_built: true`. Their producer is the generator,
 never an application.
+
+The `dynamic-arrays.xlsx` example intentionally stores 92 and 93 in B2:B3.
+A formulas or mixed import must calculate 2 and 3 from the SEQUENCE anchor.
+A values import must retain the two cached numbers. The separate
+`array-data-table.xlsx` fixture covers legacy fixed arrays and what-if tables.
+Whole-workbook formulas and mixed imports should calculate 2, 12 and 30
+in C1:C3. Only the what-if data table at B8 still requires a report entry.
+
+## Formula results
+
+[The formula scorecard](../../../docs/design/evidence/excel-fidelity-formulas.json)
+counts source positions, including shared followers and repeated ODS
+formulas. Run `python3 tests/formula_scorecard.py --check` to compare
+a fresh managed run with the evidence. The [measurement contract](../../../docs/design/excel-fidelity-increment-8c-plan.md)
+explains typed caches, errors and missing vendor evidence.
+
+The four catalogue fixtures contain 49 formula cells. The
+[transfer tests](../../test_formula_catalogue_interchange.py) change
+inputs, undo and redo edits, round-trip both writers for both formats
+and change inputs again.
+
+| File | Checks |
+| --- | --- |
+| `lookup-criteria.xlsx` | Exact lookups, criteria, blank counting and computed references |
+| `math-dates.xlsx` | Text, arithmetic and dates across a leap year. Values mode reports two serial-to-date conversions. |
+| `information.xlsx` | Boolean formula caches and inspection of blanks, references, errors and formulas |
+| `rounding.xlsx` | Signed multiples, half values and modern CEILING and FLOOR spellings |
+
+The [XlsxWriter generator](../generate_lexical.py) supplies the parameter
+prefixes and twelve expected caches. XlsxWriter creates the package and
+the single-cell dynamic metadata. Rebuild with
+`python3 tests/fixtures/generate_lexical.py` in a build environment with
+XlsxWriter 3.3.5. [Managed transfers](../../test_xlsx_lexical.py) check
+the actual expressions after edits, history and reimport. The optional
+openpyxl 3.1 test reads both outputs independently. Neither library
+calculates the supplied answers.
 
 ## How to read the scorecard
 

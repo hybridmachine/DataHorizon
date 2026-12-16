@@ -345,6 +345,70 @@ class CalculationSchedulerTests(unittest.TestCase):
             self.assertGreater(ro_book.store.generation(), 0)
         self.assertEqual(path.read_bytes(), before_bytes)
 
+    def test_session_clips_spills_by_viewport_and_projected_rows(self):
+        from datahorizon.calculation_session import SessionCalculationStore
+
+        class ProbeMap(dict):
+            def items(self):
+                raise AssertionError("Narrow read scanned every spill child")
+
+        store = SessionCalculationStore()
+        origin = ("s", 1, 1)
+        children = {("s", r, c): (origin, r * c) for r in range(2, 102) for c in (1, 2)}
+        store.publish([], spilled_cells=children)
+        self.assertEqual(store.spilled_in("s", 1, 1, 1048576, 16384), children)
+        self.assertEqual(store.spilled_in("s", 1, 1, 1048576, 16384, {2}),
+                         {("s", 2, 1): (origin, 2), ("s", 2, 2): (origin, 4)})
+        store._spilled_by_sheet["s"] = ProbeMap(children)
+        self.assertEqual(store.spilled_in("s", 101, 2, 101, 2), {("s", 101, 2): (origin, 202)})
+        self.assertEqual(store.spilled_in("s", 1, 2, 101, 3, {1, 2, 101}),
+                         {("s", 2, 2): (origin, 4), ("s", 101, 2): (origin, 202)})
+        self.assertEqual(store.spilled_in("s", 1, 1, 101, 2, set()), {})
+
+    def test_pinned_clipboard_probes_only_requested_fixed_children(self):
+        book = self._new_book()
+        sid = book.sheet("Sheet1")
+        mutate(book, "fixed_array_set", r1=1, c1=1, r2=512, c2=1, formula="=SEQUENCE(512)")
+        book.start_calculation_worker()
+        wait_idle(book)
+        with patch.object(book.session, "spilled_in", wraps=book.session.spilled_in) as read:
+            result = book.read("Sheet1", dict(rows=[2, 512], c1=1, c2=1),
+                               include_merges=True, require_current=True)
+            self.assertEqual([c["value"] for c in result["cells"]], [2, 512])
+            self.assertTrue(all(c["fixed_array_member"] for c in result["cells"]))
+            read.assert_called_once_with(sid, 2, 1, 512, 1, allowed_rows={2, 512})
+
+    def test_worker_releases_projection_before_cyclic_collection(self):
+        import gc
+        import sys
+        import weakref
+        from datahorizon import calculation_worker as worker
+
+        book = self._new_book()
+        sid = book.sheet("Sheet1")
+        key = (sid, 1, 1)
+        mutate(book, "fixed_array_set", r1=1, c1=1, r2=512, c2=1, formula="=SEQUENCE(512)")
+        refs = []
+
+        class Tracked(worker._Calculator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                refs.append(weakref.ref(self))
+
+        was_enabled = gc.isenabled()
+        try:
+            gc.disable()
+            with patch.object(worker, "_Calculator", Tracked):
+                for batch_size in (1, 512):
+                    with patch.object(worker, "BATCH_RESULTS", batch_size):
+                        result = worker._evaluate_keys(book.db, book, [key], lambda: None, False)
+                    self.assertEqual(result[7][(sid, 512, 1)], (key, 512))
+                    if sys.implementation.name == "cpython":
+                        self.assertIsNone(refs[-1](), "Worker still retains the finished calculator")
+        finally:
+            if was_enabled:
+                gc.enable()
+
     def test_spill_origin_served_from_session_preserves_spills_on_fresh_and_worker_dependents(self):
         """Regression for C1: worker evaluating C2 = =A3+10 after A2 = =SEQUENCE(3), plus fresh read."""
         book = self._new_book("c1_spills.dhwb")

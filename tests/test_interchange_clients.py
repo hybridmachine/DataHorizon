@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from datahorizon import cli as cli_module
-from datahorizon.client import APIError, Client, IntegrityError, LocalService
+from datahorizon.client import APIError, Client, IntegrityError, LocalService, UnknownOutcome
 from datahorizon.engine import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -76,6 +76,27 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(strip(after), strip(before))
             self.assertEqual([sheet['name'] for sheet in after], FIDELITY_SHEETS)
             self.assertFalse([name for name in os.listdir(self.temp) if name.startswith('.datahorizon-')])
+
+    def test_reused_import_id_requires_lookup_and_keeps_the_unapplied_stage(self):
+        with LocalService() as client, client.open(self.temp/'reuse.dhwb', create=True) as book:
+            original = book.apply('edit', operation_id='original', cells=[{'row': 1, 'col': 1, 'source': 'kept'}])
+            summary = client.prepare_spreadsheet_file(FIXTURES/'fidelity.xlsx')
+            with self.assertRaises(UnknownOutcome) as conflict:
+                book.import_staged(summary, target='add_sheets', operation_id='original')
+            self.assertEqual(conflict.exception.operation_id, 'original')
+            self.assertEqual(conflict.exception.__cause__.body['code'], 'OPERATION_ID_REUSED')
+            self.assertEqual(book.pending_operation, 'original')
+            with self.assertRaises(UnknownOutcome):
+                book.import_staged(summary, target='add_sheets', operation_id='new')
+            self.assertEqual(book.outcome('original'), original)
+            self.assertIsNone(book.pending_operation)
+            self.assertEqual(book.state, original['state'])
+            self.assertEqual([s['name'] for s in book.info['sheets']], ['Sheet1'])
+            self.assertEqual(book.read()['cells'][0]['source'], 'kept')
+            receipt = book.import_staged(summary, target='add_sheets', operation_id='new')
+            self.assertEqual(receipt['imported']['cells'], 49)
+            self.assertEqual(book.outcome('original'), original)
+            self.assertEqual(book.outcome('new'), receipt)
 
     def test_local_path_sends_source_path_and_uploads_nothing(self):
         with LocalService() as client, client.open(self.temp/'local.dhwb', create=True) as book:
@@ -154,6 +175,86 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(destination.stat().st_size, written['bytes'])
             with self.assertRaises(ValueError): book.export_spreadsheet_file(self.temp/'export.dhwb', format='xlsx', overwrite=True)
 
+    def test_invalid_export_receipt_never_downloads_or_releases_another_file(self):
+        with LocalService() as client, client.open(self.temp/'receipt.dhwb', create=True) as book:
+            book.set(1, 1, '=1+2')
+            target = self.temp/'retained.xlsx'
+            original = client.request
+            for fault in ('admission', 'poll', 'export_id', 'state', 'totals', 'extra_total', 'report', 'scope_lines',
+                          'report_entries', 'count', 'severity', 'samples', 'bytes', 'sha256'):
+                with self.subTest(fault=fault):
+                    target.write_bytes(b'keep')
+                    paths, jobs = [], []
+                    def altered(path, body=None, **options):
+                        paths.append(path)
+                        answer = original(path, body, **options)
+                        if path.endswith('/jobs'):
+                            jobs.append(body['job_id'])
+                            if fault == 'admission': return {**answer, 'job_id': 'other'}
+                        if answer.get('status') == 'completed' and 'result' in answer:
+                            result = answer['result']
+                            if fault == 'poll': answer['job_id'] = 'other'
+                            elif fault == 'export_id': result['export_id'] = 'other'
+                            elif fault == 'scope_lines': result['scope_lines'] = [False]
+                            elif fault == 'count': result['report_entries'][0]['count'] = True
+                            elif fault == 'extra_total': result['totals']['unknown'] = 1
+                            elif fault == 'severity': result['report_entries'][0]['severity'] = 'unknown'
+                            elif fault == 'samples': result['report_entries'][0]['samples'] = [False]
+                            elif fault != 'admission': result.pop(fault)
+                        return answer
+                    with patch.object(client, 'request', altered), patch.object(client, 'download', wraps=client.download) as download:
+                        with self.assertRaises(IntegrityError):
+                            book.export_spreadsheet_file(target, overwrite=True)
+                    download.assert_not_called()
+                    self.assertEqual(target.read_bytes(), b'keep')
+                    self.assertFalse([path for path in paths if '/other' in path])
+                    gone(self, lambda: client.preparation(jobs[0]))
+
+    def test_terminal_progress_failure_discards_export_before_download(self):
+        with LocalService() as client, client.open(self.temp/'progress.dhwb', create=True) as book:
+            book.set(1, 1, '7')
+            original = client.finish_job
+            jobs = []
+            def fail_at_completion(view, progress, label):
+                job = view['job_id']
+                jobs.append(job)
+                original(view, None, label)
+                return original(client.preparation(job), progress, label)
+            def interrupt(*args):
+                raise RuntimeError('stopped at completion')
+            with patch.object(client, 'finish_job', fail_at_completion), self.assertRaisesRegex(RuntimeError, 'stopped at completion'):
+                book.export_spreadsheet_file(self.temp/'result.ods', progress=interrupt)
+            self.assertFalse((self.temp/'result.ods').exists())
+            gone(self, lambda: client.preparation(jobs[0]))
+
+    def test_missing_and_invalid_job_status_discard_only_the_requested_job(self):
+        client = Client("http://127.0.0.1", "token")
+        for fields in ({}, {"status": None}, {"status": "unknown"}, {"status": []}):
+            view = dict(job_id="requested", **fields)
+            with self.subTest(fields=fields), patch.object(client, "discard_job") as discard:
+                with patch.object(client, "request", return_value=view), self.assertRaises(IntegrityError):
+                    client.start_job("/jobs", {"job_id": "requested"})
+                discard.assert_called_once_with("requested")
+                discard.reset_mock()
+                with patch.object(client, "preparation", return_value=view), self.assertRaises(IntegrityError):
+                    client.finish_job(dict(job_id="requested", status="running"))
+                discard.assert_called_once_with("requested")
+
+    def test_download_normalizes_only_ascii_lengths_before_publication(self):
+        client = Client("http://127.0.0.1", "token")
+        target = self.temp/"length.xlsx"
+        for length in ("²", "١", "9" * 5000, "  001\t"):
+            response = io.BytesIO(b"x")
+            response.headers = {"Content-Length": length}
+            with patch.object(client, "_open", return_value=response):
+                if length.startswith(" "):
+                    client.download("test", target)
+                    self.assertEqual(target.read_bytes(), b"x")
+                else:
+                    with self.assertRaises(IntegrityError):
+                        client.download("test", target)
+                    self.assertFalse(target.exists())
+
     def test_failed_download_leaves_no_temporary_file_and_releases_the_export(self):
         with LocalService() as client, client.open(self.temp/'download.dhwb', create=True) as book:
             book.set(1, 1, '7')
@@ -194,11 +295,15 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(book.close(), {'closed': True})
 
     def test_published_files_take_ordinary_or_existing_permissions(self):
-        mask = os.umask(0o022); os.umask(mask)
+        probe = self.temp/"ordinary"
+        probe.touch()
+        ordinary = probe.stat().st_mode & 0o777
         with LocalService() as client, client.open(self.temp/'modes.dhwb', create=True) as book:
             book.set(1, 1, '7')
-            fresh = self.temp/'fresh.xlsx'; book.export_spreadsheet_file(fresh)
-            self.assertEqual(fresh.stat().st_mode & 0o777, 0o666 & ~mask)
+            fresh = self.temp/'fresh.xlsx'
+            with patch.object(os, "umask", side_effect=AssertionError("changed process umask")):
+                book.export_spreadsheet_file(fresh)
+            self.assertEqual(fresh.stat().st_mode & 0o777, ordinary)
             kept = self.temp/'kept.ods'; kept.write_bytes(b'old'); os.chmod(kept, 0o640)
             book.export_spreadsheet_file(kept, overwrite=True)
             self.assertEqual(kept.stat().st_mode & 0o777, 0o640); self.assertNotEqual(kept.read_bytes(), b'old')

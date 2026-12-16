@@ -1,0 +1,970 @@
+{
+  "data_tables": 1,
+  "files": {
+    "tests/fixtures/corpus/array-data-table.xlsx": {
+      "data_tables": 1,
+      "formulas": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/attachments-rich-threaded.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/chart-sheet.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/defined-names.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/dynamic-arrays.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "SEQUENCE": 1,
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "SEQUENCE": 1,
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/error-cells.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "matched_error": 2
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "matched_error": 2
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/excel-table.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/external-3d-references.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "different": 1,
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [
+          {
+            "cache": "different",
+            "cell": "A4",
+            "displayed": "#VALUE!",
+            "expected": 100,
+            "outcome": "error",
+            "sheet": "First"
+          }
+        ],
+        "outcomes": {
+          "current": 1,
+          "error": 1
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 1,
+          "uncomputed": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [
+          {
+            "cache": "uncomputed",
+            "cell": "A4",
+            "displayed": "100",
+            "expected": 100,
+            "outcome": "converted",
+            "sheet": "First"
+          }
+        ],
+        "outcomes": {
+          "converted": 1,
+          "current": 1
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/formula-reach.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "IFERROR": 1,
+          "SUM": 2
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "IFERROR": 1,
+          "SUM": 2
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/information.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 13
+        },
+        "functions": {
+          "ISBLANK": 1,
+          "ISERR": 1,
+          "ISERROR": 1,
+          "ISEVEN": 1,
+          "ISFORMULA": 1,
+          "ISLOGICAL": 1,
+          "ISNA": 1,
+          "ISNONTEXT": 1,
+          "ISNUMBER": 1,
+          "ISODD": 1,
+          "ISOMITTED": 1,
+          "ISREF": 1,
+          "ISTEXT": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 13
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 13
+        },
+        "functions": {
+          "ISBLANK": 1,
+          "ISERR": 1,
+          "ISERROR": 1,
+          "ISEVEN": 1,
+          "ISFORMULA": 1,
+          "ISLOGICAL": 1,
+          "ISNA": 1,
+          "ISNONTEXT": 1,
+          "ISNUMBER": 1,
+          "ISODD": 1,
+          "ISOMITTED": 1,
+          "ISREF": 1,
+          "ISTEXT": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 13
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/lookup-criteria.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "AVERAGEIF": 1,
+          "AVERAGEIFS": 1,
+          "CHOOSE": 1,
+          "COUNTBLANK": 1,
+          "HLOOKUP": 1,
+          "INDIRECT": 1,
+          "MAXIFS": 1,
+          "MINIFS": 1,
+          "OFFSET": 1,
+          "SUMPRODUCT": 1,
+          "VLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "AVERAGEIF": 1,
+          "AVERAGEIFS": 1,
+          "CHOOSE": 1,
+          "COUNTBLANK": 1,
+          "HLOOKUP": 1,
+          "INDIRECT": 1,
+          "MAXIFS": 1,
+          "MINIFS": 1,
+          "OFFSET": 1,
+          "SUMPRODUCT": 1,
+          "VLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/math-dates.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "DATE": 4,
+          "DATEDIF": 1,
+          "EDATE": 1,
+          "EOMONTH": 1,
+          "INT": 1,
+          "MOD": 1,
+          "NETWORKDAYS": 1,
+          "POWER": 1,
+          "SQRT": 1,
+          "TEXT": 1,
+          "VALUE": 1,
+          "WEEKDAY": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "DATE": 4,
+          "DATEDIF": 1,
+          "EDATE": 1,
+          "EOMONTH": 1,
+          "INT": 1,
+          "MOD": 1,
+          "NETWORKDAYS": 1,
+          "POWER": 1,
+          "SQRT": 1,
+          "TEXT": 1,
+          "VALUE": 1,
+          "WEEKDAY": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/merged-cells.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/rounding.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 14
+        },
+        "functions": {
+          "CEILING": 1,
+          "CEILING.MATH": 1,
+          "CEILING.PRECISE": 1,
+          "EVEN": 1,
+          "FLOOR": 1,
+          "FLOOR.MATH": 1,
+          "FLOOR.PRECISE": 1,
+          "ISO.CEILING": 1,
+          "MROUND": 1,
+          "ODD": 1,
+          "ROUND": 1,
+          "ROUNDDOWN": 1,
+          "ROUNDUP": 1,
+          "TRUNC": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 14
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 14
+        },
+        "functions": {
+          "CEILING": 1,
+          "CEILING.MATH": 1,
+          "CEILING.PRECISE": 1,
+          "EVEN": 1,
+          "FLOOR": 1,
+          "FLOOR.MATH": 1,
+          "FLOOR.PRECISE": 1,
+          "ISO.CEILING": 1,
+          "MROUND": 1,
+          "ODD": 1,
+          "ROUND": 1,
+          "ROUNDDOWN": 1,
+          "ROUNDUP": 1,
+          "TRUNC": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 14
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/shared-formulas.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/corpus/strict-namespace.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": true,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "DataHorizon test generator (standard library)"
+    },
+    "tests/fixtures/fidelity.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 17
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 17
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 17
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 17
+        }
+      },
+      "producer": "odfpy"
+    },
+    "tests/fixtures/fidelity.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "absent": 17
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 17
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "absent": 17
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 17
+        }
+      },
+      "producer": "openpyxl"
+    },
+    "tests/fixtures/inputs.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "odfpy"
+    },
+    "tests/fixtures/inputs.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "absent": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "absent": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "openpyxl"
+    },
+    "tests/fixtures/lexical.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 12
+        },
+        "functions": {
+          "LAMBDA": 4,
+          "LET": 7,
+          "REDUCE": 1,
+          "SWITCH": 1,
+          "TRIPLE": 1,
+          "XLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 12
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 12
+        },
+        "functions": {
+          "LAMBDA": 4,
+          "LET": 7,
+          "REDUCE": 1,
+          "SWITCH": 1,
+          "TRIPLE": 1,
+          "XLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 12
+        }
+      },
+      "producer": "XlsxWriter"
+    },
+    "tests/fixtures/unsupported.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "absent": 1
+        },
+        "functions": {
+          "INFO": 1
+        },
+        "issues": [
+          {
+            "cache": "absent",
+            "cell": "B1",
+            "displayed": "#NAME?",
+            "expected": null,
+            "outcome": "error",
+            "sheet": "Data"
+          }
+        ],
+        "outcomes": {
+          "error": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "absent": 1
+        },
+        "functions": {
+          "INFO": 1
+        },
+        "issues": [
+          {
+            "cache": "absent",
+            "cell": "B1",
+            "displayed": "#NAME?",
+            "expected": null,
+            "outcome": "error",
+            "sheet": "Data"
+          }
+        ],
+        "outcomes": {
+          "error": 1
+        }
+      },
+      "producer": "openpyxl"
+    }
+  },
+  "formula_files": 22,
+  "scanned": 39,
+  "summary": {
+    "formulas": {
+      "agreement_rate": 0.990099,
+      "caches": {
+        "absent": 19,
+        "different": 1,
+        "matched": 100
+      },
+      "comparable": 101,
+      "evaluated": 118,
+      "evaluation_rate": 0.983333,
+      "formulas": 120,
+      "functions": {
+        "AVERAGEIF": 1,
+        "AVERAGEIFS": 1,
+        "CEILING": 1,
+        "CEILING.MATH": 1,
+        "CEILING.PRECISE": 1,
+        "CHOOSE": 1,
+        "COUNTBLANK": 1,
+        "DATE": 4,
+        "DATEDIF": 1,
+        "EDATE": 1,
+        "EOMONTH": 1,
+        "EVEN": 1,
+        "FLOOR": 1,
+        "FLOOR.MATH": 1,
+        "FLOOR.PRECISE": 1,
+        "HLOOKUP": 1,
+        "IFERROR": 1,
+        "INDIRECT": 1,
+        "INFO": 1,
+        "INT": 1,
+        "ISBLANK": 1,
+        "ISERR": 1,
+        "ISERROR": 1,
+        "ISEVEN": 1,
+        "ISFORMULA": 1,
+        "ISLOGICAL": 1,
+        "ISNA": 1,
+        "ISNONTEXT": 1,
+        "ISNUMBER": 1,
+        "ISO.CEILING": 1,
+        "ISODD": 1,
+        "ISOMITTED": 1,
+        "ISREF": 1,
+        "ISTEXT": 1,
+        "LAMBDA": 4,
+        "LET": 7,
+        "MAXIFS": 1,
+        "MINIFS": 1,
+        "MOD": 1,
+        "MROUND": 1,
+        "NETWORKDAYS": 1,
+        "ODD": 1,
+        "OFFSET": 1,
+        "POWER": 1,
+        "REDUCE": 1,
+        "ROUND": 1,
+        "ROUNDDOWN": 1,
+        "ROUNDUP": 1,
+        "SEQUENCE": 1,
+        "SQRT": 1,
+        "SUM": 10,
+        "SUMPRODUCT": 1,
+        "SWITCH": 1,
+        "TEXT": 1,
+        "TRIPLE": 1,
+        "TRUNC": 1,
+        "VALUE": 1,
+        "VLOOKUP": 1,
+        "WEEKDAY": 1,
+        "XLOOKUP": 1
+      },
+      "outcomes": {
+        "current": 116,
+        "error": 2,
+        "matched_error": 2
+      }
+    },
+    "mixed": {
+      "agreement_rate": 0.990099,
+      "caches": {
+        "absent": 19,
+        "matched": 100,
+        "uncomputed": 1
+      },
+      "comparable": 101,
+      "evaluated": 118,
+      "evaluation_rate": 0.983333,
+      "formulas": 120,
+      "functions": {
+        "AVERAGEIF": 1,
+        "AVERAGEIFS": 1,
+        "CEILING": 1,
+        "CEILING.MATH": 1,
+        "CEILING.PRECISE": 1,
+        "CHOOSE": 1,
+        "COUNTBLANK": 1,
+        "DATE": 4,
+        "DATEDIF": 1,
+        "EDATE": 1,
+        "EOMONTH": 1,
+        "EVEN": 1,
+        "FLOOR": 1,
+        "FLOOR.MATH": 1,
+        "FLOOR.PRECISE": 1,
+        "HLOOKUP": 1,
+        "IFERROR": 1,
+        "INDIRECT": 1,
+        "INFO": 1,
+        "INT": 1,
+        "ISBLANK": 1,
+        "ISERR": 1,
+        "ISERROR": 1,
+        "ISEVEN": 1,
+        "ISFORMULA": 1,
+        "ISLOGICAL": 1,
+        "ISNA": 1,
+        "ISNONTEXT": 1,
+        "ISNUMBER": 1,
+        "ISO.CEILING": 1,
+        "ISODD": 1,
+        "ISOMITTED": 1,
+        "ISREF": 1,
+        "ISTEXT": 1,
+        "LAMBDA": 4,
+        "LET": 7,
+        "MAXIFS": 1,
+        "MINIFS": 1,
+        "MOD": 1,
+        "MROUND": 1,
+        "NETWORKDAYS": 1,
+        "ODD": 1,
+        "OFFSET": 1,
+        "POWER": 1,
+        "REDUCE": 1,
+        "ROUND": 1,
+        "ROUNDDOWN": 1,
+        "ROUNDUP": 1,
+        "SEQUENCE": 1,
+        "SQRT": 1,
+        "SUM": 10,
+        "SUMPRODUCT": 1,
+        "SWITCH": 1,
+        "TEXT": 1,
+        "TRIPLE": 1,
+        "TRUNC": 1,
+        "VALUE": 1,
+        "VLOOKUP": 1,
+        "WEEKDAY": 1,
+        "XLOOKUP": 1
+      },
+      "outcomes": {
+        "converted": 1,
+        "current": 116,
+        "error": 1,
+        "matched_error": 2
+      }
+    }
+  },
+  "vendors": {
+    "LibreOffice Calc": {
+      "formulas": {
+        "agreement_rate": null,
+        "caches": {},
+        "comparable": 0,
+        "evaluated": 0,
+        "evaluation_rate": null,
+        "formulas": 0,
+        "functions": {},
+        "outcomes": {}
+      },
+      "mixed": {
+        "agreement_rate": null,
+        "caches": {},
+        "comparable": 0,
+        "evaluated": 0,
+        "evaluation_rate": null,
+        "formulas": 0,
+        "functions": {},
+        "outcomes": {}
+      }
+    },
+    "Microsoft Excel": {
+      "formulas": {
+        "agreement_rate": null,
+        "caches": {},
+        "comparable": 0,
+        "evaluated": 0,
+        "evaluation_rate": null,
+        "formulas": 0,
+        "functions": {},
+        "outcomes": {}
+      },
+      "mixed": {
+        "agreement_rate": null,
+        "caches": {},
+        "comparable": 0,
+        "evaluated": 0,
+        "evaluation_rate": null,
+        "formulas": 0,
+        "functions": {},
+        "outcomes": {}
+      }
+    }
+  }
+}

@@ -95,6 +95,51 @@ def _is_unquoted_3d_cell_prefix(
     return None
 
 
+def scoped_nodes(tree, *, xlsx=False):
+    """Yield every node with the visible LET/LAMBDA identifiers.
+
+    Include each declaration in its own scope, but visit its initializer
+    before binding it. Postfix call arguments belong to the outer scope.
+    """
+    pending = [(tree, frozenset())]
+    while pending:
+        node, env = pending.pop()
+        kind = node[0]
+        yield node, env
+        if kind == "call":
+            fn, args = node[1:]
+            binder = fn.removeprefix("_XLFN.") if xlsx else fn
+            if fn not in env and binder == "LET" and len(args) >= 3 and len(args) % 2:
+                for name, value in zip(args[:-1:2], args[1::2]):
+                    pending.append((value, env))
+                    if name[0] == "name":
+                        env = env | {name[1].upper()}
+                    pending.append((name, env))
+                pending.append((args[-1], env))
+            elif fn not in env and binder == "LAMBDA" and args:
+                env = env | {arg[1].upper() for arg in args[:-1] if arg[0] == "name"}
+                pending.extend((arg, env) for arg in args)
+            else:
+                pending.extend((arg, env) for arg in args)
+        elif kind in ("binary", "range", "intersect"):
+            pending.extend((child, env) for child in node[2:])
+        elif kind == "unary":
+            pending.append((node[2], env))
+        elif kind in ("union", "call_expr"):
+            pending.extend((child, env) for child in node[2])
+            if kind == "call_expr":
+                pending.append((node[1], env))
+        elif kind == "array":
+            pending.extend((child, env) for row in node[1] for child in row)
+
+
+def scoped_identifiers(tree, *, xlsx=False):
+    """Yield just the identifiers from the lexical traversal."""
+    for node, env in scoped_nodes(tree, xlsx=xlsx):
+        if node[0] in ("name", "call"):
+            yield node, env
+
+
 def _is_callable_node(node) -> bool:
     """Return True when ``node`` can evaluate to a callable (LAMBDA, curried call_expr, or branch returning one)."""
     kind = node[0]
@@ -125,6 +170,10 @@ class Parser:
         # occurrences stay distinct without changing the calculator's AST.
         self.spans = {} if track_spans else None
         self.token_spans = [] if track_spans else None
+        # Complete token intervals for rewriting array operators and their
+        # file-format function spellings, including grouped operands.
+        self.operator_tokens = [] if track_spans else None
+        self.call_tokens = [] if track_spans else None
         offset = len(source) - len(source.lstrip()) if track_spans else 0
         stripped = source.strip()
 
@@ -336,6 +385,8 @@ class Parser:
             node = ("unary", value, self.expression(30, depth + 1))
         elif kind == "op" and value == "@":
             node = ("unary", "@", self.expression(46, depth + 1))
+            if self.operator_tokens is not None:
+                self.operator_tokens.append(("@", start, self.pos - 1))
         elif kind == "op" and value == "{":
             node = self._parse_array_literal(depth + 1)
         elif kind == "op" and value == "(":
@@ -366,6 +417,7 @@ class Parser:
                 node = ("call", value.upper(), args)
                 if self.spans is not None:
                     self.spans[id(node)] = self.token_spans[start]
+                    self.call_tokens.append((node, start, self.pos - 1))
                 callable_primary = True
             else:
                 node = ("name", value)
@@ -415,6 +467,8 @@ class Parser:
                 if postfix_depth > 128:
                     raise FormulaError("#LIMIT!", "Formula nesting limit exceeded")
                 node = ("unary", op, node)
+                if op == "#" and self.operator_tokens is not None:
+                    self.operator_tokens.append(("#", start, self.pos - 1))
                 callable_primary = False
                 continue
             postfix_depth = depth

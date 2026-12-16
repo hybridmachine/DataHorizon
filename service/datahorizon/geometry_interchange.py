@@ -108,13 +108,22 @@ def px_to_ods_cm(px):
 # ---------------------------------------------------------------------------
 
 class MergeBudget:
-    """Shared workbook-wide merge counter enforcing MAX_MERGES_PER_WORKBOOK across sheets."""
+    """Workbook-wide limits for geometry and rules across imported sheets."""
 
     def __init__(self, limit=geometry.MAX_MERGES_PER_WORKBOOK):
         self.limit = limit
         self.used = 0
         self.validation_count = 0
         self.conditional_count = 0
+        self.fixed_count = 0
+        self.fixed_cells = 0
+
+    def reserve_fixed(self, cells):
+        from .fixed_arrays import MAX_ARRAYS, MAX_RESERVED_CELLS, MAX_SPILL_CELLS
+        self.fixed_count += 1
+        self.fixed_cells += cells
+        require(cells <= MAX_SPILL_CELLS and self.fixed_cells <= MAX_RESERVED_CELLS
+                and self.fixed_count <= MAX_ARRAYS, "LIMIT", "Workbook exceeds fixed array limits")
 
     @property
     def remaining(self):
@@ -1063,7 +1072,7 @@ def validate_import_geometry(raw):
     if raw is None:
         return {}
     require(isinstance(raw, dict), "INVALID_ARGUMENT", "Sheet geometry must be an object")
-    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations", "conditional_formats"}
+    unknown = set(raw) - {"merges", "properties", "presentation", "sheet_styles", "sheet_tables", "auto_filter", "data_validations", "conditional_formats", "fixed_arrays"}
     require(not unknown, "INVALID_ARGUMENT", f"Unsupported sheet geometry field(s): {', '.join(sorted(unknown))}")
     cleaned = {}
     if "conditional_formats" in raw:
@@ -1083,6 +1092,9 @@ def validate_import_geometry(raw):
                 if error.body.get("code") == "INVALID_FORMAT":
                     raise EngineError("INVALID_ARGUMENT", error.body["message"], 400) from error
                 raise
+    if "fixed_arrays" in raw:
+        from .fixed_arrays import import_bounds
+        cleaned["fixed_arrays"] = import_bounds(raw["fixed_arrays"], cleaned.get("merges", []))
     if "properties" in raw and raw["properties"] is not None:
         raw_props = raw["properties"]
         require(isinstance(raw_props, dict), "INVALID_ARGUMENT", "Sheet properties must be an object")
@@ -1170,6 +1182,9 @@ def apply_sheet_geometries(workbook, identities, geometries):
     for sheet_id, geom in zip(identities, geometries):
         if not geom:
             continue
+        if geom.get("fixed_arrays"):
+            from . import fixed_arrays
+            fixed_arrays.store(workbook, sheet_id, geom["fixed_arrays"])
         if geom.get("merges"):
             payload = encoded({"ranges": geom["merges"]})
             require(

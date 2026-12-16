@@ -4,6 +4,482 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## Morning checkpoint, December 15, 2026
+
+The local macOS preview at `436c33a` passed the [relocated installation
+checks](evidence/supplies-installed.json) using a separate Python 3.14
+installation. The [Supplies walkthrough](evidence/workbook-export-review.txt)
+covered first Save, a filtered CSV, reviewed XLSX and ODS files, charts
+and recalculation after reopen. The [CSV checks](evidence/csv-companion-verification.txt)
+also restored 10,000 timestamps from the installed application.
+
+The [array work](excel-fidelity-increment-8b-plan.md) supports dynamic
+XLSX imports and protected fixed ranges in the grid and managed clients.
+The first fixed range upgrades its workbook to native v17. The
+[formula scorecard](evidence/excel-fidelity-formulas.json) evaluated
+118 of 120 cases across generated fixtures. INFO and an external
+reference remain open. Vendor-saved workbooks are still needed.
+
+The last full run before the final Supplies and CSV changes ran 3,168
+Python tests with ten skips and passed all 15 other CTest targets.
+On the final code revision, 157 focused tests passed together. Repeat
+full discovery and CTest on the combined revision before qualifying
+another candidate. Windows, Linux, physical interaction, accessibility,
+clean installation and release signing remain open.
+
+## M4 name collisions and table formulas, December 15, 2026
+
+Adding sheets and renaming tables now [preserve name bindings](compatibility-v0.md#keeping-names-distinct-during-edits-and-imports)
+when a generated name would collide with a sheet-local name or a
+LET or LAMBDA binding. A table rename that changed 17 to 20 now
+preserves 17. Table renames and sheet duplication maintain structured
+references in calculated and totals formulas. Oversized replacements
+roll back. The [local checks](evidence/worksheet-name-transfer-verification.txt)
+ran 196 tests with three skips and 30 more under Python 3.12.
+
+Calculated columns and totals also maintain A1 references across
+sheet renames, axis edits, moves and sheet deletion. The receipt and
+Issues dock identify tables with newly broken references. The final
+focused service run covered 319 tests with eight skips. The Qt warning
+passed at two offscreen scales.
+
+Same-sheet Cut now [moves fixed name targets](editing-lists-next-ten.md#defined-names-during-cut)
+in the transaction with their cells. The [original case](evidence/worksheet-name-transfer-verification.txt)
+now keeps all three results at 14. A partial named range blocks the
+move. Name-based Python rules see changed inputs in both locations.
+Undo and Redo also retain expression changes made during a table rename.
+The [checks](evidence/named-move-verification.txt) cover 1,024 names,
+rollback at the history limit, hooks and the Qt clipboard at two scales.
+
+Both whole-workbook writers now [preserve fixed references and relative
+origins](compatibility-v0.md#defined-expression-origins-in-xlsx-and-ods)
+where representable. The streaming ODS writer also accepts expression
+names containing cell references. In the four-name example, XLSX
+round-trips all four results. ODS retains three and reports that the
+caller-dependent name uses the first sheet. Its result changes from
+46 to 14. The [verification record](evidence/named-move-verification.txt)
+includes 219 focused tests with five skips and 58 passing on Python
+3.12. Full discovery **before the exporter changes** ran 3,046 tests,
+with 43 skips and one timing failure. Staging 200,000 cells took 33.924
+seconds against a 30-second target and passed in isolation in 15.759
+seconds. Investigate the variation before claiming that budget.
+
+Ordinary and confirmed large edits now [reject unsafe changes](initial-contracts.md)
+to defined expressions. A row insert on the middle sheet of a 3D sum
+previously changed 21 to 17 silently. The operation now rolls back and
+identifies the name, including spans with sheet IDs. A 1,024-name insert
+fell from 2.964 to 0.044 seconds in one local comparison. The
+[structural checks](evidence/structural-name-verification.txt) ran 276
+tests with three skips, including a 10,002-coordinate REST rollback.
+
+## Import staging and M5 lists, December 15, 2026
+
+Repeated flat styles on explicitly typed imports now reuse a bounded
+per-batch cache. The [200,000-cell check](evidence/staging-sort-verification.txt)
+fell from 14.128 seconds to 6.439–6.485 seconds in local probes with the
+same digest and under 5.45 MiB traced growth. The original timing and
+memory gates are unchanged. Python 3.12 passed 83 focused tests.
+Full Python 3.14 discovery through this change ran 3,063 tests with
+44 skips and no failures, including the staging check.
+
+Ordinary lists and paged read jobs share [sorting rules](m3-m5-next-ten.md).
+The 100,000-cell mixed-type job matched all 42,105 expected rows. Stored
+errors sort by code. Formula failures in criteria now return a calculation
+error across record reads, copies and exports. Hidden keys count toward
+the job's 64 MiB logical spool budget.
+
+Filtered record exports now remap nested references and refuse excluded
+targets, dynamic references and partial spills in formula mode. The
+[original example](evidence/staging-sort-verification.txt) would have
+returned 8 instead of 2. Values mode preserves 2. Focused checks ran
+360 tests with seven skips and five Qt flows at two offscreen scales.
+
+The [M5 capacity check](evidence/m5-stored-results-qualification.json)
+now tests stored results. Editing one input invalidated one of 1,000
+results. The service sorted 100,000 rows in 3.76 seconds and verified
+all 20,000 edits after cancellation and resume, with peak RSS of
+74.22 MiB. The [opening recheck](evidence/m5-list-large-open.json)
+completed 20 fresh opens with p95 of 1.32 seconds through first read.
+OS caches were uncontrolled.
+
+## M5 and M6 direct SQLite inputs, December 15, 2026
+
+A lowercase error literal entered externally as automatic input now
+sorts and filters like its displayed error code in ordinary lists and
+read jobs. Text with the same spelling stays Text. Read-only inspection
+flags extended cell styles stored under a pre-v11 format. Both checks
+preserve the original inputs. The [focused run](evidence/staging-sort-verification.txt)
+passed all 184 tests.
+
+Shutdown now [drains recovery inspections](initial-contracts.md#persistence-and-outcomes)
+including requests waiting for the same path. Interrupted native copies
+preserve any destination for inspection. The [verification record](evidence/service-open-shutdown-verification.txt)
+covers 231 service tests, five lifecycle repetitions, Python 3.12 and
+Qt at two offscreen scales. Filesystem waits remain cooperative.
+
+Native snapshots are available through the [CLI and SDK](initial-contracts.md#persistence-and-outcomes).
+First Save now checks the destination and committed outcome before
+switching workbooks. A lost reply keeps the recovery file open.
+The [checks](evidence/native-copy-clients-verification.txt) cover a
+v17 fixed array, independent edits, lost replies and existing paths.
+Focused service and documentation checks ran 333 tests with 15 skips.
+Qt passed 13 checks at each of two offscreen scales.
+
+Full discovery through `9aa87da` ran 3,091 tests with 44 skips and no
+failures. All 15 remaining CTest targets passed, including 678 Qt checks.
+Python 3.12 passed 95 targeted checks and all eight skipped XLSX reader
+checks. Two fixture leaks were fixed and their 72 tests rerun.
+
+The [relocated macOS preview](evidence/native-copy-installed.json) passed
+SDK and CLI copy, inspection and reopen with a separately installed
+Python 3.14. Both [desktop smoke modes](development.md) now explain
+detected startup failures. With Python 3.9 on PATH the original check
+timed out silently. The updated check returned 4 in 1.49 seconds with
+the runtime requirement. Targeted startup and recovery checks passed
+at both offscreen scales. Bundled and clean-machine checks remain open
+for this revision.
+
+New workbooks and snapshots now [protect SQLite recovery files](initial-contracts.md#persistence-and-outcomes).
+The original commands could erase an existing journal or WAL and
+report success. A [process-exit test](evidence/native-copy-clients-verification.txt)
+recovered an external commit present only in the preserved WAL.
+The final run covered 239 tests with ten skips, 51 passes on Python
+3.12 and 14 Qt checks per scale. The engine cannot prevent another
+process changing directory entries after its checks.
+
+The desktop, CLI and workbook SDK also [protect export destinations](initial-contracts.md#managed-export-destinations).
+An original probe published six bytes to each SQLite companion name.
+Checks now cover aliases and overwrite, including changes during
+review or staging. The [export verification](evidence/export-destinations-verification.txt)
+ran 161 Python tests with one skip, 62 passes on Python 3.12 including
+that skip, and 23 Qt passes at each offscreen scale.
+
+A CLI export now [retains the completed file receipt](initial-contracts.md#managed-export-destinations)
+when the report file, standard output or a later query release fails.
+Closing the output pipe previously caused exit 120 and reported a
+rejected export even with a complete file. All seven new tests passed
+and Python 3.12 passed 68 checks.
+
+The Python writers now verify temporary file ownership before publishing
+and cleaning up. They preserve a confirmed receipt if removal of a
+temporary hard link fails. A reused name after replacement stays intact.
+The [relocated app](evidence/export-destinations-installed.json) checked
+XLSX and ODS digests and a failed report on macOS. Python 3.14 discovery
+ran 3,117 tests with 44 skips and no failures. All 15 other CTest targets
+passed, including 682 Qt checks. Python 3.12 passed 99 focused tests
+and all eight optional XLSX reader checks.
+
+## M6 import and export lifetime, December 15, 2026
+
+Apply now [reserves a completed review](initial-contracts.md#staged-import-lifetime)
+across expiry, file sweeps and competing requests. Cancellation by
+operation ID rolls back and preserves the review. A committed stage
+cannot be applied again even after cleanup fails. Replaying a receipt
+leaves a newly reused ID intact. The [verification record](evidence/import-stage-lifetime-verification.txt)
+covers shutdown, recovery and post-commit failures. Python 3.14 ran
+205 tests with six skips and Python 3.12 ran 145 with 14 skips.
+Qt passed 23 tests at each of two offscreen scales.
+
+[Active downloads and uploads](initial-contracts.md#active-file-transfers)
+now survive sweeps. Release and cancellation refuse a busy export.
+Shutdown interrupts stalled transfers and drains file handles before
+cleanup. The loopback CLI and SDK shared an open workbook over five
+exports, and the CLI cancelled a staged SDK write by operation ID.
+Python 3.12 ran 127 checks with one skip.
+
+Through `940467c`, Python 3.14 discovery ran 3,134 tests with 44
+skips and no failures. All 15 remaining CTest targets passed, including
+682 Qt checks.
+
+The [upload receipt](initial-contracts.md#active-file-transfers) now
+protects preparation and cleanup. Reusing an ID previously changed a
+queued review from 49 cells to a different 100 cells. That case now
+returns `STALE_PLAN`. The SDK, CLI and desktop pass the digest on both
+requests. Python 3.14 ran 162 focused tests with five skips. Python
+3.12 ran 55 with one skip. Qt passed 29 checks per scale and the rebuilt
+macOS preview passed both smoke modes.
+
+The desktop now retains an unresolved import across a service session
+change. A [held commit reply](evidence/import-session-verification.txt)
+previously produced a false cancellation message. The recovery record
+survived a failed lookup and the next lookup restored three sheets
+without a second import. Qt passed 21 checks at both offscreen scales.
+
+Review and Apply now [check the whole destination](initial-contracts.md#whole-workbook-import-destination).
+Five original cases silently lost data, including a tab color, frozen
+rows and extra blank sheets. All five now roll back. The desktop also
+detects the last cell in the grid after reopening. A direct SQLite
+edit invalidated a review and the same stage then added 49 cells
+without removing the edit. Python 3.14 ran 121 checks and Python 3.12
+ran 109, each with four skips. Qt passed 29 checks per scale. Both
+offscreen macOS preview smoke modes passed.
+
+Through `ed5d72d`, Python 3.14 discovery ran 3,146 tests with 44
+skips and no failures. The other 15 CTest targets passed, including
+693 Qt checks.
+
+The [HTTP checks](evidence/import-http-verification.txt) now cover
+oversized lengths and wrong transfer methods. The local API explorer
+can upload binary files and save exports. The headless Chromium check
+selected all 98 resources and verified both formats by digest. The
+project's optional validators identified two invalid references to
+a null type in the table style schemas. The OpenAPI 3.0.3 document
+and 34 focused contract checks now pass.
+
+The [report cap](evidence/import-http-verification.txt) now preserves severity
+and lower bounds through merging, CLI and desktop display. A case that
+reported exactly 65,543 omissions now shows three conversions, four
+unevaluable formulas and at least 65,536 omissions. Python 3.14 ran
+202 focused checks and both skips subsequently passed with independent
+readers. Python 3.12 passed 98 checks. Qt passed 22 checks per scale.
+
+[One-sheet imports](evidence/selection-import-verification.txt) now keep
+links, comments and rich text in the managed edit. The desktop and SDK
+check the same five files at D3, including two with no stored inputs.
+Receipts count net attachment changes. A service session change dismisses
+the inline review and stops preparation in the old session.
+
+The [one-sheet review](evidence/selection-import-review.png) now groups
+conversions just like whole-workbook review. An empty sheet disables
+Apply. Return cancels by default. All 39 focused Qt checks passed at
+both scales, along with both macOS preview smoke modes.
+
+The [capacity recheck](evidence/interchange-capacity-recheck.txt)
+reproduced all nine historical verdicts. The 500,000-cell ODS determined
+both byte limits. The million-cell ODS still qualified only without
+long text. New checks reject incomplete measurements, protect adjacent
+files during cleanup and sample current RSS during export.
+
+The [held transfer checks](evidence/selection-import-verification.txt)
+found Cancel could release a different upload before the PUT receipt
+arrived. Cleanup now requires a verified digest. Two picker tests still
+expected the old Yes button and failed in the first desktop run. Both
+passed after switching to Apply. The focused scale 2 run passed 22 tests.
+
+At the [48 MiB packed limit](evidence/interchange-capacity-recheck.txt),
+both Python runtimes verified all 1,674 XLSX and 1,672 ODS inputs after
+import, export and a second import. At one byte over and at 64 MiB the
+SDK refused upload and the local service returned `LIMIT`.
+
+The [local regression run](evidence/selection-import-verification.txt)
+covered 3,158 Python tests with ten skips for Doxygen and PowerShell.
+Fourteen of the 15 native CTest targets passed on the first run. After
+the picker fix the rebuilt desktop target passed all 328 cases on its
+own. Across those runs 707 Qt cases passed. The new capacity checks
+ran separately on Python 3.12 and 3.14.
+
+The [transfer session tests](evidence/import-session-verification.txt)
+reproduced five requests or cleanup sequences that could reach a
+replacement service. Polling, release retries and modal progress updates
+now stop when the session changes. All 38 focused Qt checks passed at
+both scales.
+
+[Workbook handle checks](evidence/import-session-verification.txt)
+now cover session changes during Open, switching read-only mode and
+final release. The desktop stops waiting without sending the old handle
+to the replacement service. All 51 focused checks passed at both scales.
+REST and SDK tests also confirmed that a conflicting operation ID preserves
+the original receipt and leaves the unapplied stage available.
+
+Changing sessions during a [bounded export](initial-contracts.md#managed-export-destinations)
+now ends the read or dismisses the confirmation. The [five reproductions](evidence/import-session-verification.txt)
+previously left Export disabled or let a stale review overwrite a file.
+All 27 focused Qt checks passed at both scales.
+
+The [regression checkpoint](evidence/import-session-verification.txt)
+ran 3,162 Python tests with ten skips and no failures. All 15 native
+CTest targets passed, including 727 Qt checks. The subsequent native
+copy and ODS changes were checked separately.
+
+First Save and Save a copy now [stop on a session change](initial-contracts.md#persistence-and-outcomes).
+If the service already received the request, the desktop identifies the
+unconfirmed copy and retains the source. Read-only inspection also ends
+without losing a draft. All [31 focused checks](evidence/native-copy-clients-verification.txt)
+passed at both Qt scales.
+
+A [streamed ODS reimport](evidence/workbook-export-review.txt) kept
+only the number when the sole formula was untranslatable. The scope
+report now states that no cell formulas were written. The omission
+entry identifies the affected cell. Python 3.14 passed 128 checks
+and Python 3.12 passed 84.
+
+The desktop now [reviews whole-workbook formula exports](initial-contracts.md#managed-export-destinations)
+before replacing a file. The verified local copy survives release of
+the server job while the user reviews omissions and sample locations.
+All [30 Qt checks](evidence/workbook-export-review.txt) passed at both
+offscreen scales.
+
+The desktop and SDK now reject [inconsistent export receipts](evidence/workbook-export-review.txt)
+before download. Missing report data previously caused SDK failures
+after publication. The final progress callback also participates in job
+cleanup. Python passed 87 checks and Qt passed 40 at each scale.
+
+The [scope checks](evidence/workbook-export-review.txt) now distinguish
+values from formula export. The ODS report counts unmaintained formulas
+preserved verbatim. The API documents omissions and provides consistent
+example reports. All 135 focused Python checks passed.
+
+Table and query exports now end their wait when the service changes.
+They share session handling with workbook and declared-record exports.
+The [interruption checks](evidence/workbook-export-review.txt) passed
+at both scales, including a final state reply held across a reconnect.
+Python 3.12 passed 122 focused checks.
+
+The [installed Supplies walkthrough](evidence/supplies-installed.json)
+now runs in the relocation smoke test. The SDK reopened the native copy,
+checked six typed CSV numbers and recovered all four formulas and the
+chart in XLSX and ODS. Editing either import changed the total to 23.00
+and the chart to 2, 8, 3. The original stayed at 20.50. The [file checks](evidence/workbook-export-review.txt)
+include independent readers and the ODS cache warnings.
+
+The [desktop walkthrough](evidence/workbook-export-review.txt) now
+connects the filtered CSV, chart title, first Save, XLSX and ODS
+reviews and edits after reopen. Both charts rendered again with
+the new quantity. All 23 focused checks passed at both offscreen
+scales. The preceding regression run covered 3,168 Python tests with
+ten skips and all 15 other CTest targets, including 754 Qt checks.
+
+Reconnecting now closes CSV, TSV and TXT import options before preview.
+The [session tests](evidence/import-session-verification.txt) previously
+left all three dialogs open. All 17 checks passed at both Qt scales
+and the rebuilt application passed both smoke modes.
+
+Selection and filtered CSV now carry [separate digests](initial-contracts.md#managed-export-destinations)
+for the CSV and the date/time companion. The desktop and SDK reject
+inconsistent responses before writing. All [14 altered responses](evidence/csv-companion-verification.txt)
+previously replaced existing files. The desktop also stops on an empty
+companion, refuses dangling CSV links for paired exports and names the
+saved companion if CSV publication fails. Qt passed 51 checks per scale.
+Python 3.14 passed 210 checks and Python 3.12 ran 199 with one skip.
+
+**Next check** — Repeat the regression suites on the final combined
+revision. Check companion publication on Windows and Linux, particularly
+permission changes between the two commits. The pair is not atomic.
+
+## M3 XLSX formula transfer, December 15, 2026
+
+Both XLSX readers and writers now translate [LET and LAMBDA parameters](compatibility-v0.md#let-and-lambda-in-xlsx)
+in their lexical scope. They also handle single-cell dynamic metadata
+on LAMBDA, REDUCE, SWITCH and XLOOKUP. The [XlsxWriter example](excel-fidelity-increment-8c-plan.md#xlsxwriter-parameters-and-single-cell-arrays)
+keeps all twelve formulas through mixed import and recalculation.
+Qt shows editable native formulas. The [checks](evidence/xlsx-lexical-verification.txt)
+include the formula bar and Undo at two offscreen scales.
+
+Full service discovery through this M3 change and M2 lifecycle work
+ran 3,023 tests in 692.693 s with 43 skips and no failures.
+
+## M2 service shutdown during open, December 15, 2026
+
+An HTTP open could own a calculation thread and private SQLite store
+before its handle appeared in the registry. Shutdown returned while
+that open still held the resources. The service now waits for pending
+reservations and rejects late publication. The [lifecycle tests](../../tests/test_service_open_lifecycle.py)
+also cover shutdown before worker startup and retry after an index
+read failure. The [shutdown contract](initial-contracts.md#persistence-and-outcomes)
+and [verification record](evidence/service-open-shutdown-verification.txt)
+cover the race and the remaining filesystem wait limitation.
+
+The HTTP service also releases a new handle if it detects failure
+writing the open response. Lost edit responses still permit receipt
+lookup on the original handle. A successful socket write followed by
+client loss remains undetectable. Handle expiry or an explicit client
+acknowledgement would require a separate contract.
+
+The final service changes passed 28 focused checks on Python 3.14 and
+six lifecycle cases on Python 3.12. The desktop passed 17 offscreen
+startup, close and handle-release checks.
+
+## Excel fidelity 8c — Formula evaluation, December 15, 2026
+
+The [formula scorecard](evidence/excel-fidelity-formulas.json) measures
+source formulas after managed workbook import. In both formulas and mixed
+modes, 118 of 120 positions evaluated and 100 of 101 source caches matched.
+An external reference and INFO remain unsupported. The [four new examples](excel-fidelity-increment-8c-plan.md)
+exercise 49 existing functions through edits, history, export and reimport.
+Generated files leave Excel and LibreOffice comparisons open.
+
+### Opening and first viewport
+
+The service now builds the dependency index during verified writable
+open. Clean read-only tiles can use stored results without loading it.
+On the million-cell [baseline](evidence/excel-fidelity-8c-capacity.json)
+and [repeat run](evidence/calculation-warm-open.json), median open
+increased from 2.183 to 2.545 s while the first cached tile fell from
+495 to 6 ms. The median sum of both requests fell from 2.681 to 2.551 s.
+The first two edits still took 3 and 2 ms to acknowledge. Peak service
+memory across the workloads was 238.53 MiB. These [local checks](evidence/calculation-warm-open-verification.txt)
+use warm or uncontrolled OS caches on one Mac.
+
+Full service discovery for 8c and first-viewport changes ran 2,998
+tests in 707.074 s with 42 skips and no failures. The two additional
+ODS temporal checks and multi-workbook smoke test passed separately.
+
+The [M1 multi-workbook check](qualification-next-five.md#multiple-open-formula-workbooks-december-15-2026)
+found a peak of 394.44 MiB with eight writable workbooks containing
+100,003 formulas each. Sharing sparse lookup buckets and repeated
+reference offsets [reduced the peak](evidence/calculation-compact-index-verification.txt)
+to 242.14 MiB. The read-only run used 73.47 MiB. The [scale rerun](evidence/calculation-compact-index.json)
+passed first-edit, recovery, direct-edit and overflow checks.
+
+The [background scan](evidence/calculation-scan-verification.txt) now
+checks 1,024 inputs at a time in SQLite and returns only missing formula
+coordinates. It can check 16 clean pages per connection. For the seven
+additional writable workbooks, median open fell from 3.879 to 2.622 s.
+The [million-cell checks](evidence/calculation-bounded-scan.json)
+passed with a median first viewport of 9 ms and edit acknowledgements
+of 3 and 2 ms. The peak of 223.09 MiB during recovery is separate
+from the eight-workbook peak of 241.69 MiB.
+Full discovery with the compact index, scan and opening checks ran
+3,009 tests in 792.478 s with 42 skips and no failures. It started
+before the two M2 service changes above.
+
+The [native opening benchmark](native-opening-performance.md#december-15-2026-recheck)
+now copies its 270,000-row fixture without reading the whole file into
+Python. All 15 opens passed, with 55.92 MiB peak driver RSS. This is
+separate from the service measurement and leaves OS-cold checks open.
+
+The [production pane benchmark](grid-frozen-row-experiment.md#production-panes-december-15-2026)
+used two frozen rows and columns at offscreen scales 1 and 2. Across
+100 moves per scale, p95 to current painted panes was 44.96 and 58.25 ms.
+The frozen editor, dependent formulas, Undo and Redo passed at both scales.
+Physical interaction and accessibility remain open.
+
+## Excel fidelity 8b — Dynamic and fixed arrays, December 15, 2026
+
+The [first local blocks](excel-fidelity-increment-8b-plan.md) handle supported
+XLSX dynamic formulas, including cached spill cells, implicit intersection
+and spill references. The new [generated example](../../tests/fixtures/corpus/dynamic-arrays.xlsx)
+intentionally contains stale cached values. Managed reads after edits, Undo,
+Redo and streamed export with reimport are covered by service tests.
+Calculation version 11 adds computed array arguments such as
+`FILTER(A1:B3,B1:B3>10)` without changing the native schema.
+
+The [local measurements](evidence/excel-fidelity-8b-dynamic.json) include
+a 65,536-cell spill and rejection of a 65,537-cell extent. See the
+[compatibility limits](compatibility-v0.md#dynamic-arrays-in-xlsx)
+and [verification record](evidence/excel-fidelity-8b-verification.txt).
+
+The first managed fixed array upgrades a workbook to [native v17](excel-fidelity-increment-8b-design.md#local-v17-native-catalog).
+REST, OpenAPI, the SDK and managed CLI support whole-array set and delete.
+Reads report ownership even for a selection that contains only children.
+Tests cover protected edits, hooks, structure, recovery and direct refresh.
+At the 262,144-coordinate limit, the [local service measurements](evidence/excel-fidelity-8b-fixed.json)
+peaked at 196 MiB after a worker lifetime fix. Bounded workbook imports
+and the [v9 review stage](excel-fidelity-increment-8b-design.md#reviewed-import)
+now validate and install fixed arrays.
+Both XLSX and ODS workbook readers and writers now carry supported fixed
+arrays through review, edits and reimport. In the legacy sample, C1:C3
+recalculates to 2, 12 and 30. Only the what-if table retains a warning in
+formulas and mixed modes. The [transfer measurements](evidence/excel-fidelity-8b-transfers.json)
+cover 65,536 cells per format with explicit XLSX and repeated ODS caches.
+The [Qt editor](../user/content/guide/spreadsheets/formulas-and-calculation.md#fixed-arrays)
+now supports keyboard entry, whole-array selection, editing and clearing.
+[Local regression qualification](excel-fidelity-increment-8b-plan.md#f--qualification)
+covered 2,978 service tests with 41 skips and no failures on rerun.
+All 15 desktop targets passed across the initial run and workspace
+rerun. Two test fixes addressed pending results and the workspace CLI
+interpreter. Vendor-saved files and cross-platform qualification remain open.
+
 ## Excel Fidelity Increment 7 — Conditional formatting, December 13, 2026
 
 The [local implementation](excel-fidelity-increment-7-plan.md) adds [native v16](native-format-v1.md#conditional-formatting-format-v16)

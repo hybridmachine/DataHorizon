@@ -85,6 +85,7 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include "exportwriter.h"
+#include "csvexport.h"
 #include "conversionreportview.h"
 #include "jobcloser.h"
 #include "clipboarddata.h"
@@ -121,21 +122,7 @@ QString stripMenuMnemonic(const QString &text) {
     return out.trimmed();
 }
 
-bool sameFile(const QString &left, const QString &right) {
-    return ExportWriter::sameFile(left,right);
-}
-
-bool saveCsvSnapshot(const QString &path,const QJsonObject &result,const QString &native,QString &error) {
-    const auto companion=path+".dh-types.json";
-    if(sameFile(path,native) || sameFile(companion,native) || QFileInfo::exists(companion)){error="Choose another CSV path: its companion exists or a destination identifies the native workbook.";return false;}
-    const auto data=result["csv"].toString().toUtf8();QSaveFile csv(path);
-    if(!csv.open(QIODevice::WriteOnly) || csv.write(data)!=data.size()){error="CSV destination failed: "+csv.errorString();return false;}
-    if(result.contains("temporal_schema")){
-        QSaveFile types(companion);const auto metadata=QJsonDocument(result["temporal_schema"].toObject()).toJson();
-        if(!types.open(QIODevice::WriteOnly) || types.write(metadata)!=metadata.size() || !types.commit()){error="CSV companion failed: "+types.errorString();return false;}
-    }
-    if(!csv.commit()){error="CSV commit failed; any companion was preserved for inspection: "+csv.errorString();return false;}return true;
-}
+using ExportWriter::conflictsWithNative;
 
 class ExportFileDialog : public QFileDialog {
 public:
@@ -180,6 +167,11 @@ private:
     }
 };
 
+bool fixedArrayKey(const QKeyEvent *key) {
+    return (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)
+        && (key->modifiers() & ~Qt::KeypadModifier) == (Qt::ControlModifier | Qt::ShiftModifier);
+}
+
 class CellDelegate : public QStyledItemDelegate {
 public:
     explicit CellDelegate(QObject *parent) : QStyledItemDelegate(parent) {
@@ -196,6 +188,7 @@ public:
     std::function<void(QPainter *, const QRect &, int, int)> paintLivePoint;
     std::function<bool()> canEdit;
     std::function<void(const QModelIndex &,int)> enterPressed;
+    std::function<void()> fixedArrayPressed;
     std::function<bool(const QModelIndex &,int)> tabPressed;
     std::function<bool()> escapePressed;
     std::function<bool(FormulaLineEdit *, QFocusEvent *)> keepOpenOnFocusOut;
@@ -274,10 +267,10 @@ public:
         }
         return editor;
     }
-    QJsonObject takeDraft() {
+    QJsonObject takeDraft(bool force) {
         if (!m_editor || !m_index.isValid()) return {};
         QJsonObject draft;
-        if (m_editor->text()!=m_original)
+        if (force || m_editor->text()!=m_original)
             draft={{"view_row",m_index.row()},{"col",m_index.column()+1},{"source",m_editor->text()},{"input_kind",m_inputKind}};
         auto *editor=m_editor.data(); m_editor.clear(); m_index=QPersistentModelIndex{};
         emit closeEditor(editor,QAbstractItemDelegate::RevertModelCache);
@@ -298,6 +291,7 @@ protected:
         }
         if (object==m_editor && event->type()==QEvent::KeyPress) {
             const auto *key=static_cast<QKeyEvent *>(event);
+            if (fixedArrayKey(key) && fixedArrayPressed) { fixedArrayPressed(); return true; }
             if(auto *line=dynamic_cast<FormulaLineEdit *>(object))if(line->completionKey(key))return true;
             if(key->key()==Qt::Key_Escape && escapePressed && escapePressed())return true;
             if((key->key()==Qt::Key_Tab || key->key()==Qt::Key_Backtab) && !(key->modifiers()&~Qt::ShiftModifier) && tabPressed
@@ -491,7 +485,6 @@ void MainWindow::showRelational(bool visible) {
     }
     if (!visible) m_relational->suspend();
     for (auto *menu : m_sheetMenus) menu->setEnabled(!visible);
-    for (auto *action : m_sheetFileActions) setEditingEnabled(action, !visible);
     if (visible) m_relational->bind(m_info);
     setBusy(m_busy);
     updateNavigatorSnapshot();
@@ -778,8 +771,31 @@ void MainWindow::goToName(const QJsonObject &name) {
 
 // Selects a source rectangle on the current sheet with the address box's
 // draft, hidden-cell and size guards.
-void MainWindow::goToRange(int r1,int c1,int r2,int c2,int row,int col) {
-    if(qint64(r2-r1+1)*(c2-c1+1)>10000) {issue("Address range exceeds the 10,000-cell selection limit.");return;}
+QRect MainWindow::fixedArraySelection() const {
+    if (m_model->projected()) return {};
+    const auto ranges = m_grid->selectionModel()->selection();
+    if (ranges.size() != 1) return {};
+    const auto &range = ranges.first();
+    if (qint64(range.height()) * range.width() > 65536
+        || intersectsHidden(range.top()+1, range.left()+1, range.bottom()+1, range.right()+1)) return {};
+    return QRect(range.left()+1, range.top()+1, range.width(), range.height());
+}
+
+void MainWindow::selectFixedArray() {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_relationalActive || m_formulaCrossSheet) return;
+    if (m_model->projected()) { issue(tr("Clear the list view to select a fixed array.")); return; }
+    const auto bounds = m_model->fixedArray(m_grid->currentIndex());
+    if (!bounds.isValid()) { issue(tr("Choose a loaded cell in a fixed array.")); return; }
+    goToRange(bounds.top(), bounds.left(), bounds.bottom(), bounds.right(), bounds.top(), bounds.left(), 65536);
+}
+
+static QJsonObject fixedArrayCommand(const QRect &bounds, const QString &action, const QString &label) {
+    return {{"action",action}, {"label",label}, {"r1",bounds.top()}, {"c1",bounds.left()},
+            {"r2",bounds.bottom()}, {"c2",bounds.right()}};
+}
+
+void MainWindow::goToRange(int r1,int c1,int r2,int c2,int row,int col,int limit) {
+    if(qint64(r2-r1+1)*(c2-c1+1)>limit) {issue(tr("Address range exceeds the %L1-cell selection limit.").arg(limit));return;}
     if(intersectsHidden(r1,c1,r2,c2)) {issue("That address range includes hidden cells. Show hidden rows or columns before navigating there.");return;}
     const auto target=targetContext();captureGridDraft(false);if(!resolveDraft())return;
     if(m_busy || !matchesTarget(target)) {issue("Navigation target changed. Enter the address again.");return;}
@@ -910,8 +926,9 @@ void MainWindow::buildUi() {
     });
     add(file,tr("Inspect native/recovery file…"),{},[this]{
         if(m_busy) return;
+        const auto generation=m_client->generation();
         const auto path=QFileDialog::getOpenFileName(this,tr("Inspect native file without modifying it"),recoveryDirectory(),tr("DataHorizon (*.dhwb)"));
-        if(!path.isEmpty()) inspectNativeFile(path);
+        if(!path.isEmpty() && generation==m_client->generation()) inspectNativeFile(path);
     });
     add(file,tr("Open for relationship repair…"),{},[this]{if((m_busy && !m_refreshFailed) || m_unknown)return;const auto path=QFileDialog::getOpenFileName(this,tr("Open native workbook for restricted relationship repair"),{},tr("DataHorizon (*.dhwb)"));if(!path.isEmpty())openBook(path,false,false,true);});
     file->addSeparator();
@@ -925,6 +942,7 @@ void MainWindow::buildUi() {
     auto *pasteAction = add(edit, tr("&Paste"), QKeySequence::Paste, [this] { paste(); }, true);pasteAction->setObjectName("pasteAction");pasteAction->setIcon(UiIcons::icon(QStringLiteral("paste")));
     add(edit, tr("Paste values only"), QKeySequence(tr("Ctrl+Shift+V")), [this] { paste(true); });
     add(edit, tr("Paste formats only"), {}, [this] { paste(false, true); });
+    add(edit, tr("Select fixed array"), {}, [this]{ selectFixedArray(); })->setObjectName("selectFixedArrayAction");
     auto *clearContentsAction = add(edit,tr("Clear contents"),QKeySequence(Qt::Key_Delete),[this]{clearCells("contents");});clearContentsAction->setObjectName("clearContentsAction");clearContentsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     auto *clearAllAction = add(edit,tr("Clear all (contents and formats)"),{},[this]{clearCells("all");});clearAllAction->setObjectName("clearAllAction");clearAllAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     add(edit, tr("Fill from top-left"), {}, [this] {
@@ -1294,6 +1312,11 @@ void MainWindow::buildUi() {
             painter->restore();
         };
         delegate->canEdit=[this]{return !m_source->isModified() && !m_formulaCrossSheet;};
+        delegate->fixedArrayPressed=[this]{
+            hideFunctionHelper(true);
+            captureGridDraft(false, true);
+            if (m_source->isModified()) submitDraft(false, 1, true);
+        };
         delegate->enterPressed=[this](const QModelIndex &index,int direction){m_enterRequest=enterDestination(index,direction);};
         delegate->tabPressed=[this](const QModelIndex &index,int direction){
             const bool frozenActive = m_frozenTop && (m_frozenTop->active() || m_frozenTop->columnActive());
@@ -1648,7 +1671,7 @@ void MainWindow::buildUi() {
     connect(m_relational,&RelationalWorkbench::reconcileRequested,this,&MainWindow::reconcile);
     connect(m_relational,&RelationalWorkbench::cancelOperationRequested,this,[this]{cancelPendingOperation(m_pendingId);});
     connect(m_relational,&RelationalWorkbench::issue,this,&MainWindow::issue);
-    connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy);});
+    connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy || m_client->url().isEmpty());});
     connect(m_relational,&RelationalWorkbench::sheetsRequested,this,[this]{showRelational(false);});
     m_workspace=new PythonWorkspace(m_client,this);
     connect(m_workspace,&PythonWorkspace::submitRequested,this,&MainWindow::submit);
@@ -1721,6 +1744,9 @@ void MainWindow::buildUi() {
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::queueSummary);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateAddress);
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,&MainWindow::updateTableActions);
+    connect(m_grid->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this]{
+        if (m_model->fixedArray(m_grid->currentIndex()).isValid() && !m_source->isModified()) syncSource();
+    });
     connect(m_grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &, const QModelIndex &) {
         syncCommentsPanel(false);
         updateAttachmentActions();
@@ -4936,11 +4962,18 @@ void MainWindow::startService() {
     if (!m_options.url.isEmpty()) {
         auto url = QUrl(m_options.url);
         if (url.scheme() != "http" || (url.host() != "127.0.0.1" && url.host() != "localhost") || m_options.token.isEmpty()) {
-            issue("Attach requires a localhost HTTP URL and DATAHORIZON_TOKEN. Remote connections are unavailable."); return;
+            const QString message = "Attach requires a localhost HTTP URL and DATAHORIZON_TOKEN. Remote connections are unavailable.";
+            issue(message);
+            emit serviceStartupFailed(message);
+            return;
         }
         m_client->configure(m_options.url, m_options.token);
         m_client->request("/v1/capabilities", {}, [this](QJsonObject info, QString error) {
-            if (!error.isEmpty() || info["api_version"].toInt() != 1) { issue("Incompatible or unavailable service: " + error); return; }
+            if (!error.isEmpty() || info["api_version"].toInt() != 1) {
+                issue("Incompatible or unavailable service: " + error);
+                emit serviceStartupFailed("Incompatible or unavailable service. Check the localhost URL and credentials.");
+                return;
+            }
             m_validationAvailable = info["data_validation"].toBool();
             setBusy(false, "Connected to independently running service"); emit serviceReady();
             if (m_options.automaticWorkbook) newBook();
@@ -4951,7 +4984,11 @@ void MainWindow::startService() {
     m_startup.clear();
     m_client->configure({},{});
     const auto paths=resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON"));
-    if(!paths.error.isEmpty()) {issue(paths.error);return;}
+    if (!paths.error.isEmpty()) {
+        issue(paths.error);
+        emit serviceStartupFailed(paths.error);
+        return;
+    }
     m_service.setProcessEnvironment(QProcessEnvironment::systemEnvironment());
     connect(&m_service, &QProcess::readyReadStandardOutput, this, [this] {
         if(!m_client->url().isEmpty()) { m_service.readAllStandardOutput(); return; }
@@ -4959,7 +4996,12 @@ void MainWindow::startService() {
         int newline = m_startup.indexOf('\n'); if (newline < 0) return;
         auto ready = QJsonDocument::fromJson(m_startup.left(newline)).object();
         m_startup.clear();
-        if (ready["api_version"].toInt() != 1 || ready["token"].toString().isEmpty()) { issue("Service startup protocol is incompatible."); return; }
+        if (ready["api_version"].toInt() != 1 || ready["token"].toString().isEmpty() || ready["url"].toString().isEmpty()) {
+            const QString message = "Service startup protocol is incompatible.";
+            issue(message);
+            emit serviceStartupFailed(message);
+            return;
+        }
         m_client->configure(ready["url"].toString(), ready["token"].toString());
         setBusy(false, "Local service ready"); emit serviceReady();
         if (!m_restartPath.isEmpty()) {
@@ -4967,15 +5009,24 @@ void MainWindow::startService() {
             setBusy(true,"Reopening workbook after service restart…");
             m_client->request("/v1/open",{{"path",path},{"readonly",m_info["readonly"]}},[this](QJsonObject info,QString error){
                 if (!error.isEmpty()) { issue(error); return; }
+                m_handleGeneration=m_client->generation();
                 if (m_pendingId.isEmpty()) acceptInfo(info);
                 else { m_info=info; reconcile(); }
             });
         } else if (m_options.automaticWorkbook) newBook();
     });
     connect(&m_service, &QProcess::readyReadStandardError, this, [this] { issue(QString::fromUtf8(m_service.readAllStandardError())); });
-    connect(&m_service, &QProcess::errorOccurred, this, [this] { issue("Service startup failed: " + m_service.errorString()); });
-    connect(&m_service, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+    const auto runtimeHint = QString("Check the %1 interpreter. DataHorizon requires Python 3.11+ with SQLite. "
+                                     "Set DATAHORIZON_PYTHON to select a trusted interpreter.").arg(paths.runtimeSource);
+    connect(&m_service, &QProcess::errorOccurred, this, [this, runtimeHint](QProcess::ProcessError error) {
+        issue("Service startup failed: " + m_service.errorString());
+        if (error == QProcess::FailedToStart && !m_shuttingDown)
+            emit serviceStartupFailed("Could not start the local service. " + runtimeHint);
+    });
+    connect(&m_service, &QProcess::finished, this, [this, runtimeHint](int code, QProcess::ExitStatus) {
         if (m_shuttingDown) return;
+        if (m_client->url().isEmpty())
+            emit serviceStartupFailed(QString("Local service exited before startup (code %1). ").arg(code) + runtimeHint);
         if(m_largeStructureReview)m_largeStructureReview->reject();
         if(m_mergeDiscardReview)m_mergeDiscardReview->reject();
         if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
@@ -4985,8 +5036,10 @@ void MainWindow::startService() {
         m_workspace->serviceStopped();
         m_enterRequest={}; m_enterNavigation={};
         captureGridDraft();
-        m_unknown = !m_pendingId.isEmpty(); setBusy(true, "Service stopped • Restart local service or close the window");
+        m_unknown = !m_pendingId.isEmpty();
         if (m_unknown) preserveUnknownOperation();
+        m_client->configure({}, {});
+        setBusy(true, "Service stopped • Restart local service or close the window");
         issue(m_unknown ? "The local service exited. Operation outcome is unknown: "+m_pendingId
                         : "The local service exited. Restart it to reopen stored data; unsubmitted drafts are retained.");
     });
@@ -5041,21 +5094,37 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         m_source->setModified(false); clearRecoveredDraft(); clearFormulaPointSession(true);
     }
     m_enterRequest={}; m_enterNavigation={};
-    if(!m_info.isEmpty() && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath() && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
+    if(!m_info.isEmpty() && m_handleGeneration==m_client->generation()
+       && QFileInfo(path).canonicalFilePath()==QFileInfo(m_info.value("path").toString()).canonicalFilePath()
+       && (m_info.value("repair").toBool()!=repair || m_info.value("readonly").toBool()!=readonly)){
         stopCalculationStatusPolling(false);
         if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
         ++m_geometryGeneration;m_presentationDirty=false;m_headerResizeDirty=false;m_presentationFetchPending=false;
         m_hadNativePresentation=false;m_lastNativePresentation={};m_nativePresentationKeys.clear();
         m_geometryWorkbook.clear();m_geometrySheet.clear();
         m_sheetGeometry.clear();applySheetSpans();m_viewKey.clear();
-        setBusy(true,tr("Releasing the previous workbook mode…"));m_client->request(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){if(!error.isEmpty()){setBusy(false);issue(error);return;}m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();if(m_ruleBanner)m_ruleBanner->clearBanner();if(m_refreshBanner)m_refreshBanner->clearBanner();if(m_commentsPanel)m_commentsPanel->clear();clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();setBusy(false);openBook(path,create,readonly,repair);});return;
+        setBusy(true,tr("Releasing the previous workbook mode…"));
+        m_client->requestInSession(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){
+            if(!error.isEmpty()){setBusy(m_client->url().isEmpty());issue(error);return;}
+            m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();
+            m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();
+            if(m_ruleBanner)m_ruleBanner->clearBanner();
+            if(m_refreshBanner)m_refreshBanner->clearBanner();
+            if(m_commentsPanel)m_commentsPanel->clear();
+            clearNames();m_model->bind({},{},{},true);m_relational->bind({});m_workspace->bind({});
+            updateCommandBandInfo();updateCommandBandPythonBadge();updateNavigatorSnapshot();
+            setBusy(false);openBook(path,create,readonly,repair);
+        });
+        return;
     }
     keepDrafts.dismiss();
     setBusy(true, "Opening workbook…");
-    m_client->request("/v1/open", {{"path", path}, {"create", create}, {"readonly", readonly},{"repair",repair}}, [this](QJsonObject info, QString error) {
-        if (!error.isEmpty()) { m_workspace->keepDrafts(); setBusy(false, "Open failed"); issue(error); return; }
+    m_client->requestInSession("/v1/open", {{"path", path}, {"create", create}, {"readonly", readonly},{"repair",repair}}, [this](QJsonObject info, QString error) {
+        if (!error.isEmpty()) { m_workspace->keepDrafts(); setBusy(m_client->url().isEmpty(), "Open failed"); issue(error); return; }
         m_workspace->commitDiscard();
-        if (!m_info.isEmpty()) m_client->request(base()+"/close",{},[](QJsonObject,QString){});
+        if (!m_info.isEmpty() && m_handleGeneration==m_client->generation())
+            m_client->request(base()+"/close",{},[](QJsonObject,QString){});
+        m_handleGeneration=m_client->generation();
         m_listSpec = {}; acceptInfo(info);
     });
 }
@@ -5922,12 +5991,16 @@ void MainWindow::restartService() {
 void MainWindow::setBusy(bool busy, const QString &message) {
     busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_mergeDiscardReview || m_largeStructurePending;
     if(busy){finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(false);cancelExternalReferencePick();cancelFormatPainter();cancelChartPick();}
-    m_busy = busy || m_releasing;
+    m_busy = busy || m_releasing || m_largeClosing;
     if(m_busy){clearFindResults();++m_navigationGeneration;m_navigationExtending=false;}
     for(auto *action:m_navigationActions)action->setEnabled(!m_busy && !m_unknown && !m_info.isEmpty() && !m_model->projected());
     m_model->setBusy(m_busy); m_toolbar->setEnabled(!m_busy && !m_relationalActive); m_tabs->setEnabled(!m_busy);
     const bool hasBook = !m_info.isEmpty();
     const bool readOnly = hasBook && m_info.value("readonly").toBool();
+    for (auto *action : m_sheetFileActions) {
+        const bool allowed = !readOnly || action->objectName()=="exportAction";
+        setEditingEnabled(action, hasBook && allowed && !m_busy && !m_unknown && !m_relationalActive);
+    }
     if (auto *action=findChild<QAction*>("conditionalFormatsAction"))
         action->setEnabled(hasBook && !m_busy && !m_unknown && !m_relationalActive && !m_model->projected());
     for (const auto *key : {"dataValidationAction", "circleInvalidDataAction", "clearValidationCirclesAction"}) {
@@ -6010,17 +6083,24 @@ void MainWindow::syncSource() {
         if(!addressDraft){m_address->clear();m_address->setModified(false);}
         return;
     }
+    const auto owner = m_model->fixedArray(index);
+    const bool wholeArray = owner.isValid() && owner == fixedArraySelection();
+    if (wholeArray) index = m_model->index(owner.top()-1, owner.left()-1);
     if(auto *line=dynamic_cast<FormulaLineEdit *>(m_source))line->setFormulaAllowed(m_model->cell(index)["input_kind"].toString()!="text");
     m_model->ensureSource(index);
     const bool ready=m_model->sourceReady(index);
-    m_source->setEnabled(!m_busy && !m_info["readonly"].toBool() && ready);
+    m_source->setEnabled(!m_busy && !m_info["readonly"].toBool() && ready
+                         && (!owner.isValid() || wholeArray || m_source->isModified()));
     if(!addressDraft) m_address->setText(addressText(index));
     if (!m_source->isModified()) {
         if (!ready) { m_source->clear(); m_source->setModified(false); m_draftTarget={}; m_source->setPlaceholderText("Loading cell input…"); return; }
-        m_source->setPlaceholderText(tr("Value or formula"));
+        m_source->setPlaceholderText(owner.isValid()
+            ? tr("Fixed array %1 · Use Edit → Select fixed array").arg(SheetModel::fixedArrayAddress(owner))
+            : tr("Value or formula"));
         m_source->setText(m_model->cell(index)["source"].toString()); m_source->setModified(false);
         m_draftTarget = {{"workbook", m_info["id"]}, {"sheet", m_model->sheet()}, {"state", m_info["state"]},
                          {"row", m_model->sourceRow(index.row())+1}, {"col", index.column()+1}, {"input_kind",m_model->cell(index)["input_kind"]}};
+        if (wholeArray) m_draftTarget["fixed_array"] = QJsonArray{owner.bottom(), owner.right()};
     }
     if (m_source->isModified() && m_draftTarget["sheet"].toString()!=m_model->sheet()) {
         if(!addressDraft) m_address->setText(SheetModel::columnName(m_draftTarget["col"].toInt())+QString::number(m_draftTarget["row"].toInt()));
@@ -6062,7 +6142,7 @@ void MainWindow::applyEnterNavigation() {
     if (next.isValid()) { m_grid->setCurrentIndex(next); m_frozenTop->focusCurrent(); syncSource(); }
 }
 
-void MainWindow::submitDraft(bool advance, int direction) {
+void MainWindow::submitDraft(bool advance, int direction, bool asArray) {
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
     const bool crossSheet = m_formulaCrossSheet && m_draftTarget["sheet"].toString() == m_formulaOriginSheet;
     if ((!crossSheet && !m_grid->currentIndex().isValid()) || m_draftTarget["row"].toInt()<1 || m_draftTarget["col"].toInt()<1) {
@@ -6097,6 +6177,61 @@ void MainWindow::submitDraft(bool advance, int direction) {
             issue("Reviewed draft inputs changed. Review the current target again before applying it."); return;
         }
         m_draftNeedsReview=false;
+    }
+    auto restoreOrigin = [&] {
+        if (!crossSheet || draft["sheet"].toString() == m_model->sheet()) return;
+        const QString originSheet = draft["sheet"].toString();
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (m_tabs->tabData(i).toString() == originSheet) {
+                QSignalBlocker block(m_tabs);
+                m_tabs->setCurrentIndex(i);
+                break;
+            }
+        }
+        m_model->bind(m_info["id"].toString(), originSheet, m_info["state"].toString(), m_info["readonly"].toBool());
+        restoreViewState();
+        fetchSheetGeometry();
+        updateSheetTabActions();
+        syncCommentsPanel(true);
+    };
+    const auto current = m_grid->currentIndex();
+    const auto recorded = draft.value("fixed_array").toArray();
+    if (asArray || !recorded.isEmpty()) {
+        const QPoint target(draft["col"].toInt(), draft["row"].toInt());
+        const bool existingDraft = recorded.size() == 2;
+        const auto bounds = existingDraft
+            ? QRect(target, QPoint(recorded[1].toInt(), recorded[0].toInt()))
+            : fixedArraySelection();
+        const auto anchor = m_model->index(bounds.top()-1, bounds.left()-1);
+        const auto owner = m_model->fixedArray(current);
+        if (!bounds.isValid() || (!existingDraft && (crossSheet || !bounds.contains(target)
+            || !bounds.contains(current.column()+1, current.row()+1)
+            || !m_model->sourceReady(anchor) || (owner.isValid() && bounds != owner)))) {
+            issue(tr("Select a visible rectangle of up to 65,536 cells on the source sheet. "
+                     "For an existing array use Edit → Select fixed array."));
+            return;
+        }
+        if (!source.startsWith('=')) {
+            issue(tr("Enter a formula starting with =. Use Clear contents to remove a fixed array."));
+            return;
+        }
+        auto command = fixedArrayCommand(bounds, "fixed_array_set", tr("Set fixed array"));
+        command["formula"] = source;
+        command["sheet"] = draft["sheet"];
+        command["workbook"] = draft["workbook"];
+        command["expected_state"] = draft["state"];
+        clearFormulaPointSession(true);
+        m_recoveredDraft = draft;
+        m_recoveredDraft["row"] = bounds.top();
+        m_recoveredDraft["col"] = bounds.left();
+        m_recoveredDraft["fixed_array"] = QJsonArray{bounds.bottom(), bounds.right()};
+        m_recoveredDraft["source"] = source;
+        m_recoveredDraft["needs_review"] = false;
+        m_source->setModified(false);
+        restoreOrigin();
+        m_draftSubmissionId = submit(command);
+        m_frozenTop->focusCurrent();
+        return;
     }
     clearFormulaPointSession(true);
     m_recoveredDraft=m_draftTarget; m_recoveredDraft["source"]=m_source->text(); m_recoveredDraft["needs_review"]=false;
@@ -6138,21 +6273,7 @@ void MainWindow::submitDraft(bool advance, int direction) {
         cell["source"]=source; cell["kind"]=sameSource || QStringList{"text","date","time","datetime"}.contains(inputKind)?inputKind:QString("auto");
     }
     m_source->setModified(false);
-    if (crossSheet && !sameSheet) {
-        const QString originSheet = draft["sheet"].toString();
-        for (int i = 0; i < m_tabs->count(); ++i) {
-            if (m_tabs->tabData(i).toString() == originSheet) {
-                QSignalBlocker block(m_tabs);
-                m_tabs->setCurrentIndex(i);
-                break;
-            }
-        }
-        m_model->bind(m_info["id"].toString(), originSheet, m_info["state"].toString(), m_info["readonly"].toBool());
-        restoreViewState();
-        fetchSheetGeometry();
-        updateSheetTabActions();
-        syncCommentsPanel(true);
-    }
+    restoreOrigin();
     submit({{"action","edit"},{"label","Edit cell"},{"cells",QJsonArray{cell}},
             {"workbook",draft["workbook"]},{"sheet",draft["sheet"]},{"expected_state",draft["state"]}});
     if (!m_pendingId.isEmpty()) {
@@ -6179,11 +6300,11 @@ void MainWindow::clearRecoveredDraft() {
     m_recoveredDraft={}; m_restoreDraft=false; m_draftNeedsReview=false; m_draftSubmissionId.clear();
 }
 
-void MainWindow::captureGridDraft(bool needsReview) {
+void MainWindow::captureGridDraft(bool needsReview, bool force) {
     if (!m_pendingId.isEmpty() || m_source->isModified()) return;
     auto *delegate=dynamic_cast<CellDelegate *>(m_grid->itemDelegate());
-    auto draft=delegate?delegate->takeDraft():QJsonObject{};
-    for(auto *pane:m_frozenTop->views())if(draft.isEmpty())if(auto *delegate=dynamic_cast<CellDelegate *>(pane->itemDelegate()))draft=delegate->takeDraft();
+    auto draft=delegate?delegate->takeDraft(force):QJsonObject{};
+    for(auto *pane:m_frozenTop->views())if(draft.isEmpty())if(auto *delegate=dynamic_cast<CellDelegate *>(pane->itemDelegate()))draft=delegate->takeDraft(force);
     if (draft.isEmpty()) return;
     m_draftTarget={{"workbook",m_info["id"]},{"sheet",m_model->sheet()},{"state",m_info["state"]},
                    {"row",m_model->sourceRow(draft["view_row"].toInt())+1},{"col",draft["col"]},{"input_kind",draft["input_kind"]}};
@@ -6215,12 +6336,18 @@ void MainWindow::restoreRecoveredDraft() {
         applyVisibility(); saveViewState(); scheduleNativePresentationCommit();
         issue("Shown the recovered draft's original row and column for review.");
     }
+    const auto extent = m_recoveredDraft.value("fixed_array").toArray();
     {
         QSignalBlocker blocker(m_grid->selectionModel()); m_grid->setCurrentIndex(target); m_grid->scrollTo(target);
+        if (extent.size() == 2) {
+            const auto end = m_model->index(extent[0].toInt()-1, extent[1].toInt()-1);
+            if (end.isValid()) m_grid->selectionModel()->select(QItemSelection(target, end), QItemSelectionModel::ClearAndSelect);
+        }
     }
     syncSource();
     m_draftTarget={{"workbook",m_info["id"]},{"sheet",sheet},{"state",m_info["state"]},{"row",target.row()+1},{"col",target.column()+1},
                    {"input_kind",m_recoveredDraft["input_kind"]}};
+    if (!extent.isEmpty()) m_draftTarget["fixed_array"] = extent;
     m_source->setText(m_recoveredDraft["source"].toString()); m_source->setModified(true);
     m_draftNeedsReview=m_recoveredDraft["needs_review"].toBool();
     m_status->setText(m_draftNeedsReview ? "Recovered draft • Review against reopened input before applying" : !rule.isEmpty() ? rule : "Rejected edit • Draft restored for correction");
@@ -6361,6 +6488,9 @@ void MainWindow::reportReferenceWarnings(const QJsonObject &receipt) {
     if(!rules.isEmpty())issue(tr("Rules that no longer cover any cells: %1").arg(rules.join(", ")));
     QStringList broken;for(const auto &value:receipt["broken_names"].toArray())broken.append(value.toString());
     if(!broken.isEmpty())issue(tr("Names that no longer refer to any cells: %1").arg(broken.join(", ")));
+    QStringList tables;
+    for (const auto &value : receipt["broken_table_formulas"].toArray()) tables.append(value.toString());
+    if (!tables.isEmpty()) issue(tr("New #REF! errors in column or totals formulas for %1").arg(tables.join(", ")));
     if (receipt["reference_warnings"].toInt()<=0) return;
     QStringList locations;
     for (const auto &value:receipt["reference_issues"].toArray()) {
@@ -6446,6 +6576,15 @@ void MainWindow::clearCells(const QString &mode) {
     if(m_busy || m_unknown || m_info.isEmpty()) return;
     if(m_info["readonly"].toBool()) {issue("Workbook is read-only. Clearing is unavailable.");return;}
     if(!QStringList{"contents","formats","all"}.contains(mode)) {issue("Unknown clear action.");return;}
+    const auto owner = m_model->fixedArray(m_grid->currentIndex());
+    if (mode != "formats" && owner.isValid()) {
+        if (mode != "contents" || fixedArraySelection() != owner) {
+            issue(tr("Use Edit → Select fixed array, then Clear contents to remove the complete array."));
+            return;
+        }
+        submit(fixedArrayCommand(owner, "fixed_array_delete", tr("Clear fixed array")));
+        return;
+    }
     if(mode=="formats") {
         QString axis; QJsonArray axisRanges;
         if (selectedWholeAxis(&axis, &axisRanges)) {
@@ -6621,34 +6760,52 @@ bool MainWindow::formatPainterMouseEvent(QObject *object,QEvent *event) {
 
 void MainWindow::recordCommand() {
     if(m_busy || m_unknown || m_info.isEmpty())return;
+    const auto generation=m_client->generation();
     const auto target=targetContext();const auto criteria=m_listSpec;const auto hidden=m_hiddenRows;captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target))return;
     QDialog dialog(this);dialog.setObjectName("recordCommandDialog");dialog.setWindowTitle(tr("Work with declared records"));QFormLayout layout(&dialog);QLineEdit name("Records",&dialog);name.setObjectName("recordCommandName");name.setMaxLength(64);QComboBox action(&dialog);action.setObjectName("recordCommandMode");
     const QList<QPair<QString,QString>> actions{{tr("Copy formulas"),"copy"},{tr("Paste all"),"all"},{tr("Paste values"),"values"},{tr("Paste formats"),"formats"},{tr("Fill down from first visible record"),"fill"},{tr("Clear contents"),"clear_contents"},{tr("Clear formats"),"clear_formats"},{tr("Clear all"),"clear_all"},{tr("Export XLSX formulas"),"xlsx_formulas"},{tr("Export XLSX values"),"xlsx_values"},{tr("Export ODS formulas"),"ods_formulas"},{tr("Export ODS values"),"ods_values"},{tr("Reconcile: retain positions"),"retain_positions"},{tr("Reconcile: regenerate IDs"),"regenerate"}};for(const auto &item:actions)action.addItem(item.first,item.second);
     QSpinBox first(&dialog),last(&dialog);first.setObjectName("recordFirstColumn");last.setObjectName("recordLastColumn");first.setRange(1,16384);last.setRange(1,16384);first.setValue(m_grid->currentIndex().column()+1);last.setValue(first.value());layout.addRow(tr("Declared list"),&name);layout.addRow(tr("Operation"),&action);layout.addRow(tr("First source column"),&first);layout.addRow(tr("Last source column"),&last);QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout.addRow(&buttons);connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(dialog.exec()!=QDialog::Accepted || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
+    if(generation!=m_client->generation() || dialog.exec()!=QDialog::Accepted || generation!=m_client->generation()
+       || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
     if(first.value()>last.value()){issue("Choose ordered source columns.");return;}
     QJsonArray columns,excluded;for(int col=first.value();col<=last.value();++col)columns.append(col);for(int row:hidden)excluded.append(row+1);
     auto request=target;request.remove("workbook");request["id"]=name.text();request["columns"]=columns;request["exclude_rows"]=excluded;if(m_model->projected()){request["sort"]=criteria["sort"];request["filters"]=criteria["filters"];}
     const auto operation=action.currentData().toString();const auto clipboardGeneration=m_clipboardGeneration;
-    m_client->request(base()+"/records/read",request,[this,target,criteria,hidden,request,operation,clipboardGeneration](QJsonObject review,QString error) mutable {
+    m_client->requestInSession(base()+"/records/read",request,[this,target,criteria,hidden,request,operation,clipboardGeneration,generation](QJsonObject review,QString error) mutable {
         if(!error.isEmpty()){issue(error);return;}if(!matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows || m_source->isModified())return;
         const auto spec=review["spec"].toObject();if(m_model->projected())for(const auto &key:QStringList{"r1","c1","r2","c2"})if(criteria[key]!=spec[key]){issue("The active projection does not match this declared list.");return;}
         QJsonArray ids;for(const auto &item:review["records"].toArray())ids.append(item.toObject()["id"]);
         const bool reconcile=operation=="retain_positions" || operation=="regenerate";if(!review["verified"].toBool() && !reconcile){issue("Declared identities are unverified. Reconcile explicitly before editing or copying.");return;}
-        if(QMessageBox::question(this,tr("Review record operation"),tr("Apply %1 to %2 reviewed visible records in %3? Targets use stable IDs. Reconciliation does not replay skipped handlers.").arg(operation).arg(ids.size()).arg(request["id"].toString()),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes || !matchesTarget(target) || criteria!=m_listSpec || hidden!=m_hiddenRows)return;
+        QMessageBox confirm(QMessageBox::Question,tr("Review record operation"),
+            tr("Apply %1 to %2 reviewed visible records in %3? Targets use stable IDs. Reconciliation does not replay skipped handlers.")
+                .arg(operation).arg(ids.size()).arg(request["id"].toString()),QMessageBox::Yes|QMessageBox::Cancel,this);
+        confirm.setTextFormat(Qt::PlainText); confirm.setDefaultButton(QMessageBox::Cancel);
+        connect(m_client,&RestClient::configured,&confirm,&QDialog::reject);
+        if(confirm.exec()!=QMessageBox::Yes || generation!=m_client->generation() || !matchesTarget(target)
+           || criteria!=m_listSpec || hidden!=m_hiddenRows || m_source->isModified())return;
         if(reconcile){auto command=target;command["action"]="list_reconcile";command["id"]=request["id"];command["mode"]=operation;submit(command);return;}
         if(operation.contains('_') && !operation.startsWith("clear_")){
-            const auto parts=operation.split('_');const auto path=QFileDialog::getSaveFileName(this,tr("Export declared records"),{},parts[0].toUpper()+" (*."+parts[0]+")");if(path.isEmpty() || !matchesTarget(target) || sameFile(path,m_info["path"].toString()))return;
+            const auto parts=operation.split('_');const auto path=QFileDialog::getSaveFileName(this,tr("Export declared records"),{},parts[0].toUpper()+" (*."+parts[0]+")");
+            const auto current=[this,generation,target,criteria,hidden]{
+                return generation==m_client->generation() && matchesTarget(target) && criteria==m_listSpec
+                    && hidden==m_hiddenRows && !m_source->isModified();
+            };
+            if(path.isEmpty() || !current())return;
             const auto native=m_info["path"].toString();
+            if (conflictsWithNative(path,native)) {issue(ExportWriter::conflictMessage());return;}
             request["mode"]=parts[1];
-            m_client->request(base()+"/records/export/"+parts[0],request,[this,target,path,native](QJsonObject result,QString issueText){
+            m_client->requestInSession(base()+"/records/export/"+parts[0],request,[this,target,path,native,current,generation](QJsonObject result,QString issueText){
                 if(!issueText.isEmpty()){issue(issueText);return;}
-                if(!matchesTarget(target) || result["state"]!=target["expected_state"])return;
+                if(!current() || result["state"]!=target["expected_state"])return;
                 QStringList report;for(const auto &line:result["report"].toArray())report.append(line.toString());
                 QMessageBox review(QMessageBox::Question,tr("Review declared-record export"),tr("Save this projection snapshot?"),QMessageBox::Yes|QMessageBox::Cancel,this);
                 review.setObjectName("recordExportReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);
                 review.setTextFormat(Qt::PlainText);review.setDefaultButton(QMessageBox::Cancel);review.setDetailedText(report.join('\n'));
-                if(review.exec()!=QMessageBox::Yes || !matchesTarget(target) || m_source->isModified())return;
+                connect(m_client,&RestClient::configured,&review,&QDialog::reject);
+                const auto choice=review.exec();
+                if(generation!=m_client->generation()) { issue(tr("The service session changed during export review. No file was written.")); return; }
+                if(choice!=QMessageBox::Yes || !current())return;
                 QString failure;
                 if(!ExportWriter::save(path,native,result,failure))issue(failure);
                 else m_status->setText("Declared records exported • Native IDs retained in workbook");
@@ -6932,16 +7089,38 @@ void MainWindow::format(const QJsonObject &style, QJsonObject target, bool repla
 }
 
 void MainWindow::saveCopy(bool firstSave) {
-    if (m_busy || m_info.isEmpty()) return;
+    if (m_busy || m_unknown || m_info.isEmpty()) return;
     if (m_source->isModified()) { issue("Submit or cancel the formula-bar draft before saving a copy."); return; }
+    if (m_handleGeneration!=m_client->generation()) {
+        issue(tr("The service session changed. Reopen the workbook before saving a copy."));
+        return;
+    }
+    const auto sourceHandle = base();
+    const auto generation=m_client->generation();
     auto path = QFileDialog::getSaveFileName(this, tr("Save native copy"), {}, tr("DataHorizon (*.dhwb)"));
     if (path.isEmpty()) return;
+    if (generation!=m_client->generation()) {
+        issue(tr("The service session changed while choosing a destination. No copy was requested."));
+        return;
+    }
+    if (m_busy || m_unknown || m_info.isEmpty() || base()!=sourceHandle || m_source->isModified()) {
+        issue(tr("The workbook changed while choosing a destination. Review it before saving a copy."));
+        return;
+    }
     if (!path.endsWith(".dhwb", Qt::CaseInsensitive)) path += ".dhwb";
     setBusy(true, "Creating consistent native snapshot…");
-    m_client->request(base()+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject, QString error) {
-        setBusy(false, error.isEmpty() ? "Native copy stored" : "Copy failed • Source retained");
-        if (!error.isEmpty()) issue(error);
-        else if (firstSave) openBook(path);
+    m_client->requestInSession(sourceHandle+"/snapshot", {{"path", path}}, [this, path, firstSave](QJsonObject result, QString error) {
+        const QFileInfo chosen(path), reported(result["path"].toString());
+        if (!error.isEmpty() || result["outcome"].toString()!="committed" || !reported.isAbsolute()
+            || !chosen.isFile() || chosen.isSymLink() || reported!=chosen) {
+            setBusy(m_client->url().isEmpty(), tr("Native copy unconfirmed • Source retained"));
+            const auto reason=error.isEmpty() ? tr("The service did not confirm the chosen file.") : error;
+            issue(tr("%1\nThe original workbook is still open. Inspect any file at %2 before using it or retrying.")
+                  .arg(reason, QDir::toNativeSeparators(path)));
+            return;
+        }
+        setBusy(false, tr("Native copy stored"));
+        if (firstSave) openBook(path);
     });
 }
 
@@ -7087,7 +7266,9 @@ void MainWindow::importFile() {
     const auto target=csvImportTarget(); if (target.isEmpty()) return;
     captureGridDraft(false);
     if (!resolveDraft()) return;
-    auto validTarget=[this,target]{return matchesTarget(target) && !m_model->projected();};
+    auto validTarget=[this,target,generation=m_client->generation()]{
+        return generation==m_client->generation() && matchesTarget(target) && !m_model->projected();
+    };
     if (!validTarget()) { issue("Import target changed; import cancelled."); return; }
     const auto path=QFileDialog::getOpenFileName(this,tr("Import at selected cell"),{},
         tr("Supported files (*.csv *.tsv *.txt *.xlsx *.ods)"));
@@ -7104,14 +7285,28 @@ void MainWindow::importFile() {
     const auto bytes=file.read(maxBytes+1);
     if (file.error()!=QFileDevice::NoError || bytes.size()>maxBytes) { issue("Import file read failed or exceeds 3 MiB."); return; }
     {
-        QJsonObject schema;QFile companion(path+".dh-types.json");
-        if(companion.exists()) {if(!companion.open(QIODevice::ReadOnly) || companion.size()>1024*1024){issue("CSV temporal companion must be readable and at most 1 MiB.");return;}QJsonParseError error;const auto doc=QJsonDocument::fromJson(companion.read(1024*1024+1),&error);if(error.error!=QJsonParseError::NoError || !doc.isObject()){issue("Invalid CSV temporal companion JSON.");return;}schema=doc.object();}
+        QJsonObject schema;
+        QFile companion(path+".dh-types.json");
+        if(companion.exists() || QFileInfo(companion).isSymLink()) {
+            constexpr int maxCompanion=1024*1024;
+            if(!QFileInfo(companion).isFile() || !companion.open(QIODevice::ReadOnly) || companion.size()>maxCompanion) {
+                issue("CSV temporal companion must be readable and at most 1 MiB."); return;
+            }
+            const auto metadata=companion.read(maxCompanion+1);
+            if(companion.error()!=QFileDevice::NoError || metadata.size()>maxCompanion) {
+                issue("CSV temporal companion read failed or exceeds 1 MiB."); return;
+            }
+            schema=QJsonDocument::fromJson(metadata).object();
+            if(schema.isEmpty()) { issue("Invalid or empty CSV temporal companion JSON."); return; }
+        }
         importCsvOptions(bytes,target,extension=="tsv"?"\t":",",schema);
     }
 }
 
 void MainWindow::importCsvOptions(const QByteArray &bytes, QJsonObject target, const QString &defaultDelimiter, QJsonObject temporalSchema) {
+    const auto generation=m_client->generation();
     QDialog dialog(this); dialog.setWindowTitle(tr("CSV import options")); dialog.setObjectName("csvOptionsDialog");
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
     QFormLayout layout(&dialog);
     QComboBox encoding(&dialog); encoding.setObjectName("csvEncoding");
     encoding.addItem(tr("UTF-8 (BOM accepted)"),"utf-8-sig"); encoding.addItem(tr("UTF-16 (BOM required)"),"utf-16");
@@ -7127,7 +7322,12 @@ void MainWindow::importCsvOptions(const QByteArray &bytes, QJsonObject target, c
     QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog); layout.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if(dialog.exec()!=QDialog::Accepted) return;
+    const auto choice=dialog.exec();
+    if(generation!=m_client->generation()) {
+        issue(tr("The service session changed while choosing CSV options. Nothing was imported."));
+        return;
+    }
+    if(choice!=QDialog::Accepted) return;
     if (!matchesTarget(target) || m_model->projected()) { issue("CSV import target changed; import cancelled."); return; }
     importCsvBytes(bytes,encoding.currentData().toString(),delimiter.currentData().toString(),target,restore.isChecked()?temporalSchema:QJsonObject{});
 }
@@ -7170,8 +7370,8 @@ void MainWindow::prepareImport(QJsonObject request, RestClient::Callback callbac
     // the job reports running and the service has not accepted one.
     struct CancelRequest { bool pending=false, accepted=false; };
     auto cancelRequest=std::make_shared<CancelRequest>();
-    auto sendCancel=[this,resource,cancelRequest]{
-        if(cancelRequest->pending || cancelRequest->accepted) return;
+    auto sendCancel=[this,resource,cancelRequest,generation=m_client->generation()]{
+        if(generation!=m_client->generation() || cancelRequest->pending || cancelRequest->accepted) return;
         cancelRequest->pending=true;
         m_client->request(resource+"/cancel",{},[cancelRequest](QJsonObject,QString error){
             cancelRequest->pending=false; cancelRequest->accepted=error.isEmpty();
@@ -7179,17 +7379,27 @@ void MainWindow::prepareImport(QJsonObject request, RestClient::Callback callbac
     };
     connect(progress,&QProgressDialog::canceled,this,[cancelled,sendCancel]{ *cancelled=true; sendCancel(); });
     auto *timer=new QTimer(progress); timer->setInterval(100);
-    auto finish=[this,progress,timer,resource,cancelled,sendCancel,callback,label](QJsonObject job,QString error) {
+    // The client drops replies from a previous session. Stop polling and leave
+    // any unreachable job to expire on the service that created it.
+    auto session=std::make_shared<QMetaObject::Connection>();
+    *session=connect(m_client,&RestClient::configured,progress,[this,progress,timer,session]{
+        QObject::disconnect(*session);
+        timer->stop(); progress->hide(); progress->deleteLater();
+        if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+        issue(tr("The service session changed during preparation. Nothing was imported."));
+    });
+    auto finish=[this,progress,timer,resource,cancelled,sendCancel,callback,label,session](QJsonObject job,QString error) {
         if(error.isEmpty() && job["status"]=="running") {
             if(*cancelled) sendCancel();
             progress->setLabelText(tr("%1 • %2 processed").arg(job["phase"].toString()).arg(job["completed"].toInt()));
             timer->start(); return;
         }
+        QObject::disconnect(*session);
         timer->stop(); progress->hide(); progress->deleteLater();
         if(error.isEmpty()) {
             m_client->request(resource+"/release",{},[](QJsonObject,QString){});
             if(*cancelled || job["status"]=="cancelled") error=tr("%1 preparation cancelled. No workbook changes were made.").arg(label);
-            else if(job["status"]!="completed") error=job["error"].toObject()["message"].toString(tr("CSV preparation failed."));
+            else if(job["status"]!="completed") error=job["error"].toObject()["message"].toString(tr("%1 preparation failed.").arg(label));
         }
         callback(error.isEmpty()?job["result"].toObject():QJsonObject{},error);
     };
@@ -7207,17 +7417,23 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
     if (target.isEmpty()) return;
     captureGridDraft(false);
     if (!resolveDraft()) return;
-    auto validTarget=[this,target]{return matchesTarget(target) && !m_model->projected();};
+    auto validTarget=[this,target,generation=m_client->generation()]{
+        return generation==m_client->generation() && matchesTarget(target) && !m_model->projected();
+    };
     if (!validTarget()) { issue("CSV import target changed; import cancelled."); return; }
     const int row=target["row"].toInt(), col=target["col"].toInt();
     const auto targetName=target["name"].toString();
     setBusy(true,"Previewing CSV for "+targetName);
     prepareImport(request, [this,row,col,targetName,validTarget,target,request](QJsonObject preview, QString error) mutable {
-        if (!error.isEmpty() || !validTarget()) { setBusy(false); issue(error.isEmpty()?"CSV import target changed; import cancelled.":error); return; }
+        auto releasePreview = [this] {
+            if (!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty())
+                setBusy(false);
+        };
+        if (!error.isEmpty() || !validTarget()) { releasePreview(); issue(error.isEmpty()?"CSV import target changed; import cancelled.":error); return; }
         QStringList lines,shortLines;
         const auto rows = preview["rows"].toArray();
         if(row+rows.size()-1>1048576 || col+preview["columns"].toInt()-1>16384) {
-            setBusy(false); issue("CSV destination exceeds the supported grid. Choose a different starting cell."); return;
+            releasePreview(); issue("CSV destination exceeds the supported grid. Choose a different starting cell."); return;
         }
         const auto inputs=preview["inputs"].toArray();
         for (int i=0; i<qMin(8, int(rows.size())); ++i) {
@@ -7247,6 +7463,7 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
         QMessageBox review(QMessageBox::Question,tr("Review CSV import"),
             tr("Import %1 cells at %2?").arg(preview["cells"].toInt()).arg(targetName),
             QMessageBox::Yes|QMessageBox::Cancel,this);
+        connect(m_client,&RestClient::configured,&review,&QDialog::reject);
         // This review has a custom column-type action; keep its button identity
         // and disabled Apply state in the Qt widget on every platform.
         review.setOption(QMessageBox::Option::DontUseNativeDialog);
@@ -7261,13 +7478,13 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
         typesButton->setEnabled(preview["columns"].toInt()>0 && !request.contains("temporal_schema"));
         const bool canImport=preview["can_import"].toBool(); review.button(QMessageBox::Yes)->setEnabled(canImport);
         const auto choice=review.exec();
-        if (!validTarget()) { setBusy(false); issue("CSV import target changed; import cancelled."); return; }
+        if (!validTarget()) { releasePreview(); issue("CSV import target changed; import cancelled."); return; }
         if(review.clickedButton()==typesButton) {
             csvTypesDialog(request,preview);
-            if (!validTarget()) { setBusy(false); issue("CSV import target changed; import cancelled."); return; }
-            setBusy(false); previewCsv(request,target); return;
+            if (!validTarget()) { releasePreview(); issue("CSV import target changed; import cancelled."); return; }
+            releasePreview(); previewCsv(request,target); return;
         }
-        setBusy(false);
+        releasePreview();
         if (choice != QMessageBox::Yes || !canImport) return;
         QJsonArray edits;
         for (int r=0; r<rows.size(); ++r) {
@@ -7286,6 +7503,7 @@ void MainWindow::previewCsv(QJsonObject request, QJsonObject target) {
 
 bool MainWindow::csvTypesDialog(QJsonObject &request, const QJsonObject &preview) {
     QDialog dialog(this); dialog.setWindowTitle(tr("CSV column types")); dialog.setObjectName("csvTypesDialog");
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
     QFormLayout layout(&dialog);
     QSpinBox column(&dialog); column.setObjectName("csvTypeColumn"); column.setRange(1,preview["columns"].toInt());
     QComboBox type(&dialog); type.setObjectName("csvColumnType");
@@ -7332,14 +7550,17 @@ void MainWindow::exportCsvTo(const QString &path, QJsonObject target) {
     if (!matchesTarget(target)) { issue("Reviewed export inputs changed. Review the selection again."); return; }
     auto range=target; range.remove("workbook"); range.remove("expected_state");
     const auto workbookPath=m_info["path"].toString();
-    if (sameFile(path,workbookPath)) { issue("CSV destination is the open native workbook. Choose a different file."); return; }
+    if (conflictsWithNative(path,workbookPath)) { issue("CSV destination is the open native workbook or one of its SQLite recovery files. Choose a different file."); return; }
     range["sheet"] = m_model->sheet(); setBusy(true, "Exporting consistent values…");
-    m_client->request(base()+"/export/csv", range, [this, path, workbookPath, target](QJsonObject result, QString error) {
-        setBusy(false, error.isEmpty() ? "CSV snapshot ready" : "Export blocked");
+    m_client->requestInSession(base()+"/export/csv", range, [this, path, workbookPath, target](QJsonObject result, QString error) {
+        setBusy(m_client->url().isEmpty(), error.isEmpty() ? "CSV snapshot ready" : "Export blocked");
         if (!error.isEmpty()) { issue(error); return; }
         if (!matchesTarget(target) || result["state"]!=target["expected_state"]) { issue("Reviewed export inputs changed. Export cancelled."); return; }
-        if (sameFile(path,workbookPath)) { issue("CSV destination resolves to the native workbook. Choose a different file."); return; }
-        QString failure;if(!saveCsvSnapshot(path,result,workbookPath,failure))issue(failure);
+        if (conflictsWithNative(path,workbookPath)) { issue(ExportWriter::conflictMessage()); return; }
+        CsvExport::Snapshot snapshot;
+        if(!CsvExport::decode(result,snapshot)) { issue(CsvExport::invalidSnapshot()); return; }
+        QString failure;
+        if(!CsvExport::save(path,snapshot,workbookPath,failure)) issue(failure);
         else m_status->setText(result.contains("temporal_schema")?"CSV and date/time companion exported":"CSV exported • Native workbook retained");
     });
 }
@@ -7726,17 +7947,32 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     if (!m_pendingId.isEmpty() || m_unknown || m_releasing) {
         issue("Wait for a known operation outcome before closing. Committed work remains in the native workbook."); event->ignore(); return;
     }
+    if (m_largeClosing) { event->ignore(); return; }
     if (m_largeImport || m_largeExport) {
         // Release what a large import or export created on the service, as
         // Cancel does, then close. The wait is bounded like other releases.
         event->ignore();
-        if (m_largeClosing) return;
         stopCalculationStatusPolling(false);
         m_largeClosing=true;
         auto pending=std::make_shared<int>(int(bool(m_largeImport))+int(bool(m_largeExport)));
         // Deferred: the cleanup can finish synchronously inside this closeEvent,
         // where a nested close() would be ignored and the close lost.
-        auto resume=[this]{ if(!m_largeClosing) return; m_largeClosing=false; QTimer::singleShot(0,this,[this]{close();}); };
+        const auto generation=m_client->generation();
+        auto session=std::make_shared<QMetaObject::Connection>();
+        auto resume=[this,session,generation]{
+            if(!*session) return;
+            QObject::disconnect(*session);
+            QTimer::singleShot(0,this,[this,generation]{
+                m_largeClosing=false;
+                if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+                if(m_client->generation()!=generation) {
+                    issue(tr("The service session changed during transfer cleanup. The window remains open."));
+                    return;
+                }
+                close();
+            });
+        };
+        *session=connect(m_client,&RestClient::configured,this,resume);
         auto cleaned=[pending,resume]{ if(--*pending==0) resume(); };
         QTimer::singleShot(5000,this,resume);
         // Copies: finishing resets the members these would otherwise alias.
@@ -7758,14 +7994,19 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         }
         m_source->setModified(false); clearRecoveredDraft(); clearFormulaPointSession(true);
     }
-    if (!m_options.url.isEmpty() && !m_info.isEmpty() && !m_released) {
-        const auto workbook=m_info["id"].toString(), service=m_client->url();
+    if (!m_options.url.isEmpty() && !m_info.isEmpty() && !m_released && m_handleGeneration==m_client->generation()) {
+        const auto workbook=m_info["id"].toString();
         stopCalculationStatusPolling(false);
         m_releasing=true; setBusy(true,"Closing workbook…"); event->ignore();
-        m_client->request(base()+"/close",{},[this,workbook,service](QJsonObject,QString){
+        m_client->requestInSession(base()+"/close",{},[this,workbook](QJsonObject result,QString error){
             if (!m_releasing) { m_workspace->keepDrafts(); return; }
             m_releasing=false;
-            if (m_info["id"].toString()!=workbook || m_client->url()!=service) { m_workspace->keepDrafts(); setBusy(false,"Current workbook remains open"); return; }
+            if (m_info["id"].toString()!=workbook || result["code"]=="SERVICE_CHANGED") {
+                m_workspace->keepDrafts();
+                setBusy(m_client->url().isEmpty(),"Current workbook remains open");
+                if(!error.isEmpty()) issue(error);
+                return;
+            }
             m_released=true; close();
         });
         return;
@@ -7885,6 +8126,11 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
     if (object == m_source && event->type() == QEvent::KeyPress) {
         const auto *key=static_cast<QKeyEvent *>(event);
         ++m_referenceGeneration;
+        if (fixedArrayKey(key)) {
+            hideFunctionHelper(true);
+            submitDraft(false, 1, true);
+            return true;
+        }
         if(auto *line=dynamic_cast<FormulaLineEdit *>(m_source))if(line->completionKey(key))return true;
         if (key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter) {
             hideFunctionHelper(true);
@@ -7990,8 +8236,76 @@ QString oneLine(QString text, int length = 80) {
 }
 }
 
+// Both reviews display the same service report. The caller owns the
+// destination, lifetime and Apply behavior (one edit or a staged import).
+struct MainWindow::ImportReview {
+    QLabel *message;
+    QPushButton *apply;
+
+    ImportReview(QDialog *dialog,const QJsonObject &summary,const QString &description,
+                 const QString &formulaMode,QTreeWidget *sheetList=nullptr) {
+        auto *layout=new QVBoxLayout(dialog);
+        auto *heading=new QLabel(description,dialog);
+        heading->setObjectName("importReviewSummary"); heading->setTextFormat(Qt::PlainText); heading->setWordWrap(true);
+        layout->addWidget(heading);
+        if(!sheetList) {
+            auto font=heading->font(); font.setBold(true); heading->setFont(font);
+        }
+        auto *mode=new QLabel(tr("Formula mode: %1").arg(importModeLabel(formulaMode)),dialog);
+        mode->setObjectName("importReviewMode"); mode->setTextFormat(Qt::PlainText); mode->setWordWrap(true);
+        layout->addWidget(mode);
+
+        QStringList lines;
+        for(const auto &line:reportScopeLines(summary)) lines.append(oneLine(line,400));
+        for(const auto &entry:summary["issues"].toArray()) {
+            if(entry.isString()) { lines.append(oneLine(entry.toString(),400)); continue; }
+            const auto issue=entry.toObject();
+            const auto sheet=issue["sheet"].toString();
+            lines.append(oneLine((sheet.isEmpty()?QString():sheet+"!")+issue["cell"].toString()+": "+issue["message"].toString(),400));
+        }
+        auto *details=new QToolButton(dialog); details->setObjectName("importReviewDetailsToggle"); details->setText(tr("Details"));
+        details->setAccessibleName(tr("Show import details")); details->setCheckable(true);
+        details->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); details->setArrowType(Qt::RightArrow); details->setAutoRaise(true);
+        details->setVisible(!lines.isEmpty()); layout->addWidget(details);
+        auto *scope=new QPlainTextEdit(dialog); scope->setObjectName("importReviewScope");
+        scope->setAccessibleName(tr("Import details")); scope->setReadOnly(true); scope->setPlainText(lines.join('\n'));
+        scope->setMaximumHeight(120); scope->hide(); layout->addWidget(scope);
+        connect(details,&QToolButton::toggled,scope,[details,scope](bool shown){
+            scope->setVisible(shown); details->setArrowType(shown?Qt::DownArrow:Qt::RightArrow);
+        });
+
+        if(sheetList) layout->addWidget(sheetList);
+        auto *view=new ConversionReportView(dialog); view->setReport(summary);
+        if(view->tree()->topLevelItemCount()) view->setMinimumHeight(150);
+        layout->addWidget(view,1);
+        message=new QLabel(dialog); message->setObjectName("importReviewMessage");
+        message->setTextFormat(Qt::PlainText); message->setWordWrap(true);
+        message->setAccessibleName(tr("Import problem")); layout->addWidget(message);
+        auto *buttons=new QDialogButtonBox(dialog);
+        apply=buttons->addButton(tr("Apply"),QDialogButtonBox::AcceptRole);
+        apply->setObjectName("importApply"); apply->setAccessibleName(tr("Apply import"));
+        auto *cancel=buttons->addButton(QDialogButtonBox::Cancel); cancel->setObjectName("importCancel");
+        // Return cancels. Apply requires a click or Space on the button.
+        apply->setAutoDefault(false); apply->setDefault(false); cancel->setDefault(true);
+        const bool allowed=summary["can_import"].toBool();
+        apply->setEnabled(allowed);
+        if(allowed && !sheetList) {
+            auto *note=new QLabel(tr("You can undo the import in one step. The source file stays unchanged."),dialog);
+            note->setObjectName("importReviewUndo"); note->setTextFormat(Qt::PlainText); note->setWordWrap(true);
+            layout->addWidget(note);
+        }
+        if(!allowed) message->setText(!sheetList && summary["issues"].toArray().isEmpty()
+            ? tr("This sheet has no cells or attachments to import.")
+            : tr("Import blocked. Review the report and Details. Nothing will be applied."));
+        message->setVisible(!allowed);
+        layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+        cancel->setFocus();
+    }
+};
+
 struct MainWindow::LargeImport {
-    QString path, format, mode, target, timezone, dateMode = QStringLiteral("native"), workbook, upload, job, operation;
+    QString path, format, mode, target, timezone, dateMode = QStringLiteral("native"), workbook, upload, uploadDigest, job, operation;
     QPointer<QNetworkReply> reply;
     QPointer<QProgressDialog> progress;
     QPointer<QDialog> review;
@@ -8006,8 +8320,10 @@ struct MainWindow::LargeImport {
 
 struct MainWindow::LargeExport {
     QString path, format, job, exportId, native;
+    QJsonObject target;
     QPointer<QNetworkReply> reply;
     QPointer<QProgressDialog> progress;
+    QPointer<QDialog> review;
     std::unique_ptr<QSaveFile> file;
     QMetaObject::Connection session;
     quint64 generation=0;
@@ -8015,15 +8331,11 @@ struct MainWindow::LargeExport {
 };
 
 void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
-    const auto reason=tr("Replace is available only for a workbook with one sheet and no cells, tables, queries, names or Python modules. Create a new workbook to replace it.");
-    // Decided conservatively from the workbook info and existing read routes;
-    // the service checks again at Apply (DESTINATION_NOT_EMPTY). Stored cells
-    // beyond the first sheet rows read here are not seen: no read route
-    // reports whether a whole sheet is empty.
+    const auto reason=tr("Replace is available only for a single blank sheet with no stored settings, workbook objects or edit history.");
+    // The desktop also protects local Undo and Redo history.
     if(!m_info["tables"].toArray().isEmpty() || !m_info["queries"].toArray().isEmpty() || m_info["sheets"].toArray().size()!=1
        || m_info["undo"].isString() || m_info["redo"].isString()) { done(false,reason); return; }
-    // The answer arrives exactly once: from the reads, from a failed read, or
-    // when the service session changes and the client drops their callbacks.
+    // A session change drops pending callbacks. Answer exactly once in either case.
     auto answered=std::make_shared<bool>(false);
     auto session=std::make_shared<QMetaObject::Connection>();
     auto answer=[done,answered,session](bool allowed,const QString &why){
@@ -8032,32 +8344,31 @@ void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
     const auto unchecked=[](const QString &error){return tr("The workbook could not be checked, so Replace is unavailable: %1").arg(error);};
     *session=connect(m_client,&RestClient::configured,this,[answer,unchecked]{answer(false,unchecked(tr("the service session changed")));});
     const auto handle=m_info["id"].toString(), state=m_info["state"].toString();
-    const auto sheet=m_info["sheets"].toArray().first().toObject()["id"].toString();
-    // Three existing reads, each state-checked: names, code modules (event
-    // bindings need a module) and the sheet's first 256 rows of 16 columns.
-    m_client->request(base()+"/names",{{"expected_state",state}},[this,answer,unchecked,reason,handle,state,sheet](QJsonObject names,QString error){
-    if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-    if(m_info["id"].toString()!=handle || !names["names"].isArray() || !names["names"].toArray().isEmpty()) { answer(false,reason); return; }
-    m_client->request(base()+"/code",{{"expected_state",state}},[this,answer,unchecked,reason,handle,state,sheet](QJsonObject code,QString error){
+    m_client->request(base()+"/import/target",{{"expected_state",state}},[this,answer,unchecked,reason,handle,state](QJsonObject result,QString error){
         if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-        if(m_info["id"].toString()!=handle || !code["modules"].isArray() || !code["modules"].toArray().isEmpty()) { answer(false,reason); return; }
-        m_client->request(base()+"/range",{{"sheet",sheet},{"r1",1},{"c1",1},{"r2",256},{"c2",16},{"preview",true},{"calculation","cached"}},
-            [this,answer,unchecked,reason,handle,state](QJsonObject range,QString error){
-            if(!error.isEmpty()) { answer(false,unchecked(error)); return; }
-            const bool empty=m_info["id"].toString()==handle && range["state"].toString()==state && range["cells"].toArray().isEmpty();
-            answer(empty,empty?QString():reason);
-        });
-    });
+        const bool empty=result["replace_empty"].toBool();
+        const auto detail=result["reason"].toString().trimmed();
+        if(m_info["id"].toString()!=handle || m_info["state"].toString()!=state || state.isEmpty()
+           || result["state"].toString()!=state || !result["replace_empty"].isBool()
+           || !result["reason"].isString() || empty!=detail.isEmpty()) {
+            answer(false,unchecked(tr("the service did not confirm the current workbook contents"))); return;
+        }
+        answer(empty,empty?QString():reason+" "+detail);
     });
 }
 
 void MainWindow::importSpreadsheetOptions(const QString &path, const QString &format, QJsonObject target) {
     setBusy(true,tr("Checking import targets…"));
     const auto handle=m_info["id"].toString();
-    checkReplaceTarget([this,path,format,target,handle](bool replaceAllowed,QString reason) mutable {
+    checkReplaceTarget([this,path,format,target,handle,generation=m_client->generation()](bool replaceAllowed,QString reason) mutable {
+        if(generation!=m_client->generation()) {
+            if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+            issue(tr("The service session changed while checking import targets. Nothing was imported.")); return;
+        }
         setBusy(false);
         if(m_info["id"].toString()!=handle || !matchesTarget(target)) { issue("Import target changed; import cancelled."); return; }
         QDialog dialog(this); dialog.setWindowTitle(tr("Spreadsheet import options")); dialog.setObjectName("spreadsheetOptionsDialog");
+        connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
         QFormLayout layout(&dialog);
         QComboBox mode(&dialog); mode.setObjectName("importMode"); mode.setAccessibleName(tr("Import formulas as"));
         for(const auto &value:{QString("mixed"),QString("formulas"),QString("values")}) mode.addItem(importModeLabel(value),value);
@@ -8084,7 +8395,7 @@ void MainWindow::importSpreadsheetOptions(const QString &path, const QString &fo
         connect(&scope,&QComboBox::currentIndexChanged,&dialog,scoped); scoped();
         QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog); layout.addRow(&buttons);
         connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept); connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-        if(dialog.exec()!=QDialog::Accepted || m_info["id"].toString()!=handle || !matchesTarget(target)) return;
+        if(dialog.exec()!=QDialog::Accepted || generation!=m_client->generation() || m_info["id"].toString()!=handle || !matchesTarget(target)) return;
         const auto policy=utc.isChecked()?QString("utc"):QString("reject");
         const auto selectedDateMode=(format=="xlsx")?dateMode.currentData().toString():QStringLiteral("native");
         if(scope.currentData()=="workbook") { importWorkbookFile(path,format,mode.currentData().toString(),destination.currentData().toString(),policy,selectedDateMode); return; }
@@ -8111,26 +8422,40 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
                          {"row",target["row"]},{"col",target["col"]}};
     if (format == "xlsx" && target.contains("date_mode")) prepBody["date_mode"] = target["date_mode"].toString("native");
     prepareImport(prepBody,
-        [this,target,format](QJsonObject preview,QString error) {
+        [this,target,format,mode,generation=m_client->generation()](QJsonObject preview,QString error) {
         if(!error.isEmpty() || !matchesTarget(target) || m_model->projected()) { setBusy(false); issue(error.isEmpty()?"Import target changed; import cancelled.":error); return; }
-        QStringList report; for(const auto &line:preview["report"].toArray()) report.append(line.toString());
-        for(const auto &entry:preview["issues"].toArray()) { const auto item=entry.toObject(); report.append((item["sheet"].toString().isEmpty()?QString():item["sheet"].toString()+"!")+item["cell"].toString()+": "+item["message"].toString()); }
+        if(!preview["cells"].isArray() || (preview.contains("attachments") && !preview["attachments"].isArray())
+           || (preview.contains("charts") && !preview["charts"].isArray())) {
+            setBusy(false); issue(tr("The service returned an incomplete spreadsheet preview. Nothing was imported.")); return;
+        }
         const bool allowed=preview["can_import"].toBool();
-        const auto sheetName=preview["sheet"].toString().left(80);
-        auto what=tr("%1 stored cells").arg(preview["stored_cells"].toInt());
-        if(const int charts=int(preview["charts"].toArray().size()); charts>0) what=tr("%1 and %2").arg(what,tr("%n chart(s)",nullptr,charts));
-        QMessageBox review(QMessageBox::Question,tr("Review spreadsheet import"),
-            tr("Import %1 from %2 at %3?").arg(what,sheetName,target["name"].toString()),
-            QMessageBox::Yes|QMessageBox::Cancel,this);
-        review.setObjectName("spreadsheetImportReview");
-        review.setOption(QMessageBox::Option::DontUseNativeDialog); review.setTextFormat(Qt::PlainText); review.setDefaultButton(QMessageBox::Cancel);
-        review.setInformativeText(allowed?tr("Review the conversion report in Details before applying. Unsupported features listed there are omitted; the source file is retained."):tr("Import blocked. Details lists unsupported or invalid cells. No cells will be applied."));
-        review.setDetailedText(report.join('\n')); review.button(QMessageBox::Yes)->setEnabled(allowed);
-        const auto choice=review.exec(); setBusy(false);
-        if(choice!=QMessageBox::Yes || !allowed || !matchesTarget(target) || m_model->projected()) return;
+        const auto sheetName=oneLine(preview["sheet"].toString(),255);
+        const auto attachments=preview["attachments"].toArray();
+        QStringList counts;
+        if(const int cells=int(preview["cells"].toArray().size()); cells>0) counts<<tr("%n stored cell(s)",nullptr,cells);
+        if(const int charts=int(preview["charts"].toArray().size()); charts>0) counts<<tr("%n chart(s)",nullptr,charts);
+        if(!attachments.isEmpty()) counts<<tr("%n attachment(s)",nullptr,int(attachments.size()));
+        const auto description=allowed
+            ? tr("Import %1 from %2 at %3?").arg(QLocale().createSeparatedList(counts),sheetName,target["name"].toString())
+            : tr("Cannot import %1 at %2.").arg(sheetName,target["name"].toString());
+        QDialog review(this); review.setObjectName("spreadsheetImportReview");
+        review.setWindowTitle(tr("Review spreadsheet import")); review.setAccessibleName(review.windowTitle());
+        ImportReview controls(&review,preview,description,mode);
+        if(!preview["report_entries"].toArray().isEmpty()) review.resize(740,440);
+        else review.resize(560,review.sizeHint().height());
+        connect(controls.apply,&QPushButton::clicked,&review,&QDialog::accept);
+        connect(m_client,&RestClient::configured,&review,&QDialog::reject);
+        const auto choice=review.exec();
+        if(generation!=m_client->generation()) {
+            if(!m_unknown && m_pendingId.isEmpty() && !m_refreshing && !m_client->url().isEmpty()) setBusy(false);
+            issue(tr("The service session changed during review. Nothing was imported.")); return;
+        }
+        setBusy(false);
+        if(choice!=QDialog::Accepted || !allowed || !matchesTarget(target) || m_model->projected()) return;
         QJsonObject edit{{"action","edit"},{"label","Import "+format.toUpper()},{"cells",preview["cells"]},
                 {"workbook",target["workbook"]},{"sheet",target["sheet"]},{"expected_state",target["expected_state"]}};
         if(!preview["charts"].toArray().isEmpty()) edit["charts"]=preview["charts"];
+        if(!attachments.isEmpty()) edit["attachments"]=attachments;
         const auto previous=m_pendingId;
         submit(edit);
         if(m_pendingId.isEmpty() || m_pendingId==previous) return;
@@ -8144,6 +8469,10 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
             if(receipt["outcome"].toString()!="committed") return;
             auto changed=tr("%n cell(s)",nullptr,receipt["changed_cells"].toInt());
             if(const int charts=receipt["changed_charts"].toInt(); charts>0) changed=tr("%1 and %2").arg(changed,tr("%n chart(s)",nullptr,charts));
+            if(const int count=receipt["changed_attachments"].toInt(); count>0) {
+                const auto attached=tr("%n attachment(s)",nullptr,count);
+                changed=receipt["changed_cells"].toInt() || receipt["changed_charts"].toInt()?tr("%1 and %2").arg(changed,attached):attached;
+            }
             const auto text=tr("Imported %1 from %2 • Stored automatically").arg(changed,sheetName);
             m_status->setText(text);
             auto ready=std::make_shared<QMetaObject::Connection>();
@@ -8152,21 +8481,20 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
     },format);
 }
 
-void MainWindow::discardJob(const QString &job, std::function<void()> then) {
-    // Cancel, wait until the job is no longer running, then release it. A job
-    // that does not exist (never created, or already released) ends the chain.
+void MainWindow::discardJob(const QString &job, std::function<void()> then, int poll) {
+    // Cancel once, then poll before release. Each pending reply or timer
+    // owns just its next step. Dropping an old reply frees the whole chain.
     const auto resource="/v1/jobs/"+job;
-    auto attempts=std::make_shared<int>(0);
-    auto release=[this,resource,then]{m_client->request(resource+"/release",{},[then](QJsonObject,QString){if(then)then();});};
-    auto poll=std::make_shared<std::function<void(QJsonObject,QString)>>();
-    *poll=[this,resource,attempts,release,poll,then](QJsonObject view,QString error){
-        if(!error.isEmpty() && view["code"]=="JOB_NOT_FOUND") { if(then)then(); *poll=nullptr; return; }
-        if(error.isEmpty() && view["status"]=="running" && ++*attempts<100) {
-            QTimer::singleShot(100,this,[this,resource,poll]{if(*poll)m_client->request(resource,{},*poll,false);}); return;
+    m_client->request(poll==0?resource+"/cancel":resource,{},[this,job,resource,poll,then](QJsonObject view,QString error){
+        if(!error.isEmpty() && view["code"]=="JOB_NOT_FOUND") { if(then)then(); return; }
+        if(error.isEmpty() && view["status"]=="running" && poll<99) {
+            QTimer::singleShot(100,this,[this,job,poll,then,generation=m_client->generation()]{
+                if(generation==m_client->generation()) discardJob(job,then,poll+1);
+            });
+            return;
         }
-        release(); *poll=nullptr;
-    };
-    m_client->request(resource+"/cancel",{},*poll);
+        m_client->request(resource+"/release",{},[then](QJsonObject,QString){if(then)then();});
+    },poll==0);
 }
 
 void MainWindow::releaseExport(const QString &exportId, std::function<void()> then, int attempts) {
@@ -8174,15 +8502,21 @@ void MainWindow::releaseExport(const QString &exportId, std::function<void()> th
     m_client->request(resource,{},[this,exportId,attempts,then](QJsonObject result,QString error){
         // An aborted download can still count as in progress for a moment.
         if(!error.isEmpty() && result["code"]=="JOB_CONFLICT" && attempts>1) {
-            QTimer::singleShot(200,this,[this,exportId,attempts,then]{releaseExport(exportId,then,attempts-1);}); return;
+            QTimer::singleShot(200,this,[this,exportId,attempts,then,generation=m_client->generation()]{
+                if(generation==m_client->generation()) releaseExport(exportId,then,attempts-1);
+            });
+            return;
         }
         if(then) then();
     });
 }
 
-void MainWindow::releaseUpload(const QString &upload, std::function<void()> then) {
-    if(upload.isEmpty()) { if(then) then(); return; }
-    m_client->request("/v1/uploads/"+upload+"/release",{},[then](QJsonObject,QString){if(then)then();});
+void MainWindow::releaseUpload(const QString &upload, const QString &digest, std::function<void()> then) {
+    // A cancelled or failed PUT may have no verified receipt. Releasing
+    // by ID alone could remove another client's file. Let it expire.
+    if(upload.isEmpty() || digest.isEmpty()) { if(then) then(); return; }
+    m_client->request("/v1/uploads/"+upload+"/release",{{"upload_sha256",digest}},
+                      [then](QJsonObject,QString){if(then)then();});
 }
 
 void MainWindow::importWorkbookFile(const QString &path, const QString &format, const QString &mode, const QString &target, const QString &timezonePolicy, const QString &dateMode) {
@@ -8203,7 +8537,32 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
     m_largeImport=run;
     // A changed service session drops this client's callbacks: end the import
     // here instead of waiting for answers that will not come.
-    run->session=connect(m_client,&RestClient::configured,this,[this,run]{finishLargeImport(run,tr("The service session changed, so the import was stopped. Nothing was imported."));});
+    run->session=connect(m_client,&RestClient::configured,this,[this,run]{
+        if(run->operation.isEmpty()) {
+            finishLargeImport(run,tr("The service session changed, so the import was stopped. Nothing was imported."));
+            return;
+        }
+        // A submitted import can commit before its reply is delivered. The
+        // restarted service will reopen the workbook and reconcile this ID.
+        const auto operation=run->operation;
+        const bool pending=m_pendingId==operation;
+        const bool notify=pending && !m_unknown;
+        if(pending) {
+            m_unknown=true;
+            stopCalculationStatusPolling(false);
+            setBusy(true,tr("Import outcome unknown • Reconcile before editing"));
+            preserveUnknownOperation();
+        }
+        finishLargeImport(run);
+        if(pending) {
+            const auto message=tr("The service session changed. The import outcome is unknown. Check operation %1 before retrying.").arg(operation);
+            issue(message);
+            if(notify) {
+                emit operationReceipt({{"operation_id",operation},{"outcome","unknown"},{"message",message}});
+                emit operationFinished(false);
+            }
+        }
+    });
     setBusy(true,tr("Importing %1 workbook…").arg(format.toUpper()));
     auto *progress=new QProgressDialog(tr("Checking the upload limit…"),tr("Cancel"),0,0,this);
     plainLabel(progress);
@@ -8214,6 +8573,7 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
     run->progress=progress;
     connect(progress,&QProgressDialog::canceled,this,[this,run]{finishLargeImport(run,tr("Import cancelled. No workbook changes were made."));});
     progress->show();
+    if(run->finished) return;
     const auto size=source.size();
     m_client->request("/v1/capabilities",{},[this,run,size](QJsonObject capabilities,QString error){
         if(run->finished) return;
@@ -8222,13 +8582,17 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
         if(capabilities["uploads"]!=true || limit<=0) { finishLargeImport(run,tr("This service cannot receive workbook uploads.")); return; }
         if(double(size)>limit) { finishLargeImport(run,tr("The file is %1, more than the service's %2 upload limit. Nothing was uploaded.").arg(byteText(size),byteText(qint64(limit)))); return; }
         run->progress->setRange(0,1000); run->progress->setValue(0);
+        // A modal progress update can process Cancel or a session change.
+        if(run->finished) return;
         run->progress->setLabelText(tr("Uploading %1 of %2…").arg(byteText(0),byteText(size)));
         run->uploadRequested=true;
-        run->reply=m_client->upload(run->upload,run->path,[this,run](QJsonObject,QString error){
+        run->reply=m_client->upload(run->upload,run->path,[this,run](QJsonObject receipt,QString error){
             run->reply=nullptr;
+            if(error.isEmpty()) run->uploadDigest=receipt["sha256"].toString();
+            else if(receipt["code"]=="JOB_CONFLICT") run->uploadRequested=false;
             if(run->finished) {
                 // Cancelled while the body was finishing: release whatever arrived.
-                if(error.isEmpty()) releaseUpload(run->upload);
+                if(error.isEmpty() && m_client->generation()==run->generation) releaseUpload(run->upload,run->uploadDigest);
                 return;
             }
             if(!error.isEmpty()) { finishLargeImport(run,tr("Upload failed: %1").arg(error)); return; }
@@ -8236,18 +8600,23 @@ void MainWindow::importWorkbookFile(const QString &path, const QString &format, 
             run->progress->setLabelText(tr("Reading cells…"));
             run->jobRequested=true;
             QJsonObject jobReq{{"job_id",run->job},{"upload_id",run->upload},{"scope","workbook"},{"mode",run->mode},{"timezone_policy",run->timezone}};
+            jobReq["upload_sha256"]=run->uploadDigest;
             if (run->format == "xlsx") jobReq["date_mode"] = run->dateMode;
             m_client->request("/v1/import/"+run->format+"/jobs", jobReq,
                 [this,run](QJsonObject view,QString error){
                 // Cancelled while the job was being created: the cancel may have
                 // reached the service first, so the job and its upload are
                 // discarded again once the job exists.
-                if(run->finished) { if(error.isEmpty()) { const auto upload=run->upload; discardJob(run->job,[this,upload]{releaseUpload(upload);}); } return; }
+                if(run->finished) {
+                    if(error.isEmpty()) discardJob(run->job,[this,run]{releaseUpload(run->upload,run->uploadDigest);});
+                    return;
+                }
                 pollLargeImport(run,view,error);
             });
         },[run](qint64 sent,qint64 total){
             if(run->finished || !run->progress || total<=0) return;
             run->progress->setValue(int(sent*1000/total));
+            if(run->finished) return;
             run->progress->setLabelText(tr("Uploading %1 of %2…").arg(byteText(sent),byteText(total)));
         });
     },false);
@@ -8271,7 +8640,7 @@ void MainWindow::pollLargeImport(const std::shared_ptr<LargeImport> &run, const 
         return;
     }
     // The stage holds everything Apply needs; the upload is no longer used.
-    releaseUpload(run->upload);
+    releaseUpload(run->upload,run->uploadDigest);
     run->uploadRequested=false;
     reviewLargeImport(run,view["result"].toObject());
 }
@@ -8288,9 +8657,10 @@ void MainWindow::finishLargeImport(const std::shared_ptr<LargeImport> &run, cons
     if(run->review) { auto *review=run->review.data(); run->review=nullptr; review->hide(); review->deleteLater(); }
     const auto upload=run->uploadRequested?run->upload:QString();
     if(m_client->generation()!=run->generation) { if(cleaned) cleaned(); }  // Another session: nothing of this run is reachable.
-    else if(run->jobRequested) discardJob(run->job,[this,upload,cleaned]{releaseUpload(upload,cleaned);});
-    else releaseUpload(upload,cleaned);
-    if(m_info["id"].toString()==run->workbook && m_pendingId.isEmpty() && !m_unknown && !m_refreshing) setBusy(false,tr("Import ended • No workbook changes"));
+    else if(run->jobRequested) discardJob(run->job,[this,upload,digest=run->uploadDigest,cleaned]{releaseUpload(upload,digest,cleaned);});
+    else releaseUpload(upload,run->uploadDigest,cleaned);
+    if(m_info["id"].toString()==run->workbook && !m_client->url().isEmpty() && m_pendingId.isEmpty() && !m_unknown && !m_refreshing)
+        setBusy(false,run->operation.isEmpty()?tr("Import ended • No workbook changes"):QString());
     if(!error.isEmpty()) issue(error);
 }
 
@@ -8302,7 +8672,6 @@ void MainWindow::reviewLargeImport(const std::shared_ptr<LargeImport> &run, cons
     dialog->setAccessibleName(tr("Review workbook import")); dialog->setWindowModality(Qt::WindowModal);
     dialog->setProperty("jobId",run->job); dialog->resize(760,620);
     run->review=dialog;
-    auto *layout=new QVBoxLayout(dialog);
     const auto sheets=summary["sheets"].toArray();
     const qint64 cells=qint64(summary["stored_cells"].toDouble());
     const auto sheetCount=tr("%n sheet(s)",nullptr,int(sheets.size()));
@@ -8316,18 +8685,6 @@ void MainWindow::reviewLargeImport(const std::shared_ptr<LargeImport> &run, cons
         : tr("%1 with %2 will be added after this workbook's sheets.").arg(sheetCount,cellCount));
     sentences << tr("The import is one operation that clears this workbook's undo history, so it cannot be undone.");
     sentences << tr("The source file is not changed.");
-    auto *heading=new QLabel(sentences.join(' '),dialog);
-    heading->setObjectName("importReviewSummary"); heading->setTextFormat(Qt::PlainText); heading->setWordWrap(true);
-    layout->addWidget(heading);
-    auto *mode=new QLabel(tr("Formulas: %1").arg(importModeLabel(run->mode)),dialog); mode->setTextFormat(Qt::PlainText); layout->addWidget(mode);
-    QStringList scopeLines; for(const auto &line:reportScopeLines(summary)) scopeLines.append(oneLine(line,400));
-    auto *details=new QToolButton(dialog); details->setObjectName("importReviewDetailsToggle"); details->setText(tr("Details"));
-    details->setAccessibleName(tr("Show import details")); details->setCheckable(true); details->setChecked(false);
-    details->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); details->setArrowType(Qt::RightArrow); details->setAutoRaise(true);
-    details->setVisible(!scopeLines.isEmpty()); layout->addWidget(details);
-    auto *scope=new QLabel(scopeLines.join('\n'),dialog); scope->setObjectName("importReviewScope"); scope->setTextFormat(Qt::PlainText); scope->setWordWrap(true);
-    scope->setVisible(false); layout->addWidget(scope);
-    connect(details,&QToolButton::toggled,scope,[details,scope](bool shown){scope->setVisible(shown);details->setArrowType(shown?Qt::DownArrow:Qt::RightArrow);});
     auto *sheetList=new QTreeWidget(dialog); sheetList->setObjectName("importSheets"); sheetList->setAccessibleName(tr("Sheets to import"));
     sheetList->setHeaderLabels({tr("Sheet"),tr("Stored cells")}); sheetList->setRootIsDecorated(false); sheetList->setUniformRowHeights(true);
     sheetList->setTextElideMode(Qt::ElideMiddle); sheetList->setWordWrap(false); sheetList->setMaximumHeight(110);
@@ -8338,27 +8695,14 @@ void MainWindow::reviewLargeImport(const std::shared_ptr<LargeImport> &run, cons
         auto *item=new QTreeWidgetItem(sheetList,{oneLine(sheet["name"].toString(),255),QString::number(qint64(sheet["stored_cells"].toDouble()))});
         item->setToolTip(0,plainTip(oneLine(sheet["name"].toString(),255)));
     }
-    layout->addWidget(sheetList);
-    auto *view=new ConversionReportView(dialog); view->setReport(summary); view->setMinimumHeight(200); layout->addWidget(view,1);
-    auto *message=new QLabel(dialog); message->setObjectName("importReviewMessage"); message->setTextFormat(Qt::PlainText); message->setWordWrap(true);
-    message->setAccessibleName(tr("Import problem")); run->message=message; layout->addWidget(message);
-    auto *buttons=new QDialogButtonBox(dialog);
-    auto *apply=buttons->addButton(tr("Apply"),QDialogButtonBox::AcceptRole); apply->setObjectName("importApply"); apply->setAccessibleName(tr("Apply import"));
-    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel); cancel->setObjectName("importCancel");
-    // Return activates Cancel; Apply needs an explicit click or Space on it.
-    apply->setAutoDefault(false); apply->setDefault(false); cancel->setDefault(true);
-    run->apply=apply; layout->addWidget(buttons);
-    const bool allowed=summary["can_import"].toBool();
-    apply->setEnabled(allowed);
-    if(!allowed) message->setText(tr("Import blocked: the report lists content that cannot be imported. No cells will be applied."));
-    message->setVisible(!allowed);
-    connect(apply,&QPushButton::clicked,this,[this,run]{applyLargeImport(run);});
-    connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+    ImportReview controls(dialog,summary,sentences.join(' '),run->mode,sheetList);
+    run->apply=controls.apply;
+    run->message=controls.message;
+    connect(controls.apply,&QPushButton::clicked,this,[this,run]{applyLargeImport(run);});
     connect(dialog,&QDialog::rejected,this,[this,run]{
         if(run->finished || !run->operation.isEmpty()) return;
         finishLargeImport(run);
     });
-    cancel->setFocus();
     dialog->open();
 }
 
@@ -8424,12 +8768,20 @@ void MainWindow::largeImportReceipt(const std::shared_ptr<LargeImport> &run, con
     }
     if(code=="STALE_PLAN" || code=="JOB_NOT_FOUND") {
         const auto path=run->path, format=run->format, mode=run->mode, target=run->target, timezone=run->timezone, dateMode=run->dateMode;
+        const auto generation = m_client->generation();
+        const auto workbook = m_info["id"].toString();
         finishLargeImport(run);
         QMessageBox again(QMessageBox::Question,tr("Prepare the import again?"),
             tr("The prepared import expired or its file changed. Nothing was imported. Prepare it again from the file?"),QMessageBox::Yes|QMessageBox::Cancel,this);
         again.setObjectName("importExpiredReview"); again.setOption(QMessageBox::Option::DontUseNativeDialog); again.setTextFormat(Qt::PlainText);
         again.button(QMessageBox::Yes)->setText(tr("Prepare again")); again.setDefaultButton(QMessageBox::Cancel);
-        if(again.exec()==QMessageBox::Yes) importWorkbookFile(path,format,mode,target,timezone,dateMode);
+        connect(m_client, &RestClient::configured, &again, &QDialog::reject);
+        const auto answer = again.exec();
+        if (generation != m_client->generation() || workbook != m_info["id"].toString()) {
+            issue(tr("The service or workbook changed. Choose the file again to import it."));
+            return;
+        }
+        if (answer == QMessageBox::Yes) importWorkbookFile(path,format,mode,target,timezone,dateMode);
         return;
     }
     if(code=="SHEET_NAME_CONFLICT") {
@@ -8450,9 +8802,10 @@ void MainWindow::largeImportReceipt(const std::shared_ptr<LargeImport> &run, con
 void MainWindow::exportWorkbookFile(const QString &path, const QString &format) {
     if(m_busy || m_unknown || m_info.isEmpty() || path.isEmpty() || !QStringList{"xlsx","ods"}.contains(format)) return;
     auto run=std::make_shared<LargeExport>();
+    run->target=targetContext();
     run->path=path; run->format=format; run->native=m_info["path"].toString();
     run->job=QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if(sameFile(path,run->native)) { issue("Export destination is the native workbook. Choose a different file."); return; }
+    if(conflictsWithNative(path,run->native)) { issue(ExportWriter::conflictMessage()); return; }
     if(QFileInfo(path).isDir()) { issue("Spreadsheet destination failed: the destination is a folder."); return; }
     run->generation=m_client->generation();
     m_largeExport=run;
@@ -8465,6 +8818,7 @@ void MainWindow::exportWorkbookFile(const QString &path, const QString &format) 
     run->progress=progress;
     connect(progress,&QProgressDialog::canceled,this,[this,run]{finishLargeExport(run,tr("Export cancelled. No file was written."));});
     progress->show();
+    if(run->finished) return;
     run->jobRequested=true;
     m_client->request(base()+"/export/"+format+"/jobs",{{"job_id",run->job},{"mode","formulas"}},[this,run](QJsonObject view,QString error){
         // Cancelled while the job was being created: the cancel may have
@@ -8479,6 +8833,10 @@ void MainWindow::exportWorkbookFile(const QString &path, const QString &format) 
 void MainWindow::pollLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &view, const QString &error) {
     if(run->finished) return;
     if(!error.isEmpty()) { finishLargeExport(run,tr("Export failed: %1").arg(error)); return; }
+    if(view["job_id"]!=run->job) {
+        finishLargeExport(run,tr("Export failed. The service replied for a different job."));
+        return;
+    }
     const auto status=view["status"].toString();
     if(status=="running") {
         run->progress->setLabelText(tr("Preparing • %1 • %2 processed").arg(oneLine(view["phase"].toString(),60)).arg(qint64(view["completed"].toDouble())));
@@ -8497,14 +8855,26 @@ void MainWindow::pollLargeExport(const std::shared_ptr<LargeExport> &run, const 
 }
 
 void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result) {
-    run->exportId=result["export_id"].toString();
+    // The export belongs to our job. Never download or release a different
+    // identifier supplied by a mismatched completion response.
+    run->exportId=run->job;
     run->progress->setProperty("exportId",run->exportId);
-    if(run->exportId.isEmpty()) { finishLargeExport(run,tr("Export failed: the service returned no export.")); return; }
-    if(sameFile(run->path,run->native)) { finishLargeExport(run,"Export destination resolves to the native workbook. Choose another file."); return; }
+    static const QRegularExpression digest(QRegularExpression::anchoredPattern("[0-9a-f]{64}"));
+    if(result["export_id"]!=run->job || result["bytes"].toInteger()<=0
+       || !digest.match(result["sha256"].toString()).hasMatch() || !ConversionReportView::validExportReport(result)) {
+        finishLargeExport(run,tr("Export failed. The service returned an incomplete or inconsistent export report."));
+        return;
+    }
+    if(result["state"]!=run->target["expected_state"] || !matchesTarget(run->target)) {
+        finishLargeExport(run,tr("Export inputs changed. Refresh the workbook and export again."));
+        return;
+    }
+    if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
     run->file=std::make_unique<QSaveFile>(run->path);
     if(!run->file->open(QIODevice::WriteOnly)) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
     const qint64 total=qint64(result["bytes"].toDouble());
     run->progress->setRange(0,1000); run->progress->setValue(0);
+    if(run->finished) return;  // Cancel also destroys the temporary destination.
     run->progress->setLabelText(tr("Downloading %1 of %2…").arg(byteText(0),byteText(total)));
     run->reply=m_client->download(run->exportId,run->file.get(),[this,run,result](QJsonObject received,QString error){
         run->reply=nullptr;
@@ -8513,25 +8883,71 @@ void MainWindow::downloadLargeExport(const std::shared_ptr<LargeExport> &run, co
         if(received["bytes"].toDouble()!=result["bytes"].toDouble() || received["sha256"].toString()!=result["sha256"].toString()) {
             finishLargeExport(run,tr("The downloaded file does not match the export's size and SHA-256. The destination was not changed.")); return;
         }
-        if(sameFile(run->path,run->native)) { finishLargeExport(run,"Export destination resolves to the native workbook. Choose another file."); return; }
-        if(!run->file->commit()) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
-        finishLargeExport(run);
-        m_status->setText(tr("Workbook exported • Native workbook retained"));
-        if(result["report_entries"].toArray().isEmpty()) return;
-        auto *dialog=new QDialog(this); dialog->setObjectName("exportReportDialog"); dialog->setWindowTitle(tr("Export conversion report"));
-        dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(640,420);
-        auto *layout=new QVBoxLayout(dialog);
-        auto *heading=new QLabel(tr("The workbook was exported. These features were converted, approximated or left out:"),dialog); heading->setWordWrap(true);
-        heading->setTextFormat(Qt::PlainText); layout->addWidget(heading);
-        auto *view=new ConversionReportView(dialog); view->setReport(result); layout->addWidget(view,1);
-        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,dialog); layout->addWidget(buttons);
-        connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::close);
-        dialog->show();
+        reviewLargeExport(run,result);
     },[run](qint64 received,qint64 total){
         if(run->finished || !run->progress || total<=0) return;
         run->progress->setValue(int(received*1000/total));
+        if(run->finished) return;
         run->progress->setLabelText(tr("Downloading %1 of %2…").arg(byteText(received),byteText(total)));
     });
+}
+
+void MainWindow::reviewLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result) {
+    // The verified bytes stay in QSaveFile. Release the server copy now so
+    // neither its retention period nor a reconnect can affect the review.
+    releaseExport(run->exportId);
+    run->exportId.clear();
+    run->jobRequested=false;
+    run->progress->hide();
+    if(run->finished) return;
+    if(!matchesTarget(run->target) || result["state"]!=run->target["expected_state"]) {
+        finishLargeExport(run,tr("Export inputs changed. Refresh the workbook and export again."));
+        return;
+    }
+    auto *dialog=new QDialog(this);
+    run->review=dialog;
+    dialog->setObjectName("exportReportDialog");
+    dialog->setWindowTitle(tr("Review %1 export").arg(run->format.toUpper()));
+    dialog->resize(680,480);
+    auto *layout=new QVBoxLayout(dialog);
+    auto *heading=new QLabel(tr("Save this workbook as %1?").arg(oneLine(QFileInfo(run->path).fileName(),120)),dialog);
+    heading->setToolTip(plainTip(QDir::toNativeSeparators(run->path)));
+    heading->setWordWrap(true); heading->setTextFormat(Qt::PlainText);
+    layout->addWidget(heading);
+    auto *scope=new QPlainTextEdit(dialog);
+    scope->setObjectName("exportReviewScope"); scope->setAccessibleName(tr("Export details"));
+    scope->setReadOnly(true); scope->setPlainText(reportScopeLines(result).join('\n'));
+    auto *view=new ConversionReportView(dialog); view->setReport(result);
+    const bool entries=view->tree()->topLevelItemCount()>0;
+    if(entries) scope->setMaximumHeight(120);
+    layout->addWidget(scope,entries?0:1);
+    view->setVisible(entries); layout->addWidget(view,1);
+    auto *note=new QLabel(entries
+        ? tr("Expand an item to see affected locations. Saving accepts these changes in the export. Your native workbook stays unchanged.")
+        : tr("Your native workbook stays unchanged."),dialog);
+    note->setWordWrap(true); layout->addWidget(note);
+    auto *buttons=new QDialogButtonBox(dialog);
+    auto *save=buttons->addButton(tr("Save export"),QDialogButtonBox::AcceptRole);
+    save->setObjectName("exportSave"); save->setAutoDefault(false); save->setDefault(false);
+    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel);
+    cancel->setObjectName("exportCancel"); cancel->setDefault(true); cancel->setFocus();
+    layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+    connect(dialog,&QDialog::finished,this,[this,run](int choice){
+        if(run->finished) return;
+        if(choice!=QDialog::Accepted) { finishLargeExport(run,tr("Export cancelled. No file was written.")); return; }
+        if(!matchesTarget(run->target) || run->generation!=m_client->generation()) {
+            finishLargeExport(run,tr("Export inputs changed. Refresh the workbook and export again."));
+            return;
+        }
+        if(conflictsWithNative(run->path,run->native)) { finishLargeExport(run,ExportWriter::conflictMessage()); return; }
+        if(!run->file->commit()) { finishLargeExport(run,"Spreadsheet destination failed: "+run->file->errorString()); return; }
+        finishLargeExport(run);
+        m_status->setText(tr("Workbook exported • Native workbook retained"));
+    });
+    m_status->setText(tr("Review the export before saving"));
+    dialog->open();
 }
 
 void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, const QString &error, std::function<void()> cleaned) {
@@ -8541,6 +8957,7 @@ void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, cons
     disconnect(run->session);
     if(run->reply) RestClient::cancel(run->reply);
     if(run->file) { run->file->cancelWriting(); run->file.reset(); }
+    if(run->review) { run->review->hide(); run->review->deleteLater(); }
     if(run->progress) { run->progress->hide(); run->progress->deleteLater(); }
     // Releasing the export also forgets its job; before the export exists the
     // job itself is cancelled and released.
@@ -8548,57 +8965,112 @@ void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, cons
     else if(!run->exportId.isEmpty()) releaseExport(run->exportId,cleaned);
     else if(run->jobRequested) { const auto job=run->job; discardJob(job,[this,job,cleaned]{releaseExport(job,cleaned,1);}); }
     else if(cleaned) cleaned();
-    setBusy(false,error.isEmpty()?QString():tr("Export ended • No file written"));
+    setBusy(m_client->url().isEmpty(),error.isEmpty()?QString():tr("Export ended • No file written"));
     if(!error.isEmpty()) issue(error);
 }
 
 void MainWindow::exportFile() {
     if(m_busy || m_unknown || m_info.isEmpty()) return;
+    const auto generation=m_client->generation();
     if(m_model->projected()){
         const auto target=targetContext();const auto criteria=m_listSpec;const auto hiddenRows=m_hiddenRows,hiddenColumns=m_hiddenColumns;
         ExportFileDialog dialog(this,{tr("CSV (*.csv)"),tr("Excel workbook (*.xlsx)"),tr("OpenDocument spreadsheet (*.ods)")});dialog.setWindowTitle(tr("Export visible list values (formulas become values)"));
-        if(dialog.exec()==QDialog::Accepted && matchesTarget(target) && m_model->projected() && m_listSpec==criteria && m_hiddenRows==hiddenRows && m_hiddenColumns==hiddenColumns)exportListTo(dialog.selectedFiles().value(0),dialog.format());return;
+        connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
+        if(dialog.exec()==QDialog::Accepted && generation==m_client->generation() && matchesTarget(target) && m_model->projected() && m_listSpec==criteria && m_hiddenRows==hiddenRows && m_hiddenColumns==hiddenColumns)exportListTo(dialog.selectedFiles().value(0),dialog.format());return;
     }
     auto range=selectedRange(); if(range.isEmpty()) return;
     auto target=targetContext(range);
     ExportFileDialog dialog(this,{tr("CSV (*.csv)"),tr("Excel workbook (*.xlsx)"),tr("OpenDocument spreadsheet (*.ods)")});
     dialog.setWindowTitle(tr("Export data"));
-    if(dialog.exec()!=QDialog::Accepted || !matchesTarget(target)) return;
+    connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
+    if(dialog.exec()!=QDialog::Accepted || generation!=m_client->generation() || !matchesTarget(target)) return;
     const auto path=dialog.selectedFiles().value(0), format=dialog.format();
     if(path.isEmpty()) return;
     if(format=="csv") {
-        if (QMessageBox::question(this,tr("CSV values export"),tr("Export selected values from one consistent input state? Formulas, styles, other sheets and native metadata are omitted. Blank, NULL and empty text all become empty fields. The native workbook is retained."),
-                QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)==QMessageBox::Yes) exportCsvTo(path,target);
+        QMessageBox question(QMessageBox::Question,tr("CSV values export"),tr("Export selected values from one consistent input state? Formulas, styles, other sheets and native metadata are omitted. Blank, NULL and empty text all become empty fields. The native workbook is retained."),
+                QMessageBox::Yes|QMessageBox::Cancel,this);
+        question.setDefaultButton(QMessageBox::Cancel);
+        question.setOption(QMessageBox::Option::DontUseNativeDialog);
+        connect(m_client, &RestClient::configured, &question, &QDialog::reject);
+        const auto answer = question.exec();
+        if (generation != m_client->generation()) issue(tr("The service session changed. Export cancelled."));
+        else if (answer == QMessageBox::Yes && matchesTarget(target)) exportCsvTo(path,target);
         return;
     }
-    bool ok=false;
     QStringList choices{tr("Inputs and supported formulas"),tr("Calculated values")};
     choices << tr("Whole workbook: inputs and supported formulas") << tr("Whole workbook: calculated values");
-    const auto choice=QInputDialog::getItem(this,tr("Spreadsheet export"),tr("Export cells as"),choices,0,false,&ok);
-    const auto choiceIndex=choices.indexOf(choice);
-    if(ok && choiceIndex==2) { if(matchesTarget(target)) exportWorkbookFile(path,format); return; }
+    QInputDialog options(this);
+    options.setWindowTitle(tr("Spreadsheet export"));
+    options.setLabelText(tr("Export cells as"));
+    options.setComboBoxItems(choices);
+    connect(m_client, &RestClient::configured, &options, &QDialog::reject);
+    const auto answer = options.exec();
+    if (generation != m_client->generation()) {
+        issue(tr("The service session changed. Export cancelled."));
+        return;
+    }
+    const auto choiceIndex = choices.indexOf(options.textValue());
+    if (answer != QDialog::Accepted || choiceIndex < 0 || !matchesTarget(target)) return;
+    if (choiceIndex == 2) { exportWorkbookFile(path,format); return; }
     if(choiceIndex>=2) target["scope"]="workbook";
-    if(ok && matchesTarget(target)) exportSpreadsheetTo(path,format,choiceIndex%2==1?"values":"formulas",target);
+    exportSpreadsheetTo(path,format,choiceIndex%2==1?"values":"formulas",target);
+}
+
+bool MainWindow::reviewInlineExport(const QJsonObject &result, const QString &scope) {
+    const bool list=scope=="list";
+    const auto title=list?tr("Review list values export"):tr("Review spreadsheet export");
+    const auto question=list?tr("Save this visible list snapshot?"):
+        scope=="workbook"?tr("Save this whole-workbook snapshot?"):tr("Save this selection snapshot?");
+    QMessageBox review(QMessageBox::Question,title,question,QMessageBox::Yes|QMessageBox::Cancel,this);
+    review.setObjectName(list?"listExportReview":"spreadsheetExportReview");
+    review.setOption(QMessageBox::Option::DontUseNativeDialog);
+    review.setTextFormat(Qt::PlainText); review.setDefaultButton(QMessageBox::Cancel);
+    QStringList report;
+    for(const auto &line:result["report"].toArray()) report.append(line.toString());
+    review.setInformativeText(report.join('\n'));
+    const auto generation=m_client->generation();
+    connect(m_client,&RestClient::configured,&review,&QDialog::reject);
+    const auto choice=review.exec();
+    setBusy(m_client->url().isEmpty());
+    if(generation!=m_client->generation()) {
+        issue(tr("The service session changed during export review. No file was written."));
+        return false;
+    }
+    return choice==QMessageBox::Yes;
 }
 
 void MainWindow::exportListTo(const QString &path,const QString &format) {
     if(m_busy || m_unknown || path.isEmpty() || !QStringList{"csv","xlsx","ods"}.contains(format))return;
     const auto target=listValuesRequest(false);if(target.isEmpty())return;
-    const auto criteria=m_listSpec;const auto hiddenRows=m_hiddenRows,hiddenColumns=m_hiddenColumns;const auto service=m_client->url();const auto native=m_info["path"].toString();
-    if(sameFile(path,native)){issue("Export destination is the native workbook. Choose another file.");return;}
+    const auto criteria=m_listSpec;const auto hiddenRows=m_hiddenRows,hiddenColumns=m_hiddenColumns;const auto generation=m_client->generation();const auto native=m_info["path"].toString();
+    if(conflictsWithNative(path,native)){issue("Export destination is the native workbook or one of its SQLite recovery files. Choose another file.");return;}
     captureGridDraft(false);if(!resolveDraft())return;
-    if(m_busy || !matchesTarget(target) || !m_model->projected() || m_listSpec!=criteria)return;
+    if(m_busy || generation!=m_client->generation() || !matchesTarget(target) || !m_model->projected() || m_listSpec!=criteria)return;
     auto request=target;request.remove("workbook");setBusy(true,"Preparing visible list values…");
-    m_client->request(base()+"/list/export/"+format,request,[this,target,criteria,hiddenRows,hiddenColumns,service,native,path,format](QJsonObject result,QString error){
-        if(service!=m_client->url() || !matchesTarget(target))return;
-        if(!error.isEmpty() || !m_model->projected() || m_listSpec!=criteria || m_hiddenRows!=hiddenRows || m_hiddenColumns!=hiddenColumns || result["state"]!=target["expected_state"]){setBusy(false);issue(error.isEmpty()?"List export inputs changed; review again.":error);return;}
-        QStringList report;for(const auto &line:result["report"].toArray())report.append(line.toString());
-        QMessageBox review(QMessageBox::Question,tr("Review list values export"),tr("Save this visible list snapshot?"),QMessageBox::Yes|QMessageBox::Cancel,this);review.setObjectName("listExportReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setTextFormat(Qt::PlainText);review.setDefaultButton(QMessageBox::Cancel);review.setInformativeText(report.join('\n'));
-        const auto choice=review.exec();setBusy(false);
-        if(choice!=QMessageBox::Yes || service!=m_client->url() || !matchesTarget(target) || !m_model->projected() || m_listSpec!=criteria || m_hiddenRows!=hiddenRows || m_hiddenColumns!=hiddenColumns)return;
-        if(sameFile(path,native)){issue("Export destination resolves to the native workbook. Choose another file.");return;}
-        if(format=="csv"){QString failure;if(!saveCsvSnapshot(path,result,native,failure))issue(failure);else m_status->setText("List CSV and available date/time companion exported");return;}
+    m_client->requestInSession(base()+"/list/export/"+format,request,[this,target,criteria,hiddenRows,hiddenColumns,native,path,format](QJsonObject result,QString error){
+        const auto current=[&]{
+            return matchesTarget(target) && m_model->projected() && m_listSpec==criteria
+                && m_hiddenRows==hiddenRows && m_hiddenColumns==hiddenColumns;
+        };
+        if(!error.isEmpty() || !current() || result["state"]!=target["expected_state"]) {
+            setBusy(m_client->url().isEmpty());
+            issue(error.isEmpty()?tr("List export inputs changed. Review again."):error);
+            return;
+        }
+        CsvExport::Snapshot snapshot;
+        if(format=="csv" && !CsvExport::decode(result,snapshot)) {
+            setBusy(m_client->url().isEmpty());
+            issue(CsvExport::invalidSnapshot());
+            return;
+        }
+        if(!reviewInlineExport(result,"list") || !current()) return;
+        if(conflictsWithNative(path,native)){issue(ExportWriter::conflictMessage());return;}
         QString failure;
+        if(format=="csv") {
+            if(!CsvExport::save(path,snapshot,native,failure)) issue(failure);
+            else m_status->setText(snapshot.companion.isEmpty()?"List CSV exported":"List CSV and date/time companion exported");
+            return;
+        }
         if(!ExportWriter::save(path,native,result,failure))issue(failure);
         else m_status->setText("List values exported in display order • Native workbook retained");
     });
@@ -8610,19 +9082,17 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
     if(target.value("scope").toString()=="workbook" && mode=="formulas") { if(target.isEmpty() || matchesTarget(target)) exportWorkbookFile(path,format); return; }
     if(target.isEmpty()) { const auto range=selectedRange(); if(range.isEmpty()) return; target=targetContext(range); }
     if(!matchesTarget(target) || (target.value("scope").toString()!="workbook" && intersectsHidden(target["r1"].toInt(1),target["c1"].toInt(1),target["r2"].toInt(1),target["c2"].toInt(1)))) { issue("Review a visible export selection first."); return; }
-    const auto native=m_info["path"].toString(); if(sameFile(path,native)) { issue("Export destination is the native workbook. Choose a different file."); return; }
+    const auto native=m_info["path"].toString(); if(conflictsWithNative(path,native)) { issue(ExportWriter::conflictMessage()); return; }
     auto request=target; request.remove("workbook"); request.remove("expected_state"); request["mode"]=mode;
     setBusy(true,"Preparing spreadsheet snapshot…");
-    m_client->request(base()+"/export/"+format,request,[this,path,native,target](QJsonObject result,QString error) {
-        if(!error.isEmpty() || !matchesTarget(target) || result["state"]!=target["expected_state"]) { setBusy(false); issue(error.isEmpty()?"Export inputs changed; review again.":error); return; }
-        QStringList report; for(const auto &line:result["report"].toArray()) report.append(line.toString());
-        QMessageBox review(QMessageBox::Question,tr("Review spreadsheet export"),target.value("scope").toString()=="workbook"?tr("Save this whole-workbook snapshot?"):tr("Save this selection snapshot?"),QMessageBox::Yes|QMessageBox::Cancel,this);
-        review.setOption(QMessageBox::Option::DontUseNativeDialog); review.setTextFormat(Qt::PlainText); review.setDefaultButton(QMessageBox::Cancel);
-        review.setObjectName("spreadsheetExportReview");
-        review.setInformativeText(report.join('\n'));
-        const auto choice=review.exec(); setBusy(false);
-        if(choice!=QMessageBox::Yes || !matchesTarget(target)) return;
-        if(sameFile(path,native)) { issue("Export destination resolves to the native workbook. Choose another file."); return; }
+    m_client->requestInSession(base()+"/export/"+format,request,[this,path,native,target](QJsonObject result,QString error) {
+        if(!error.isEmpty() || !matchesTarget(target) || result["state"]!=target["expected_state"]) {
+            setBusy(m_client->url().isEmpty());
+            issue(error.isEmpty()?tr("Export inputs changed. Review again."):error);
+            return;
+        }
+        if(!reviewInlineExport(result,target["scope"].toString()) || !matchesTarget(target)) return;
+        if(conflictsWithNative(path,native)) { issue(ExportWriter::conflictMessage()); return; }
         QString failure;
         if(!ExportWriter::save(path,native,result,failure)) issue(failure);
         else m_status->setText("Spreadsheet exported • Native workbook retained");
@@ -8633,8 +9103,8 @@ void MainWindow::exportSpreadsheetTo(const QString &path, const QString &format,
 void MainWindow::inspectNativeFile(const QString &path) {
     if(m_busy || path.isEmpty()) return;
     setBusy(true,"Inspecting native file read-only…");
-    m_client->request("/v1/recovery/inspect",{{"path",path}},[this](QJsonObject result,QString error){
-        setBusy(false,error.isEmpty()?"Native inspection complete":"Native inspection failed");
+    m_client->requestInSession("/v1/recovery/inspect",{{"path",path}},[this](QJsonObject result,QString error){
+        setBusy(m_client->url().isEmpty(),error.isEmpty()?"Native inspection complete":"Native inspection failed");
         if(!error.isEmpty()) { issue(error); return; }
         QStringList report; for(const auto &line:result["report"].toArray()) report.append(line.toString());
         const auto inputs=result["inputs"].toObject();
@@ -8648,7 +9118,9 @@ void MainWindow::inspectNativeFile(const QString &path) {
         box.setDetailedText(details.join('\n'));
         box.setObjectName("nativeInspectionReview");
         box.setOption(QMessageBox::Option::DontUseNativeDialog); box.setTextFormat(Qt::PlainText);
-        box.setInformativeText(result["path"].toString()+"\n"+report.join('\n')); box.exec();
+        box.setInformativeText(result["path"].toString()+"\n"+report.join('\n'));
+        connect(m_client,&RestClient::configured,&box,&QDialog::reject);
+        box.exec();
     });
 }
 

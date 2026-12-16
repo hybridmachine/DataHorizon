@@ -100,9 +100,9 @@ class FormatV8Tests(unittest.TestCase):
         reopened = self.reopen()
         self.assertEqual(len(charts.read(reopened, {"expected_state": reopened.state()})["charts"]), 1)
 
-    def test_v9_is_rejected_on_open(self):
+    def test_future_version_is_rejected_on_open(self):
         self.new_book().close()
-        self.raw("UPDATE dh_meta SET format_version=17")
+        self.raw("UPDATE dh_meta SET format_version=18")
         with self.assertRaises(EngineError) as raised:
             Workbook(self.path)
         self.assertEqual(raised.exception.body["code"], "FORMAT_VERSION")
@@ -111,7 +111,7 @@ class FormatV8Tests(unittest.TestCase):
         with LocalService() as client:
             capabilities = client.request("/v1/capabilities")
             self.assertEqual((capabilities["format_version"], capabilities["supported_format_versions"]),
-                             (16, list(range(1, 17))))
+                             (17, list(range(1, 18))))
             self.assertIs(capabilities["charts"], True)
             self.assertEqual((capabilities["max_charts"], capabilities["chart_spec_version"]), (64, 1))
             self.assertEqual(capabilities["max_chart_render_points"], 10_000)

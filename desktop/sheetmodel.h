@@ -49,6 +49,9 @@ public:
     int viewRow(int row) const { return m_projected ? int(m_projection.indexOf(row)) : row; }
     /// Returns the cached cell JSON object for @p index (empty if unloaded or blank).
     QJsonObject cell(const QModelIndex &index) const;
+    /// One-based source rectangle of the fixed array owning this cell, including offscreen anchors.
+    QRect fixedArray(const QModelIndex &index) const;
+    static QString fixedArrayAddress(const QRect &bounds);
     /// Returns the cascaded effective style JSON for @p index (`column -> row -> cell`).
     QJsonObject effectiveStyle(const QModelIndex &index) const;
     /// Returns `true` if the tile containing @p index has been loaded from the service.
@@ -100,6 +103,7 @@ signals:
 private:
     struct Tile {
         QHash<int, QJsonObject> cells;
+        QList<QRect> fixedArrays;
         SheetStyles tileStyles;
         quint64 calcGeneration = 0;
         bool hasPending = false;

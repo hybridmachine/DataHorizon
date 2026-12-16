@@ -1,24 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Dynamic array spill geometry, obstruction checks, and A1# spill reference resolution."""
+"""Array geometry, obstruction checks and A1# spill reference resolution."""
 
 from dataclasses import dataclass
 from typing import Any
 
 from .arrays import ArrayValue
 from .errors import FormulaError
-from .refs import MAX_COLS, MAX_ROWS
+from .refs import MAX_COLS, MAX_ROWS, RefArea
 
 
 @dataclass(frozen=True)
-class SpillRect:
-    """Rectangular region occupied by a dynamic array formula anchored at (r1, c1)."""
+class ArrayBounds(RefArea):
+    """Inclusive array bounds, independent of whether a result exists yet."""
 
-    sheet: str
-    r1: int
-    c1: int
-    r2: int
-    c2: int
-    array: ArrayValue
+    @property
+    def anchor(self):
+        return self.sheet, self.r1, self.c1
+
+    @property
+    def shape(self):
+        return self.r2 - self.r1 + 1, self.c2 - self.c1 + 1
 
     def contains(self, sheet: str, row: int, col: int) -> bool:
         return self.sheet == sheet and self.r1 <= row <= self.r2 and self.c1 <= col <= self.c2
@@ -31,6 +32,13 @@ class SpillRect:
             and self.c1 <= c2
             and c1 <= self.c2
         )
+
+
+@dataclass(frozen=True)
+class SpillRect(ArrayBounds):
+    """Calculated projection shared by fixed and dynamic array formulas."""
+
+    array: ArrayValue
 
     def value_at(self, row: int, col: int) -> Any:
         return self.array.rows[row - self.r1][col - self.c1]
@@ -63,6 +71,11 @@ def compute_spill(
         raise FormulaError("#SPILL!", "Spill range extends beyond the grid")
 
     anchor = (sheet, anchor_row, anchor_col)
+
+    # A fixed array owns its whole area before any of its cells are read.
+    for owner, bounds in calc.fixed_arrays.items():
+        if owner != anchor and bounds.intersects(sheet, anchor_row, anchor_col, r2, c2):
+            raise FormulaError("#SPILL!", "Spill range overlaps a fixed array")
 
     # Check stored cells in the destination rectangle excluding the anchor cell.
     if calc.scan is not None:
@@ -102,7 +115,7 @@ def compute_spill(
 def resolve_spill_ref(calc, sheet: str, row: int, col: int) -> ArrayValue:
     """Evaluate ``(sheet, row, col)`` and return its spilled ArrayValue (or 1x1 scalar wrapper)."""
     val = calc.cell(sheet, row, col)
-    rect = calc.spills.get((sheet, row, col))
+    rect = calc.dynamic_spill((sheet, row, col))
     if rect is not None:
         return rect.array
     return ArrayValue(((val,),))

@@ -1,0 +1,98 @@
+M6 HTTP limits and workbook transfers in the explorer
+December 15, 2026. macOS arm64. Local development checks only.
+
+Base ed5d72d. Real sockets, temporary service and private staging.
+A decimal length of 5,000 nines gave 400 INVALID_ARGUMENT and exposed
+the interpreter's integer conversion limit. A valid length after
+5,000 leading zeros also failed. Several ambiguous JSON requests waited
+for a body. Two release requests returned 405 without Allow. Other
+wrong transfer methods returned 404 or waited for a body.
+The first fixture also mistook the private staging marker for a newly
+created file. It now compares the directory before and after requests.
+
+The three new HTTP tests cover both request types without sending
+rejected bodies, all eight wrong combinations of GET, POST and PUT on
+the four transfer paths, valid leading zeros, schema references, no
+dispatch and no files created. The transport still uses the standard
+library's aggregate header limit. No external listener was used.
+
+The unmodified validator requirements from tests/requirements-openapi.txt
+were installed into an isolated temporary directory. The initial run of
+33 tests reported two errors in the OpenAPI 3.0.3 document. SheetTable
+and SheetTableSaveOperation used a null type unsupported by the schema
+dialect. Both now reference a nullable SheetTableStyle. A separate test
+covers clearing a style, applying stripes and refusing malformed styles.
+With the fix, 34 focused contract checks passed including whole document
+validation, XLSX and ODS examples, names, bindings, automation,
+attachments, validation and calculation. The validators remain optional.
+
+The original explorer could send text using PUT. The file input now
+sends a File directly. The browser test checks the exact digest at
+upload, preparation of each fixture, managed import and export,
+downloaded bytes against the export receipt and clearing the save
+link after a 404. Browser verification compares the digest in the test.
+In interactive use the person compares it to the job result. The browser
+buffers the download. The SDK and CLI still stream to disk.
+
+Integrated browser run on macOS. Node 26.13.1, Playwright 1.62.1 and
+headless Chromium 159.0.8154.59. All 98 resources selected, no script
+errors. The upload controls fit at 390 CSS pixels. XLSX and ODS each
+prepared and imported 49 cells. The 6,122 and 2,149 uploaded bytes
+matched their respective fixture digests. The 3,034 and 1,594 downloaded
+bytes matched the new exports' sizes and digests. Browser checks on
+other platforms and with other rendering engines remain open.
+
+The three socket cases passed again on Python 3.14 with JSON and binary
+Content-Type headers. Python 3.12 passed all 26 tests in test_http_limits,
+test_upload and test_import_target in 2.578 s.
+Python 3.14 with the pinned validators ran 126 checks in 85.048 s
+with 10 skips and no failures. Modules were test_http_limits, test_upload,
+test_automation_openapi, test_job_openapi, test_service, test_import_target,
+test_docs_build, test_docs_examples, test_admission_outcomes and
+test_interchange_attached.
+
+Conversion report totals after b030b02
+
+Before the change, 199 approximation entries followed by three
+conversions, four unevaluable formulas and at least 65,536 omitted
+features yielded 65,543 omissions. Both conversions and unevaluable
+formulas disappeared from the totals. The omission count lost its
+lower bound. The two other failing checks demonstrated boolean count
+acceptance and a sample iterator read beyond its last available slot.
+
+The same report now keeps all four counts and marks only the omission
+total as a lower bound. At the 200-entry limit each affected severity
+gets one summary. The earliest 196 detailed entries survived this
+case. Source and destination reports agreed after merge, accounting
+for two additional conversions already in the destination. A separate
+seeded check used seed 14709 and 100 merge trials of four 512-event
+reports each. All 204,800 additions preserved per-severity totals,
+lower bounds and both caps.
+
+With OpenAPI validation enabled, Python 3.14 ran 202 checks in
+64.647 seconds with two independent reader skips and no failures.
+The selection covered conversion reports, scope lines, saturation,
+interchange, clients, stages, preparation, whole-workbook import,
+job schemas, ODS services and large exports. Python 3.12 passed 98
+checks in 31.305 seconds. The skipped XLSX check passed separately
+on Python 3.12.
+
+The pinned build-only tests/requirements-fidelity.txt packages were
+then installed in a temporary directory. All eight previously skipped
+openpyxl and odfpy reader tests passed in 0.548 seconds on Python 3.14,
+including the two skips above. Both independent XlsxWriter array checks
+passed in 0.138 seconds on Python 3.12. No service dependency changed.
+
+Qt passed 22 checks at each of two offscreen scales. The groups,
+individual rows and totals showed the lower bound, with and without
+service totals. Coverage includes workbook review, Add, conflicting
+names, recovery and both file formats. Both smoke modes of the rebuilt
+macOS preview passed.
+
+Next observation. At D3 the selection preview returns a hyperlink at
+D3 and a comment at E3 for tests/fixtures/corpus/hyperlink-comment.xlsx.
+attachments-rich-threaded.xlsx returns six attachments. attachments.ods
+returns five. The SDK submits these in its edit. The desktop builds an
+edit with the reviewed cells and charts and omits attachments. Reproduce
+on Qt with the same files and inspect storage through REST after Apply
+and Undo. Check for a stale session while the review is open.

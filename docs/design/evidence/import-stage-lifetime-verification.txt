@@ -1,0 +1,133 @@
+M6 import stage lifetime, December 15, 2026
+Local macOS arm64, base 18e58ac. Python 3.14.10 and Qt 6.12.0.
+
+Three HTTP probes held Workbook.mutate after admission. In the original
+service, job expiry, release and cancellation each removed the stage.
+The operation rolled back with JOB_NOT_FOUND in each case. After the
+change the poll returned 200 completed and both destructive actions
+returned 409 STAGE_IN_USE. Each Apply committed Inputs, Summary and Empty.
+
+Seven new barrier and cleanup checks first gave four failures and two
+errors. A second workbook could consume the busy stage. Apply could use
+a review past retention without an intervening poll. A file left by an
+unlink failure could be applied again. Replaying a receipt could change
+the mtime of a newly reserved stage and defeat cleanup. The shutdown
+check also reopens the workbook to verify a durable cancellation receipt.
+
+Four additional checks first gave one failure and two errors. A cache
+failure after COMMIT left a spent review available. A reader close failure
+reported a storage error despite the commit. A failed service notification
+hid the receipt behind OUTCOME_UNKNOWN. The replacement-file check passed.
+Cleanup now runs after a known commit even if calculation maintenance
+fails. That last case still requires receipt reconciliation. Transactional
+Python handlers retain their original veto and rollback semantics.
+
+Python 3.14 ran 205 tests in 49.091 s with six skips and no failures.
+Modules were test_stage_import, test_jobs, test_large_preparation,
+test_import_stage, test_staging_shutdown, test_job_openapi,
+test_interchange_clients, test_ods_stream, test_fixed_array_edits,
+test_service_open_lifecycle and test_service_execution.
+Qt desktop_tests passed 23 checks at each offscreen scale, 1 and 2.
+The set included XLSX and ODS whole workbook review, Apply, add sheets,
+name conflict, upload cancellation, expiry, export and download cancel.
+Windows and Linux remain unverified.
+
+Python 3.12 ran 145 tests in 63.991 s with 14 skips and no failures,
+including documentation builds and executable examples. Optional
+OpenAPI validators were unavailable. The managed stage example ran
+via the service test on both interpreters.
+
+Next probe. While holding a completed export's download_slot, job
+expiry returned 404, job release returned 200, cancellation returned
+200 cancelled and a forced file sweep removed one file. In all four
+cases the existing descriptor still read every byte on macOS, but
+the next download returned 404. Check both release routes, multiple
+readers and shutdown while a socket is blocked.
+
+Active transfer verification, base cc99a33
+
+All five initial tests failed. Two readers lost their export to job
+cancellation or expiry. An incomplete upload could be swept. Service
+close returned with both a blocked upload and a blocked download still
+owning their files. The download test uses a sparse 32 MiB file and a
+peer with a 4 KiB receive buffer. The upload sends half its body.
+
+After the change the expiry poll returned 200 completed, release and
+cancellation both returned 409 JOB_CONFLICT, and a forced sweep removed
+zero files. Each open file yielded all bytes and all four repeat
+downloads returned 200. The two-reader test checks both SHA-256 digests,
+both release routes and the five-minute renewal on last close. An
+incorrect file size fails admission and returns the download slot.
+Both shutdown tests completed inside three seconds.
+
+Python 3.14 passed eight targeted transfer and replay checks. Python
+3.12 ran 127 tests in 36.753 s with one skip across large export,
+upload, HTTP limits, attached interchange, stage import, ODS service,
+jobs, shutdown and SDK and CLI interchange. Both attached tests also
+passed on 3.14. They used one authenticated loopback service, one
+retained SDK handle and separate CLI processes. Five exports alternated
+XLSX and ODS, verifying every hash, state and 49-cell reimport review.
+Another process cancelled an SDK Apply and retrieved its durable
+rollback receipt. Retrying with a fresh operation ID committed 49 cells.
+
+Follow-up probe. A preparation was paused between accepting upload
+"same" and opening its package. Releasing the upload and sending
+another XLSX under the same name made the job return a review for
+Big with 100 cells instead of the original three sheets and 49 cells.
+This requires checking the upload receipt through preparation.
+
+Upload receipt verification, base 940467c
+
+Three tests first failed. The queued job accepted a replacement package.
+A same-size edit got as far as the ODS parser. A file left without
+a completed PUT could also enter preparation. The new worker verifies
+the receipt digest while hashing the already open package. It refuses
+a mismatch before parsing. A file left without a receipt is unavailable.
+The existing after-hash replacement test still reads the original XLSX.
+
+An isolated service copy ran 121 tests with one skip. Ten repetitions
+of 15 admission, expiry, cancellation, replay, socket shutdown and
+replacement cases passed in 8.112 s. These runs preceded the optional
+request field below.
+
+The second probe replaced the upload before the preparation POST.
+The SDK accepted the replacement and then released it. An invalid
+digest also passed admission. The initial negative test produced two
+failures plus a test error from checking a failed subtest's missing
+exception outside its context. The assertion is now inside the subtest.
+Preparation and release accept the PUT digest as upload_sha256.
+The SDK uses this condition for both operations. A rejected stale
+request leaves the new file available to the client that sent it.
+
+The initial desktop check missed the mismatch. A real HTTP proxy
+acknowledged the submitted XLSX while the upstream service held a
+different valid XLSX. The updated client refused review and cleanup
+of that replacement. The relocated Qt test binary with an external
+Python 3.14 interpreter passed 29 checks at each offscreen scale,
+including both upload cancellation windows and download integrity.
+
+Integrated runs on the reference Mac
+
+Through the transfer changes at 940467c, Python 3.14 discovery ran
+3,134 tests in 854.847 s with 44 skips, no warnings and no failures.
+The other 15 CTest targets passed in 666.02 s, including 682 Qt checks.
+These broad runs preceded the upload digest changes.
+
+After integrating the receipt checks, the original queued replacement
+probe failed preparation with STALE_PLAN. The rebuilt development
+preview passed its ad-hoc signature check and both smoke modes.
+Python 3.14 ran 162 tests in 46.030 s with five skips and no failures.
+The modules were test_interchange_attached, test_upload,
+test_import_stage, test_interchange_clients, test_job_openapi,
+test_large_preparation, test_stage_import, test_staging_shutdown,
+test_jobs and the ODS service tests. Python 3.12 ran 55 focused checks
+in 10.873 s with one skip. The integrated Qt selection passed 29 checks
+at each of two scales. OpenAPI request fields and examples were checked
+directly. The optional OpenAPI schema validators were unavailable.
+
+Further check. MainWindow connects a service session change to a message
+stating that nothing was imported. The connection survives submission
+until a terminal receipt. Exercise a session change before Apply and
+while the service holds a committed response. Verify the visible status
+and recovery record against the service receipt. This is a code inspection
+finding pending a controlled Qt reproduction.

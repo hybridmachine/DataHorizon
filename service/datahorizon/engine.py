@@ -4,7 +4,6 @@
 import copy
 import csv
 from contextlib import contextmanager
-from functools import cmp_to_key
 import hashlib
 import io
 import json
@@ -38,17 +37,19 @@ from .styles import (
     validate_style,
 )
 from .temporal import Temporal, utc_clock, temporal_key, KINDS as TEMPORAL_KINDS
-from .csv_types import temporal_schema
+from .csv_types import csv_snapshot
 from .calculation_store import BLOCK_ROWS, CalculationStore, TABLES as CALC_TABLES
 from .calculation_freshness import CALCULATION_VERSION, apply as apply_verdict, compare, missing_block_digests, sheets_digest, update_block_digest
 from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
 from .calculation_results import StoreCalculator, TransactionalStoreCalculator, UnstorableCells
 from .calculation_session import SessionCalculationStore
+from .native_paths import companion_base, companion_paths, native_path
 
 STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~26 ms; 100k-cell digest fill (~152 ms) defers
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
 
 MAX_CELLS = 10_000
+MAX_NATIVE_FORMAT = 17
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -138,6 +139,22 @@ class _LiteralError:
 
     def __init__(self, code: str):
         self.code = code
+
+
+def list_sort_key(value):
+    """Comparable in both Python and the two SQLite columns per job sort key."""
+    if isinstance(value, Temporal):
+        family, micros = temporal_key(value)
+        return (2 if family == "calendar" else 3), micros
+    if isinstance(value, _LiteralError):
+        return 6, value.code
+    if value is None:
+        return 7, ""
+    if type(value) in (int, float):
+        return 1, value
+    if isinstance(value, str):
+        return 4, value
+    return 5, int(value)
 
 
 def _node_may_spill(node, spill_names: frozenset[str] | None = None) -> bool:
@@ -261,7 +278,8 @@ def _is_spill_candidate_item(item, *, spill_names: frozenset[str] | None = None,
 
 
 def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
-    """Scan stored formula cells that may produce dynamic array spills."""
+    """Find dynamic producers and fixed anchors, including plain arithmetic."""
+    from . import fixed_arrays
     spill_names, has_tables = _spill_catalog(db)
     candidates: dict[str, dict[tuple[int, int], bool]] = {}
     if spill_names or has_tables:
@@ -279,6 +297,8 @@ def scan_spill_candidates(db) -> dict[str, dict[tuple[int, int], bool]]:
         if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
             continue
         candidates.setdefault(sheet_id, {})[(row, col)] = bool(_SPILL_REF_RE.search(source))
+    for area in fixed_arrays.catalog(db):
+        candidates.setdefault(area.sheet, {}).setdefault((area.r1, area.c1), False)
     return candidates
 SCHEMA = """
 CREATE TABLE dh_meta (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -377,11 +397,28 @@ def valid_uuid(value):
         return False
 
 
+def _check_sqlite_companions(path):
+    # SQLite can consume an existing journal or WAL even when the database
+    # itself is new. Also avoid creating a workbook at another file's journal.
+    for candidate in (*companion_paths(path), companion_base(path)):
+        if candidate is None:
+            continue
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+        raise EngineError("SQLITE_FILE_CONFLICT",
+                          "This destination conflicts with an existing SQLite database or recovery file. "
+                          "Preserve the files and choose another name.", 409)
+
+
 def _reserve_destination(path):
+    _check_sqlite_companions(path)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         created = os.fstat(fd)
         require(bool(created.st_ino),"FILE_IDENTITY_UNAVAILABLE","This filesystem cannot identify a reserved workbook destination; creation or copying is unavailable",409)
+        _check_sqlite_companions(path)
         return (created.st_dev,created.st_ino)
     finally:
         os.close(fd)
@@ -664,7 +701,8 @@ class WorkbookStream:
 
     def __init__(self, db, state, catalog, native):
         self.db, self.state, self.catalog, self.native = db, state, catalog, native
-        from . import attachments
+        from . import attachments, fixed_arrays
+        self.fixed_arrays = fixed_arrays.catalog(db)
         from .geometry_interchange import read_sheet_geometry
         from .xlsx_tables import collect_export_catalog
         self.geometries = [read_sheet_geometry(db, identity) for identity, _ in catalog]
@@ -768,6 +806,15 @@ def _is_skip_sqlite_error(error: sqlite3.Error) -> bool:
 class CellReader:
     """Cell and sheet lookups shared by a workbook and a calculation reader."""
 
+    @property
+    def fixed_arrays(self):
+        if getattr(self, "_tx_fixed_arrays", None) is not None:
+            return self._tx_fixed_arrays
+        if getattr(self, "_fixed_arrays", None) is None:
+            from .fixed_arrays import catalog
+            self._fixed_arrays = catalog(self.db)
+        return self._fixed_arrays
+
     def sheet(self, sheet):
         require(isinstance(sheet,str) and bool(sheet), "INVALID_ARGUMENT", "Sheet must be a nonempty name or ID")
         row = self.db.execute("SELECT id FROM sheets WHERE id=? OR name=? COLLATE NOCASE", (sheet, sheet)).fetchone()
@@ -855,7 +902,7 @@ class Workbook(CellReader):
         create, readonly, store = boolean(create, "create"), boolean(readonly, "readonly"), boolean(store, "store")
         from .workbook_code import approval_store
         self.approved_code=approval_store(approved_code)
-        self.path = Path(path).expanduser().resolve()
+        self.path = native_path(path, create=create)
         self.readonly, self.handler = readonly, handler
         self.repair=boolean(repair,'repair')
         self.store = None
@@ -1109,6 +1156,10 @@ class Workbook(CellReader):
         self.ensure_v15()
         self.db.execute("UPDATE dh_meta SET format_version=16 WHERE format_version<16")
 
+    def ensure_v17(self):
+        self.ensure_v16()
+        self.db.execute("UPDATE dh_meta SET format_version=17 WHERE format_version<17")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1211,6 +1262,12 @@ class Workbook(CellReader):
         from .calculation_worker import CalculationWorker
         with self.lock:
             if self.worker is None and self.store is not None:
+                # Prepare verified writable workbooks before publishing the service
+                # handle. Otherwise the first tile or first edit pays for every
+                # stored dependency while holding the interactive request lock.
+                if (self.index is None and self.verified and not self.readonly
+                        and not self.distrusted and self.store.has_precedents()):
+                    self.ready(settle=False)
                 worker = CalculationWorker(self)
                 worker.start()
                 self.worker = worker
@@ -1272,7 +1329,7 @@ class Workbook(CellReader):
             require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
-            require(len(meta) == 1 and meta[0][0] in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) and type(meta[0][1]) is int and meta[0][1] >= 0,
+            require(len(meta) == 1 and meta[0][0] in range(1, MAX_NATIVE_FORMAT + 1) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
@@ -1297,7 +1354,7 @@ class Workbook(CellReader):
                     require(total_object_bytes<=byte_limit,"LIMIT",f"Native metadata exceeds {byte_limit // (1024 * 1024)} MiB")
                     try:
                         value=json.loads(payload,parse_constant=_reject_constant)
-                    except (ValueError,TypeError) as error:
+                    except (ValueError,TypeError,RecursionError) as error:
                         raise EngineError("INVALID_FORMAT","Invalid native metadata JSON",409) from error
                     if namespace in ("presentation","list"):validate(namespace,identifier,value,format_version=meta[0][0])
                     elif namespace=="chart":
@@ -1330,6 +1387,11 @@ class Workbook(CellReader):
                         from .sheet_tables import AUTO_FILTER_ID, validate_auto_filter
                         require(identifier==AUTO_FILTER_ID,"INVALID_FORMAT","Invalid AutoFilter identity",409)
                         validate_auto_filter(value)
+                    elif namespace=="fixed_arrays":
+                        from . import fixed_arrays
+                        require(meta[0][0]>=fixed_arrays.FORMAT_VERSION and identifier==fixed_arrays.ID,
+                                "INVALID_FORMAT","Invalid fixed array metadata",409)
+                        # Validate geometry and inputs together after all merge objects are checked.
                     elif namespace=="conditional_formatting":
                         from . import conditional_formats as cf
                         require(meta[0][0]>=16 and identifier==cf.ID and raw_bytes<=cf.MAX_BYTES,
@@ -1431,6 +1493,12 @@ class Workbook(CellReader):
             if meta[0][0]>=14:
                 from . import attachments
                 attachments.validate_workbook(db,deadline)
+            arrays = ()
+            if meta[0][0] >= 17:
+                from . import fixed_arrays
+                arrays = fixed_arrays.validate_workbook(db, deadline)
+            if db is self.db:
+                self._fixed_arrays = arrays
 
     def data_version(self):
         return self.db.execute("PRAGMA data_version").fetchone()[0]
@@ -1584,8 +1652,11 @@ class Workbook(CellReader):
             return self.settle()
 
     def state(self):
-        revision = self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]
-        return f"{self.epoch}:{revision}"
+        # Callers may fetch an expected state before taking the mutation lock.
+        # Serialize the shared SQLite cursor with worker and transaction reads.
+        with self.lock:
+            revision = self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]
+            return f"{self.epoch}:{revision}"
 
     def info(self):
         with self.lock:
@@ -2251,6 +2322,7 @@ class Workbook(CellReader):
                 )
             )
         spill_names, has_tables = _spill_catalog(self.db)
+        fixed = {(area.r1, area.c1) for area in self.fixed_arrays if area.sheet == sheet}
         primary = []
         secondary = []
         for row, col, source in self.db.execute(
@@ -2259,7 +2331,7 @@ class Workbook(CellReader):
             "ORDER BY row,col",
             (sheet,),
         ):
-            if not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
+            if (row, col) not in fixed and not _source_may_spill(source, spill_names=spill_names, has_tables=has_tables):
                 continue
             if _SPILL_REF_RE.search(source):
                 secondary.append((row, col))
@@ -2296,6 +2368,7 @@ class Workbook(CellReader):
                 and self.store is not None
                 and not self.distrusted
                 and not self._tx_structural
+                and self._tx_fixed_arrays is None
                 and self.db.in_transaction
                 and self.store.has_results()
             ):
@@ -2330,7 +2403,7 @@ class Workbook(CellReader):
                     raise FormulaError("#REF!", "Referenced sheet does not exist") from error
             read=lambda s,r,c: typed(self.raw(s,r,c))
             prepare = lambda c, s: self._prepare_sheet_spills(c, s, transactional=transactional)
-            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,is_row_hidden=self.is_row_hidden,resolve_name=self.resolve_name,resolve_table=self.resolve_table)
+            return Calculator(read,resolve,seconds,clock=clock,scan=self.scan,decode=stored_item,sheet_order=self.sheet_order,prepare_spills=prepare,fixed_arrays=self.fixed_arrays,is_row_hidden=self.is_row_hidden,resolve_name=self.resolve_name,resolve_table=self.resolve_table)
         self.ready()
         calc = StoreCalculator(self, seconds, clock=clock, use_session=(self.worker is not None))
         self._calculators.append(calc)
@@ -2391,7 +2464,7 @@ class Workbook(CellReader):
 
     def read(self, sheet, args, *, limit=4096, native=False, cancel_event=None, require_current=False, include_merges=False):
         require(args.get('calculation','fresh') in ('fresh','cached'),'INVALID_ARGUMENT','calculation must be fresh or cached')
-        from . import conditional_display, conditional_formats as cf
+        from . import conditional_display, conditional_formats as cf, fixed_arrays
         preview=args.get("preview",False)
         require(type(preview) is bool, "INVALID_ARGUMENT", "preview must be boolean")
         if "rows" in args:
@@ -2428,7 +2501,8 @@ class Workbook(CellReader):
                 read_deadline = max(deadline, time.monotonic() + 2)
                 with sql_deadline(self.db, read_deadline, cancel_event=effective_cancel):
                     sid = self.sheet(sheet)
-                    calc.ensure_spills(sid)
+                    allowed_rows = set(rows) if "rows" in args else None
+                    calc.ensure_spills(sid, window=(r1, c1, r2, c2), allowed_rows=allowed_rows)
                     cells = []
                     response = {
                         "cells": cells,
@@ -2437,6 +2511,7 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
+                    fixed_members = fixed_arrays.describe(self, response, rows, clipboard=include_merges)
                     if native:
                         response.update(self._selection_catalog(sid, r1, c1, r2, c2))
                     if include_merges:
@@ -2462,6 +2537,9 @@ class Workbook(CellReader):
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        if include_merges and (row, col) in fixed_members:
+                            # Clipboard data can transfer values and styles without flattening the formula.
+                            result.update(source="", source_omitted=True, fixed_array_member=True)
                         if has_default:
                             result["effective_style"] = eff_style
                         try:
@@ -2474,7 +2552,7 @@ class Workbook(CellReader):
                             result.update(value=None, display=error.code, error=str(error), calculation="error")
                         full_text_len = len(item["value"]) if item["kind"] == "text" else 0
                         if preview:
-                            if len(source) > 128:
+                            if len(result["source"]) > 128:
                                 result.update(source=source[:128], source_omitted=True)
                             if isinstance(result["value"], str):
                                 result.update(value=None, value_omitted=True)
@@ -2487,8 +2565,7 @@ class Workbook(CellReader):
                         response_bytes += len(encoded(result).encode()) + int(bool(cells))
                         require(response_bytes <= 4 * 1024 * 1024, "READ_LIMIT", "Read response exceeds 4 MiB; request a smaller range")
                         cells.append(result)
-                    allowed_rows = set(rows) if "rows" in args else None
-                    spilled_map = dict(calc.spilled_cells)
+                    spilled_map = calc.spilled_cells
                     needs_sort = False
                     if spilled_map:
                         existing_by_coord = {(c["row"], c["col"]): idx for idx, c in enumerate(cells)}
@@ -2519,6 +2596,8 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
+                            if include_merges and (ar, ac) in fixed_members:
+                                sp_entry["fixed_array_member"] = True
                             if sp_has_default:
                                 sp_entry["effective_style"] = sp_eff_style
                             if isinstance(sp_val, FormulaError):
@@ -2619,7 +2698,15 @@ class Workbook(CellReader):
                 with sql_deadline(self.db,deadline,cancel_event=effective_cancel):
                     sheet = self.sheet(sheet)
                     remaining_calc = max(0.0, wait_deadline - time.monotonic())
-                    calc = self.calculator(seconds=remaining_calc if not is_cached else 0.25)
+                    if is_cached:
+                        # Read-only snapshots and refreshed stores can serve clean
+                        # tiles without building a workbook-wide dependency index.
+                        # Outstanding invalidations must still precede cache lookup.
+                        if self.store is not None and (self._needs_mark or (self.index is None and self.store.roots())):
+                            self.ready(settle=False)
+                        calc = None
+                    else:
+                        calc = self.calculator(seconds=remaining_calc)
                     had_pending = False
                     used_calc = False
                     if not is_cached and self.worker is None:
@@ -2633,6 +2720,7 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
+                    fixed_members = fixed_arrays.describe(self, response, rows, clipboard=include_merges)
                     if native: response.update(self._selection_catalog(sheet, r1, c1, r2, c2))
                     if include_merges:
                         if "rows" in args:
@@ -2663,6 +2751,9 @@ class Workbook(CellReader):
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
+                        if include_merges and (row, col) in fixed_members:
+                            # Clipboard data can transfer values and styles without flattening the formula.
+                            result.update(source="", source_omitted=True, fixed_array_member=True)
                         if has_default:
                             result["effective_style"] = eff_style
                         try:
@@ -2692,6 +2783,9 @@ class Workbook(CellReader):
                             elif item["kind"] == "error":
                                 result.update(value=None, display=item["source"], error=item["source"], calculation="current")
                             else:
+                                if item["kind"] in EVALUATED and calc is None:
+                                    # Unmaintained inputs use the normal formula error path.
+                                    calc = self.calculator(seconds=0.25)
                                 value = calc.cell(sheet, row, col) if item["kind"] in EVALUATED else item["value"]
                                 _apply_display(result, value, eff_style, has_default)
                         except FormulaError as error:
@@ -2702,7 +2796,7 @@ class Workbook(CellReader):
                                 result.update(value=None, display=error.code, error=str(error), calculation="error")
                         full_text_len = len(item["value"]) if item["kind"] == "text" else 0
                         if preview:
-                            if len(source)>128:
+                            if len(result["source"]) > 128:
                                 result.update(source=source[:128], source_omitted=True)
                             if isinstance(result["value"],str):
                                 result.update(value=None, value_omitted=True)
@@ -2751,6 +2845,8 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
+                            if include_merges and (ar, ac) in fixed_members:
+                                sp_entry["fixed_array_member"] = True
                             if sp_has_default:
                                 sp_entry["effective_style"] = sp_eff_style
                             if isinstance(sp_val, FormulaError):
@@ -3112,7 +3208,12 @@ class Workbook(CellReader):
                 result.update(self.native_catalog(charts=True))
                 from .geometry_interchange import read_sheet_geometry
                 from .xlsx_tables import collect_export_catalog
+                from .fixed_arrays import ranges_on
                 for sheet_entry, (sheet_id, _) in zip(result["sheets"], catalog):
+                    if fixed := ranges_on(self, sheet_id):
+                        size += len(encoded(fixed).encode())
+                        require(size <= 4 * 1024 * 1024, "READ_LIMIT", "Workbook snapshot exceeds 4 MiB")
+                        sheet_entry["fixed_arrays"] = fixed
                     geom = read_sheet_geometry(self.db, sheet_id)
                     if geom:
                         size += len(encoded(geom).encode())
@@ -3221,6 +3322,7 @@ class Workbook(CellReader):
         from a prepared stage, which is opened in one read snapshot and must still be what was reviewed: its content
         digest, and for a local file the source's recorded size and modification time."""
         from .interchange import validate_sheet_names
+        from .fixed_arrays import check_import
         from .import_charts import check_records
         target=request.get("target","replace_empty")
         require(target in ("replace_empty","add_sheets"),"INVALID_ARGUMENT","target must be replace_empty or add_sheets")
@@ -3235,6 +3337,7 @@ class Workbook(CellReader):
             from .geometry_interchange import validate_import_geometry
             from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(s.get("geometry")) for s in sheets]
+            check_import(geometries, sheets=sheets, existing=self.fixed_arrays, check=self.check_operation)
             defined_names=validate_import_defined_names(request.get("defined_names"),len(sheets))
             sheet_attachments=[]
             total_att=0
@@ -3287,6 +3390,8 @@ class Workbook(CellReader):
             from .geometry_interchange import validate_import_geometry
             from .xlsx_tables import validate_import_defined_names
             geometries=[validate_import_geometry(g) for g in geometries]
+            with sql_deadline(stage.db, self.deadline, cancel_event=self.cancel_event):
+                check_import(geometries, stage=stage, existing=self.fixed_arrays, check=self.check_operation)
             defined_names=validate_import_defined_names(defined_names,len(names))
         except BaseException:
             stage.close()
@@ -3299,34 +3404,61 @@ class Workbook(CellReader):
         return {"target":plan["target"],"sheets":[{"name":name,"cells":count} for name,count in zip(plan["names"],plan["counts"])],
                 "charts":len(plan["charts"])}
 
+    def _replacement_blocker(self):
+        """Check stored content in the caller's snapshot, without loading cells or object payloads."""
+        from . import attachments
+        version=self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
+        present=set()
+        # Deleting sheets cascades to every namespace, including ones added in future versions.
+        if version>=3:
+            present.update(row[0] for row in self.db.execute("SELECT DISTINCT namespace FROM dh_objects"))
+        if version>=4:
+            present.update(row[0] for row in self.db.execute("SELECT DISTINCT kind FROM dh_relational"))
+        if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone():
+            present.add("attachment")
+        if present:
+            labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes",
+                    "name":"names","module":"Python modules","binding":"event bindings","chart":"charts",
+                    "merges":"merged cells","sheet_table":"sheet tables","auto_filter":"auto-filters",
+                    "attachment":"cell attachments","data_validation":"data validation rules",
+                    "conditional_formatting":"conditional formatting","presentation":"sheet layout settings",
+                    "list":"lists","records":"record identities","sheet_properties":"sheet properties",
+                    "sheet_styles":"row or column styles","fixed_arrays":"fixed arrays"}
+            found=[label for kind,label in labels.items() if kind in present]
+            if present-labels.keys():found.append("other workbook metadata")
+            listed=found[0] if len(found)==1 else ", ".join(found[:-1])+" or "+found[-1]
+            return f"Whole-workbook import requires a destination without {listed}; create a new workbook"
+        if self.db.execute("SELECT 1 FROM sheets LIMIT 1 OFFSET 1").fetchone():
+            return "Whole-workbook import requires a single empty sheet; create a new workbook"
+        if self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone():
+            return "Whole-workbook import requires an empty destination; create a new workbook"
+        return ""
+
+    def import_target(self,args):
+        """Review replacement eligibility. Apply checks again inside the write transaction."""
+        expected=args.get("expected_state")
+        require(set(args)=={"expected_state"} and isinstance(expected,str) and bool(expected),
+                "INVALID_ARGUMENT","Import target review requires only expected_state")
+        with self.lock:
+            deadline=time.monotonic()+2
+            self.refresh(deadline=deadline,settle=False)
+            self.db.execute("BEGIN")
+            try:
+                self.refresh(deadline=deadline,settle=False)
+                require(expected==self.state(),"STALE_STATE","Workbook changed. Review the import target again",409)
+                with sql_deadline(self.db,deadline):
+                    reason=self._replacement_blocker()
+                return {"state":expected,"replace_empty":not reason,"reason":reason}
+            finally:
+                if self.db.in_transaction:self.db.execute("ROLLBACK")
+
     def import_workbook(self,plan):
         """Load a planned import in the open operation: replace an empty workbook's sheets, or add sheets after the existing ones."""
         from .interchange import fold_name
         names=plan["names"]
         if plan["target"]=="replace_empty":
-            from .relational import objects
-            present={kind for kind,_ in objects(self.db)}
-            from .charts import objects as chart_objects
-            if chart_objects(self):present.add("chart")
-            from . import attachments, geometry, sheet_tables, validations
-            if geometry.workbook_merge_count(self.db):present.add("merge")
-            if sheet_tables.tables(self.db):present.add("sheet_table")
-            if sheet_tables.auto_filters(self.db):present.add("auto_filter")
-            if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone() is not None:
-                present.add("attachment")
-            if validations.has_any_validations(self.db):present.add("data_validation")
-            from . import conditional_formats as cf
-            if cf.enabled(self.db) and self.db.execute("SELECT 1 FROM dh_objects WHERE namespace='conditional_formatting' LIMIT 1").fetchone():
-                present.add("conditional_formatting")
-            if present:
-                labels=[label for kind,label in (("table","tables"),("query","saved queries"),("relationship","relationships"),("index","indexes"),
-                    ("name","names"),("module","Python modules"),("binding","event bindings"),("chart","charts"),("merge","merged cells"),
-                    ("sheet_table","sheet tables"),("auto_filter","auto-filters"),("attachment","cell attachments"),
-                    ("data_validation","data validation rules")) if kind in present]
-                labels+=sorted(kind for kind in present if kind not in ("table","query","relationship","index","name","module","binding","chart","merge","sheet_table","auto_filter","attachment","data_validation"))
-                listed=labels[0] if len(labels)==1 else ", ".join(labels[:-1])+" or "+labels[-1]
-                raise EngineError("DESTINATION_NOT_EMPTY",f"Whole-workbook import requires a destination without {listed}; create a new workbook")
-            require(self.db.execute("SELECT 1 FROM cells LIMIT 1").fetchone() is None,"DESTINATION_NOT_EMPTY","Whole-workbook import requires an empty destination; create a new workbook")
+            reason=self._replacement_blocker()
+            require(not reason,"DESTINATION_NOT_EMPTY",reason)
             self.db.execute("DELETE FROM sheets")
             start=0
         else:
@@ -3375,6 +3507,11 @@ class Workbook(CellReader):
         apply_sheet_geometries(self,identities,plan.get("geometries",()))
         from .xlsx_tables import apply_imported_tables_and_names
         reach=apply_imported_tables_and_names(self,identities,names,plan.get("geometries",()),plan.get("defined_names",()))
+        if any(g.get("fixed_arrays") for g in plan["geometries"]):
+            # Verify the actual destination after name and table rewrites, before after-structure handlers.
+            from .fixed_arrays import validate_workbook
+            with sql_deadline(self.db, self.deadline, cancel_event=self.cancel_event):
+                validate_workbook(self.db, self.deadline)
         # Charts bind to the new sheets in this operation; past the workbook's chart limit they are left out and listed.
         from .import_charts import create
         made=create(self,plan["charts"],identities)
@@ -3440,7 +3577,7 @@ class Workbook(CellReader):
         self.bulk_loaded=loaded
         return loaded
 
-    def put(self, sheet, row, col, item):
+    def put(self, sheet, row, col, item, *, maintain_arrays=False):
         integer(row, 1, MAX_ROWS, "row")
         integer(col, 1, MAX_COLS, "col")
         if item is not None:
@@ -3463,6 +3600,9 @@ class Workbook(CellReader):
         self.check_operation()
         if before == item:
             return
+        if not maintain_arrays and self.fixed_arrays and input_signature(before) != input_signature(item):
+            from .fixed_arrays import check_target
+            check_target(self.fixed_arrays, sheet, row, col, row, col)
         cell_change_count = self._cell_change_count
         require(cell_change_count + len(self.table_field_changes) + (key not in self.changes) <= MAX_CELLS,
                 'LIMIT','Operation including generated edits exceeds 10,000 scalar fields')
@@ -3493,7 +3633,7 @@ class Workbook(CellReader):
 
     def structural_put(self, key, item, origin=None):
         """A write made by a structural rewrite. Bindings skip it unless its content came from an earlier edit in this operation."""
-        self.put(*key, item)
+        self.put(*key, item, maintain_arrays=True)
         self.structural_marks[key] = (origin or key) not in self.structure_touched
 
     def apply_edit(self, sheet, edits, *, preserve_inputs=False, copied=False, check_merges=True, attachment_mode="edit"):
@@ -3505,6 +3645,10 @@ class Workbook(CellReader):
             row, col = edit.get("row"), edit.get("col")
             integer(row, 1, MAX_ROWS, "row")
             integer(col, 1, MAX_COLS, "col")
+            if self.fixed_arrays and ("source" in edit or edit.get("clear") or edit.get("clear_input")):
+                # An explicit clear of a projected child has no stored delta.
+                from .fixed_arrays import check_target
+                check_target(self.fixed_arrays, sheet, row, col, row, col)
             coords.append((row, col))
         if check_merges:
             from . import geometry
@@ -3664,7 +3808,7 @@ class Workbook(CellReader):
             # A handler may rewrite a structural record (same key, new content); only unchanged ones stay quiet.
             quiet=self.structural_records if round_index==0 else {}
             events=[change for change in batch if (key:=(change["sheet"],change["row"],change["col"])) not in quiet or quiet[key]!=change["after"]]
-            calls=admit(self,plan(self,events,table_batch),admission)
+            calls=admit(self,plan(self,events,table_batch,include_previous_names=round_index == 0),admission)
             if calls:
                 from .macro_runtime import invoke_bindings
                 skip(self,admission,invoke_bindings(calls,operation,self.hook_dispatch,self.deadline))
@@ -3695,8 +3839,8 @@ class Workbook(CellReader):
         return receipt
 
     def mutate(self, request, *, cancel_event=None, on_commit=None, large_structure_progress=None):
-        """on_commit, if given, is called with no arguments once this call itself has committed the operation;
-        it is not called when a stored receipt is returned for a retried operation ID.
+        """on_commit is a service notification after a fresh commit, including when cache maintenance fails.
+        It never runs for a receipt replay. Transactional workbook hooks run before commit.
         large_structure_progress is reserved for the service's confirmed structural worker."""
         require(isinstance(request, dict), "INVALID_ARGUMENT", "Operation must be an object")
         operation = request.get("operation_id")
@@ -3767,6 +3911,7 @@ class Workbook(CellReader):
             self._upgraded_calc = False
             self._hidden_rows_changed = False
             self._catalog_changed = False
+            self._tx_fixed_arrays = None
             self._rehash = True
             self._validation_exempt_coords = set()
             self._hook_edited_coords = set()
@@ -3794,7 +3939,7 @@ class Workbook(CellReader):
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
-                from . import attachments, geometry, relational, validations, conditional_formats as cf
+                from . import attachments, fixed_arrays, geometry, relational, validations, conditional_formats as cf
                 sheet_structural = isinstance(kind, str) and kind in (
                     "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete",
                     "workbook_import", "rows_insert", "rows_delete", "columns_insert", "columns_delete",
@@ -3843,6 +3988,8 @@ class Workbook(CellReader):
                     reference_report=attachments.mutate(self,request)
                 elif kind in cf.ACTIONS:
                     reference_report=cf.mutate(self,request)
+                elif kind in fixed_arrays.ACTIONS:
+                    reference_report = fixed_arrays.mutate(self, request)
                 elif kind in validations.ACTIONS:
                     reference_report=validations.mutate(self,request)
                 elif kind == "sheet_styles_set":
@@ -3943,6 +4090,8 @@ class Workbook(CellReader):
                             if mode == "all":
                                 att_targets.append((row, col, value))
                             edit = {"row": row, "col": col}
+                            require(mode != "all" or not value.get("fixed_array_member"), "FIXED_ARRAY_CONFLICT",
+                                    "Copy fixed arrays as values or formats, or cut the complete array", 409)
                             require(mode != "all" or not value.get("source_omitted"), "INCOMPLETE_CLIPBOARD", "Use a full clipboard read, not a viewport source preview")
                             require(mode != "values" or not value.get("value_omitted"), "INCOMPLETE_CLIPBOARD", "Use calculated clipboard values, not viewport previews")
                             if not value or value.get("kind") == "blank":
@@ -4013,6 +4162,7 @@ class Workbook(CellReader):
                         geometry.apply_new_merges(self, sheet, new_merges)
                 elif kind == "fill":
                     r1, c1, r2, c2 = rectangle(request)
+                    fixed_arrays.check_target(self.fixed_arrays, sheet, r1, c1, r2, c2)
                     source = self.raw(sheet, r1, c1)
                     mode = request.get("mode", "copy")
                     require(mode in ("copy", "series", "down", "right"), "INVALID_ARGUMENT", "Fill mode must be copy, series, down or right")
@@ -4127,6 +4277,7 @@ class Workbook(CellReader):
                     has_att = attachments.has_sheet_attachments(self.db, sheet)
                     rt_cleared = 0
                     for match in matches:
+                        fixed_arrays.check_target(self.fixed_arrays, sheet, match["row"], match["col"], match["row"], match["col"])
                         item = self.raw(sheet, match["row"], match["col"])
                         source = match["text"] if request.get("field") == "display" else item["source"]
                         source_bytes = len(source.encode())+source.count(needle)*(replacement_bytes-needle_bytes)
@@ -4157,6 +4308,7 @@ class Workbook(CellReader):
                     require(bool(stack), "NO_HISTORY", f"Nothing to {kind}")
                     entries=list(stack[-1][1].items())
                     att_touched_sheets=set()
+                    name_rewrites = []
                     for key, (before, after) in (reversed(entries) if kind=='undo' else entries):
                         wanted, current = (before, after) if kind == "undo" else (after, before)
                         if key[0]=='table':
@@ -4181,6 +4333,9 @@ class Workbook(CellReader):
                             if ns == cf.NAMESPACE:
                                 cf.store(self, sid, wanted["rules"] if wanted else [])
                                 continue
+                            if ns == fixed_arrays.NAMESPACE:
+                                fixed_arrays.store(self, sid, wanted["ranges"] if wanted else [])
+                                continue
                             geometry.store_object(self,ns,sid,ident,wanted,require_v10=need_v10,require_v11=need_v11,require_v12=need_v12,require_v13=need_v13,require_v15=need_v15)
                             if ns==geometry.SHEET_PROPS_NAMESPACE:
                                 geometry.validate_visible_sheets(self.db,code='LAST_VISIBLE_SHEET',status=400)
@@ -4193,6 +4348,9 @@ class Workbook(CellReader):
                         elif key[0]=='dh_relational':
                             _,rkind,ident=key
                             require(relational.stored(self.db,rkind,ident)==current,'HISTORY_CONFLICT','Undo metadata changed',409)
+                            if rkind == "name" and current is not None and wanted is not None:
+                                name_rewrites.append((current, wanted))
+                                continue
                             if wanted is None:
                                 self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
                             else:
@@ -4206,7 +4364,10 @@ class Workbook(CellReader):
                                 att_touched_sheets.add(sid)
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
-                            self.put(*key, wanted)
+                            self.put(*key, wanted, maintain_arrays=True)
+                    if name_rewrites:
+                        from .names import apply_rewrites
+                        apply_rewrites(self, name_rewrites)
                     for att_sid in att_touched_sheets:
                         attachments.check_bounds(self.db, att_sid)
                 elif kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"):
@@ -4239,6 +4400,13 @@ class Workbook(CellReader):
                     reference_report = self.delete_sheet(target)
                 else:
                     raise EngineError("UNSUPPORTED_OPERATION", f"Operation is not available: {kind}")
+                # Inspect the final positions, including copied and bulk-shifted
+                # anchors, before exposing any transformed records to after hooks.
+                if sheet_structural or table_structural or kind == "move":
+                    for area in self.fixed_arrays:
+                        anchor = self.raw(*area.anchor)
+                        require(anchor and anchor["kind"] in ("auto", "formula"), "REFERENCE_TRANSFORM_UNAVAILABLE",
+                                "Cannot maintain a fixed array formula through this change", 409)
                 # Records produced only by a structural rewrite are not cell-change events for bindings.
                 self.structural_records={key:self.pending[key]['after'] for key,quiet in self.structural_marks.items() if quiet and key in self.pending}
                 if large:
@@ -4270,6 +4438,11 @@ class Workbook(CellReader):
                 if large:
                     changed_cells = structural_edit.finish()
                     large_structure_progress("committing")
+                if self.fixed_arrays or self._tx_fixed_arrays is not None:
+                    with sql_deadline(self.db, self.deadline, cancel_event=self.cancel_event):
+                        actual = fixed_arrays.validate_workbook(self.db, self.deadline)
+                        require(actual == self.fixed_arrays, "FIXED_ARRAY_CONFLICT",
+                                "Fixed array ownership changed outside the operation", 409)
                 self.changes = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1] or key in self.table_schema_keys}
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
@@ -4333,6 +4506,10 @@ class Workbook(CellReader):
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":sum(key[0]=='table' for key in self.changes),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
+                if kind in ("edit", "undo", "redo"):
+                    changed_attachments = sum(key[0] == "dh_attachment" for key in self.changes)
+                    if changed_attachments:
+                        result["changed_attachments"] = changed_attachments
                 result.update(reference_report)
                 if self.binding_notices:result["binding_notices"]=self.binding_notices
                 self.db.execute("INSERT INTO operations VALUES(?,?,?)", (operation, fingerprint, encoded(result)))
@@ -4346,16 +4523,18 @@ class Workbook(CellReader):
                 if structural or self._catalog_changed or self.bulk_loaded:
                     self._names_cache = None
                     self._tables_cache = None
-                if structural or self._catalog_changed or self.bulk_loaded:
+                    self._fixed_arrays = None
                     self._spill_candidates = {}
                     self._spill_candidates_loaded = False
                 elif self._spill_candidates_loaded:
+                    fixed_anchors = {area.anchor for area in self.fixed_arrays}
                     for key, (_before, after) in self.changes.items():
                         if key[0] in _NON_CELL_CHANGE_KEYS:
                             continue
                         sheet_id, r, c = key
                         sheet_map = self._spill_candidates.get(sheet_id)
-                        if _is_spill_candidate_item(after, spill_names=commit_spill_names, has_tables=commit_has_tables):
+                        if (_is_spill_candidate_item(after, spill_names=commit_spill_names, has_tables=commit_has_tables)
+                                or key in fixed_anchors):
                             if sheet_map is None:
                                 sheet_map = {}
                                 self._spill_candidates[sheet_id] = sheet_map
@@ -4443,7 +4622,6 @@ class Workbook(CellReader):
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
                     (self.undo if self.undo else self.redo).pop(0)
-                if on_commit is not None:on_commit()
                 return result
             except Exception as error:
                 if not in_transaction:
@@ -4518,7 +4696,15 @@ class Workbook(CellReader):
             finally:
                 self._tx_structural = False
                 self._in_mutation = False
-                if import_plan is not None and import_plan["stage"] is not None:import_plan["stage"].close()
+                self._tx_fixed_arrays = None
+                if not in_transaction and on_commit is not None:
+                    try: on_commit()
+                    except Exception:
+                        logging.getLogger(__name__).exception("Service notification failed after committing %s", operation)
+                if import_plan is not None and import_plan["stage"] is not None:
+                    try: import_plan["stage"].close()
+                    except (OSError, sqlite3.Error):
+                        logging.getLogger(__name__).exception("Could not close import stage for %s", operation)
 
     @staticmethod
     def history_cost(label,changes):
@@ -4528,11 +4714,12 @@ class Workbook(CellReader):
     def move_cells(self, sheet, rectangle, dest_row, dest_col):
         r1,c1,r2,c2=rectangle;dr,dc=dest_row-r1,dest_col-c1
         if dr==0 and dc==0:return {}
-        from . import geometry
+        from . import geometry, fixed_arrays
         moving_merges,staying_merges=geometry.check_move_merges(self.db,sheet,rectangle,dest_row,dest_col)
+        fixed_arrays.move(self, sheet, rectangle, dr, dc)
         sources={};source_bytes=0;formulas={};scan_bytes=0;marked=[]
         target_name=self.db.execute("SELECT name FROM sheets WHERE id=?",(sheet,)).fetchone()[0]
-        sheet_order=[name for (name,) in self.db.execute("SELECT name FROM sheets ORDER BY position,id")]
+        sheet_order = self.sheet_order()
         with sql_deadline(self.db,self.deadline):
             for row in range(r1,r2+1):
                 for col in range(c1,c2+1):
@@ -4562,9 +4749,11 @@ class Workbook(CellReader):
                     item={"source":transformed,"kind":kind,"style":json.loads(style)};typed(item)
                     if moving:sources[row,col]=item
                     else:formulas[identity,row,col]=item
-            for row,col in sources:self.put(sheet,row,col,None)
-            for (row,col),item in sources.items():self.put(sheet,row+dr,col+dc,item)
-            for key,item in formulas.items():self.put(*key,item)
+            from .names import move_targets
+            move_targets(self, sheet, target_name, sheet_order, rectangle, dr, dc)
+            for row,col in sources:self.put(sheet,row,col,None,maintain_arrays=True)
+            for (row,col),item in sources.items():self.put(sheet,row+dr,col+dc,item,maintain_arrays=True)
+            for key,item in formulas.items():self.put(*key,item,maintain_arrays=True)
             from . import attachments
             if attachments.has_sheet_attachments(self.db, sheet):
                 src_atts = attachments.cell_attachments_in(self.db, sheet, range(r1, r2 + 1), c1, c2, self.deadline)
@@ -4588,6 +4777,9 @@ class Workbook(CellReader):
             validations.move_range(self, sheet, rectangle, dest_row, dest_col)
             from . import conditional_formats as cf
             cf.move(self, sheet, rectangle, dest_row, dest_col)
+            from . import sheet_tables
+            sheet_tables.transform_column_references(self, sheet, lambda src, local, target, order:
+                (move_references(src, local, target, rectangle, dr, dc, target_id=sheet, sheet_order=order), 0))
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):
@@ -4694,8 +4886,9 @@ class Workbook(CellReader):
                     formulas.append(((sheet,row,col),item))
             for key, item in formulas:
                 self.structural_put(key,item)
-            from . import attachments, names as names_mod, validations
+            from . import attachments, names as names_mod, sheet_tables, validations
             names_mod.rename_sheet(self, target, old_name, new_name)
+            sheet_tables.rename_sheet(self, target, new_name)
             attachments.rewrite_location_rename(self, old_name, new_name)
             validations.rename_sheet(self, target, old_name, new_name)
             from . import conditional_formats as cf
@@ -4706,14 +4899,15 @@ class Workbook(CellReader):
         """Bounded whole-row/column changes, including references on other sheets."""
         target = self.sheet(request.get("sheet", "Sheet1"))
         target_name = self.db.execute("SELECT name FROM sheets WHERE id=?", (target,)).fetchone()[0]
-        sheet_order = [name for (name,) in self.db.execute("SELECT name FROM sheets ORDER BY position,id")]
+        sheet_order = self.sheet_order()
         axis = "row" if request["action"].startswith("rows_") else "col"
         maximum = MAX_ROWS if axis == "row" else MAX_COLS
         start = integer(request.get("start"), 1, maximum, "start")
         count = integer(request.get("count", 1), 1, maximum-start+1, "count")
         delete = request["action"].endswith("_delete")
         end = start+count-1
-        from . import attachments, geometry, sheet_tables, validations
+        from . import attachments, fixed_arrays, geometry, sheet_tables, validations
+        fixed_arrays.shifted_ranges(self.fixed_arrays, target, axis, start, count, delete)
         geometry.preflight_axis_structure(self.db, target, axis, start, count, delete)
         sheet_tables.preflight_axis_structure(self.db, target, axis, start, count, delete)
         attachments.preflight_axis_structure(self.db, target, axis, start, count, delete)
@@ -4791,6 +4985,22 @@ class Workbook(CellReader):
         # Check in Python before addition: SQLite promotes integer overflow to REAL.
         return position+1
 
+    def _list_value(self, sheet, row, col, calc):
+        # A stored error is sortable data. A failed calculation blocks a list.
+        raw = self.raw(sheet, row, col)
+        if raw is not None:
+            # Direct SQLite edits can leave an error literal as automatic input.
+            source = raw["source"]
+            if raw["kind"] == "error" or (raw["kind"] == "auto" and isinstance(source, str)
+                                           and source.startswith("#")):
+                item = typed(raw)
+                if item["kind"] == "error":
+                    return _LiteralError(item["source"])
+        try:
+            return calc.cell(sheet, row, col)
+        except FormulaError as error:
+            raise EngineError("CALCULATION_ERROR", f"List evaluation blocked: {error}") from error
+
     def _list_rows(self, sheet, args, calc, deadline):
         r1, c1, r2, c2 = rectangle(args)
         criteria, keys = args.get("filters", []), args.get("sort", [])
@@ -4818,12 +5028,10 @@ class Workbook(CellReader):
         def value(row, col):
             nonlocal cache_bytes
             if (row, col) not in cache:
-                raw_cell = self.raw(sheet, row, col)
-                if raw_cell is not None and raw_cell.get("kind") == "error":
-                    scalar = _LiteralError(raw_cell["source"].upper())
+                scalar = self._list_value(sheet, row, col, calc)
+                if isinstance(scalar, _LiteralError):
                     cache_bytes += len(scalar.code.encode()) + 16
                 else:
-                    scalar = calc.cell(sheet, row, col)
                     cache_bytes += len(encoded(scalar).encode())
                 require(cache_bytes<=4*1024*1024,"READ_LIMIT","List criteria values exceed 4 MiB")
                 cache[row, col] = scalar
@@ -4856,25 +5064,15 @@ class Workbook(CellReader):
             if all(accepts(row, criterion) for criterion in criteria):
                 rows.append(row)
 
-        def sort_value(value):
-            if isinstance(value, Temporal):
-                return 2, temporal_key(value)
-            if isinstance(value, _LiteralError):
-                return 5, value.code
-            rank = 6 if value is None else 1 if type(value) in (int, float) else 3 if isinstance(value, str) else 4
-            return rank, "" if value is None else value
+        # Stable passes keep source order for ties, even for descending keys.
+        # Evaluate every requested key on each matching row, as a read job does.
+        for key in reversed(keys):
+            def row_key(row):
+                require(time.monotonic() <= deadline, "TIMEOUT", "List evaluation exceeded its time budget")
+                return list_sort_key(value(row, key["col"]))
 
-        def compare(left, right):
-            require(time.monotonic()<=deadline,"TIMEOUT","List evaluation exceeded its time budget")
-            for key in keys:
-                a, b = sort_value(value(left, key["col"])), sort_value(value(right, key["col"]))
-                comparison = (a > b) - (a < b)
-                if comparison:
-                    return -comparison if key.get("descending") else comparison
-            return left-right
-
-        if keys:
-            rows.sort(key=cmp_to_key(compare))
+            rows.sort(key=row_key, reverse=key.get("descending", False))
+            require(time.monotonic() <= deadline, "TIMEOUT", "List evaluation exceeded its time budget")
         count = len(rows)
         if args.get("header"):
             rows.insert(0, r1)
@@ -5164,16 +5362,19 @@ class Workbook(CellReader):
     def snapshot(self, path, *, cancel_event=None):
         with self.lock:
             deadline = time.monotonic()+SNAPSHOT_SECONDS
+            def progress(*_):
+                require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
+                require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; preserve any destination for inspection")
+
             self.verify_file()
-            destination = Path(path).expanduser().resolve()
+            destination = native_path(path, create=True)
             require(destination != self.path, "SAME_FILE", "Choose a different path")
+            progress()
             identity = _reserve_destination(destination)
             target = sqlite3.connect(destination.as_uri()+"?mode=rw",uri=True)
             try:
                 _verify_destination(destination,identity)
-                def progress(*_):
-                    require(cancel_event is None or not cancel_event.is_set(),"CANCELLED","Snapshot cancelled",409)
-                    require(time.monotonic()<=deadline,"TIMEOUT","Snapshot exceeded its time budget; the destination is preserved for inspection")
+                progress()
                 self.db.backup(target,pages=256,progress=progress,sleep=0.01)
                 _verify_destination(destination,identity)
                 with sql_deadline(target,deadline,cancel_event=cancel_event):
@@ -5183,6 +5384,7 @@ class Workbook(CellReader):
                 _verify_destination(destination,identity)
             finally:
                 target.close()
+            progress()
             return {"path": str(destination), "outcome": "committed"}
 
     def csv_export(self, sheet, args, *, cancel_event=None):
@@ -5218,11 +5420,10 @@ class Workbook(CellReader):
                         output_bytes += len(encoded(text).encode())-2  # Exclude each string's enclosing quotes.
                         require(output_bytes <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
                         output.write(text)
-                    result["csv"] = output.getvalue()
+                    result.update(csv_snapshot(output.getvalue(), temporal_entries, r2-r1+1, c2-c1+1))
                     from .interchange import native_only_report
                     result["report"].extend(native_only_report(self.native_catalog()))
                     if temporal_entries:
-                        result["temporal_schema"]=temporal_schema(result["csv"],temporal_entries)
                         result["report"].append("ISO date/time values require the companion temporal_schema to restore native kinds automatically; CSV alone is untyped.")
                     require(len(encoded(result).encode()) <= 4*1024*1024, "LIMIT", "CSV response exceeds 4 MiB; export a smaller selection")
                     return result

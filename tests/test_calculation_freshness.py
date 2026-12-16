@@ -478,7 +478,7 @@ class RefreshVerificationTests(unittest.TestCase):
 
 
 class CalculationVersionTests(unittest.TestCase):
-    RECORDED_VERSION = 10
+    RECORDED_VERSION = 11
     RECORDED_FUNCTION_SHA256 = "189c310fdee67b9c69653aed6149c43b0aea64d0cfcbdadcb730c76eb42b449e"
 
     def setUp(self):
@@ -499,6 +499,25 @@ class CalculationVersionTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE dh_calc_meta SET calculation_version=? WHERE singleton=1", (stored_version,))
         return sheet, expected_digest
+
+    def test_version_ten_filter_error_is_recomputed_without_a_user_edit(self):
+        with closing(Workbook(self.path, create=True)) as book:
+            sheet = book.sheet("Sheet1")
+            mutate(book, action="edit", cells=[
+                dict(row=1, col=1, source="2"), dict(row=2, col=1, source="5"),
+                dict(row=1, col=2, source="=SUM(FILTER(A1:A2,A1:A2>3))"),
+            ])
+            revision = book.db.execute("SELECT revision FROM dh_meta").fetchone()[0]
+            with book.db:
+                ensure_digests(book.store, book.db, [(sheet, 0)])
+                book.store.write([((sheet, 1, 2), FormulaError("#VALUE!"), ((sheet, 1, 1, 2, 1),))])
+                book.db.execute("UPDATE dh_calc_meta SET calculation_version=10")
+        with closing(Workbook(self.path)) as book:
+            self.assertEqual(book.db.execute("SELECT revision FROM dh_meta").fetchone()[0], revision)
+            self.assertEqual(book.store.result((sheet, 1, 2)), (False, None))
+            result, = book.read("Sheet1", dict(r1=1, r2=1, c1=2, c2=2))["cells"]
+            self.assertEqual(result["value"], 5)
+            self.assertEqual(book.store.calculation_version(), CALCULATION_VERSION)
 
     def test_older_version_clears_results_and_keeps_digests(self):
         sheet, expected_digest = self._seed_with_version(0)

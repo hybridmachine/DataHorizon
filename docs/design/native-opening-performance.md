@@ -41,3 +41,23 @@ OS cache state is uncontrolled and fingerprint/copy passes warm caches.
 Local measurements and qualification are recorded beside the batch ledger.
 Memory mapping was evaluated and was not adopted: it did not reliably resolve
 the boundary, and changing storage failure behavior was unnecessary for this fix.
+
+## December 15, 2026 recheck
+
+The benchmark previously buffered the entire optimized file in Python to
+create its digest fixture. It now uses a file copy, checks every expected
+64-row block digest and fingerprints table names, columns and rows in
+primary-key order, including binary calculation metadata. The earlier
+fingerprint covered only four tables. Existing disposable inputs must
+have stable primary keys and the benchmark's contiguous text shape.
+The comparison covers stored table content. It does not compare schema
+constraints, indexes or triggers. The checks run even under optimized
+Python. Both tests in `test_opening_benchmark.py` passed with `python3.14 -O`.
+
+Run `python3.14 tests/opening_benchmark.py --rows 270000 --samples 5 --output docs/design/evidence/native-opening-bounded.json`.
+On the [reference Mac](evidence/native-opening-bounded.json), all 15
+opens succeeded and all 4,219 digest blocks were present. Median times
+including the last-cell check were 1.880 s with 4-KiB pages, 0.992 s
+with 8-KiB pages and 0.978 s on the writable 8-KiB copy with digests.
+The largest file was 1,263,976,448 bytes. Peak driver RSS was 55.92 MiB.
+Fresh connections used warm or uncontrolled OS caches.

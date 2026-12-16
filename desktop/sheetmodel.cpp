@@ -106,6 +106,33 @@ QJsonObject SheetModel::cell(const QModelIndex &index) const {
     return item;
 }
 
+QRect SheetModel::fixedArray(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const auto *tile = m_cache.object(tileKey(index.row()/32, index.column()/16));
+    if (!tile || tile->fixedArrays.isEmpty()) return {};
+    const QPoint point(index.column()+1, sourceRow(index.row())+1);
+    for (const QRect &bounds : tile->fixedArrays)
+        if (bounds.contains(point)) return bounds;
+    return {};
+}
+
+QString SheetModel::fixedArrayAddress(const QRect &bounds) {
+    if (!bounds.isValid()) return {};
+    const auto first = columnName(bounds.left()) + QString::number(bounds.top());
+    if (bounds.size() == QSize(1,1)) return first;
+    return first + ":" + columnName(bounds.right()) + QString::number(bounds.bottom());
+}
+
+static QString arrayDescription(const SheetModel *model, const QModelIndex &index) {
+    const auto bounds = model->fixedArray(index);
+    if (!bounds.isValid()) return {};
+    const auto range = SheetModel::fixedArrayAddress(bounds);
+    if (bounds.topLeft() == QPoint(index.column()+1, model->sourceRow(index.row())+1))
+        return QObject::tr("Fixed array %1. Formula anchor. Use Edit → Select fixed array to change the formula.").arg(range);
+    return QObject::tr("Fixed array %1. Result from %2. Edit the whole array.")
+        .arg(range, SheetModel::columnName(bounds.left()) + QString::number(bounds.top()));
+}
+
 QJsonObject SheetModel::effectiveStyle(const QModelIndex &index) const {
     if (!index.isValid()) return {};
     const int row = index.row();
@@ -167,6 +194,8 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         return item.value("source").toString();
     case Qt::ToolTipRole: {
         QStringList parts;
+        const auto owner = arrayDescription(this, index);
+        if (!owner.isEmpty()) parts.append(owner);
         const auto description=conditionalDescription(item);
         if(!description.isEmpty()) parts.append(description);
         const bool specialNotice = (item["kind"]=="unmaintained" || item["kind"]=="error"
@@ -243,6 +272,8 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
             const auto display=item["display"].toString();
             base = tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());
         }
+        const auto owner = arrayDescription(this, index);
+        if (!owner.isEmpty()) base += ". " + owner;
         const QJsonObject hl = item.value(QStringLiteral("hyperlink")).toObject();
         if (item.contains(QStringLiteral("hyperlink")) && !hl.isEmpty()) {
             const QString hlTip = hl.value(QStringLiteral("tooltip")).toString();
@@ -310,7 +341,7 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
 Qt::ItemFlags SheetModel::flags(const QModelIndex &index) const {
     if (!index.isValid()) return Qt::NoItemFlags;
     auto result = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
-    if (!m_readonly && !m_busy && sourceReady(index)) result |= Qt::ItemIsEditable;
+    if (!m_readonly && !m_busy && sourceReady(index) && !fixedArray(index).isValid()) result |= Qt::ItemIsEditable;
     return result;
 }
 
@@ -475,6 +506,14 @@ void SheetModel::fetch(int tileRow, int tileCol, bool isRefresh) const {
             const quint64 previousCalcGeneration = self->m_cache.contains(key) ? self->m_cache.object(key)->calcGeneration : 0;
             auto *tile = new Tile;
             tile->calcGeneration = result.value("calculation_generation").toVariant().toULongLong();
+            for (const auto &value : result.value("fixed_arrays").toArray()) {
+                const auto box = value.toArray();
+                if (box.size() != 4) continue;
+                const QRect bounds(QPoint(box[1].toInt(), box[0].toInt()), QPoint(box[3].toInt(), box[2].toInt()));
+                if (bounds.isValid() && bounds.left() >= 1 && bounds.top() >= 1
+                    && bounds.right() <= 16384 && bounds.bottom() <= 1048576)
+                    tile->fixedArrays.append(bounds);
+            }
             if (result.contains(QStringLiteral("sheet_styles"))) {
                 tile->tileStyles.loadFromJson(result.value(QStringLiteral("sheet_styles")).toObject());
             }

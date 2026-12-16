@@ -101,7 +101,14 @@ per-cell source coordinates so relative formulas translate from their original
 positions, including paste into an ordinary sheet. XLSX/ODS projection export
 rewrites included referents into compressed coordinates and rejects excluded or
 reordered range referents instead of changing their meaning; values export is the
-explicit fallback. Native IDs remain in the native workbook. Data → Work with
+explicit fallback. This check also covers LAMBDA bodies and arguments,
+unions and intersections. Record formula export rejects INDIRECT and OFFSET
+because a string or displacement can select another record after projection.
+Locally bound names are distinguished from built-ins. A projected dynamic
+spill must include the anchor and every child at its original offset, since
+formula writers omit calculated children. An intact block can move together.
+Individual writer syntax restrictions still apply. Native IDs remain in
+the native workbook. Data → Work with
 declared records provides reviewed operations, copy, fill, export and reconciliation.
 
 Task 8 adds deterministic invariant/en_US/de_DE/fr_FR conversion profiles,
@@ -138,8 +145,15 @@ Older clients reject v2 journals; downgrade does not reinterpret them as v1.
 They are tied to workbook/file identity, survive reopen and are excluded from native
 copies/interchange; native operation receipts remain authoritative. Release explicitly
 deletes staging/snapshots, retaining native receipts. Read jobs snapshot to disk,
-stream up to 100,000 source cells/256 columns, spool at most 64 MiB and page at most
-256 results; list sorting covers the full declared scope. Read evaluation uses one
+stream up to 100,000 source cells/256 columns and page at most 256 results.
+The 64 MiB logical spool budget covers UTF-8 result JSON and hidden sort
+fields (one rank byte plus UTF-8 text or eight numeric bytes per key).
+SQLite pages and indexes take additional space. Jobs apply the same
+[type order](compatibility-v0.md) and merge restrictions as ordinary lists
+across the full scope before paging. A header stays out of job result
+pages. A failed sort or filter withholds all pages. A formula failure in
+an evaluated criterion returns `CALCULATION_ERROR` for lists, read jobs
+and declared record reads, copies and exports. Read evaluation uses one
 recorded UTC clock, bounded calculators and a 60-second execution deadline; staging
 and batched execution have 300-second budgets with ordinary five-second commits.
 Changed inputs withhold frozen read results. These are bounded explicit jobs, not
@@ -171,9 +185,18 @@ available width, verified visually and through the final native flows.
 cache reuse/invalidation, 100,000 globally sorted rows across every result page,
 background calculations and cancellation/resume without duplicate batch commits.
 Fresh-process/warm viewport measurements use `tests/cache_rss_benchmark.py`. A larger
-270,000-long-text-row fixture hit the five-second native-opening budget twice on this
-host, including a serial rerun; that case is an observed limit, not qualified support.
-No opening/operation deadlines were relaxed to qualify it. Windows/Linux, physical
+270,000-long-text-row fixture hit the five-second native-opening budget twice
+in November. The [December 15 recheck](evidence/m5-list-large-open.json)
+completed 20 fresh opens and 20 warm reads with uncontrolled OS caches.
+No opening or operation deadlines were relaxed.
+
+The [current job benchmark](evidence/m5-stored-results-qualification.json)
+measures stored results, replacing counters from the retired dependency
+cache. A cached read must match the fresh one without advancing the
+store generation. Editing A1 must make only B1 pending. The benchmark
+also checks each precedent, every sorted source row, the committed
+prefix and native receipt IDs across cancellation, and all 20,000 edited
+values after resume. Windows/Linux, physical
 input, full screen readers, clean-machine runtime, signing/notarization and distribution
 license gates remain open. Source fingerprints and exact outcomes are in the ledger.
 

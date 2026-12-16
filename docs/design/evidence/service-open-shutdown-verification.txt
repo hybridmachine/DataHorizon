@@ -1,0 +1,116 @@
+DataHorizon · Closing a service during workbook open · December 15, 2026
+
+Local macOS 26.6.2 arm64. PYTHONPATH=service:tests and
+NO_PROXY=127.0.0.1,localhost. The tests use a temporary workbook with
+a verified formula and communicate with a loopback HTTP service.
+
+  python3.14 -m unittest test_service_open_lifecycle
+
+Before the change the test holding a read-only open after worker
+startup failed in 0.038 s. Server close returned before that request
+could release the worker, private store and database connection.
+The HTTP request thread was a daemon and its workbook was absent
+from the registry snapshot.
+
+After the change the reproducer passed in 0.197 s. The shutdown path
+waits on the existing condition for admitted open reservations. The
+rejected request closes any private engine before returning its slot.
+An already published engine remains owned by the normal close path.
+
+Three tests passed under Python 3.14.10 and SQLite 3.54.1 in 0.266 s.
+They covered failure while preparing the index followed by successful
+retry, shutdown during metadata loading before worker startup, and
+shutdown during worker startup. Both shutdown requests returned 503
+SERVICE_STOPPING while connected. The late worker had exited, the
+temporary calculation directory was gone, the SQLite connection was
+closed and no handle or open slot remained.
+
+  python3.12 -m unittest test_service_open_lifecycle test_opening_benchmark test_calculation_index test_cache_measurements.CacheMeasurementTests.test_multiple_open_workbooks_have_independent_process_peaks_by_mode test_calculation_worker.CalculationWorkerTests.test_page_boundaries_include_stored_inputs_and_skip_cached_formulas test_calculation_worker.CalculationWorkerTests.test_page_seek_and_filter_share_one_snapshot_during_a_direct_write test_calculation_worker.CalculationWorkerTests.test_clean_page_run_yields_and_obeys_priority_before_next_page
+
+All 19 selected checks passed in 0.690 s under Python 3.12.16 and
+SQLite 3.55.0. These runs do not establish Python 3.11, physical
+power-loss behavior, an upper bound on filesystem waits or a
+cross-platform shutdown guarantee.
+
+QT_QPA_PLATFORM=offscreen DATAHORIZON_VIEW_STATE=/private/tmp/dh-overnight-life-20261215-0213.ini NO_PROXY=127.0.0.1,localhost ./build/desktop_tests -silent ownedJobCloseRetainsCommittedBatchesAndReleasesHandle closingActiveJobCancelsThenReleases openingWorkbookRequiresExplicitDiscardOfAnActiveCellDraft attachedHandleReleaseKeepsInteractionLocked failedAttachedHandleCleanupStillCloses releasedHandleCompletionCannotCloseANewerWorkbook ownedServiceIgnoresAmbientPythonModules failedStartupCanClose
+
+All 17 Qt checks passed in 12.195 s after the shutdown fix. These
+cover owned services, attached handle release, active jobs, editor
+drafts and startup failures using offscreen Qt.
+
+Open response failure
+
+The earlier HTTP writer silently consumed a failed reply after the
+handle had been published. With a broken pipe on a second open and
+a timeout on a create response, both new handles remained registered.
+Both regressions failed on the prior code. The revised writer reports
+delivery failure to the handler, which closes only the new handle
+through the existing service close operation. The other lease still
+works and the created file can be reopened in read-only mode.
+
+The six lifecycle cases passed in 0.412 s on Python 3.14. A simulated
+connection reset on an edit left the SDK with an unknown outcome,
+followed by a committed receipt and a recalculated dependent value
+of 24. These are injected failures on real loopback requests. A later
+disconnect after a successful send is outside this remedy.
+
+The same six cases passed in 0.398 s on Python 3.12.16.
+
+python3.14 -m unittest test_service_open_lifecycle \
+    test_service.ServiceTests.test_concurrent_opens_of_one_path_share_a_single_engine \
+    test_service.ServiceTests.test_concurrent_opens_reserve_engine_capacity_before_slow_construction \
+    test_service.ServiceTests.test_failed_open_does_not_publish_a_handle_or_leak_an_engine \
+    test_service.ServiceTests.test_open_rejects_non_json_metadata_before_publishing_a_handle \
+    test_service.ServiceTests.test_slow_workbook_open_and_close_do_not_block_unrelated_reads \
+    test_calculation_api.CalculationApiContractTests.test_close_cancels_inflight_calculation_wait_immediately \
+    test_staging_shutdown \
+    test_large_structure_service.LargeStructureServiceTests.test_orderly_shutdown_cancels_and_joins_an_active_writer \
+    test_http_limits
+
+All 28 checks passed in 3.159 s on the updated service. This rerun
+covers the two lifecycle changes separately from the broader suite
+that was already running before these changes. It includes concurrent
+open capacity and shared engines, cancellation during reads and writes,
+HTTP admission, staging cleanup and service interruption.
+
+December 15, 2026 · M6 inspections and native copies
+
+The original in-process probe is recorded in staging-sort-verification.txt.
+Two new HTTP lifecycle regressions failed on 6ef36f6. Shutdown returned
+with a reader still open and a same-path waiter queued. Dispatch also
+accepted a new inspection after close. Two more cases showed that an
+already-cancelled snapshot created its target and an HTTP copy paused
+during validation reported success after shutdown started.
+
+The service now accounts for inspection requests separately from handles.
+An active scan and a same-path waiter both return HTTP 503 SERVICE_STOPPING.
+Only one reader opens in this test. Shutdown waits for that connection and
+the path lock to be released. An injected failure allows a later inspection
+to succeed. Cancellation between cells stops before the second input and
+restores the SQLite record limit and transaction state. The snapshot tests
+check that cancellation before reservation creates nothing and cancellation
+after backup leaves a destination for inspection, with copy_outcome=incomplete.
+Blocking OS calls can still delay shutdown. The test waits for resource
+cleanup, not delivery of the final HTTP response.
+
+Local macOS arm64, PYTHONPATH=service:tests, NO_PROXY=127.0.0.1,localhost
+Python 3.14.10, 231 passed in 24.935 seconds.
+python3.14 -m unittest test_service_open_lifecycle test_recovery test_failure_recovery_clients test_service test_operation_jobs test_calculation_jobs test_calculation_consumers test_fixed_array_catalog test_error_literals test_data_validation test_conditional_formats test_cell_attachments test_formula_reach_interchange test_number_format_engine
+
+A ResourceWarning during this run was traced with -X tracemalloc=6
+and -W always::ResourceWarning. All 146 tracing checks passed, but
+three sqlite3.connect calls in test_number_format_engine.py used only
+the transaction context manager. Explicit closing fixed those fixtures.
+The repeat on test_number_format_engine test_service_open_lifecycle
+test_recovery passed 38 tests in 5.810 seconds with no warnings. Five
+repetitions of test_service_open_lifecycle passed 45 tests in 3.523 s.
+
+Python 3.12.16, 43 passed in 3.704 seconds.
+python3.12 -W error::UserWarning -m unittest test_service_open_lifecycle test_recovery test_failure_recovery_clients test_number_format_engine
+
+Qt offscreen, scales 1 and 2, eight passes at each scale including setup
+and teardown. Used a temporary view-state file.
+build/desktop_tests nativeInspectionPreservesTheOpenWorkbookAndEditorDraft \
+  backgroundCalculationReportsSnapshotWithoutEdits \
+  cancellingABackgroundCalculationBeforeItIsAdmittedShowsNoSnapshot \
+  exportWriterRejectsNativeAliasesAndInvalidSnapshots windowsRecoveryPathsAreRecognized

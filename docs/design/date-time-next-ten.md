@@ -92,8 +92,9 @@ mixtures fail explicitly. Text conversion/concatenation uses ISO; numeric
 aggregates do not implicitly include native temporal values. Exact lookups and
 conditional equality distinguish temporal values from Text and numeric serials.
 
-List sorting groups blank, numbers, temporal values (calendar then clocks), Text,
-then Booleans, with chronological ordering and stable source rows. Filters use
+Ascending list sorting groups numbers, temporal values (calendar then clocks),
+Text, Booleans, stored errors, then blanks and NULL. Dates compare at midnight.
+Rows tied on all keys retain source order in either direction. Filters use
 an explicit `value_kind` (`date`, `time`, `datetime`) and ISO `value`; omitted
 kind preserves existing scalar behavior. Date and datetime filters compare at
 midnight. Contains is Text-only. GUI filter types and local saved definitions

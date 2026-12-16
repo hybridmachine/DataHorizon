@@ -28,8 +28,8 @@ from .styles import SheetStylesIndex, normalize_style
 from .formats import numeric_spec
 from .temporal import Temporal, from_duration, to_duration, export_temporal_styles, import_temporal
 from .conversion_report import ConversionReport
-from .formula_admission import status as formula_status
-from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_attachments, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, unmaintained_formula, validate_sheet_names, workbook_report
+from .formula_admission import array_expression, status as formula_status
+from .interchange import blocked_values, fold_name, MAX_SHEET_INDEX, MAX_SOURCE_BYTES, map_formula_functions, import_attachments, import_edits, local_formula, mode, native_only_report, node, package, read_xml, xml, preparation_scope, prepare_workbook, spreadsheet_export_scope, unmaintained_formula, validate_sheet_names
 
 O="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 T="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
@@ -460,6 +460,50 @@ class _Unusable(Exception):
         self.category,self.detail=category,detail
 
 
+MATRIX_ROWS = "number-matrix-rows-spanned"
+MATRIX_COLS = "number-matrix-columns-spanned"
+
+
+class MatrixRanges:
+    """Follow matrix spans in ODS row order without expanding repeated rows or cell runs."""
+    def __init__(self, budget):
+        self.budget = budget
+        self.ranges = []
+        self.ends = {}
+
+    def covered(self, row, col, height, width, formula):
+        if not self.ends:
+            return False
+        if width == 1:
+            first = last = self.ends.get(col, 0)
+        else:
+            ends = [self.ends.get(c, 0) for c in range(col, col+width)]
+            first, last = min(ends), max(ends)
+        if last < row:
+            return False
+        require(formula is None, "INVALID_SPREADSHEET", "Formula overlaps an ODS matrix result")
+        require(first >= row+height-1, "INVALID_SPREADSHEET",
+                "Repeated ODS content crosses a matrix boundary")
+        return True
+
+    def reserve(self, cell, row, col, count):
+        require(count == 1, "INVALID_SPREADSHEET", "Repeated ODS matrix anchors are ambiguous")
+        height = repeat(cell, MATRIX_ROWS, 1048576)
+        width = repeat(cell, MATRIX_COLS, 16384)
+        bottom, right = row+height-1, col+width-1
+        require(bottom <= 1048576 and right <= 16384, "LIMIT", "ODS matrix exceeds the native grid")
+        self.budget.reserve_fixed(height * width)
+        for c in range(col, right+1):
+            require(self.ends.get(c, 0) < row, "INVALID_SPREADSHEET", "Overlapping ODS matrices")
+            self.ends[c] = bottom
+        self.ranges.append([row, col, bottom, right])
+
+    def finish(self, geom):
+        if self.ranges:
+            from .fixed_arrays import import_bounds
+            geom["fixed_arrays"] = import_bounds(self.ranges, geom.get("merges", []))
+
+
 @dataclass
 class OdsCellContext:
     """Everything one cell conversion needs; row, col and count place the cell being converted."""
@@ -475,6 +519,8 @@ class OdsCellContext:
     count: int = 1
     defined_names: object = None
     sheet_tables: object = None
+    matrices: MatrixRanges | None = None
+    repeats: int = 1
 
 
 def _stored_value(cell,kind,formula,timezone_policy):
@@ -519,11 +565,16 @@ def convert_ods_cell(cell,*,context):
         report.add(category,"omitted",detail,sheet=sheet,cell=location,count=count)
 
     kind=cell.get(q(O,"value-type")); formula=cell.get(q(T,"formula"))
+    if (context.matrices is not None and (formula is not None or kind not in (None, "void") or cell.find(q(X,"p")) is not None)
+            and context.matrices.covered(context.row, context.col, context.repeats, count // context.repeats, formula)):
+        style = context.styles.style(cell.get(q(T,"style-name")), sheet=sheet, cell=location, count=count)
+        return dict(row=context.row, col=context.col, source="", kind="auto", style=style, replace_style=True)
     try: value,is_error=_stored_value(cell,kind,formula,context.timezone_policy); unusable=None
     except _Unusable as error: value=is_error=None; unusable=error
     cached=formula is not None and value is not None and not is_error
     noted=[]
     item=None
+    fixed=False
     if formula is not None and mode_!="values":
         names=context.sheet_names
         matrix=any("matrix" in key for key in cell.attrib)
@@ -532,9 +583,13 @@ def convert_ods_cell(cell,*,context):
         except EngineError:
             native=None
             if not matrix: problem=("formula.unsupported_syntax","")
-        if native is not None and not matrix:
+        fixed = (matrix and context.matrices is not None and native is not None
+                 and q(T, MATRIX_ROWS) in cell.attrib and q(T, MATRIX_COLS) in cell.attrib
+                 and array_expression(native) is not None)
+        if native is not None and (not matrix or fixed):
             problem=formula_status(native,names,defined_names=context.defined_names,sheet_tables=context.sheet_tables,
                                    current_sheet=sheet,current_cell=(context.row,context.col))
+            fixed = fixed and problem is None
         if problem is not None and problem[0]=="formula.unsupported_syntax":
             # An untranslated OpenFormula string is not a native formula: keep it as readable text unless a value is usable.
             if cached and mode_!="formulas": noted.append((problem[0],"converted",problem[1]))
@@ -578,6 +633,8 @@ def convert_ods_cell(cell,*,context):
             noted.append(("cell.number_out_of_range","converted",""))
     item.update(style=context.styles.style(cell.get(q(T,"style-name")),sheet=sheet,cell=location,count=count),replace_style=True)
     typed(item)
+    if fixed:
+        context.matrices.reserve(cell, context.row, context.col, count)
     for category,severity,detail in noted: report.add(category,severity,detail,sheet=sheet,cell=location,count=count)
     return {"row":context.row,"col":context.col,**item}
 
@@ -663,12 +720,15 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         context=OdsCellContext(mode=selected_mode,styles=styles,sheet_names=sheet_names,sheet=sheet_label,report=conversions,
                                timezone_policy=request.get("timezone_policy","reject"),shift=shift,
                                defined_names=vis_names,sheet_tables=table_map)
+        if import_geometry and selected_mode != "values":
+            context.matrices = MatrixRanges(merge_budget)
         def rows(parent):
             for item in parent:
                 if item.tag==q(T,"table-row"): yield item
                 elif item.tag in (q(T,"table-row-group"),q(T,"table-header-rows"),q(T,"table-rows")): yield from rows(item)
         for record in rows(sheets[selected-1]):
             row_count=repeat(record,"number-rows-repeated",1048576)
+            context.repeats = row_count
             if geom_collector is not None:
                 geom_collector.row(row,row_count,record.get(q(T,"style-name")),record.get(q(T,"visibility")),
                                    record.get(q(T,"default-cell-style-name")))
@@ -784,6 +844,8 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
         else:
             extra_feats=workbook_features.sheet_extra(sheet_label)
         geom=geom_collector.finish() if geom_collector is not None else {}
+        if context.matrices is not None:
+            context.matrices.finish(geom)
         if import_geometry:
             rules.finish(geom)
             for group in sheets[selected-1].iter(q(CALCEXT_NS,"conditional-format")):
@@ -825,7 +887,7 @@ def _ods_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=No
 
 
 MODERN_FUNCTIONS=NATIVE_TO_ODS
-WHOLE_FORMULA_LINE="OpenFormula uses canonical named sheet references and current snapshot caches; sheet-relative movement semantics are not retained. NULL becomes empty."
+WHOLE_FORMULA_LINE="OpenFormula uses named sheet references and caches current results when available. Moving a formula between sheets can change its meaning."
 TEMPORAL_EXPORT_LINE="Native dates/datetimes use ISO office:date-value; times use nonnegative sub-day office:time-value durations. Date/time formats map to invariant calendar styles; default temporal displays become ISO styles. Unsupported durations/offsets reject import. Target volatile clocks and serial-date arithmetic/type coercions can differ; choose values to freeze native results."
 MODERN_FUNCTIONS_LINE="Known modern functions use COM.MICROSOFT extension identifiers; target support is required. Choose values for other targets."
 MAX_EXPORT_STYLES=64_000
@@ -984,7 +1046,26 @@ CACHE_DETAIL="result not evaluated; written without a cached value, so the targe
 CACHE_ERROR_DETAIL="no error-free current result; written without a cached value, so the target must recalculate it"
 
 
-def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=None,caches=True,defined_names=None,sheet_tables=None,text_styles=None,flags=None):
+class MatrixWriter:
+    def __init__(self, ranges, bounds=None):
+        from .fixed_arrays import export_ranges
+        self.pending = {(r, c): (b-r+1, d-c+1) for r, c, b, d in export_ranges(ranges, bounds)}
+        self.origins = {address(r, c) for r, c in self.pending}
+
+    def stamp(self, element, cell):
+        span = self.pending.pop((cell["row"], cell["col"]), None)
+        if span is None:
+            return
+        require(q(T, "formula") in element.attrib, "FIXED_ARRAY_EXPORT",
+                "ODS cannot preserve this fixed formula. Export values or keep the native file", 409)
+        element.set(q(T, MATRIX_ROWS), str(span[0]))
+        element.set(q(T, MATRIX_COLS), str(span[1]))
+
+    def finish(self):
+        require(not self.pending, "FIXED_ARRAY_EXPORT", "Fixed array anchor missing from export", 409)
+
+
+def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=None,caches=True,defined_names=None,sheet_tables=None,text_styles=None,flags=None,matrices=None):
     """The table:table-cell element of one native cell with style `style_name`, and how many whitespace elements
     its text holds. Both ODS exporters write exactly this element.
 
@@ -1001,7 +1082,11 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
         from .ods_attachments import append_ods_annotation
         if append_ods_annotation(out,comment,report=report,sheet=sheet,cell_addr=address(cell["row"],cell["col"])):
             if flags is not None: flags["dc"]=True
-    if cell.get("kind")=="blank" or (cell.get("kind")=="spilled" and mode=="formulas"):
+    matrix_cache = caches and matrices and cell.get("spill_origin") in matrices.origins
+    if matrix_cache and cell.get("calculation") != "current":
+        report.add(CACHE_CATEGORY, "approximated", CACHE_ERROR_DETAIL, sheet=sheet, cell=address(cell["row"],cell["col"]))
+        matrix_cache = False
+    if cell.get("kind")=="blank" or (cell.get("kind")=="spilled" and mode=="formulas" and not matrix_cache):
         if hyperlink is not None:
             from .ods_attachments import build_ods_text_paragraph
             p_el,ws,used_xlink=build_ods_text_paragraph("",hyperlink=hyperlink)
@@ -1107,13 +1192,12 @@ def ods_export(snapshot,request):
     selected_mode=mode(request)
     require(selected_mode!="mixed","INVALID_ARGUMENT","mode mixed applies to import; export formulas or values")
     require(request.get("timezone_policy","reject") in ("reject","utc"),"INVALID_ARGUMENT","Choose reject or utc timestamp policy")
-    head=["One selection at original coordinates from a consistent native state. Native direct styles map to ODS; formulas translate canonically and use current snapshot values as caches.",
-          "Other sheets, code, queries, relationships, history, dimensions and view state are omitted. NULL becomes empty. Target formula/coercion compatibility can differ; retain the native workbook."]
     whole="sheets" in snapshot
     snapshots=export_temporal_styles(snapshot["sheets"] if whole else [{**snapshot,"name":"Sheet1"}])
     names=validate_sheet_names([s["name"] for s in snapshots])
     if selected_mode=="values": blocked_values(snapshots,whole)
-    if whole: head=workbook_report()+[WHOLE_FORMULA_LINE]
+    head=spreadsheet_export_scope(whole, selected_mode, WHOLE_FORMULA_LINE if whole else
+                                  "Supported cell formulas translate to OpenFormula with current results as cached values.")
     from .export_charts import fit, snapshot_charts
     from .ods_charts import chart_document
     found=ConversionReport()
@@ -1138,7 +1222,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     left_out+=oversize(built[len(kept):],conversions)
     (objects,entries,frames),written=package_charts(kept,chart_package,([],[],{}),conversions)
     left_out+=len(kept)-len(written)
-    defined_names=snapshot.get("defined_names") or [] if whole else []
+    from .name_export import export_names
+    defined_names=export_names(snapshot.get("defined_names"), names, conversions, "ods") if whole else []
     sheet_tables_map=snapshot.get("sheet_tables") or {} if whole else {}
     auto_filters_map=snapshot.get("auto_filters") or {} if whole else {}
     table_admission_map={fold_name(t["name"]):{**t,"sheet":sname} for sname,tbls in sheet_tables_map.items() for t in tbls} if whole else None
@@ -1167,6 +1252,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
     if len(defs):
         spreadsheet.append(defs)
     for sheet,geom in zip(snapshots,geometries):
+        matrices = MatrixWriter(sheet.get("fixed_arrays", ()) if selected_mode == "formulas" else (),
+                                None if whole else sheet.get("range"))
         layout = layouts[sheet["name"]]
         def row_attrs(h, hidden, count, style):
             return ods_row_attrs(layout_styles, h, hidden, count, row_style=style, cell_styles=style_table, report=conversions)
@@ -1186,7 +1273,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         for row,col,frame in frames.get(sheet["name"],()): placed.setdefault((row,col),[]).append(frame)
         stored_by_row={}
         for cell in sheet["cells"]:
-            if selected_mode=="formulas" and cell.get("kind")=="spilled" and "hyperlink" not in cell and "comment" not in cell: continue
+            if (selected_mode=="formulas" and cell.get("kind")=="spilled" and cell.get("spill_origin") not in matrices.origins
+                    and not cell.get("style") and "hyperlink" not in cell and "comment" not in cell):
+                continue
             stored_by_row.setdefault(cell["row"],{})[cell["col"]]=cell
         placed_by_row={}
         for (row,col),frs in placed.items():
@@ -1225,7 +1314,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                     if cell is None: out=ET.Element(q(T,"table-cell"))
                     else:
                         raw_style=cell.get("style",{})
-                        if (cell.get("kind")=="blank" or (cell.get("kind")=="spilled" and selected_mode=="formulas")) and not raw_style:
+                        dynamic_child = (cell.get("kind")=="spilled" and selected_mode=="formulas"
+                                         and cell.get("spill_origin") not in matrices.origins)
+                        if (cell.get("kind")=="blank" or dynamic_child) and not raw_style:
                             sname=None
                         elif not whole:
                             sname=style_table.name(cell.get("effective_style",raw_style),report=conversions)
@@ -1241,7 +1332,8 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                         out,whitespace=export_ods_cell(cell,sname,sheet=sheet["name"],mode=selected_mode,report=conversions,
                                                        whole=whole,bounds=sheet.get("range"),names=names,
                                                        defined_names=vis_names,sheet_tables=table_admission_map,
-                                                       text_styles=text_styles,flags=export_flags)
+                                                       text_styles=text_styles,flags=export_flags,matrices=matrices)
+                        matrices.stamp(out, cell)
                         text_nodes+=whitespace
                         require(text_nodes<=50000,"LIMIT","ODS text structure exceeds 50,000 whitespace nodes")
                     if col in anchors:
@@ -1257,6 +1349,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                         row_node.append(cov_el)
                     previous_col=ce
             row_node.extend(layout.gap(previous_col+1))
+        matrices.finish()
         end = max(row_meta.max_row, layout.max_row)
         if end > previous_row:
             table.extend(layout.gaps(previous_row+1, end, row_meta, row_attrs))

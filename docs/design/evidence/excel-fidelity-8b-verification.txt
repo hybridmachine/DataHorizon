@@ -1,0 +1,356 @@
+DataHorizon · Excel fidelity 8b · Dynamic array subset · December 14–15, 2026
+Local changes from 5acf9c5 on codex/excel-fidelity-8b-arrays.
+macOS 26.6.2 arm64, Homebrew Python 3.14.10, SQLite 3.54.1.
+Use PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost.
+
+Behavior and independent readers
+
+tests/test_xlsx_arrays.py covers nested operator precedence and repetition,
+quoted names, structured headers, errors, unsupported expressions, row
+and column limits, two-dimensional overlap, deferred shared members,
+selection bounds, stale caches, styles, misordered cells, external metadata,
+strict and transitional packages, edit, obstruction, reopen, direct SQLite
+refresh, REST worker, history, both writers and re-import.
+
+XlsxWriter 3.3.5 stored scalar consumers as dynamic anchors. An initial
+probe reproduced a mixed-mode import of zero instead of SUM(B1#) and
+@B1:B3. After correction both readers returned the formulas and the engine
+returned 6 and 2. openpyxl 3.1.5 independently read the three array formula
+texts from both writers. The separate Python 3.12 environment ran
+test_xlsx_arrays.ArrayPackageTests and test_xlsx_arrays.OperatorTests
+with no skips. These libraries are optional test tools.
+
+A range mask initially gave #VALUE! in FILTER. Calculation version 11 now
+requests array operands for expressions in array arguments only. A test
+seeds a version 10 cached error for SUM(FILTER(A1:A2,A1:A2>3)). Opening
+the workbook clears the result, keeps the revision and recomputes 5.
+
+Measurements
+
+  python3.14 tests/qualify_dynamic_arrays.py --write-evidence docs/design/evidence/excel-fidelity-8b-dynamic.json
+
+The driver expands a hand-built package with stale numeric cache cells.
+Each size runs once in a new service with the OS cache retained, while
+other tests run. All three sizes staged exactly three physical inputs.
+The final spill cell, a formula reading that cell, a reduction to two rows,
+the resulting blank and dependent, export before reduction, reimport and
+SQLite integrity were asserted. The service rejected a declared 65,537-cell
+extent with LIMIT. See excel-fidelity-8b-dynamic.json for raw samples.
+
+At 65,536 rows, staging took 1.353 s. First and second fresh reads of the
+last child took 98 and 34 ms. Nine further cached reads had median 3.353 ms
+and maximum 17.778 ms. Nine fresh reads had median 1.218 ms and maximum
+3.659 ms. Peak service RSS was 117.92 MiB. The earlier sample in
+excel-fidelity-8b-dynamic-baseline.json predates viewport-sized lookups
+and has only the initial two reads, 108 and 49 ms. These samples do not
+isolate background activity. A deterministic scheduler test rejects a scan
+of the full spill map on a narrow read, including noncontiguous rows.
+
+The new dynamic-arrays.xlsx corpus file imports cleanly in all three
+modes. The scorecard counts 34 files with 27 clean in formulas and mixed,
+26 clean in values and no known_unreported items. Clean means no report
+entries. Tests separately assert that values retains the intentionally
+stale 92 and 93 while formulas and mixed recalculate 2 and 3.
+
+Local regression evidence
+
+  ctest --test-dir build -R '^service$' --output-on-failure
+
+The service target passed in 700.77 s. Its discovery run counted 2,911 tests
+with 40 skips. It began during the dynamic transfer work, before calculation
+version 11, the viewport change and the fixed-array experiment. It is an
+intermediate result. Repeat full qualification after native integration.
+The performance samples above also predate the calculation version bump.
+
+  python3.14 -m unittest test_xlsx_arrays test_xlsx_stream test_xlsx_degrade \
+    test_xlsx_strict test_xlsx_styles test_import_stage test_stage_import \
+    test_corpus test_export_unevaluable test_formula_admission \
+    test_formula_refs test_concatenation formulas.test_array_runtime \
+    test_conditional_formats_interchange test_validations_interchange \
+    test_attachments_interchange test_calculation_worker \
+    test_calculation_stage5_direct_edit test_docs_build \
+    test_calculation_scheduler test_calculation_consumers \
+    test_calculation_freshness test_cell_attachments test_data_validation \
+    test_attachments_qualification formulas.test_dynamic_arrays \
+    formulas.test_matrix_stats formulas.test_lambda_pivot test_large_export \
+    formulas.test_compat formulas.test_database formulas.test_datetime \
+    formulas.test_eng_base formulas.test_eng_complex_bessel \
+    formulas.test_fin_bonds formulas.test_fin_tvm formulas.test_fixed_arrays \
+    formulas.test_format_codes formulas.test_logical_info formulas.test_lookup \
+    formulas.test_math_agg formulas.test_math_core \
+    formulas.test_phase0_foundation formulas.test_ref_info \
+    formulas.test_special formulas.test_stats_desc formulas.test_stats_dist \
+    formulas.test_stats_reg formulas.test_text_ext formulas.test_text_format \
+    formulas.test_trig formulas.test_web_addin
+
+The subsequent run counted 989 tests in 78.728 s with four skips and no
+failures. It includes all 27 formula test modules. The calculator-only
+fixed-array cases use in-memory reservations. They check C1:C3 = 2, 12, 30,
+SUM = 44, child-only reads, sparse scans, error handling, cross-sheet
+reads, obstruction before calculation, cycle detection and fixed sizing.
+The additional values-export assertions for B1:B3 and C1 passed separately.
+These runs overlap and their counts should not be added together.
+
+  python3.14 tests/fixtures/corpus/generate_feature_workbooks.py --check
+  python3.14 tests/corpus_scorecard.py --check
+  python3.12 -m unittest test_xlsx_arrays.ArrayPackageTests test_xlsx_arrays.OperatorTests
+
+Both checks passed. The optional environment ran all 13 tests without skips.
+
+Scope
+
+This evidence does not qualify fixed Ctrl+Shift+Enter arrays, generic
+top-level range lifting, ODS matrix interchange, desktop authoring,
+vendor-saved examples, Windows, Linux or a cross-platform release.
+
+D2 native catalog experiment, December 15
+
+The format ceiling stays at 16 outside tests. The catalog tests temporarily
+admit 17 and use isolated local databases. An initial test queried a missing
+revision field on info(). The tests now read the revision from state().
+The first combined run completed 259 tests with one optional skip in
+28.386 s. It covered the catalog, calculator, worker, calculation jobs,
+recovery, geometry and earlier format v9 behavior. A subsequent run of
+
+  python3.14 -m unittest test_fixed_array_catalog
+
+passed all 11 tests including a stored SUM of zero becoming 42 after only
+the catalog changed on disk, and a dynamic spill obstructed by a reserved
+child in the calculation worker. The direct resize test also verifies the
+unchanged revision and absence of retrospective hook calls.
+
+D3 managed guards, December 15
+
+  python3.14 -m unittest test_fixed_array_edits test_fixed_array_catalog \
+    test_structure test_sheets test_operation_jobs test_large_structure_engine \
+    test_large_structure_service test_structural_hooks test_geometry_engine \
+    test_geometry_api test_validation_structure test_attachments_structure \
+    test_conditional_formats test_calculation_jobs test_calculation_worker \
+    test_calculation_freshness test_calculation_scheduler test_recovery \
+    test_failure_recovery_clients test_workbook_interchange \
+    test_clear_commands test_directional_fill test_list_values \
+    test_move_formulas test_record_identity test_record_operations \
+    test_data_validation test_conditional_formats_interchange test_xlsx_arrays
+
+338 tests in 40.611 s, two skips and no failures. The initial failure
+in test_structure was an injected write wrapper that did not forward
+the new maintenance keyword. The structure and sheet fault injections
+now forward it and still check rollback. A spawned change handler read
+36 from C3 after a tentative edit, then tried to write to C2 in a
+second operation. The second edit and the handler's earlier write both
+rolled back with HOOK_FAILED and the array conflict message. Direct
+managed conflicts returned FIXED_ARRAY_CONFLICT. Staged and ordinary
+structure tests covered full movement, splits, grid overflow, duplication
+and deletion. A separate job shifted 10,001 populated rows and verified
+the dependent after reopening read-only. These tests use the test-only
+format ceiling described above.
+
+D4a native v17, December 15
+
+The service advertises v17, creates at v9 and upgrades on first use. The
+managed client tests exercise the receipt lookup, stale state, read-only
+reopen, bounds on child-only reads, replacement, deletion, Undo and the
+CLI. The initial ODS values test assumed visible text. It now checks the
+numeric office:value on the third row. Formula export still fails closed
+for fixed arrays in both bounded and streaming transfers. Values exports
+retain projected cells. Full paste of either an anchor or a child fails.
+Filtered records can transfer their calculated values without carrying
+the original formula into another list.
+
+Exiting a subprocess in hook dispatch left v9 with no reservation, input
+or receipt. Exiting immediately after commit left v17 with a committed
+receipt and a recalculated third cell. Both runs passed integrity_check
+and foreign_key_check. Explicit cancellation retained a rollback receipt.
+
+  python3.14 tests/qualify_fixed_arrays.py --write-evidence docs/design/evidence/excel-fidelity-8b-fixed.json
+
+The initial sample in excel-fidelity-8b-fixed-baseline.json reached
+575.61 MiB peak service RSS. Each worker calculator held a reference
+cycle through its input and scan callbacks. Releasing both at the end
+of each key and transferring the first projection map keeps completed
+calculators from accumulating. A CPython regression checks weak references
+with cyclic collection disabled for one-result and normal batches.
+The first pinned clipboard test also exposed a whole-sheet spill query
+for two rows. It now checks the exact requested range and row filter.
+
+Three runs on the development Mac during other test activity, with a new
+local service per case and no OS cache clearing, reached 195.83, 195.39
+and 195.52 MiB. Four fixed columns of 65,536 cells plus an input and
+dependent used six stored cell rows. Median and maximum times in ms
+were 206/206 to read the last child after the fourth set, 1/1 for its
+warm clipboard read, 437/456 for edit plus dependent and 257/260 for
+read-only reopen plus read. A separate 256-array file peaked at 44.61
+MiB, opened in 14/14 ms and read one child in 75/77 ms. The warm
+256-child row took 5/5 ms. Delete, Undo and read took 66/66 ms.
+Attempting 65,537 cells per array, 262,145 coordinates per workbook or
+257 reservations returned LIMIT and preserved state. These local samples
+do not qualify other platforms or workbook shapes.
+
+  ctest --test-dir build -R '^service$' --output-on-failure
+
+The intermediate service run counted 2,954 tests in 687.773 s, with 40
+skips and two failures. The OpenAPI example sequence omitted the two new
+operations and the temporal test still used 17 for an unknown version.
+The sequence now executes both examples and the temporal test uses 18.
+Both passed together in 0.443 s. Discovery predated the worker retention
+fix, pinned clipboard change and additional tests. Repeat full discovery
+after the next integration step.
+
+  python3.14 -m unittest test_fixed_array_api test_fixed_array_catalog \
+    test_fixed_array_edits formulas.test_fixed_arrays \
+    test_calculation_scheduler test_calculation_worker test_calculation_jobs \
+    test_calculation_consumers test_calculation_crash \
+    test_calculation_stage5_direct_edit test_xlsx_arrays test_docs_build \
+    test_record_operations test_validations_api test_format_v6 test_format_v7 \
+    test_format_v8 test_format_v9 test_geometry_engine test_recovery \
+    test_list_values test_list_export test_record_identity \
+    test_conditional_formats test_workbook_interchange test_service \
+    test_temporal
+
+349 tests in 55.122 s, two skips and no failures on the updated tree.
+This includes worker restart, full example execution, child-only and
+projected clipboard reads, record projection and transitive dependents
+after a fixed formula changes to a scalar and is undone and redone.
+
+D4b reviewed imports, December 15
+
+  python3.14 -m unittest test_fixed_array_import test_fixed_array_catalog \
+    test_fixed_array_api test_fixed_array_edits test_import_stage \
+    test_stage_import test_geometry_interchange test_import_chart_paths \
+    test_attachments_interchange test_conditional_formats_interchange \
+    test_validations_interchange test_formula_reach_interchange \
+    test_workbook_interchange test_structural_hooks test_service
+
+285 tests in 55.082 s with one skip and no failures. Two SQLite
+connections in the geometry stage test emitted ResourceWarning. The
+test now closes both explicitly. A rerun of test_geometry_interchange
+and test_fixed_array_import passed all 17 tests in 3.101 s without the
+warnings. Both import paths recalculated 2, 12, 30 and 44 after reopen.
+A spawned after-structure handler read 30 from an imported child. A
+second import that tried to write a child rolled back the imported
+sheet, handler edit and v17 upgrade. Bounds tampering and v8 reviews
+returned STALE_PLAN. Cancellation after catalog installation left a
+v9 workbook and rollback receipt. Repeat the full suite after XLSX
+integration.
+
+E1 and E2 package transfer, December 15
+
+  python3.14 -m unittest test_xlsx_fixed_arrays test_fixed_array_api \
+    test_fixed_array_import test_xlsx_arrays test_xlsx_stream \
+    test_xlsx_degrade test_xlsx_strict test_xlsx_styles \
+    test_workbook_interchange test_corpus test_export_unevaluable \
+    test_formula_admission test_geometry_interchange test_docs_build
+
+224 tests in 33.637 s with three skips and two errors. test_corpus
+and test_export_unevaluable reached the temporary ODS export guard
+after XLSX started importing C1:C3 as a fixed array. Implemented ODS
+matrix transfer and reran test_fixed_array_api test_xlsx_fixed_arrays
+test_corpus test_export_unevaluable. 29 tests passed in 16.551 s with
+one skip. The earlier test_xlsx_arrays.ArrayPackageTests and
+test_xlsx_degrade run required localhost outside the sandbox. 66 tests
+in 0.760 s with one skip and no failures.
+
+  python3.14 -m unittest test_ods_fixed_arrays test_ods_degrade \
+    test_ods_stream test_fixed_array_api test_xlsx_fixed_arrays \
+    test_xlsx_arrays test_formula_admission test_attachments_interchange \
+    test_validations_interchange test_conditional_formats_interchange
+
+168 tests in 15.756 s with five skips and no failures. Corrected a
+malformed repeat attribute in the fixture and changed bounded ODS to
+retain projected fixed caches. The latest focused package tests ran
+nine cases in 0.204 s with one skip and no failures. Streaming workbook
+tests use temporary files because BytesIO has no file descriptor.
+
+  python3.12 -m unittest test_xlsx_fixed_arrays.FixedPackages \
+    test_xlsx_arrays.ArrayPackageTests test_xlsx_arrays.OperatorTests
+
+All 18 passed in 0.509 s. XlsxWriter 3.3.5 supplied a product and
+single-cell SUM. openpyxl 3.1.5 independently read both XLSX writers'
+fixed extents and formulas. No Excel or Calc verification.
+
+  python3.14 tests/qualify_fixed_transfers.py --write-evidence \
+    docs/design/evidence/excel-fidelity-8b-transfers.json
+
+Three trials each for explicit XLSX and repeated ODS stale caches.
+Median preparation times were 1,384 and 32 ms respectively. The
+65,536-cell target used three stored inputs in each workbook. The
+dependent changed from 65,538 to 65,540 on edit. Both stream writers
+restored the recalculated values and ownership. Checked read-only
+reopen, SQLite integrity, foreign keys and refusal at 65,537 cells.
+Peak service RSS was 102.89 MiB. Local macOS runs overlapped service
+regression tests and did not clear the filesystem cache.
+
+E3 Qt ownership and editing, December 15
+
+  cmake --build build --target all -j 4
+  cmake --build build --target formula_reach_desktop_tests -j 4
+  QT_QPA_PLATFORM=offscreen ./build/formula_reach_desktop_tests -silent fixedArraySelectionEditingAndHistory
+  python3.14 -m unittest test_docs_build
+
+The macOS arm64 Qt 6.12.0 build verified its development bundle.
+The focused Qt run passed the case, setup and cleanup in 1.265 s.
+The test created A1:A40 from the formula bar, selected its owner from
+a separate tile, blocked partial edits and removal, replaced the whole
+formula, cleared it and restored it with Undo. It also corrected an
+invalid in-cell keypad draft without losing the 2×2 extent, checked
+source coordinates on reordered rows, retained a 65,537-cell draft
+without sending it, then submitted, selected from the last result
+and cleared 65,536 cells. Offscreen input does not qualify hardware
+keyboard or screen reader behavior. Documentation discovery ran 27
+tests in 1.662 s with the opt-in Doxygen test skipped and no failures.
+
+F local qualification in progress, December 15
+
+  ctest --test-dir build -R '^service$' --output-on-failure
+
+2,978 tests in 696.955 s, 41 skipped and one failure. The background
+differential comparison saw a pending cell on Sheet1 after a clear
+at seed 2 step 15. The comparison normalized its null value and ellipsis
+to a current result instead of waiting for publication. A fresh read
+has a two-second budget and may return pending. The log did not show
+why the worker had not yet published. Twenty replays of the first 18
+steps with that seed did not reproduce the pending response.
+
+Changed the differential assertion only. Verify the complete coordinate
+set, pending markers and all already published values before waiting.
+Require completion once at the same state within five seconds and compare
+the entire fresh grid against the independent oracle. A manual injected
+pending result passed only after settlement. An incorrect neighboring
+cell failed on the first read and a persistent pending cell failed on
+the second. No production timeouts or calculation behavior changed.
+
+  python3.14 -m unittest test_calculation_differential \
+    test_calculation_api.CalculationApiContractTests.test_fresh_read_timeout_returns_pending_not_limit_error
+
+All five passed in 40.736 s, including the blocked-worker timeout
+contract. Full service discovery and the desktop regressions follow.
+
+F desktop regression, December 15
+
+  ctest --test-dir build -E '^service$' --output-on-failure -j2
+
+14 of 15 CTest targets passed in 350.77 s, including 293 desktop
+checks and all seven formula reach checks. Two of the 72 Python
+workspace checks failed. The competing name save and quoted-sheet
+macro used PATH's python3 (Xcode 3.9) for the CLI even though CMake
+selected Python 3.14 for the service and requires at least 3.11.
+The CLI could not import the formula modules. All three workspace
+subprocesses now use the existing desktop interpreter resolver.
+
+  cmake --build build --target python_workspace_tests -j 4
+  QT_QPA_PLATFORM=offscreen ./build/python_workspace_tests -silent
+
+The full workspace binary then passed all 72 checks in 64.892 s.
+This covers the previously failed target without changing PATH.
+
+F full service rerun, December 15
+
+  python3.14 -m unittest discover -s tests -v
+
+2,978 tests in 701.753 s, 41 skipped and no failures. This run included
+the revised differential comparison, the fixed-array process-exit and
+cancellation tests and the 34-file corpus. The later 8c measurement
+driver and additional examples have separate verification. All 15 local
+desktop targets passed across the original run and workspace rerun.
+Vendor application comparisons, physical assistive input, Windows and
+Linux remain unqualified.

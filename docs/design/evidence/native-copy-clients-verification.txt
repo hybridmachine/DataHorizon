@@ -1,0 +1,162 @@
+DataHorizon · M6 native copies · December 15, 2026
+macOS arm64 local preview, disposable service paths only.
+
+The service already supported SQLite snapshots. The managed CLI and
+SDK lacked the operation. The inspect route reused the schema for new
+destinations. A dangling destination link caused a copy to be created
+under the link target instead of refusing the occupied name. All seven
+new client tests initially failed (three failures and four errors).
+
+The SDK now checks for a committed acknowledgement naming the requested
+file and refuses a pending write. A missing or malformed reply or an
+unknown service outcome tells the caller which destination to inspect.
+A simulated connection loss after a real copy sent exactly one request.
+The file passed inspection. A bad stdout after a confirmed copy still
+leaves the CLI receipt on stderr. Existing paths and dangling links
+stay untouched. The v17 case reopens a copy with its fixed array and
+original receipt, then changes the copy's result to 16 while the
+source retains 6. The CLI checks both file mode and an attached service.
+
+Python 3.14.10, PYTHONPATH=service:tests, NO_PROXY=127.0.0.1,localhost
+333 tests in 122.020 seconds, 15 skips. PowerShell was unavailable.
+python3.14 -m unittest test_snapshot_clients test_engine test_recovery test_service_open_lifecycle test_failure_recovery_clients test_http_limits test_admission_outcomes test_service test_staging_shutdown test_job_openapi test_automation_openapi test_fixed_array_api test_fixed_array_catalog test_chart_jobs test_query_jobs test_operation_jobs test_calculation_jobs test_docs_build test_docs_examples
+
+Qt 6.12.0, offscreen with a disposable view-state file, using a proxy
+to alter or drop real snapshot responses after successful backup.
+The original desktop failed three cases. A committed result naming a
+different path or a result missing its outcome could switch files.
+A lost reply gave no destination to inspect. The first test revision
+checked for a file immediately after dispatch and raced the backup.
+The fixture now counts requests at admission and separately waits for
+the upstream copy to commit. Each of four cases observed one request.
+Only the confirmed case switched away from the original recovery file.
+
+cmake --build build --parallel 4
+build/desktop_tests firstSaveRequiresAcknowledgementForTheChosenNativeCopy \
+  exportHashMismatchWritesNoFile nativeInspectionPreservesTheOpenWorkbookAndEditorDraft \
+  backgroundCalculationReportsSnapshotWithoutEdits \
+  cancellingABackgroundCalculationBeforeItIsAdmittedShowsNoSnapshot \
+  exportWriterRejectsNativeAliasesAndInvalidSnapshots windowsRecoveryPathsAreRecognized
+
+Scale 1 and 2 each passed 13 checks including setup and teardown.
+The full development build also verified its local ad-hoc signature.
+No physical input, release signing, notarization or distribution.
+
+Relocated macOS arm64 preview, Qt 6.12.0, Release, base 9aa87da
+plus the startup diagnostic changes in this checkpoint. Separate build
+tree, BUILD_TESTING=OFF, Python3_EXECUTABLE set to python3.14 and
+CMAKE_INSTALL_PREFIX set to a fresh temporary directory.
+
+cmake --build "$build" --parallel 2
+cmake --install "$build"
+PATH="/opt/homebrew/opt/python@3.14/libexec/bin:$PATH" python3.14 \
+  tests/package_smoke.py "$prefix" --output native-copy-installed.json
+
+The first unbundled install picked up /usr/bin/python3 (3.9.6) on PATH.
+The service stopped immediately. The app waited for the 20-second
+smoke timeout and returned 2 with no diagnostic. With the new startup
+signal the same case returned 4 and identified the external interpreter
+and Python 3.11+ with SQLite requirement. The failing harness finished
+in 1.49 seconds including relocation. Interpreter precedence is unchanged.
+
+With Python 3.14.10 first on the test PATH the relocated app opened
+and calculated an ephemeral workbook. The installed SDK made a v17
+copy with a fixed array and a receipt, reopened it read-only and found
+C3 = 3 and the original record result 20 after the source became 42.
+The installed isolated launch_cli.py script created, copied, inspected
+and read a workbook. The copied formula kept 20.5 as the source became 8.
+The harness checked a missing interpreter override and missing service
+launcher separately. Both returned 4. See native-copy-installed.json.
+No bundled interpreter, developer PATH removal or clean-machine claim.
+
+The installed --relational-smoke-test also passed. Python 3.9.6, a
+missing interpreter and an invalid attach URL each returned 4 within
+an eight-second guard. Synthetic private path and token markers were
+absent from stdout and stderr.
+
+Full regression run for the service and desktop at 9aa87da
+python3.14 -m unittest discover -s tests -v
+3,091 tests in 734.296 seconds, 44 skips, no failures.
+ctest --test-dir build --output-on-failure -E '^service$'
+15/15 passed in 618.75 seconds, including 678 Qt checks.
+
+Two rejected HTTP responses and one reopened SQLite connection
+produced ResourceWarnings. Both fixture leaks reproduced together.
+After 6e82178 the 72 tests in test_chart_table_sources,
+test_attachments_api and test_charts passed in 9.283 seconds without
+warnings under -Walways::ResourceWarning.
+
+Python 3.12.16 passed 95 tests in 13.238 seconds across test_snapshot_clients,
+test_service_open_lifecycle, test_recovery, test_chart_table_sources,
+test_attachments_api, test_packaging and test_fixed_array_api.
+All eight optional XLSX reader checks skipped by Python 3.14 passed
+separately in this environment with XlsxWriter and openpyxl.
+
+After the startup diagnostic changes the full build passed with its
+development signature. These desktop_tests selections passed 13 checks
+including setup and teardown at each offscreen scale, 1 and 2.
+failedStartupCanClose failedAttachKeepsCredentialsOutOfSmokeDiagnostics
+ownedServiceIgnoresAmbientPythonModules installedRuntimeResolutionNeverFallsBackToDevelopmentSources
+stoppedServiceCanRestartAndReopenStoredInputs initialWorkbookIsOpenedOnlyOnceAcrossServiceRestart
+restartPreservesDraftAndRequiresReviewOfReopenedInput firstSaveRequiresAcknowledgementForTheChosenNativeCopy
+
+SQLite companion files, base e6de47a
+
+A synthetic file next to an unused destination contained 2,200 bytes.
+Before the check, both create and snapshot reported success and lost
+the contents under -journal and -wal. Both also accepted -shm, which
+retained its bytes on this host. Four regression tests produced nine
+failures including subtests. Managed new files now refuse these names
+and refuse the reverse collision with an existing base file.
+
+A direct SQLite writer switched a native file to WAL, committed an
+update from "before" to "after" and exited with os._exit(73) before
+checkpointing. Moving only the main file exposed "before" to a separate
+immutable reader. An attempted snapshot to its original path now
+returns SQLITE_FILE_CONFLICT and preserves the exact WAL. Restoring
+the original file and reopening it recovered "after". A file arriving
+during reservation likewise survived. The empty reserved destination
+remained available for inspection.
+
+Python 3.14.10 with PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost
+python3.14 -m unittest -v test_snapshot_clients test_engine test_recovery test_service_open_lifecycle test_failure_recovery_clients test_http_limits test_admission_outcomes test_service test_staging_shutdown test_fixed_array_api test_packaging test_docs_build test_docs_examples
+239 tests in 81.009 seconds, 10 skips, no failures.
+Python 3.12.16 ran test_snapshot_clients test_service_open_lifecycle
+test_recovery test_packaging test_fixed_array_api. All 51 passed in
+6.959 seconds. The fresh relocated install reproduced the same JSON
+report as native-copy-installed.json using the updated service.
+
+Qt desktop_tests selections above for native copies passed 14 checks
+at each offscreen scale, including a first Save with an existing
+journal. Exactly one request was sent, the source stayed open with
+the same state, the journal retained its bytes and no copy appeared.
+
+Follow-up probe on stand-in files only. The independent export path
+checks in client._check_destination and cli.check_output_path accepted
+a destination formed by appending -journal, -wal or -shm to a native
+workbook name. publication.publish wrote six bytes to each one. Check
+all export and report writers, including Qt, before extending the
+native reservation guarantee to other output formats.
+
+Session interruption on first Save and read-only inspection
+
+The original desktop failed five new cases on 294a73e. Reconnecting
+with the same URL and token before Save or during the file picker
+still sent a snapshot request using the old handle. A proxy held a
+successful snapshot response until after reconnection. The wait never
+ended. A read-only inspection also lost its reply without reporting
+the interruption, and an open report stayed visible after reconnect.
+
+After the fix both pre-submission cases sent zero requests. The proxy
+observed exactly one snapshot for the held response. Both native files
+existed, the original remained open at the same state and the Issues
+dock identified the unconfirmed destination. Releasing the held response
+did not switch files. Interrupting a read-only inspection during the
+request or report kept the same sheet and the modified formula-bar draft.
+
+Qt 6.12.0 offscreen desktop_tests passed 31 checks at scale 1 in
+20.211 s and scale 2 in 20.188 s. The selection included first Save,
+native inspection, handle changes, service restart and draft recovery,
+bounded exports and export digest rejection. The rebuilt app passed
+both smoke modes and development signature verification. Native file
+pickers on other desktops remain to be checked.

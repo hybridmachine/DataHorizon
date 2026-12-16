@@ -1,0 +1,73 @@
+Large spreadsheet qualification checks · December 15, 2026 · macOS arm64
+
+Re-evaluation of excel-fidelity-1-capacity.json
+
+Each of nine cases in the three November runs was judged from its own
+phases, service exits and counts. All original verdicts reproduced.
+The declared limits of 1,000,000 cells, 48 MiB packed and 256 MiB expanded
+are unchanged. The standard ODS mix failed at 1,000,000 during source
+generation. The short-text run qualified at that size in both formats.
+
+The standard 500,000-cell ODS is the largest passing source or export by
+both measures. The packed file is 31,153,327 bytes. Its expanded contents
+are 203,074,577 bytes. The test derives both limits by multiplying by 1.5,
+rounding up to a 16 MiB multiple and applying each original provisional cap.
+Looking only at million-cell packages would miss both peaks.
+
+Regression checks
+
+The original judge passed nine intentionally damaged samples, including
+a dropped download, missing RSS samples and a 301-second reimport workbook
+creation. It also assigned a common size to two disjoint measurements.
+The repaired judge requires complete phase records, both service exits
+and consistent row-independent cell counts. The largest attempted size
+requires a complete reimport. Missing timings or RSS also fail the check.
+A common size now needs a passing measurement for every requested format.
+
+Qualification now uses the upload digest through preparation and release,
+including job-creation failure. Previously cleanup matched any file in
+the chosen work directory with the measured size in its name. A private
+directory per size now contains all generated files. A neighboring
+report-5000.txt survived both formats in the smoke run.
+
+The 60,000-cell XLSX test samples current process RSS during the real
+writer on macOS and Linux, including an intermediate batch and completion.
+It still checks traced Python allocations, reimport and interrupted download.
+An earlier process-wide peak can no longer conceal growth since export began.
+
+Local checks
+
+  Python 3.14.10   test_capacity_qualification test_large_export test_docs_build
+                   60 tests, 59 passed and one optional Doxygen skip, 17.6 s
+  Python 3.12      test_capacity_qualification test_large_export
+                   33 passed, 14.9 s
+
+Both runtimes used a fresh local service for each phase group in the
+5,000-cell-per-format smoke run. This is a recheck of historical evidence,
+not a new million-cell or cross-platform qualification. Sampled resident
+memory excludes compressed and swapped pages and can miss brief peaks.
+
+Packed file boundary · December 15, 2026 · service at 24e7791
+
+  PYTHONPATH=service python3 tests/qualify_package_boundary.py
+
+  The generator streams one column of distinct hexadecimal text into
+  uncompressed ZIP parts. Each row contains about 30,000 characters.
+  The last row fills the remaining bytes. These minimal test packages
+  are generated locally using the existing test builders.
+
+  Format    Input bytes   Inputs   Export bytes   Python 3.14   Python 3.12
+  XLSX       50,331,648    1,674     28,637,546      10.176 s       8.834 s
+  ODS        50,331,648    1,672     29,362,334      12.168 s      11.393 s
+
+  Each row above covers SDK upload, preparation, Apply, reopen and
+  reading every stored input, followed by export, download and another
+  import into a second workbook. SHA-256 matched for every input in
+  both reopened files. Elapsed time excludes generating the source
+  and starting the service. Other local tests were running concurrently.
+
+  For both formats at 50,331,649 and 67,108,864 bytes, the SDK stopped
+  before uploading. The service rejected local path preparation with
+  LIMIT. No larger transfer is claimed. This checks the size boundary
+  for a particular generated content mix. Vendor files, OS-cold behavior
+  and other operating systems remain separate qualification work.

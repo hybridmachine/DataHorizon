@@ -179,6 +179,8 @@ signals:
     // one reference was inserted while it was armed.
     void externalPickFinished(bool inserted);
     void serviceReady();
+    // Safe to print in unattended checks. Excludes process output and credentials.
+    void serviceStartupFailed(const QString &message);
     void workbookReady();
     void operationFinished(bool committed);
     void operationAdmitted(QString operationId);
@@ -244,7 +246,9 @@ private:
     QSet<QString> m_workbookTableNames;
     void submitName(QWidget *parent,const QJsonObject &target,QJsonObject operation,const QString &success,const QString &failure);
     void goToName(const QJsonObject &name);
-    void goToRange(int r1,int c1,int r2,int c2,int row,int col);
+    void goToRange(int r1,int c1,int r2,int c2,int row,int col,int limit = 10000);
+    QRect fixedArraySelection() const;
+    void selectFixedArray();
     NameManagerDialog *m_nameManager=nullptr;
     quint64 m_namesGeneration=0;
     bool m_namesReady=false,m_namesReadFailed=false;
@@ -307,6 +311,7 @@ private:
     void startService();
     void buildUi();
     void newBook();
+    bool reviewInlineExport(const QJsonObject &result, const QString &scope);
     void refresh(const QString &selectSheet = {});
     void acceptInfo(const QJsonObject &info, const QString &selectSheet = {});
     void issue(const QString &message);
@@ -345,6 +350,7 @@ private:
     void prepareImport(QJsonObject request, RestClient::Callback callback, const QString &format = "csv");
     void importSpreadsheetOptions(const QString &path, const QString &format, QJsonObject target);
     void checkReplaceTarget(std::function<void(bool,QString)> done);
+    struct ImportReview;
     struct LargeImport;
     struct LargeExport;
     void finishLargeImport(const std::shared_ptr<LargeImport> &run, const QString &error = {}, std::function<void()> cleaned = {});
@@ -355,9 +361,10 @@ private:
     void finishLargeExport(const std::shared_ptr<LargeExport> &run, const QString &error = {}, std::function<void()> cleaned = {});
     void pollLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &view, const QString &error);
     void downloadLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result);
-    void discardJob(const QString &job, std::function<void()> then = {});
+    void reviewLargeExport(const std::shared_ptr<LargeExport> &run, const QJsonObject &result);
+    void discardJob(const QString &job, std::function<void()> then = {}, int poll = 0);
     void releaseExport(const QString &exportId, std::function<void()> then = {}, int attempts = 25);
-    void releaseUpload(const QString &upload, std::function<void()> then = {});
+    void releaseUpload(const QString &upload, const QString &digest, std::function<void()> then = {});
     // The large import or export in progress, if any; reset when it ends.
     std::shared_ptr<LargeImport> m_largeImport;
     std::shared_ptr<LargeExport> m_largeExport;
@@ -442,7 +449,7 @@ private:
     void freezeAtCurrent();
     void navigateData(const QString &direction,bool extend);
     bool resolveDraft();
-    void submitDraft(bool advance = false, int direction = 1);
+    void submitDraft(bool advance = false, int direction = 1, bool asArray = false);
     QJsonObject enterDestination(const QModelIndex &index, int direction, bool horizontal = false) const;
     void applyEnterNavigation();
     void restartService();
@@ -451,7 +458,7 @@ private:
     void clearRecoveryRecord();
     void restoreRecoveredDraft();
     void clearRecoveredDraft();
-    void captureGridDraft(bool needsReview = true);
+    void captureGridDraft(bool needsReview = true, bool force = false);
     QJsonObject selectedRange() const;
     bool selectedWholeAxis(QString *axis, QJsonArray *ranges, QString *label = nullptr) const;
     QJsonObject targetContext(QJsonObject arguments = {}) const;
@@ -557,6 +564,7 @@ private:
     bool m_busy = true, m_unknown = false, m_refreshing = false;
     int m_saveMode = 0;
     bool m_releasing = false, m_released = false;
+    quint64 m_handleGeneration = 0;
     bool m_shuttingDown = false;
     QSet<int> m_wrappedRows;
     SheetGeometry m_sheetGeometry;

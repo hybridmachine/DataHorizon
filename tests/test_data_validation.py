@@ -45,7 +45,7 @@ class DataValidationEngineTests(unittest.TestCase):
 
     def test_v15_auto_upgrade_undo_redo_and_calc_isolation(self):
         self.assertEqual(self.book.info()["format_version"], 9)
-        self.assertEqual(CALCULATION_VERSION, 10)
+        self.assertEqual(self.book.store.calculation_version(), CALCULATION_VERSION)
         # Seed a formula so dh_calc_results has a stored result.
         self.edit([{"row": 1, "col": 1, "source": "10"}, {"row": 1, "col": 2, "source": "=A1*2"}])
         self.assertEqual(self.cell(1, 2)["value"], 20)

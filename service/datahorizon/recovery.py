@@ -5,7 +5,7 @@ import sqlite3
 import time
 
 from .engine import EngineError, Workbook, require, sql_deadline, typed
-from .styles import style_needs_v12
+from .styles import style_needs_v11, style_needs_v12
 from .formula import FormulaError
 from .formula_admission import status as formula_status
 from .formula_refs import scan
@@ -15,7 +15,7 @@ INSPECTION_BYTES = 8*1024*1024
 INSPECTION_SAMPLES = 100
 
 
-def inspect_inputs(book):
+def inspect_inputs(book, *, cancel_event=None):
     """Check stored inputs without evaluating them. A formula the calculator can evaluate is valid; one it cannot, but
     whose references the lenient scanner reads (as imports store by design), and a cell of kind unmaintained are valid
     inputs counted under unevaluable_formulas and unmaintained_formulas; a formula source that cannot even be scanned
@@ -30,8 +30,12 @@ def inspect_inputs(book):
     def counted(key,location,**detail):
         found=result[key]; found["count"]+=1
         if len(found["samples"])<INSPECTION_SAMPLES: found["samples"].append({**location,**detail})
+    def checkpoint():
+        require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Inspection cancelled", 409)
+        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
     with book.lock:
         deadline=time.monotonic()+5
+        checkpoint()
         book.refresh(deadline=deadline)
         book.db.execute("BEGIN")
         result["state"]=book.state()
@@ -39,7 +43,7 @@ def inspect_inputs(book):
         try:
             book.refresh(deadline=deadline)
             result["state"]=book.state()
-            with sql_deadline(book.db,deadline):
+            with sql_deadline(book.db,deadline,cancel_event=cancel_event):
                 format_version=book.db.execute("SELECT format_version FROM dh_meta").fetchone()[0]
                 # Stored formulas name sheets by identity; either spelling is a sheet of this workbook.
                 sheet_catalog=list(book.db.execute("SELECT id,name FROM sheets"))
@@ -63,7 +67,7 @@ def inspect_inputs(book):
                 for sheet_id,name,row,col,source,kind,style in rows:
                     if result["checked_cells"]>=INSPECTION_CELLS:
                         result.update(complete=False,stop_reason="cell_limit"); break
-                    require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                    checkpoint()
                     size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (source,kind,style))
                     if result["checked_bytes"]+size>INSPECTION_BYTES:
                         result.update(complete=False,stop_reason="byte_limit"); break
@@ -76,6 +80,9 @@ def inspect_inputs(book):
                             require(format_version>=13,"FORMAT_VERSION","Error-literal cells require native format 13",409)
                         if style_needs_v12(value["style"]):
                             require(format_version>=12,"INVALID_FORMAT","Custom number formats require native format 12",409)
+                        elif format_version < 11:
+                            require(not style_needs_v11(value["style"]), "INVALID_FORMAT",
+                                    "Extended cell styles require native format 11", 409)
                         if value["kind"]=="unmaintained": counted("unmaintained_formulas",location)
                         elif value["kind"]=="formula" and (problem:=formula_status(
                             source,
@@ -102,7 +109,7 @@ def inspect_inputs(book):
                     for name,row,col,att_kind,payload in att_rows:
                         if result["checked_cells"]+result["checked_attachments"]>=INSPECTION_CELLS:
                             result.update(complete=False,stop_reason="cell_limit"); break
-                        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                        checkpoint()
                         size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (att_kind,payload))
                         if result["checked_bytes"]+size>INSPECTION_BYTES:
                             result.update(complete=False,stop_reason="byte_limit"); break
@@ -116,7 +123,7 @@ def inspect_inputs(book):
                         except (EngineError,ValueError,TypeError,UnicodeError) as error:
                             issue(error.body["code"] if isinstance(error,EngineError) else "INVALID_FORMAT",error,location)
                 if result["complete"] and format_version>=15:
-                    from . import validations
+                    from . import validations, fixed_arrays
                     def _reject_val_constant(token):
                         raise ValueError(f"Non-standard JSON constant: {token}")
                     seen_val_ids=set()
@@ -125,17 +132,21 @@ def inspect_inputs(book):
                     total_val_rules=0
                     val_rows=book.db.execute(
                         "SELECT s.name,o.id,o.payload,o.namespace FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
-                        "WHERE o.namespace IN (?,?) ORDER BY o.sheet_id,o.id",
-                        (validations.NAMESPACE,cf.NAMESPACE),
+                        "WHERE o.namespace IN (?,?,?) ORDER BY o.sheet_id,o.id",
+                        (validations.NAMESPACE,cf.NAMESPACE,fixed_arrays.NAMESPACE),
                     )
                     for name,obj_id,payload,namespace in val_rows:
-                        require(time.monotonic()<=deadline,"TIMEOUT","Input inspection exceeded five seconds")
+                        checkpoint()
                         size=sum(len(v.encode()) if isinstance(v,str) else len(v) if isinstance(v,bytes) else 8 for v in (obj_id,payload))
                         if result["checked_bytes"]+size>INSPECTION_BYTES:
                             result.update(complete=False,stop_reason="byte_limit"); break
                         result["checked_bytes"]+=size
                         location={"sheet":name,"object_id":obj_id,"namespace":namespace}
                         try:
+                            if namespace==fixed_arrays.NAMESPACE:
+                                # Workbook opening already verified anchors, children and merge conflicts.
+                                fixed_arrays.decode(name,obj_id,payload)
+                                continue
                             if namespace==cf.NAMESPACE:
                                 require(format_version>=16 and obj_id==cf.ID and isinstance(payload,str)
                                         and len(payload.encode())<=cf.MAX_BYTES,"INVALID_FORMAT","Invalid conditional formats",409)
@@ -169,12 +180,13 @@ def inspect_inputs(book):
     return result
 
 
-def inspect_native(path):
-    book=Workbook(path,readonly=True,store=False)
+def inspect_native(path, *, cancel_event=None):
+    book=Workbook(path,readonly=True,store=False,cancel_event=cancel_event)
     try:
         # Tie the input scan to the state whose opening integrity checks passed.
         initial_state=book.state()
-        inputs=inspect_inputs(book)
+        inputs=inspect_inputs(book,cancel_event=cancel_event)
+        require(cancel_event is None or not cancel_event.is_set(), "CANCELLED", "Inspection cancelled", 409)
         result=book.info()
         # Metadata cannot silently be presented as belonging to a newer state.
         require(result["state"]==inputs["state"]==initial_state,"STALE_STATE","Workbook changed during inspection; inspect again",409)

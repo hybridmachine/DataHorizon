@@ -116,6 +116,9 @@ formula syntax in one bounded input snapshot. It reports up to 100 located issue
 total issues, checked cells/bytes and an explicit complete/valid flag. Limits are
 10,000 cells, 8 MiB and five seconds, with a 1-MiB SQLite record limit; hitting any
 bound cannot claim unchecked inputs are valid. Style JSON is limited to 64 KiB.
+Inspection checks extended cell styles against the v11 gate and custom
+number formats against v12. A mismatch is a located input issue.
+Inspection leaves the native version and stored styles unchanged.
 Formula syntax checks do not evaluate formulas or promise function/export parity.
 The scan is tied to the state whose opening integrity checks passed; an external
 commit before final metadata requires a new inspection. No repair, recalculation,

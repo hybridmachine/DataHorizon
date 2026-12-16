@@ -472,6 +472,30 @@ value, `error` with its stored error, or `pending` with no value.
 - **Calculation jobs** (`calculations` resource): the resource and its contract
   stay, served from the store. The desktop stops using one job per tile.
 
+The service prepares the reverse dependency index before it returns the
+first handle for a verified, trusted, writable workbook with stored
+precedents. This adds work to open and holds the index in memory even
+if the user never edits. It keeps the first tile and first edit from
+blocking on the same work. The index remains proportional to the number
+of distinct dependencies. Measure open and the first cached tile together
+as well as separately. See the [local measurements](evidence/calculation-warm-open-verification.txt).
+
+Clean cached reads can use stored results directly on read-only snapshots
+and after refresh. If a change still needs marking, the reader builds the
+index as needed and marks dependents before consulting the cache. A
+pending cell cannot expose its old value. Fresh reads and transactional
+calculations retain their existing deadlines and evaluation paths.
+
+Each sheet groups point precedents into sparse 64-row blocks. The
+dictionary for a block maps each packed target to one reader or a set
+of readers. A rectangle enumerates these same entries. If consecutive
+formulas read one or two cells with matching relative offsets, the
+index shares one forward description. Adding each signed offset to
+the original packed reader reconstructs the absolute target exactly,
+including across sheets. This optimization affects only in-memory
+links. SQLite keeps absolute precedent rectangles and the 140,000
+formula cap stays in force. [Comparison and test record](evidence/calculation-compact-index-verification.txt).
+
 ### 8.1 Status and progress
 
 - Workbook info reports `calculation: "stored"` and a calculation status:

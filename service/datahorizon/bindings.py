@@ -160,7 +160,7 @@ def _inside(change,sheet_id,area):
     return change['sheet']==sheet_id and area['row1'] is not None and area['row1']<=change['row']<=area['row2'] and area['col1']<=change['col']<=area['col2']
 
 
-def plan(book,cell_batch,table_batch):
+def plan(book,cell_batch,table_batch,*,include_previous_names=True):
     """Calls for this round, in stored order, each with the records inside its current scope."""
     items=stored(book)
     if not items or not (cell_batch or table_batch):return []
@@ -172,8 +172,15 @@ def plan(book,cell_batch,table_batch):
         elif kind=='sheet':changes=[change for change in cell_batch if scope['sheet_id'] is not None and change['sheet']==scope['sheet_id']]
         elif kind=='range':changes=[change for change in cell_batch if _inside(change,scope['sheet_id'],scope)]
         else:
-            name=find_name(book.db,scope['name_id'])
-            changes=[change for change in cell_batch if name is not None and name.get('kind','range')=='range' and _inside(change,name['sheet_id'],name)]
+            # A Cut can clear the old location without changing the destination.
+            # Match both images once per cell, including on Undo and Redo.
+            areas = book.changes.get(("dh_relational", "name", scope["name_id"]))
+            if areas is None:
+                areas = [find_name(book.db, scope["name_id"])]
+            elif not include_previous_names:
+                areas = areas[-1:]
+            ranges = [area for area in areas if area and area.get("kind", "range") == "range"]
+            changes = [change for change in cell_batch if any(_inside(change, area["sheet_id"], area) for area in ranges)]
         if changes:
             module=known[item['module_id']]
             calls.append(dict(binding=item,module_name=module['name'],source=module['source'],function=item['function'],changes=changes))

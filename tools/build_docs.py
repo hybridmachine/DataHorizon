@@ -1164,7 +1164,7 @@ def generate_functions_page(catalog: dict[str, Any], search_items: list[dict[str
 
 
 def _cli_group(name: str) -> str:
-    if name in ("create", "info", "inspect", "read", "set", "apply", "calculate", "calculation"):
+    if name in ("create", "info", "inspect", "snapshot", "read", "set", "apply", "calculate", "calculation"):
         return "Workbooks & Cells"
     if name in ("merge", "unmerge", "merges", "sheet-hide", "sheet-unhide", "sheet-tab-color",
                 "sheet-freeze", "sheet-dimensions", "sheet-styles", "set-sheet-styles", "format-preview"):
@@ -1283,6 +1283,7 @@ CLI_EXAMPLES: dict[str, str] = {
         f"  | {_DH} demo.dhwb table-from-range Prices --apply"
     ),
     "inspect": f"{_DH} demo.dhwb inspect",
+    "snapshot": f"{_DH} demo.dhwb snapshot backup.dhwb",
     "read": f"{_DH} demo.dhwb read B2",
     "set": f"{_DH} demo.dhwb set B2 '=SUM(10, 25.5)'\n{_DH} demo.dhwb set C2 2026-11-07 --kind date",
     "apply": (
@@ -1940,6 +1941,7 @@ SDK_SUMMARIES: dict[str, str] = {
     "Client.preparation": "Read, cancel, or release a preparation job by ID.",
     "Client.open": "Open (or with `create=True` create) a workbook and return a `WorkbookClient`. `readonly=True` refuses writes; `repair=True` opens the restricted relationship-repair handle.",
     "WorkbookClient.refresh": "Reload workbook metadata and the current state token after external changes or a refresh-required error.",
+    "WorkbookClient.snapshot": "Save a native SQLite copy to a new path on the service host. Keep working in the original workbook.",
     "WorkbookClient.read": "Read a rectangular range of cells (inputs, values and display text).",
     "WorkbookClient.read_styles": "Read the effective styles of a range.",
     "WorkbookClient.calculation_status": "Return the stored-calculation status for the workbook.",

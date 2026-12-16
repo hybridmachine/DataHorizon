@@ -1,0 +1,89 @@
+DataHorizon · Calculation index and first cached viewport · December 15, 2026
+
+macOS 26.6.2 arm64, Python 3.14.10, SQLite 3.54.1. Use
+PYTHONPATH=service:tests and NO_PROXY=127.0.0.1,localhost.
+
+Diagnosis and choice
+
+The 8c scale run on 1,000,003 cells showed a median of 495 ms from
+the first cached read request to its response. cProfile attributed
+1.162 of 1.171 instrumented seconds to DependentsIndex construction.
+The following ten uninstrumented reads averaged 2.996 ms. The original
+work happened after open, under the interactive request lock.
+
+An exploratory in-process run copied the same verified 100,000-row
+fixture before each trial and started the worker. It timed open,
+the first 32×10 cached viewport, a change to A1 and book.info().
+
+  Strategy                          open ms   tile ms   edit ms   status ms
+  Original                             2175       472         2         142
+  Defer the clean read's index         2196         3         2         520
+  Prepare before worker startup        2605         3         2         138
+
+Deferring all work merely moved the delay to the first post-edit
+status. The managed service now prepares the index for verified
+writable stores with precedents at worker startup. Read-only snapshots
+can serve clean cached tiles without building an index. Dirty roots
+must still be marked first. Opening and the first viewport must be
+considered together.
+
+Four alternating in-memory trials over a generated chain with 100,000
+two-cell readers measured the original bulk load at 205.1, 201.3,
+200.5 and 203.2 ms. Using the row already available when inserting
+single-cell edges measured 167.5, 164.8, 165.0 and 165.8 ms. These are
+isolated Python timings without SQLite iteration.
+
+  python3.14 -m unittest test_calculation_index test_format_v7 \
+    test_calculation_worker.CalculationWorkerTests.test_clean_open_prepares_writable_index_and_keeps_readonly_tiles_lazy \
+    test_calculation_worker.CalculationWorkerTests.test_cached_read_after_external_change_does_not_serve_old_precedents
+
+The sandbox prevented the format test from starting a localhost service.
+All 26 passed in 0.412 s with localhost available. Cases include duplicate
+and shared edges, out-of-order ranges, replacement and unlink, the first
+edit, immediate pending state, direct refresh across digest blocks, and
+the cached error for a formula whose references could not be maintained.
+
+Scale and REST checks
+
+  python3.14 tests/qualify_calculation.py --output docs/design/evidence/calculation-warm-open.json
+  python3.14 tests/benchmark.py --samples 100 --output docs/design/evidence/calculation-warm-open-rest.json
+
+Both exited successfully. Compare excel-fidelity-8c-capacity.json and
+calculation-warm-open.json. Three runs per version used 1,000,003 cells,
+including 100,003 formulas. All six opens returned verified current values.
+The combined figure is the median of open_s + warm_cached_viewport_ms/1000
+within each sample. These are REST calls on a single host with warm or
+uncontrolled OS caches. They exclude UI rendering and client startup.
+
+  Metric                                      before        after
+  Open median                                 2.183 s       2.545 s
+  First 32×10 cached viewport median            495 ms          6 ms
+  Open plus first viewport median              2.681 s       2.551 s
+  Idle and active edit acknowledgement         3/2 ms        3/2 ms
+  First visible result current median         218.5 ms      210.8 ms
+  Whole chain median                         11.8537 s     11.6847 s
+  Maximum service RSS across workloads       244.58 MiB    238.53 MiB
+
+Both met the existing open, edit and memory budgets. Three repeats
+cannot establish a general change in throughput or memory consumption.
+Warming a writable workbook allocates its dependency index even when
+it is never edited. Very large dependency graphs remain a scaling risk.
+
+The separate authenticated REST benchmark used a 335,724,544-byte
+database. P95 in ms across 100 samples was 1.578 warm, 1.439 distant,
+8.028 dense, 2.008 large disk, 2.390 edit acknowledgement and 4.558
+edit plus fresh read. Formula chains through 129 steps stayed below
+the 150 ms read target.
+
+  cmake --build build --target all -j 4
+  ctest --test-dir build -R '^(calculation_desktop|formula_reach_desktop|development_bundle_signature)$' --output-on-failure
+
+Build succeeded. All three CTest targets passed in 8.48 s.
+
+PYTHONPATH=service NO_PROXY=127.0.0.1,localhost python3.14 -m unittest discover -s tests -v
+
+8c and warm-open service discovery started at 01:42 CST and completed
+at 01:54 CST. It ran 2,998 tests in 707.074 s with 42 skips and no
+failures. The test list predates the two extra temporal checks and
+the open-set smoke test. Index compaction began during this run, so
+use a subsequent run for the compact implementation.

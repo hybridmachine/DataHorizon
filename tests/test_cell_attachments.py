@@ -765,7 +765,7 @@ class CellAttachmentsTests(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_zero_calculation_store_invalidation_on_attachment_only_edits(self):
-        self.assertEqual(CALCULATION_VERSION, 10)
+        self.assertEqual(self.book.store.calculation_version(), CALCULATION_VERSION)
         self.op("edit", cells=[
             {"row": 1, "col": 1, "source": "10"},
             {"row": 1, "col": 2, "source": "=A1*2"},

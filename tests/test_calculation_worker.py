@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Recovery tests observe the SQLite result store without triggering a calculation."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from unittest.mock import patch
 import uuid
 
 from calculation_fixture import create_fixture, expected_value
+from datahorizon import calculation_worker
 from datahorizon.calculation_worker import CalculationWorker
 from datahorizon.calculation_store import CalculationStore
 from datahorizon.client import LocalService
@@ -29,6 +31,99 @@ def edit_first(book, source):
 
 
 class CalculationWorkerTests(unittest.TestCase):
+    def test_concurrent_state_read_waits_for_rollback(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"state.dhwb", create=True)) as book,
+              ThreadPoolExecutor(max_workers=1) as readers):
+            expected = book.state()
+            started = threading.Event()
+
+            def read_state():
+                started.set()
+                return book.state()
+
+            with book.lock:
+                book.db.execute("BEGIN IMMEDIATE")
+                try:
+                    book.db.execute("UPDATE dh_meta SET revision=revision+1")
+                    self.assertNotEqual(book.state(), expected)
+                    pending = readers.submit(read_state)
+                    self.assertTrue(started.wait(5))
+                    with self.assertRaises(TimeoutError):
+                        pending.result(timeout=0.1)
+                finally:
+                    book.db.rollback()
+            self.assertEqual(pending.result(timeout=5), expected)
+
+    def test_page_boundaries_include_stored_inputs_and_skip_cached_formulas(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"pages.dhwb", create=True)) as book,
+              patch.object(calculation_worker, "PAGE_CELLS", 3)):
+            sheet = book.sheet("Sheet1")
+            db = book.db
+            db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,?,?)", [
+                (sheet, 1, 1, "=3", "formula"), (sheet, 1, 7, "=4", "text"),
+                (sheet, 1, 8, "=5", "auto"), (sheet, 1, 10, "=6", "formula"),
+                (sheet, 64, 9, "7", "auto"), (sheet, 65, 1, "=8", "formula"),
+                (sheet, 1048576, 16384, "=9", "auto"),
+            ])
+            book.store.write([((sheet, 1, 1), 3, [])])
+            cursor = (0, 0)
+            for end, expected in (((1, 8), [(sheet, 1, 8)]),
+                                  ((65, 1), [(sheet, 1, 10), (sheet, 65, 1)]),
+                                  (None, [(sheet, 1048576, 16384)])):
+                cursor, missing = calculation_worker._missing_page(db, "main", sheet, cursor)
+                self.assertEqual((cursor, missing), (end, expected))
+                self.assertFalse(db.in_transaction)
+
+    def test_page_seek_and_filter_share_one_snapshot_during_a_direct_write(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"snapshot.dhwb", create=True)) as book,
+              closing(sqlite3.connect(book.path, isolation_level=None)) as other,
+              patch.object(calculation_worker, "PAGE_CELLS", 2)):
+            sheet = book.sheet("Sheet1")
+            db = book.db
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+            insert = "INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,1,'=1','formula')"
+            db.executemany(insert, [(sheet, 1), (sheet, 3)])
+            wrote = []
+            def insert_before_filter(sql):
+                if "NOT EXISTS" in sql and not wrote:
+                    other.execute(insert, (sheet, 2))
+                    wrote.append(True)
+            db.set_trace_callback(insert_before_filter)
+            first = calculation_worker._missing_page(db, "main", sheet, (0, 0))
+            db.set_trace_callback(None)
+            self.assertTrue(wrote)
+            self.assertEqual(first, ((3, 1), [(sheet, 1, 1), (sheet, 3, 1)]))
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(calculation_worker._missing_page(db, "main", sheet, (0, 0)),
+                             ((2, 1), [(sheet, 1, 1), (sheet, 2, 1)]))
+
+    def test_clean_page_run_yields_and_obeys_priority_before_next_page(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"clean.dhwb", create=True)) as book,
+              patch.object(calculation_worker, "PAGE_CELLS", 2),
+              patch.object(calculation_worker, "CLEAN_PAGES_PER_CONNECTION", 3)):
+            sheet = book.sheet("Sheet1")
+            book.db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,1,'1','number')",
+                                [(sheet, row) for row in range(1, 9)])
+            book.db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,9,1,'=42','formula')", (sheet,))
+            def evaluate(cursor, checkpoint=lambda: None):
+                return calculation_worker.evaluate_page(book.path, None, sheet, cursor, checkpoint)
+            with patch.object(calculation_worker, "_missing_page", wraps=calculation_worker._missing_page) as page:
+                def preempt():
+                    if page.call_count:
+                        raise calculation_worker._Preempt()
+                with self.assertRaises(calculation_worker._Preempt):
+                    evaluate((0, 0), preempt)
+                self.assertEqual(page.call_count, 1)
+            cursor, batch, *_ = evaluate((0, 0))
+            self.assertEqual((cursor, batch), ((6, 1), []))
+            cursor, batch, *_ = evaluate(cursor)
+            self.assertIsNone(cursor)
+            self.assertEqual([(key, value) for key, value, _ in batch], [((sheet, 9, 1), 42)])
+
     def wait_for_result(self, path, key, expected):
         with closing(sqlite3.connect(path)) as db:
             store = CalculationStore(db, "main")
@@ -175,6 +270,49 @@ class CalculationWorkerTests(unittest.TestCase):
                     self.assertEqual(book.state(), receipt["state"])
                     self.assertEqual(len(book.undo), 2)
                     self.assertEqual(book.db.execute("SELECT count(*) FROM operations").fetchone()[0], 2)
+
+    def test_clean_open_prepares_writable_index_and_keeps_readonly_tiles_lazy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "warm.dhwb"
+            with closing(Workbook(path, create=True)) as seed:
+                seed.mutate(dict(action="edit", operation_id="seed", expected_state=seed.state(),
+                                 cells=[dict(row=1, col=1, source="3"), dict(row=1, col=2, source="=A1*2")]))
+                self.assertEqual(seed.read("Sheet1", dict(r1=1, c1=2, r2=1, c2=2))["cells"][0]["value"], 6)
+
+            args = dict(r1=1, c1=2, r2=1, c2=2, calculation="cached")
+            for readonly in (True, False):
+                with self.subTest(readonly=readonly), closing(Workbook(path, readonly=readonly)) as book:
+                    self.assertEqual(book.info()["calculation_status"]["pending_count"], 0)
+                    book.start_calculation_worker()
+                    with book.lock:
+                        self.assertEqual(book.index is None, readonly)
+                        with patch.object(book.store, "precedents", side_effect=AssertionError("tile loaded index")):
+                            current = book.read("Sheet1", args)["cells"][0]
+                            self.assertEqual((current["calculation"], current["value"]), ("current", 6))
+                            if not readonly:
+                                edit_first(book, "8")
+                                self.assertEqual(book.read("Sheet1", args)["cells"][0]["calculation"], "pending")
+                    if not readonly:
+                        self.assertTrue(book.wait_for_calculation(timeout=5)["completed"])
+                        self.assertEqual(book.read("Sheet1", args)["cells"][0]["value"], 16)
+
+    def test_cached_read_after_external_change_does_not_serve_old_precedents(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "refresh.dhwb"
+            with closing(Workbook(path, create=True)) as seed:
+                seed.mutate(dict(action="edit", operation_id="seed", expected_state=seed.state(),
+                                 cells=[dict(row=1, col=1, source="3"), dict(row=90, col=2, source="=A1*2")]))
+                self.assertEqual(seed.read("Sheet1", dict(r1=90, c1=2, r2=90, c2=2))["cells"][0]["value"], 6)
+
+            with closing(Workbook(path, readonly=True)) as book:
+                scope = dict(r1=90, c1=2, r2=90, c2=2)
+                self.assertEqual(book.read("Sheet1", dict(scope, calculation="cached"))["cells"][0]["value"], 6)
+                self.assertIsNone(book.index)
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("UPDATE cells SET source='9' WHERE row=1 AND col=1")
+                pending = book.read("Sheet1", dict(scope, calculation="cached"))["cells"][0]
+                self.assertEqual((pending["calculation"], pending["value"]), ("pending", None))
+                self.assertEqual(book.read("Sheet1", scope)["cells"][0]["value"], 18)
 
     def test_immediate_cached_read_undo_and_structural_edit(self):
         with tempfile.TemporaryDirectory() as temp:

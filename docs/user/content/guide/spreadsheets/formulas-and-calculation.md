@@ -58,7 +58,31 @@ Choose **Data → Name manager…** (also on the **Insert**, **Formulas**, and *
 
 Saving or deleting a name clears Undo and Redo.
 
+When you **Cut** and **Paste** a whole named range on its sheet, the name
+follows it. Undo restores the cells and the name together. A formula name
+with a specific sheet and a fixed address also follows the move. For
+example, moving A1 to B2 changes `=Sheet1!$A$1*2` to `=Sheet1!$B$2*2`.
+References that depend on the caller's sheet or position keep their
+original meaning. Text such as the address in `INDIRECT("A1")` stays as typed.
+
+A name such as `=SUM(Jan:Mar!A1)` uses A1 on every sheet from Jan
+through Mar. Inserting a row above A1 on Feb would move just one
+of those cells. DataHorizon stops that edit and tells you which name
+would change. If the sheets need different layouts, use separate
+references such as `=SUM(Jan!A1,Feb!A1,Mar!A1)` before inserting the row.
+
+After deleting a sheet, row or column, check **Issues** for table
+names as well as cell addresses. A table can have a calculated column
+or totals formula with a broken reference even when no visible grid
+cell shows `#REF!`.
+
 ## Dynamic Arrays, `LET` & `LAMBDA`
+
+In the formula bar, use ordinary names such as `qty` and `price` for
+local variables and parameters. DataHorizon handles the `_xlpm.`
+prefix used in XLSX files. If adding sheets or renaming a table would
+give a local variable and a table the same name, you may see a suffix
+such as `_2` on the variable. Its references change with it.
 
 ```formula
 =LET(
@@ -71,10 +95,50 @@ Saving or deleting a name clears Undo and Redo.
 =MAP(B2:B10, C2:C10, LAMBDA(qty, price, qty * price))
 ```
 
+If column B contains numbers, `=FILTER(A1:B3,B1:B3>10,"None")` keeps the
+rows where column B exceeds 10. Enter it in D1 with space below and to the
+right. Use `=ROWS(D1#)` in G1 to count the result rows. When no row matches,
+the fallback text occupies one cell. Use `=@B1:B3` in G2 to read the value
+from the same row of column B.
+
 - **Spill ranges:** A formula that returns several values fills the empty cells next to it. If any of those cells is occupied or the result would extend past the edge of the sheet, the formula shows `#SPILL!` and no existing data is overwritten.
 - **Array functions:** `FILTER`, `SORT`, `SORTBY`, `UNIQUE`, `SEQUENCE`, `RANDARRAY`, `TEXTSPLIT`, `HSTACK`, `VSTACK`, `TAKE`, `DROP`, `TOCOL`, `TOROW`, `WRAPROWS`, `WRAPCOLS`, `GROUPBY`, `PIVOTBY`, `MAP`, `BYROW`, `BYCOL`, `SCAN`, `REDUCE`, `MAKEARRAY`, `ISOMITTED`, and matrix functions (`MMULT`, `MINVERSE`, `MDETERM`, `LINEST`).
 
 Browse all {{count:functions}} implemented functions, with search and category filters, in the [Formula Function Reference](@root/reference/functions.html).
+
+## Fixed arrays
+
+Use a fixed array when a formula should always occupy the same cells.
+The first fixed array upgrades the file to native format 17. Keep a copy
+before upgrading if you also use an older DataHorizon build.
+
+1. Enter 1, 3 and 5 in A1:A3 and 2, 4 and 6 in B1:B3.
+2. Select the blank range C1:C3 starting at C1. Use a visible rectangle
+   without merged cells on the source sheet. Clear any list view first.
+3. Type `=A1:A3*B1:B3` in the formula bar. Press **Ctrl+Shift+Enter**
+   (**Command+Shift+Return** on macOS). C1:C3 shows 2, 12 and 30.
+4. Enter `=SUM(C1:C3)` in D1 and press Enter. The result is 44.
+
+The formula goes in the top-left cell even if you finish selecting at
+another corner. If that cell already contains the formula, select the
+range, open the formula at the top left and use the same shortcut
+without changing it. The other cells must have no stored inputs.
+
+To change the formula, choose any result and use **Edit → Select fixed
+array**. Edit the formula in the formula bar and press Enter. To remove
+the array, select it the same way and choose **Edit → Clear contents**.
+Formatting stays in place. You can style individual cells, but changing
+one result or inserting a row through the middle of the array will fail.
+The tooltip and **View → Read current cell…** identify the whole range.
+
+In the managed CLI use `fixed-array-set C1:C3 '=A1:A3*B1:B3'` or
+`fixed-array-delete C1:C3`. In the Python SDK use
+`book.set_fixed_array(1, 3, 3, 3, "=A1:A3*B1:B3")` or
+`book.delete_fixed_array(1, 3, 3, 3)`.
+
+If a result is larger than the reserved area, only the part that fits is
+shown. A single row or column repeats to fill that direction. When several
+rows or columns still fall short, the remaining cells show `#N/A`.
 
 ## Recalculation & Stored Results
 

@@ -44,6 +44,22 @@ class JobOpenApiTests(unittest.TestCase):
             endpoint=self.spec['paths'][base+'/{job}/'+action]['post']
             self.assertTrue(endpoint['requestBody']['content']['application/json']['schema']['$ref'].endswith('/'+name))
 
+    def test_csv_export_responses_with_and_without_companions(self):
+        with tempfile.TemporaryDirectory() as temp, LocalService() as client, client.open(Path(temp)/"csv.dhwb",create=True) as book:
+            book.apply("edit", cells=[dict(row=1,col=1,source="2024-02-29",kind="date")])
+            for suffix,export in (("/export/csv",book.export_csv),("/list/export/csv",book.export_list)):
+                operation=self.spec["paths"]["/v1/workbooks/{workbook}"+suffix]["post"]
+                schema=operation["responses"]["200"]["content"]["application/json"]["schema"]
+                self.assertEqual(schema["$ref"],"#/components/schemas/CsvExportResult")
+                for row in (1,2):
+                    result=export(r1=row,r2=row,c2=1)
+                    self.validate("CsvExportResult",result)
+                    self.assertEqual("temporal_schema" in result,row==1)
+                    with self.assertRaises(ValidationError):
+                        self.validate("CsvExportResult",dict(result,temporal_sha256=None if row==1 else "0"*64))
+                    del result["temporal_sha256"]
+                    with self.assertRaises(ValidationError):self.validate("CsvExportResult",result)
+
     def test_edit_csv_find_and_list_examples_execute_through_rest(self):
         with tempfile.TemporaryDirectory() as temp,LocalService() as client,client.open(Path(temp)/'api.dhwb',create=True) as book:
             csv=Path(temp)/'typed.csv';csv.write_text('10\n20\n')
@@ -100,8 +116,9 @@ class JobOpenApiTests(unittest.TestCase):
 FIXTURES=Path(__file__).resolve().parent/'fixtures'
 # Every route of the large XLSX/ODS path, with the request schema it takes and the 200 response schema it returns.
 LARGE_ROUTES={
+    ('/v1/workbooks/{workbook}/import/target','post'):('ImportTargetRequest','ImportTarget'),
     ('/v1/uploads/{upload}','put'):(None,'UploadReceipt'),
-    ('/v1/uploads/{upload}/release','post'):('JobAction','UploadReleased'),
+    ('/v1/uploads/{upload}/release','post'):('UploadReleaseRequest','UploadReleased'),
     ('/v1/import/xlsx/jobs','post'):('XlsxPreparationRequest','SpreadsheetPreparationJob'),
     ('/v1/import/ods/jobs','post'):('OdsPreparationRequest','SpreadsheetPreparationJob'),
     ('/v1/jobs/{job}','get'):(None,'PreparationJob'),
@@ -137,8 +154,8 @@ class LargeInterchangeOpenApiTests(unittest.TestCase):
         self.assertEqual(set(self.spec['paths']['/v1/uploads/{upload}']['put']['requestBody']['content']),{'application/octet-stream'})
         self.assertEqual(set(self.spec['paths']['/v1/exports/{export}']['get']['responses']['200']['content']),
                          {'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.oasis.opendocument.spreadsheet'})
-        for name in ('ReportEntry','ReportTotals','StagedImportSummary','SpreadsheetImportPreview','ExportJobResult','PreparationJob',
-                     'SpreadsheetPreparationJob','ExportJob','SpreadsheetExportResult','UploadReceipt','UploadReleased','ExportReleased',
+        for name in ('ImportTargetRequest','ImportTarget','ReportEntry','ReportTotals','StagedImportSummary','SpreadsheetImportPreview','ExportJobResult','PreparationJob',
+                     'SpreadsheetPreparationJob','ExportJob','SpreadsheetExportResult','UploadReceipt','UploadReleased','ExportReleased','UploadReleaseRequest',
                      'XlsxUploadPreparation','XlsxPathPreparation','OdsUploadPreparation','OdsPathPreparation','SpreadsheetPreparation',
                      'XlsxExportJobRequest','OdsExportJobRequest'):
             with self.subTest(name):

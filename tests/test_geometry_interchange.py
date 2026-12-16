@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Tests for PR 2C: OOXML color resolver, XLSX/ODS sheet geometry round-trip, stage v3, and degradation."""
 import base64
+from contextlib import closing
 import io
 import json
 from pathlib import Path
@@ -373,7 +374,7 @@ class GeometryRoundTripTests(unittest.TestCase):
     def test_stage_v3_digest_tampering_v2_stale_plan_and_add_sheets_geometry(self):
         # 1. Stage v2 file rejects with STALE_PLAN (409).
         old_stage = self.root / "stage-old.sqlite"
-        with sqlite3.connect(old_stage) as db:
+        with closing(sqlite3.connect(old_stage)) as db, db:
             db.execute("CREATE TABLE meta(singleton INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
             db.execute("INSERT INTO meta VALUES(1, ?)", (json.dumps({"version": 2, "summary": {}}),))
         with self.assertRaises(Exception) as err:
@@ -388,9 +389,9 @@ class GeometryRoundTripTests(unittest.TestCase):
             st.sheet("S1")
             st.sheet_geometry(0, {"merges": [[1, 1, 2, 2]]})
             summary = st.finish(ConversionReport(), {})
-            self.assertEqual(STAGE_VERSION, 8)
+            self.assertEqual(STAGE_VERSION, 9)
             orig_digest = summary["stage_digest"]
-        with sqlite3.connect(stage_path) as db:
+        with closing(sqlite3.connect(stage_path)) as db, db:
             db.execute("UPDATE sheet_geometry SET payload=? WHERE sheet=0", (json.dumps({"merges": [[1, 1, 3, 3]]}),))
         with open_readonly(stage_path) as reader:
             self.assertNotEqual(reader.digest(), orig_digest)

@@ -167,6 +167,29 @@ Independent SQLite edits bypass hooks and never replay skipped events.
 
 ## Importing and exporting workbooks
 
+For one sheet from a small file (up to 3 MiB packed and 10,000 stored
+cells), use the inline preview. Here the source sheet's A1 maps to D3.
+Review the report and the destination before applying.
+
+```python
+from pathlib import Path
+
+with LocalService() as client, client.open(native_path) as book:
+    job = client.prepare_spreadsheet(Path('Budget.xlsx').read_bytes(),
+                                     format='xlsx', sheet_index=1,
+                                     mode='mixed', row=3, col=4)
+    preview = client.finish_job(job)
+    client.preparation(job['job_id'], 'release')
+    print(preview['sheet'], preview['totals'], preview['report_entries'])
+    if preview['can_import'] and input('Import at Sheet1!D3? [y/N] ') == 'y':
+        receipt = book.import_prepared(preview, sheet='Sheet1')
+        print(receipt['changed_cells'], receipt.get('changed_attachments', 0))
+```
+
+`row` and `col` start at one and default to A1. Use `format='ods'` for
+OpenDocument files. Keep the complete preview so that supported charts,
+links, comments and rich text travel with the cells in one undoable edit.
+
 Whole `.xlsx` and `.ods` workbooks (up to 48 MiB packed and 1,000,000 cells)
 use the large interchange path. The SDK streams files in 64-KiB chunks in both
 directions, checks SHA-256 on the way, and waits up to 330 seconds for
@@ -174,12 +197,20 @@ preparation, apply and transfers; ordinary calls keep their 15-second timeout.
 
 ```python
 with LocalService() as client, client.open(native_path) as book:
+    target = book.import_target()
+    if not target['replace_empty']:
+        raise ValueError(target['reason'])
     summary = client.prepare_spreadsheet_file('Budget.xlsx', mode='mixed')
     print(summary['totals'], summary['report_entries'][:3])
     receipt = book.import_staged(summary)            # an empty workbook
     # book.import_staged(summary, target='add_sheets') adds the sheets instead
     written = book.export_spreadsheet_file('Budget-copy.ods', overwrite=False)
 ```
+
+`book.import_target()` checks for a single blank sheet with no stored
+settings or workbook objects at the current state. The result is advisory.
+Apply checks again in the transaction. To keep the existing sheets, skip
+the replacement check and pass `target='add_sheets'` to `import_staged`.
 
 `prepare_spreadsheet_file` defaults to `mode='mixed'`, as the desktop
 preselects and the CLI defaults to, while the REST preparation route defaults
@@ -195,11 +226,32 @@ returns a receipt with `imported: {sheets, cells}`. A failed preparation raises
 `SHEET_NAME_CONFLICT` (with `conflicts`) and `DESTINATION_NOT_EMPTY` raise from
 `import_staged` and keep the stage (a stage that is already gone is a rejected
 `JOB_NOT_FOUND`; nothing was applied), so release an unused summary with
-`client.discard_job(summary['stage_id'])`. `export_spreadsheet_file` runs an
+`client.discard_job(summary['stage_id'])`.
+
+Use a fresh operation ID for a different import. If you reuse the ID
+of a previous edit, the SDK raises `UnknownOutcome` and pauses writes.
+Look up `book.outcome(error.operation_id)` to recover the original receipt.
+Check the refreshed workbook and the reviewed stage before applying it
+with a new ID. A committed receipt from the earlier edit only confirms
+that edit.
+
+Apply within five minutes of preparation. An active Apply holds the
+review until it finishes. A competing Apply or REST job release returns
+`STAGE_IN_USE`. The SDK's best-effort `discard_job` ignores this refusal.
+Pass an explicit `operation_id` to `import_staged`
+to request cancellation through `book.cancel_operation(operation_id)`
+from another thread. Check the receipt before retrying. Rollback renews
+the review for five minutes. A committed operation consumes the review.
+
+`export_spreadsheet_file` runs an
 export job, downloads to a temporary file beside the destination, checks its size
 and SHA-256, moves it into place, and releases the export; an existing
 destination needs `overwrite=True`. `client.upload`, `client.download` and
 `client.release_upload`/`release_export` are the underlying primitives.
+If you manage the upload directly, include the PUT receipt's `sha256`
+as `upload_sha256` when preparing a job and call
+`client.release_upload(receipt['upload_id'], sha256=receipt['sha256'])`
+to avoid deleting another package that reused the same ID.
 
 The CLI prints the grouped report and asks before applying (the question goes to
 stderr); `--yes` skips the question, and without it a standard input with nothing

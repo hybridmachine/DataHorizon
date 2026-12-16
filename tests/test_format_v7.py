@@ -75,6 +75,14 @@ class FormatV7Tests(unittest.TestCase):
         self.assertEqual(read(reopened,'B1')['kind'],'unmaintained');self.assertEqual(format_version(reopened),9)
         self.assertEqual(reopened.info()['format_version'],9)
 
+    def test_cached_viewport_preserves_unmaintained_error_after_reopen(self):
+        book, _ = self.marked_book()
+        book.close()
+        with closing(Workbook(self.path, readonly=True)) as reopened:
+            cell, = reopened.read("Sheet1", dict(r1=1, c1=2, calculation="cached"))["cells"]
+            self.assertEqual((cell["kind"], cell["source"]), ("unmaintained", UNTOKENIZABLE))
+            self.assertEqual((cell["calculation"], cell["display"]), ("error", "#REF!"))
+
     def test_reentering_the_formula_clears_the_state(self):
         book,_=self.marked_book()
         edit(book,'B1','=A6')
@@ -115,7 +123,7 @@ class FormatV7Tests(unittest.TestCase):
         self.assertEqual(read(reopened,'A1')['kind'],'unmaintained')
 
     def test_future_version_is_rejected_on_open(self):
-        self.new_book().close();self.raw('UPDATE dh_meta SET format_version=17')
+        self.new_book().close();self.raw('UPDATE dh_meta SET format_version=18')
         with self.assertRaises(EngineError) as raised:Workbook(self.path)
         self.assertEqual(raised.exception.body['code'],'FORMAT_VERSION')
 
@@ -202,7 +210,7 @@ class FormatV7Tests(unittest.TestCase):
     def test_rest_exposes_kind_versions_and_rejects_direct_kind(self):
         with LocalService() as client:
             capabilities=client.request('/v1/capabilities');api=client.request('/openapi.json')
-            self.assertEqual((capabilities['format_version'],capabilities['supported_format_versions']),(16,list(range(1,17))))
+            self.assertEqual((capabilities['format_version'],capabilities['supported_format_versions']),(17,list(range(1,18))))
             schemas=api['components']['schemas']
             self.assertIn('unmaintained',schemas['ClipboardCell']['properties']['kind']['enum'])
             self.assertIn('unmaintained',schemas['ClipboardCell']['properties']['input_kind']['enum'])

@@ -428,8 +428,8 @@ def transform_structure(
     Absolute markers control copying, not structural edits. A range contracts
     around deleted members and expands for insertions inside its endpoints.
     Return the source and number of newly broken reference expressions.
-    sheet_order (display order of sheet names) places 3D references; without
-    it a 3D reference is edited only when the edited sheet is one of its ends.
+    sheet_order contains (id, name) pairs in display order, or plain names
+    when IDs are unavailable. Without it only the ends of a 3D span match.
     """
     if (parsed := _strict_parse(source)) is None:
         matcher = _sheet_matcher(local_sheet, target_sheet, target_id, sheet_order)
@@ -512,18 +512,21 @@ def transform_structure(
 
 
 def move_references(source, local_sheet, target_sheet, rectangle, rows, cols, *, target_id=None, sheet_order=None,
-                    absolute_only=False):
+                    absolute_only=False, fixed_only=False):
     """Same-sheet cut: referenced targets follow the moved rectangle, even $ refs.
 
     Discontiguous partial range moves cannot be represented in the scalar tier.
     Moved formulas keep their original external targets, unlike Copy/Fill.
     A moved conditional rule rebases relative components separately. In that
     case only shift absolute components of references inside the cut box.
+    A caller-relative name (fixed_only) instead keeps each varying reference
+    intact, including a range with even one varying component.
     """
     edits = []
     if (parsed := _strict_parse(source)) is None:
         matcher = _sheet_matcher(local_sheet, target_sheet, target_id, sheet_order)
-        return _scanned_move(source, matcher, rectangle, rows, cols, absolute_only=absolute_only)
+        return _scanned_move(source, matcher, rectangle, rows, cols, absolute_only=absolute_only,
+                             fixed_only=fixed_only)
     parser, pending = parsed[0], [parsed[1]]
     fold = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
     r1, c1, r2, c2 = rectangle
@@ -570,6 +573,8 @@ def move_references(source, local_sheet, target_sheet, rectangle, rows, cols, *,
         if targets(name) != targets(last_name):
             raise FormulaError("#REF!", "Cannot move a range spanning different sheets")
         if not targets(name):
+            continue
+        if fixed_only and any(end[1].rsplit("!", 1)[-1].count("$") != 2 for end in (first, last)):
             continue
         if absolute_only and not any("$" in end[1].rsplit("!", 1)[-1] for end in (first, last)):
             # The rule's anchor translation handles the entire relative
@@ -626,7 +631,16 @@ def _endpoints(item):
 def _sheet_matcher(local_sheet, target_sheet, target_id=None, sheet_order=None):
     """Return matches(sheet, sheet_last): does a reference with this prefix point at the target sheet?"""
     target = _fold(target_sheet)
-    positions = {_fold(name): index for index, name in enumerate(sheet_order or ())}
+
+    def position(name):
+        # Match the evaluator's first exact UUID or ASCII-folded sheet name.
+        # Ordinary single-sheet references need no position lookups.
+        folded = _fold(name)
+        for index, entry in enumerate(sheet_order or ()):
+            sid, label = (None, entry) if isinstance(entry, str) else entry
+            if sid == name or _fold(label) == folded:
+                return index
+        return None
 
     def named(name):
         return target_id is not None and name == target_id or _fold(name) == target
@@ -638,7 +652,7 @@ def _sheet_matcher(local_sheet, target_sheet, target_id=None, sheet_order=None):
             return named(sheet)
         if named(sheet) or named(sheet_last):
             return True
-        low, high, edited = positions.get(_fold(sheet)), positions.get(_fold(sheet_last)), positions.get(target)
+        low, high, edited = position(sheet), position(sheet_last), position(target_sheet)
         return None not in (low, high, edited) and min(low, high) <= edited <= max(low, high)
 
     matches.named = named
@@ -736,7 +750,7 @@ def _scanned_structure(source, matches, axis, start, count, delete):
     return _rewrite(source, change), broken
 
 
-def _scanned_move(source, matches, rectangle, rows, cols, *, absolute_only=False):
+def _scanned_move(source, matches, rectangle, rows, cols, *, absolute_only=False, fixed_only=False):
     _scanned(source)
     r1, c1, r2, c2 = rectangle
 
@@ -745,6 +759,9 @@ def _scanned_move(source, matches, rectangle, rows, cols, *, absolute_only=False
         if endpoints is None:
             return None
         refs = [ref for ref, *_ignored in endpoints]
+        if fixed_only and any((ref.row is not None and not ref.abs_row)
+                              or (ref.col is not None and not ref.abs_col) for ref in refs):
+            return None
         if absolute_only and not any(ref.abs_row or ref.abs_col for ref in refs):
             return None
         low_row, high_row = (1, MAX_ROWS) if refs[0].row is None else sorted((refs[0].row, refs[-1].row))

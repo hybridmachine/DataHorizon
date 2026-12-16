@@ -1,0 +1,127 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "samples": [
+    {
+      "format": "xlsx",
+      "rows": 65536,
+      "input_bytes": 328264,
+      "xlsx_bytes": 2058,
+      "ods_bytes": 1305,
+      "one_over": "LIMIT",
+      "peak_mib": 101.7,
+      "seconds": {
+        "prepare": 1.445,
+        "apply": 0.003,
+        "last_and_dependent": 0.108,
+        "edit_and_read": 0.096,
+        "export_xlsx": 0.035,
+        "restore_xlsx": 0.127,
+        "export_ods": 0.034,
+        "restore_ods": 0.129
+      },
+      "stored_inputs": 3
+    },
+    {
+      "format": "ods",
+      "rows": 65536,
+      "input_bytes": 656,
+      "xlsx_bytes": 2058,
+      "ods_bytes": 1305,
+      "one_over": "LIMIT",
+      "peak_mib": 101.3,
+      "seconds": {
+        "prepare": 0.032,
+        "apply": 0.003,
+        "last_and_dependent": 0.111,
+        "edit_and_read": 0.097,
+        "export_xlsx": 0.034,
+        "restore_xlsx": 0.127,
+        "export_ods": 0.033,
+        "restore_ods": 0.129
+      },
+      "stored_inputs": 3
+    },
+    {
+      "format": "xlsx",
+      "rows": 65536,
+      "input_bytes": 328264,
+      "xlsx_bytes": 2058,
+      "ods_bytes": 1305,
+      "one_over": "LIMIT",
+      "peak_mib": 101.73,
+      "seconds": {
+        "prepare": 1.353,
+        "apply": 0.003,
+        "last_and_dependent": 0.092,
+        "edit_and_read": 0.097,
+        "export_xlsx": 0.034,
+        "restore_xlsx": 0.126,
+        "export_ods": 0.033,
+        "restore_ods": 0.13
+      },
+      "stored_inputs": 3
+    },
+    {
+      "format": "ods",
+      "rows": 65536,
+      "input_bytes": 656,
+      "xlsx_bytes": 2058,
+      "ods_bytes": 1305,
+      "one_over": "LIMIT",
+      "peak_mib": 101.62,
+      "seconds": {
+        "prepare": 0.033,
+        "apply": 0.003,
+        "last_and_dependent": 0.095,
+        "edit_and_read": 0.1,
+        "export_xlsx": 0.034,
+        "restore_xlsx": 0.126,
+        "export_ods": 0.034,
+        "restore_ods": 0.13
+      },
+      "stored_inputs": 3
+    },
+    {
+      "format": "xlsx",
+      "rows": 65536,
+      "input_bytes": 328264,
+      "xlsx_bytes": 2058,
+      "ods_bytes": 1305,
+      "one_over": "LIMIT",
+      "peak_mib": 102.89,
+      "seconds": {
+        "prepare": 1.384,
+        "apply": 0.003,
+        "last_and_dependent": 0.101,
+        "edit_and_read": 0.1,
+        "export_xlsx": 0.034,
+        "restore_xlsx": 0.127,
+        "export_ods": 0.033,
+        "restore_ods": 0.131
+      },
+      "stored_inputs": 3
+    },
+    {
+      "format": "ods",
+      "rows": 65536,
+      "input_bytes": 656,
+      "xlsx_bytes": 2058,
+      "ods_bytes": 1305,
+      "one_over": "LIMIT",
+      "peak_mib": 101.59,
+      "seconds": {
+        "prepare": 0.032,
+        "apply": 0.003,
+        "last_and_dependent": 0.112,
+        "edit_and_read": 0.1,
+        "export_xlsx": 0.029,
+        "restore_xlsx": 0.12,
+        "export_ods": 0.033,
+        "restore_ods": 0.129
+      },
+      "stored_inputs": 3
+    }
+  ]
+}

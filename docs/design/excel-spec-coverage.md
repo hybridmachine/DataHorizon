@@ -119,7 +119,7 @@ by this check (listed at the end of plan section 14).
 | other `t` | — | Not in the standard | cell skipped | `cell.unsupported_type` | — |
 | `v` | §18.3.1.96 | Value or formula cache | imported (values mode, mixed fallback) | — | — |
 | `f` | §18.3.1.40 | Formula (next table) | imported or degraded | `formula.*` | 8 |
-| `cm` | §18.3.1.4 | Cell metadata index (dynamic arrays) | no content beyond the array formula, which is reported | `formula.array` | 8b |
+| `cm` | §18.3.1.4 | Cell metadata index (dynamic arrays) | resolve active XLDAPR metadata for [supported dynamic anchors](compatibility-v0.md#dynamic-arrays-in-xlsx) | `formula.array` | 8b |
 | `vm` | §18.3.1.4 | Value metadata (rich values: pictures in cells, data types) | reported per cell; the cached value is imported | `sheet.feature` `rich_values` | **Call** NG (images); data types NG |
 | `ph` | §18.3.1.4 | Show phonetic guide | reported per cell (phonetic guides confirmed explicit non-goal, Dec 9, 2026 owner ruling) | `sheet.feature` `phonetic` | NG (explicit non-goal, Dec 9 owner ruling) |
 | `extLst` | §18.2.10 | Later-version cell data | **not reported** (the only unreported element in this table): the reader does not look inside a cell beyond `f`, `v` and `is`, and no corpus file has one | — | **Call** open: report it if an application-saved file shows one |
@@ -130,7 +130,7 @@ by this check (listed at the end of plan section 14).
 | --- | --- | --- | --- | --- |
 | `t="normal"` | Ordinary formula | imported; unevaluable formulas kept and reported, or replaced by the cache in mixed mode | `formula.unsupported_function`, `formula.name`, `formula.missing_sheet`, `formula.external_reference`, `formula.unsupported_reference`, `formula.syntax` | 8 |
 | `t="shared"`, `si`, `ref` | Shared formula group | expanded per stored member, any extent in the grid; a broken group rejects; large path keeps 65,536 groups open at once per sheet | — | — |
-| `t="array"`, `ref`, `aca` | Legacy array formula | kept as unevaluable or replaced by caches | `formula.array` | 8b |
+| `t="array"`, `ref`, `aca` | Array formula | supported dynamic anchors recalculate, [fixed extents](compatibility-v0.md#fixed-array-transfer) transfer at workbook scope, no separate `aca` policy | `formula.array` or formula issue | 8b |
 | `t="dataTable"`, `dt2D`, `dtr`, `r1`, `r2`, `del1`, `del2` | What-if data table | caches used or omitted | `formula.data_table` | **Call** NG (what-if tools) |
 | `ca` | Recalculate flag | no content (DataHorizon recalculates); invalid value rejects | — | — |
 | `bx` | Formula assigns a name (macro sheets) | no content outside macro sheets | — | NG macro sheets |
@@ -184,7 +184,7 @@ by this check (listed at the end of plan section 14).
 | Embeddings (`xl/embeddings/*`) | Embedded objects | reported per part | `embedded_objects` | NG |
 | Slicers, timelines (`xl/slicers/*`, `xl/timelines/*`) | Slicer definitions | reported per part | `slicers` | NG slicers |
 | Data model (`xl/model/*`) | Power Pivot model | reported | `data_model` | NG data model |
-| Rich values and metadata (`xl/richData/*`, `xl/metadata.xml`) | Rich cell values, dynamic-array metadata | reported through the cells (`vm`, array formulas) | `rich_values`, `formula.array` | NG / 8b |
+| Rich values and metadata (`xl/richData/*`, `xl/metadata.xml`) | Rich cell values, dynamic-array metadata | XLDAPR dynamic subset transferred, rich values reported through `vm` | `rich_values`, `formula.array` | NG / 8b |
 | Custom document properties (`docProps/custom.xml`) | User-defined document properties | reported | `document_properties` | **Call** NG |
 | Core and app properties (`docProps/core.xml`, `app.xml`) | Author, dates, application statistics | **not reported**: every file has them and they describe the file, not the workbook's content | — | **Call** open for the owner (section 14) |
 | Printer settings (`xl/printerSettings/*`) | Printer driver data | no content (printer specific) | — | NG print setup |

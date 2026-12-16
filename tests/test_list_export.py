@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """List packages contain the same ordered values as the reviewed snapshot."""
 import base64
+import copy
 from contextlib import closing
 import csv
+import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,10 +15,41 @@ import xml.etree.ElementTree as ET
 import zipfile
 from datahorizon.engine import Workbook,EngineError
 from datahorizon.list_export import export_list
-from datahorizon.client import LocalService,APIError
+from datahorizon.client import LocalService,APIError,IntegrityError
 from datahorizon.service import openapi
 
 class ListExportTests(unittest.TestCase):
+    def test_csv_receipts_cover_exact_bytes_and_distinguish_mixed_temporal_kinds(self):
+        with tempfile.TemporaryDirectory() as temp, LocalService() as client, client.open(Path(temp)/"time.dhwb",create=True) as book:
+            book.apply("edit",cells=[
+                dict(row=1,col=1,source="2024-02-29",kind="date"),
+                dict(row=2,col=1,source="2024-02-29",kind="text"),
+                dict(row=3,col=1,source='café, "quoted"\nline',kind="text")])
+            for export in (book.export_list, book.export_csv):
+                with self.subTest(export=export.__name__):
+                    plain=export(r1=3,r2=3,c2=1)
+                    self.assertNotIn("temporal_schema",plain)
+                    self.assertIsNone(plain["temporal_sha256"])
+                    result=export(r2=3,c2=1)
+                    self.assertEqual(result["csv"],'2024-02-29\r\n2024-02-29\r\n"café, ""quoted""\nline"\r\n')
+                    self.assertEqual(result["csv_sha256"],hashlib.sha256(result["csv"].encode()).hexdigest())
+                    schema=result["temporal_schema"]
+                    self.assertEqual(schema["cells"],[dict(row=1,col=1,kind="date")])
+                    self.assertEqual(schema["sha256"],result["csv_sha256"])
+                    metadata=json.dumps(schema,sort_keys=True,separators=(",",":")).encode()
+                    self.assertEqual(result["temporal_sha256"],hashlib.sha256(metadata).hexdigest())
+                    for key in ("csv","csv_sha256","temporal_schema","temporal_sha256","report","state","rows","columns"):
+                        broken=dict(result)
+                        del broken[key]
+                        with self.subTest(key=key), patch.object(client,"request",return_value=broken), self.assertRaises(IntegrityError):
+                            export(r2=3,c2=1)
+                    moved=copy.deepcopy(schema)
+                    moved["cells"][0]["row"]=2
+                    for changes in (dict(csv="truncated\r\n"),dict(temporal_schema=moved),dict(temporal_schema={}),
+                                    dict(report=[False]),dict(rows=True),dict(state="old"),dict(temporal_sha256=None)):
+                        with self.subTest(changes=changes), patch.object(client,"request",return_value={**result,**changes}), self.assertRaises(IntegrityError):
+                            export(r2=3,c2=1)
+
     def test_csv_xlsx_ods_values_types_styles_order_and_one_snapshot(self):
         with tempfile.TemporaryDirectory() as temp,closing(Workbook(Path(temp)/'export.dhwb',create=True)) as book:
             book.mutate({'action':'edit','operation_id':'seed','expected_state':book.state(),'cells':[

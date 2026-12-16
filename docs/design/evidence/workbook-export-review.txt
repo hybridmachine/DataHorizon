@@ -1,0 +1,159 @@
+DataHorizon · Whole-workbook formula export · December 15, 2026
+
+The local HTTP probe exported a numeric A1 alone, then with =A1*2 in
+B1, then with =DETECTLANGUAGE("hello") in B1. For XLSX and ODS all six
+downloads matched the reported bytes, SHA-256 and source state. Each
+release removed its job. The numeric control had no report entries.
+The arithmetic control reported an unevaluated display in both formats
+and a missing cached value in ODS. The last XLSX reported an unevaluable
+function at Sheet1!B1. The last ODS reported an omission at Sheet1!B1.
+
+The original ODS scope line claimed current snapshot caches even when
+the only formula was omitted. A new service test exported the last
+workbook, staged the downloaded bytes and applied them in a separate
+workbook. Only A1 came back. Both native inputs remained intact.
+The test initially failed on the scope line. The report now says when
+no cell formulas were written. The file bytes and fallback are unchanged.
+
+Python 3.14.10 passed 128 tests in 36.162 seconds with the isolated
+OpenAPI validators and file readers. The suites were test_ods_stream,
+test_ods_degrade, test_workbook_interchange, test_interchange_clients
+and test_job_openapi. Python 3.12.16 initially skipped the external
+ODS reader. With odfpy 1.4.1 both ODS suites passed all 84 tests
+in 7.596 seconds.
+
+On 6ea5d30 all eight new desktop tests failed. The download completion
+handler replaced the destination before showing exportReportDialog.
+The B1 examples replaced eight original bytes with 2,033 XLSX bytes
+or 1,219 ODS bytes. The numeric control had no review at all.
+
+After the fix the verified download stays in QSaveFile during review.
+The tests read the report tree and found Sheet1!B1 under unevaluable
+in XLSX and omitted in ODS. The native state stayed fixed. Both jobs
+and server files were released during review. Explicit Save export
+published a package. Cancel, Return, closing the window and changing
+the service session preserved the old bytes and left no temporary file.
+A link to the native file installed during review blocked publication.
+The numeric case showed the scope without a conversion tree.
+
+Qt 6.12.0 offscreen, 30 passes per scale in 28.475 s and 27.556 s.
+The selection included the unified picker, cancellation, interrupted
+transfers, release retries, hash mismatch and normalized file names.
+
+Receipt and report integrity
+
+The Qt proxy altered one field of a real completion response at a time.
+All ten invalid receipts originally started a download. The SDK tests
+produced eight failures and six errors. In particular, a missing state,
+totals, report or entries key produced KeyError after publication.
+Throwing from the terminal progress callback left the export accessible.
+
+After the fix, the ten Qt cases refused download and released the original
+job without touching an unrelated ID. They cover the job and file IDs,
+state, readable report, scope, totals, entries, count, severity and samples.
+Both scales passed all 40 focused cases in 39.311 s and 39.515 s.
+
+The SDK rejected thirteen inconsistent replies before starting a download.
+The final progress callback failure cleaned up its job and retained the
+original exception. Python 3.14 passed 87 checks in 44.908 s across the
+SDK, CLI, attached service, publication, formula, scope, fixed array,
+shutdown and OpenAPI suites.
+
+What the report describes
+
+The original whole-workbook export report described import and
+replacement of sheets, claimed all dimensions were lost and used
+formula cache language in values mode. The ODS OpenAPI request said
+an unsupported formula failed the job even though the test workbook
+produced an omission. Three example reports lacked scope or entry
+lines. The new tests produced eight failures and one error before
+the fixes, including the unmaintained case below.
+
+After a Cut from A5 to A6, Sheet1!B1 retained the unmaintained source
+=A5 ` 1. The streamed ODS actually contained table:formula="of:=A5 ` 1"
+but reported zero formulas. The writer now counts that attribute and
+retains the formula.unmaintained approximation. An untranslatable
+formula written empty still contributes zero to this count.
+
+The corrected scope lines distinguish values and formulas in selections,
+whole workbooks and declared records. The OpenAPI examples follow the
+same scope and entry counts. Python 3.14 passed 135 tests in 36.814 s,
+including both formats, ordinary and streamed exports, relational
+and list values, names, event bindings, declared records and OpenAPI.
+
+Table, query and declared-record exports
+
+The original table read and final state check lost their completion
+callbacks after a session change. The test counted only the busy signal.
+Reconnecting during the review kept the dialog open. The declared-record
+review allowed a stale Yes to create an ODS file. All four cases failed.
+
+The desktop now shares one session-aware request helper across native
+files and exports. Both table read interruptions signalled the end of
+the wait exactly once. The proxy delivered the final state reply late.
+All table destinations retained their original four bytes. Both stale
+reviews closed, and no declared-record file appeared. The unchanged
+session still exported a complete 300-row query and table. Existing
+declared-record tests also refused new XLSX and ODS native aliases.
+
+Qt passed 46 focused checks at scale 1 in 31.913 s and scale 2 in
+31.621 s. The macOS preview build verified its development signature.
+Both app smoke modes passed. Python 3.12 with isolated openpyxl and
+odfpy passed 122 checks in 35.941 s for report scope, ODS, records,
+table and list export, SDK and CLI receipts and destination protection.
+
+Supplies from a relocated macOS preview
+
+On deb1040, a fresh Release build with Qt 6.12.0 verified its ad hoc
+development signature. The installation used separately installed
+Python 3.14.10. The relocated app, SDK and CLI checks passed, including
+the native copy, failed report write, missing interpreter and missing
+service cases. See supplies-installed.json for the smoke test output.
+
+The Supplies walkthrough through the relocated SDK gave the same JSON
+as the source tree on Python 3.12.16 and 3.14.10. The first service
+made a native copy and changed the draft independently. The second
+opened the copy read-only. The CSV included source rows 1, 3 and 4
+and the typed preview restored all six numbers. Each mixed workbook
+import brought back one sheet, 19 stored cells including the formatted
+blank at D5, four formulas and one chart. A third service reopened
+both imports. Changing B3 from 6 to 8 changed the chart and raised the
+total from 20.50 to 23.00. The native copy retained 20.50 and B3 = 6.
+
+The initial exact source comparison failed on ODS. OpenFormula groups
+each product, so B2 times C2 comes back as =(B2*C2). The test checks
+that spelling for ODS and =B2*C2 for native and XLSX. Neither file has
+cached cell results. Both scope reports call for recalculation. ODS
+also lists D2, D3, D4 and D6 under formula.cache_omitted.
+
+Independent inspection with openpyxl 3.1.5 found 0.00 on D2 through
+D6, four formulas and no cached totals. odfpy 1.4.1 read four
+OpenFormula expressions and the embedded chart. Both readers found
+the Office Supplies title and the Sheet1 B2 through B4 series.
+These checks do not establish Excel or LibreOffice rendering, physical
+desktop interaction, a clean-machine installation or release signing.
+
+Regression and desktop Supplies walkthrough
+
+Full Python 3.14.10 discovery through 8a2da09 ran 3,168 tests in
+759.090 s with no failures. The Doxygen build and nine PowerShell
+checks skipped. The run included isolated OpenAPI validators,
+openpyxl, odfpy, XlsxWriter and the optional APSW checks.
+All 15 other CTest targets through deb1040 passed in 689.35 s.
+The Qt logs recorded 754 passes without skips, including 375 desktop
+checks. These runs preceded the new Supplies scenarios.
+
+The additional Qt case starts from a temporary recovery workbook.
+It submits the grid inputs, formatting and filter programmatically.
+It checks the exact CSV bytes after confirmation, clears the filter,
+inserts a chart from the selection, enters its title and drives the
+first Save picker. Neither workbook export appeared until Save export.
+ODS review showed four approximation locations ending at Sheet1!D6.
+Both imports went through Apply. Each reopened in another window with
+a fresh service. Changing B3 to 8 gave 23.00 and a different rendered
+chart for the new state. The original reopened read-only with B3 = 6
+and 20.50. This uses Qt's offscreen plugin and widget file picker.
+
+Qt passed 23 focused checks at scale 1 in 22.799 s and scale 2 in
+23.068 s, including managedSupplies, the first Save fault cases,
+filtered export, whole-workbook review, XLSX import and chart refresh.

@@ -1,0 +1,135 @@
+{
+  "recorded_at_utc": "2026-12-15T07:46:13.004525+00:00",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "sqlite": "3.54.1",
+  "workload": "Separate paths copied from one verified workbook. Cached reads only. OS cache uncontrolled.",
+  "metric": "Process lifetime maximum RSS in bytes. One new service per mode.",
+  "cells_per_book": 1000003,
+  "formulas_per_book": 100003,
+  "bytes_per_book": 81543168,
+  "readonly": {
+    "startup_peak_bytes": 46727168,
+    "samples": [
+      {
+        "workbooks": 1,
+        "open_ms": 2332.161,
+        "first_tail_ms": 2.323,
+        "peak_bytes": 64995328,
+        "after_shared_handle_peak_bytes": 66240512
+      },
+      {
+        "workbooks": 2,
+        "open_ms": 3764.815,
+        "first_tail_ms": 0.933,
+        "peak_bytes": 70893568,
+        "after_shared_handle_peak_bytes": 70893568
+      },
+      {
+        "workbooks": 3,
+        "open_ms": 3832.573,
+        "first_tail_ms": 0.926,
+        "peak_bytes": 75366400,
+        "after_shared_handle_peak_bytes": 75366400
+      },
+      {
+        "workbooks": 4,
+        "open_ms": 3850.485,
+        "first_tail_ms": 0.915,
+        "peak_bytes": 75874304,
+        "after_shared_handle_peak_bytes": 75874304
+      },
+      {
+        "workbooks": 5,
+        "open_ms": 3741.853,
+        "first_tail_ms": 0.933,
+        "peak_bytes": 76365824,
+        "after_shared_handle_peak_bytes": 76365824
+      },
+      {
+        "workbooks": 6,
+        "open_ms": 3805.487,
+        "first_tail_ms": 0.968,
+        "peak_bytes": 76726272,
+        "after_shared_handle_peak_bytes": 76726272
+      },
+      {
+        "workbooks": 7,
+        "open_ms": 3780.63,
+        "first_tail_ms": 0.94,
+        "peak_bytes": 77086720,
+        "after_shared_handle_peak_bytes": 77086720
+      },
+      {
+        "workbooks": 8,
+        "open_ms": 3788.771,
+        "first_tail_ms": 0.934,
+        "peak_bytes": 77201408,
+        "after_shared_handle_peak_bytes": 77201408
+      }
+    ],
+    "final_peak_bytes": 77201408
+  },
+  "writable": {
+    "startup_peak_bytes": 46809088,
+    "samples": [
+      {
+        "workbooks": 1,
+        "open_ms": 2622.111,
+        "first_tail_ms": 3.159,
+        "peak_bytes": 110313472,
+        "after_shared_handle_peak_bytes": 111034368
+      },
+      {
+        "workbooks": 2,
+        "open_ms": 4148.036,
+        "first_tail_ms": 0.876,
+        "peak_bytes": 163708928,
+        "after_shared_handle_peak_bytes": 163708928
+      },
+      {
+        "workbooks": 3,
+        "open_ms": 4207.009,
+        "first_tail_ms": 0.906,
+        "peak_bytes": 210698240,
+        "after_shared_handle_peak_bytes": 210731008
+      },
+      {
+        "workbooks": 4,
+        "open_ms": 4059.678,
+        "first_tail_ms": 0.922,
+        "peak_bytes": 256196608,
+        "after_shared_handle_peak_bytes": 256196608
+      },
+      {
+        "workbooks": 5,
+        "open_ms": 3905.704,
+        "first_tail_ms": 0.928,
+        "peak_bytes": 301563904,
+        "after_shared_handle_peak_bytes": 301563904
+      },
+      {
+        "workbooks": 6,
+        "open_ms": 4097.871,
+        "first_tail_ms": 0.922,
+        "peak_bytes": 343900160,
+        "after_shared_handle_peak_bytes": 343900160
+      },
+      {
+        "workbooks": 7,
+        "open_ms": 4044.401,
+        "first_tail_ms": 0.962,
+        "peak_bytes": 371163136,
+        "after_shared_handle_peak_bytes": 371163136
+      },
+      {
+        "workbooks": 8,
+        "open_ms": 4090.96,
+        "first_tail_ms": 0.938,
+        "peak_bytes": 413515776,
+        "after_shared_handle_peak_bytes": 413515776
+      }
+    ],
+    "final_peak_bytes": 413597696
+  }
+}

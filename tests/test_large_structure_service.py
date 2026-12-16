@@ -87,6 +87,30 @@ class LargeStructureServiceTests(unittest.TestCase):
         with self.client.open(self.path) as reopened:
             self.assertEqual(reopened.operation_status(command["operation_id"])["receipt"], receipt)
 
+    def test_unmaintainable_named_span_rolls_back_confirmed_job_and_keeps_history(self):
+        for name in ("First", "Last"):
+            self.book.apply("sheet_add", name=name)
+        ids = {s["name"]: s["id"] for s in self.book.refresh()["sheets"]}
+        self.book.apply("sheet_reorder", order=[ids[s] for s in ("First", "Sheet1", "Last")])
+        self.book.save_name("Across", kind="expression", formula="=SUM(First:Last!A1)")
+        self.book.apply("edit", sheet="Last", label="Add sum", cells=[dict(row=2, col=1, source="=Across")])
+        before = self.book.refresh()
+        command = self.command("span-shift")
+        with self.assertRaises(APIError) as offer:
+            self.client.request(self.operations, command)
+        self.assertEqual(offer.exception.body["code"], "LARGE_STRUCTURE_CONFIRMATION_REQUIRED")
+        with self.assertRaises(APIError) as failed:
+            self.book.apply(**command, confirm_large_structure=True)
+        self.assertEqual(failed.exception.body["code"], "REFERENCE_TRANSFORM_UNAVAILABLE")
+        self.assertIn("Across", failed.exception.body["message"])
+        self.assertEqual(failed.exception.body["outcome"], "rolled_back")
+        self.assertEqual(self.book.outcome(command["operation_id"]), failed.exception.body)
+        self.assertEqual(self.book.refresh()["state"], before["state"])
+        self.assertEqual(self.book.info["undo"], "Add sum")
+        self.assertEqual(self.cell(1), 1)
+        self.assertIsNone(self.cell(6001))
+        self.assertEqual(self.book.read("Last", 2, 1, 2, 1)["cells"][0]["value"], 1)
+
     def test_running_status_replay_and_cancel_do_not_wait_for_writer(self):
         observer = self.client.open(self.path)
         entered, release = threading.Event(), threading.Event()

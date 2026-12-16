@@ -70,6 +70,7 @@ def _build_cell_store(cells, default_sheet, sheets):
 def _make_calculator(
     cells=None,
     *,
+    fixed_arrays=(),
     sheets=None,
     extra_modules=(),
     clock=None,
@@ -114,6 +115,7 @@ def _make_calculator(
     return Calculator(
         read,
         resolve_sheet,
+        fixed_arrays=fixed_arrays,
         seconds=seconds,
         clock=clock,
         scan=scan,

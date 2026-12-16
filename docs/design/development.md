@@ -79,6 +79,22 @@ Clients reject service redirects instead of forwarding credentials or workbook
 payloads to another endpoint. A redirected mutation retains its pending ID for
 reconciliation; a redirect body cannot supply a terminal operation receipt.
 
+### API explorer transfer check
+
+The local explorer accepts a file for PUT or sends the text example as
+UTF-8. Changing the resource or method clears the selected file. For an
+XLSX or ODS download it shows the byte count and SHA-256 for comparison
+with the job result. The browser holds the download until another
+request or the page closes. Use the SDK or CLI for streaming transfers
+with automatic receipt checks.
+
+The optional browser test needs Node 20 or later, Playwright and
+Chromium. Run `node tests/qualify_api_explorer.cjs` with `PYTHON`
+set to a supported interpreter. Set `CHROMIUM_PATH` for an existing
+Chromium executable. It starts a private local service, checks every
+resource selector and transfers both sample workbooks. These tools
+are for development only.
+
 ## Durable job recovery and close
 
 Job create requests now have separate typed-edit, CSV, Find and list OpenAPI
@@ -237,6 +253,15 @@ not a physical permutation of stored cells. Row headers retain source row
 numbers. Single-cell edits use those coordinates; range operations require
 clearing the projection. After an edit, an active filter is reevaluated.
 
+Run `PYTHONPATH=service python3 tests/qualify_supplies_interchange.py`
+to check the same inputs through the SDK. Three local service processes
+in succession create a native copy, reopen it read-only, export and
+reimport the data, then reopen the imports for editing. The check
+prints JSON and uses temporary files. It verifies six numeric CSV
+fields, the chart data and SVG, and four live formulas in each workbook
+format. Changing B3 to 8 in either import should give 23.00 while the
+native copy stays at 20.50.
+
 Find/Replace All is case-sensitive within the selected rectangle, against source
 or displayed values. The Issues dock shows counts and locations. Display
 replacement preserves Text typing and leading zeros; identical replacements do
@@ -263,6 +288,14 @@ bounded by 4 MiB, including base64 overhead. Select a smaller file if needed.
 Export cannot overwrite the open native workbook, including paths that identify
 the same file through a filesystem alias. CSV previews are capped at 10,000
 records and 10,000 fields; exports are capped by the complete 4-MiB JSON response.
+
+The SDK checks the CSV and companion digests for both
+`book.export_csv(r2=10, c2=4)` and `book.export_list("csv", r2=10, c2=4)`.
+Keep the result's `csv` bytes as UTF-8 with their original CRLF endings.
+Pass `temporal_schema`, when present, alongside the CSV text to preview.
+A state or digest mismatch raises `IntegrityError`. Refresh the workbook
+and request a new export. A service that predates the [digest fields](initial-contracts.md#managed-export-destinations)
+needs an update.
 
 ## CLI and Python
 
@@ -538,18 +571,31 @@ or rolled back. If the outcome is still unknown, retain the operation ID for
 receipt lookup. [REST lifecycle and qualification](excel-fidelity-increment-9-plan.md)
 
 The install step deploys Qt and copies service sources. Use an absolute install
-prefix: Qt 6.8 deployment requires an absolute path when writing qt.conf on Linux
-and Windows. Python is a separately
-installed dependency, not a bundled runtime. The resulting package is a local
-development artifact, not a signed/notarized or clean-machine-qualified release.
-GUI GPLv3 text is in desktop/COPYING. Other component licensing remains open;
-no repository-wide license grant is implied.
+prefix because Qt 6.8 deployment requires one when writing qt.conf on Linux
+and Windows. The default preview requires a separately installed Python.
+See the [macOS distribution notes](macos-distribution.md) for the optional
+bundled runtime. Local installation checks leave release signing,
+notarization and clean-machine testing open. All original components use
+[GPL-3.0-only](../../LICENSES.md).
 The optional native capture experiment has a separate pinned test dependency;
 see [its isolated setup and evidence](native-capture-binding.md). It is not
 installed by the application or base runtime tests.
-`python3 tests/package_smoke.py build/package` checks the installed native app;
-on headless Linux run it with `xvfb-run -a`. Offscreen Qt is used for the regular
-desktop tests, not required in the deployed end-user bundle.
+
+`python3 tests/package_smoke.py build/package` checks a relocated installation
+using the native Qt platform plugin. On headless Linux use `xvfb-run -a`.
+The harness removes interpreter overrides. For an unbundled installation,
+ensure `python3` on PATH provides Python 3.11+ with SQLite. On Windows the
+app also tries `python` when `python3` is absent. The harness tests the
+installed SDK and CLI by making, inspecting and reopening native copies.
+It runs the Supplies check with the relocated SDK and service under
+isolated Python. The JSON report includes `supplies_interchange`.
+It then checks an invalid interpreter override and a missing launcher.
+
+Both desktop smoke modes exit with code 4 on a detected startup failure.
+The diagnostic identifies the runtime source when process startup fails
+or the service exits before reporting readiness. The smoke log omits
+child output and credentials. A process that stays alive without
+reporting readiness is still subject to the smoke timeout.
 
 ## Interchange and recovery
 
@@ -559,16 +605,24 @@ supported files; unsupported extensions also reject after selection. TSV default
 to Tab while CSV/TXT default to Comma, with the existing encoding/delimiter review.
 XLSX/ODS options choose the formula mode ("Formulas where possible, values
 otherwise" preselected, "Keep every formula", "Values only") and either one
-sheet at the selected cell (the bounded inline path) or All sheets. All sheets
-streams the file to an upload, prepares a stage in a job, and shows a short
-summary (where the sheets go, that the operation clears undo history, that the
-source file is unchanged; the service's scope statements sit under Details) and a
-report grouped by severity (formulas kept but not calculated, left out, approximated,
-converted) with sheets and cell counts before one explicit Apply; the target is
-"Replace this empty workbook" (offered only when the workbook info, names, code
-and the first 256×16 cells read empty; the service checks again) or "Add as new
-sheets". Cancel at any stage, closing the window, opening another workbook or a service
-session change releases the upload and the job. Text from the file or the
+sheet at the selected cell (the bounded inline path) or All sheets. Both
+reviews show the destination, formula mode and report grouped by severity
+(formulas kept but not calculated, left out, approximated, converted).
+Details opens a scrollable text view of scope and issues. Return defaults
+to Cancel. A one-sheet import shows cell, chart and attachment counts and
+submits a single undoable edit. A sheet with only links or notes can be
+imported. An empty sheet disables Apply.
+
+All sheets streams the file to an upload and prepares a stage in a job.
+Review lists sheets and counts and warns that Apply clears undo history.
+The target is
+"Replace this empty workbook" or "Add as new sheets". Replace requires
+no Undo or Redo history and a [state-checked destination](initial-contracts.md#whole-workbook-import-destination)
+with one empty tab. Apply repeats the stored content check. Closing the
+review discards its preparation on the original connection. A session change closes the old review and leaves any unreachable
+temporary storage to service cleanup. Once Apply has submitted a write,
+the desktop retains its operation ID and looks up the receipt before
+another edit. Text from the file or the
 service is shown as plain text, including escaped tooltips. File → Export… of
 the whole workbook with formulas runs an export job and streams the download
 into the destination's atomic save file after checking its size and SHA-256.

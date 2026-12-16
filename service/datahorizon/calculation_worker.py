@@ -17,6 +17,7 @@ from .formulas.arrays import ArrayValue
 from .formulas.lambda_env import OMITTED, EtaFunctionValue, LambdaValue
 
 PAGE_CELLS = 1024
+CLEAN_PAGES_PER_CONNECTION = 16
 BATCH_RESULTS = 128
 MAX_VISIBLE_RANGES = 16
 
@@ -304,31 +305,37 @@ def _evaluate_keys(
                 overflow_mode=overflow_mode,
                 clock=clock,
             )
+            following = None
             try:
                 calc.cell(sheet, row, col)
             except _BatchFull as full:
-                if calc.spills:
-                    spills.update(calc.spills)
-                if calc.spilled_cells:
-                    spilled_cells.update(calc.spilled_cells)
-                if calc.failed_spills:
-                    failed_spills.update(calc.failed_spills)
-                resolved_current = key in staged or key in staged_session
-                if resolved_current:
-                    last_coord = (row, col)
-                return False, last_coord, idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, full.following
+                following = full.following
             except FormulaError as err:
                 if not getattr(err, "storable", True) and err.code == "#LIMIT!":
                     skipped_cap = True
             except engine.EngineError as error:
                 if error.body["code"] not in {"INVALID_INPUT", "INVALID_STYLE", "UNSUPPORTED_STYLE", "PRECISION"}:
                     raise
+            finally:
+                # Each key owns a short-lived calculator. Its bound input method
+                # and scan closure otherwise retain the calculator, session
+                # snapshot and large spill maps until cyclic GC runs.
+                calc.read = calc.scan = None
             if calc.spills:
                 spills.update(calc.spills)
             if calc.spilled_cells:
-                spilled_cells.update(calc.spilled_cells)
+                if not spilled_cells:
+                    spilled_cells = calc.spilled_cells
+                else:
+                    spilled_cells.update(calc.spilled_cells)
+                calc.spilled_cells = {}
             if calc.failed_spills:
                 failed_spills.update(calc.failed_spills)
+            if following is not None:
+                resolved_current = key in staged or key in staged_session
+                if resolved_current:
+                    last_coord = (row, col)
+                return False, last_coord, idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following
         last_coord = (row, col)
     return True, last_coord, len(coords), True, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, []
 
@@ -382,6 +389,30 @@ def _drain_continuation(
     return (batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap), skipped_cap
 
 
+def _missing_page(db, schema, sheet, cursor):
+    """Return only the missing formulas within the next page of stored coordinates."""
+    # The seek and the filter must see the same inputs even if an external
+    # writer inserts or deletes a cell at the boundary. Release the snapshot
+    # before doing any evaluation or advancing to another page.
+    with db:
+        db.execute("BEGIN")
+        last = db.execute(
+            "SELECT row,col FROM cells WHERE sheet_id=? AND (row,col)>(?,?) "
+            "ORDER BY row,col LIMIT 1 OFFSET ?",
+            (sheet, *cursor, PAGE_CELLS - 1),
+        ).fetchone()
+        upper = "AND (row,col)<=(?,?) " if last else ""
+        missing = db.execute(
+            "SELECT row,col FROM cells AS c WHERE sheet_id=? AND (row,col)>(?,?) "
+            f"{upper}AND (kind='formula' OR (kind='auto' AND substr(source,1,1)='=')) "
+            f"AND NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
+            f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+            "AND r.row=c.row AND r.col=c.col) ORDER BY row,col LIMIT ?",
+            (sheet, *cursor, *(last or ()), sheet, PAGE_CELLS),
+        ).fetchall()
+    return last, [(sheet, row, col) for row, col in missing]
+
+
 def evaluate_page(
     path,
     private_store,
@@ -423,16 +454,15 @@ def evaluate_page(
                     batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = drained
                     digests = _prepare_digests(reader, batch, checkpoint) if batch else []
                     return cursor, batch, digests, session_batch, spills, spilled_cells, failed_spills, skipped_cap
-            schema = reader.store.schema
-            cells = db.execute(
-                "SELECT row,col,CASE WHEN kind='formula' OR (kind='auto' AND substr(source,1,1)='=') "
-                f"THEN NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
-                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
-                "AND r.row=c.row AND r.col=c.col) ELSE 0 END "
-                "FROM cells AS c WHERE sheet_id=? AND (row,col)>(?,?) ORDER BY row,col LIMIT ?",
-                (sheet, sheet, *cursor, PAGE_CELLS),
-            ).fetchall()
-            missing_coords = [(sheet, row, col) for row, col, missing in cells if missing]
+            # Amortize connection and attachment setup on fully cached sheets.
+            # Stop at the first page with work. Cancellation and priority
+            # requests still interrupt at each page and within SQLite.
+            for _ in range(CLEAN_PAGES_PER_CONNECTION):
+                checkpoint()
+                last, missing_coords = _missing_page(db, reader.store.schema, sheet, cursor)
+                if missing_coords or last is None:
+                    break
+                cursor = last
             if missing_coords:
                 done, last_coord, _, _, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following = _evaluate_keys(
                     db,
@@ -448,12 +478,12 @@ def evaluate_page(
                 if not done and continuation is not None and following:
                     continuation.extend(following)
                 if done:
-                    cursor = None if len(cells) < PAGE_CELLS else (cells[-1][0], cells[-1][1])
+                    cursor = last
                 elif last_coord is not None:
                     cursor = last_coord
             else:
                 batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap = [], [], {}, {}, {}, cont_skipped_cap
-                cursor = None if len(cells) < PAGE_CELLS else (cells[-1][0], cells[-1][1])
+                cursor = last
             digests = _prepare_digests(reader, batch, checkpoint) if batch else []
             return cursor, batch, digests, session_batch, spills, spilled_cells, failed_spills, skipped_cap
         except sqlite3.OperationalError as err:

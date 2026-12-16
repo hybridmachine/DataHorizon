@@ -146,7 +146,7 @@ class AttachmentsQualificationTests(unittest.TestCase):
             self.assertTrue(evidence_out.is_file())
             data = json.loads(evidence_out.read_text(encoding="utf-8"))
             self.assertEqual(data["format_version"], 14)
-            self.assertEqual(data["calculation_version"], 10)
+            self.assertEqual(data["calculation_version"], qa.CALCULATION_VERSION)
             for key in (
                 "max_bounds_attachments",
                 "streaming_roundtrip_50k",

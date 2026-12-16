@@ -67,7 +67,7 @@ def check_objects_budget(db):
     )
 
 
-def _merge_ranges_disjoint(ranges):
+def ranges_disjoint(ranges):
     """Validate strictly sorted 1-based [r1, c1, r2, c2] ranges are pairwise disjoint in O(M log M)."""
     active_cols = []  # sorted list of (c1, c2, r2) for merges with mr1 <= cur_r1 <= mr2
     expire = []       # min-heap of (r2, c1, c2)
@@ -124,7 +124,7 @@ def validate_merges(value):
         require(prev is None or key > prev, "INVALID_FORMAT", "Merged ranges must be strictly sorted", 409)
         prev = key
         normalized.append([r1, c1, r2, c2])
-    require(_merge_ranges_disjoint(normalized), "INVALID_FORMAT", "Merged ranges must not overlap", 409)
+    require(ranges_disjoint(normalized), "INVALID_FORMAT", "Merged ranges must not overlap", 409)
     require(
         len(encoded({"ranges": normalized}).encode()) <= MAX_MERGES_PAYLOAD_BYTES,
         "LIMIT",
@@ -396,6 +396,8 @@ def _merge_cells(book, request):
     sheet_id = book.sheet(request.get("sheet", "Sheet1"))
     r1, c1, r2, c2 = rectangle(request, limit=MAX_ROWS * MAX_COLS)
     require(r2 > r1 or c2 > c1, "INVALID_ARGUMENT", "Merged range must span at least two cells")
+    from .fixed_arrays import check_target
+    check_target(book.fixed_arrays, sheet_id, r1, c1, r2, c2)
     confirm_discard = boolean(request.get("confirm_discard", False), "confirm_discard")
     center = boolean(request.get("center", False), "center")
 
@@ -650,7 +652,7 @@ def prepare_paste_merges(book, sheet_id, start_row, start_col, height, width, mo
             )
             rel_merges.append([dr1, dc1, dr2, dc2])
         rel_merges.sort()
-        require(_merge_ranges_disjoint(rel_merges), "INVALID_ARGUMENT", "Clipboard merges must not overlap")
+        require(ranges_disjoint(rel_merges), "INVALID_ARGUMENT", "Clipboard merges must not overlap")
 
     if height == 1 and width == 1 and not rel_merges:
         hit = merge_containing(existing, start_row, start_col)
@@ -690,7 +692,7 @@ def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=Fal
     """Ensure every stored non-anchor cell and attachment inside ``new_merges`` is cleared before merges are recorded."""
     if not new_merges:
         return
-    from . import attachments
+    from . import attachments, fixed_arrays
     covered = []
     populated = []
     populated_coords = set()
@@ -699,6 +701,7 @@ def clear_paste_merge_covered(book, sheet_id, new_merges, *, require_confirm=Fal
     with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
         has_att = attachments.has_table(book.db)
         for r1, c1, r2, c2 in new_merges:
+            fixed_arrays.check_target(book.fixed_arrays, sheet_id, r1, c1, r2, c2)
             for row, col, source, kind in book.db.execute(
                 "SELECT row, col, source, kind FROM cells "
                 "WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? ORDER BY row, col",

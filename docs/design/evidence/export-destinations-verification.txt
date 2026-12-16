@@ -1,0 +1,113 @@
+DataHorizon exports and SQLite recovery files, December 15, 2026
+Local macOS 26.6.2 arm64, Python 3.14.10 and Qt 6.12.0, base 14e4fc9.
+
+The initial file probe wrote to all three SQLite companion names.
+Before the changes four Python regression tests produced nine failures
+and one error including subtests. Three Qt checks failed, including a
+bounded writer that accepted an absent journal as an output file.
+
+The covered destinations include the native file, existing and absent
+rollback journal, WAL and shared memory names, hard links, linked
+directories, dangling links and an unrelated output ending in -wal.
+The SDK refused a native companion before dispatching an export job.
+Alias changes during staging prevented publication of bounded data,
+downloads, SVG and reports. Temporary files were removed. The CLI
+refused conflicting import and export reports before doing the work.
+
+PYTHONPATH=service:tests NO_PROXY=127.0.0.1,localhost
+python3.14 -m unittest -v test_export_protection test_interchange_clients test_relational_export test_chart_clients test_snapshot_clients test_recovery test_large_export test_list_export test_failure_recovery_clients test_packaging test_service
+161 tests in 55.018 seconds. One optional openpyxl check skipped.
+
+Python 3.12.16 with openpyxl, 62 tests in 26.275 seconds, all passed.
+python3.12 -m unittest test_export_protection test_snapshot_clients test_relational_export test_chart_clients test_interchange_clients test_large_export.LargeExportTests.test_independent_reader_sees_values_and_future_prefix
+
+cmake --build build --parallel 4
+Build passed and verified the ad-hoc development bundle signature.
+Qt offscreen scales 1 and 2 with a temporary view-state file
+build/desktop_tests exportWriterProtectsSqliteRecoveryFiles exportWriterRechecksRecoveryAliasBeforeCommit exportWriterRejectsNativeAliasesAndInvalidSnapshots exportWriterReportsFailuresWithoutSuccess spreadsheetExportFailuresPreserveExistingFilesAndNativeAliases csvExportCannotReplaceNativeWorkbookOrItsAlias recordExportRechecksNativeAliasAfterReview filteredExportWritesOnlyReviewedVisibleSnapshotAndRetainsDestinationOnCancelError savedSqlViewsReopenWithoutExecutionAndExportCompleteResults temporalEntryUsesManagedTypesAndRejectsChangedTargets exportDestinationPermissionFailureRetainsNativeData exportHashMismatchWritesNoFile wholeWorkbookExportDownloadsThroughJob exportCancelDuringDownloadWritesNoFile unifiedExportUsesTheFormatDropdown unifiedExportConfirmsTheNormalizedFilenameBeforeOverwriting
+Each scale passed 23 checks including setup and teardown. The runs
+covered CSV, tables, query results, filtered lists, declared records,
+bounded and streamed spreadsheet exports, failed sinks and late aliases.
+No physical input or Windows/Linux qualification. Checks cannot prevent
+external renames after final validation.
+
+CLI file outcomes, base 5948b80
+
+With existing service exports, a missing report directory left a
+complete XLSX file but produced CLIENT_ERROR with outcome rejected.
+Closing stdout produced the same false rejection, exit 120 and an
+extra Python flush error. Table and query exports gave no outcome.
+The original four tests recorded three failures and two errors
+including subtests.
+
+python3.14 -m unittest test_export_outcomes
+All seven passed in 3.646 seconds after the change. A committed export
+retains its path and byte count on stderr. The test recomputed the XLSX
+digest, checked the separately written ODS report after a closed pipe,
+and observed one diagnostic on simultaneous stdout and report failure.
+CSV table and query outputs and a chart SVG also retained their receipts.
+An injected query release failure preserved the cause. Failure before
+workbook publication still reported rejection.
+
+python3.12 -m unittest test_export_outcomes test_export_protection test_interchange_clients test_chart_clients test_relational_export test_snapshot_clients
+68 passed in 29.668 seconds, including successful conversions and
+final destination checks.
+
+Temporary file ownership, base 435161c plus the publication changes
+
+The original report writer returned a bare permission error after
+linking a complete file. When a replacement immediately reused the
+temporary name after os.replace, the writer deleted it. Replacing
+a bounded export's stage during review published the wrong bytes.
+The three new tests began with four failures and three errors across
+bounded files, downloads and reports.
+
+The shared writer verifies the stage identity before publishing and
+checks ownership when removing a temporary link. Overwrite no longer
+revisits the freed name. Conflicting or replaced files were retained.
+An injected failure before publication kept the initial error plus
+the temporary path. After successful publication a failed unlink
+kept both names and the confirmed receipt. The CLI distinguished an
+import stopped before Apply from a completed export with an additional
+report link. The POSIX check replaced mode 07640 with 0640.
+
+python3.12 -m unittest test_export_outcomes test_export_protection test_interchange_clients test_chart_clients test_relational_export test_snapshot_clients test_recovery test_large_export.LargeExportTests.test_independent_reader_sees_values_and_future_prefix
+All 99 checks passed in 33.896 seconds.
+
+ctest --test-dir build --output-on-failure -E '^service$'
+All 15 passed in 619.07 seconds including 682 Qt checks, zero skips.
+The Qt and signature run used the completed desktop changes while
+the Python staging helper was being revised. Service discovery ran
+separately on the updated Python writers.
+
+The unbundled Qt 6.12 Release build used a fresh temporary directory.
+BUILD_TESTING=OFF, Python3_EXECUTABLE=python3.14 and Python 3.14.10
+first on the smoke test PATH. No interpreter overrides were inherited.
+python3.14 tests/package_smoke.py "$prefix" --output export-destinations-installed.json
+The SDK refused an absent recovery journal and verified an XLSX digest
+after reopening a v17 native copy. The installed CLI returned exit 1
+for a missing report folder, confirmed the ODS destination and matched
+the independently computed digest. The Cocoa smoke, SDK, CLI and
+startup diagnostics passed. Clean-machine qualification remains open.
+
+Final service discovery for these writers
+PYTHONPATH=service NO_PROXY=127.0.0.1,localhost python3.14 -m unittest discover -s tests -v
+3,117 tests in 712.767 seconds, 44 skips, no failures or resource
+warnings. The 200,000-cell staging test passed unchanged. Eight
+optional XLSX reader cases passed separately in 0.612 seconds on
+Python 3.12. The install-only scripts ran outside discovery.
+
+Next M6 issue reproduced separately with the ServiceStageImportTests
+fixture and a new temporary workbook per scenario. Prepare fidelity.xlsx
+under job ID stage. Pause Workbook.mutate after REST resolves the
+stage and registers the operation, before the engine reads the file.
+From a second request either age the job's finished time by one hour
+and GET /v1/jobs/stage, or POST to its release or cancel action.
+Resume the original request and read the workbook.
+
+Expiry returned 404 JOB_NOT_FOUND. Release returned 200. Cancellation
+returned 200 cancelled. Each removed the file while Apply was already
+admitted. In each scenario Apply returned 404 JOB_NOT_FOUND with a
+rolled_back receipt and only Sheet1 remained. Protect the active
+operation from retention and cleanup without holding the jobs lock
+through the SQLite transaction. Check job ID reuse and shutdown too.

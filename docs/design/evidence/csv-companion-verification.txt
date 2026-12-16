@@ -1,0 +1,55 @@
+DataHorizon · CSV exports and date/time companions · December 15, 2026
+
+On 9cfa02b the Qt proxy changed one field in a real export at a time.
+For both a selection and a visible list, missing or empty CSV replaced
+the four bytes "keep" with zero bytes. Truncation wrote "123" and CRLF.
+A missing or empty schema, a moved date marker and an absent report
+also replaced the old file. All fourteen cases failed.
+
+The two original rows both read 2024-02-29. The first was a native date
+and the second Text. Moving the date marker passed the CSV content hash,
+which explains the independent companion digest. After the fix all
+fourteen cases retained the old file and created no companion. Sorting
+the same two rows by a second column and reimporting the valid pair
+restored the date on the second row and the Text on the first.
+
+The first writer check against a dangling CSV link pointing at its own
+future companion returned success. The writer now rejects that path
+before staging either output. A cancelled QSaveFile commit left the old
+CSV and identified the published companion. The same failure without
+dates made no companion claim. An existing companion blocked the retry.
+Empty companion JSON stopped import before the options dialog.
+
+Qt 6.12.0 offscreen passed 51 checks in 37.202 s at scale 1 and 37.723 s
+at scale 2. Both smoke modes of the rebuilt macOS app passed.
+Python 3.14.10 passed 210 checks in 56.959 s. Python 3.12.16 ran 199 in
+42.097 s with one optional OpenAPI skip. After tightening the schema,
+Python 3.14 passed 15 checks in 11.054 s, including full OpenAPI validation
+and the check skipped on 3.12.
+
+At the 10,000-cell limit a 100 by 100 block of native datetimes with six
+fractional digits produced 270,100 CSV bytes and 378,499 compact companion
+bytes through both SDK methods. Both previews restored all 10,000 kinds
+and values. The compact companion SHA-256 was
+ac92aaa0a75f61f9a687ed330948870fa71485a7e6915edefa909857b49fef30.
+
+Final local check on 436c33a
+
+The optimized build recorded this revision in source.json, verified
+its ad hoc signature and installed into a new temporary prefix.
+tests/package_smoke.py relocated the installation. Its complete JSON
+matched supplies-installed.json byte for byte. An isolated Python 3.14.10
+process loaded the installed SDK from outside the repository. The same
+100 by 100 export and preview check returned the sizes and digest above
+for both the selection and the list. The value in every cell was
+2024-02-29T12:34:56.123456.
+
+The combined Python 3.14 test selection passed 157 tests in 12.516 s.
+It included formulas.test_fixed_arrays, formulas.test_dynamic_arrays,
+test_ods_fixed_arrays, test_fixed_array_edits, test_xlsx_lexical,
+test_xlsx_fixed_arrays, test_name_transforms, test_fixed_array_api,
+test_fixed_array_catalog, test_fixed_array_import, test_recovery,
+test_snapshot_clients, test_list_export, test_csv_import and test_temporal.
+The documentation build and examples ran 37 tests in 53.008 s with
+ten skips for Doxygen and PowerShell. No release signing or publication
+was performed.

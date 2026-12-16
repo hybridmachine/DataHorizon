@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Real-socket admission, slow-input and operation-outcome regression checks."""
 from contextlib import contextmanager
+import http.client
 import json
 from pathlib import Path
 import socket
@@ -147,6 +148,68 @@ class HttpLimitsTests(unittest.TestCase):
                 raw=response(peer)
             self.assertIn(b'413',raw.split(b'\r\n')[0])
             self.assertEqual(json.loads(raw.split(b'\r\n\r\n')[1])['code'],'REQUEST_LIMIT')
+
+    def send_headers(self, server, method, path, headers, body=b''):
+        with socket.create_connection(server.server_address) as peer:
+            content_type='application/json' if method=='POST' else 'application/octet-stream'
+            request=(f'{method} {path} HTTP/1.0\r\nHost: localhost\r\n'
+                     f'Authorization: Bearer {server.token}\r\nContent-Type: {content_type}\r\n')
+            peer.sendall((request+headers+'\r\n').encode()+body)
+            peer.settimeout(2)
+            with http.client.HTTPResponse(peer) as reply:
+                reply.begin()
+                return reply.status, reply.getheader('Allow'), json.loads(reply.read())
+
+    def test_decimal_lengths_are_checked_before_reading_or_dispatch(self):
+        with running() as (server,client), patch.object(server,'dispatch',wraps=server.dispatch) as dispatch:
+            initial=set(server.staging.root.iterdir())
+            for method,path in [('POST','/v1/import/csv/preview'),('PUT','/v1/uploads/book')]:
+                for label,headers,status in [
+                    ('missing','',411),
+                    ('multiple','Content-Length: 2\r\nContent-Length: 2\r\n',411),
+                    ('chunked','Transfer-Encoding: chunked\r\nContent-Length: 2\r\n',411),
+                    ('signed','Content-Length: +2\r\n',411),
+                    ('separator','Content-Length: 1_0\r\n',411),
+                    ('zero','Content-Length: 0\r\n',413),
+                    ('huge','Content-Length: '+'9'*5000+'\r\n',413),
+                ]:
+                    with self.subTest(method=method,label=label):
+                        got,_,error=self.send_headers(server,method,path,headers)
+                        self.assertEqual((got,error['code'],error['outcome']),
+                                         (status,'REQUEST_LIMIT' if status==413 else 'LENGTH_REQUIRED','rejected'))
+            dispatch.assert_not_called()
+            self.assertEqual(set(server.staging.root.iterdir()),initial)
+            spec=client.request('/openapi.json')
+            for methods in spec['paths'].values():
+                for method,operation in methods.items():
+                    if method in ('put','post'):
+                        for status in ('411','413'):
+                            self.assertEqual(operation['responses'][status]['content']['application/json']['schema']['$ref'],
+                                             '#/components/schemas/Error')
+
+    def test_large_leading_zero_prefix_counts_only_significant_digits(self):
+        with running() as (server,_):
+            for method,path,body in [('POST','/v1/import/csv/preview',b'{"csv":"x"}'),('PUT','/v1/uploads/book',b'abc')]:
+                with self.subTest(method=method):
+                    headers='Content-Length: '+'0'*5000+str(len(body))+'\r\n'
+                    status,_,result=self.send_headers(server,method,path,headers,body)
+                    self.assertEqual(status,200,result)
+                    if method=='PUT': self.assertEqual(result['bytes'],3)
+                    else: self.assertEqual(result['rows'],[['x']])
+
+    def test_transfer_methods_advertise_the_allowed_verb_without_reading(self):
+        with running() as (server,_):
+            initial=set(server.staging.root.iterdir())
+            for resource,allowed in [('uploads','PUT'),('exports','GET')]:
+                for suffix,verb in [('',allowed),('/release','POST')]:
+                    path='/v1/'+resource+'/book'+suffix
+                    for method in ('GET','PUT','POST'):
+                        if method==verb: continue
+                        with self.subTest(path=path,method=method):
+                            status,allow,error=self.send_headers(server,method,path,'Content-Length: 10\r\n')
+                            self.assertEqual((status,allow,error['code'],error['outcome']),
+                                             (405,verb,'METHOD_NOT_ALLOWED','rejected'))
+            self.assertEqual(set(server.staging.root.iterdir()),initial)
 
     def test_thread_start_failure_returns_slot(self):
         with Service(max_requests=1) as server:

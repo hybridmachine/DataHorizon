@@ -1,0 +1,61 @@
+{
+  "recorded_at_utc": "2026-12-15T09:44:12.404452+00:00",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.10",
+  "dataset": {
+    "native_bytes": 334921728,
+    "numeric_cells": 100000,
+    "formulas": 1000,
+    "long_text_cells": 280000,
+    "larger_than_256_mib": true
+  },
+  "calculation_store": {
+    "stored_results": 1000,
+    "precedent_rectangles": 1000,
+    "cached_reads": 1000,
+    "invalidated_results": 1,
+    "retained_results": 999,
+    "refreshed_first": 400002.0
+  },
+  "formula_range": {
+    "samples": 20,
+    "median_ms": 18.749,
+    "p95_ms": 19.65
+  },
+  "background_calculation_ms": 291.094,
+  "global_sort_100000_rows_ms": 3760.396,
+  "sorted_rows_verified": 100000,
+  "result_pages": {
+    "samples": 391,
+    "median_ms": 2.425,
+    "p95_ms": 3.215
+  },
+  "read_job_retained_disk": {
+    "snapshot_bytes": 335323136,
+    "journal_bytes": 6828032,
+    "other_bytes": 0,
+    "total_bytes": 342151168
+  },
+  "read_job_disk_after_release": {
+    "snapshot_bytes": 0,
+    "journal_bytes": 0,
+    "other_bytes": 0,
+    "total_bytes": 0
+  },
+  "edit_job_staged_disk": {
+    "snapshot_bytes": 0,
+    "journal_bytes": 1675264,
+    "other_bytes": 0,
+    "total_bytes": 1675264
+  },
+  "cancel_after_committed_cells": 1000,
+  "cancel_confirmation_ms": 9.193,
+  "resume_remaining_ms": 661.722,
+  "unique_committed_batches": 20,
+  "service_peak_rss_bytes": 77824000,
+  "limitations": [
+    "Fresh process and warm OS caches; no OS cache purge or compositor latency measurement.",
+    "The memory target applies to this single-workbook workload; no universal memory/latency guarantee.",
+    "Worker cancellation is cooperative at declared checkpoints; external side effects cannot be rolled back."
+  ]
+}

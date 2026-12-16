@@ -2,7 +2,7 @@
 """Authenticated loopback-only development REST service; no third-party runtime."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import copy
 import hashlib
 import hmac
@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import stat
@@ -25,7 +26,9 @@ import traceback
 from urllib.parse import unquote, urlsplit
 import uuid
 
-from .engine import EngineError, MAX_CELLS, STAGE_PATH, Workbook, boolean, encoded, operation_fingerprint, require, sql_deadline
+from .engine import EngineError, MAX_CELLS, MAX_NATIVE_FORMAT, STAGE_PATH, Workbook, boolean, encoded, operation_fingerprint, require, sql_deadline
+from . import fixed_arrays
+from .explorer import EXPLORER
 from .large_structure import ACTIONS as LARGE_STRUCTURE_ACTIONS, needs_large
 from .formula import MAX_COLS, MAX_ROWS, SUPPORTED_FUNCTIONS
 from .csv_import import COLUMN_TYPES, ENCODINGS, preview_csv
@@ -34,6 +37,7 @@ from .interchange import mode as import_mode, xlsx_preview, xlsx_export, prepara
 from .import_stage import ImportStage
 from .ods import ods_preview, ods_export
 from .recovery import inspect_native
+from .native_paths import native_path
 from .list_export import export_list
 from .functions import function_catalog
 from .staging import IDENTIFIER, Staging, sweep_terminated
@@ -44,7 +48,7 @@ from . import ods_stream
 from .ods_stream import read_workbook as ods_read_workbook, write_workbook as ods_write_workbook
 
 CAPABILITIES = {
-    "api_version": 1, "format_version": 16, "supported_format_versions": list(range(1,17)), "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
+    "api_version": 1, "format_version": MAX_NATIVE_FORMAT, "supported_format_versions": list(range(1, MAX_NATIVE_FORMAT + 1)), "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
     "workbook_modules":True,"atomic_macros":True,"macro_worker_seconds":2,"macro_activation":"operator-approved workbook UUID:code SHA256; set at service start-up, never over HTTP",
     "structured_tables":True,"table_types":["text","integer","number","boolean","date","time","datetime"],
     "readonly_sql":True,"query_jobs":True,"query_result_rows":100000,"query_result_values":1000000,"query_spool_bytes":64*1024*1024,
@@ -71,6 +75,10 @@ CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=Tru
 CAPABILITIES['operations'].extend(['hyperlink_set','hyperlink_delete','comment_add','comment_edit','comment_delete','comment_resolve','rich_text_set','rich_text_clear'])
 CAPABILITIES.update(cell_attachments=True,hyperlinks=True,comments=True,rich_text=True,max_attachments_per_sheet=65_536,max_attachments_per_workbook=100_000)
 CAPABILITIES['operations'].extend(['conditional_format_set','conditional_format_delete','conditional_format_reorder'])
+CAPABILITIES['operations'].extend(fixed_arrays.ACTIONS)
+CAPABILITIES.update(fixed_arrays=True, max_fixed_arrays=fixed_arrays.MAX_ARRAYS,
+                    max_fixed_array_cells=fixed_arrays.MAX_SPILL_CELLS,
+                    max_fixed_array_cells_per_workbook=fixed_arrays.MAX_RESERVED_CELLS)
 CAPABILITIES.update(conditional_formatting=True,max_conditional_formats_per_sheet=1024,
                     max_conditional_formats_per_workbook=8192,max_conditional_scan_cells=10000,
                     max_conditional_format_areas=256,max_conditional_format_bytes_per_sheet=524288,
@@ -105,6 +113,7 @@ CAPABILITIES.update(export_jobs=True,max_export_cells=LARGE_CELLS,export_job_sec
 
 ROUTES = {
     "/v1/workbooks/{workbook}/code": ("post", "Inspect inert workbook modules and the exact service-local activation key"),
+    "/v1/workbooks/{workbook}/import/target": ("post", "Check whether stored content permits whole-workbook replacement"),
     "/v1/workbooks/{workbook}/names": ("post", "Read the state-checked workbook name catalog"),
     "/v1/workbooks/{workbook}/merges": ("post", "Read state-checked merged ranges for a sheet, optionally filtered to a rectangle"),
     "/v1/workbooks/{workbook}/sheet-styles": ("post", "Read palette-deduplicated RLE row and column default styles for a sheet"),
@@ -211,13 +220,15 @@ def openapi():
     kinds = ["auto","formula","text","number","boolean","null","error","date","time","datetime"]
     scalar = {"oneOf":[{"type":"string","nullable":True},{"type":"number"},{"type":"boolean"}]}
     name = {"type":"string","minLength":1,"maxLength":31,"pattern":r"^[^\[\]:*?/\\!\x00-\x1f]+$"}
+    destination_rules = ("Choose a new path without an existing file or link. A conflict with SQLite "
+                         "journal, WAL or shared-memory files returns 409 SQLITE_FILE_CONFLICT.")
     schemas = {
         "Error": {"type":"object", "required":["code","message","outcome"], "properties":{
             "code":{"type":"string"},"message":{"type":"string"},
             "outcome":{"type":"string","enum":["rejected","rolled_back","unknown"]},"operation_id":{"type":"string"}}},
         "OpenRequest": {"type":"object","required":["path"],"properties":{
             "path":{"type":"string","description":"Absolute path on the localhost service host"},
-            "create":{"type":"boolean","default":False},"readonly":{"type":"boolean","default":False},"repair":{"type":"boolean","default":False,"description":"Restricted relationship-orphan inspection/repair handle; ordinary mutations are rejected"}},
+            "create":{"type":"boolean","default":False,"description":destination_rules},"readonly":{"type":"boolean","default":False},"repair":{"type":"boolean","default":False,"description":"Restricted relationship-orphan inspection/repair handle; ordinary mutations are rejected"}},
             "example":{"path":"/tmp/example.dhwb","create":True}},
         "RangeRequest": {"type":"object","properties":{
             "calculation":{"type":"string","enum":["fresh","cached"],"default":"fresh","description":"Stored calculation read mode. 'fresh' prioritizes requested cells on the calculation worker, waits off-lock up to 2 seconds, and returns calculation:'pending' for cells still computing. 'cached' returns immediately and registers the visible range when pending cells are seen."},
@@ -364,6 +375,31 @@ def openapi():
     install_validations_schemas(schemas,actions)
     from . import conditional_api
     conditional_api.install(schemas,actions)
+    fixed_bounds = {"type":"array", "minItems":4, "maxItems":4,
+                    "items":{"type":"integer","minimum":1},
+                    "description":"Absolute inclusive [r1, c1, r2, c2] on the source sheet."}
+    imported_arrays = {"type":"array", "items":fixed_bounds, "minItems":1, "maxItems":fixed_arrays.MAX_ARRAYS,
+                       "description":"Sorted disjoint fixed arrays. Supply the top-left formula and leave child inputs blank."}
+    schemas["SheetGeometryImport"]["properties"]["fixed_arrays"] = imported_arrays
+    for response in ("RangeResponse", "ClipboardResponse"):
+        schemas[response]["properties"]["fixed_arrays"] = {
+            "type":"array", "items":fixed_bounds, "maxItems":fixed_arrays.MAX_ARRAYS,
+            "description":"All fixed arrays touching requested cells, including owners outside the viewport."}
+    for key in ("kind", "input_kind"):
+        schemas["ClipboardCell"]["properties"][key]["enum"].append("spilled")
+    schemas["ClipboardCell"]["properties"]["fixed_array_member"] = {
+        "type":"boolean","description":"Fixed array anchor or child. Use values, formats or a whole-array move."}
+    schemas["Receipt"]["properties"]["fixed_array"] = {
+        "type":"object", "required":["range","sheet_id","deleted"],
+        "properties":{"range":fixed_bounds, "sheet_id":{"type":"string","format":"uuid"}, "deleted":{"type":"boolean"}}}
+    schemas["Error"]["properties"]["array_range"] = fixed_bounds
+    fixed_coords = dict(r1=row,c1=col,r2=row,c2=col)
+    fixed_example = dict(sheet="Sheet1",r1=1,c1=3,r2=3,c2=3)
+    actions["fixed_array_set"] = ([*fixed_coords,"formula"],
+        dict(fixed_coords, sheet=sheet, formula={"type":"string","pattern":"^=", "maxLength":65536,
+             "description":"Create on blank cells or replace this exact fixed array. Up to 64 KiB of UTF-8."}),
+        dict(fixed_example, formula="=A1:A3*B1:B3"))
+    actions["fixed_array_delete"] = (list(fixed_coords), dict(fixed_coords, sheet=sheet), fixed_example)
     for action, (required, properties, example) in actions.items():
         schema_name = "".join(word.title() for word in action.split("_"))+"Operation"
         mapping[action] = "#/components/schemas/"+schema_name
@@ -376,6 +412,8 @@ def openapi():
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
         if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
     install_attachments_constraints(schemas)
+    for operation in ("FixedArraySetOperation", "FixedArrayDeleteOperation"):
+        schemas[operation]["additionalProperties"] = False
     install_validations_constraints(schemas)
     schemas["ConditionalFormatDeleteOperation"]["oneOf"] = [{"required":["id"]},{"required":["r1","c1","r2","c2"]}]
     schemas["SheetPropertiesSetOperation"]["anyOf"] = [{"required": ["visibility"]}, {"required": ["tab_color"]}]
@@ -392,7 +430,9 @@ def openapi():
             "1,000,000 cells and 255 sheets, a 300-second budget with cooperative cancellation). A stage is loaded in one transaction "
             "that holds the workbook's writer lock for the whole load (up to 300 seconds); other writers wait for it or time out; "
             "cancellation or any failure rolls back sheets and cells and records a rolled-back receipt. Temporal inputs raise the native "
-            "format to 2. A successful apply deletes the stage and its preparation job; a refused or failed apply keeps the stage. "
+            "format to 2. Apply reserves a completed review. During Apply another consumer, job cancellation or job release "
+            "gets STAGE_IN_USE (409). Request cancellation by workbook operation ID and check its receipt. "
+            "A fresh commit consumes the review. Rollback restarts the five-minute retention period. "
             "Staged cells are stored exactly as the same cells applied as edits would be. A retry with the same operation_id returns the "
             "stored receipt and releases nothing. The reviewed charts (inline charts, or the stage's) are created on the imported sheets in the "
             "same operation, raising the native format to 8 and no chart events; charts past the workbook's 64-chart limit are left out and "
@@ -441,7 +481,11 @@ def openapi():
                 "header":{"type":"boolean","default":False,"description":"Keep the first CSV record as Text, including typed columns; do not skip it"},
                 "delimiter":{"type":"string","minLength":1,"maxLength":1,"default":",","description":"Cannot be a quote, NUL, CR or LF"}},
             "example":{"csv":"ID,Value\n00123,7"}},
-        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"New server-local destination; never overwrite an existing file"}},"example":{"path":"/tmp/copy.dhwb"}},
+        "SnapshotRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"New server-local destination. " + destination_rules}},"example":{"path":"/tmp/copy.dhwb"}},
+        "InspectionRequest":{"type":"object","required":["path"],"properties":{"path":{"type":"string","minLength":1,"description":"Existing native workbook on the service host, opened read-only."}},"example":{"path":"/tmp/example.dhwb"}},
+        "SnapshotResult":{"type":"object","required":["path","outcome"],"properties":{
+            "path":{"type":"string","description":"Absolute path of the new native copy on the service host"},
+            "outcome":{"type":"string","enum":["committed"]}}},
         "CloseRequest":{"type":"object","example":{}},
         "TraceRequest":{"type":"object","required":["row","col","direction","expected_state"],"properties":{"sheet":sheet,"row":row,"col":col,"direction":{"enum":["precedents","dependents"],"type":"string"},"expected_state":{"type":"string","minLength":1}},"description":"Direct syntactic edges, including lazy branches; ranges stay compressed. Snapshot checked; no evaluation or hooks. Limits: 64 sheets, 10,000 formulas/AST work, 8 MiB inputs, 1,000 targets/issues, two seconds. Invalid syntax fails the whole scan; broken references reported explicitly."},
         "FindRequest":{"type":"object","required":["needle"],"properties":{"sheet":sheet,**rectangle,**search,"offset":{"type":"integer","minimum":0,"maximum":MAX_CELLS,"default":0},"limit":{"type":"integer","minimum":1,"maximum":500,"default":500},"expected_state":{"type":"string","minLength":1}},"description":"Row-major pages of up to 500 matches, previews up to 256 characters; count is over the full bounded scope. Later pages require expected_state from the initial response; any supplied state must match the same input snapshot. Each page re-evaluates the bounded search; no result cache, retained transaction or hooks. Two seconds, 10,000 source cells and 8 MiB matched data.","example":{"sheet":"Sheet1","r2":10,"c2":4,"needle":"Pen"}},
@@ -456,6 +500,32 @@ def openapi():
         "exclude_rows":{"type":"array","maxItems":1024,"items":row},"exclude_columns":{"type":"array","maxItems":1024,"items":col}},
         "description":"Values and styles only, including explicit header unless excluded; formulas become typed calculated values. Empty results are valid. Two seconds, 10,000 source cells, 4 MiB response. Errors withhold the entire snapshot."}
     schemas["ListExportRequest"]={**schemas["ListValuesRequest"],"properties":{**schemas["ListValuesRequest"]["properties"],"mode":{"type":"string","enum":["values"],"default":"values"}}}
+    csv_digest={"type":"string","pattern":"^[0-9a-f]{64}$"}
+    csv_axis={"type":"integer","minimum":1,"maximum":10000}
+    schemas["CsvTemporalSchema"]={
+        "type":"object","additionalProperties":False,"required":["version","sha256","cells"],
+        "description":"Version 1 date/time companion. On import the CSV hash must match the decoded text. "
+                      "Use unique, in-range coordinates without header or column-type overrides.",
+        "properties":{"version":{"type":"integer","enum":[1]},"sha256":csv_digest,
+                      "cells":{"type":"array","maxItems":10000,"items":{
+                          "type":"object","additionalProperties":False,"required":["row","col","kind"],
+                          "properties":{"row":csv_axis,"col":csv_axis,"kind":{"type":"string","enum":["date","time","datetime"]}}}}}}
+    schemas["CsvPreviewRequest"]["properties"]["temporal_schema"]={"$ref":"#/components/schemas/CsvTemporalSchema"}
+    schemas["CsvExportResult"]={
+        "type":"object","required":["state","rows","columns","csv","report","csv_sha256","temporal_sha256"],
+        "oneOf":[{"required":["temporal_schema"],"properties":{"temporal_sha256":csv_digest}},
+                 {"not":{"required":["temporal_schema"]},
+                  "properties":{"temporal_sha256":{"type":"string","nullable":True,"enum":[None]}}}],
+        "description":"Selection or visible list in output order. Check the state and both digests before saving. "
+                      "Keep the optional companion with the CSV to restore native temporal kinds at 1-based output coordinates.",
+        "properties":{
+            "state":{"type":"string","minLength":1},"rows":csv_axis,"columns":csv_axis,
+            "csv":{"type":"string","minLength":2,"description":"Exact UTF-8 CSV text with CRLF record terminators."},
+            "report":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+            "csv_sha256":{**csv_digest,"description":"SHA-256 of the exact CSV bytes without a BOM or newline conversion."},
+            "temporal_sha256":{**csv_digest,"nullable":True,"description":"Null when temporal_schema is absent. Otherwise "
+                "SHA-256 of its compact UTF-8 JSON with sorted object keys, decimal integers and no extra whitespace."},
+            "temporal_schema":{"$ref":"#/components/schemas/CsvTemporalSchema"}}}
     schemas["PreparationRequest"] = {**schemas["CsvPreviewRequest"], "required":["job_id"],
         "properties":{**schemas["CsvPreviewRequest"]["properties"],"job_id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,100}$"}},
         "description":"Ephemeral, idempotent input preparation: one active job, four retained jobs, ten seconds each, five-minute retention. No mutation or chunked commit. Reuse the same ID and input after a lost acknowledgement. Apply reviewed inputs as one ordinary managed edit."}
@@ -469,6 +539,15 @@ def openapi():
     schemas["SpreadsheetExport"] = {**schemas["CsvExportRequest"],"properties":{**schemas["CsvExportRequest"]["properties"],
         "scope":{"type":"string","enum":["selection","workbook"],"default":"selection"},
         "mode":{"type":"string","enum":["formulas","values"],"default":"formulas"}}}
+    schemas["ImportTargetRequest"] = {
+        "type":"object","required":["expected_state"],"additionalProperties":False,
+        "properties":{"expected_state":{"type":"string","minLength":1}},
+        "example":{"expected_state":"copy-from-workbook-info"}}
+    schemas["ImportTarget"] = {
+        "type":"object","required":["state","replace_empty","reason"],
+        "properties":{"state":{"type":"string","minLength":1},"replace_empty":{"type":"boolean"},
+                      "reason":{"type":"string","description":"Empty when eligible, otherwise the reason replacement is unavailable."}},
+        "example":{"state":"copy-from-workbook-info","replace_empty":True,"reason":""}}
     schemas["JobAction"] = {"type":"object","properties":{}}
     schemas['CalculationRequest']={'type':'object','required':['job_id','expected_state'],'properties':{**schemas['RangeRequest']['properties'],'job_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{1,100}$'},'expected_state':{'type':'string'},'stream_id':{'type':'string','pattern':'^[A-Za-z0-9_-]{1,64}$','default':'default'}},'description':'Read-only snapshot up to 10,000 cells, 4 MiB, two-second evaluation. State and per-stream generation guard publication; one UTC clock; cancellation never writes workbook inputs. Independent streams keep viewport work from superseding explicit client calculations. Omitted stream_id retains the default shared stream. Optional preview retains bounded source/display previews.'}
     schemas['RecordRequest']={'type':'object','required':['id','expected_state'],'properties':{**schemas['ListRequest']['properties'],'id':{'type':'string'},'expected_state':{'type':'string'},'columns':{'type':'array','items':col},'mode':{'type':'string'},'include_header':{'type':'boolean'},'exclude_rows':{'type':'array','items':row}}}
@@ -483,6 +562,9 @@ def openapi():
     from .sheet_tables_api import install_list_extensions as install_sheet_table_list_extensions
     install_sheet_table_list_extensions(schemas)
     upload_id={"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}
+    upload_digest={"type":"string","pattern":"^[0-9a-f]{64}$",
+                   "description":"The SHA-256 from PUT. A mismatch returns STALE_PLAN (409) and leaves the upload intact."}
+    schemas["UploadReleaseRequest"]={"type":"object","properties":{"upload_sha256":upload_digest},"example":{}}
     upload_example=b"PK example bytes"
     schemas["UploadReceipt"]={"type":"object","required":["upload_id","bytes","sha256"],"additionalProperties":False,"properties":{
         "upload_id":upload_id,"bytes":{"type":"integer","minimum":1,"maximum":LARGE_PACKAGE},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"SHA-256 of the received bytes, computed while copying"}},
@@ -498,10 +580,11 @@ def openapi():
             "sample of the first 100 cells per sheet, can_import, charts, format, mode, source), always under 1 MiB, never the cells. No workbook changes. "
             "Cancelling or releasing the job, or its five-minute expiry, deletes the stage; at most four stages exist at once (JOB_LIMIT).")
     schemas["SpreadsheetPreparation"].update(title="Inline package",example={"job_id":"example-xlsx-inline","file_base64":"UEsDBA==","scope":"workbook"},
-        **{"not":{"anyOf":[{"required":["upload_id"]},{"required":["source_path"]}]}})
+        **{"not":{"anyOf":[{"required":["upload_id"]},{"required":["source_path"]},{"required":["upload_sha256"]}]}})
     schemas["XlsxUploadPreparation"]={"type":"object","title":"Staged upload","required":["job_id","upload_id","scope"],"additionalProperties":False,
-        "properties":{**large,"upload_id":{**upload_id,"description":"A completed upload from PUT /v1/uploads/{upload}; preparation never releases it"}},
-        "description":staged+" The source records the upload's SHA-256.",
+        "properties":{**large,"upload_sha256":upload_digest,
+                      "upload_id":{**upload_id,"description":"A completed upload from PUT /v1/uploads/{upload}; preparation never releases it"}},
+        "description":staged+" Preparation captures the completed upload's SHA-256 at admission. Changed bytes fail with STALE_PLAN before parsing. The source records the verified digest.",
         "example":{"job_id":"example-xlsx-upload","upload_id":"example-upload","scope":"workbook","mode":"mixed"}}
     schemas["XlsxPathPreparation"]={"type":"object","title":"Local file","required":["job_id","source_path","scope"],"additionalProperties":False,
         "properties":{**large,"source_path":{"type":"string","minLength":1,"description":
@@ -539,7 +622,8 @@ def openapi():
             f"to a private snapshot, then writes every sheet into a private staging file cell by cell: at most {LARGE_CELLS:,} cells, {LARGE_SHEETS} sheets, "
             f"{LARGE_EXPANDED//(1024*1024)} MiB uncompressed and 1,024 distinct styles, within {EXPORT_JOB_SECONDS} seconds, without holding the workbook while it writes. "
             "Strings are written inline. Exceeding a limit, or text over Excel's 32,767-character cell limit, fails the job with LIMIT and deletes the partial file; "
-            "cancelling deletes it too. The job holds the file: releasing or cancelling the job, or its five-minute expiry after the last download, deletes it. "
+            "cancelling deletes it too. An active download blocks cancellation and release (JOB_CONFLICT). "
+            "After the last download closes, cancellation, release or five minutes of inactivity deletes the file. "
             "A retry with the same job_id and inputs from the same workbook returns the existing job; any other reuse is JOB_CONFLICT. "
             "At most four exports are stored at once (JOB_LIMIT), and one preparation or export job runs at a time (JOB_BUSY)."),
         "example":{"job_id":"example-xlsx-export","mode":"formulas"}}
@@ -547,15 +631,18 @@ def openapi():
         "description":schemas["XlsxExportJobRequest"]["description"].replace("Strings are written inline. Exceeding a limit, or text over Excel's 32,767-character cell limit,",
             "Formulas carry no cached values (each is itemized as approximated). Exceeding a limit")
             +" The body of content.xml is first written to a second private staging file, deleted when the job ends, because the "
-            "automatic styles that precede it are known only after every cell. As in the bounded ODS export, a formula the published "
-            "function tier cannot translate fails the job with UNSUPPORTED_FORMULA and text with XML control characters with UNSUPPORTED_CELL. "
+            "automatic styles that precede it are known only after every cell. A cell formula that cannot translate to OpenFormula "
+            "leaves an empty cell and a formula.unsupported_syntax omission with sample locations. This job does not evaluate "
+            "fallback values. Text with XML control characters fails with UNSUPPORTED_CELL. "
             "The download is served as application/vnd.oasis.opendocument.spreadsheet named export.ods.",
         "example":{"job_id":"example-ods-export","mode":"formulas"}}
     schemas["OdsExportJobRequest"]["properties"]["mode"]={**schemas["OdsExportJobRequest"]["properties"]["mode"],"description":
         "Formulas are written without cached values. values and mixed are UNSUPPORTED (400) here; the bounded POST /v1/workbooks/{workbook}/export/ods route still exports values"}
     severities=("converted","approximated","omitted","unevaluable")
-    report_example=[{"category":"style.border","severity":"approximated","detail":"Border colors map to the native default color.","count":1,"samples":[{"sheet":"Sheet1","cell":"A1"}]}]
-    totals_example={"converted":0,"approximated":1,"omitted":0,"unevaluable":0}
+    example_report=ConversionReport()
+    example_report.add("style.border","approximated","Border colors map to the native default color.",sheet="Sheet1",cell="A1")
+    report_example=example_report.entries()
+    totals_example=example_report.totals()
     schemas["ReportEntry"]={"type":"object","required":["category","severity","detail","count","samples"],"properties":{
         "category":{"type":"string","description":"Stable dotted category, such as style.border or formula.unsupported_function. "
                     "sheet.feature and workbook.feature mark a worksheet or workbook feature that is not imported; their detail is a stable feature id such as merged_cells or defined_names"},
@@ -567,10 +654,10 @@ def openapi():
                     "are tracked): the entry covers at least count items. Absent otherwise"},
         "samples":{"type":"array","maxItems":100,"description":"First locations in reading order; a null cell is sheet-wide and a null sheet is workbook-wide",
                    "items":{"type":"object","properties":{"sheet":{"type":"string","nullable":True},"cell":{"type":"string","nullable":True}}}}},
-        "description":"One merged line of a conversion report. Entries are ordered by severity (unevaluable, omitted, approximated, converted), then count; at most 200, the last of which may summarise the remainder.",
+        "description":"One merged line of a conversion report. Entries are ordered by severity (unevaluable, omitted, approximated, converted), then count. At most 200 entries including trailing report.truncated summaries, one per affected severity.",
         "example":report_example[0]}
     schemas["ReportTotals"]={"type":"object","required":list(severities),"properties":{key:{"type":"integer","minimum":0} for key in severities},
-        "description":"Counts per severity over every report entry, including any not itemized","example":totals_example}
+        "description":"Counts per severity including unitemized events. A total is a lower bound if any entry in that severity carries at_least.","example":totals_example}
     entry={"$ref":"#/components/schemas/ReportEntry"}
     totals={"$ref":"#/components/schemas/ReportTotals"}
     lines={"type":"array","items":{"type":"string"},"description":"Fixed scope statements, then one readable line per report entry"}
@@ -581,14 +668,14 @@ def openapi():
         "state":{"type":"string","description":"The workbook state that was exported"},"report":lines,"scope_lines":scope,
         "report_entries":{"type":"array","maxItems":200,"items":entry},"totals":totals},
         "description":"The result of a completed XLSX or ODS export job: what to download and the conversion report (approximated cells, such as unmaintained formulas written unchanged, are itemized).",
-        "example":{"export_id":"example-xlsx-export","bytes":5120,"sha256":"0"*64,"state":"copy-from-workbook-info","report":["Formulas are written without cached values."],
+        "example":{"export_id":"example-xlsx-export","bytes":5120,"sha256":"0"*64,"state":"copy-from-workbook-info","report":["Formulas are written without cached values."]+example_report.lines(),
                    "scope_lines":["Formulas are written without cached values."],"report_entries":report_example,"totals":totals_example}}
     schemas["XlsxExportJobResult"]=schemas["ExportJobResult"]  # The earlier name of the same result, kept for clients.
     schemas["StagedImportSummary"]={"type":"object","required":["scope","stage_id","stage_digest","sheets","stored_cells","report","scope_lines","report_entries","totals","sample","can_import","charts","format","mode","source"],"properties":{
         "charts":chart_listing,
         "scope":{"type":"string","enum":["workbook"]},"stage_id":{**upload_id,"description":"Equal to the job_id; names the stage for workbook_import"},
         "stage_digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Send unchanged with stage_id to workbook_import"},
-        "sheets":{"type":"array","maxItems":LARGE_SHEETS,"items":{"type":"object","required":["name","stored_cells"],"properties":{"name":name,"stored_cells":{"type":"integer","minimum":0}}}},
+        "sheets":{"type":"array","maxItems":LARGE_SHEETS,"items":{"type":"object","required":["name","stored_cells"],"properties":{"name":name,"stored_cells":{"type":"integer","minimum":0},"fixed_arrays":imported_arrays}}},
         "stored_cells":{"type":"integer","minimum":0,"maximum":LARGE_CELLS},"report":lines,"scope_lines":scope,"report_entries":{"type":"array","maxItems":200,"items":entry},"totals":totals,
         "sample":{"type":"array","description":"The first 100 stored cells of each sheet, row-major, with resolved styles; long sources are truncated and flagged",
                   "items":{"type":"object","required":["sheet","cells"],"properties":{"sheet":{"type":"string"},"cells":{"type":"array","maxItems":100,"items":{"type":"object","properties":{
@@ -600,7 +687,7 @@ def openapi():
             "path":{"type":"string","description":"The resolved source_path"},"size":{"type":"integer","minimum":0},"mtime_ns":{"type":"integer"}}}},
         "description":"The completed result of a whole-workbook preparation from upload_id or source_path: what Apply would import and what it converts, approximates or omits. Always under 1 MiB; never the cells.",
         "example":{"scope":"workbook","stage_id":"example-xlsx-upload","stage_digest":"0"*64,"sheets":[{"name":"Sheet1","stored_cells":1}],"stored_cells":1,
-                   "report":["All sheets, names, stored inputs and mapped direct cell styles from one consistent workbook state."],
+                   "report":["All sheets, names, stored inputs and mapped direct cell styles from one consistent workbook state."]+example_report.lines(),
                    "scope_lines":["All sheets, names, stored inputs and mapped direct cell styles from one consistent workbook state."],"report_entries":report_example,"totals":totals_example,
                    "sample":[{"sheet":"Sheet1","cells":[{"row":1,"col":1,"source":"7","kind":"number","style":{}}]}],"can_import":True,"charts":[],"format":"xlsx","mode":"mixed",
                    "source":{"kind":"upload","upload_id":"example-upload","sha256":"0"*64}}}
@@ -617,7 +704,7 @@ def openapi():
         "workbook_charts":{**chart_records,"description":"Reviewed charts for workbook_import's charts (workbook scope)"},
         "workbook_names":{"type":"array","maxItems":1024,"items":{"type":"object"},"description":"Reviewed defined-name records for workbook_import's defined_names (workbook scope)"}},
         "description":"The completed result of a bounded inline (file_base64) preparation.",
-        "example":{"can_import":True,"issues":[],"report":[],"report_entries":[],"totals":dict.fromkeys(severities,0),"stored_cells":1,"scope":"workbook",
+        "example":{"can_import":True,"issues":[],"report":["All sheets from the source workbook."],"scope_lines":["All sheets from the source workbook."],"report_entries":[],"totals":dict.fromkeys(severities,0),"stored_cells":1,"scope":"workbook",
                    "workbook_sheets":[{"name":"Sheet1","cells":[{"row":1,"col":1,"source":"7","kind":"number"}]}]}}
     job_status={"type":"string","enum":["running","completed","failed","cancelled"]}
     job_view={"job_id":{"type":"string"},"status":job_status,"completed":{"type":"integer","minimum":0,"description":"Progress units of the current phase"},"phase":{"type":"string"},
@@ -637,11 +724,11 @@ def openapi():
     schemas["SpreadsheetExportResult"]={"type":"object","required":["file_base64","report","state"],"properties":{
         "file_base64":{"type":"string","format":"byte"},"report":lines,"scope_lines":scope,"report_entries":{"type":"array","maxItems":200,"items":entry},"state":{"type":"string"}},
         "description":"A bounded XLSX or ODS export: the package and its conversion report from one consistent state. At whole-workbook scope in formulas mode "
-                       "every stored formula is written: XLSX writes one DataHorizon cannot evaluate as stored and counts it (unevaluable, by formula category; "
+                       "XLSX writes a formula DataHorizon cannot evaluate as stored and counts it (unevaluable, by formula category; "
                        "formula.syntax approximated when its references cannot be read); ODS writes one that does not translate to OpenFormula as its current value "
                        "(formula.unsupported_syntax converted) or as an empty cell (omitted). Selection scope stays strict. values mode needs every cell current and "
                        "error-free, else CALCULATION_ERROR names the first 100 blocking cells (cells, blocked_count).",
-        "example":{"file_base64":"UEsDBA==","report":[],"report_entries":[],"state":"copy-from-workbook-info"}}
+        "example":{"file_base64":"UEsDBA==","report":["Selected cells at their original coordinates."],"scope_lines":["Selected cells at their original coordinates."],"report_entries":[],"state":"copy-from-workbook-info"}}
     schemas["Receipt"]["properties"]["imported"]={"type":"object","required":["sheets","cells","charts"],"properties":{"sheets":{"type":"integer","minimum":0},"cells":{"type":"integer","minimum":0},
         "charts":{"type":"integer","minimum":0,"maximum":64}},"description":"workbook_import only: sheets, stored cells and charts imported"}
     schemas["Receipt"]["properties"]["charts_left_out"]={"type":"array","minItems":1,"maxItems":64,"items":{"type":"string"},
@@ -698,6 +785,11 @@ def openapi():
     schemas["Error"]["properties"]["cells"]={"type":"array","maxItems":100,"items":{"type":"string"},"description":"CALCULATION_ERROR of a values export only: the first blocking cells, as Sheet!A1 (whole workbook) or A1 (selection)"}
     schemas["Error"]["properties"]["blocked_count"]={"type":"integer","minimum":1,"description":"CALCULATION_ERROR of a values export only: every cell without a current, error-free value"}
     schemas["Error"]["properties"]["conflicts"]={"type":"array","items":{"type":"string"},"description":"SHEET_NAME_CONFLICT only: imported sheet names that already exist"}
+    schemas["Error"]["properties"].update({
+        "destination": {"type":"string","description":"Requested native copy path"},
+        "copy_outcome": {"type":"string","enum":["incomplete"],"description":"The service could not confirm a complete copy."},
+        "destination_requires_inspection": {"type":"boolean","description":"Preserve and inspect any destination before using it."},
+    })
     schemas["ExportReleased"]={"type":"object","required":["released","export_id"],"additionalProperties":False,"properties":{"released":{"type":"boolean","enum":[True]},"export_id":export_id},
         "example":{"released":True,"export_id":"example-xlsx-export"}}
     paths = {}
@@ -712,9 +804,11 @@ def openapi():
                                    "431":{"description":"HTTP parser rejected oversized headers before dispatch; no operation receipt is implied"}},
                      "security": [{"localToken": []}]}
         if method == "post":
-            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "SnapshotRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
+            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "InspectionRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
+                "target":"ImportTargetRequest",
                 "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","attachments":"AttachmentsReadRequest","conditional-formats":"ConditionalFormatsRequest","validations":"ValidationsReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
+            if path == "/v1/uploads/{upload}/release": schema={"$ref":"#/components/schemas/UploadReleaseRequest"}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
             if '/queries/' in path and path.endswith('/read'):schema={'$ref':'#/components/schemas/QueryReadRequest'}
             if '/tables/export/' in path or '/queries/jobs/' in path and '/export/' in path:schema={'$ref':'#/components/schemas/RelationalExportRequest'}
@@ -798,8 +892,25 @@ def openapi():
         response={'/v1/import/xlsx/jobs':'SpreadsheetPreparationJob','/v1/import/ods/jobs':'SpreadsheetPreparationJob','/v1/jobs/{job}':'PreparationJob',
                   '/v1/jobs/{job}/cancel':'PreparationJob','/v1/jobs/{job}/release':'JobReleased','/v1/recovery/inspect':'NativeInspection'}.get(path)
         if path.endswith(('/export/xlsx/jobs','/export/ods/jobs')):response='ExportJob'
+        if path.endswith('/import/target'):
+            response='ImportTarget'
+            operation["description"]=(
+                "Review a single sheet for stored cells, sheet metadata and workbook objects at expected_state. "
+                "This check does not reserve a destination or grant write access. Apply checks again in its transaction.")
+        if path.endswith('/snapshot'):
+            response='SnapshotResult'
+            operation["description"]=(
+                "Copy the current stored workbook using SQLite backup, including native metadata and receipts. "
+                "The source handle stays open. A copy has no operation ID. After a failed or lost response, "
+                "preserve any destination and inspect it before use or retry.")
         if path.endswith(('/workbooks/{workbook}/export/xlsx','/workbooks/{workbook}/export/ods')):response='SpreadsheetExportResult'
+        if path.endswith(('/workbooks/{workbook}/export/csv','/workbooks/{workbook}/list/export/csv')):response='CsvExportResult'
         if response:operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/'+response}}}
+        if path in ('/v1/jobs/{job}/cancel', '/v1/jobs/{job}/release'):
+            operation['responses']['409']['description']=(
+                "STAGE_IN_USE during Apply. Use the workbook operation cancellation route and inspect the receipt. "
+                "JOB_CONFLICT while a download is active. Retry after the last download closes."
+                + (" JOB_RUNNING while preparation is running." if path.endswith('/release') else ""))
         if path.startswith('/v1/exports/') and method=='post':
             operation['description']="Deletes the export file and forgets its completed job. JOB_NOT_FOUND unless the export job has completed; JOB_CONFLICT while a download of it is in progress."
             operation['responses']['200']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/ExportReleased'}}}
@@ -818,6 +929,13 @@ def openapi():
             operation['responses']['200']['description']='The job view (job_id, status, completed, phase, and result or error); poll GET /v1/jobs/{job} until it is not running'
             operation['responses']['400']['description']='INVALID_JOB, INVALID_ARGUMENT, or UNSUPPORTED for mode values or mixed'
             operation['responses']['409']['description']='JOB_CONFLICT (job_id used for different inputs), JOB_BUSY (another job running) or JOB_LIMIT (four stored jobs or exports)'
+        if method in ('put','post'):
+            operation['responses']['411']={
+                'description':'LENGTH_REQUIRED: send exactly one decimal Content-Length and no Transfer-Encoding',
+                'content':{'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}}
+            operation['responses']['413']['description']=(
+                f'REQUEST_LIMIT: body must be 1 byte to {LARGE_PACKAGE//(1024*1024)} MiB' if method=='put'
+                else 'REQUEST_LIMIT: JSON body must be 1 byte to 4 MiB')
         if method=='put':
             operation['description']=("Admission (origin, token, identifier, Content-Type, Content-Length, limits, capacity) completes before any body byte is read or file is created; "
                 "a rejected request closes the connection without reading its body. The body is read in 64-KiB chunks under one 300-second deadline from its first byte. "
@@ -825,36 +943,10 @@ def openapi():
             operation['requestBody']={'required':True,'content':{'application/octet-stream':{'schema':{'type':'string','format':'binary','minLength':1,'maxLength':LARGE_PACKAGE},'example':upload_example.decode()}}}
             operation['responses']['408']['content']={'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}
             operation['responses']['409']['description']='JOB_CONFLICT (upload_id exists), JOB_LIMIT (four stored uploads) or UPLOAD_BUSY (two uploads in progress)'
-            operation['responses']['411']={'description':'LENGTH_REQUIRED: a decimal Content-Length is required; chunked transfer encoding is refused','content':{'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}}
             operation['responses']['415']={'description':'UNSUPPORTED_MEDIA_TYPE: Content-Type must be application/octet-stream','content':{'application/json':{'schema':{'$ref':'#/components/schemas/Error'}}}}
         paths[path] = {method: operation}
     return {"openapi": "3.0.3", "info": {"title": "DataHorizon local development API", "version": "0.1.0"},
             "paths": paths, "components": {"schemas":schemas,"securitySchemes": {"localToken": {"type": "http", "scheme": "bearer"}}}}
-
-
-EXPLORER = """<!doctype html><meta charset="utf-8"><title>DataHorizon API explorer</title>
-<style>body{font:16px system-ui;max-width:900px;margin:40px auto;padding:0 20px}input,select,textarea,button{font:inherit;margin:6px 0;padding:8px}textarea,input{box-sizing:border-box;width:100%}pre{white-space:pre-wrap;background:#eee;padding:16px}label{display:block}[hidden]{display:none}</style>
-<h1>DataHorizon API explorer</h1><p>Loopback development service. <a href="/openapi.json">OpenAPI schema</a>.</p>
-<label>Resource<select id="endpoint"></select></label>
-<label hidden>Operation<select id="example"></select></label>
-<label>Local bearer token<input id="token" type="password" autocomplete="off"></label>
-<label>Method<select id="method"><option>GET</option><option>POST</option><option>PUT</option></select></label>
-<label>Path<input id="path" value="/v1/capabilities"></label>
-<label>Body (JSON; raw bytes for PUT uploads)<textarea id="body" rows="8">{}</textarea></label><button id="run">Send request</button><pre id="result">Ready</pre>
-<script>fetch('/openapi.json').then(r=>r.json()).then(api=>{let select=document.querySelector('#endpoint');
-for(let [path,methods] of Object.entries(api.paths))for(let [method,op] of Object.entries(methods)){
-let option=document.createElement('option');option.textContent=method.toUpperCase()+' '+path+' — '+op.summary;option.value=JSON.stringify([path,method,op]);select.append(option)}
-select.onchange=()=>{let[path,method,op]=JSON.parse(select.value);document.querySelector('#path').value=path;document.querySelector('#method').value=method.toUpperCase();
-let ref=op.requestBody?.content?.['application/json']?.schema?.['$ref'],schema=ref?api.components.schemas[ref.split('/').pop()]:{};
-let variants=schema.oneOf?schema.oneOf.map(v=>api.components.schemas[v['$ref'].split('/').pop()]):[schema],examples=document.querySelector('#example');examples.replaceChildren();
-for(let variant of variants){let option=document.createElement('option');option.textContent=variant.title||variant.example?.action||'Request';option.value=JSON.stringify(variant.example||{});examples.append(option)}
-examples.parentElement.hidden=variants.length<2;examples.onchange=()=>{document.querySelector('#body').value=JSON.stringify(JSON.parse(examples.value),null,2)};examples.onchange();
-let raw=op.requestBody?.content?.['application/octet-stream'];if(raw)document.querySelector('#body').value=raw.example??''};select.onchange()});
-document.querySelector('#run').onclick=async()=>{let out=document.querySelector('#result');try{
-let method=document.querySelector('#method').value,path=document.querySelector('#path').value;
-if(!path.startsWith('/v1/')||path.startsWith('//'))throw Error('Use a /v1/ path');
-let r=await fetch(path,{method,headers:{'Authorization':'Bearer '+document.querySelector('#token').value,'Content-Type':method==='PUT'?'application/octet-stream':'application/json'},body:method==='GET'?undefined:document.querySelector('#body').value});
-let type=r.headers.get('Content-Type')||'';out.textContent=r.status+'\\n'+(type.startsWith('application/json')?JSON.stringify(await r.json(),null,2):type+', '+(await r.blob()).size+' bytes (save downloads with the SDK or CLI)')}catch(e){out.textContent=String(e)}};</script>"""
 
 
 class Service(ThreadingHTTPServer):
@@ -877,7 +969,8 @@ class Service(ThreadingHTTPServer):
         self._structure_results = {}
         self._path_locks, self._opening = {}, set()
         self._reserved_handles = 0
-        self._stopping = False
+        self._stop_event = threading.Event()
+        self._inspections = 0
         self._inflight_cond = threading.Condition(self.registry_lock)
         self._book_inflight = {}
         self._book_cancel = {}
@@ -889,8 +982,7 @@ class Service(ThreadingHTTPServer):
         # Uploads, import stages and exports; a supplied root lets tests inspect staged files.
         self.staging = Staging(staging_root)
         self._uploads, self._upload_lock = set(), threading.Lock()
-        # In-progress downloads per export id. Lock order: jobs.lock, the upload lock, the download lock, the staging lock.
-        self._downloads, self._download_lock = {}, threading.Lock()
+        self._transfers = set()
         super().__init__(("127.0.0.1", port), RequestHandler)
 
     def process_request(self, request, client_address):
@@ -944,11 +1036,16 @@ class Service(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         self.server_name, self.server_port = "localhost", self.server_address[1]
 
+    @property
+    def _stopping(self):
+        return self._stop_event.is_set()
+
     def server_close(self):
         super().server_close()
         with self.registry_lock:
-            self._stopping = True
+            self._stop_event.set()
             operations = list(self.active_operations.values())
+            transfers = list(self._transfers)
             workers = [entry["thread"] for entry in self._structure_workers.values()]
             books = set(self.workbooks.values())
             for book in books:
@@ -958,9 +1055,18 @@ class Service(ThreadingHTTPServer):
                 book.worker.notify_progress()
         for event in operations:
             event.set()
+        # An idle peer can block a body read or a socket write for minutes.
+        # Wake only the binary transfers, leaving mutation replies deliverable.
+        for connection in transfers:
+            try: connection.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
         for worker in workers:
             worker.join()
         self.jobs.close()
+        # Neither unpublished opens nor read-only recovery inspections appear
+        # in workbooks. Their daemon handlers must release resources first.
+        with self._inflight_cond:
+            self._inflight_cond.wait_for(lambda: not self._reserved_handles and not self._inspections and not self._transfers)
         self.staging.close()
         for book in books:
             with self._path_access(book.path):
@@ -1017,11 +1123,35 @@ class Service(ThreadingHTTPServer):
                 if not entry[1]:
                     self._path_locks.pop(path)
 
+    def _inspect(self, path):
+        # Count the request before waiting on another reader of the same path.
+        # Inspections never consume a handle or start a calculation worker.
+        with self.registry_lock:
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            self._inspections += 1
+        try:
+            with self._path_access(path):
+                require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+                try:
+                    result = inspect_native(path, cancel_event=self._stop_event)
+                except EngineError as error:
+                    if error.body["code"] == "CANCELLED" and self._stopping:
+                        raise EngineError("SERVICE_STOPPING", "Service is stopping", 503) from error
+                    raise
+            with self.registry_lock:
+                require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+                return result
+        finally:
+            with self._inflight_cond:
+                self._inspections -= 1
+                if self._stopping and not self._inspections:
+                    self._inflight_cond.notify_all()
+
     def _open(self, body):
         require(isinstance(body.get("path"), str) and bool(body["path"]), "INVALID_PATH", "A server-local workbook path is required")
         create, readonly = boolean(body.get("create", False), "create"), boolean(body.get("readonly", False), "readonly")
         repair=boolean(body.get('repair',False),'repair')
-        path = Path(body["path"]).expanduser().resolve()
+        path = native_path(body["path"], create=create)
         with self._path_access(path):
             with self.registry_lock:
                 require(not self._stopping,"SERVICE_STOPPING","Service is stopping",503)
@@ -1042,6 +1172,8 @@ class Service(ThreadingHTTPServer):
                     book = Workbook(path, create=create, readonly=readonly, handler=self.handler,repair=repair,approved_code=self.approved_code)
                 info = book.info()
                 if fresh:
+                    with self.registry_lock:
+                        require(not self._stopping,"SERVICE_STOPPING","Service is stopping",503)
                     book.start_calculation_worker()
                 handle = str(uuid.uuid4())
                 try:
@@ -1069,28 +1201,53 @@ class Service(ThreadingHTTPServer):
                         self._reserved_handles -= 1
                         if fresh:
                             self._opening.discard(path)
+                        if self._stopping and not self._reserved_handles:
+                            self._inflight_cond.notify_all()
+
+    @contextmanager
+    def transfer(self, connection):
+        with self._inflight_cond:
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            self._transfers.add(connection)
+        try:
+            yield
+        finally:
+            with self._inflight_cond:
+                self._transfers.remove(connection)
+                self._inflight_cond.notify_all()
 
     @contextmanager
     def upload_slot(self, identifier):
-        """Reserve an in-progress upload and its staging file; release the file unless the body completes."""
-        with self._upload_lock:
-            require(len(self._uploads)<MAX_UPLOADS,"UPLOAD_BUSY",f"At most {MAX_UPLOADS} uploads can be in progress; retry when one finishes",409)
-            target=self.staging.new("upload",identifier)
-            self._uploads.add(identifier)
-        try:
-            yield target
-        except BaseException:
-            self.staging.release("upload",identifier)
-            raise
-        finally:
+        """Reserve an in-progress upload and its staging file. Delete partial files on failure."""
+        with ExitStack() as held:
             with self._upload_lock:
-                self._uploads.discard(identifier)
+                require(len(self._uploads)<MAX_UPLOADS,"UPLOAD_BUSY",f"At most {MAX_UPLOADS} uploads can be in progress; retry when one finishes",409)
+                require(identifier not in self._uploads, "JOB_CONFLICT", "The upload is still in progress", 409)
+                target = held.enter_context(self.staging.pin("upload", identifier, create=True))
+                self._uploads.add(identifier)
+            try:
+                yield target
+            except BaseException:
+                self.staging.release("upload", identifier)
+                raise
+            finally:
+                with self._upload_lock:
+                    self._uploads.discard(identifier)
 
-    def _release_upload(self, identifier):
+    @staticmethod
+    def _check_upload_digest(body, digest):
+        if "upload_sha256" in body:
+            expected = body["upload_sha256"]
+            require(isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected),
+                    "INVALID_ARGUMENT", "upload_sha256 must be the SHA-256 from the upload receipt")
+            require(expected == digest, "STALE_PLAN", "The upload ID now refers to different bytes", 409)
+
+    def _release_upload(self, identifier, body):
         with self._upload_lock:
             require(IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
             require(identifier not in self._uploads,"JOB_CONFLICT","The upload is still in progress",409)
-            self.staging.path("upload",identifier)
+            _, digest = self.staging.completed_upload(identifier)
+            self._check_upload_digest(body, digest)
             self.staging.release("upload",identifier)
         return {"released":True,"upload_id":identifier}
 
@@ -1099,6 +1256,7 @@ class Service(ThreadingHTTPServer):
         into a stage by that format's streaming reader."""
         inputs = [key for key in PACKAGE_INPUTS if key in body]
         require(len(inputs)==1,"INVALID_ARGUMENT","Supply exactly one of file_base64, upload_id or source_path")
+        require("upload_sha256" not in body or "upload_id" in body, "INVALID_ARGUMENT", "upload_sha256 requires upload_id")
         date_mode = body.get("date_mode", "native")
         if fmt == "xlsx":
             require(date_mode in ("native", "serial"), "INVALID_ARGUMENT", "Choose native or serial date_mode")
@@ -1141,8 +1299,10 @@ class Service(ThreadingHTTPServer):
             require(isinstance(upload,str),"INVALID_ARGUMENT","upload_id must be text")
             with self._upload_lock:
                 require(upload not in self._uploads,"JOB_CONFLICT","The upload is still in progress",409)
-                path = self.staging.path("upload",upload)
-            return {"kind":"upload","upload_id":upload,"file":path,"missing":("JOB_NOT_FOUND","The upload was released before it was read",404)}
+                path, digest = self.staging.completed_upload(upload)
+                self._check_upload_digest(body, digest)
+            return {"kind":"upload","upload_id":upload,"file":path,"sha256":digest,
+                    "missing":("JOB_NOT_FOUND","The upload was released before it was read",404)}
         raw = body["source_path"]
         require(isinstance(raw,str) and os.path.isabs(raw),"INVALID_PATH","source_path must be an absolute path")
         try:
@@ -1200,7 +1360,8 @@ class Service(ThreadingHTTPServer):
                     while chunk := package.read(1024*1024):
                         digest.update(chunk)
                         progress(0,"Checking upload")
-                    recorded["sha256"] = digest.hexdigest()
+                    require(digest.hexdigest() == source["sha256"], "STALE_PLAN",
+                            "The upload changed after transfer. Upload the workbook again.", 409)
                 stage = ImportStage(self.staging.path("stage",job_id))
                 # Looked up when the job runs, so the readers can be replaced in tests.
                 reader,scope = (read_workbook,None) if fmt=="xlsx" else (ods_read_workbook,ods_stream.scope_lines(request))
@@ -1296,35 +1457,19 @@ class Service(ThreadingHTTPServer):
         """Reserve one of MAX_DOWNLOADS in-progress downloads of a completed export; yield its open file, its size and
         (content type, file name) for the format the job wrote. The export's retention restarts."""
         require(isinstance(identifier,str) and IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
-        with self.jobs.lock:
-            result = self.jobs.retain(identifier,tuple(DOWNLOADS))
-            served = DOWNLOADS[self.jobs.entries[identifier]["kind"]]
-            with self._download_lock:
-                require(sum(self._downloads.values())<MAX_DOWNLOADS,"DOWNLOAD_BUSY",
-                        f"At most {MAX_DOWNLOADS} downloads can be in progress; retry when one finishes",409)
-                path = self.staging.path("export",identifier)
-                file = open(os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0)),"rb")
-                try:
+        with self.jobs.downloading(identifier, tuple(DOWNLOADS), MAX_DOWNLOADS) as (result, kind):
+            with self.staging.pin("export", identifier) as path:
+                descriptor = os.open(path, os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0))
+                with open(descriptor, "rb") as file:
                     size = os.fstat(file.fileno()).st_size
-                    require(size==result["bytes"],"STORAGE_ERROR","The export file no longer matches its job; release it and export again",409)
-                except BaseException:
-                    file.close()
-                    raise
-                self._downloads[identifier] = self._downloads.get(identifier,0)+1
-        try:
-            yield file,size,served
-        finally:
-            file.close()
-            with self._download_lock:
-                remaining = self._downloads.pop(identifier)-1
-                if remaining: self._downloads[identifier] = remaining
+                    require(size == result["bytes"], "STORAGE_ERROR",
+                            "The export file no longer matches its job. Release it and export again.", 409)
+                    yield file, size, DOWNLOADS[kind]
 
     def _release_export(self, identifier):
         require(IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
         with self.jobs.lock:
             self.jobs.retain(identifier,tuple(DOWNLOADS))
-            with self._download_lock:
-                require(identifier not in self._downloads,"JOB_CONFLICT","A download of this export is in progress; retry when it finishes",409)
             # The job is forgotten without its discard callback, which this release replaces.
             self.jobs.consume(identifier)
             self.staging.release("export",identifier)
@@ -1332,7 +1477,7 @@ class Service(ThreadingHTTPServer):
 
     def dispatch(self, method, path, body):
         if method=="POST" and path.startswith("/v1/uploads/") and path.endswith("/release") and path.count("/")==4:
-            return self._release_upload(unquote(path.split("/")[3]))
+            return self._release_upload(unquote(path.split("/")[3]), body)
         if method=="POST" and path.startswith("/v1/exports/") and path.endswith("/release") and path.count("/")==4:
             return self._release_export(unquote(path.split("/")[3]))
         if method=='POST' and path=='/v1/convert/value':
@@ -1350,8 +1495,7 @@ class Service(ThreadingHTTPServer):
             return self._open(body)
         if method == "POST" and path == "/v1/recovery/inspect":
             require(isinstance(body.get("path"),str) and bool(body["path"]),"INVALID_PATH","Native file path is required")
-            with self._path_access(Path(body["path"]).expanduser().resolve()):
-                return inspect_native(body["path"])
+            return self._inspect(Path(body["path"]).expanduser().resolve())
         if method == "POST" and path == "/v1/import/csv/preview":
             return preview_csv(body)
         if method == "POST" and path == "/v1/import/csv/jobs":
@@ -1542,33 +1686,44 @@ class Service(ThreadingHTTPServer):
         info=os.stat(path)
         return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns)
 
-    def _stage_file(self, stage_id):
-        """The stage's path for the engine and the identity of the file found there, or (None, None) when it is gone:
-        then only a stored receipt can answer."""
-        require(isinstance(stage_id,str),"INVALID_ARGUMENT","stage_id must be text")
-        try:
-            path=self.staging.path("stage",stage_id)
-            return str(path),self._file_identity(path)
-        except (EngineError,FileNotFoundError) as error:
-            if isinstance(error,EngineError) and error.body["code"] != "JOB_NOT_FOUND": raise
-            return None,None
-
-    def _consume_stage(self, stage_id, path, identity):
-        """Called only after this request committed the import: the stage it read is spent, so its job is forgotten
-        without its discard callback and the file is deleted. Stage ids are client-chosen job ids, so nothing is
-        released unless the file is still the one that was read and no preparation job is running under that id.
-        The import has committed, so a failure to delete is logged and left to the staging retention sweep."""
-        try:
-            with self.jobs.lock:
-                # Stat without staging.path, which would touch the file and change its identity.
-                try: current=self._file_identity(path)
-                except FileNotFoundError: return
-                if current!=identity: return
-                if self.jobs.consume(stage_id) or stage_id not in self.jobs.entries:
-                    self.staging.release("stage",stage_id)
-        except OSError:
-            print("Applied import stage could not be released:", file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
+    def _apply_stage(self, book, body, event):
+        """Hold both the review and its file through the transaction without holding either storage lock."""
+        stage_id = body["stage_id"]
+        with ExitStack() as held:
+            try:
+                held.enter_context(self.jobs.applying(stage_id))
+                path = held.enter_context(self.staging.pin("stage", stage_id))
+                identity = self._file_identity(path)
+            except (EngineError, FileNotFoundError) as unavailable:
+                # The engine checks the fingerprint and durable receipt before requiring a path.
+                # A previous receipt takes precedence even when a different Apply now owns this ID.
+                try:
+                    return book.mutate(body, cancel_event=event)
+                except EngineError as error:
+                    if (error.body["code"] == "JOB_NOT_FOUND" and error.body["outcome"] == "rejected"
+                            and isinstance(unavailable, EngineError) and unavailable.body["code"] != "JOB_NOT_FOUND"):
+                        unavailable.body.update(operation_id=body["operation_id"])
+                        raise unavailable from None
+                    raise
+            fresh = False
+            def committed():
+                nonlocal fresh
+                fresh = True
+            try:
+                return book.mutate({**body, STAGE_PATH:str(path)}, cancel_event=event, on_commit=committed)
+            finally:
+                if fresh:
+                    # Even if unlink fails, the file alone can never authorize another import.
+                    with self.jobs.lock:
+                        self.jobs.consume(stage_id)
+                        try:
+                            if self._file_identity(path) == identity:
+                                self.staging.release("stage", stage_id)
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            print("Applied import stage could not be released:", file=sys.stderr)
+                            traceback.print_exc(file=sys.stderr)
 
     def _cancel_operation(self,book,operation):
         with self.registry_lock:event=self.active_operations.get((book,operation))
@@ -1831,6 +1986,8 @@ class Service(ThreadingHTTPServer):
             return {"closed":True}
         if method == "GET" and not suffix:
             return {**book.info(), "id": handle, "workbook_id": book.id}
+        if method == "POST" and suffix == ["import","target"]:
+            return book.import_target(body)
         if method == "POST" and suffix == ["names"]:
             from .names import read as read_names
             return read_names(book,body)
@@ -1907,8 +2064,8 @@ class Service(ThreadingHTTPServer):
                     boolean(body["confirm_large_structure"], "confirm_large_structure")
                 operation.encode("utf-8")
                 if staged:
-                    path,identity=self._stage_file(body["stage_id"])
-                    body={**body,STAGE_PATH:path}
+                    require(isinstance(body["stage_id"],str),"INVALID_ARGUMENT","stage_id must be text")
+                    require(IDENTIFIER.fullmatch(body["stage_id"]),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
             except UnicodeEncodeError as error:
                 raise EngineError("OPERATION_ID", "Operation ID must be valid Unicode text") from error
             except EngineError as error:
@@ -1925,15 +2082,16 @@ class Service(ThreadingHTTPServer):
                     return admission
             key=(book,operation)
             with self.registry_lock:
+                if staged and self._stopping:
+                    raise EngineError("SERVICE_STOPPING", "Service is stopping", 503, operation_id=operation)
                 require(key not in self.active_operations,'OPERATION_RUNNING','Operation is active; inspect its receipt before retrying',409)
                 event=threading.Event();self.active_operations[key]=event
-            fresh=[]
-            try:receipt=book.mutate(body,cancel_event=event,on_commit=lambda:fresh.append(True))
+            try:
+                if staged:
+                    return self._apply_stage(book, body, event)
+                return book.mutate(body, cancel_event=event)
             finally:
                 with self.registry_lock:self.active_operations.pop(key,None)
-            # A replayed receipt never releases: the id may now name another preparation's stage.
-            if staged and fresh:self._consume_stage(body["stage_id"],path,identity)
-            return receipt
         if method=='POST' and len(suffix)==3 and suffix[0]=='operations' and suffix[2]=='cancel':
             return self._cancel_operation(book,unquote(suffix[1]))
         if method == "GET" and len(suffix) == 2 and suffix[0] == "operations":
@@ -1941,11 +2099,15 @@ class Service(ThreadingHTTPServer):
         if method == "GET" and len(suffix) == 3 and suffix[0] == "operations" and suffix[2] == "status":
             return self._structure_status(book, unquote(suffix[1]))
         if method == "POST" and suffix == ["snapshot"]:
-            require(isinstance(body.get("path"), str), "INVALID_PATH", "Snapshot path is required")
-            try: return book.snapshot(body["path"])
+            require(isinstance(body.get("path"), str) and body["path"] and "\x00" not in body["path"],
+                    "INVALID_PATH", "A native copy destination path is required")
+            require(not self._stopping, "SERVICE_STOPPING", "Service is stopping", 503)
+            try: return book.snapshot(body["path"], cancel_event=self._stop_event)
             except (EngineError,OSError,sqlite3.Error) as error:
                 if not isinstance(error,EngineError):
                     error=EngineError("SNAPSHOT_FAILED",f"Native copy failed: {error}. Retain the source and preserve any destination for inspection",409)
+                elif error.body["code"] == "CANCELLED" and self._stopping:
+                    error=EngineError("SERVICE_STOPPING","Snapshot interrupted by shutdown. Preserve any destination for inspection",503)
                 error.body.update(destination=body["path"],copy_outcome="incomplete",destination_requires_inspection=True)
                 raise error
         if method == "POST" and len(suffix) == 3 and suffix[0] == "export" and suffix[1] in LARGE_FORMATS and suffix[2] == "jobs":
@@ -2016,11 +2178,12 @@ class RequestHandler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # Avoid logging credentials, inputs, or local file paths.
 
-    def respond(self, status, result, content_type="application/json"):
+    def respond(self, status, result, content_type="application/json", *, allow=None):
         data = encoded(result).encode() if content_type == "application/json" else result.encode()
         try:
             self.connection.settimeout(5)
             self.send_response(status)
+            if allow is not None:self.send_header("Allow",allow)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -2028,23 +2191,41 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass  # The durable receipt remains available after a lost response.
+            return True
+        except OSError:
+            self.close_connection = True
+            return False
+
+    def body_length(self, maximum, label):
+        """Check the significant decimal digits before Python integer conversion or any body read."""
+        lengths=self.headers.get_all("Content-Length") or []
+        value=lengths[0].strip(" \t") if len(lengths)==1 else ""
+        require("Transfer-Encoding" not in self.headers and value.isascii() and value.isdigit(),
+                "LENGTH_REQUIRED","Send one decimal Content-Length and no Transfer-Encoding",411)
+        digits=value.lstrip("0")
+        limit=str(maximum)
+        require(digits and (len(digits),digits)<=(len(limit),limit),
+                "REQUEST_LIMIT",f"{label} must be 1 byte to {maximum//(1024*1024)} MiB",413)
+        return int(digits)
+
+    @staticmethod
+    def transfer_method(path):
+        """Return the one allowed method for a valid upload, download or release path."""
+        parts=path.split("/")
+        if len(parts) not in (4,5) or parts[:2]!=["","v1"] or parts[2] not in ("uploads","exports"):
+            return None
+        if not IDENTIFIER.fullmatch(unquote(parts[3])):return None
+        if len(parts)==5:return "POST" if parts[4]=="release" else None
+        return "PUT" if parts[2]=="uploads" else "GET"
 
     def receive_upload(self, path):
         """Admit, then copy exactly Content-Length untrusted bytes to a staging file without interpreting them."""
         self.close_connection=True  # A rejected body is never read, so the connection cannot be reused.
         require(path.startswith("/v1/uploads/"),"NOT_FOUND","Unknown API resource",404)
         identifier=unquote(path[len("/v1/uploads/"):])
-        stem,_,action=identifier.rpartition("/")
-        require(not (action=="release" and IDENTIFIER.fullmatch(stem)),"METHOD_NOT_ALLOWED","Release an upload with POST",405)
         require(IDENTIFIER.fullmatch(identifier),"INVALID_JOB","Identifier needs 1–64 ASCII letters, digits, _ or -")
         require(self.headers.get_content_type()=="application/octet-stream","UNSUPPORTED_MEDIA_TYPE","Content-Type must be application/octet-stream",415)
-        lengths=self.headers.get_all("Content-Length") or []
-        require("Transfer-Encoding" not in self.headers and len(lengths)==1 and lengths[0].strip().isascii() and lengths[0].strip().isdigit(),
-                "LENGTH_REQUIRED","A decimal Content-Length is required; chunked transfer encoding is not accepted",411)
-        length=int(lengths[0])
-        require(0<length<=LARGE_PACKAGE,"REQUEST_LIMIT",f"Upload must be 1 byte to {LARGE_PACKAGE//(1024*1024)} MiB",413)
+        length=self.body_length(LARGE_PACKAGE,"Upload")
         with self.server.upload_slot(identifier) as target:
             # One total body deadline replaces the header read budget from here on.
             self.rfile.raw.deadline=time.monotonic()+UPLOAD_SECONDS
@@ -2062,14 +2243,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     digest.update(chunk)
                     output.write(chunk)
                     remaining-=len(chunk)
-        return {"upload_id":identifier,"bytes":length,"sha256":digest.hexdigest()}
+            checksum = digest.hexdigest()
+            self.server.staging.finish_upload(identifier, checksum)
+        return {"upload_id":identifier,"bytes":length,"sha256":checksum}
 
     def send_export(self, path):
         """Stream a completed export's file. Errors before the headers are JSON responses; afterwards a failed or
         abandoned transfer only closes the connection, and the file is always closed."""
         identifier=unquote(path[len("/v1/exports/"):])
-        stem,_,action=identifier.rpartition("/")
-        require(not (action=="release" and IDENTIFIER.fullmatch(stem)),"METHOD_NOT_ALLOWED","Release an export with POST",405)
         with self.server.download_slot(identifier) as (file,size,(content_type,filename)):
             deadline=time.monotonic()+DOWNLOAD_SECONDS
             try:
@@ -2104,14 +2285,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return self.respond(200, EXPLORER if path == "/docs" else openapi(), "text/html" if path == "/docs" else "application/json")
             require(hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token),
                     "UNAUTHORIZED", "A valid local bearer token is required", 401)
+            allowed=self.transfer_method(path)
+            if allowed and self.command!=allowed:
+                self.close_connection=True
+                return self.respond(405,{"code":"METHOD_NOT_ALLOWED","message":f"Use {allowed} for this resource",
+                                         "outcome":"rejected"},allow=allowed)
             if self.command == "PUT":
-                return self.respond(200, self.receive_upload(path))
+                with self.server.transfer(self.connection):
+                    receipt = self.receive_upload(path)
+                return self.respond(200, receipt)
             if self.command == "GET" and path.startswith("/v1/exports/"):
-                return self.send_export(path)
+                with self.server.transfer(self.connection):
+                    return self.send_export(path)
             body = {}
             if self.command == "POST":
-                length = int(self.headers.get("Content-Length", "0"))
-                require(0 < length <= 4 * 1024 * 1024, "REQUEST_LIMIT", "JSON body must be 1 byte to 4 MiB", 413)
+                length = self.body_length(CAPABILITIES["max_request_bytes"],"JSON body")
                 try:
                     raw = self.rfile.read(length)
                 except TimeoutError as error:
@@ -2120,7 +2308,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                 body = json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Non-finite JSON")))
                 require(isinstance(body, dict), "INVALID_JSON", "Request body must be an object")
             result = self.server.dispatch(self.command, path, body)
-            self.respond(200, result)
+            delivered = self.respond(200, result)
+            if not delivered and self.command == "POST" and path == "/v1/open":
+                # The client cannot release a handle it never received. Use
+                # ordinary close so other leases and committed files survive.
+                # A lost mutation response still leaves its receipt intact.
+                try:
+                    self.server.dispatch("POST", f"/v1/workbooks/{result['id']}/close", {})
+                except EngineError as error:
+                    if error.body["code"] != "NOT_FOUND":  # Shutdown may already have closed it.
+                        raise
         except EngineError as error:
             self.respond(error.status, error.body)
         except (ValueError, TypeError, KeyError) as error:

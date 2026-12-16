@@ -8,6 +8,7 @@ from .engine import EVALUATED,copied_formula,require,integer,encoded,typed,displ
 from .styles import sheet_styles_index
 from . import records
 from .formula import CELL_ERRORS,Parser,ADDRESS,split_ref,address,FormulaError
+from .formulas.parser import scoped_nodes
 from .temporal import Temporal,KINDS
 
 
@@ -62,13 +63,33 @@ def columns(spec,request):
     return result
 
 
-def copy(book,request,*,cancel_event=None):
+def _check_projected_spills(sheet, rows, cols, spilled_cells):
+    """Formula writers omit spill children. Their offsets must survive compression."""
+    rowmap = {r: i for i, r in enumerate(rows)}
+    colmap = {c: i for i, c in enumerate(cols)}
+    for (sid, r, c), ((_, ar, ac), _) in spilled_cells.items():
+        if sid != sheet:
+            continue
+        anchor = ar in rowmap and ac in colmap
+        child = r in rowmap and c in colmap
+        if anchor or child:
+            require(anchor and child and rowmap[r] - rowmap[ar] == r - ar
+                    and colmap[c] - colmap[ac] == c - ac, "UNSUPPORTED_FORMULA",
+                    f"Projection splits or reorders the spill at {address(ar, ac)}; choose values")
+
+
+def copy(book,request,*,cancel_event=None,export_mode=None):
     with snapshot(book,request,cancel_event=cancel_event) as (calc,deadline):
         with sql_deadline(book.db,deadline,cancel_event=cancel_event):
             result=projection(book,request,calc=calc,deadline=deadline);require(result['verified'],'UNVERIFIED_RECORDS','Reconcile declared records before copying',409)
             cols=columns(result['spec'],request);rows=[item['row'] for item in result['records']]
             if request.get('include_header',False) and result['spec']['header']:rows.insert(0,result['spec']['r1'])
             mode=request.get('mode','all');require(mode in ('all','values','formats'),'INVALID_ARGUMENT','Unsupported record copy mode')
+            fixed_anchors = {(area.r1, area.c1) for area in book.fixed_arrays
+                             if area.sheet == result["sheet"] and any(area.r1 <= r <= area.r2 for r in rows)
+                             and any(area.c1 <= c <= area.c2 for c in cols)}
+            require(mode != "all" or export_mode == "values" or not fixed_anchors, "FIXED_ARRAY_EXPORT",
+                    "Copy fixed array records as values or formats", 409)
             if mode!='formats':
                 calc.ensure_spills(result['sheet'])
             rec_style_idx=sheet_styles_index(book.db,result['sheet']) if mode!='formats' else None
@@ -127,8 +148,15 @@ def copy(book,request,*,cancel_event=None):
                         if cell_atts:
                             full_len=len(item['value']) if item['kind']=='text' else 0
                             attachments.attach_to_cell(cell,cell_atts,preview=False,full_text_len=full_len)
+                    if fixed_anchors and export_mode != "values":
+                        if (row, col) in fixed_anchors:
+                            cell.update(source="", source_omitted=True, fixed_array_member=True)
+                        elif spilled and spilled[0][1:] in fixed_anchors:
+                            cell["fixed_array_member"] = True
                     size+=len(encoded(cell).encode());require(size<=4*1024*1024,'READ_LIMIT','Record copy exceeds 4 MiB');line.append(cell)
                 matrix.append(line)
+            if export_mode == "formulas":
+                _check_projected_spills(result["sheet"], rows, cols, calc.spilled_cells)
             result.update(rows=matrix,source_rows=rows,source_columns=cols)
             require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Record snapshot exceeds 4 MiB');return result
 
@@ -156,12 +184,15 @@ def edit(book,request):
             else:
                 value=matrix[0 if repeat else index][offset];require(isinstance(value,dict),'INVALID_ARGUMENT','Clipboard cells must be objects')
                 if mode=='all':
+                    require(not value.get("fixed_array_member"), "FIXED_ARRAY_CONFLICT",
+                            "Copy fixed array records as values or formats", 409)
                     att_targets.append((row,col,value))
                 if mode=='all' and not value:cell['clear']=True
                 elif mode=='values' and (not value or value.get('kind')=='blank'):cell['clear_input']=True
                 else:
                     if mode!='formats':
-                        require(not value.get('source_omitted') and not value.get('value_omitted'),'INCOMPLETE_CLIPBOARD','Full source/value cells are required')
+                        require(not value.get('value_omitted') and (mode=='values' or not value.get('source_omitted')),
+                                'INCOMPLETE_CLIPBOARD','Full source/value cells are required')
                         source=value.get('source','');kind=value.get('input_kind',value.get('kind','text'))
                         if mode=='values':
                             require(value.get('calculation')=='current' and 'value' in value,'CALCULATION_ERROR','Values paste requires calculated current values')
@@ -187,24 +218,26 @@ def edit(book,request):
 
 
 def _projected_formula(source,sheet,rows,cols,sheet_id=None):
-    parser=Parser(source[1:],track_spans=True);pending=[parser.parse()];changes=[]
-    while pending:
-        node=pending.pop()
-        if node[0]=='range':
+    parser = Parser(source[1:], track_spans=True)
+    changes = []
+    for node, env in scoped_nodes(parser.parse()):
+        if node[0] in ("call", "name"):
+            # Even an unchanged address string or displacement can now point
+            # to a different record. Include callbacks passed as bare names.
+            fn = node[1].upper()
+            require(fn in env or fn not in ("INDIRECT", "OFFSET"), "UNSUPPORTED_FORMULA",
+                    f"Cannot preserve dynamic {fn} references in a record projection; choose values")
+        elif node[0]=='range':
             require(node[2][0]==node[3][0]=='ref','UNSUPPORTED_FORMULA','Projection needs ordinary rectangular ranges')
             _,r1,c1=split_ref(node[2][1]);_,r2,c2=split_ref(node[3][1]);r1,r2=sorted((r1,r2));c1,c2=sorted((c1,c2))
             require(all(r in rows for r in range(r1,r2+1)) and all(c in cols for c in range(c1,c2+1)),'UNSUPPORTED_FORMULA','A referenced range includes excluded records/columns; choose values')
             require(all(rows[r]==rows[r1]+r-r1 for r in range(r1,r2+1)) and all(cols[c]==cols[c1]+c-c1 for c in range(c1,c2+1)),'UNSUPPORTED_FORMULA','Projection would change referenced range order; choose values')
-            pending.extend(node[2:])
         elif node[0]=='ref':
             name,row,col=split_ref(node[1]);require(name is None or name==sheet_id or name.translate(str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'))==sheet.translate(str.maketrans('ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')),'UNSUPPORTED_FORMULA','Cross-sheet referents are outside this projection')
             require(row in rows and col in cols,'UNSUPPORTED_FORMULA','A formula references an excluded cell; choose values')
             parts=ADDRESS.fullmatch(node[1].rsplit('!',1)[-1]);new=f'{parts[1]}{address(rows[row],cols[col])}'
             if parts[3]:new=new[:-len(str(rows[row]))]+'$'+str(rows[row])
             begin,end=parser.spans[id(node)];changes.append((begin+1,end+1,new))
-        elif node[0]=='call':pending.extend(node[2])
-        elif node[0]=='binary':pending.extend(node[2:])
-        elif node[0]=='unary':pending.append(node[2])
     for begin,end,new in sorted(changes,reverse=True):source=source[:begin]+new+source[end:]
     return source
 
@@ -219,7 +252,8 @@ def export(book,format,request,*,cancel_event=None):
     from .ods import ods_export
     require(format in ('xlsx','ods'),'INVALID_ARGUMENT','Record formula export supports XLSX/ODS')
     mode=request.get('mode','formulas');require(mode in ('formulas','values'),'INVALID_ARGUMENT','Choose formulas or values')
-    result=copy(book,{**request,'mode':'all','include_header':request.get('include_header',True)},cancel_event=cancel_event)
+    result=copy(book,{**request,'mode':'all','include_header':request.get('include_header',True)},
+                cancel_event=cancel_event,export_mode=mode)
     rowmap={row:i for i,row in enumerate(result['source_rows'],1)};colmap={col:i for i,col in enumerate(result['source_columns'],1)}
     sheet=result['sheet_name'];cells=[]
     for r,line in enumerate(result['rows'],1):
@@ -231,5 +265,8 @@ def export(book,format,request,*,cancel_event=None):
     snapshot=dict(state=result['state'],range=[1,1,len(rowmap),len(colmap)],cells=cells)
     require(bool(rowmap),'NO_RESULTS','No records to export')
     exported=(xlsx_export if format=='xlsx' else ods_export)(snapshot,dict(mode=mode))
-    exported['report'].append('Declared records exported in reviewed order. Native record IDs remain in the source; unsupported/excluded formula referents block formula export.')
+    scope = 'Declared records exported in reviewed order. Native record IDs remain in the source.'
+    if mode == 'formulas':
+        scope += ' Unsupported or excluded references block formula export.'
+    exported['scope_lines'][0] = exported['report'][0] = scope
     return exported

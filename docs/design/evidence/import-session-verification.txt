@@ -1,0 +1,149 @@
+M6 staged import session and destination checks, December 15, 2026
+macOS arm64, Qt 6.12.0, base 04bf9d7.
+
+The original Qt selection gave two failures. The service committed a
+three-sheet XLSX while a test proxy held the reply. Reconfiguring the
+REST client reported "Nothing was imported." A destination read missing
+its cells array also enabled Replace. An outright read failure and a
+session change before Apply already behaved conservatively.
+
+With the changes, a session change dismisses the options and review.
+After submission, the window preserves the workbook path and operation
+ID in its recovery directory, reports an unknown outcome and blocks
+editing. A refused receipt lookup preserved the record. A later lookup
+returned the original committed receipt and restored the three tabs.
+The proxy saw exactly one import. No old reply was delivered to the
+new session. The test switches transport generations while retaining
+access to the same service for the explicit receipt lookup.
+
+The selection included stopped and restarted local services, recovery
+on close, cancellation after job start, expired review, declined Apply
+and stale sheet protection. Scales 1 and 2 each passed 21 checks.
+
+Follow-up engine probe. A workbook with only a tab color, one with
+two frozen rows and one with two empty sheets all accepted replace_empty
+and discarded the existing sheet data. A cell at XFD1048576 blocked
+Apply but was outside the desktop's 256 by 16 check. Check the actual
+stored destination in the service for both review and Apply.
+
+Destination checks after c43f99a
+
+Five of the six original replacement cases failed to raise. The extra
+two involved column defaults and a list over empty cells. The shared
+service check now reads only object kinds and existence of content.
+The writer repeats the check before DELETE. In all six cases the
+operation recorded rolled_back and the same stored rows remained.
+After reopen, content checks returned the same reason as Apply. A direct
+write to the last coordinate between review and Apply required refresh,
+blocked replacement and survived Add as new sheets from the same stage.
+
+Python 3.14 ran test_import_target, test_job_openapi, test_names,
+test_workbook_interchange, test_cell_attachments, test_charts and
+test_stage_import. 121 tests in 27.248 seconds, four optional validator
+skips. Python 3.12 ran the import target, staging, workbook, OpenAPI,
+client, large preparation and relational suites. 109 tests in 26.866
+seconds, four skips. The target schema example also ran over HTTP
+independently of those validators.
+
+Qt passed 29 checks each at offscreen scales 1 and 2. A failed read,
+missing result, text boolean, old state and contradictory reason all
+left only Add available for whole-workbook import. Cases include the
+last grid cell and a tab color after reopen, XLSX and ODS Apply, Add,
+conflicts and the session selection above. The full native build
+verified its ad hoc bundle signature and both preview smoke modes
+passed on macOS. Other platforms remain unverified.
+
+Through ed5d72d, Python 3.14 discovery ran 3,146 tests in 859.814 s
+with 44 skips and no failures. The other 15 CTest targets passed in
+678.12 s including 693 Qt checks. Both runs preceded the HTTP and
+report changes. The optional OpenAPI validators were installed into a
+temporary directory for subsequent isolated contract checks.
+
+Transfer cleanup after a session change · December 15, 2026
+
+Before patching, five cases sent work to the replacement loopback
+endpoint. A delayed poll after Cancel sent GET, job release and then
+upload or export release. An export release retry after JOB_CONFLICT
+also crossed sessions. The other two cases changed sessions at zero
+progress. Updating a modal progress dialog can run Qt events before
+the next instruction. This allowed the old upload PUT and download
+GET to start on the replacement service.
+
+The proxy rejected these requests and recorded their paths. The test
+uses temporary files and the same local service behind two endpoints.
+No external endpoint receives data. The original three controls passed.
+
+After the fix, cleanupStaysInTransferSession and sessionChangeAtTransferStart
+saw zero such requests. The controls complete cleanup after one busy reply.
+Two additional cases close during a partial download. An unchanged session
+finishes closing. Changing sessions during transfer cleanup interrupts that
+close and keeps the window open. Late admissions cannot restart the transfer.
+
+The focused desktop_tests run passed 38 cases at QT_SCALE_FACTOR=1 and 2
+(37.2 s and 34.4 s) with QT_QPA_PLATFORM=offscreen. This includes stale
+replies, interruption during preparation, upload and download cancellation,
+replacement uploads, single-sheet review and lost import receipt recovery.
+
+Workbook handle delivery and window close
+
+The original code dropped a reply after reconfiguration without ending
+the wait for Open, a read-only mode switch or Close. Closing an idle
+attached workbook sent the previous handle to the replacement endpoint.
+Repeated Close could also bypass transfer cleanup. After the first fix,
+the import menu still looked available during cleanup. The menu now
+follows the busy state and read-only mode. Export remains available on
+a read-only sheet.
+
+Both Qt scales passed 51 tests (41.6 s and 41.2 s). The delayed close
+proxy covered all four handle cases and confirmed that the replacement
+service received only its own new handle on release. The tests also
+covered switching modes twice, closing on a lost same-session reply,
+late reads and opens, editor drafts and service restart.
+
+The SDK and REST staged import ID checks passed on Python 3.14. A reused
+operation ID returned OPERATION_ID_REUSED with an unknown outcome. Lookup
+returned the original edit. The 49-cell import remained available and
+committed once under a fresh ID. This matches the admission contract.
+
+Bounded sheet and visible-list exports
+
+sessionChangeStopsInlineExport reproduced five failures before the fix.
+Reconfiguring the client with the same URL and token during a CSV or ODS
+sheet read or an XLSX list read left Export disabled. Reconnecting while
+the XLSX sheet or ODS list confirmation was open left Yes available.
+Accepting that stale review replaced a file containing "retained".
+
+The fixed client ends the wait on reconfiguration, dismisses the review
+and reports the interruption in Operation Issues. All five destinations
+kept their eight bytes and Export became available again. The 27 focused
+cases passed at scales 1 and 2 in 17.7 s and 18.3 s. Both preview smoke
+modes also passed on the rebuilt macOS app.
+
+Regression checkpoint through the bounded export changes
+
+Python 3.14.10 discovery ran 3,162 tests in 742.375 seconds with no
+failures. Nine PowerShell checks and the optional Doxygen build were
+skipped. The isolated dependencies enabled OpenAPI validation, external
+file readers, XlsxWriter and APSW. Python 3.12.16 separately passed
+the two operation ID checks and five single-sheet import tests in 1.354 s.
+
+ctest --test-dir build --output-on-failure -E '^service$'
+All 15 native targets passed in 658.85 seconds. The Qt logs record
+727 passes, zero failures and zero skips, including the 348 desktop
+cases. The native binaries used the bounded export changes in 294a73e.
+The later first Save and inspection changes have separate scale 1 and
+2 checks in native-copy-clients-verification.txt.
+
+CSV encoding and delimiter choices
+
+On 94d7d7d, reconfiguring the client at the same URL during the options
+dialog closed XLSX but left CSV, TSV and TXT open. All three tabular
+cases failed. The generation check in preview started only after the
+options dialog returned. The dialog now closes on reconfiguration
+and checks the generation before passing bytes to preview.
+
+The focused Qt run passed 17 checks at scale 1 in 9.609 s and scale 2
+in 9.671 s. It covered those four options dialogs, review, column
+types, encoding, extension detection, target changes, existing drafts,
+temporal companion preview and cancellation. Both smoke modes of the
+rebuilt macOS application passed.

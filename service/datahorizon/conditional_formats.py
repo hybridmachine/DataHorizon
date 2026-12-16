@@ -278,7 +278,7 @@ def adjust(book, target, axis, start, count, delete):
     def shift(sid, name, item):
         def rewrite(src):
             return transform_structure(src, name, names[target], axis, start, count,
-                                       delete, target_id=target, sheet_order=list(names.values()))
+                                       delete, target_id=target, sheet_order=names.items())
         if sid == target:
             boxes = []
             for area in item["ranges"]:
@@ -344,7 +344,7 @@ def move(book, target, box, row, col):
     def shift(sid, name, item):
         def rewrite(src, *, absolute_only=False):
             return move_references(src, name, names[target], box, dr, dc,
-                                   target_id=target, sheet_order=list(names.values()), absolute_only=absolute_only)
+                                   target_id=target, sheet_order=names.items(), absolute_only=absolute_only)
         if sid != target:
             return [mapped(item, rewrite)]
         result = []

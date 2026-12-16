@@ -113,7 +113,7 @@ imported is reported (`sheet.feature`, `workbook.feature`, `style.*`,
 | Numbers, Booleans, strings, ISO dates, serial dates | Imported | — |
 | Error-valued cells | Imported as Text and reported (increment 1) | Engine literal (8a) |
 | Formulas | Ordinary and shared; any formula DataHorizon cannot evaluate is kept and reported (increment 1) | More functions |
-| Array formulas, data tables | Kept unevaluable or replaced by caches, reported (increment 1) | Engine (arrays 8b) |
+| Array formulas, data tables | [Dynamic XLSX subset and native v17 fixed arrays](excel-fidelity-increment-8b-plan.md), XLSX and ODS fixed transfers and Qt editing, data tables still reported | Vendor and platform comparisons (8b) |
 | Defined names | Native names exist (v6) but not in formulas or interchange | Engine, importer |
 | External references | Kept unevaluable, reported (increment 1) | — (non-goal) |
 | Excel tables (`xl/tables`) | Omitted | Importer onto native lists |
@@ -653,7 +653,7 @@ Runs as stages alongside the others.
   spill, `#SPILL!`, and the implicit-intersection operator. This changes the
   calculation model (one formula producing many cells) and gets its own
   design note before planning.
-- **8c. Function catalogue.** Stages of roughly ten functions, as in the
+- **[8c. Function catalogue](excel-fidelity-increment-8c-plan.md).** Stages of roughly ten functions, as in the
   existing formula batches, chosen by how often they appear as "unevaluable"
   in the corpus scorecard. The first stages are expected to cover VLOOKUP,
   HLOOKUP, SUMPRODUCT, COUNTBLANK, AVERAGEIF(S), MAXIFS/MINIFS, TEXT, VALUE,
@@ -929,10 +929,11 @@ it turns out wrong. Task numbers refer to the
 - The CLI treats standard input at end of input as non-interactive (exit 2,
   nothing applied) and honours a piped `y`/`n`. Cost if wrong: a script piping
   `y` imports without `--yes`.
-- The desktop offers "Replace this empty workbook" from a 256 × 16 cell probe
-  plus catalog checks; the service's `DESTINATION_NOT_EMPTY` is the backstop.
-  Cost if wrong: the option is offered for a workbook with cells far from A1 and
-  Apply is then refused with a message.
+- On December 15 the desktop switched from a 256 × 16 probe to the
+  [same stored content check as Apply](initial-contracts.md#whole-workbook-import-destination).
+  The service checks the whole destination, including extra tabs and
+  metadata that sheet deletion would cascade to. A stale or incomplete
+  answer disables Replace. Apply still checks under the writer lock.
 - The SDK's `prepare_spreadsheet_file` and the CLI's `import-spreadsheet`
   default to mode `mixed`, matching the desktop's preselection, while the REST
   preparation route defaults to `formulas` when no mode is sent. This is
@@ -1084,29 +1085,50 @@ and de-duplicated; items already fixed are not listed.
   converted at the end of its sheet, so the samples and tie order of its report
   entries can differ from the tree reader's.
 - A full report (200 entries × 100 samples) can reach about 2.4 MiB before the
-  stage summary trims samples. `ConversionReport.add` accepts `True` as a count.
-- Service: an oversized `Content-Length` returns 400 with an interpreter
-  message; a 405 lacks `Allow`; the `/docs` explorer cannot send `PUT`; a retry
-  racing job expiry ends `JOB_NOT_FOUND`; an unfinished stage opens as
-  `INVALID_STAGE`; a finished stage keeps freed pages; the stage version was not
-  bumped when normalisation changed; the writer lock can be held up to 300 s
-  while a stage loads, and job retention expiry can delete a stage being read
-  (harmless on POSIX); an exception in `on_commit` would report a committed
-  import as `OUTCOME_UNKNOWN`; admission refusals other than `READ_ONLY` (for
-  example `OPERATION_ID_REUSED`) are still reported with an unknown outcome.
+  stage summary trims samples. The December 15 [report checks](evidence/import-http-verification.txt)
+  cover overflow by severity, saturation, boolean count rejection and
+  stopping the sample iterator when the entry is full.
+- The December 15 [HTTP checks](evidence/import-http-verification.txt)
+  cover 5,000-digit lengths, `Allow` on transfer method errors and
+  binary uploads and downloads in the local explorer. The old explorer
+  already sent PUT for text examples. It lacked a file picker.
+- A retry racing job expiry can return `JOB_NOT_FOUND`. A finished stage
+  keeps freed pages.
+  The stage version was unchanged when normalisation changed.
+  The writer lock can be held up to 300 s while a stage loads. The December 15
+  [Apply changes](initial-contracts.md#staged-import-lifetime) require a
+  completed job, protect the stage during use and preserve the receipt on a
+  failed service commit notification. A reused operation ID with different
+  arguments requires lookup of the original receipt under the
+  [admission contract](initial-contracts.md#persistence-and-outcomes).
+  The SDK blocks another Apply until lookup and refresh succeed. The
+  conflicting request leaves the new stage available for a fresh ID.
 - Interchange round trips are not lexically exact: numbers can come back as
   float text (`42` as `42.0`) and ODS formula text is rewritten. A large export
   gives no date display to an unformatted formula with a temporal result
   (reported as approximated).
-- Windows has not been exercised: releasing during a download, shutdown during a
-  copy and sweeping an open file may fail there. The CLI has not been run
-  against a long-lived remote service; `publish_file` copies setuid/setgid bits.
-- Desktop: the single-sheet review still shows the text report; there are no tests for a
-  session change mid-import or a failed replace-target probe; two cancel tests
-  are timing-sensitive; `mainwindow.cpp` grew by about 450 lines.
-- Measurement: the limit-consistency test checks the hand-written decision, not
-  each run's verdict; RSS excludes compressed and swapped pages; packages of
-  48–64 MiB were never measured; an RSS-growth test can pass vacuously.
+- Windows transfer and copy behavior remains unverified. The December 15
+  [transfer checks](evidence/import-stage-lifetime-verification.txt) cover
+  release, expiry and blocked peers on macOS. Separate CLI processes and
+  an SDK client shared one persistent authenticated loopback service.
+  External network deployments remain outside this preview.
+  The December 15 [publication checks](evidence/export-destinations-verification.txt)
+  cover the previous copying of special permission bits by `publish_file`.
+- On the desktop, [one-sheet review](evidence/selection-import-review.png)
+  and whole-workbook review now share the grouped report and a scrollable
+  Details section. The [selection checks](evidence/selection-import-verification.txt)
+  cover links, notes, rich text and the empty-sheet case.
+  The [session tests](evidence/import-session-verification.txt) cover
+  lost import replies, failed lookups and incomplete destination checks.
+  The cancellation tests now hold the job admission reply and a partial
+  download until the desktop requests cancellation. Cancelling a PUT
+  without a verified receipt preserves a replacement under the same ID.
+- The [capacity recheck](evidence/interchange-capacity-recheck.txt)
+  reproduces each run's verdict and byte ceilings. The export regression
+  test samples current residency at writer checkpoints on macOS and Linux.
+  RSS excludes compressed and swapped pages. Generated packages at
+  exactly 48 MiB kept every cell through export and reimport. The SDK
+  and local service refused 48 MiB plus one byte and 64 MiB.
 - Code structure: `formula_admission` duplicates `fold_name` and the formula
   walk; about 240 lines of reference fallback helpers live in `formula.py`;
   `ods_stream` uses private helpers of `xlsx_stream`; preparation logic lives in

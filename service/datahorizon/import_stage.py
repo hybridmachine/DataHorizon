@@ -17,7 +17,7 @@ from .conversion_report import ConversionReport
 from .engine import EngineError, TEMPORAL_KINDS, encoded, require, stored_edit
 from .xlsx_stream import LARGE_CELLS, LARGE_SHEETS, scope_lines
 
-VERSION = 8  # Ordered conditional formats participate in reviewed sheet geometry
+VERSION = 9  # Fixed array ownership participates in reviewed sheet geometry
 SUMMARY_LIMIT = 1024*1024
 # fit_summary measures compact JSON; the service's response encoding is not pinned here, so aim for 900 KiB to
 # leave about 12% headroom for a more spacious serialisation.
@@ -26,6 +26,7 @@ MAX_EXTRA = 64*1024
 SAMPLE_SOURCE = 256
 SAMPLE_ENTRY_SAMPLES = 10
 MAX_STYLES = 65_536
+MAX_BATCH_STYLE_KEYS = 256
 MAX_ROW, MAX_COL = 1_048_576, 16_384
 SCHEMA = """CREATE TABLE meta(singleton INTEGER PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE sheets(position INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -45,6 +46,22 @@ ATTACHMENT_KINDS = ("hyperlink", "comment", "rich_text")
 MAX_ATTACHMENT_PAYLOAD_BYTES = 64 * 1024
 MAX_ATTACHMENTS_PER_WORKBOOK = 100_000
 MAX_ATTACHMENTS_TOTAL_BYTES = 32 * 1024 * 1024
+
+
+def _batch_style_key(cell):
+    """Only explicit inputs have style normalization independent of their source."""
+    style = cell.get("style")
+    if (type(style) is not dict or "source" not in cell or cell.get("kind", "auto") == "auto"
+            or "clear" in cell or "clear_input" in cell or type(cell.get("replace_style", False)) is not bool):
+        return None
+    # Keep True, 1 and 1.0 distinct. Never key on mutable style object
+    # identity or retain nested fills supplied by a streaming reader.
+    parts = [cell.get("replace_style", False)]
+    for key, value in style.items():
+        if type(value) not in (str, bool, int, float):
+            return None
+        parts.append((key, type(value), value))
+    return tuple(parts)
 
 
 class StageReader:
@@ -80,7 +97,7 @@ class StageReader:
         return [json.loads(payload) for (payload,) in self.db.execute("SELECT payload FROM charts ORDER BY position")]
 
     def sheet_geometries(self):
-        """Per-sheet geometry dicts (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter, data_validations), in sheet order."""
+        """Per-sheet geometry including ordered conditional formats and fixed array bounds, in sheet order."""
         by_sheet = {pos: json.loads(payload) for pos, payload in self.db.execute("SELECT sheet, payload FROM sheet_geometry")}
         return [by_sheet.get(position, {}) for position in range(len(self.sheets()))]
 
@@ -159,17 +176,18 @@ class StageReader:
     def digest(self):
         """SHA-256 over the sheet names in order, every cell in primary-key order, with resolved styles, chart records, sheet geometries, defined names, and cell attachments."""
         hasher = hashlib.sha256(encoded(self.sheets()).encode())
+        encode_row = json.JSONEncoder(separators=(",", ":")).encode
         for position in range(len(self.sheets())):
             for rows in self.iter_cells(position):
                 for row in rows:
-                    hasher.update(b"\n"+json.dumps([position, *row], separators=(",", ":")).encode())
+                    hasher.update(b"\n"+encode_row([position, *row]).encode())
         hasher.update(b"\n"+encoded(self.chart_records()).encode())
         hasher.update(b"\n"+encoded(self.sheet_geometries()).encode())
         hasher.update(b"\n"+encoded(self.defined_names()).encode())
         for position in range(len(self.sheets())):
             for rows in self.iter_attachments(position):
                 for row in rows:
-                    hasher.update(b"\nA"+json.dumps([position, *row], separators=(",", ":")).encode())
+                    hasher.update(b"\nA"+encode_row([position, *row]).encode())
         return hasher.hexdigest()
 
     def sample(self, per_sheet=100, *, source_limit=None):
@@ -209,7 +227,7 @@ class _ReadOnlyStage(StageReader):
             raise EngineError("INVALID_STAGE", "The import stage is not a readable stage database", 409) from error
         if meta is not None and isinstance(meta.get("version"), int) and 1 <= meta["version"] < VERSION:
             db.close()
-            # Stages are throwaway: one from an earlier service holds no chart records, so it is prepared again.
+            # Older reviews can lack metadata now needed to interpret stored inputs.
             raise EngineError("STALE_PLAN", "The import stage was prepared by an earlier version; prepare the workbook again", 409)
         if meta is None or meta.get("version") != VERSION:
             db.close()
@@ -320,19 +338,27 @@ class ImportStage(StageReader):
         self._writable()
         require(self._sheet_count > 0, "INVALID_SPREADSHEET", "Cells arrived before any sheet")
         sheet, rows = self._sheet_count-1, []
+        batch_styles = {}
         for cell in batch:
             row, col = cell["row"], cell["col"]
             require(type(row) is int and type(col) is int and 1 <= row <= MAX_ROW and 1 <= col <= MAX_COL,
                     "INVALID_SPREADSHEET", "Cell coordinates are outside the sheet")
-            item = stored_edit(cell)
+            key = _batch_style_key(cell)
+            style_id = batch_styles.get(key)
+            # A hit already has the exact validated, normalized style ID.
+            # Still run the engine's input conversion and validation on every cell.
+            item = stored_edit(cell if style_id is None else {"source": cell["source"], "kind": cell["kind"]})
             if item is None: continue
             require(self._count+len(rows) < LARGE_CELLS, "LIMIT", f"Whole-workbook import exceeds {LARGE_CELLS:,} stored cells")
-            style = encoded(item["style"])
-            style_id = self._styles.get(style)
             if style_id is None:
-                require(len(self._styles) < MAX_STYLES, "LIMIT", f"Whole-workbook import exceeds {MAX_STYLES:,} distinct styles")
-                style_id = self._styles[style] = len(self._styles)
-                self.db.execute("INSERT INTO styles(id, payload) VALUES (?, ?)", (style_id, style))
+                style = encoded(item["style"])
+                style_id = self._styles.get(style)
+                if style_id is None:
+                    require(len(self._styles) < MAX_STYLES, "LIMIT", f"Whole-workbook import exceeds {MAX_STYLES:,} distinct styles")
+                    style_id = self._styles[style] = len(self._styles)
+                    self.db.execute("INSERT INTO styles(id, payload) VALUES (?, ?)", (style_id, style))
+                if key is not None and len(batch_styles) < MAX_BATCH_STYLE_KEYS:
+                    batch_styles[key] = style_id
             rows.append((sheet, row, col, item["source"], item["kind"], style_id))
         self._execute_many("INSERT INTO cells(sheet, row, col, source, kind, style_id) VALUES (?, ?, ?, ?, ?, ?)", rows)
         self._count += len(rows)
@@ -345,7 +371,7 @@ class ImportStage(StageReader):
                             [(position, encoded(record)) for position, record in enumerate(records)])
 
     def sheet_geometry(self, position, payload):
-        """Store the normalized geometry dict (merges, properties, presentation, sheet_styles, sheet_tables, auto_filter, data_validations) for sheet `position`."""
+        """Store normalized geometry, including conditional formats and fixed arrays, for one sheet."""
         self._writable()
         require(type(position) is int and 0 <= position < self._sheet_count, "INVALID_SPREADSHEET", "Invalid sheet geometry position")
         if not payload:
@@ -421,6 +447,14 @@ class ImportStage(StageReader):
             require(len(encoded(extra).encode()) <= MAX_EXTRA, "LIMIT", "Import summary extras exceed 64 KiB")
             summary["stage_digest"] = self.digest()
             summary["sheets"] = [{"name": name, "stored_cells": total} for name, total in zip(self.sheets(), self.sheet_counts())]
+            geometries = self.sheet_geometries()
+            if any("fixed_arrays" in g for g in geometries):
+                from .fixed_arrays import check_import
+                from .geometry_interchange import validate_import_geometry
+                for item, geom in zip(summary["sheets"], geometries):
+                    if "fixed_arrays" in geom:
+                        item["fixed_arrays"] = validate_import_geometry(geom)["fixed_arrays"]
+                check_import(geometries, stage=self)
             summary["charts"] = import_charts.summary(self.chart_records(), self.sheets())
             summary.update(extra)
             summary["sample"] = self.sample(100, source_limit=SAMPLE_SOURCE)
