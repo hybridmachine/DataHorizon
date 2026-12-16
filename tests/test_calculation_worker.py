@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Recovery tests observe the SQLite result store without triggering a calculation."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import os
 from pathlib import Path
@@ -30,6 +31,30 @@ def edit_first(book, source):
 
 
 class CalculationWorkerTests(unittest.TestCase):
+    def test_concurrent_state_read_waits_for_rollback(self):
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp)/"state.dhwb", create=True)) as book,
+              ThreadPoolExecutor(max_workers=1) as readers):
+            expected = book.state()
+            started = threading.Event()
+
+            def read_state():
+                started.set()
+                return book.state()
+
+            with book.lock:
+                book.db.execute("BEGIN IMMEDIATE")
+                try:
+                    book.db.execute("UPDATE dh_meta SET revision=revision+1")
+                    self.assertNotEqual(book.state(), expected)
+                    pending = readers.submit(read_state)
+                    self.assertTrue(started.wait(5))
+                    with self.assertRaises(TimeoutError):
+                        pending.result(timeout=0.1)
+                finally:
+                    book.db.rollback()
+            self.assertEqual(pending.result(timeout=5), expected)
+
     def test_page_boundaries_include_stored_inputs_and_skip_cached_formulas(self):
         with (tempfile.TemporaryDirectory() as temp,
               closing(Workbook(Path(temp)/"pages.dhwb", create=True)) as book,

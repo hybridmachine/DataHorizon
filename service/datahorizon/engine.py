@@ -1652,8 +1652,11 @@ class Workbook(CellReader):
             return self.settle()
 
     def state(self):
-        revision = self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]
-        return f"{self.epoch}:{revision}"
+        # Callers may fetch an expected state before taking the mutation lock.
+        # Serialize the shared SQLite cursor with worker and transaction reads.
+        with self.lock:
+            revision = self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]
+            return f"{self.epoch}:{revision}"
 
     def info(self):
         with self.lock:
