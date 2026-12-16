@@ -118,12 +118,14 @@ def _rewrite(source, *, importing):
                 # ranges, intersections and spills. Retain grouping as needed.
                 grouped = arg[0] == "binary" or (arg[0] == "unary" and arg[1] in ("+", "-", "%"))
                 grouped = grouped and not wrapped
-                outer = parser.tokens[end + 1][1] in (":", " ", "#", "(")
+                outer = (parser.tokens[end + 1][1] in (":", " ", "#", "(")
+                         or (start > 0 and parser.tokens[start - 1] == ("op", " ")))
                 changes.append((first, spans[start + 1][1], "(" * outer + "@" + "(" * grouped))
                 changes.append((*spans[end], ")" * (outer + grouped)))
                 continue
             if name == "_XLFN.ANCHORARRAY":
-                grouped = not wrapped and arg[0] not in ("ref", "name", "structured_ref", "call", "call_expr")
+                single = arg[0] == "call" and arg[1] == "_XLFN.SINGLE" and len(arg[2]) == 1
+                grouped = not wrapped and (single or arg[0] not in ("ref", "name", "structured_ref", "call", "call_expr"))
                 changes.append((first, spans[start + 1][1], "(" * grouped))
                 changes.append((*spans[end], ")" * grouped + "#"))
                 continue

@@ -10,9 +10,36 @@
 #include <QTimer>
 #include <QUrl>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace {
+// Qt may rewind a POST after a connection closes without a response.
+// A write may already have committed, so let the caller reconcile it.
+class SingleUseUpload final : public QIODevice {
+public:
+    explicit SingleUseUpload(const QByteArray &payload) : m_payload(payload) {
+        open(ReadOnly | Unbuffered);
+    }
+    bool isSequential() const override { return true; }
+    bool reset() override { return false; }
+    qint64 bytesAvailable() const override {
+        return m_payload.size() - m_offset + QIODevice::bytesAvailable();
+    }
+protected:
+    qint64 readData(char *data, qint64 maximum) override {
+        const auto count = qMin<qint64>(maximum, m_payload.size() - m_offset);
+        if (!count) return -1;
+        std::memcpy(data, m_payload.constData() + m_offset, count);
+        m_offset += count;
+        return count;
+    }
+    qint64 writeData(const char *, qint64) override { return -1; }
+private:
+    QByteArray m_payload;
+    qint64 m_offset = 0;
+};
+
 // A file that hashes what is read from it, in order. Any seek other than a
 // rewind to the start invalidates the digest, so a mismatch is reported
 // rather than a wrong digest trusted.
@@ -89,7 +116,16 @@ QPointer<QNetworkReply> RestClient::request(const QString &path, const QJsonObje
     }
     auto request=prepared(path,timeoutMs);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    auto *reply = post ? m_network.post(request, payload) : m_network.get(request);
+    QNetworkReply *reply;
+    if (post) {
+        auto *upload = new SingleUseUpload(payload);
+        request.setHeader(QNetworkRequest::ContentLengthHeader, payload.size());
+        request.setAttribute(QNetworkRequest::DoNotBufferUploadDataAttribute, true);
+        reply = m_network.post(request, upload);
+        upload->setParent(reply);
+    } else {
+        reply = m_network.get(request);
+    }
     connect(reply, &QNetworkReply::finished, this, [this,reply,generation,callback = std::move(callback)] {
         if (generation!=m_generation) { reply->deleteLater(); return; }
         QJsonObject object;

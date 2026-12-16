@@ -2508,7 +2508,7 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
-                    fixed_anchors = fixed_arrays.describe(self, response, rows)
+                    fixed_members = fixed_arrays.describe(self, response, rows, clipboard=include_merges)
                     if native:
                         response.update(self._selection_catalog(sid, r1, c1, r2, c2))
                     if include_merges:
@@ -2534,7 +2534,7 @@ class Workbook(CellReader):
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
-                        if include_merges and (row, col) in fixed_anchors:
+                        if include_merges and (row, col) in fixed_members:
                             # Clipboard data can transfer values and styles without flattening the formula.
                             result.update(source="", source_omitted=True, fixed_array_member=True)
                         if has_default:
@@ -2593,7 +2593,7 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
-                            if include_merges and (ar, ac) in fixed_anchors:
+                            if include_merges and (ar, ac) in fixed_members:
                                 sp_entry["fixed_array_member"] = True
                             if sp_has_default:
                                 sp_entry["effective_style"] = sp_eff_style
@@ -2717,7 +2717,7 @@ class Workbook(CellReader):
                         "range": [r1, c1, r2, c2],
                         "calculation_generation": self.calculation_generation(),
                     }
-                    fixed_anchors = fixed_arrays.describe(self, response, rows)
+                    fixed_members = fixed_arrays.describe(self, response, rows, clipboard=include_merges)
                     if native: response.update(self._selection_catalog(sheet, r1, c1, r2, c2))
                     if include_merges:
                         if "rows" in args:
@@ -2748,7 +2748,7 @@ class Workbook(CellReader):
                         item = typed({"source": source, "kind": kind, "style": json.loads(style)})
                         eff_style, has_default = style_idx.effective(row, col, item["style"])
                         result = {"row": row, "col": col, "source": source, "input_kind": kind, "kind": item["kind"], "style": item["style"]}
-                        if include_merges and (row, col) in fixed_anchors:
+                        if include_merges and (row, col) in fixed_members:
                             # Clipboard data can transfer values and styles without flattening the formula.
                             result.update(source="", source_omitted=True, fixed_array_member=True)
                         if has_default:
@@ -2842,7 +2842,7 @@ class Workbook(CellReader):
                                 "style": sp_style,
                                 "spill_origin": address(ar, ac),
                             }
-                            if include_merges and (ar, ac) in fixed_anchors:
+                            if include_merges and (ar, ac) in fixed_members:
                                 sp_entry["fixed_array_member"] = True
                             if sp_has_default:
                                 sp_entry["effective_style"] = sp_eff_style
@@ -3805,7 +3805,7 @@ class Workbook(CellReader):
             # A handler may rewrite a structural record (same key, new content); only unchanged ones stay quiet.
             quiet=self.structural_records if round_index==0 else {}
             events=[change for change in batch if (key:=(change["sheet"],change["row"],change["col"])) not in quiet or quiet[key]!=change["after"]]
-            calls=admit(self,plan(self,events,table_batch),admission)
+            calls=admit(self,plan(self,events,table_batch,include_previous_names=round_index == 0),admission)
             if calls:
                 from .macro_runtime import invoke_bindings
                 skip(self,admission,invoke_bindings(calls,operation,self.hook_dispatch,self.deadline))
@@ -4397,6 +4397,13 @@ class Workbook(CellReader):
                     reference_report = self.delete_sheet(target)
                 else:
                     raise EngineError("UNSUPPORTED_OPERATION", f"Operation is not available: {kind}")
+                # Inspect the final positions, including copied and bulk-shifted
+                # anchors, before exposing any transformed records to after hooks.
+                if sheet_structural or table_structural or kind == "move":
+                    for area in self.fixed_arrays:
+                        anchor = self.raw(*area.anchor)
+                        require(anchor and anchor["kind"] in ("auto", "formula"), "REFERENCE_TRANSFORM_UNAVAILABLE",
+                                "Cannot maintain a fixed array formula through this change", 409)
                 # Records produced only by a structural rewrite are not cell-change events for bindings.
                 self.structural_records={key:self.pending[key]['after'] for key,quiet in self.structural_marks.items() if quiet and key in self.pending}
                 if large:

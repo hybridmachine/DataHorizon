@@ -458,7 +458,7 @@ private:
     void clearRecoveryRecord();
     void restoreRecoveredDraft();
     void clearRecoveredDraft();
-    void captureGridDraft(bool needsReview = true);
+    void captureGridDraft(bool needsReview = true, bool force = false);
     QJsonObject selectedRange() const;
     bool selectedWholeAxis(QString *axis, QJsonArray *ranges, QString *label = nullptr) const;
     QJsonObject targetContext(QJsonObject arguments = {}) const;

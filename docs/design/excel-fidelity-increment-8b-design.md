@@ -150,11 +150,13 @@ Only this exact selection enables replacement in the formula bar.
 Clear contents removes the reservation and formula in one operation.
 
 Ctrl+Shift+Enter in either editor submits a formula against the visible
-source selection with its top left active. On macOS use Command+Shift+Return.
-The service checks every input and merge even outside the viewport.
-Retain the bottom right with a rejected draft and restore the selection
-before retrying. Refuse a changed extent. The array ceiling of 65,536
-applies to this path. General address entry retains its 10,000-cell
+source selection. On macOS use Command+Shift+Return. The top left anchors
+the formula regardless of the active corner. The service permits an
+unchanged formula there and checks all other inputs and merges even
+outside the viewport. A draft for an existing array retains the origin
+sheet and both corners while pointing elsewhere. Restore those bounds
+when correcting a rejected draft. The array ceiling of 65,536 applies
+to this path. General address entry retains its 10,000-cell
 limit. List projections permit inspection only.
 
 ## Reviewed import

@@ -1274,7 +1274,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         stored_by_row={}
         for cell in sheet["cells"]:
             if (selected_mode=="formulas" and cell.get("kind")=="spilled" and cell.get("spill_origin") not in matrices.origins
-                    and "hyperlink" not in cell and "comment" not in cell):
+                    and not cell.get("style") and "hyperlink" not in cell and "comment" not in cell):
                 continue
             stored_by_row.setdefault(cell["row"],{})[cell["col"]]=cell
         placed_by_row={}
@@ -1314,7 +1314,9 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
                     if cell is None: out=ET.Element(q(T,"table-cell"))
                     else:
                         raw_style=cell.get("style",{})
-                        if (cell.get("kind")=="blank" or (cell.get("kind")=="spilled" and selected_mode=="formulas")) and not raw_style:
+                        dynamic_child = (cell.get("kind")=="spilled" and selected_mode=="formulas"
+                                         and cell.get("spill_origin") not in matrices.origins)
+                        if (cell.get("kind")=="blank" or dynamic_child) and not raw_style:
                             sname=None
                         elif not whole:
                             sname=style_table.name(cell.get("effective_style",raw_style),report=conversions)

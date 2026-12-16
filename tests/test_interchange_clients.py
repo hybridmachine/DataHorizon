@@ -180,7 +180,7 @@ class SdkTests(unittest.TestCase):
             book.set(1, 1, '=1+2')
             target = self.temp/'retained.xlsx'
             original = client.request
-            for fault in ('admission', 'poll', 'export_id', 'state', 'totals', 'report', 'scope_lines',
+            for fault in ('admission', 'poll', 'export_id', 'state', 'totals', 'extra_total', 'report', 'scope_lines',
                           'report_entries', 'count', 'severity', 'samples', 'bytes', 'sha256'):
                 with self.subTest(fault=fault):
                     target.write_bytes(b'keep')
@@ -197,6 +197,7 @@ class SdkTests(unittest.TestCase):
                             elif fault == 'export_id': result['export_id'] = 'other'
                             elif fault == 'scope_lines': result['scope_lines'] = [False]
                             elif fault == 'count': result['report_entries'][0]['count'] = True
+                            elif fault == 'extra_total': result['totals']['unknown'] = 1
                             elif fault == 'severity': result['report_entries'][0]['severity'] = 'unknown'
                             elif fault == 'samples': result['report_entries'][0]['samples'] = [False]
                             elif fault != 'admission': result.pop(fault)
@@ -225,6 +226,34 @@ class SdkTests(unittest.TestCase):
                 book.export_spreadsheet_file(self.temp/'result.ods', progress=interrupt)
             self.assertFalse((self.temp/'result.ods').exists())
             gone(self, lambda: client.preparation(jobs[0]))
+
+    def test_missing_and_invalid_job_status_discard_only_the_requested_job(self):
+        client = Client("http://127.0.0.1", "token")
+        for fields in ({}, {"status": None}, {"status": "unknown"}, {"status": []}):
+            view = dict(job_id="requested", **fields)
+            with self.subTest(fields=fields), patch.object(client, "discard_job") as discard:
+                with patch.object(client, "request", return_value=view), self.assertRaises(IntegrityError):
+                    client.start_job("/jobs", {"job_id": "requested"})
+                discard.assert_called_once_with("requested")
+                discard.reset_mock()
+                with patch.object(client, "preparation", return_value=view), self.assertRaises(IntegrityError):
+                    client.finish_job(dict(job_id="requested", status="running"))
+                discard.assert_called_once_with("requested")
+
+    def test_download_normalizes_only_ascii_lengths_before_publication(self):
+        client = Client("http://127.0.0.1", "token")
+        target = self.temp/"length.xlsx"
+        for length in ("²", "١", "9" * 5000, "  001\t"):
+            response = io.BytesIO(b"x")
+            response.headers = {"Content-Length": length}
+            with patch.object(client, "_open", return_value=response):
+                if length.startswith(" "):
+                    client.download("test", target)
+                    self.assertEqual(target.read_bytes(), b"x")
+                else:
+                    with self.assertRaises(IntegrityError):
+                        client.download("test", target)
+                    self.assertFalse(target.exists())
 
     def test_failed_download_leaves_no_temporary_file_and_releases_the_export(self):
         with LocalService() as client, client.open(self.temp/'download.dhwb', create=True) as book:
@@ -266,11 +295,15 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(book.close(), {'closed': True})
 
     def test_published_files_take_ordinary_or_existing_permissions(self):
-        mask = os.umask(0o022); os.umask(mask)
+        probe = self.temp/"ordinary"
+        probe.touch()
+        ordinary = probe.stat().st_mode & 0o777
         with LocalService() as client, client.open(self.temp/'modes.dhwb', create=True) as book:
             book.set(1, 1, '7')
-            fresh = self.temp/'fresh.xlsx'; book.export_spreadsheet_file(fresh)
-            self.assertEqual(fresh.stat().st_mode & 0o777, 0o666 & ~mask)
+            fresh = self.temp/'fresh.xlsx'
+            with patch.object(os, "umask", side_effect=AssertionError("changed process umask")):
+                book.export_spreadsheet_file(fresh)
+            self.assertEqual(fresh.stat().st_mode & 0o777, ordinary)
             kept = self.temp/'kept.ods'; kept.write_bytes(b'old'); os.chmod(kept, 0o640)
             book.export_spreadsheet_file(kept, overwrite=True)
             self.assertEqual(kept.stat().st_mode & 0o777, 0o640); self.assertNotEqual(kept.read_bytes(), b'old')

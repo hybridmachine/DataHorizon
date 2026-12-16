@@ -47,6 +47,13 @@ class OperatorTests(unittest.TestCase):
                 self.assertEqual(xlsx_formula_to_native(native_formula_to_xlsx(restored)), restored)
         self.assertEqual(xlsx_formula_to_native("=_xlfn.single(A1+A2)*2"), "=@(A1+A2)*2")
 
+    def test_single_grouping_on_intersection_and_inside_anchorarray(self):
+        for source, native in (("=A1 _xlfn.SINGLE(B1)", "=A1 (@B1)"),
+                               ("=_xlfn.ANCHORARRAY(_xlfn.SINGLE(A1))", "=(@A1)#")):
+            self.assertEqual(xlsx_formula_to_native(source), native)
+            self.assertEqual(Parser(xlsx_formula_to_native(native_formula_to_xlsx(native))[1:]).parse(),
+                             Parser(native[1:]).parse())
+
     def test_literal_text_table_headers_and_bad_arity(self):
         source = '="A1# @ _xlfn.SINGLE(B1)"&Sales[@Amount]&Sales[SEQUENCE(3)]'
         self.assertEqual(map_formula_functions(source, FUTURE_PREFIX), source)
@@ -203,13 +210,25 @@ class ArrayPackageTests(unittest.TestCase):
 
     def test_wrapped_producers_consume_stale_children(self):
         for index, expression in enumerate(("IFERROR(_xlfn.SEQUENCE(A1),0)", "ABS(-_xlfn.SEQUENCE(A1))",
-                                            "_xlfn.LET(n,A1,_xlfn.SEQUENCE(n))")):
+                                            "_xlfn.LET(n,A1,_xlfn.SEQUENCE(n))",
+                                            "_xlfn.LET(x,_xlfn.SEQUENCE(3),x)",
+                                            "_xlfn.LAMBDA(n,_xlfn.SEQUENCE(n))(3)",
+                                            "_xlfn.LAMBDA(n,n)(_xlfn.SEQUENCE(3))",
+                                            "_xlfn.IFS(TRUE,_xlfn.SEQUENCE(3))",
+                                            "_xlfn.SWITCH(1,1,_xlfn.SEQUENCE(3))",
+                                            "CHOOSE(1,_xlfn.SEQUENCE(3))")):
             with self.subTest(expression=expression):
                 cells, entries = self.both(package(ROWS.replace("_xlfn.SEQUENCE(A1)", expression)), "mixed")
                 self.assertEqual(entries, [])
                 with closing(Workbook(self.path / f"wrapped-{index}.dhwb", create=True)) as book:
                     edit(book, cells)
                     self.assertEqual(read_cell(book, 3, 2)["value"], 3)
+
+    def test_vector_xlookup_consumes_cached_children(self):
+        rows = ROWS.replace("_xlfn.SEQUENCE(A1)", "_xlfn.XLOOKUP(E1:E3,A1:A5,D1:D5)")
+        cells, entries = self.both(package(rows), "mixed")
+        self.assertEqual(entries, [])
+        self.assertFalse(any(c.get("source") in ("92", "93") for c in cells))
 
     def test_unrecognized_arrays_keep_their_caches_and_report(self):
         for data in (package(flag="0"), package(ROWS.replace('cm="2"', 'cm="1"')),
@@ -225,6 +244,7 @@ class ArrayPackageTests(unittest.TestCase):
         for expression in ("_xlfn.LAMBDA(_xlpm.n,_xlpm.n+1)(A1)",
                            "_xlfn.XLOOKUP(A1,A1:A1,A1:A1)", "_xlfn.SWITCH(A1,3,10,0)",
                            "_xlfn.REDUCE(1,A1:A1,SUM)",
+                           "_xlfn.LET(x,_xlfn.SEQUENCE(3),SUM(x))",
                            "_xlfn.LET(_xlpm.Filter,_xlfn.LAMBDA(_xlpm.n,_xlpm.n),_xlpm.Filter(A1))",
                            "_xlfn.LET(_xlpm.SEQUENCE,1,_xlpm.SEQUENCE(3))"):
             with self.subTest(expression=expression):

@@ -62,6 +62,7 @@ public:
         }
         QHash<QString,qint64> remaining;
         const auto totals=result["totals"].toObject();
+        if (totals.size() != severities().size()) return false;
         for(const auto &severity:severities()) {
             const auto count=totals[severity].toInteger(-1);
             if(count<0) return false;

@@ -26,9 +26,12 @@ def _file_mode(target, overwrite):
             return target.stat().st_mode & 0o777
         except FileNotFoundError:
             pass
-    mask = os.umask(0o022)
-    os.umask(mask)
-    return 0o666 & ~mask
+    # Let the OS apply the current umask without changing process-wide
+    # permissions, even briefly. Keep the empty probe in a private directory.
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        probe = Path(directory) / "mode"
+        probe.touch(mode=0o666, exist_ok=False)
+        return probe.stat().st_mode & 0o666
 
 
 def _remove_owned(temporary, identity):

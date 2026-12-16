@@ -119,6 +119,11 @@ before upgrading if you also use an older DataHorizon build.
    (**Command+Shift+Return** on macOS). C1:C3 shows 2, 12 and 30.
 4. Enter `=SUM(C1:C3)` in D1 and press Enter. The result is 44.
 
+The formula goes in the top-left cell even if you finish selecting at
+another corner. If that cell already contains the formula, select the
+range, open the formula at the top left and use the same shortcut
+without changing it. The other cells must have no stored inputs.
+
 To change the formula, choose any result and use **Edit → Select fixed
 array**. Edit the formula in the formula bar and press Enter. To remove
 the array, select it the same way and choose **Edit → Clear contents**.

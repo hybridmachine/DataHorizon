@@ -76,7 +76,7 @@ def unique_identifier(base, used_lower):
         suffix += 1
 
 
-def rewrite_formula_names(source, rename_map, *, forbidden=(), calls=True):
+def rewrite_formula_names(source, rename_map, *, forbidden=(), calls=True, strict=False):
     """Simultaneously rewrite bare identifier/call references in ``source`` using ``rename_map`` (folded -> new)."""
     if not (rename_map or forbidden) or not isinstance(source, str) or not source.startswith("="):
         return source
@@ -85,6 +85,8 @@ def rewrite_formula_names(source, rename_map, *, forbidden=(), calls=True):
         parser = Parser(source[1:], track_spans=True)
         tree = parser.parse()
     except FormulaError:
+        if strict:
+            raise
         return source
     replacements = []
     captured = set()
@@ -227,10 +229,10 @@ def definition(value, *, format_version=13, sheet_ids=None):
                 "Stored name base_sheet_id must be a canonical UUID",
                 409,
             )
-        if "base_row" in value and value["base_row"] is not None:
+        if "base_row" in value:
             require(type(value["base_row"]) is int and 1 <= value["base_row"] <= MAX_ROWS,
                     "INVALID_FORMAT", "Invalid stored name base_row", 409)
-        if "base_col" in value and value["base_col"] is not None:
+        if "base_col" in value:
             require(type(value["base_col"]) is int and 1 <= value["base_col"] <= MAX_COLS,
                     "INVALID_FORMAT", "Invalid stored name base_col", 409)
     return value
@@ -553,12 +555,12 @@ def mutate(book, request):
             if "base_row" in request:
                 if request["base_row"] is not None:
                     payload["base_row"] = integer(request["base_row"], 1, MAX_ROWS, "base_row")
-            elif before is not None and "base_row" in before:
+            elif before is not None and before.get("base_row") is not None:
                 payload["base_row"] = before["base_row"]
             if "base_col" in request:
                 if request["base_col"] is not None:
                     payload["base_col"] = integer(request["base_col"], 1, MAX_COLS, "base_col")
-            elif before is not None and "base_col" in before:
+            elif before is not None and before.get("base_col") is not None:
                 payload["base_col"] = before["base_col"]
             if hidden:
                 payload["hidden"] = True
@@ -693,7 +695,7 @@ def move_targets(book, sheet_id, target_name, sheet_order, rectangle, dr, dc):
             local = item.get("scope_sheet_id") or item.get("base_sheet_id")
             rewritten, _ = _transform_expression(item, lambda src: (move_references(
                 src, target_name if local == sheet_id else "", target_name, rectangle, dr, dc,
-                target_id=sheet_id, sheet_order=sheet_order, fixed_only="base_row" in item or "base_col" in item,
+                target_id=sheet_id, sheet_order=sheet_order, fixed_only=item.get("base_row") is not None or item.get("base_col") is not None,
             ), 0), local=local == sheet_id)
             if rewritten == item["formula"]:
                 continue
@@ -721,10 +723,9 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
                 delete=delete, target_id=sheet_id, sheet_order=sheet_order,
             ), local=local_sid == sheet_id)
             updated = dict(item, formula=rewritten)
-            anchor_sid = item.get("base_sheet_id") or item.get("scope_sheet_id")
-            if anchor_sid == sheet_id:
+            if local_sid == sheet_id:
                 base_key = "base_row" if axis == "row" else "base_col"
-                if base_key in item:
+                if item.get(base_key) is not None:
                     limit = MAX_ROWS if axis == "row" else MAX_COLS
                     moved_base = adjust_interval(item[base_key], item[base_key], start, count, delete, limit)
                     new_base = moved_base[0] if moved_base is not None else min(start, limit)

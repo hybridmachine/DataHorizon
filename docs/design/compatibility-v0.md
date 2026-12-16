@@ -371,7 +371,10 @@ export still refuses references to variable spill extents.
 
 The readers also accept XLDAPR references confined to the anchor for
 `LAMBDA`, `REDUCE`, `SWITCH` and `XLOOKUP`. These calls alone cannot claim
-adjacent cached cells. A locally bound function named `FILTER` or
+adjacent cached cells. For multi-cell results the readers follow array
+producers through LET bindings, immediate LAMBDA calls and conditional
+branches. XLOOKUP with a vector of lookup keys can also claim its spill.
+A locally bound function named `FILTER` or
 `SEQUENCE` has no built-in array privileges.
 
 Unrecognized metadata and array expressions outside this subset
@@ -391,6 +394,9 @@ such as `C1#` to its anchor uses the scalar fallback. To read the whole
 result use the original rectangle.
 
 Use the shared operations endpoint to set or delete the entire array.
+A new rectangle can retain an identical formula at its anchor. Other
+stored inputs and merged ranges block creation. Structural changes that
+cannot maintain a fixed formula fail before the after-hooks run.
 Range reads return absolute `fixed_arrays` rectangles that intersect the
 requested coordinates. Full clipboard transfer of a fixed formula is
 unavailable. Use values, formats or a whole-array move.

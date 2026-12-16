@@ -30,6 +30,18 @@ class ProtectedEdits(FixedArrayCase):
         self.assertEqual((book.state(), book.read_workbook(), book.fixed_arrays, book.undo, book.redo), before)
         return body
 
+    def test_unmaintainable_fixed_anchor_rejected_before_after_hooks(self):
+        with closing(Workbook(self.path)) as book:
+            for sheet in ("Sheet2", "Sheet3"):
+                op(book, "sheet_add", name=sheet)
+            op(book, "fixed_array_set", sheet="Sheet3", r1=1, c1=1, r2=2, c2=2,
+               formula="=SUM(Sheet1:Sheet2!A1:A5)")
+            for large in (False, True):
+                with patch.object(book, "structure_hook", wraps=book.structure_hook) as hook:
+                    self.assert_rejected(book, "rows_insert", sheet="Sheet1", start=1,
+                                         large=large, code="REFERENCE_TRANSFORM_UNAVAILABLE")
+                    self.assertEqual([call.args[2] for call in hook.call_args_list], ["before"])
+
     def test_content_edits_and_blank_clears_are_atomic(self):
         with closing(Workbook(self.path)) as book:
             for row, col, edit in ((1, 3, dict(source="=42")), (2, 3, dict(source="hello")),
@@ -198,6 +210,43 @@ class WholeArrayOperations(FixedArrayCase):
             self.assertEqual(cell(book, 2, 4)["value"], 21)
         with closing(Workbook(self.path, readonly=True)) as book:
             self.assertEqual(cell(book, 2, 4)["value"], 21)
+
+    def test_unchanged_formula_can_be_reserved_without_overwriting_an_input(self):
+        with closing(Workbook(self.path)) as book:
+            box = dict(r1=1, c1=7, r2=2, c2=7)
+            for kind, formula in (("text", "=42"), ("formula", "=41")):
+                op(book, "edit", cells=[dict(row=1, col=7, source="=42", kind=kind)])
+                with self.assertRaises(EngineError) as caught:
+                    op(book, "fixed_array_set", formula=formula, **box)
+                self.assertEqual(caught.exception.body["code"], "FIXED_ARRAY_CONFLICT")
+            op(book, "fixed_array_set", formula="=42", **box)
+            self.assertEqual(cell(book, 2, 7)["value"], 42)
+            op(book, "undo")
+            self.assertIsNone(cell(book, 2, 7))
+            self.assertEqual(cell(book, 1, 7)["value"], 42)
+
+    def test_callable_results_and_errors_fill_the_reserved_rectangle(self):
+        with closing(Workbook(self.path)) as book:
+            bounds = dict(r1=1, c1=7, r2=2, c2=8)
+            op(book, "edit", cells=[dict(row=2, col=9, source="10"),
+                                    dict(row=3, col=9, source="=COUNT(G2:I2)"),
+                                    dict(row=4, col=9, source="=AGGREGATE(9,6,G2:I2)")])
+            for formula, error in (("=LAMBDA(x,x)", "#CALC!"), ("=SUM", "#NAME?"),
+                                   ("=A1:A2 B1:B2", "#NULL!"), ("=(A1,B2)", "#VALUE!"),
+                                   ("=IF({TRUE,FALSE},1,LAMBDA(x,x))", "#CALC!")):
+                with self.subTest(formula=formula):
+                    op(book, "fixed_array_set", formula=formula, **bounds)
+                    self.assertEqual(cell(book, 2, 8)["display"], error)
+                    count = 2 if formula.startswith("=IF") else 1
+                    self.assertEqual(cell(book, 3, 9)["value"], count)
+                    self.assertEqual(cell(book, 4, 9)["value"], 9 + count)
+
+    def test_clipboard_marks_pending_styled_child(self):
+        with closing(Workbook(self.path)) as book:
+            for pinned in (False, True):
+                reply = book.read(self.sid, dict(r1=2, r2=2, c1=3, c2=3, calculation="cached"),
+                                  include_merges=True, require_current=pinned)
+                self.assertTrue(reply["cells"][0]["fixed_array_member"])
 
     def test_cached_and_current_owner_without_anchor(self):
         with closing(Workbook(self.path)) as book:

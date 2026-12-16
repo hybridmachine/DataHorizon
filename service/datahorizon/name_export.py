@@ -9,7 +9,7 @@ from .xlsx_tables import _fold, _parse_pure_absolute_range
 
 def _expression(item, sheet_positions, report, target):
     source = item["formula"]
-    based = "base_row" in item or "base_col" in item
+    based = item.get("base_row") is not None or item.get("base_col") is not None
     scope = item.get("scope_sheet")
     base = scope or item.get("base_sheet")
 
@@ -19,7 +19,7 @@ def _expression(item, sheet_positions, report, target):
     # The XLSX reader interprets offsets from A1. ODS carries its base cell.
     formula = source
     if target == "xlsx" and based:
-        dr, dc = 1 - item.get("base_row", 1), 1 - item.get("base_col", 1)
+        dr, dc = 1 - (item.get("base_row") or 1), 1 - (item.get("base_col") or 1)
         if dr or dc:
             try:
                 formula = translate(source, dr, dc, reject_out_of_grid=True)

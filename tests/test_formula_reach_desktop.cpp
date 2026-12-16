@@ -163,7 +163,9 @@ private slots:
         const auto last = model->index(39, 0);
         grid->setCurrentIndex(first);
         QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled() && model->sourceReady(first), 8000);
+        grid->setCurrentIndex(last);
         grid->selectionModel()->select(QItemSelection(first, last), QItemSelectionModel::ClearAndSelect);
+        QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled() && model->sourceReady(last), 8000);
         QSignalSpy done(&window, &MainWindow::operationFinished);
         auto committed = [&] {
             if ((!done.count() && !done.wait(8000)) || !done.last().at(0).toBool()) return false;
@@ -195,6 +197,9 @@ private slots:
         QCOMPARE(source->text(), QString("=SEQUENCE(40)"));
         QVERIFY(first.data(Qt::AccessibleTextRole).toString().contains("Formula anchor"));
         QVERIFY(!first.flags().testFlag(Qt::ItemIsEditable));
+        grid->selectionModel()->setCurrentIndex(last, QItemSelectionModel::NoUpdate);
+        QTRY_VERIFY(source->isEnabled());
+        QCOMPARE(source->text(), QString("=SEQUENCE(40)"));
         source->setFocus();
         source->selectAll();
         QTest::keyClicks(source, "=7");
@@ -266,6 +271,23 @@ private slots:
         QVERIFY(committed());
         QVERIFY(waitForCellDisplay(model, 65535, 3, ""));
         QVERIFY(!model->fixedArray(bottom).isValid());
+
+        // F2 followed by Ctrl+Shift+Enter converts an unchanged formula.
+        const auto original = model->index(0, 4);
+        grid->scrollTo(original);
+        editCellViaModel(window, model, 0, 4, "=12");
+        done.clear();
+        refreshed.clear();
+        QTRY_VERIFY(model->sourceReady(original));
+        grid->selectionModel()->select(QItemSelection(original, model->index(1, 4)), QItemSelectionModel::ClearAndSelect);
+        grid->edit(original);
+        auto *unchanged = grid->findChild<QLineEdit *>();
+        QVERIFY(unchanged);
+        QCOMPARE(unchanged->text(), QString("=12"));
+        QTest::keyClick(unchanged, Qt::Key_Return, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(committed());
+        QVERIFY(waitForCellDisplay(model, 1, 4, "12"));
+        QCOMPARE(model->fixedArray(original), QRect(5, 1, 1, 2));
 
         model->setProjection({39, 0});
         QVERIFY(waitForCellDisplay(model, 0, 0, "7"));

@@ -141,8 +141,8 @@ def _valid_export_report(result):
                                                    for key in ("sheet", "cell")):
                 return False
         counts[severity] += count
-    return isinstance(totals, dict) and all(type(totals.get(key)) is int and totals[key] == count
-                                            for key, count in counts.items())
+    return (isinstance(totals, dict) and totals.keys() == counts.keys()
+            and all(type(totals[key]) is int and totals[key] == count for key, count in counts.items()))
 
 
 def spreadsheet_format(path):
@@ -276,13 +276,19 @@ class Client:
                 try: self.release_upload(upload["upload_id"], sha256=upload["sha256"])
                 except (APIError, OSError, ValueError, HTTPException): pass  # Uploads expire after 15 minutes.
 
+    @staticmethod
+    def _check_job(view, job):
+        if not isinstance(view, dict) or view.get("job_id") != job:
+            raise IntegrityError("The service replied for a different job", job_id=job)
+        if view.get("status") not in ("running", "completed", "failed", "cancelled"):
+            raise IntegrityError("The service returned an invalid job status", job_id=job)
+
     def start_job(self, path, request):
         """Send a job-creating request. When it ends without the service's answer (a timeout, a lost connection or an
         interruption) the job may exist, so it is discarded; a structured refusal created nothing and discards nothing."""
         try:
             view = self.request(path, request)
-            if not isinstance(view, dict) or view.get("job_id") != request["job_id"]:
-                raise IntegrityError("The service acknowledged a different job", job_id=request["job_id"])
+            self._check_job(view, request["job_id"])
             return view
         except APIError:
             raise
@@ -295,14 +301,15 @@ class Client:
         an exhausted wait cancels the job and releases it once it has stopped."""
         job, deadline, pause = view["job_id"], time.monotonic() + JOB_WAIT_SECONDS, 0.02
         try:
-            while view["status"] == "running":
+            while True:
+                self._check_job(view, job)
+                if view["status"] != "running":
+                    break
                 if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"{label} job {job} did not finish within {JOB_WAIT_SECONDS} seconds; it was cancelled")
                 time.sleep(pause); pause = min(pause * 2, 0.5)
                 view = self.preparation(job)
-                if not isinstance(view, dict) or view.get("job_id") != job:
-                    raise IntegrityError("The service replied for a different job", job_id=job)
             if progress is not None: progress(view.get("completed", 0), view.get("phase", ""))
             if view["status"] == "completed":
                 if not isinstance(view.get("result"), dict):
@@ -342,7 +349,8 @@ class Client:
                 length = response.headers.get("Content-Length")
                 while chunk := response.read(DOWNLOAD_CHUNK):
                     digest.update(chunk); output.write(chunk); written += len(chunk)
-            if length is None or not length.isdigit() or int(length) != written:
+            length = (length or "").strip(" \t")
+            if not length.isascii() or not length.isdigit() or (length.lstrip("0") or "0") != str(written):
                 raise IntegrityError("The download ended before its Content-Length", export_id=export_id)
             if expected is not None and (expected.get("bytes") != written or expected.get("sha256") != digest.hexdigest()):
                 raise IntegrityError("The downloaded file does not match the export's size and SHA-256", export_id=export_id)

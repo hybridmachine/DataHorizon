@@ -59,6 +59,17 @@ class MatrixTransfers(unittest.TestCase):
                 self.assertEqual(geom["fixed_arrays"], [[1,2,3,2],[1,3,1,3]])
                 self.assertEqual([c["source"] for c in column], ["=A1:A3*2",""])
 
+    def test_formula_export_keeps_style_but_drops_dynamic_cache(self):
+        book = self.book()
+        op(book, "edit", cells=[dict(row=1, col=1, source="=SEQUENCE(2)"),
+                                dict(row=2, col=1, source="", style={"bold": True})])
+        output = ods_export(book.read_workbook(), dict(mode="formulas"))
+        preview = ods_preview(dict(file_base64=output["file_base64"], scope="workbook", mode="formulas"))
+        cells = preview["workbook_sheets"][0]["cells"]
+        child = next(c for c in cells if c["row"] == 2)
+        self.assertEqual(child["source"], "")
+        self.assertTrue(child["style"]["bold"])
+
     def test_matrix_writers_round_trip_both_readers(self):
         original = self.book()
         cells, geom, _ = self.read(ROWS)

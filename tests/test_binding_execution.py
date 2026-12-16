@@ -124,6 +124,17 @@ class BindingExecutionTests(unittest.TestCase):
         return self.apply("move", sheet="Supplies", r1=2, c1=2, r2=4, c2=2,
                           row=row, col=col, cut_state=self.book.state())
 
+    def test_named_scope_ignores_vacated_cells_after_first_round(self):
+        self.bind("log_a", scope=dict(kind="name", name="Quantities"))
+        handler = Path(self.temp.name) / "vacated.py"
+        handler.write_text("def on_change(ctx, changes):\n"
+                           "    if ctx.get('Supplies!B2') is None:\n"
+                           "        ctx.set('Supplies!B2', 'vacated')\n")
+        self.book.handler = handler
+        self.move_quantities(2, 5)
+        self.assertEqual(self.raw("Supplies", 2, 2)["source"], "vacated")
+        self.assertEqual(self.log(), "a")
+
     def test_named_scope_matches_both_ends_of_overlapping_cut_once(self):
         self.bind("record", scope=dict(kind="name", name="Quantities"))
         approved = activation(self.book)["activation_key"]

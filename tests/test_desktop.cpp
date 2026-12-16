@@ -530,6 +530,11 @@ public:
                         if(exportFault=="entries") value.remove("report_entries");
                         if(exportFault=="scope") value["scope_lines"]=QJsonArray{false};
                         if(exportFault=="totals") value["totals"]=QJsonObject{};
+                        if(exportFault=="extra-total") {
+                            auto totals=value["totals"].toObject();
+                            totals["unknown"]=1;
+                            value["totals"]=totals;
+                        }
                         if(exportFault=="report") value["report"]=QJsonArray{};
                         if(exportFault=="count" || exportFault=="severity" || exportFault=="samples") {
                             auto entries=value["report_entries"].toArray();
@@ -3057,6 +3062,35 @@ private slots:
         QCOMPARE(grid->currentIndex(),model->index(0,0));
         QCOMPARE(model->cell(model->index(6,3))["source"].toString(),QString("=SUM("));
     }
+    void fixedArrayPointingReturnsToOriginalRectangle() {
+        QTemporaryDir temp;
+        StartupOptions options; options.automaticWorkbook=false;
+        MainWindow window(options); window.show(); openFresh(window,temp.filePath("point-array.dhwb"));
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        window.submit({{"action","sheet_add"},{"name","Sheet2"}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        auto *tabs=window.findChild<QTabBar *>("sheets");
+        auto *grid=window.findChild<QTableView *>("grid");
+        auto *source=window.findChild<QLineEdit *>("source");
+        auto *model=window.model();
+        tabs->setCurrentIndex(0);
+        window.submit({{"action","fixed_array_set"},{"r1",1},{"r2",3},{"c1",1},{"c2",1},{"formula","=7"}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        grid->setCurrentIndex(model->index(2,0));
+        QTRY_COMPARE_WITH_TIMEOUT(model->fixedArray(grid->currentIndex()),QRect(1,1,1,3),5000);
+        window.findChild<QAction *>("selectFixedArrayAction")->trigger();
+        QTRY_VERIFY(source->isEnabled() && source->text()=="=7");
+        source->setFocus(); source->selectAll(); QTest::keyClicks(source,"=");
+        tabs->setCurrentIndex(1);
+        QTest::mouseClick(grid->viewport(),Qt::LeftButton,Qt::NoModifier,grid->visualRect(model->index(0,0)).center());
+        QTRY_COMPARE(source->text(),QString("=Sheet2!A1"));
+        QTest::keyClick(source,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        QCOMPARE(tabs->currentIndex(),0);
+        QTRY_COMPARE(model->cell(model->index(0,0))["source"].toString(),QString("=Sheet2!A1"));
+        QCOMPARE(model->fixedArray(model->index(2,0)),QRect(1,1,1,3));
+    }
+
     void excelFormulaPointingSwitchesSheetsViaTabsAndReturnsOnEnterOrEscape() {
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();
         QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
@@ -4497,10 +4531,15 @@ private slots:
     }
     void sessionChangeStopsCsvReview_data() {
         QTest::addColumn<bool>("types");
-        QTest::newRow("review")<<false; QTest::newRow("types")<<true;
+        QTest::addColumn<bool>("crash");
+        QTest::newRow("review")<<false<<false;
+        QTest::newRow("types")<<true<<false;
+        QTest::newRow("service exit in review")<<false<<true;
+        QTest::newRow("service exit in types")<<true<<true;
     }
     void sessionChangeStopsCsvReview() {
         QFETCH(bool,types);
+        QFETCH(bool,crash);
         QTemporaryDir temp; QJsonObject service; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); observeOwnedServiceStartup(window,service); window.show();
         openFresh(window,temp.filePath("csv.dhwb"));
@@ -4514,13 +4553,20 @@ private slots:
                 return;
             }
             answer.stop(); seen=true;
+            if (crash) {
+                connect(dialog, &QDialog::finished, &window, [&]{ dismissed=true; });
+                QTimer::singleShot(5000, dialog, &QDialog::reject);
+                window.findChild<QProcess *>("ownedService")->kill();
+                return;
+            }
             window.findChild<RestClient *>()->configure(service["url"].toString(),service["token"].toString());
             dismissed=!dialog->isVisible();
             if(!dismissed) dialog->reject();
         });
         answer.start(); window.importCsvBytes("1,2","utf-8",",");
         QTRY_VERIFY_WITH_TIMEOUT(seen,10000); QVERIFY(dismissed); QVERIFY(admitted.isEmpty());
-        QVERIFY(window.findChild<QAction *>("importAction")->isEnabled());
+        QCOMPARE(window.findChild<RestClient *>()->url().isEmpty(), crash);
+        QCOMPARE(window.findChild<QAction *>("importAction")->isEnabled(), !crash);
     }
     void xlsxImportReviewAndExportUseTheManagedGrid() {
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
@@ -5165,7 +5211,13 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
         QCOMPARE(opened.count(),1);
     }
+    void importExpiredStageOffersToPrepareAgain_data() {
+        QTest::addColumn<bool>("disconnect");
+        QTest::newRow("prepare again") << false;
+        QTest::newRow("disconnect") << true;
+    }
     void importExpiredStageOffersToPrepareAgain() {
+        QFETCH(bool,disconnect);
         QTemporaryDir temp; StartupOptions options; options.automaticWorkbook=false;
         MainWindow window(options); window.show(); openFresh(window,temp.filePath("expired.dhwb"));
         window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
@@ -5175,7 +5227,11 @@ private slots:
         bool offered=false,plainOffer=false; QString offer; QTimer answer; answer.setInterval(10);
         connect(&answer,&QTimer::timeout,&window,[&]{
             if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget()); box && box->objectName()=="importExpiredReview") {
-                offered=true; offer=box->text(); plainOffer=box->textFormat()==Qt::PlainText; answer.stop(); box->button(QMessageBox::Yes)->click();
+                offered=true; offer=box->text(); plainOffer=box->textFormat()==Qt::PlainText; answer.stop();
+                if (disconnect) {
+                    window.findChild<RestClient *>()->configure({}, {});
+                    if (box->isVisible()) { plainOffer=false; box->reject(); }
+                } else box->button(QMessageBox::Yes)->click();
             }
         });
         answer.start();
@@ -5183,6 +5239,11 @@ private slots:
         review->findChild<QPushButton *>("importApply")->click();
         QTRY_VERIFY_WITH_TIMEOUT(offered,20000); QVERIFY(offer.contains("expired")); QVERIFY(plainOffer);
         QCOMPARE(changed.count(),1); QVERIFY(!changed[0][0].toBool());
+        if (disconnect) {
+            QVERIFY(!visibleDialog(window,"largeImportReview"));
+            QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
+            return;
+        }
         QDialog *again=nullptr;
         QTRY_VERIFY_WITH_TIMEOUT((again=visibleDialog(window,"largeImportReview")) && again->property("jobId").toString()!=job,20000);
         again->reject();
@@ -5720,7 +5781,7 @@ private slots:
     }
     void inconsistentExportReceiptCannotStartDownload_data() {
         QTest::addColumn<QString>("fault");
-        for(const auto *fault:{"state","export-id","job-id","entries","scope","totals","report","count","severity","samples"})
+        for(const auto *fault:{"state","export-id","job-id","entries","scope","totals","extra-total","report","count","severity","samples"})
             QTest::newRow(fault)<<QString(fault);
     }
     void inconsistentExportReceiptCannotStartDownload() {

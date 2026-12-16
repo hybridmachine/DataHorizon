@@ -1291,9 +1291,9 @@ class Calculator:
                     raise FormulaError("#LIMIT!", "Defined name nesting limit exceeded")
                 formula_src = entry["formula"]
                 eval_sheet = entry.get("scope_sheet_id") or entry.get("base_sheet_id") or sheet
-                if self.current_cell is not None and ("base_row" in entry or "base_col" in entry):
-                    dr = self.current_cell[1] - entry.get("base_row", 1)
-                    dc = self.current_cell[2] - entry.get("base_col", 1)
+                if self.current_cell is not None and (entry.get("base_row") is not None or entry.get("base_col") is not None):
+                    dr = self.current_cell[1] - (entry.get("base_row") or 1)
+                    dc = self.current_cell[2] - (entry.get("base_col") or 1)
                     if dr or dc:
                         formula_src = translate(formula_src, dr, dc)
                 tree = Parser(formula_src[1:]).parse()
@@ -1317,9 +1317,19 @@ class Calculator:
         previous = self.current_cell, self._array_anchor
         self.current_cell = self._array_anchor = anchor
         try:
-            result = to_array(self, node, anchor[0])
-            if isinstance(result.top_left, (LambdaValue, EtaFunctionValue)):
-                raise FormulaError("#CALC!", "A callable cannot be a fixed array result")
+            try:
+                result = to_array(self, node, anchor[0])
+            except FormulaError as error:
+                if error.code not in CELL_ERRORS:
+                    raise
+                # Even a failed reference owns the complete fixed rectangle.
+                result = ArrayValue(((error,),))
+            if any(isinstance(v, (LambdaValue, EtaFunctionValue)) for v in result.iter_flat()):
+                def cell_value(value):
+                    if isinstance(value, (LambdaValue, EtaFunctionValue)):
+                        return self.deref_scalar(value)
+                    return value
+                result = result.map_scalar(cell_value, check=self.check)
             return result.fit(height, width, check=self.check)
         finally:
             self.current_cell, self._array_anchor = previous

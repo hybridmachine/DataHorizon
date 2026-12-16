@@ -196,8 +196,8 @@ def ranges_on(book, sheet):
     return [list(area.as_tuple()[1:]) for area in book.fixed_arrays if area.sheet == sheet]
 
 
-def describe(book, response, rows):
-    """Expose ownership even for pending reads and return anchors for clipboard filtering."""
+def describe(book, response, rows, *, clipboard=False):
+    """Expose ownership even for pending reads and mark stored members in clipboard reads."""
     if not book.fixed_arrays:
         return ()
     ranges = [list(area.as_tuple()[1:]) for area in book.fixed_arrays
@@ -205,7 +205,15 @@ def describe(book, response, rows):
               and (isinstance(rows, range) or any(area.r1 <= r <= area.r2 for r in rows))]
     if ranges:
         response["fixed_arrays"] = ranges
-    return {(box[0], box[1]) for box in ranges}
+    if not clipboard:
+        return ()
+    # Include origins outside a partial selection for computed spill children.
+    members = {(box[0], box[1]) for box in ranges}
+    top, left, bottom, right = response["range"]
+    for r1, c1, r2, c2 in ranges:
+        members.update((r, c) for r in range(max(top, r1), min(bottom, r2) + 1)
+                       for c in range(max(left, c1), min(right, c2) + 1))
+    return members
 
 
 def export_ranges(ranges, bounds=None):
@@ -257,7 +265,11 @@ def mutate(book, request):
             raise EngineError("INVALID_ARGUMENT", "Invalid fixed array formula") from error
         if not existing:
             with sql_deadline(book.db, book.deadline, cancel_event=book.cancel_event):
-                if (input_signature(previous) is not None or _has_child_input(book.db, area)
+                # Ctrl+Shift+Enter may reserve an existing formula unchanged.
+                # Explicit text, different inputs and occupied children stay protected.
+                unchanged = (previous and previous["kind"] in ("auto", "formula")
+                             and previous["source"] == source)
+                if ((input_signature(previous) is not None and not unchanged) or _has_child_input(book.db, area)
                         or geometry.merges_overlapping(geometry.sheet_merges(book.db, sheet), *box)):
                     _conflict(area, "Choose cells without inputs or merged ranges")
             ranges.append(box)

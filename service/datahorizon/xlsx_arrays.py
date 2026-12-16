@@ -36,31 +36,61 @@ def dynamic_formula(source, *, single=False):
     if parsed is None:
         return False
     parser, tree, local_calls = parsed
-    pending = [tree]
+    pending = [(tree, {})]
     # XlsxWriter also marks scalar consumers such as SUM(B1#) and @B1:B3.
     # Never use that alone as authority to drop *other* cells' caches.
     if single and (parser.operator_tokens or any(
             node[1] in _SINGLE_CELL and id(node) not in local_calls for node, _, _ in parser.call_tokens)):
         return True
+    # Follow only bindings that reach the result. Each initializer sees
+    # earlier bindings, while arguments to a lambda see the caller's scope.
+    visited = set()
     while pending:
-        node = pending.pop()
-        if id(node) in local_calls:
+        node, scope = pending.pop()
+        if id(node) in visited or id(node) in local_calls:
             continue
-        if node[0] == "array" or (node[0] == "call" and node[1] in _PRODUCERS):
+        visited.add(id(node))
+        kind = node[0]
+        if kind == "array" or (kind == "call" and node[1] in _PRODUCERS):
             return True
-        if node[0] == "unary":
+        if kind == "name":
+            binding = scope.get(node[1].upper())
+            if binding:
+                pending.append(binding)
+        elif kind == "unary":
             if node[1] == "#":
                 return True
             if node[1] != "@":
-                pending.append(node[2])
-        elif node[0] == "binary":
-            pending.extend(node[2:])
-        elif node[0] == "call":
-            spec = REGISTRY.get(node[1])
-            if node[1] in ("IF", "IFERROR", "IFNA") or (spec and spec.array_lifting and not spec.takes_refs):
-                pending.extend(node[2])
-            elif node[1] == "LET" and node[2]:
-                pending.append(node[2][-1])
+                pending.append((node[2], scope))
+        elif kind == "binary":
+            pending.extend((arg, scope) for arg in node[2:])
+        elif kind == "call_expr":
+            callee, args = node[1:]
+            if callee[:2] != ("call", "LAMBDA") or id(callee) in local_calls:
+                continue
+            params = callee[2]
+            if len(params) != len(args) + 1 or any(p[0] != "name" for p in params[:-1]):
+                continue
+            local = {p[1].upper(): (arg, scope) for p, arg in zip(params, args)}
+            pending.append((params[-1], scope | local))
+        elif kind == "call":
+            name, args = node[1:]
+            spec = REGISTRY.get(name)
+            if name == "LET" and len(args) % 2:
+                for param, value in zip(args[:-1:2], args[1::2]):
+                    if param[0] != "name":
+                        return False
+                    scope = scope | {param[1].upper(): (value, scope)}
+                pending.append((args[-1], scope))
+            elif name == "XLOOKUP":
+                # Lookup and return ranges alone are normal scalar usage.
+                key = args[0]
+                if key[0] == "range" and key[2] != key[3]:
+                    return True
+                pending.append((key, scope))
+            elif name in ("IF", "IFERROR", "IFNA", "IFS", "SWITCH", "CHOOSE") or (
+                    spec and spec.array_lifting and not spec.takes_refs):
+                pending.extend((arg, scope) for arg in args)
     return False
 
 

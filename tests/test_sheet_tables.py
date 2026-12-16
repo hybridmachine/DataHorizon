@@ -68,6 +68,14 @@ class SheetTableTests(unittest.TestCase):
             style={"name": "TableStyleMedium2", "show_row_stripes": True},
         )["table_id"]
 
+    def test_unparseable_scope_cannot_partially_rename_tables(self):
+        from datahorizon.sheet_tables import rewrite_structured_refs
+        formula = "=LET(x, [1]Sheet1!A1, SUM(Sales) + SUM(Sales[Col]))"
+        with self.assertRaises(EngineError) as caught:
+            rewrite_structured_refs(formula, "Sales", "Revenue")
+        self.assertEqual(caught.exception.body["code"], "REFERENCE_TRANSFORM_UNAVAILABLE")
+        self.assertEqual(rewrite_structured_refs(formula, "Other", "Revenue"), formula)
+
     def test_structured_references_all_ecma_forms(self):
         tid = self.seed_sales()
         self.assertEqual(self.version(), 13)

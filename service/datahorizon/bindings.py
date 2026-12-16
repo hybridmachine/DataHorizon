@@ -160,7 +160,7 @@ def _inside(change,sheet_id,area):
     return change['sheet']==sheet_id and area['row1'] is not None and area['row1']<=change['row']<=area['row2'] and area['col1']<=change['col']<=area['col2']
 
 
-def plan(book,cell_batch,table_batch):
+def plan(book,cell_batch,table_batch,*,include_previous_names=True):
     """Calls for this round, in stored order, each with the records inside its current scope."""
     items=stored(book)
     if not items or not (cell_batch or table_batch):return []
@@ -177,6 +177,8 @@ def plan(book,cell_batch,table_batch):
             areas = book.changes.get(("dh_relational", "name", scope["name_id"]))
             if areas is None:
                 areas = [find_name(book.db, scope["name_id"])]
+            elif not include_previous_names:
+                areas = areas[-1:]
             ranges = [area for area in areas if area and area.get("kind", "range") == "range"]
             changes = [change for change in cell_batch if any(_inside(change, area["sheet_id"], area) for area in ranges)]
         if changes:

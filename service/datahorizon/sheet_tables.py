@@ -671,8 +671,14 @@ def rewrite_structured_refs(source, old_table, new_table, col_renames=None, *, r
     # Use lexical scope for bare references whenever a local binding can
     # shadow either side of a rename. Structured references are distinct.
     scoped = old_table != new_table and _LOCAL_BINDERS.search(source) is not None
+    unresolved_scope = False
     if scoped:
-        source = rewrite_formula_names(source, {old_lower: new_table}, calls=False)
+        try:
+            source = rewrite_formula_names(source, {old_lower: new_table}, calls=False, strict=True)
+        except FormulaError:
+            # The scanner below can still distinguish strings and structured
+            # references. A bare identifier may be a local binding.
+            unresolved_scope = True
     col_map = {k.lower(): v for k, v in (col_renames or {}).items()}
     out = []
     pos = 0
@@ -741,9 +747,11 @@ def rewrite_structured_refs(source, old_table, new_table, col_renames=None, *, r
                     pos = br_end
                     continue
             # Bare table identifier (not followed by `(`, `!`, or `[`)
-            if not scoped and ident.lower() == old_lower and old_table != new_table:
+            if (not scoped or unresolved_scope) and ident.lower() == old_lower and old_table != new_table:
                 nxt = source[end] if end < n else ""
                 if nxt not in ("(", "!", "["):
+                    require(not unresolved_scope, "REFERENCE_TRANSFORM_UNAVAILABLE",
+                            f"Cannot determine the scope of {old_table} in a formula", 409)
                     out.append(new_table)
                     pos = end
                     continue

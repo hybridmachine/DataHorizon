@@ -50,6 +50,20 @@ class NameTransformTests(unittest.TestCase):
             self.assertIn("updating_metadata", phases)
             self.assertNotIn("committing", phases)
 
+    def test_scope_precedes_base_sheet_for_relative_origin(self):
+        self.save("=A3", scope_sheet="Other", base_sheet="Middle", base_row=3, base_col=1)
+        for sheet, expected in (("Middle", 3), ("Other", 4)):
+            mutate(self.book, action="rows_insert", sheet=sheet, start=2, count=1)
+            self.assertEqual(names.names(self.book.db)[0]["base_row"], expected)
+
+    def test_null_stored_origin_is_invalid(self):
+        self.save("=A1", base_row=1, base_col=1)
+        item = names.names(self.book.db)[0]
+        for key in ("base_row", "base_col"):
+            with self.assertRaises(EngineError) as caught:
+                names.definition({**item, key: None})
+            self.assertEqual(caught.exception.body["code"], "INVALID_FORMAT")
+
     def test_inner_sheet_rollback_preserves_inputs_dependent_cells_and_history(self):
         self.save("=SUM(Sheet1:Other!A1)")
         mutate(self.book, action="name_save", name="Follow", reference="Middle!B2")
