@@ -126,6 +126,10 @@ class IndependentReader(ServiceCase):
         for name in ("lookup-criteria", "math-dates", "information", "rounding"):
             path = CORPUS / (name + ".xlsx")
             expected = formulas(path)
+            if name == "rounding":
+                # Accept the former prefix on input and export the interoperable spelling.
+                self.assertEqual(expected["B14"], "=_xlfn.ISO.CEILING(A2,2)")
+                expected["B14"] = "=ISO.CEILING(A2,2)"
             self.assertGreaterEqual(len(expected), 11)
             with closing(self.imported(path, name + ".dhwb")) as book:
                 for streamed in (False, True):

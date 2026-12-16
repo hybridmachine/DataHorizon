@@ -176,6 +176,7 @@ for _rname, _rrule, _rresult in (
     ),
     category="Numeric",
     example=("=CEILING(2.5,1)", 3),
+    ods_name="COM.MICROSOFT.CEILING",
 )
 def fn_ceiling(calc, args, sheet):
     number = _scalar_number(calc, args[0], sheet)
@@ -259,7 +260,6 @@ def fn_ceiling_precise(calc, args, sheet):
     category="Numeric",
     example=("=ISO.CEILING(4.3,2)", 6),
     ods_name="COM.MICROSOFT.ISO.CEILING",
-    xlfn="_xlfn.",
 )
 def fn_iso_ceiling(calc, args, sheet):
     return _ceiling_precise_impl(calc, args, sheet, "ISO.CEILING")
@@ -278,6 +278,7 @@ def fn_iso_ceiling(calc, args, sheet):
     ),
     category="Numeric",
     example=("=FLOOR(3.7,2)", 2),
+    ods_name="COM.MICROSOFT.FLOOR",
 )
 def fn_floor(calc, args, sheet):
     number = _scalar_number(calc, args[0], sheet)

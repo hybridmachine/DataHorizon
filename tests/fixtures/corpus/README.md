@@ -10,6 +10,7 @@ against. `provenance.json` lists every corpus file; `tests/corpus_scorecard.py` 
 | Group | Files | Producer |
 | --- | --- | --- |
 | Existing fixtures (referenced in place, not copied) | `tests/fixtures/{fidelity,inputs,markup,unsupported}.xlsx`, `tests/fixtures/{fidelity,inputs}.ods` | openpyxl 3.1.5 / odfpy 1.4.1 |
+| Calc saves | 15 matched pairs named `calc-*.ods` and `calc-*.xlsx` | LibreOfficeDev Calc 26.8.0.0.alpha0 on macOS arm64 |
 | Parameter and single-cell array example | [lexical.xlsx](../lexical.xlsx) | XlsxWriter 3.3.5 |
 | Hand-built feature workbooks | the 24 `.xlsx` and 8 `.ods` files in this directory | `generate_feature_workbooks.py` (DataHorizon test generator, standard library) |
 
@@ -91,18 +92,52 @@ To extend the check when adding a file with a feature not yet listed, add its id
 feature, to `FEATURE_REPORTS_VALUES_MODE`); `test_every_listed_feature_id_has_a_required_report` fails until
 both are done.
 
+## LibreOffice Calc saves
+
+On December 15, 2026, headless Calc wrote 30 packages. Both formats
+came directly from each XLSX input. The inputs contain synthetic data.
+The existing generator supplies the same-named XLSX files without
+the `calc-` prefix for 13 pairs. The two other inputs use its
+`book`, `rows`, `n` and `f` helpers.
+
+- `matrix.xlsx` contains the first three rows of `array_and_data_table()`
+  on Arrays, ending at row 3 before the what-if example.
+- `calendar.xlsx` has one Calendar sheet. A1:A3 hold 2026, 3 and −7.5.
+  B1:B3 hold `NETWORKDAYS.INTL(DATE(A1,1,1),DATE(A1,1,5),1)`,
+  `DAY(WORKDAY.INTL(DATE(A1,1,1),A2,1))` and `ISO.CEILING(A3,2)`
+  with cached numbers 3, 6 and −6.
+
+To make comparison files, place just these 15 inputs in a fresh
+`seeds` directory and use separate input and output directories.
+
+```sh
+mkdir saved
+soffice --headless --convert-to ods --outdir saved seeds/*.xlsx
+soffice --headless --convert-to xlsx --outdir saved seeds/*.xlsx
+```
+
+Each output was renamed with the `calc-` prefix without editing the
+archive. The saves contain application metadata and can vary between
+runs. Compare semantics when refreshing them. Check for personal data
+and verify the last saver in `meta.xml` or `docProps/app.xml` before
+recording the new version and hashes. Run both scorecards. No office
+suite is required for ordinary discovery. With Calc on PATH,
+`PYTHONPATH=service python3 tests/qualify_calc_interchange.py` also
+opens new DataHorizon exports using a temporary user profile.
+
+The [results](../../../docs/design/excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports)
+include the two disagreements at Info!B13 and the limitations of this
+development build. Two ODS examples report the use of inherited
+formatting on repeated blank cells at the right edge. The XLSX files
+carry page margins outside the recognized defaults. The comment in
+the XLSX link example loses rich formatting.
+
 ## Open gaps
 
-These are recorded in the scorecard `summary.gaps` and clear automatically once a file with the matching
-`producer` is listed.
-
-1. **No Excel-saved files.** None has been supplied by the owner (design plan section 14, item 1). The
-   increment is not complete until at least one is added or the owner waives it in writing in the design document.
-2. **No LibreOffice-saved files.** LibreOffice (`soffice`) is not installed on the reference machine and was not
-   installed without the owner's agreement. With it, re-save each seed with
-   `soffice --headless --convert-to xlsx` and `--convert-to ods` into this directory, covering merged cells,
-   custom number formats, conditional formatting, validation, comments, hyperlinks, defined names, array
-   formulas, an Excel table and theme colours.
+**No Excel-saved files.** The owner has not supplied a file yet.
+The Excel criterion in section 6 of the programme remains open until
+at least one is added or the owner waives it in writing. Saving XLSX
+from Calc does not satisfy that criterion.
 
 ## Adding a file saved by an application
 

@@ -662,13 +662,18 @@ def build_ods_text_paragraph(text, *, rich_text=None, hyperlink=None, text_style
     if hyperlink is not None:
         used_xlink = True
         href = location_to_ods_anchor(hyperlink["target"]) if hyperlink["target_kind"] == "location" else hyperlink["target"]
-        a_attrs = {q(XLINK, "href"): href}
+        a_attrs = {q(XLINK, "href"): href, q(XLINK, "type"): "simple"}
         if hyperlink.get("tooltip"):
             a_attrs[q(O, "title")] = hyperlink["tooltip"]
         container = ET.SubElement(paragraph, q(X, "a"), a_attrs)
 
     clamped = attachments.clamp_rich_text(rich_text, len(text)) if (rich_text and text) else None
     if not clamped or text_styles is None:
+        # Calc reads direct character data in a link, skipping nested text:s.
+        # Literal single interior spaces also survive ODF whitespace folding.
+        if hyperlink is not None and text and not re.search(r"^ | $|  |[\r\n\t]", text):
+            container.text = text
+            return paragraph, 0, used_xlink
         ws_count = _append_ods_text_content(container, text) if text else 0
         return paragraph, ws_count, used_xlink
 

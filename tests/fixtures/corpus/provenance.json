@@ -601,5 +601,500 @@
     "sha256": "dd10dd94a782dd387cba1a92b08a92fde033b4ce1018cf642095b3b21424dd84",
     "source": "tests/fixtures/generate_lexical.py (supplied parameter spelling and expected caches)",
     "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "NETWORKDAYS.INTL",
+      "WORKDAY.INTL",
+      "ISO.CEILING"
+    ],
+    "file": "tests/fixtures/corpus/calc-calendar.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "5fad7d3a411e24364f573ef53403074b7ca84a6fc61d283a30708dc903c87541",
+    "source": "Headless Calc conversion of the unprefixed calendar example. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "NETWORKDAYS.INTL",
+      "WORKDAY.INTL",
+      "ISO.CEILING"
+    ],
+    "file": "tests/fixtures/corpus/calc-calendar.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "54e6ec6e8990d29b2ec49abde3cc5b293bab81d8f148fc0cf9383f8e80061a16",
+    "source": "Headless Calc conversion of the unprefixed calendar example. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "cell comparison",
+      "color scale"
+    ],
+    "file": "tests/fixtures/corpus/calc-conditional-formatting.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "fa5a1f40a00236d1283f5402d543c7a6d855093e7639c87088ed9c319e4766dc",
+    "source": "Headless Calc conversion of conditional-formatting.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "cell comparison",
+      "color scale"
+    ],
+    "file": "tests/fixtures/corpus/calc-conditional-formatting.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "3d62a79fd4124f76caab52fb50d9ed47f343224eb1bdb262a80cd0d3e6323b74",
+    "source": "Headless Calc conversion of conditional-formatting.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "list validation",
+      "whole-number bounds"
+    ],
+    "file": "tests/fixtures/corpus/calc-data-validation.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "ae02b60743f3a9970b01dc3e1f5f803612243ae9f17332365edd92984d8ec2f5",
+    "source": "Headless Calc conversion of data-validation.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "list validation",
+      "whole-number bounds"
+    ],
+    "file": "tests/fixtures/corpus/calc-data-validation.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "cf5952adaa62a9d36d58281e845bc53afcd1e958706802e9a4a16d81ba2bfdb8",
+    "source": "Headless Calc conversion of data-validation.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "defined names",
+      "name formulas"
+    ],
+    "file": "tests/fixtures/corpus/calc-defined-names.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "0ea3356e79e0d7d82e9cdeafc9c0e9cb1faf60070cb4ba6500cc76016a620be8",
+    "source": "Headless Calc conversion of defined-names.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "defined names",
+      "name formulas"
+    ],
+    "file": "tests/fixtures/corpus/calc-defined-names.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "62c39bd1f987f2440387182943e88571a0571aa4b6e84286d3cdab09da234055",
+    "source": "Headless Calc conversion of defined-names.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "Sales table",
+      "AutoFilter",
+      "SUM"
+    ],
+    "file": "tests/fixtures/corpus/calc-excel-table.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "9cf21c24858aad7009589334330619995109e8ac7db31f328149bd3dcc2fadc8",
+    "source": "Headless Calc conversion of excel-table.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "Sales table",
+      "AutoFilter",
+      "SUM"
+    ],
+    "file": "tests/fixtures/corpus/calc-excel-table.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "ce2599056e026e0176b30f01300a4995365455b3f0d95931238078b0677ba97c",
+    "source": "Headless Calc conversion of excel-table.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "hyperlink",
+      "comment"
+    ],
+    "file": "tests/fixtures/corpus/calc-hyperlink-comment.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "ddf058581616dd9982b73725313038cceac99a2622abac0bfe04319b348ad083",
+    "source": "Headless Calc conversion of hyperlink-comment.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "hyperlink",
+      "comment"
+    ],
+    "file": "tests/fixtures/corpus/calc-hyperlink-comment.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "de595b879da197c86abbf248736db41e83a4f80532fd5180434acd22f4ad5789",
+    "source": "Headless Calc conversion of hyperlink-comment.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup",
+      "rich_text_in_comments"
+    ]
+  },
+  {
+    "exercises": [
+      "information functions",
+      "Boolean and error caches",
+      "ISOMITTED disagreement"
+    ],
+    "file": "tests/fixtures/corpus/calc-information.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "10f067e1e98b0d38a1ef0f927f56b5786cd0bf9e6b23e89c3b574a135c81d407",
+    "source": "Headless Calc conversion of information.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "information functions",
+      "Boolean and error caches",
+      "ISOMITTED disagreement"
+    ],
+    "file": "tests/fixtures/corpus/calc-information.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "b8ae3eed7240e1ac896410f86d17edd4c40c79cf25e789f4223a32c3ffe51e48",
+    "source": "Headless Calc conversion of information.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "lookups",
+      "criteria",
+      "computed references"
+    ],
+    "file": "tests/fixtures/corpus/calc-lookup-criteria.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "8d30a647056ce09b84a360025c1a3f84c3f508daee40353cb752c67caf422aa4",
+    "source": "Headless Calc conversion of lookup-criteria.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "lookups",
+      "criteria",
+      "computed references"
+    ],
+    "file": "tests/fixtures/corpus/calc-lookup-criteria.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "ed68ec4cc8a5cf28e5013a893312aa3308eb37d3ba142aa4610ca33fa9c2fdad",
+    "source": "Headless Calc conversion of lookup-criteria.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "math",
+      "text",
+      "leap day",
+      "date caches"
+    ],
+    "file": "tests/fixtures/corpus/calc-math-dates.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "a5c9e67176fa16059e15efaedc15b2434a593b5126173aa8804b6e2e1b08afd0",
+    "source": "Headless Calc conversion of math-dates.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "default_padding"
+    ]
+  },
+  {
+    "exercises": [
+      "math",
+      "text",
+      "leap day",
+      "date caches"
+    ],
+    "file": "tests/fixtures/corpus/calc-math-dates.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "145456a9ea47ebaee6ae6932f757e245d04b2235af8528253116d7dbb4d1be38",
+    "source": "Headless Calc conversion of math-dates.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "fixed array multiplication",
+      "cached matrix results"
+    ],
+    "file": "tests/fixtures/corpus/calc-matrix.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "f09411e589a112441abb091b942a3f04a3c64166f455b79eddb8d2c09ba89884",
+    "source": "Headless Calc conversion of the first three rows of array-data-table.xlsx generated separately as matrix.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "fixed array multiplication",
+      "cached matrix results"
+    ],
+    "file": "tests/fixtures/corpus/calc-matrix.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "143f364871e9a2bb91c7360e8b241969e4492c9f1a64e221e414d3e81f0d8e66",
+    "source": "Headless Calc conversion of the first three rows of array-data-table.xlsx generated separately as matrix.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "merged ranges",
+      "SUM"
+    ],
+    "file": "tests/fixtures/corpus/calc-merged-cells.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "6f89ed1d9498022591d964c01c641f28741893de8f148a9c72ac53c1f4034d4e",
+    "source": "Headless Calc conversion of merged-cells.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "merged ranges",
+      "SUM"
+    ],
+    "file": "tests/fixtures/corpus/calc-merged-cells.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "5d45cd92b231d6b5c73088b5a975da0b037595ee6b6bb30f0864be813707d58a",
+    "source": "Headless Calc conversion of merged-cells.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "custom number formats",
+      "date and time formatting"
+    ],
+    "file": "tests/fixtures/corpus/calc-number-formats.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "82742bdc9877736d4ce1d31b4e22814ba547e27851dcb2968a4db3eba89edd3f",
+    "source": "Headless Calc conversion of number-formats.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "custom number formats",
+      "date and time formatting"
+    ],
+    "file": "tests/fixtures/corpus/calc-number-formats.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "7e11eb45dd89586d65aad3dea295b32ba3c2c8b1fee2e2c8a25fe1a277cc0986",
+    "source": "Headless Calc conversion of number-formats.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "signed rounding",
+      "CEILING and FLOOR variants"
+    ],
+    "file": "tests/fixtures/corpus/calc-rounding.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "5dceb2d5f4570d8fa8d5ab8fb2816ed3bfe4e6293ba0496dc2fd4d5cbc90414e",
+    "source": "Headless Calc conversion of rounding.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "signed rounding",
+      "CEILING and FLOOR variants"
+    ],
+    "file": "tests/fixtures/corpus/calc-rounding.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "1b6d32c18cdb1d4e6388ac3ce584f454a3facaaaa1b45dc9b7d3dce3d08ebab7",
+    "source": "Headless Calc conversion of rounding.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "expanded row formulas"
+    ],
+    "file": "tests/fixtures/corpus/calc-shared-formulas.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "ed58c09c772dd20015eb78dcfdadd2d6a1abba980fb19fcd85466ff76e9149a1",
+    "source": "Headless Calc conversion of shared-formulas.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": []
+  },
+  {
+    "exercises": [
+      "expanded row formulas"
+    ],
+    "file": "tests/fixtures/corpus/calc-shared-formulas.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "b48e76bca2b66f7438538de2e9c4380e400c4b491ba886664f7981fb23067a65",
+    "source": "Headless Calc conversion of shared-formulas.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
+  },
+  {
+    "exercises": [
+      "resolved cell colours",
+      "font styles"
+    ],
+    "file": "tests/fixtures/corpus/calc-theme-colours.ods",
+    "format": "ods",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "c2619d2802e6eff7da8b565a9aaef5027cf0d02b2e3fb92ce880e6c1668367ce",
+    "source": "Headless Calc conversion of theme-colours.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "default_padding"
+    ]
+  },
+  {
+    "exercises": [
+      "resolved cell colours",
+      "font styles"
+    ],
+    "file": "tests/fixtures/corpus/calc-theme-colours.xlsx",
+    "format": "xlsx",
+    "hand_built": false,
+    "producer": "LibreOffice Calc",
+    "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
+    "saved_on": "2026-12-15",
+    "sha256": "7c1ac7a16898c48efa35ee853067c51a08ab4fd9ddfc42e4a0b9a32eb6ab2dda",
+    "source": "Headless Calc conversion of theme-colours.xlsx from the DataHorizon corpus. See corpus README.",
+    "unsupported_features": [
+      "page_setup"
+    ]
   }
 ]

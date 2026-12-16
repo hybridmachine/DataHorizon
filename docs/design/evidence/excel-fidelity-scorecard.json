@@ -119,6 +119,1455 @@
         }
       }
     },
+    "tests/fixtures/corpus/calc-calendar.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-calendar.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-conditional-formatting.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-conditional-formatting.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-data-validation.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 4,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 4,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 4,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-data-validation.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 12,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 12,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 12,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-defined-names.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-defined-names.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-excel-table.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-excel-table.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 8,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-hyperlink-comment.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 2,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 2,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 2,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-hyperlink-comment.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.comment",
+            "count": 1,
+            "detail": "rich_text_in_comments",
+            "severity": "approximated"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 2,
+        "totals": {
+          "approximated": 1,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.comment",
+            "count": 1,
+            "detail": "rich_text_in_comments",
+            "severity": "approximated"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 2,
+        "totals": {
+          "approximated": 1,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.comment",
+            "count": 1,
+            "detail": "rich_text_in_comments",
+            "severity": "approximated"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 2,
+        "totals": {
+          "approximated": 1,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-information.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 17,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 17,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 17,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-information.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 17,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 17,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 17,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-lookup-criteria.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 26,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 26,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 26,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-lookup-criteria.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 26,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 26,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 26,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-math-dates.ods": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "style.named_style",
+            "count": 180202,
+            "detail": "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+            "severity": "approximated"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 180202,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "style.named_style",
+            "count": 180202,
+            "detail": "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+            "severity": "approximated"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 180202,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "style.named_style",
+            "count": 180202,
+            "detail": "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+            "severity": "approximated"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 180202,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-math-dates.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "cell.serial_date_converted",
+            "count": 2,
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 2,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-matrix.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 7,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 7,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-matrix.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-merged-cells.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 6,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-merged-cells.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-number-formats.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-number-formats.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "cell.serial_date_converted",
+            "count": 1,
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 1,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "cell.serial_date_converted",
+            "count": 1,
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 1,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "cell.serial_date_converted",
+            "count": 1,
+            "detail": "Excel date/time serials converted to native ISO dates (1900 epoch)",
+            "severity": "converted"
+          },
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 10,
+        "totals": {
+          "approximated": 0,
+          "converted": 1,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-rounding.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-rounding.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 16,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-shared-formulas.ods": {
+      "formulas": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [],
+        "status": "clean",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-shared-formulas.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 9,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-theme-colours.ods": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "style.named_style",
+            "count": 16381,
+            "detail": "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+            "severity": "approximated"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 3,
+        "totals": {
+          "approximated": 16381,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "style.named_style",
+            "count": 16381,
+            "detail": "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+            "severity": "approximated"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 3,
+        "totals": {
+          "approximated": 16381,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "style.named_style",
+            "count": 16381,
+            "detail": "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+            "severity": "approximated"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 3,
+        "totals": {
+          "approximated": 16381,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        }
+      }
+    },
+    "tests/fixtures/corpus/calc-theme-colours.xlsx": {
+      "formulas": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 3,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "mixed": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 3,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      },
+      "values": {
+        "entries": [
+          {
+            "category": "sheet.feature",
+            "count": 1,
+            "detail": "page_setup",
+            "severity": "omitted"
+          }
+        ],
+        "status": "degraded",
+        "stored_cells": 3,
+        "totals": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 1,
+          "unevaluable": 0
+        }
+      }
+    },
     "tests/fixtures/corpus/chart-sheet.xlsx": {
       "formulas": {
         "entries": [
@@ -1542,35 +2991,40 @@
   "summary": {
     "entries_by_category": {
       "formulas": {
-        "cell.serial_date_converted": 1,
+        "cell.serial_date_converted": 2,
         "formula.data_table": 1,
         "formula.external_reference": 1,
         "formula.unsupported_function": 1,
-        "sheet.feature": 1,
+        "sheet.comment": 1,
+        "sheet.feature": 16,
         "sheet.geometry": 1,
+        "style.named_style": 2,
         "workbook.feature": 2
       },
       "mixed": {
-        "cell.serial_date_converted": 1,
+        "cell.serial_date_converted": 2,
         "formula.data_table": 1,
         "formula.external_reference": 1,
         "formula.unsupported_function": 1,
-        "sheet.feature": 1,
+        "sheet.comment": 1,
+        "sheet.feature": 16,
         "sheet.geometry": 1,
+        "style.named_style": 2,
         "workbook.feature": 2
       },
       "values": {
         "cell.missing_cache": 3,
-        "cell.serial_date_converted": 2,
-        "sheet.feature": 1,
+        "cell.serial_date_converted": 4,
+        "sheet.comment": 1,
+        "sheet.feature": 16,
         "sheet.geometry": 1,
+        "style.named_style": 2,
         "workbook.feature": 2
       }
     },
-    "files": 39,
+    "files": 69,
     "gaps": [
-      "no Excel-saved files",
-      "no LibreOffice-saved files"
+      "no Excel-saved files"
     ],
     "known_unreported": {
       "formulas": [],
@@ -1579,22 +3033,23 @@
     },
     "producers": [
       "DataHorizon test generator (standard library)",
+      "LibreOffice Calc",
       "XlsxWriter",
       "odfpy",
       "openpyxl"
     ],
     "status_by_mode": {
       "formulas": {
-        "clean": 32,
-        "degraded": 7
+        "clean": 45,
+        "degraded": 24
       },
       "mixed": {
-        "clean": 32,
-        "degraded": 7
+        "clean": 45,
+        "degraded": 24
       },
       "values": {
-        "clean": 30,
-        "degraded": 9
+        "clean": 43,
+        "degraded": 26
       }
     },
     "status_meaning": "clean means the importer produced no report entry for the file in that mode; it does not mean the file's features were preserved, only that none of them was reported as changed or left out. degraded means at least one report entry; rejected means the import failed. known_unreported lists, per mode and in every status, each listed unsupported feature of a file whose required report entry is missing: features dropped without a report."

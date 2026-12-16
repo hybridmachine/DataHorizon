@@ -151,7 +151,9 @@ class DateTimeFormulaTests(unittest.TestCase):
             self.assertEqual(CATALOG[name]["category"], "Date/time")
 
         # Verify xlfn and ODS metadata for Excel 2010/2013+ functions
-        for name in ("DAYS", "ISOWEEKNUM", "NETWORKDAYS.INTL", "WORKDAY.INTL"):
+        for name in ("NETWORKDAYS.INTL", "WORKDAY.INTL"):
+            self.assertIsNone(REGISTRY[name].xlfn)
+        for name in ("DAYS", "ISOWEEKNUM"):
             self.assertEqual(REGISTRY[name].xlfn, "_xlfn.")
         self.assertEqual(NATIVE_TO_ODS["NETWORKDAYS.INTL"], "COM.MICROSOFT.NETWORKDAYS.INTL")
         self.assertEqual(ODS_TO_NATIVE["COM.MICROSOFT.NETWORKDAYS.INTL"], "NETWORKDAYS.INTL")

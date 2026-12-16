@@ -1,0 +1,76 @@
+DataHorizon · Calc interchange · December 15, 2026
+macOS 26.6.2 arm64, Qt 6.12.0, Python 3.14.10, SQLite 3.54.1
+LibreOfficeDev 26.8.0.0.alpha0 2c87e51eeaa2b413ff4ae097b2705eea1995d8e5
+
+All workbook content was synthetic. Calc used a temporary profile. The
+headless executable was already available. No vendor GUI, physical input,
+Windows, Linux, stable LibreOffice build or Microsoft Excel was tested.
+
+Inputs and findings
+
+The first 13 inputs came directly from the generated XLSX corpus. Calc
+wrote ODS and XLSX separately. Two more inputs isolated fixed arrays
+and three function spellings. See tests/fixtures/corpus/README.md.
+The final 69 files total 313,788 bytes. Every Calc archive carries
+the producer name in meta.xml or docProps/app.xml. The example comment
+author is "Test author".
+
+On 93bbabb the staged Calc math ODS contained 180,218 stored cells from
+16 inputs. Its 11 runs of 16,382 Default blanks ran through column XFD.
+The tree path exceeded its 10,000-cell limit. Both now store 16 cells and
+report 180,202 approximations. A separate repeated-row test retains 300
+cells including 200 interior formatted blanks and reports 1,638,100
+padding positions. Neither reader changes the stored-cell limits.
+
+Calc wrote Microsoft CEILING and FLOOR identifiers and an Excel-prefixed
+ISO.CEILING into ODS. Mixed mode converted the formulas to numbers.
+Formulas mode returned three name errors. Both modes now keep working
+calls. Editing inputs 5.5 and -5.5 to 7.5 and -7.5 changes the results
+to 8, 6 and -6. The initial XLSX reimport also changed two lower-case
+function spellings. Four exact-source checks failed. Known prefixed
+calls are now canonical on first import.
+
+The ODS error cache for #N/A had an empty string attribute and a
+paragraph containing the code. The original scorecard compared empty
+text while values import lost the error. The independent reader and
+both import paths now recognize the marked error. The saved #NAME?
+at Info!B13 survives values import. Formula evaluation returns FALSE.
+
+The first import missed the greater-than rule in both formats and
+the list rule in XLSX. Tests check the live effective style, choices,
+invalid edits and protected matrix children through both readers.
+
+Reproduction
+
+  export PYTHONPATH=service:tests NO_PROXY=127.0.0.1,localhost
+  python3.14 tests/corpus_scorecard.py --check
+  python3.14 tests/formula_scorecard.py --check
+  python3.14 tests/calculation_excel_parity.py --output build/parity.json
+  python3.14 tests/qualify_calc_interchange.py --output build/reopen.json
+
+The XLSX parity command intentionally retains its strict exit code 1.
+Of 162 positions, 136 matched, 19 lacked caches, four were volatile,
+two were unsupported and the one difference was Info!B13. No actual
+Excel producer contributed. See calc-xlsx-parity.json.
+
+The first independent export run compared 148 results. Both XLSX writers
+produced #NAME? at Rounding!B14 in Calc. An eight-function comparison
+without input caches reproduced that result for prefixed ISO.CEILING,
+NETWORKDAYS.INTL and WORKDAY.INTL. Their bare forms returned -6, 3
+and serial 46028. The five FORECAST variants worked with their prefixes
+and were left unchanged.
+
+A second check found that both ODS exports lost the Project site link.
+An eight-case probe varied office:string-value, xlink:type and text:s.
+Calc retained links only without the string attribute. With text:s it
+read Projectsite. Direct text preserved the space. Nested spans, tabs
+and line breaks could change the label, so those exports retain their
+typed text with an approximation warning.
+
+The final Calc check opened 32 exports. All 160 formula comparisons
+matched, including the calendar calls. The matrix extent was C1:C3,
+with 8, 28 and 30 in the saved file. The additional 12 checks covered
+the A1 link label and destination plus the B1 comment, A2:A10 list
+and B2:B10 bounds, A1:A3 comparison and B1:B3 color scale. These
+checks inspect saved XML. Calc can reuse caches where present.
+See calc-reopen.json. Fontconfig reported missing cache settings.

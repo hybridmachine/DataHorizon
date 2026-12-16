@@ -55,6 +55,810 @@
       },
       "producer": "DataHorizon test generator (standard library)"
     },
+    "tests/fixtures/corpus/calc-calendar.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "DATE": 2,
+          "DAY": 1,
+          "ISO.CEILING": 1,
+          "NETWORKDAYS.INTL": 1,
+          "WORKDAY.INTL": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "DATE": 2,
+          "DAY": 1,
+          "ISO.CEILING": 1,
+          "NETWORKDAYS.INTL": 1,
+          "WORKDAY.INTL": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-calendar.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "DATE": 2,
+          "DAY": 1,
+          "ISO.CEILING": 1,
+          "NETWORKDAYS.INTL": 1,
+          "WORKDAY.INTL": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {
+          "DATE": 2,
+          "DAY": 1,
+          "ISO.CEILING": 1,
+          "NETWORKDAYS.INTL": 1,
+          "WORKDAY.INTL": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-defined-names.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-defined-names.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 2
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 2
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-excel-table.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-excel-table.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-information.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "different": 1,
+          "matched": 14
+        },
+        "functions": {
+          "ISBLANK": 1,
+          "ISERR": 1,
+          "ISERROR": 1,
+          "ISEVEN": 1,
+          "ISFORMULA": 1,
+          "ISLOGICAL": 1,
+          "ISNA": 1,
+          "ISNONTEXT": 1,
+          "ISNUMBER": 1,
+          "ISODD": 1,
+          "ISOMITTED": 1,
+          "ISREF": 1,
+          "ISTEXT": 1
+        },
+        "issues": [
+          {
+            "cache": "different",
+            "cell": "B13",
+            "displayed": "FALSE",
+            "expected": "#NAME?",
+            "outcome": "current",
+            "sheet": "Info"
+          }
+        ],
+        "outcomes": {
+          "current": 14,
+          "matched_error": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "different": 1,
+          "matched": 14
+        },
+        "functions": {
+          "ISBLANK": 1,
+          "ISERR": 1,
+          "ISERROR": 1,
+          "ISEVEN": 1,
+          "ISFORMULA": 1,
+          "ISLOGICAL": 1,
+          "ISNA": 1,
+          "ISNONTEXT": 1,
+          "ISNUMBER": 1,
+          "ISODD": 1,
+          "ISOMITTED": 1,
+          "ISREF": 1,
+          "ISTEXT": 1
+        },
+        "issues": [
+          {
+            "cache": "different",
+            "cell": "B13",
+            "displayed": "FALSE",
+            "expected": "#NAME?",
+            "outcome": "current",
+            "sheet": "Info"
+          }
+        ],
+        "outcomes": {
+          "current": 14,
+          "matched_error": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-information.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "different": 1,
+          "matched": 14
+        },
+        "functions": {
+          "ISBLANK": 1,
+          "ISERR": 1,
+          "ISERROR": 1,
+          "ISEVEN": 1,
+          "ISFORMULA": 1,
+          "ISLOGICAL": 1,
+          "ISNA": 1,
+          "ISNONTEXT": 1,
+          "ISNUMBER": 1,
+          "ISODD": 1,
+          "ISOMITTED": 1,
+          "ISREF": 1,
+          "ISTEXT": 1,
+          "TRUE": 1
+        },
+        "issues": [
+          {
+            "cache": "different",
+            "cell": "B13",
+            "displayed": "FALSE",
+            "expected": "#NAME?",
+            "outcome": "current",
+            "sheet": "Info"
+          }
+        ],
+        "outcomes": {
+          "current": 14,
+          "matched_error": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "different": 1,
+          "matched": 14
+        },
+        "functions": {
+          "ISBLANK": 1,
+          "ISERR": 1,
+          "ISERROR": 1,
+          "ISEVEN": 1,
+          "ISFORMULA": 1,
+          "ISLOGICAL": 1,
+          "ISNA": 1,
+          "ISNONTEXT": 1,
+          "ISNUMBER": 1,
+          "ISODD": 1,
+          "ISOMITTED": 1,
+          "ISREF": 1,
+          "ISTEXT": 1,
+          "TRUE": 1
+        },
+        "issues": [
+          {
+            "cache": "different",
+            "cell": "B13",
+            "displayed": "FALSE",
+            "expected": "#NAME?",
+            "outcome": "current",
+            "sheet": "Info"
+          }
+        ],
+        "outcomes": {
+          "current": 14,
+          "matched_error": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-lookup-criteria.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "AVERAGEIF": 1,
+          "AVERAGEIFS": 1,
+          "CHOOSE": 1,
+          "COUNTBLANK": 1,
+          "HLOOKUP": 1,
+          "INDIRECT": 1,
+          "MAXIFS": 1,
+          "MINIFS": 1,
+          "OFFSET": 1,
+          "SUMPRODUCT": 1,
+          "VLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "AVERAGEIF": 1,
+          "AVERAGEIFS": 1,
+          "CHOOSE": 1,
+          "COUNTBLANK": 1,
+          "HLOOKUP": 1,
+          "INDIRECT": 1,
+          "MAXIFS": 1,
+          "MINIFS": 1,
+          "OFFSET": 1,
+          "SUMPRODUCT": 1,
+          "VLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-lookup-criteria.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "AVERAGEIF": 1,
+          "AVERAGEIFS": 1,
+          "CHOOSE": 1,
+          "COUNTBLANK": 1,
+          "FALSE": 2,
+          "HLOOKUP": 1,
+          "INDIRECT": 1,
+          "MAXIFS": 1,
+          "MINIFS": 1,
+          "OFFSET": 1,
+          "SUMPRODUCT": 1,
+          "VLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "AVERAGEIF": 1,
+          "AVERAGEIFS": 1,
+          "CHOOSE": 1,
+          "COUNTBLANK": 1,
+          "FALSE": 2,
+          "HLOOKUP": 1,
+          "INDIRECT": 1,
+          "MAXIFS": 1,
+          "MINIFS": 1,
+          "OFFSET": 1,
+          "SUMPRODUCT": 1,
+          "VLOOKUP": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-math-dates.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "DATE": 4,
+          "DATEDIF": 1,
+          "EDATE": 1,
+          "EOMONTH": 1,
+          "INT": 1,
+          "MOD": 1,
+          "NETWORKDAYS": 1,
+          "POWER": 1,
+          "SQRT": 1,
+          "TEXT": 1,
+          "VALUE": 1,
+          "WEEKDAY": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "DATE": 4,
+          "DATEDIF": 1,
+          "EDATE": 1,
+          "EOMONTH": 1,
+          "INT": 1,
+          "MOD": 1,
+          "NETWORKDAYS": 1,
+          "POWER": 1,
+          "SQRT": 1,
+          "TEXT": 1,
+          "VALUE": 1,
+          "WEEKDAY": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-math-dates.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "DATE": 4,
+          "DATEDIF": 1,
+          "EDATE": 1,
+          "EOMONTH": 1,
+          "INT": 1,
+          "MOD": 1,
+          "NETWORKDAYS": 1,
+          "POWER": 1,
+          "SQRT": 1,
+          "TEXT": 1,
+          "VALUE": 1,
+          "WEEKDAY": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 11
+        },
+        "functions": {
+          "DATE": 4,
+          "DATEDIF": 1,
+          "EDATE": 1,
+          "EOMONTH": 1,
+          "INT": 1,
+          "MOD": 1,
+          "NETWORKDAYS": 1,
+          "POWER": 1,
+          "SQRT": 1,
+          "TEXT": 1,
+          "VALUE": 1,
+          "WEEKDAY": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 11
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-matrix.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-matrix.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-merged-cells.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-merged-cells.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 1
+        },
+        "functions": {
+          "SUM": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 1
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-rounding.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 14
+        },
+        "functions": {
+          "CEILING": 1,
+          "CEILING.MATH": 1,
+          "CEILING.PRECISE": 1,
+          "EVEN": 1,
+          "FLOOR": 1,
+          "FLOOR.MATH": 1,
+          "FLOOR.PRECISE": 1,
+          "ISO.CEILING": 1,
+          "MROUND": 1,
+          "ODD": 1,
+          "ROUND": 1,
+          "ROUNDDOWN": 1,
+          "ROUNDUP": 1,
+          "TRUNC": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 14
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 14
+        },
+        "functions": {
+          "CEILING": 1,
+          "CEILING.MATH": 1,
+          "CEILING.PRECISE": 1,
+          "EVEN": 1,
+          "FLOOR": 1,
+          "FLOOR.MATH": 1,
+          "FLOOR.PRECISE": 1,
+          "ISO.CEILING": 1,
+          "MROUND": 1,
+          "ODD": 1,
+          "ROUND": 1,
+          "ROUNDDOWN": 1,
+          "ROUNDUP": 1,
+          "TRUNC": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 14
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-rounding.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 14
+        },
+        "functions": {
+          "CEILING": 1,
+          "CEILING.MATH": 1,
+          "CEILING.PRECISE": 1,
+          "EVEN": 1,
+          "FLOOR": 1,
+          "FLOOR.MATH": 1,
+          "FLOOR.PRECISE": 1,
+          "ISO.CEILING": 1,
+          "MROUND": 1,
+          "ODD": 1,
+          "ROUND": 1,
+          "ROUNDDOWN": 1,
+          "ROUNDUP": 1,
+          "TRUNC": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 14
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 14
+        },
+        "functions": {
+          "CEILING": 1,
+          "CEILING.MATH": 1,
+          "CEILING.PRECISE": 1,
+          "EVEN": 1,
+          "FLOOR": 1,
+          "FLOOR.MATH": 1,
+          "FLOOR.PRECISE": 1,
+          "ISO.CEILING": 1,
+          "MROUND": 1,
+          "ODD": 1,
+          "ROUND": 1,
+          "ROUNDDOWN": 1,
+          "ROUNDUP": 1,
+          "TRUNC": 1
+        },
+        "issues": [],
+        "outcomes": {
+          "current": 14
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-shared-formulas.ods": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
+    "tests/fixtures/corpus/calc-shared-formulas.xlsx": {
+      "data_tables": 0,
+      "formulas": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "hand_built": false,
+      "mixed": {
+        "caches": {
+          "matched": 3
+        },
+        "functions": {},
+        "issues": [],
+        "outcomes": {
+          "current": 3
+        }
+      },
+      "producer": "LibreOffice Calc"
+    },
     "tests/fixtures/corpus/chart-sheet.xlsx": {
       "data_tables": 0,
       "formulas": {
@@ -758,190 +1562,327 @@
       "producer": "openpyxl"
     }
   },
-  "formula_files": 22,
-  "scanned": 39,
+  "formula_files": 42,
+  "scanned": 69,
   "summary": {
     "formulas": {
-      "agreement_rate": 0.990099,
+      "agreement_rate": 0.986667,
       "caches": {
         "absent": 19,
-        "different": 1,
-        "matched": 100
+        "different": 3,
+        "matched": 222
       },
-      "comparable": 101,
-      "evaluated": 118,
-      "evaluation_rate": 0.983333,
-      "formulas": 120,
+      "comparable": 225,
+      "evaluated": 242,
+      "evaluation_rate": 0.991803,
+      "formulas": 244,
       "functions": {
-        "AVERAGEIF": 1,
-        "AVERAGEIFS": 1,
-        "CEILING": 1,
-        "CEILING.MATH": 1,
-        "CEILING.PRECISE": 1,
-        "CHOOSE": 1,
-        "COUNTBLANK": 1,
-        "DATE": 4,
-        "DATEDIF": 1,
-        "EDATE": 1,
-        "EOMONTH": 1,
-        "EVEN": 1,
-        "FLOOR": 1,
-        "FLOOR.MATH": 1,
-        "FLOOR.PRECISE": 1,
-        "HLOOKUP": 1,
+        "AVERAGEIF": 3,
+        "AVERAGEIFS": 3,
+        "CEILING": 3,
+        "CEILING.MATH": 3,
+        "CEILING.PRECISE": 3,
+        "CHOOSE": 3,
+        "COUNTBLANK": 3,
+        "DATE": 16,
+        "DATEDIF": 3,
+        "DAY": 2,
+        "EDATE": 3,
+        "EOMONTH": 3,
+        "EVEN": 3,
+        "FALSE": 2,
+        "FLOOR": 3,
+        "FLOOR.MATH": 3,
+        "FLOOR.PRECISE": 3,
+        "HLOOKUP": 3,
         "IFERROR": 1,
-        "INDIRECT": 1,
+        "INDIRECT": 3,
         "INFO": 1,
-        "INT": 1,
-        "ISBLANK": 1,
-        "ISERR": 1,
-        "ISERROR": 1,
-        "ISEVEN": 1,
-        "ISFORMULA": 1,
-        "ISLOGICAL": 1,
-        "ISNA": 1,
-        "ISNONTEXT": 1,
-        "ISNUMBER": 1,
-        "ISO.CEILING": 1,
-        "ISODD": 1,
-        "ISOMITTED": 1,
-        "ISREF": 1,
-        "ISTEXT": 1,
+        "INT": 3,
+        "ISBLANK": 3,
+        "ISERR": 3,
+        "ISERROR": 3,
+        "ISEVEN": 3,
+        "ISFORMULA": 3,
+        "ISLOGICAL": 3,
+        "ISNA": 3,
+        "ISNONTEXT": 3,
+        "ISNUMBER": 3,
+        "ISO.CEILING": 5,
+        "ISODD": 3,
+        "ISOMITTED": 3,
+        "ISREF": 3,
+        "ISTEXT": 3,
         "LAMBDA": 4,
         "LET": 7,
-        "MAXIFS": 1,
-        "MINIFS": 1,
-        "MOD": 1,
-        "MROUND": 1,
-        "NETWORKDAYS": 1,
-        "ODD": 1,
-        "OFFSET": 1,
-        "POWER": 1,
+        "MAXIFS": 3,
+        "MINIFS": 3,
+        "MOD": 3,
+        "MROUND": 3,
+        "NETWORKDAYS": 3,
+        "NETWORKDAYS.INTL": 2,
+        "ODD": 3,
+        "OFFSET": 3,
+        "POWER": 3,
         "REDUCE": 1,
-        "ROUND": 1,
-        "ROUNDDOWN": 1,
-        "ROUNDUP": 1,
+        "ROUND": 3,
+        "ROUNDDOWN": 3,
+        "ROUNDUP": 3,
         "SEQUENCE": 1,
-        "SQRT": 1,
-        "SUM": 10,
-        "SUMPRODUCT": 1,
+        "SQRT": 3,
+        "SUM": 14,
+        "SUMPRODUCT": 3,
         "SWITCH": 1,
-        "TEXT": 1,
+        "TEXT": 3,
         "TRIPLE": 1,
-        "TRUNC": 1,
-        "VALUE": 1,
-        "VLOOKUP": 1,
-        "WEEKDAY": 1,
+        "TRUE": 1,
+        "TRUNC": 3,
+        "VALUE": 3,
+        "VLOOKUP": 3,
+        "WEEKDAY": 3,
+        "WORKDAY.INTL": 2,
         "XLOOKUP": 1
       },
       "outcomes": {
-        "current": 116,
+        "current": 238,
         "error": 2,
-        "matched_error": 2
+        "matched_error": 4
       }
     },
     "mixed": {
-      "agreement_rate": 0.990099,
+      "agreement_rate": 0.986667,
       "caches": {
         "absent": 19,
-        "matched": 100,
+        "different": 2,
+        "matched": 222,
         "uncomputed": 1
       },
-      "comparable": 101,
-      "evaluated": 118,
-      "evaluation_rate": 0.983333,
-      "formulas": 120,
+      "comparable": 225,
+      "evaluated": 242,
+      "evaluation_rate": 0.991803,
+      "formulas": 244,
       "functions": {
-        "AVERAGEIF": 1,
-        "AVERAGEIFS": 1,
-        "CEILING": 1,
-        "CEILING.MATH": 1,
-        "CEILING.PRECISE": 1,
-        "CHOOSE": 1,
-        "COUNTBLANK": 1,
-        "DATE": 4,
-        "DATEDIF": 1,
-        "EDATE": 1,
-        "EOMONTH": 1,
-        "EVEN": 1,
-        "FLOOR": 1,
-        "FLOOR.MATH": 1,
-        "FLOOR.PRECISE": 1,
-        "HLOOKUP": 1,
+        "AVERAGEIF": 3,
+        "AVERAGEIFS": 3,
+        "CEILING": 3,
+        "CEILING.MATH": 3,
+        "CEILING.PRECISE": 3,
+        "CHOOSE": 3,
+        "COUNTBLANK": 3,
+        "DATE": 16,
+        "DATEDIF": 3,
+        "DAY": 2,
+        "EDATE": 3,
+        "EOMONTH": 3,
+        "EVEN": 3,
+        "FALSE": 2,
+        "FLOOR": 3,
+        "FLOOR.MATH": 3,
+        "FLOOR.PRECISE": 3,
+        "HLOOKUP": 3,
         "IFERROR": 1,
-        "INDIRECT": 1,
+        "INDIRECT": 3,
         "INFO": 1,
-        "INT": 1,
-        "ISBLANK": 1,
-        "ISERR": 1,
-        "ISERROR": 1,
-        "ISEVEN": 1,
-        "ISFORMULA": 1,
-        "ISLOGICAL": 1,
-        "ISNA": 1,
-        "ISNONTEXT": 1,
-        "ISNUMBER": 1,
-        "ISO.CEILING": 1,
-        "ISODD": 1,
-        "ISOMITTED": 1,
-        "ISREF": 1,
-        "ISTEXT": 1,
+        "INT": 3,
+        "ISBLANK": 3,
+        "ISERR": 3,
+        "ISERROR": 3,
+        "ISEVEN": 3,
+        "ISFORMULA": 3,
+        "ISLOGICAL": 3,
+        "ISNA": 3,
+        "ISNONTEXT": 3,
+        "ISNUMBER": 3,
+        "ISO.CEILING": 5,
+        "ISODD": 3,
+        "ISOMITTED": 3,
+        "ISREF": 3,
+        "ISTEXT": 3,
         "LAMBDA": 4,
         "LET": 7,
-        "MAXIFS": 1,
-        "MINIFS": 1,
-        "MOD": 1,
-        "MROUND": 1,
-        "NETWORKDAYS": 1,
-        "ODD": 1,
-        "OFFSET": 1,
-        "POWER": 1,
+        "MAXIFS": 3,
+        "MINIFS": 3,
+        "MOD": 3,
+        "MROUND": 3,
+        "NETWORKDAYS": 3,
+        "NETWORKDAYS.INTL": 2,
+        "ODD": 3,
+        "OFFSET": 3,
+        "POWER": 3,
         "REDUCE": 1,
-        "ROUND": 1,
-        "ROUNDDOWN": 1,
-        "ROUNDUP": 1,
+        "ROUND": 3,
+        "ROUNDDOWN": 3,
+        "ROUNDUP": 3,
         "SEQUENCE": 1,
-        "SQRT": 1,
-        "SUM": 10,
-        "SUMPRODUCT": 1,
+        "SQRT": 3,
+        "SUM": 14,
+        "SUMPRODUCT": 3,
         "SWITCH": 1,
-        "TEXT": 1,
+        "TEXT": 3,
         "TRIPLE": 1,
-        "TRUNC": 1,
-        "VALUE": 1,
-        "VLOOKUP": 1,
-        "WEEKDAY": 1,
+        "TRUE": 1,
+        "TRUNC": 3,
+        "VALUE": 3,
+        "VLOOKUP": 3,
+        "WEEKDAY": 3,
+        "WORKDAY.INTL": 2,
         "XLOOKUP": 1
       },
       "outcomes": {
         "converted": 1,
-        "current": 116,
+        "current": 238,
         "error": 1,
-        "matched_error": 2
+        "matched_error": 4
       }
     }
   },
   "vendors": {
     "LibreOffice Calc": {
       "formulas": {
-        "agreement_rate": null,
-        "caches": {},
-        "comparable": 0,
-        "evaluated": 0,
-        "evaluation_rate": null,
-        "formulas": 0,
-        "functions": {},
-        "outcomes": {}
+        "agreement_rate": 0.983871,
+        "caches": {
+          "different": 2,
+          "matched": 122
+        },
+        "comparable": 124,
+        "evaluated": 124,
+        "evaluation_rate": 1.0,
+        "formulas": 124,
+        "functions": {
+          "AVERAGEIF": 2,
+          "AVERAGEIFS": 2,
+          "CEILING": 2,
+          "CEILING.MATH": 2,
+          "CEILING.PRECISE": 2,
+          "CHOOSE": 2,
+          "COUNTBLANK": 2,
+          "DATE": 12,
+          "DATEDIF": 2,
+          "DAY": 2,
+          "EDATE": 2,
+          "EOMONTH": 2,
+          "EVEN": 2,
+          "FALSE": 2,
+          "FLOOR": 2,
+          "FLOOR.MATH": 2,
+          "FLOOR.PRECISE": 2,
+          "HLOOKUP": 2,
+          "INDIRECT": 2,
+          "INT": 2,
+          "ISBLANK": 2,
+          "ISERR": 2,
+          "ISERROR": 2,
+          "ISEVEN": 2,
+          "ISFORMULA": 2,
+          "ISLOGICAL": 2,
+          "ISNA": 2,
+          "ISNONTEXT": 2,
+          "ISNUMBER": 2,
+          "ISO.CEILING": 4,
+          "ISODD": 2,
+          "ISOMITTED": 2,
+          "ISREF": 2,
+          "ISTEXT": 2,
+          "MAXIFS": 2,
+          "MINIFS": 2,
+          "MOD": 2,
+          "MROUND": 2,
+          "NETWORKDAYS": 2,
+          "NETWORKDAYS.INTL": 2,
+          "ODD": 2,
+          "OFFSET": 2,
+          "POWER": 2,
+          "ROUND": 2,
+          "ROUNDDOWN": 2,
+          "ROUNDUP": 2,
+          "SQRT": 2,
+          "SUM": 4,
+          "SUMPRODUCT": 2,
+          "TEXT": 2,
+          "TRUE": 1,
+          "TRUNC": 2,
+          "VALUE": 2,
+          "VLOOKUP": 2,
+          "WEEKDAY": 2,
+          "WORKDAY.INTL": 2
+        },
+        "outcomes": {
+          "current": 122,
+          "matched_error": 2
+        }
       },
       "mixed": {
-        "agreement_rate": null,
-        "caches": {},
-        "comparable": 0,
-        "evaluated": 0,
-        "evaluation_rate": null,
-        "formulas": 0,
-        "functions": {},
-        "outcomes": {}
+        "agreement_rate": 0.983871,
+        "caches": {
+          "different": 2,
+          "matched": 122
+        },
+        "comparable": 124,
+        "evaluated": 124,
+        "evaluation_rate": 1.0,
+        "formulas": 124,
+        "functions": {
+          "AVERAGEIF": 2,
+          "AVERAGEIFS": 2,
+          "CEILING": 2,
+          "CEILING.MATH": 2,
+          "CEILING.PRECISE": 2,
+          "CHOOSE": 2,
+          "COUNTBLANK": 2,
+          "DATE": 12,
+          "DATEDIF": 2,
+          "DAY": 2,
+          "EDATE": 2,
+          "EOMONTH": 2,
+          "EVEN": 2,
+          "FALSE": 2,
+          "FLOOR": 2,
+          "FLOOR.MATH": 2,
+          "FLOOR.PRECISE": 2,
+          "HLOOKUP": 2,
+          "INDIRECT": 2,
+          "INT": 2,
+          "ISBLANK": 2,
+          "ISERR": 2,
+          "ISERROR": 2,
+          "ISEVEN": 2,
+          "ISFORMULA": 2,
+          "ISLOGICAL": 2,
+          "ISNA": 2,
+          "ISNONTEXT": 2,
+          "ISNUMBER": 2,
+          "ISO.CEILING": 4,
+          "ISODD": 2,
+          "ISOMITTED": 2,
+          "ISREF": 2,
+          "ISTEXT": 2,
+          "MAXIFS": 2,
+          "MINIFS": 2,
+          "MOD": 2,
+          "MROUND": 2,
+          "NETWORKDAYS": 2,
+          "NETWORKDAYS.INTL": 2,
+          "ODD": 2,
+          "OFFSET": 2,
+          "POWER": 2,
+          "ROUND": 2,
+          "ROUNDDOWN": 2,
+          "ROUNDUP": 2,
+          "SQRT": 2,
+          "SUM": 4,
+          "SUMPRODUCT": 2,
+          "TEXT": 2,
+          "TRUE": 1,
+          "TRUNC": 2,
+          "VALUE": 2,
+          "VLOOKUP": 2,
+          "WEEKDAY": 2,
+          "WORKDAY.INTL": 2
+        },
+        "outcomes": {
+          "current": 122,
+          "matched_error": 2
+        }
       }
     },
     "Microsoft Excel": {

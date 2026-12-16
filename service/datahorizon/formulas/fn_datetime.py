@@ -644,7 +644,6 @@ def fn_networkdays(calc, args, sheet):
     takes_refs=True,
     array_lifting=False,
     ods_name="COM.MICROSOFT.NETWORKDAYS.INTL",
-    xlfn="_xlfn.",
 )
 def fn_networkdays_intl(calc, args, sheet):
     start = _date_arg(calc, args[0], sheet)
@@ -791,7 +790,6 @@ def fn_workday(calc, args, sheet):
     takes_refs=True,
     array_lifting=False,
     ods_name="COM.MICROSOFT.WORKDAY.INTL",
-    xlfn="_xlfn.",
 )
 def fn_workday_intl(calc, args, sheet):
     start = _date_arg(calc, args[0], sheet)

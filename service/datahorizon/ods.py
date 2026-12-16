@@ -8,7 +8,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from .engine import EngineError, MAX_CELLS, encoded, integer, require, typed, validate_style
+from .engine import EngineError, MAX_CELLS, MAX_COLS, encoded, integer, require, typed, validate_style
 from .formula import CELL_ERRORS, Parser, FormulaError, address, split_ref, translate
 from .formulas.refs import ADDRESS, parse_ref_endpoint
 from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
@@ -65,6 +65,11 @@ def repeat(element,name,maximum):
     return int(value)
 
 
+# Calc can retain these Excel spellings when saving imported formulas as ODS.
+# Keep the aliases import-only and leave unknown extension names intact.
+ODS_FUNCTIONS = {**ODS_TO_NATIVE, "_XLFN.ISO.CEILING": "ISO.CEILING", "_XLFN.ISOMITTED": "ISOMITTED"}
+
+
 def ods_to_native(source,sheet_names=None,*,strict=True):
     """Translate OpenFormula syntax; strict also demands functions and sheets DataHorizon can evaluate."""
     require(source.startswith("of:="),"UNSUPPORTED_FORMULA","Only the of:= OpenFormula prefix is supported")
@@ -108,7 +113,7 @@ def ods_to_native(source,sheet_names=None,*,strict=True):
             part=re.sub(r"\b(TRUE|FALSE)\(\)",lambda m:m[1].upper(),part,flags=re.I)
             parts.append(part.replace(";",",").replace("|",";"))
     require(pos==len(source)-4,"UNSUPPORTED_FORMULA","Invalid OpenFormula syntax")
-    native=map_formula_functions("="+"".join(parts),ODS_TO_NATIVE)
+    native=map_formula_functions("="+"".join(parts),ODS_FUNCTIONS)
     return local_formula(native,sheet_names=sheet_names) if strict else native
 
 
@@ -174,7 +179,10 @@ def native_to_ods(source,bounds=None,sheet_names=None,*,defined_names=None,sheet
 
 
 def ods_text(cell):
-    if q(O,"string-value") in cell.attrib: return cell.get(q(O,"string-value"))
+    # Calc can store the error code only in text:p alongside an empty string cache.
+    value = cell.get(q(O,"string-value"))
+    if value is not None and (value or cell.get(q(CALCEXT_NS,"value-type")) != "error"):
+        return value
     def walk(item):
         yield False,item.text or ""
         for child in item:
@@ -229,6 +237,7 @@ def external_cache_table(name):
 class OdsStyles:
     def __init__(self,roots,report=None):
         self.styles={}; self.text_styles={}; self.formats={}; self.fonts={}; self.gradients={}; self.cache={}; self.recorded={}
+        self._display_names = None
         self.report=report if report is not None else ConversionReport()
         self._where=(None,None); self._count=1; self._current=[]
         for root in roots:
@@ -239,7 +248,9 @@ class OdsStyles:
     def add(self,item):
         """Keep one font face, cell style, text style, gradient, or data style definition; return whether `item` is one."""
         if item.tag==q(Y,"font-face"):self.fonts[item.get(q(Y,"name"))]=item.get("{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}font-family","")
-        elif item.tag==q(Y,"style") and item.get(q(Y,"family"))=="table-cell": self.styles[item.get(q(Y,"name"))]=item
+        elif item.tag==q(Y,"style") and item.get(q(Y,"family"))=="table-cell":
+            self.styles[item.get(q(Y,"name"))]=item
+            self._display_names = None
         elif item.tag==q(Y,"style") and item.get(q(Y,"family"))=="text": self.text_styles[item.get(q(Y,"name"))]=item
         elif item.tag==q(DRAW_NS,"gradient"): self.gradients[item.get(q(DRAW_NS,"name"))]=item
         elif item.tag in DATA_STYLE_TAGS: self.formats[item.get(q(Y,"name"))]=item
@@ -248,6 +259,18 @@ class OdsStyles:
 
     def definitions(self):
         return len(self.styles)+len(self.text_styles)+len(self.formats)+len(self.fonts)+len(self.gradients)
+
+    def conditional_style_name(self, name):
+        """Calc extensions may refer to the display name of an encoded style."""
+        if not name or name in self.styles:
+            return name
+        if self._display_names is None:
+            self._display_names = {}
+            for key, item in self.styles.items():
+                alias = item.get(q(Y, "display-name"))
+                if alias:
+                    self._display_names[alias] = key if alias not in self._display_names else None
+        return self._display_names.get(name)
 
     def loss(self,category,detail,severity="omitted"):
         """Record one style loss for the cell being resolved (and for later cells sharing the style)."""
@@ -548,7 +571,8 @@ def _stored_value(cell,kind,formula,timezone_policy):
             raise _Unusable("cell.text_too_long") from None
         if kind is None and formula is None and text=="" and not marker:
             return {"source":"","kind":"auto"},False
-        return {"source":text,"kind":"text"},marker or (formula is not None and text in ODS_ERRORS)
+        legacy_error = formula is not None and text in ODS_ERRORS and cell.get(q(CALCEXT_NS,"value-type")) is None
+        return {"source":text,"kind":"text"},marker or legacy_error
     if formula is not None: raise _Unusable("cell.missing_cache")
     return {"source":"","kind":"auto"},False
 
@@ -631,7 +655,20 @@ def convert_ods_cell(cell,*,context):
         except EngineError:
             item={"source":item["source"],"kind":"text"}
             noted.append(("cell.number_out_of_range","converted",""))
-    item.update(style=context.styles.style(cell.get(q(T,"style-name")),sheet=sheet,cell=location,count=count),replace_style=True)
+    style_name = cell.get(q(T,"style-name"))
+    style = context.styles.style(style_name,sheet=sheet,cell=location,count=count)
+    # Calc pads rows to XFD with repeated Default blanks. Materializing a
+    # font on every such cell can exhaust the workbook limit in 62 rows.
+    # Leave explicit fills, borders, number formats and interior runs alone.
+    if (style_name == "Default" and style and len(cell) == 0
+            and cell.attrib.keys() == {q(T,"style-name"), q(T,"number-columns-repeated")}
+            and count // context.repeats > 1 and context.col + count // context.repeats - 1 == MAX_COLS
+            and style.keys() <= {"font_family", "font_size", "valign"} and style.get("valign","bottom") == "bottom"):
+        report.add("style.named_style", "approximated",
+                   "Repeated Default blanks at the right edge use the sheet's inherited formatting.",
+                   sheet=sheet, cell=location, count=count)
+        return None
+    item.update(style=style,replace_style=True)
     typed(item)
     if fixed:
         context.matrices.reserve(cell, context.row, context.col, count)
@@ -1147,9 +1184,22 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     elif value is not None:
         require(not any((ord(c)<32 and c not in "\t\n\r") or ord(c) in (65534,65535) for c in value),"UNSUPPORTED_CELL","ODS cannot represent this cell's XML control characters")
         out.set(q(O,"value-type"),"string"); out.set(q(O,"string-value"),value)
+        if q(T, "formula") in out.attrib and value in ODS_ERRORS:
+            # An unmarked cache with this spelling is ambiguous in older ODS files.
+            out.set(q(CALCEXT_NS, "value-type"), "string")
         if rich_text is not None or hyperlink is not None:
             from .ods_attachments import build_ods_text_paragraph
             p_el,ws,used_xlink=build_ods_text_paragraph(value,rich_text=rich_text,hyperlink=hyperlink,text_styles=text_styles)
+            if hyperlink is not None and cell["kind"] == "text":
+                # Calc takes office:string-value in preference to the link.
+                # Use just the paragraph when its label is lossless. Never
+                # remove a formula cache or trade label text for a link.
+                if not len(p_el[0]) and p_el[0].text == value:
+                    del out.attrib[q(O, "string-value")]
+                else:
+                    report.add("sheet.hyperlink", "approximated",
+                               "Calc may show this formatted or whitespace-sensitive label as plain text without a link.",
+                               sheet=sheet, cell=address(cell["row"],cell["col"]))
             out.append(p_el); text_nodes+=ws
             if used_xlink and flags is not None: flags["xlink"]=True
         else:

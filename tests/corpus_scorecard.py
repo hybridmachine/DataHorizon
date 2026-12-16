@@ -54,6 +54,9 @@ STATUS_MEANING = ("clean means the importer produced no report entry for the fil
 # where a detail of None accepts any detail and a callable detail tests it. FEATURE_REPORTS_VALUES_MODE overrides an
 # id in values mode, where every formula is replaced by its cached value by request; None means no entry is needed.
 FEATURE_REPORTS = {
+    "page_setup": (("sheet.feature", "page_setup"),),
+    "rich_text_in_comments": (("sheet.comment", "rich_text_in_comments"),),
+    "default_padding": (("style.named_style", lambda detail: detail.startswith("Repeated Default blanks")),),
     "merged_cells": (("sheet.feature", "merged_cells"),),
     "column_widths": (("sheet.feature", "column_widths"),),
     "row_heights": (("sheet.feature", "row_heights"),),
