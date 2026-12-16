@@ -4,6 +4,32 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## LibreOffice Calc checkpoint, December 15, 2026
+
+On `3ddd94b`, the [interchange corpus](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports)
+includes 15 XLSX and 15 ODS saves from LibreOfficeDev 26.8.0.0.alpha0.
+Both formula import modes evaluated all 124 Calc positions and matched
+122 saved results. At Info!B13 in each format, Calc saved `#NAME?`
+for `ISOMITTED(A5)`. DataHorizon returns `FALSE` for the supplied
+reference. Values import retains the saved error. The strict XLSX
+comparison still exits 1 on this difference.
+
+The [compatibility notes](compatibility-v0.md#libreoffice-calc-interchange)
+cover formula spellings, error caches, validation, conditional formatting,
+links and repeated blank cells. One ODS example now stores 16 cells
+instead of 180,218 and reports the inherited formatting on the blanks.
+Calc reopened 32 DataHorizon exports and saved all 160 expected formula
+results in the edited examples. Some results could come from caches.
+Microsoft Excel and stable LibreOffice builds remain untested.
+
+The [local regression and installation checks](evidence/calc-interchange-verification.txt)
+ran 3,198 Python tests with ten skips and no failures. All 15 Release
+CTest targets passed, including 781 Qt checks. Two timing checks that
+exceeded their limits under concurrent load passed individually and
+again in full discovery. The installed macOS preview reproduced both
+scorecards, all 32 export checks and the [Supplies report](evidence/supplies-installed.json).
+It still uses a separately installed Python 3.14.
+
 ## Morning checkpoint, December 15, 2026
 
 The local macOS preview at `436c33a` passed the [relocated installation
@@ -22,9 +48,9 @@ reference remain open. Vendor-saved workbooks are still needed.
 
 The last full run before the final Supplies and CSV changes ran 3,168
 Python tests with ten skips and passed all 15 other CTest targets.
-On the final code revision, 157 focused tests passed together. Repeat
-full discovery and CTest on the combined revision before qualifying
-another candidate. Windows, Linux, physical interaction, accessibility,
+On that revision, 157 focused tests passed together. The Calc checkpoint
+above includes the subsequent full regression on the combined code.
+Windows, Linux, physical interaction, accessibility,
 clean installation and release signing remain open.
 
 ## M4 name collisions and table formulas, December 15, 2026
@@ -352,8 +378,7 @@ companion, refuses dangling CSV links for paired exports and names the
 saved companion if CSV publication fails. Qt passed 51 checks per scale.
 Python 3.14 passed 210 checks and Python 3.12 ran 199 with one skip.
 
-**Next check** — Repeat the regression suites on the final combined
-revision. Check companion publication on Windows and Linux, particularly
+**Remaining checks** — Check companion publication on Windows and Linux, particularly
 permission changes between the two commits. The pair is not atomic.
 
 ## M3 XLSX formula transfer, December 15, 2026
@@ -2067,7 +2092,7 @@ confirmation. Physical input, VoiceOver, Windows/Linux and release gates remain 
 | M3 | Typed entry/date functions and scalar contracts; bounded transitive dependency reuse/invalidation; state/generation/UTC-clock background calculations with pending/error/stale/cancelled results; transactional hook reads; bounded automatic visible/frozen viewport scheduling | Broader Excel functions/coercion/reference compatibility, native usability/accessibility and platform acceptance |
 | M4 | Typed/formula-aware copy, Cut/fill/history, supported sheet/row/column transforms; opt-in transactional before/after structural hooks; native v3 portable view settings; local hiding/freezing and cross-pane selection | Full Excel reference compatibility, broader presentation/view models, native platform conventions and screen-reader acceptance |
 | M5 | Portable named bounded list definitions and persistent declared-record UUIDs; explicit external-edit reconciliation; reviewed record bulk edits and formula-preserving filtered copy/XLSX/ODS export; explicit locale/temporal conversion; durable staged atomic/batched jobs, frozen global sort/find paging and cooperative cancellation | Wider locale/timezone/duration policies, larger scopes and performance qualification (including large-file opening budget), full SQL/query/relational models at M8, production job scheduling and platform/manual acceptance |
-| M6 | Native snapshots/recovery, bounded opening integrity checks and read-only inspection; conservative external refresh; bounded CSV/XLSX/ODS with conversion reports, local formula/style tiers and process-crash fixtures; Excel fidelity increment 1: degrade-and-report XLSX/ODS import (strict namespaces, `mixed` mode, every unimported feature reported), large staged import/export at measured limits (1,000,000 cells on the reference Mac), corpus and scorecard ([verification](evidence/excel-fidelity-1-verification.txt)); calculation stage 3: native v9 calculation store, sum-mode block/sheets input digests verified on open and refresh, `CALCULATION_VERSION` invalidation, interval-tree dependents index (`STORED_FORMULA_LIMIT = 140_000`), pending roots with sliced deletion (`DELETE_SLICE = 2_000`), store filling from reads and calculation jobs, differential and `SIGKILL` crash qualification ([result](calculation-stage-3.md)) | Excel-saved and LibreOffice-saved corpus; calculation stages 4–5 (background recalculation worker and updated read contract); native features of fidelity increments 2–8; broader XLSX/ODS application fidelity, comprehensive disk/permission/power-loss recovery, bundled runtime, follow-up execution semantics |
+| M6 | Native snapshots/recovery, bounded opening integrity checks and read-only inspection; conservative external refresh; bounded CSV/XLSX/ODS with conversion reports, local formula/style tiers and process-crash fixtures; Excel fidelity increment 1: degrade-and-report XLSX/ODS import (strict namespaces, `mixed` mode, every unimported feature reported), large staged import/export at measured limits (1,000,000 cells on the reference Mac), corpus and scorecard ([verification](evidence/excel-fidelity-1-verification.txt)); calculation stage 3: native v9 calculation store, sum-mode block/sheets input digests verified on open and refresh, `CALCULATION_VERSION` invalidation, interval-tree dependents index (`STORED_FORMULA_LIMIT = 140_000`), pending roots with sliced deletion (`DELETE_SLICE = 2_000`), store filling from reads and calculation jobs, differential and `SIGKILL` crash qualification ([result](calculation-stage-3.md)). [Stages 4–5](calculation-stage-5-plan.md) qualified the worker and stored reads locally. [Calc saves](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports) cover both formats | Excel-saved corpus, stable LibreOffice checks, remaining [fidelity gaps](excel-spec-coverage.md), broader XLSX/ODS application fidelity, comprehensive disk/permission/power-loss recovery, bundled runtime, follow-up execution semantics |
 | M7 | Automated local macOS tests and visual screenshot; local install smoke; hosted Windows/macOS/Linux build/test/install smoke passes after deployment-path fix | Native platform interaction, screen readers, high DPI, clean-machine installers, signing, compatibility matrices and distribution/license decisions |
 | M8 | Bounded native tables/relationships/indexes, read-only SQL and saved views; native v5 modules, exact service-local activation, atomic macros, required hooks/history and managed clients; native v6 names and cell/table event bindings, owner-channel approval and the Qt Python workspace (local branch, no PR) | Proven managed SQL writes, names in formulas/interchange, structure/open/code binding events, custom functions/packages, durable external effects, remote TLS/mTLS/password access, physical-input/VoiceOver acceptance of the workspace and remaining foundation/platform qualification |
 

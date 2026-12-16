@@ -74,3 +74,53 @@ the A1 link label and destination plus the B1 comment, A2:A10 list
 and B2:B10 bounds, A1:A3 comparison and B1:B3 color scale. These
 checks inspect saved XML. Calc can reuse caches where present.
 See calc-reopen.json. Fontconfig reported missing cache settings.
+
+Regression and local installation
+
+The service, tests and workbook fixtures are at 3ddd94b. The Python
+3.14 run had APSW 3.54.1.0, openpyxl 3.1.5, odfpy 1.4.1, XlsxWriter
+3.3.5, jsonschema 4.26.0 and openapi-spec-validator 0.9.0 available.
+The focused Python 3.12.16 run passed 179 tests in 77.631 s.
+
+  python3.12 -m unittest -v test_calc_interchange test_calculation_excel_parity \
+    test_conditional_formats_interchange test_corpus test_export_unevaluable \
+    test_formula_admission test_formula_catalogue_interchange test_formula_scorecard \
+    test_validations_interchange test_xlsx_arrays test_xlsx_lexical
+  cmake -S . -B build/calc-release -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.0/macos" -DCMAKE_BUILD_TYPE=Release
+  cmake --build build/calc-release --parallel 3
+  ctest --test-dir build/calc-release --output-on-failure -E '^service$'
+  cmake --install build/calc-release --prefix "$PWD/build/calc-install"
+  codesign --verify --deep --strict build/calc-install/DataHorizon.app
+  python3.14 tests/package_smoke.py build/calc-install --output build/calc-package.json
+  cmp build/calc-package.json docs/design/evidence/supplies-installed.json
+
+All 15 Release CTest targets passed in 722.29 s, including 781 Qt
+checks with no skips. The development signature verified. The relocated
+installation used a separate Python 3.14 on PATH. Its Supplies, SDK,
+CLI, recovery and temporal checks produced the same report as the
+previous preview. The local app still needs an external interpreter.
+
+An additional check ran Python with -I -B, prepended the installed
+Contents/Resources/service and the source tests directory to sys.path,
+and checked the file paths of loaded datahorizon modules before and
+after the run. Both rendered scorecards matched the recorded files.
+qualify_calc_interchange.qualify("soffice") returned the same 32
+export records and producer as calc-reopen.json.
+
+Two discovery runs overlapped each other and build work. The earlier
+one loaded an expectation of 116 matching results before the final
+calendar files raised the count to 122. Its 200,000-cell staging test
+took 52.622 s against 30 s. The later run had one failure, the
+5,000-cell XLSX and ODS exercise at 30.267 s against 20 s.
+
+After the other jobs exited, individual runs passed in 7.340 s for
+staging, 4.213 s for the two formats and 3.907 s for the scorecard.
+The time limits are unchanged.
+
+  python3.14 -m unittest discover -s tests -v
+
+With no concurrent build or CTest run, full discovery ran 3,198 tests
+in 758.989 s with ten skips and no failures. Both timing checks passed
+again. The skips cover the optional Doxygen build and nine PowerShell
+checks. Neither executable was on PATH. The user guide build and
+validation passed with the Calc instructions.

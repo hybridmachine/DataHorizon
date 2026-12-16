@@ -12,8 +12,8 @@ Choose **File → Import…**. DataHorizon picks the format from the file extens
    - **One sheet at the selected cell** places the source sheet's A1 at the selected cell. Check the destination and the counts of cells, charts and attachments. Links and notes can come from otherwise blank cells. One **Undo** reverses the import.
    - **All sheets** prepares the whole file in the background. Choose **Replace this empty workbook** or **Add as new sheets**. Replace requires a single blank sheet with no saved settings, workbook objects, or Undo or Redo history. Even a tab color or a cell far outside the visible grid can block replacement. Choose Add to keep your existing sheets.
 2. **Choose how to import formulas:**
-   - **Formulas where possible, values otherwise** (`mixed`): keeps every formula DataHorizon can calculate (any of the {{count:functions}} implemented functions) and uses the value Excel last calculated for the rest. This is the default in the desktop app and the CLI.
-   - **Keep every formula** (`formulas`): keeps all formulas as written, including the {{count:unmatched_functions}} Excel functions DataHorizon does not implement yet (they show `#NAME?` until implemented, and keep their `_xlfn.` prefixes on export). This is the default for the REST API when a request omits `mode`.
+   - **Formulas where possible, values otherwise** (`mixed`) keeps formulas DataHorizon can calculate using its {{count:functions}} implemented functions. For other formulas, it uses the result saved in the file when available. This is the default in the desktop app and the CLI.
+   - **Keep every formula** (`formulas`) retains formulas, including calls to the {{count:unmatched_functions}} Excel functions DataHorizon does not implement yet. Unsupported functions show `#NAME?`. Function names and prefixes may change as DataHorizon translates between formats. This is the default for the REST API when a request omits `mode`.
    - **Values only** (`values`): imports the last calculated values without formulas.
 3. **Choose how to import Excel serial dates** (XLSX only):
    - **Convert date-formatted serials to native dates** (`native`, the default): date- and time-formatted serial numbers become DataHorizon `date`, `time`, and `datetime` values. Both the `1900` and `1904` Excel date systems are handled. Elapsed durations such as `[h]:mm:ss` stay numeric.
@@ -82,6 +82,22 @@ Keep it separate from any older CSV and retry with a new filename.
 | Charts that use sheet ranges (6 types) | Kept | Kept as native Excel or ODS charts | Omitted |
 | Charts that use a structured table or SQL query | Kept | Skipped and listed in the Conversion Report | Omitted |
 | Python modules and rules, structured tables, SQL queries, relationships | Kept | Omitted and listed in the Conversion Report; imported files never run code | Omitted |
+
+### Sharing workbooks with LibreOffice Calc
+
+Choose **Values only** to import saved results without recalculating
+formulas. For example, a Calc file may contain `#NAME?` for
+`=ISOMITTED(A5)`. When you keep the formula, DataHorizon returns
+`FALSE` because the formula supplies a reference even when A5 is blank.
+
+An ODS import can report thousands of formatting approximations on
+an almost empty sheet. Calc sometimes repeats the default font across
+blank cells to the last column. Those cells inherit the sheet formatting,
+which can affect text you enter later.
+
+When exporting ODS, check the Conversion Report for hyperlink warnings.
+Calc may display a formatted label or one with repeated spaces as plain
+text. Use a simple label such as `Project site` and check the link in Calc.
 
 ### Formula names
 
