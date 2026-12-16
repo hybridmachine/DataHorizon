@@ -27,10 +27,11 @@ def _file_mode(target, overwrite):
         except FileNotFoundError:
             pass
     # Let the OS apply the current umask without changing process-wide
-    # permissions, even briefly. Keep the empty probe in a private directory.
+    # permissions. An empty directory inside a private parent exposes the
+    # masked read/write bits without creating another file to unlink.
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         probe = Path(directory) / "mode"
-        probe.touch(mode=0o666, exist_ok=False)
+        probe.mkdir(mode=0o777)
         return probe.stat().st_mode & 0o666
 
 
