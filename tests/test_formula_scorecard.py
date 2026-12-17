@@ -103,15 +103,28 @@ class FormulaScorecardTests(unittest.TestCase):
                       for name, record in sorted(self.result["files"].items()) for item in record[mode]["issues"]]
             external = ("error", "different") if mode == "formulas" else ("converted", "uncomputed")
             self.assertEqual(issues, [
+                ("tests/fixtures/corpus/calc-information.ods", "Info", "B13", "current", "different"),
+                ("tests/fixtures/corpus/calc-information.xlsx", "Info", "B13", "current", "different"),
                 ("tests/fixtures/corpus/external-3d-references.xlsx", "First", "A4", *external),
                 ("tests/fixtures/unsupported.xlsx", "Data", "B1", "error", "absent"),
             ])
             summary = self.result["summary"][mode]
             self.assertEqual(summary["formulas"], summary["evaluated"] + 2)
-            self.assertEqual(summary["outcomes"]["matched_error"], 2)
-            self.assertEqual(summary["comparable"], summary["caches"]["matched"] + 1)
+            self.assertEqual(summary["outcomes"]["matched_error"], 4)
+            self.assertEqual(summary["comparable"], summary["caches"]["matched"] + 3)
             self.assertEqual(sum(summary["caches"].values()), summary["formulas"])
             self.assertEqual(summary["functions"]["INFO"], 1)
+
+    def test_calc_results_include_both_typed_error_caches(self):
+        for mode in card.MODES:
+            calc = self.result["vendors"]["LibreOffice Calc"][mode]
+            self.assertEqual(calc["evaluated"], calc["formulas"])
+            self.assertEqual(calc["caches"], {"matched": 122, "different": 2})
+            for suffix in ("ods", "xlsx"):
+                record = self.result["files"]["tests/fixtures/corpus/calc-information." + suffix][mode]
+                self.assertEqual(record["outcomes"], {"current": 14, "matched_error": 1})
+                self.assertEqual(record["issues"], [dict(sheet="Info", cell="B13", outcome="current",
+                                                         cache="different", displayed="FALSE", expected="#NAME?")])
 
     def test_catalogue_examples_are_present_and_match_all_caches(self):
         groups = {

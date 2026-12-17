@@ -323,7 +323,7 @@ class Phase0RegistryAndFacadeTests(unittest.TestCase):
             )(lambda calc, args, sheet: 0)
 
     def test_xlsx_future_functions_additions(self):
-        for name in ("GROUPBY", "PIVOTBY", "TRIMRANGE", "ISO.CEILING", "PERCENTOF", "DBCS"):
+        for name in ("GROUPBY", "PIVOTBY", "TRIMRANGE", "PERCENTOF", "DBCS"):
             self.assertIn(name, FUTURE)
             self.assertEqual(PREFIX[name], "_xlfn." + name)
 

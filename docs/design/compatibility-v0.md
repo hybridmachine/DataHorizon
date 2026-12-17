@@ -747,11 +747,59 @@ local path preparation. OS-cold opening and other hosts remain unmeasured.
 and `export-spreadsheet`; the desktop's File import and export with a grouped
 report review (see the [automation guide](python-automation-guide.md#importing-and-exporting-workbooks)).
 
-**Evidence.** The interchange corpus (`tests/fixtures/corpus/`) and its
-[scorecard](evidence/excel-fidelity-scorecard.json): no file is rejected and no
-listed feature is dropped without a report entry. The corpus has no file saved
-by Excel or LibreOffice yet, so this is not an Excel or LibreOffice
-compatibility claim.
+**Evidence.** The [interchange scorecard](evidence/excel-fidelity-scorecard.json)
+covers 69 files including 30 saved by LibreOfficeDev Calc. All three
+import modes accepted every file and reported all listed unsupported
+features. No Excel-saved files have been checked.
+
+### LibreOffice Calc interchange
+
+The [Calc examples](../../tests/fixtures/corpus/README.md#libreoffice-calc-saves)
+use one headless development build. The following behavior applies
+to both bounded and streaming transfers.
+
+- XLSX export writes `ISO.CEILING`, `NETWORKDAYS.INTL` and `WORKDAY.INTL`
+  without a prefix, following the [Microsoft formula grammar](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0).
+  Import still reads older prefixed calls. Recognized prefixed functions
+  use uppercase native names. ODS import and export map `CEILING` and
+  `FLOOR` to `COM.MICROSOFT.CEILING` and `COM.MICROSOFT.FLOOR` so Calc
+  uses the same rounding rules for negative inputs. ODS import also
+  accepts legacy `_xlfn.` spellings of `ISO.CEILING`, `ISOMITTED`,
+  `NETWORKDAYS.INTL` and `WORKDAY.INTL`. At Info!B13 formulas and
+  mixed import calculate FALSE for a supplied blank reference. Values
+  mode keeps Calc's saved `#NAME?`.
+- A marked ODS error with an empty string attribute takes its code from
+  the displayed paragraph. Explicit string results such as the text
+  `#N/A` remain Text. For legacy unmarked formula caches the existing
+  error-code heuristic still applies.
+- Repeated empty ODS cells named `Default` ending at column XFD use
+  inherited formatting when their only mapped properties are font family,
+  size or bottom alignment. The report counts affected blanks under
+  `style.named_style`. Where a row or column has a different
+  `table:default-cell-style-name`, dropping the explicit `Default`
+  reset can expose that row or column's fill or number format on future
+  entries. A selected-sheet import leaves existing destination cells at
+  the skipped positions untouched.
+  Interior runs, cells with additional attributes or children, fills,
+  borders and numeric formats retain the ordinary storage limits.
+- Plain text links use their label directly in the ODS paragraph.
+  This includes empty labels and formula results exported as text,
+  whether requested as values or converted during a formula export.
+  Calc can ignore a link when the cell also defines a string value.
+  Labels with rich formatting, leading, trailing or repeated spaces,
+  tabs or line breaks retain the explicit value and markup. The export
+  report warns under `sheet.hyperlink` that Calc can lose the link.
+  A retained formula with a text cache keeps the cache and reports
+  that Calc may discard the hyperlink. Calc can display the destination
+  URL for an empty label.
+- XLSX validation ignores a zero placeholder in `formula2` for lists,
+  custom formulas, unrestricted input and single-bound comparisons.
+  A zero bound on `between` or `notBetween` remains part of the rule.
+  Conditional formats read attributes applicable to each rule type.
+  ODS extension rules can use an unambiguous style display name when
+  the internal style name differs. Unknown styles still cause an omission
+  report. The [reopen check](evidence/calc-reopen.json) inspects saved
+  rules and results. Visual appearance remains unverified.
 
 ### Charts
 
@@ -1213,4 +1261,4 @@ The service evaluates ordered rules at source coordinates. A matching rule wins 
 - Supported conditions include comparisons, formulas, text, blanks, errors, duplicate and unique values, top and bottom counts or percentages, means and date periods. Text uses Unicode case folding. Rank percentages round up and ties qualify. Statistics ignore blanks and errors. Scales interpolate RGB components. Equal endpoints use the midpoint. Bars include zero for automatic extremes. Icon thresholds are inclusive. Weeks start Sunday.
 - Statistics scan at most 10,000 target coordinates per read across uncached rules. The in-memory cache charges an estimated 4 MiB per open workbook and invalidates on state, calculation generation or session clock change. There is a 110 ms evaluation budget and a 32-rule overlap bound per cell. A 4 MiB response limit still applies. The range response separates stored `style`, resolved `effective_style` and `conditional_visuals`. Uncertain precedence leaves the base appearance and reports `conditional_format` with a rule ID, reason and status `pending` or `not_evaluated`. Reducing the read may help with shared work budgets. A single aggregate over 10,000 coordinates always exceeds the scan limit.
 - XLSX supports standard `cfRule`, disjoint `sqref`, differential styles, explicit flags, formula operands and numeric/min/max/percent/percentile thresholds. Supported icon sets are 3Arrows, 3TrafficLights1, 3Flags, 3Symbols, 4Arrows and 5Arrows. The desktop draws its own symbols. An x14 extension with a matching fallback uses the standard rule. Advanced bar options, formula thresholds, exclusive thresholds, standard-deviation conditions and unsupported icons have limited or no representation.
-- ODS transfers a subset of LibreOffice conditions, including value and formula comparisons, duplicates, unique values, above/below average, errors and color scales. Conditional style maps serve as a fallback. ODS export reports unsupported conditions, bars and icons as omitted and stop behavior as approximated. Review `sheet.feature / conditional_formatting` for conversion loss. The fixtures are generated examples. Vendor rendering and save compatibility remain unqualified.
+- ODS transfers a subset of LibreOffice conditions, including value and formula comparisons, duplicates, unique values, above/below average, errors and color scales. Conditional style maps serve as a fallback. ODS export reports unsupported conditions, bars and icons as omitted and stop behavior as approximated. Review `sheet.feature / conditional_formatting` for conversion loss. The [Calc check](#libreoffice-calc-interchange) covers one comparison and one two-color scale. Vendor rendering remains unqualified.

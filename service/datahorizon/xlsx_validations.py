@@ -96,6 +96,10 @@ class XlsxRules(Collector):
             rule[native] = item.get(key)
         for k in ("formula1", "formula2"):
             source = item.findtext(f"{{{X14}}}{k}/{{{XM}}}f" if ext else self.main + k)
+            # Calc pads unused second operands with zero. Keep real zero bounds.
+            if (k == "formula2" and rule.get("operator") not in v.BINARY_OPERATORS
+                    and source is not None and source.strip() == "0"):
+                continue
             if source is not None:
                 rule[k] = self.operand(source, kind)
         if item.get("imeMode", "noControl") != "noControl":

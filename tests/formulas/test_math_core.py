@@ -79,7 +79,7 @@ class MathCoreCatalogTests(unittest.TestCase):
         self.assertIn("RAND", VOLATILE_FUNCTIONS)
         self.assertIn("RANDBETWEEN", VOLATILE_FUNCTIONS)
         for name in ("CEILING.MATH", "CEILING.PRECISE", "ISO.CEILING", "FLOOR.MATH", "FLOOR.PRECISE"):
-            self.assertEqual(REGISTRY[name].xlfn, "_xlfn.")
+            self.assertEqual(REGISTRY[name].xlfn, None if name == "ISO.CEILING" else "_xlfn.")
             self.assertEqual(NATIVE_TO_ODS[name], "COM.MICROSOFT." + name)
             self.assertEqual(ODS_TO_NATIVE["COM.MICROSOFT." + name], name)
         for name in ("ARABIC", "BASE", "COMBINA", "DECIMAL"):

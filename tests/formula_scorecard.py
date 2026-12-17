@@ -21,7 +21,7 @@ from datahorizon.formula import FormulaError, Parser, address
 from datahorizon.formulas.parser import scoped_identifiers
 from datahorizon.interchange import read_xml
 from calculation_excel_parity import extract_xlsx_cached_formulas, matches_cache, read_formula_cells
-from datahorizon.ods import O, T, q, repeat
+from datahorizon.ods import CALCEXT_NS, O, T, X, q, repeat
 
 DEFAULT_OUT = ROOT / "docs/design/evidence/excel-fidelity-formulas.json"
 MODES = ("formulas", "mixed")
@@ -102,7 +102,12 @@ def ods_positions(root):
                     if height * width > MAX_POSITIONS:
                         raise ValueError("Repeated formula exceeds the corpus budget")
                     kind = cell.get(q(O, "value-type"))
-                    if kind in ("float", "currency", "percentage"):
+                    if cell.get(q(CALCEXT_NS, "value-type")) == "error":
+                        # Calc uses an empty office:string-value and a visible error code.
+                        code = cell.get(q(O, "string-value")) or "".join(
+                            "".join(p.itertext()) for p in cell.findall(q(X, "p"))).strip()
+                        result = ("error", code) if code else ("unsupported", None)
+                    elif kind in ("float", "currency", "percentage"):
                         result = cache("n", cell.get(q(O, "value")))
                     elif kind == "boolean":
                         result = cache("b", cell.get(q(O, "boolean-value")))

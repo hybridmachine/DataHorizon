@@ -69,7 +69,9 @@ class Reader:
         elif child.tag in (q(C,"condition"),q(Y,"map")):
             raw = condition(child.get(q(ns,"value" if ns==C else "condition"),""))
             style = child.get(q(ns,"apply-style-name"))
-            if style not in self.styles.styles:
+            if ns == C:
+                style = self.styles.conditional_style_name(style)
+            if not style or style not in self.styles.styles:
                 raise ValueError()
             raw["style"] = self.styles.style(style,sheet=self.sheet)
             anchor = child.get(q(ns,"base-cell-address"))

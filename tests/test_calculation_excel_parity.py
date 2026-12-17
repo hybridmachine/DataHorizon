@@ -139,11 +139,16 @@ class ExcelCachedValueParityHarnessTests(unittest.TestCase):
         self.assertEqual(excel_status([report(1, 1), report(1, 0, 1)]), "mismatches_found")
         self.assertEqual(excel_status([report(2, 2)]), "verified")
 
-    def test_committed_fixtures_have_zero_cached_value_mismatches(self):
+    def test_committed_fixtures_have_only_the_calc_isomitted_difference(self):
         paths = default_fixture_paths()
         self.assertGreater(len(paths), 5)
         result = run_parity_suite(paths, provenance_path=ROOT / "tests" / "fixtures" / "corpus" / "provenance.json")
-        self.assertEqual(result["totals"]["mismatched"], 0, result["workbooks"])
+        differences = [(Path(r["file"]).name, r["producer"], m["sheet"], m["cell"],
+                        m["source"].upper(), m["cached_kind"], m["cached_value"], m["actual_display"])
+                       for r in result["workbooks"] for m in r["mismatches"]]
+        self.assertEqual(differences, [("calc-information.xlsx", "LibreOffice Calc", "Info", "B13",
+                                        "=ISOMITTED(A5)", "error", "#NAME?", "FALSE")])
+        self.assertEqual(result["totals"]["mismatched"], len(differences))
         self.assertGreater(result["totals"]["matched"], 0, result)
         by_name = {Path(r["file"]).name: r["counts"] for r in result["workbooks"]}
         for name, matches in (("defined-names.xlsx", 2), ("excel-table.xlsx", 1),

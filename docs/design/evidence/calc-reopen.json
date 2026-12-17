@@ -1,0 +1,249 @@
+{
+  "exports": {
+    "calendar-ods-bounded.ods": {
+      "caches": {
+        "matched": 3
+      },
+      "changed_from_seed": 3,
+      "formulas": 3,
+      "issues": []
+    },
+    "calendar-ods-streamed.ods": {
+      "caches": {
+        "matched": 3
+      },
+      "changed_from_seed": 3,
+      "formulas": 3,
+      "issues": []
+    },
+    "calendar-xlsx-bounded.xlsx": {
+      "caches": {
+        "matched": 3
+      },
+      "changed_from_seed": 3,
+      "formulas": 3,
+      "issues": []
+    },
+    "calendar-xlsx-streamed.xlsx": {
+      "caches": {
+        "matched": 3
+      },
+      "changed_from_seed": 3,
+      "formulas": 3,
+      "issues": []
+    },
+    "conditional-formatting-ods-bounded.ods": {
+      "conditional_formats": [
+        "cellIs",
+        "colorScale"
+      ]
+    },
+    "conditional-formatting-ods-streamed.ods": {
+      "conditional_formats": [
+        "cellIs",
+        "colorScale"
+      ]
+    },
+    "conditional-formatting-xlsx-bounded.xlsx": {
+      "conditional_formats": [
+        "cellIs",
+        "colorScale"
+      ]
+    },
+    "conditional-formatting-xlsx-streamed.xlsx": {
+      "conditional_formats": [
+        "cellIs",
+        "colorScale"
+      ]
+    },
+    "data-validation-ods-bounded.ods": {
+      "validation": [
+        "list",
+        "whole"
+      ]
+    },
+    "data-validation-ods-streamed.ods": {
+      "validation": [
+        "list",
+        "whole"
+      ]
+    },
+    "data-validation-xlsx-bounded.xlsx": {
+      "validation": [
+        "list",
+        "whole"
+      ]
+    },
+    "data-validation-xlsx-streamed.xlsx": {
+      "validation": [
+        "list",
+        "whole"
+      ]
+    },
+    "hyperlink-comment-ods-bounded.ods": {
+      "comment": "B1",
+      "link": "A1"
+    },
+    "hyperlink-comment-ods-streamed.ods": {
+      "comment": "B1",
+      "link": "A1"
+    },
+    "hyperlink-comment-xlsx-bounded.xlsx": {
+      "comment": "B1",
+      "link": "A1"
+    },
+    "hyperlink-comment-xlsx-streamed.xlsx": {
+      "comment": "B1",
+      "link": "A1"
+    },
+    "lookup-criteria-ods-bounded.ods": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 9,
+      "formulas": 11,
+      "issues": []
+    },
+    "lookup-criteria-ods-streamed.ods": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 9,
+      "formulas": 11,
+      "issues": []
+    },
+    "lookup-criteria-xlsx-bounded.xlsx": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 9,
+      "formulas": 11,
+      "issues": []
+    },
+    "lookup-criteria-xlsx-streamed.xlsx": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 9,
+      "formulas": 11,
+      "issues": []
+    },
+    "math-dates-ods-bounded.ods": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 11,
+      "formulas": 11,
+      "issues": []
+    },
+    "math-dates-ods-streamed.ods": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 11,
+      "formulas": 11,
+      "issues": []
+    },
+    "math-dates-xlsx-bounded.xlsx": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 11,
+      "formulas": 11,
+      "issues": []
+    },
+    "math-dates-xlsx-streamed.xlsx": {
+      "caches": {
+        "matched": 11
+      },
+      "changed_from_seed": 11,
+      "formulas": 11,
+      "issues": []
+    },
+    "matrix-ods-bounded.ods": {
+      "caches": {
+        "matched": 1
+      },
+      "changed_from_seed": 1,
+      "formulas": 1,
+      "issues": [],
+      "matrix": [
+        8.0,
+        28.0,
+        30.0
+      ]
+    },
+    "matrix-ods-streamed.ods": {
+      "caches": {
+        "matched": 1
+      },
+      "changed_from_seed": 1,
+      "formulas": 1,
+      "issues": [],
+      "matrix": [
+        8.0,
+        28.0,
+        30.0
+      ]
+    },
+    "matrix-xlsx-bounded.xlsx": {
+      "caches": {
+        "matched": 1
+      },
+      "changed_from_seed": 1,
+      "formulas": 1,
+      "issues": [],
+      "matrix": [
+        8.0,
+        28.0,
+        30.0
+      ]
+    },
+    "matrix-xlsx-streamed.xlsx": {
+      "caches": {
+        "matched": 1
+      },
+      "changed_from_seed": 1,
+      "formulas": 1,
+      "issues": [],
+      "matrix": [
+        8.0,
+        28.0,
+        30.0
+      ]
+    },
+    "rounding-ods-bounded.ods": {
+      "caches": {
+        "matched": 14
+      },
+      "changed_from_seed": 14,
+      "formulas": 14,
+      "issues": []
+    },
+    "rounding-ods-streamed.ods": {
+      "caches": {
+        "matched": 14
+      },
+      "changed_from_seed": 14,
+      "formulas": 14,
+      "issues": []
+    },
+    "rounding-xlsx-bounded.xlsx": {
+      "caches": {
+        "matched": 14
+      },
+      "changed_from_seed": 14,
+      "formulas": 14,
+      "issues": []
+    },
+    "rounding-xlsx-streamed.xlsx": {
+      "caches": {
+        "matched": 14
+      },
+      "changed_from_seed": 14,
+      "formulas": 14,
+      "issues": []
+    }
+  },
+  "producer": "LibreOfficeDev 26.8.0.0.alpha0 2c87e51eeaa2b413ff4ae097b2705eea1995d8e5"
+}

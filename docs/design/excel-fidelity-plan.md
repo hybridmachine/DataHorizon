@@ -1,6 +1,6 @@
 # Excel fidelity programme: design and increment plan
 
-Draft 0.3 | November 11, 2026 | Status: approved by the owner on November 11, 2026. Increment 1 is built except for the open items in section 6 (the Excel-saved and LibreOffice-saved corpus); section 14 decisions remain open. Section 15 records how increment 1 was built.
+Draft 0.3 | November 11, 2026 | Status: approved by the owner on November 11, 2026. Increment 1 is built except for the open items in section 6 (the Excel-saved corpus); section 14 decisions remain open. Section 15 records how increment 1 was built.
 
 The [increment 1 plan](excel-fidelity-increment-1-plan.md) turns section 6 into tasks.
 The [increment 9 plan and results](excel-fidelity-increment-9-plan.md) cover
@@ -476,12 +476,11 @@ through `1e`; verification in
 | The scorecard is checked in | Met; `known_unreported` is empty in every mode, so no listed feature is dropped without a report entry | [scorecard](evidence/excel-fidelity-scorecard.json), [corpus README](../../tests/fixtures/corpus/README.md) |
 | The measured limits replace the targets in 5.2 | Met | [capacity evidence](evidence/excel-fidelity-1-capacity.json), section 5.2 |
 | A 1,000,000-cell generated workbook imports, reopens and exports within recorded time and memory | Met for XLSX; ODS at 1,000,000 cells only within the 256-MiB expanded limit (5.2) | [capacity evidence](evidence/excel-fidelity-1-capacity.json) |
-| The corpus holds workbooks saved by real Excel and by LibreOffice (5.6) | **Not met.** The corpus is 6 openpyxl/odfpy fixtures and 18 hand-built approximations; no Excel-saved file has been supplied (section 14, item 1) and LibreOffice is not installed on the reference machine. Open on the owner: supply files or waive in writing here | [corpus README](../../tests/fixtures/corpus/README.md), scorecard `summary.gaps` |
+| The corpus holds workbooks saved by real Excel and by LibreOffice (5.6) | **Partly met, December 15.** LibreOfficeDev Calc saved 15 XLSX and 15 ODS files. The Microsoft Excel requirement remains open under section 14, item 1. | [Corpus](../../tests/fixtures/corpus/README.md), [results](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports) |
 | The clause-by-clause check of section 3 | Met; additions are marked **Call** in section 3 and listed in section 14 | [coverage table](excel-spec-coverage.md) |
 
-Increment 1 is therefore complete except for the application-saved corpus. The
-measures above are only as representative as the hand-built files: a `clean` or
-fully reported result on them says nothing yet about files Excel writes.
+Increment 1 still needs Excel-saved examples. The Calc evidence covers
+one headless development build.
 
 ## 7. Increment 2: sheet geometry
 
@@ -1039,10 +1038,9 @@ items; all were fixed in one pass.
 
 ### Corpus
 
-- Task 20 closed with the Excel-saved and LibreOffice-saved requirements not
-  met: LibreOffice is not installed, no owner files were supplied, and nothing
-  is installed without the owner. Cost if wrong: none hidden; section 6 keeps the
-  criterion open.
+- Task 20 originally closed with both application cohorts empty.
+  The [December 15 run](evidence/calc-reopen.json) used the existing
+  headless Calc executable. No additional software was installed.
 
 ### Known limitations
 
@@ -1059,8 +1057,8 @@ and de-duplicated; items already fixed are not listed.
   hand-built approximation, may show noise or miss a setting.
 - The `theme_colours` scorecard check accepts the general font and fill
   messages, which mention theme colours among other causes.
-- The `_xlfn` future-function table was written from knowledge, not checked
-  against Microsoft's list.
+- The original `_xlfn` table has had a [targeted correction](compatibility-v0.md#libreoffice-calc-interchange)
+  for three functions. A complete prefix audit remains open.
 - An unsupported function inside an array formula is reported only as
   `formula.array`. The ODS unsupported-syntax entry has an empty detail, so a
   kept cache cannot be told from text kept; matrix detection in ODS is loose.

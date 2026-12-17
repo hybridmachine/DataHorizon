@@ -99,7 +99,27 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual((CORPUS / name).read_bytes(), build())
         generated = {f"tests/fixtures/corpus/{name}" for name in generate_feature_workbooks.FILES}
-        self.assertEqual(generated, {e["file"] for e in self.provenance if e["file"].startswith("tests/fixtures/corpus/")})
+        self.assertEqual(generated, {e["file"] for e in self.provenance if e["hand_built"]})
+
+    def test_calc_fixtures_are_application_saves_in_both_formats(self):
+        from zipfile import ZipFile
+        from xml.etree import ElementTree as ET
+        pairs = {}
+        for entry in self.provenance:
+            path = ROOT / entry["file"]
+            if not path.name.startswith("calc-"):
+                continue
+            self.assertEqual(entry["producer"], "LibreOffice Calc")
+            self.assertFalse(entry["hand_built"])
+            pairs.setdefault(path.stem, set()).add(path.suffix)
+            with ZipFile(path) as archive:
+                part, tag = ("meta.xml", "generator") if path.suffix == ".ods" else ("docProps/app.xml", "Application")
+                generator = ET.fromstring(archive.read(part)).findtext(".//{*}" + tag)
+                self.assertTrue(generator.startswith("LibreOffice"), path)
+                self.assertIn(generator.split("$")[0].replace("/", " "), entry["producer_version"])
+        self.assertGreaterEqual(len(pairs), 15)
+        for stem, formats in pairs.items():
+            self.assertEqual(formats, {".ods", ".xlsx"}, stem)
 
 
 class CorpusExportTests(ServiceCase):

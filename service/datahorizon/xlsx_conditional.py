@@ -70,11 +70,14 @@ class Reader:
             if priority < 1 or node.get("stdDev","0")!="0" or not refs or len(refs)>32768:
                 return
             raw = dict(type=kind, ranges=[rectangle(s.replace("$","")) for s in refs.split()])
+            # Calc writes attributes for other rule types, including rank=0
+            # and text="" on cellIs. Only read fields used by this type.
+            fields = cf.COMMON | cf.FIELDS.get(kind, set())
             for k,dst in FLAGS.items():
-                if k in node.attrib:
+                if k in node.attrib and dst in fields:
                     raw[dst] = node.get(k) in TRUE
             for k,dst in (("operator","operator"),("timePeriod","period"),("text","text"),("rank","rank")):
-                if k in node.attrib and (k!="operator" or kind=="cellIs"):
+                if k in node.attrib and dst in fields:
                     raw[dst] = int(node.get(k)) if k=="rank" else node.get(k)
             if kind in ("cellIs","expression"):
                 from .interchange import xlsx_formula_to_native

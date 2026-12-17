@@ -75,6 +75,60 @@ and function docstring in `service/datahorizon/`:
 
 ---
 
+## Checking XLSX and ODS transfers
+
+When changing a format reader, test both the in-memory preview and the
+staged whole-workbook import. For ODS, both paths call `convert_ods_cell`
+in `ods.py`. It receives the total number of positions covered by the
+cell and the row repeat count. Skipping repeated `Default` blanks at XFD
+can expose row or column defaults. Count those positions in the
+`style.named_style` report. Both ODS writers use `export_ods_cell`.
+For linked text, check whether the output contains `table:formula`
+before removing `office:string-value`. A source formula can become
+literal text on export. For a retained formula, preserve its text cache
+and report the potential link loss under `sheet.hyperlink`.
+
+Keep file spellings separate from calculation behavior. Check
+`xlsx_future_functions.py` for XLSX prefixes and the function registry
+for OpenFormula names. The registry updates `ODS_TO_NATIVE` in place.
+Keep import aliases behind the live registry so later registrations
+take precedence. Test a formula by editing a precedent after
+import. A matching saved value alone cannot establish that the formula
+survived. Also test `values` mode with a saved error and literal text
+that looks like an error.
+
+When reading XLSX validation, use `validations.BINARY_OPERATORS` to
+decide whether a zero in `formula2` supplies a bound. Calc also writes
+zero in this field for rules that take no second operand. Test a real
+zero upper bound alongside a single-bound rule.
+
+Run these checks from the repository root. The fixtures include files
+saved by LibreOffice Calc. These checks use those files without
+launching an office suite.
+
+```sh
+export PYTHONPATH=service
+python3 -m unittest discover -s tests -p test_calc_interchange.py -v
+python3 tests/corpus_scorecard.py --check
+python3 tests/formula_scorecard.py --check
+```
+
+The first scorecard checks import decisions in all three modes. The
+second compares calculated results with typed caches in `mixed` and
+`formulas` modes. A successful `--check` means the results match the
+recorded evidence, including known differences. The separate
+`tests/calculation_excel_parity.py` command exits with a failure for
+any XLSX mismatch, including Calc's saved error for `ISOMITTED(A5)`.
+
+With Calc installed, run `python3 tests/qualify_calc_interchange.py`
+in the same shell. Use `--soffice PATH` to select an executable. This
+check edits synthetic workbooks through the managed SDK, exports each
+example through both writers and inspects XLSX copies saved by headless
+Calc. Calc may reuse cached results. Record the producer version with
+the results and keep Excel qualification separate.
+
+---
+
 ## Building Developer Documentation
 
 Doxygen can be built either through CMake (`dev-docs` target) or standalone with

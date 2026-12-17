@@ -77,12 +77,13 @@ A running service reports its limits and supported features at `GET /v1/capabili
 
 | Feature | Native `.dhwb` | XLSX | ODS | CSV |
 | --- | --- | --- | --- | --- |
-| **{{count:functions}} implemented worksheet functions** | Full | Full (`_xlfn.` names mapped) | Mapped (`COM.MICROSOFT.*` / OpenFormula) | Values only |
-| **{{count:unmatched_functions}} Excel functions not implemented yet** | Kept as written (`#NAME?` when calculated) | Kept with `_xlfn.`; `mixed` import keeps Excel's last value | Kept or replaced by the last value, depending on the import mode | Values only |
+| **{{count:functions}} implemented worksheet functions** | Calculated | Function names and prefixes translated | OpenFormula and supported Calc extensions translated | Values only |
+| **{{count:unmatched_functions}} Excel functions not implemented yet** | Kept as written (`#NAME?` when calculated) | Mixed import uses a usable saved result when available | Check the report for formulas kept, converted or omitted | Values only |
 | **Dynamic arrays and `LET` / `LAMBDA`** | Calculated each session; results are not stored in the file | Supported dynamic formulas use Excel array metadata and `_xlfn.` names | Mapped where supported; otherwise reported | Values only |
 | **Defined names, Excel sheet tables, AutoFilter, error values** | Full (1,024 names, 256 tables) | Full round-trip | Full round-trip (structured references become A1 references) | Values only |
 | **Custom number formats and serial date import** | Full | Full round-trip (`native` or `serial` date import) | Full round-trip | Omitted |
-| **Cell styles and row/column default styles** | Full | Full round-trip (theme colors resolved, named styles flattened) | Full round-trip (some patterns and dash styles approximated and reported) | Omitted |
+| **Cell styles and row/column default styles** | Full | Theme colors resolved and named styles flattened | Some patterns, dash styles and trailing blank cells use approximations shown in the report | Omitted |
+| **Hyperlinks and comments** | Kept | Check the report for lost formatting | Calc can display a formatted link label as plain text | Cell text only |
 | **Sheet layout (merges, sizes, hidden rows/columns, frozen panes, tab colors)** | Full | Full round-trip | Full round-trip | Omitted |
 | **Charts from sheet ranges** | Full (6 types) | Native Excel chart | Native ODS chart | Omitted |
 | **Charts from tables or queries** | Full | Skipped and reported | Skipped and reported | Omitted |
@@ -94,6 +95,15 @@ A running service reports its limits and supported features at `GET /v1/capabili
 - **Formula semantics:** Some operators and comparisons behave differently from Excel (operator precedence, case-sensitive `=`, and blank or mixed-type comparisons). See [Differences from Excel](@root/guide/spreadsheets/formulas-and-calculation.html#differences-from-excel).
 - **Calendar and clock:** DataHorizon uses the real Gregorian calendar, so serial 60 (`1900-02-29`, which Excel treats as a valid date) returns `#NUM!`; results match Excel for dates from `1900-03-01` on. `TODAY()` and `NOW()` use UTC. XLSX files that use the `1904` date system import correctly.
 - **No locale guessing:** `DATEVALUE`, `TIMEVALUE`, `VALUE`, `DOLLAR`, and `TEXT` use invariant English formatting rather than your operating system's locale.
+
+### LibreOffice Calc
+
+Check the [Calc transfer guidance](@root/guide/interop/import-and-export.html#sharing-workbooks-with-libreoffice-calc)
+when a saved result differs from a recalculated formula or an ODS file
+shows many formatting warnings. The report counts affected positions.
+For example, 11 rows with 16,382 trailing blanks each can produce
+180,202 formatting approximations. Those blanks use inherited formatting
+and do not count toward the stored-cell limit.
 
 ### Data validation
 

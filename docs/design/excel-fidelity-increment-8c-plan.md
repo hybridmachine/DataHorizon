@@ -144,3 +144,44 @@ grew from 2.183 to 2.545 s and the first viewport fell to 6 ms.
 The median sum of both requests fell from 2.681 to 2.551 s. The
 [verification record](evidence/calculation-warm-open-verification.txt)
 includes first-edit checks and the limits of this comparison.
+
+## Calc saves and reopening exports
+
+On December 15, 2026, an existing LibreOfficeDev 26.8.0.0.alpha0
+executable saved [15 pairs of workbooks](../../tests/fixtures/corpus/README.md#libreoffice-calc-saves).
+Each pair comes from a single synthetic input. The 30 files add
+124 formula positions across 20 files. Each mode below counts the
+pair twice, once for each file format.
+
+| Measure | Formulas | Mixed |
+| --- | ---: | ---: |
+| Calc positions evaluated, including two matching errors | 124 / 124 | 124 / 124 |
+| Calc caches matched | 122 / 124 | 122 / 124 |
+| All positions evaluated | 242 / 244 | 242 / 244 |
+| All comparable caches matched | 222 / 225 | 222 / 225 |
+| Files without an import warning | 45 / 69 | 45 / 69 |
+
+The [formula scorecard](evidence/excel-fidelity-formulas.json) keeps
+the external reference and INFO exceptions. The new difference is
+Info!B13 in each format. Calc saved a name error for ISOMITTED(A5).
+The argument is supplied, so DataHorizon returns FALSE. The
+[separate XLSX check](evidence/calc-xlsx-parity.json) reports the same
+difference and exits 1. The regression test checks its exact address,
+expression and values. No discrepancy is removed from the measurements.
+
+The [reopen driver](../../tests/qualify_calc_interchange.py) edits
+calendar, lookup, leap year, rounding and fixed array examples in
+DataHorizon. It exports each through both writers in both formats and
+asks Calc to save new XLSX copies. The check compares the original
+formula coordinates, reads Calc's saved answers and compares them with
+the edited managed state. It inspects C1:C3 separately for the fixed
+matrix. Three additional examples check the hyperlink and comment,
+validation and conditional formatting. See the [32 exports](evidence/calc-reopen.json)
+and [verification notes](evidence/calc-interchange-verification.txt).
+
+All 160 result comparisons matched. Of these, 152 differed from the
+input caches. Some exports include caches that Calc can reuse. This
+measures saved outcomes and cannot establish that Calc recalculated
+every expression. The scope excludes ISOMITTED from the export sample.
+The import comparison above includes it. Stable LibreOffice releases,
+visual rendering and Microsoft Excel remain unverified.
