@@ -511,6 +511,42 @@ class ValidationInterchange(unittest.TestCase):
                 self.assertIn(b"cell-content-is-between(0,100)",xml)
                 self.assertIn(b"cell-content-text-length-is-not-between(1,3)",xml)
 
+    def test_calc_zero_placeholder_preserves_real_zero_bounds(self):
+        from datahorizon.xlsx_validations import X14, XM
+        from xlsx_builder import workbook_bytes
+        xml = ('<dataValidations count="5">'
+               '<dataValidation type="none" sqref="A1" prompt="Check"><formula2>0</formula2></dataValidation>'
+               '<dataValidation type="custom" sqref="B1"><formula1>B1&gt;0</formula1><formula2>0</formula2></dataValidation>'
+               '<dataValidation type="whole" operator="greaterThan" sqref="C1"><formula1>0</formula1>'
+               '<formula2> 0 </formula2></dataValidation>'
+               '<dataValidation type="whole" sqref="D1"><formula1>-2</formula1><formula2>0</formula2></dataValidation>'
+               '<dataValidation type="decimal" operator="notBetween" sqref="E1"><formula1>-1</formula1>'
+               '<formula2>0</formula2></dataValidation></dataValidations>'
+               f'<extLst xmlns:x14="{X14}" xmlns:xm="{XM}"><ext uri="validation">'
+               '<x14:dataValidations count="1"><x14:dataValidation type="textLength" operator="lessThan">'
+               '<x14:formula1><xm:f>8</xm:f></x14:formula1><x14:formula2><xm:f>0</xm:f></x14:formula2>'
+               '<xm:sqref>F1</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>')
+        path = self.tmp / "calc-zero.xlsx"
+        path.write_bytes(workbook_bytes({"Data": ""}, sheet_after={"Data": xml}))
+        for stream in (False, True):
+            book = self.load(path, stream)
+            rules = validations.list_rules(book)["rules"]
+            self.assertEqual([(r["type"], r["operator"], r["formula1"], r["formula2"]) for r in rules], [
+                ("any", None, None, None), ("custom", None, "=B1>0", None),
+                ("whole", "greater_than", "0", None), ("whole", "between", "-2", "0"),
+                ("decimal", "not_between", "-1", "0"),
+                ("text_length", "less_than", "8", None),
+            ])
+            with self.assertRaises(EngineError) as caught:
+                _op(book, "edit", sheet="Data", cells=[dict(row=1, col=3, source="0")])
+            self.assertEqual(caught.exception.body["code"], "VALIDATION_FAILED")
+
+        bad = workbook_bytes({"Data": ""}, sheet_after={"Data": xml.replace("> 0 <", ">1<")})
+        preview = xlsx_preview(dict(scope="workbook", file_base64=b64(bad)))
+        entry, = preview["report_entries"]
+        self.assertEqual((entry["category"], entry["severity"], entry["count"]),
+                         ("sheet.data_validation", "omitted", 1))
+
     def test_xlsx_list_literals_and_expressions(self):
         from xlsx_builder import workbook_bytes
         xml = ('<dataValidations count="2">'

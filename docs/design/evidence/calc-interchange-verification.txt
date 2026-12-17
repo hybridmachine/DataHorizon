@@ -124,3 +124,21 @@ in 758.989 s with ten skips and no failures. Both timing checks passed
 again. The skips cover the optional Doxygen build and nine PowerShell
 checks. Neither executable was on PATH. The user guide build and
 validation passed with the Calc instructions.
+
+Review follow-up, December 16
+
+With the same Calc build, a separate ODS sample linked three cells to
+https://example.com/1 through /3. A1 contained ="Project site", A2
+contained =IF(2^2=4,"Site","Other") and A3 contained empty text.
+In the values export Calc saved all three destinations in XLSX. The
+first two labels were Project site and Site. The third was the URL.
+In the formula export, the power expression converted to its value
+and kept its link. The empty label again became the URL. Calc dropped
+the link on the retained A1 formula. The exporter keeps its text cache
+and reports that risk. DataHorizon reimported all three ODS targets
+and the empty text without changing them.
+
+An ODS sample with a row fill on row 2 and a column fill on XFC:XFD
+had five Default blanks in XFC1:XFD1 and XFB2:XFD2. The report
+counted five approximations. Edits at XFC1 and XFB2 inherited the
+column and row fills respectively.

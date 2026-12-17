@@ -73,6 +73,43 @@ class CalcTransfers(unittest.TestCase):
         item, = ods_preview(dict(mode="values", file_base64=result["file_base64"]))["cells"]
         self.assertEqual((item["kind"], item["source"]), ("text", "#N/A"))
 
+    def test_link_labels_preserve_only_actual_formula_caches(self):
+        from base64 import b64decode
+        from io import BytesIO
+        from xml.etree import ElementTree as ET
+        from zipfile import ZipFile
+        from datahorizon.ods import O, T, X, UNTRANSLATED_FORMULA, q
+
+        book = self.book()
+        _op(book, "edit", cells=[
+            dict(row=1, col=1, source='="Project site"'),
+            dict(row=2, col=1, source='=IF(2^2=4,"Site","Other")'),
+            dict(row=3, col=1, source="", kind="text"),
+        ])
+        for r in range(1, 4):
+            _op(book, "hyperlink_set", sheet="Sheet1", row=r, col=1,
+                target="https://example.com/", target_kind="url")
+        for mode in ("values", "formulas"):
+            result = transfer.ods_export(book.read_workbook(), dict(mode=mode, scope="workbook"))
+            with ZipFile(BytesIO(b64decode(result["file_base64"]))) as archive:
+                root = ET.fromstring(archive.read("content.xml"))
+            cells = root.findall(".//" + q(T, "table-cell"))
+            self.assertEqual([c.findtext(".//" + q(X, "a")) for c in cells], ["Project site", "Site", ""])
+            self.assertEqual([c.get(q(O, "string-value")) for c in cells],
+                             ["Project site" if mode == "formulas" else None, None, None])
+            self.assertEqual([q(T, "formula") in c.attrib for c in cells], [mode == "formulas", False, False])
+            self.assertCountEqual([e["category"] for e in result["report_entries"]],
+                                  [UNTRANSLATED_FORMULA, "sheet.hyperlink"] if mode == "formulas" else [])
+            if mode == "formulas":
+                warning, = (e for e in result["report_entries"] if e["category"] == "sheet.hyperlink")
+                self.assertEqual(warning["samples"], [{"sheet": "Sheet1", "cell": "A1"}])
+                self.assertEqual(warning["count"], 1)
+            restored = ods_preview(dict(mode="values", scope="workbook", file_base64=result["file_base64"]))
+            sheet = restored["workbook_sheets"][0]
+            self.assertEqual([(c["kind"], c["source"]) for c in sheet["cells"]],
+                             [("text", "Project site"), ("text", "Site"), ("text", "")])
+            self.assertEqual(len(sheet["attachments"]), 3)
+
     def test_link_labels_survive_both_ods_writers(self):
         from xml.etree import ElementTree as ET
         from zipfile import ZipFile
@@ -122,6 +159,15 @@ class CalcTransfers(unittest.TestCase):
 
 
 class CalcSyntax(unittest.TestCase):
+    def test_ods_uses_live_registry_and_legacy_calendar_names(self):
+        from unittest.mock import patch
+        from datahorizon.formulas.registry import ODS_TO_NATIVE
+        with patch.dict(ODS_TO_NATIVE, {"ORG.EXAMPLE.MAGNITUDE": "ABS"}):
+            self.assertEqual(ods_to_native("of:=ORG.EXAMPLE.MAGNITUDE(-1)"), "=ABS(-1)")
+        for name in ("WORKDAY.INTL", "NETWORKDAYS.INTL"):
+            source = f"of:=_xlfn.{name.lower()}([.A1];[.A2];1)"
+            self.assertEqual(ods_to_native(source), f"={name}(A1,A2,1)")
+
     def test_legacy_xlsx_prefix_is_accepted_but_not_added_back(self):
         for name in ("ISO.CEILING", "NETWORKDAYS.INTL", "WORKDAY.INTL"):
             native = "=" + name + "(A1,2)"

@@ -6,6 +6,7 @@ import math
 import re
 import zipfile
 import xml.etree.ElementTree as ET
+from collections import ChainMap
 from dataclasses import dataclass
 
 from .engine import EngineError, MAX_CELLS, MAX_COLS, encoded, integer, require, typed, validate_style
@@ -67,7 +68,11 @@ def repeat(element,name,maximum):
 
 # Calc can retain these Excel spellings when saving imported formulas as ODS.
 # Keep the aliases import-only and leave unknown extension names intact.
-ODS_FUNCTIONS = {**ODS_TO_NATIVE, "_XLFN.ISO.CEILING": "ISO.CEILING", "_XLFN.ISOMITTED": "ISOMITTED"}
+_ODS_IMPORT_ALIASES = {
+    "_XLFN." + name: name
+    for name in ("ISO.CEILING", "ISOMITTED", "WORKDAY.INTL", "NETWORKDAYS.INTL")
+}
+ODS_FUNCTIONS = ChainMap(ODS_TO_NATIVE, _ODS_IMPORT_ALIASES)
 
 
 def ods_to_native(source,sheet_names=None,*,strict=True):
@@ -1190,11 +1195,15 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
         if rich_text is not None or hyperlink is not None:
             from .ods_attachments import build_ods_text_paragraph
             p_el,ws,used_xlink=build_ods_text_paragraph(value,rich_text=rich_text,hyperlink=hyperlink,text_styles=text_styles)
-            if hyperlink is not None and cell["kind"] == "text":
+            if hyperlink is not None:
                 # Calc takes office:string-value in preference to the link.
                 # Use just the paragraph when its label is lossless. Never
                 # remove a formula cache or trade label text for a link.
-                if not len(p_el[0]) and p_el[0].text == value:
+                if q(T, "formula") in out.attrib:
+                    report.add("sheet.hyperlink", "approximated",
+                               "Calc may show the saved formula result without its link.",
+                               sheet=sheet, cell=address(cell["row"],cell["col"]))
+                elif not len(p_el[0]) and (p_el[0].text or "") == value:
                     del out.attrib[q(O, "string-value")]
                 else:
                     report.add("sheet.hyperlink", "approximated",

@@ -761,9 +761,11 @@ to both bounded and streaming transfers.
 - XLSX export writes `ISO.CEILING`, `NETWORKDAYS.INTL` and `WORKDAY.INTL`
   without a prefix, following the [Microsoft formula grammar](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3d025add-118d-4413-9856-ab65712ec1b0).
   Import still reads older prefixed calls. Recognized prefixed functions
-  use uppercase native names. ODS translates Calc's Microsoft extension
-  spellings for CEILING and FLOOR and reads the retained Excel spellings
-  `_xlfn.iso.ceiling` and `_xlfn.isomitted`. At Info!B13 formulas and
+  use uppercase native names. ODS import and export map `CEILING` and
+  `FLOOR` to `COM.MICROSOFT.CEILING` and `COM.MICROSOFT.FLOOR` so Calc
+  uses the same rounding rules for negative inputs. ODS import also
+  accepts legacy `_xlfn.` spellings of `ISO.CEILING`, `ISOMITTED`,
+  `NETWORKDAYS.INTL` and `WORKDAY.INTL`. At Info!B13 formulas and
   mixed import calculate FALSE for a supplied blank reference. Values
   mode keeps Calc's saved `#NAME?`.
 - A marked ODS error with an empty string attribute takes its code from
@@ -773,16 +775,26 @@ to both bounded and streaming transfers.
 - Repeated empty ODS cells named `Default` ending at column XFD use
   inherited formatting when their only mapped properties are font family,
   size or bottom alignment. The report counts affected blanks under
-  `style.named_style`. This can change the appearance of a future entry.
+  `style.named_style`. Where a row or column has a different
+  `table:default-cell-style-name`, dropping the explicit `Default`
+  reset can expose that row or column's fill or number format on future
+  entries. A selected-sheet import leaves existing destination cells at
+  the skipped positions untouched.
   Interior runs, cells with additional attributes or children, fills,
   borders and numeric formats retain the ordinary storage limits.
 - Plain text links use their label directly in the ODS paragraph.
+  This includes empty labels and formula results exported as text,
+  whether requested as values or converted during a formula export.
   Calc can ignore a link when the cell also defines a string value.
   Labels with rich formatting, leading, trailing or repeated spaces,
   tabs or line breaks retain the explicit value and markup. The export
   report warns under `sheet.hyperlink` that Calc can lose the link.
-  Formula caches and links on non-text cells have separate representations.
-- XLSX list validation accepts Calc's unused second operand of zero.
+  A retained formula with a text cache keeps the cache and reports
+  that Calc may discard the hyperlink. Calc can display the destination
+  URL for an empty label.
+- XLSX validation ignores a zero placeholder in `formula2` for lists,
+  custom formulas, unrestricted input and single-bound comparisons.
+  A zero bound on `between` or `notBetween` remains part of the rule.
   Conditional formats read attributes applicable to each rule type.
   ODS extension rules can use an unambiguous style display name when
   the internal style name differs. Unknown styles still cause an omission

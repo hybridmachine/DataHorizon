@@ -85,19 +85,34 @@ Keep it separate from any older CSV and retry with a new filename.
 
 ### Sharing workbooks with LibreOffice Calc
 
+Choose **Formulas where possible, values otherwise** to keep supported
+formulas editable. If B1 contains `=CEILING(A1,2)`, try changing A1
+from 5.5 to 7.5 in a copy of the workbook.
+The result should change from 6 to 8. Undo the edit after checking.
+
 Choose **Values only** to import saved results without recalculating
-formulas. For example, a Calc file may contain `#NAME?` for
+formulas. Saved results can be out of date. A Calc file may contain `#NAME?` for
 `=ISOMITTED(A5)`. When you keep the formula, DataHorizon returns
 `FALSE` because the formula supplies a reference even when A5 is blank.
 
 An ODS import can report thousands of formatting approximations on
 an almost empty sheet. Calc sometimes repeats the default font across
-blank cells to the last column. Those cells inherit the sheet formatting,
-which can affect text you enter later.
+blank cells to the last column, XFD. When DataHorizon skips that padding,
+new entries can pick up a row or column's fill or number format, even
+where Calc used the default style. Importing one sheet into an existing
+range leaves the destination cells under that padding untouched.
+
+Choose **All sheets** to keep supported validation and conditional
+formatting rules. After import, check a drop-down list and edit a value
+across a formatting threshold. For example, a rule for values greater
+than 100 should change the appearance of a cell when you enter 101.
 
 When exporting ODS, check the Conversion Report for hyperlink warnings.
-Calc may display a formatted label or one with repeated spaces as plain
-text. Use a simple label such as `Project site` and check the link in Calc.
+Calc can show a formula result, a formatted label or a label with repeated
+spaces as plain text without a link. It may show the URL for an empty
+label. To keep the formula in your native workbook and share its text
+as a link, try **Whole workbook with calculated values**. Use a simple
+label such as `Project site` and check the link in Calc.
 
 ### Formula names
 
