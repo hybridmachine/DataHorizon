@@ -58,12 +58,19 @@ class MacroFailure(Exception):
 
 
 def _load(source,module_name,qualified='__datahorizon_workbook__'):
-    """Execute one stored module in a fresh namespace inside the worker."""
-    loaded=types.ModuleType(qualified)
-    loaded.__file__='<workbook:'+module_name+'>'
-    sys.modules[loaded.__name__]=loaded
+    """Execute one stored module once per worker, reusing any already-imported workbook module."""
     protected=frozenset(sys.builtin_module_names)|frozenset(getattr(sys,'stdlib_module_names',()))
-    if '.' not in module_name and module_name not in protected:
+    can_share='.' not in module_name and module_name not in protected
+    expected_file='<workbook:'+module_name+'>'
+    if can_share and module_name in sys.modules:
+        existing=sys.modules[module_name]
+        if getattr(existing,'__file__',None)==expected_file:
+            sys.modules[qualified]=existing
+            return existing.__dict__
+    loaded=types.ModuleType(qualified)
+    loaded.__file__=expected_file
+    sys.modules[loaded.__name__]=loaded
+    if can_share:
         sys.modules.setdefault(module_name,loaded)
     namespace=loaded.__dict__
     linecache.cache[loaded.__file__]=(len(source),None,source.splitlines(True),loaded.__file__)

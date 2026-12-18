@@ -131,7 +131,7 @@ def _is_static_1d_range(node) -> bool:
 
 
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
-_NON_CELL_CHANGE_KEYS = ("table", "chart", "dh_object", "dh_relational", "dh_attachment")
+_NON_CELL_CHANGE_KEYS = ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment")
 
 
 class _LiteralError:
@@ -3882,7 +3882,7 @@ class Workbook(CellReader):
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
                 self.changes, self.pending = {}, {}
                 self._cell_change_count = 0
-                self.pending_tables={};self.table_record_keys=set();self.table_field_changes=set()
+                self.pending_tables={};self.table_record_keys=set();self.table_field_changes=set();self._table_step_seq=0
                 self.table_schema_keys=set();self.relational_before={}
                 self.macro_diagnostics=None;self.binding_notices=[]
                 self.structure_touched=set();self.structural_marks={};self.structural_records={}
@@ -4324,6 +4324,10 @@ class Workbook(CellReader):
                             item=relational.table(self.db,key[1])
                             require(row_raw(self,item,key[2])==current,'HISTORY_CONFLICT','Undo record changed',409)
                             row_put(self,item,key[2],wanted)
+                        elif key[0]=='table_step':
+                            from .relational_rows import apply_step
+                            item=relational.table(self.db,key[1])
+                            apply_step(self,item,key[2],current,wanted)
                         elif key[0]=='chart':
                             from . import charts
                             require(charts.stored(self,key[1],key[2])==current,'HISTORY_CONFLICT','Undo chart changed',409)
@@ -4513,7 +4517,7 @@ class Workbook(CellReader):
                                 self.store.delete_formula(key)
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
-                          "changed_records":sum(key[0]=='table' for key in self.changes),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
+                          "changed_records":len({(key[1],key[2]) for key in self.changes if key[0] in ('table','table_step')}),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
                 if kind in ("edit", "undo", "redo"):
                     changed_attachments = sum(key[0] == "dh_attachment" for key in self.changes)
                     if changed_attachments:

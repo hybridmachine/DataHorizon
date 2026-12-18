@@ -196,6 +196,90 @@ class WorkbookModuleImportsTests(unittest.TestCase):
             finally:
                 book.close()
 
+    def test_sibling_module_executes_once_and_shares_state_across_bindings_in_one_round(self):
+        for order, importer_name, target_name in (
+            ("importer_first", "a_importer", "z_target"),
+            ("target_first", "z_importer", "a_target"),
+        ):
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as temp:
+                book = Workbook(Path(temp) / f"shared_{order}.dhwb", create=True)
+                try:
+                    mod_target = _save_module(
+                        book,
+                        "op-m-target",
+                        target_name,
+                        (
+                            "import sys\n"
+                            "seen = []\n"
+                            "sys._dh_target_inits = getattr(sys, '_dh_target_inits', 0) + 1\n"
+                            "def run(ctx, changes):\n"
+                            "    seen.append('target')\n"
+                            "    ctx.set('Sheet1!B1', ','.join(seen) + ':' + str(sys._dh_target_inits))\n"
+                        ),
+                    )
+                    mod_importer = _save_module(
+                        book,
+                        "op-m-importer",
+                        importer_name,
+                        (
+                            f"import sys, {target_name}\n"
+                            "def run(ctx, changes):\n"
+                            f"    {target_name}.seen.append('importer')\n"
+                            f"    ctx.set('Sheet1!C1', ','.join({target_name}.seen) + ':' + str(sys._dh_target_inits))\n"
+                        ),
+                    )
+                    b_ids = sorted(
+                        book.mutate({
+                            "action": "binding_save",
+                            "operation_id": op_id,
+                            "expected_state": book.state(),
+                            "fingerprint": fingerprint(book.db),
+                            "event": "cell_change",
+                            "scope": {"kind": "sheet", "sheet": "Sheet1"},
+                            "module": mod_target["module_id"],
+                            "function": "run",
+                            "required": True,
+                        })["binding_id"]
+                        for op_id in ("op-b1", "op-b2")
+                    )
+                    ordered_mods = (
+                        (mod_importer["module_id"], mod_target["module_id"])
+                        if order == "importer_first"
+                        else (mod_target["module_id"], mod_importer["module_id"])
+                    )
+                    for idx, (bid, mod_id) in enumerate(zip(b_ids, ordered_mods)):
+                        book.mutate({
+                            "action": "binding_save",
+                            "operation_id": f"op-b-assign-{idx}",
+                            "expected_state": book.state(),
+                            "fingerprint": fingerprint(book.db),
+                            "binding_id": bid,
+                            "event": "cell_change",
+                            "scope": {"kind": "sheet", "sheet": "Sheet1"},
+                            "module": mod_id,
+                            "function": "run",
+                            "required": True,
+                        })
+                    _approve_current(book)
+
+                    book.mutate({
+                        "action": "edit",
+                        "operation_id": "op-trigger",
+                        "expected_state": book.state(),
+                        "sheet": "Sheet1",
+                        "cells": [{"row": 1, "col": 1, "source": "42"}],
+                    })
+                    b1 = book.raw(book.sheet("Sheet1"), 1, 2)["source"]
+                    c1 = book.raw(book.sheet("Sheet1"), 1, 3)["source"]
+                    if order == "importer_first":
+                        self.assertEqual(c1, "importer:1")
+                        self.assertEqual(b1, "importer,target:1")
+                    else:
+                        self.assertEqual(b1, "target:1")
+                        self.assertEqual(c1, "target,importer:1")
+                finally:
+                    book.close()
+
 
 class PythonCtxSqlTests(unittest.TestCase):
     def test_macro_ctx_sql_query_dml_hooks_and_single_undo(self):

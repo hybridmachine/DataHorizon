@@ -560,6 +560,74 @@ class ManagedSqlParityTests(unittest.TestCase):
         self.assertEqual(self.d1(reopened), BUMPED_TOTAL)
         self.assertEqual(reopened.refresh()["state"], before)
 
+    def test_two_process_file_mode_cli_preview_and_apply(self):
+        # Create a standalone workbook (no workbook code/bindings needed for file-mode CLI).
+        path = self.temp / "file_mode_cli.dhwb"
+        book = self.client.open(path, create=True)
+        book.create_table("Items", [dict(name="code", type="text", required=True, unique=True),
+                                    dict(name="qty", type="integer", required=True)])
+        book.insert_records("Items", [dict(code="I1", qty=10), dict(code="I2", qty=20), dict(code="I3", qty=30)])
+        book.close()
+
+        env = {**os.environ, "PYTHONPATH": SERVICE_DIR + os.pathsep + os.environ.get("PYTHONPATH", "")}
+        env.pop("DATAHORIZON_TOKEN", None)
+
+        def run_file_cli(*arguments):
+            return subprocess.run([sys.executable, "-m", "datahorizon.cli", str(path), *arguments],
+                                  env=env, capture_output=True, text=True, timeout=60)
+
+        stmt1 = "UPDATE Items SET qty = qty + 5 WHERE code = 'I1'"
+        dry1 = run_file_cli("sql", "exec", "--dry-run", "--json", "--sql", stmt1)
+        self.assertEqual(dry1.returncode, 0, dry1.stderr)
+        preview1 = json.loads(dry1.stdout)
+        self.assertTrue(preview1["can_apply"])
+        self.assertEqual(preview1["summary"]["updated"], 1)
+
+        # Second independent CLI process applies the digest from process 1 on the untouched file.
+        apply1 = run_file_cli("sql", "exec", "--review-digest", preview1["review_digest"], "--json", "--sql", stmt1)
+        self.assertEqual(apply1.returncode, 0, apply1.stderr)
+        receipt1 = json.loads(apply1.stdout)
+        self.assertEqual(receipt1["outcome"], "committed")
+        self.assertEqual(receipt1["sql_summary"]["updated"], 1)
+        with closing(sqlite3.connect(path, timeout=5)) as db:
+            self.assertEqual(dict(db.execute('SELECT code, qty FROM "Items"')), {"I1": 15, "I2": 20, "I3": 30})
+
+        # Direct SQLite edit between process 1 (preview) and process 2 (apply) must invalidate the digest.
+        stmt2 = "UPDATE Items SET qty = qty + 7 WHERE code = 'I2'"
+        dry2 = run_file_cli("sql", "exec", "--dry-run", "--json", "--sql", stmt2)
+        self.assertEqual(dry2.returncode, 0, dry2.stderr)
+        digest2 = json.loads(dry2.stdout)["review_digest"]
+
+        with closing(sqlite3.connect(path, timeout=5)) as db:
+            db.execute("UPDATE \"Items\" SET qty = 99 WHERE code = 'I3'")
+            db.commit()
+
+        stale = run_file_cli("sql", "exec", "--review-digest", digest2, "--json", "--sql", stmt2)
+        self.assertEqual(stale.returncode, 4, (stale.returncode, stale.stdout, stale.stderr))
+        self.assertEqual(self.cli_error(stale)["code"], "STALE_REVIEW")
+        with closing(sqlite3.connect(path, timeout=5)) as db:
+            self.assertEqual(dict(db.execute('SELECT code, qty FROM "Items"')), {"I1": 15, "I2": 20, "I3": 99})
+
+        # Also verify WAL-mode uncheckpointed direct edits invalidate the digest across processes.
+        with closing(sqlite3.connect(path, timeout=5)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("UPDATE \"Items\" SET qty = 100 WHERE code = 'I3'")
+            db.commit()
+            # Keep a reader open so SQLite retains the -wal file across the preview/edit/apply cycle.
+            with closing(sqlite3.connect(path, timeout=5)) as holder:
+                holder.execute("BEGIN")
+                holder.execute('SELECT COUNT(*) FROM "Items"').fetchone()
+                dry3 = run_file_cli("sql", "exec", "--dry-run", "--json", "--sql", stmt2)
+                self.assertEqual(dry3.returncode, 0, dry3.stderr)
+                digest3 = json.loads(dry3.stdout)["review_digest"]
+                db.execute("UPDATE \"Items\" SET qty = 101 WHERE code = 'I3'")
+                db.commit()
+                stale_wal = run_file_cli("sql", "exec", "--review-digest", digest3, "--json", "--sql", stmt2)
+                self.assertEqual(stale_wal.returncode, 4, (stale_wal.returncode, stale_wal.stdout, stale_wal.stderr))
+                self.assertEqual(self.cli_error(stale_wal)["code"], "STALE_REVIEW")
+                holder.rollback()
+            db.execute("PRAGMA journal_mode=DELETE")
+
 
 if __name__ == "__main__":
     unittest.main()

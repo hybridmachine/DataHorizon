@@ -4,14 +4,14 @@ Date: December 17, 2026
 Branch: feat/managed-sql
 Host: macOS 26.6.2 (arm64, Apple Silicon), Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
 
-## 1. Focused Managed SQL & Programmable SQL Suites (74 tests, 0 failures)
+## 1. Focused Managed SQL & Programmable SQL Suites (78 tests, 0 failures)
 - `PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest tests/test_managed_sql_capture.py tests/test_managed_sql_engine.py tests/test_python_sql_and_imports.py tests/test_managed_sql_clients.py tests/test_managed_sql_stress.py tests/test_managed_sql_parity.py -v`
   - `test_managed_sql_capture.py`: 38 passed (snapshot oracle across INSERT, INSERT...SELECT, UPDATE, DELETE, CTE DML, ON CONFLICT DO UPDATE/DO NOTHING, INSERT/UPDATE OR REPLACE, bounded RETURNING, full authorizer/admission denial matrix, raw event/byte limits, SQLITE_INTERRUPT recovery, preview isolation, physical table rebuild capture reinstallation)
-  - `test_managed_sql_engine.py`: 3 passed (preview/execute/Undo/Redo/idempotent receipt, required handler rollback + direct SQLite no-replay, capabilities & OpenAPI schema)
-  - `test_python_sql_and_imports.py`: 4 passed (Add-On A `ctx.sql()` read+write+hooks+single Undo + atomic rollback; Add-On B sibling workbook module imports for macros & bindings, stdlib non-shadowing, fingerprint approval invalidation)
+  - `test_managed_sql_engine.py`: 5 passed (preview/execute/Undo/Redo/idempotent receipt, required handler rollback + direct SQLite no-replay, capabilities & OpenAPI schema, non-deterministic `datetime('now')` review rejection, multi-step UPSERT/macro UNIQUE swap Undo/Redo)
+  - `test_python_sql_and_imports.py`: 5 passed (Add-On A `ctx.sql()` read+write+hooks+single Undo + atomic rollback; Add-On B sibling workbook module imports for macros & bindings, single-execution shared module state in both binding orders, stdlib non-shadowing, fingerprint approval invalidation)
   - `test_managed_sql_clients.py`: 18 passed (SDK `sql_preview`/`sql_execute` payloads & errors, CLI `sql exec` parsing, `--dry-run`, `--param`/`--null-param`, `--file`, exit codes 0/1/2/3/4/5)
   - `test_managed_sql_stress.py`: 5 passed (multi-round binding `ctx.sql()` + sheet edits + single Undo, 17-round recursion rollback, authorizer/progress teardown after repeated errors, direct SQLite zero `main` capture triggers, reopen receipt & integrity)
-  - `test_managed_sql_parity.py`: 6 passed (real `LocalService(owner_channel=True)` 4-path parity across REST, SDK, CLI `sql exec`, and Python macro `ctx.sql()`, 50-row rule rollback parity, idempotent replay, stale state/review, saved-query & chart invalidation, direct SQLite no-replay)
+  - `test_managed_sql_parity.py`: 7 passed (real `LocalService(owner_channel=True)` 4-path parity across REST, SDK, CLI `sql exec`, and Python macro `ctx.sql()`, 50-row rule rollback parity, idempotent replay, stale state/review, saved-query & chart invalidation, direct SQLite no-replay, two-process file-mode CLI dry-run + apply with rollback/WAL direct-edit invalidation)
 
 ## 2. Non-Stdlib Import Guard
 - Verified 0 non-stdlib imports across all Python modules in `service/datahorizon/` (`NON_STDLIB: []`).
