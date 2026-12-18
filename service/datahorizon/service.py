@@ -440,6 +440,7 @@ def openapi():
     schemas["Receipt"]["properties"]["sql_summary"] = {"$ref":"#/components/schemas/SqlSummary"}
     schemas["Receipt"]["properties"]["returning"] = {"$ref":"#/components/schemas/SqlReturning"}
     actions["sql_execute"] = (["sql"], {
+        "sheet":sheet,
         "sql":{"type":"string","minLength":1,"maxLength":65536,"description":"Single parameterized DML statement (INSERT, UPDATE, DELETE, WITH...DML, UPSERT, optional bounded RETURNING) targeting registered native tables."},
         "parameters":{"type":"array","maxItems":64,"items":sql_param_decl,"default":[]},
         "values":{"type":"object","default":{}},

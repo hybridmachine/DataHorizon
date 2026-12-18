@@ -269,6 +269,10 @@ if(BUILD_TESTING)
     target_compile_definitions(validations_desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME validations_desktop COMMAND validations_desktop_tests -o validations-desktop-tests.txt,txt)
     set_tests_properties(validations_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-validations-desktop.ini" TIMEOUT 300)
+    add_executable(managed_sql_desktop_tests tests/test_managed_sql_desktop.cpp)
+    target_link_libraries(managed_sql_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    add_test(NAME managed_sql_desktop COMMAND managed_sql_desktop_tests -o managed-sql-desktop-tests.txt,txt)
+    set_tests_properties(managed_sql_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-managed-sql-desktop.ini" TIMEOUT 120)
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # Allow the same 25 minutes as the minimum Python job on hosted macOS.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
