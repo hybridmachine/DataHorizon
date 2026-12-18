@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-18T03:01:22.092591+00:00",
+  "host": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "python": "3.14.10",
+    "executable": "/opt/homebrew/opt/python@3.14/bin/python3.14",
+    "sqlite": "3.54.1"
+  },
+  "git_commit": "1c0416abe620f2345d0c5628ddd96bea75676236",
+  "driver_sha256": "931d07db9911ea7d9f89159699238188298c1aa8e8477e132b46ed547e81bbf2",
+  "transport": "real HTTP via LocalService; disk SQLite",
+  "verdict": "blocked",
+  "limitations": [
+    "Single host; OS filesystem caches uncontrolled; no cross-platform release claim"
+  ],
+  "blocker": "Localhost bind denied: [Errno 1] Operation not permitted",
+  "in_process_fallback": {
+    "transport": "Workbook only; no HTTP",
+    "verdict": "pass",
+    "dataset": {
+      "rows": 300000,
+      "file_size_bytes": 8970240,
+      "lookup_plan": [
+        [
+          3,
+          0,
+          39,
+          "SEARCH Records USING INDEX lookup_idx (lookup=?)"
+        ]
+      ],
+      "setup": "Registered engine schema/index, closed, direct SQLite bulk seed, reopened"
+    },
+    "small_updates": {
+      "verdict": "pass",
+      "samples_ms": [
+        4.23,
+        1.66,
+        1.517,
+        1.408,
+        1.25,
+        1.288,
+        1.264,
+        1.194,
+        1.35,
+        1.256,
+        1.379,
+        1.491,
+        2.132,
+        2.057,
+        1.388,
+        1.243,
+        1.214,
+        1.202,
+        1.202,
+        1.167
+      ],
+      "count": 20,
+      "p50_ms": 1.319,
+      "p95_ms": 2.132,
+      "max_ms": 4.23,
+      "percentile_method": "nearest rank (p95)",
+      "exact_values": true,
+      "single_undo_redo": true
+    },
+    "bulk_update": {
+      "verdict": "pass",
+      "duration_ms": 87.068,
+      "rows": 2500,
+      "scalar_fields": 10000,
+      "summary": {
+        "raw_events": 2500,
+        "charged_bytes": 375572,
+        "inserted": 0,
+        "updated": 2500,
+        "deleted": 0,
+        "net_rows": 2500,
+        "tables": [
+          {
+            "table_id": "39cf4951-750b-48ab-9492-bc28117fddeb",
+            "table_name": "Records",
+            "inserted": 0,
+            "updated": 2500,
+            "deleted": 0,
+            "net_rows": 2500
+          }
+        ]
+      },
+      "exact_values": true
+    },
+    "reviewed_batch": {
+      "verdict": "pass",
+      "rows": 1000,
+      "preview_ms": 29.755,
+      "execute_ms": 38.033,
+      "digest": "1b889563e322d466dba5e6ba851de4dafb34051b8c0b5506dfa57f59d3a9029f",
+      "repeated_digest_match": true,
+      "execute_digest_accepted": true,
+      "preview_rolled_back": true,
+      "exact_values": true
+    },
+    "cancellation": {
+      "verdict": "pass",
+      "latency_ms": 1.07,
+      "total_ms": 157.321,
+      "signal": "threading.Event after SQLite trace confirms DML entry; no HTTP",
+      "durable_receipt_verified": true,
+      "code": "CANCELLED",
+      "outcome": "rolled_back",
+      "target_ms": 3000,
+      "full_data_digest_unchanged": true,
+      "state_unchanged": true,
+      "same_handle_recovery": true,
+      "recovery_ms": 1.708
+    },
+    "final_verification": {
+      "verdict": "pass",
+      "exact_rows_checked": 300000,
+      "integrity_check": "ok",
+      "main_capture_objects": 0,
+      "file_size_bytes": 9011200
+    }
+  },
+  "service_memory": {
+    "verdict": "not_measured",
+    "peak_rss_mib": null,
+    "target_mib": 256
+  }
+}
