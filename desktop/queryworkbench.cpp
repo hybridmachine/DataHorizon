@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFont>
 #include <QFontDatabase>
 #include <QHeaderView>
@@ -75,7 +77,13 @@ public:
             QStringLiteral("LIKE"), QStringLiteral("GLOB"), QStringLiteral("EXISTS"),
             QStringLiteral("CAST"), QStringLiteral("COLLATE"), QStringLiteral("OVER"),
             QStringLiteral("PARTITION"), QStringLiteral("WINDOW"), QStringLiteral("FILTER"),
-            QStringLiteral("TRUE"), QStringLiteral("FALSE")
+            QStringLiteral("TRUE"), QStringLiteral("FALSE"),
+            // Managed SQL change (DML) keywords. REPLACE stays a function when
+            // followed by "(", which the function pass below re-formats.
+            QStringLiteral("INSERT"), QStringLiteral("INTO"), QStringLiteral("UPDATE"),
+            QStringLiteral("SET"), QStringLiteral("DELETE"), QStringLiteral("CONFLICT"),
+            QStringLiteral("DO"), QStringLiteral("NOTHING"), QStringLiteral("REPLACE"),
+            QStringLiteral("RETURNING"), QStringLiteral("EXCLUDED")
         };
         static const QStringList functions{
             QStringLiteral("COUNT"), QStringLiteral("SUM"), QStringLiteral("AVG"),
@@ -325,6 +333,23 @@ QWidget#queryWorkbench QPushButton#runQuery:disabled {
     border-color: #93C5FD;
     color: #FFFFFF;
 }
+QWidget#queryWorkbench QPushButton#runSqlChange {
+    background-color: #FFFFFF;
+    color: #9A3412;
+    border: 1px solid #FDBA74;
+    border-radius: 5px;
+    padding: 5px 14px;
+    font-weight: 600;
+}
+QWidget#queryWorkbench QPushButton#runSqlChange:hover {
+    background-color: #FFF7ED;
+    border-color: #F97316;
+}
+QWidget#queryWorkbench QPushButton#runSqlChange:disabled {
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+    color: #94A3B8;
+}
 QWidget#queryWorkbench QLabel#queryStatus {
     background-color: #FFFFFF;
     border: 1px solid #E2E8F0;
@@ -368,10 +393,13 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     auto *parameterButtons=new QHBoxLayout;parameterButtons->setSpacing(6);auto *add=new QPushButton(tr("Add parameter")),*remove=new QPushButton(tr("Remove parameter"));add->setObjectName("addQueryParameter");remove->setObjectName("removeQueryParameter");parameterButtons->addWidget(add);parameterButtons->addWidget(remove);form->addLayout(parameterButtons);connect(add,&QPushButton::clicked,this,[this]{addParameter();});connect(remove,&QPushButton::clicked,this,[this]{if(m_parameters->currentRow()>=0)m_parameters->removeRow(m_parameters->currentRow());});splitter->addWidget(editor);splitter->setStretchFactor(1,3);
     auto *actions=new QHBoxLayout;actions->setSpacing(6);
     m_run=new QPushButton(UiIcons::icon(QStringLiteral("run_macro")),tr("Run / Refresh"));m_run->setObjectName("runQuery");
+    m_runChange=new QPushButton(UiIcons::icon(QStringLiteral("edit")),tr("Run as Change…"));m_runChange->setObjectName("runSqlChange");
+    m_runChange->setToolTip(tr("Preview INSERT, UPDATE, DELETE or UPSERT in a rolled-back savepoint, review the affected rows, then apply as one undoable change (Ctrl+Shift+Return)."));
+    m_runChange->setAccessibleDescription(m_runChange->toolTip());
     m_cancel=new QPushButton(UiIcons::icon(QStringLiteral("stop")),tr("Cancel / Discard result"));m_cancel->setObjectName("cancelQuery");
     m_columns=new QPushButton(UiIcons::icon(QStringLiteral("panels")),tr("Displayed columns…"));m_columns->setObjectName("queryChooseColumns");
     m_copy=new QPushButton(UiIcons::icon(QStringLiteral("copy")),tr("Copy selected values"));m_copy->setObjectName("copyQueryValues");
-    for(auto *button:{m_run,m_cancel,m_columns,m_copy}){button->setIconSize(QSize(16,16));actions->addWidget(button);}layout->addLayout(actions);
+    for(auto *button:{m_run,m_runChange,m_cancel,m_columns,m_copy}){button->setIconSize(QSize(16,16));actions->addWidget(button);}layout->addLayout(actions);
     auto *exports=new QHBoxLayout;exports->setSpacing(6);
     m_export=new QPushButton(UiIcons::icon(QStringLiteral("export_file")),tr("Export complete result…"));m_export->setObjectName("exportQueryResult");m_export->setIconSize(QSize(15,15));exports->addWidget(m_export);
     auto *refresh=new QPushButton(UiIcons::icon(QStringLiteral("recalc")),tr("Refresh stored data"));refresh->setObjectName("refreshQuerySource");refresh->setIconSize(QSize(15,15));exports->addWidget(refresh);exports->addStretch();layout->addLayout(exports);connect(refresh,&QPushButton::clicked,this,&QueryWorkbench::refreshRequested);connect(m_export,&QPushButton::clicked,this,[this]{const auto target=RelationalExport::destination(this);if(!target.first.isEmpty())exportTo(target.first,target.second);});
@@ -379,6 +407,8 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     auto *paging=new QHBoxLayout;m_previous=new QPushButton(tr("Previous page"));m_previous->setObjectName("previousQueryPage");m_next=new QPushButton(tr("Next page"));m_next->setObjectName("nextQueryPage");paging->addWidget(m_previous);paging->addWidget(m_next);paging->addStretch();layout->addLayout(paging);m_status=new QLabel(tr("Run one read-only SELECT or CTE. Results are private, frozen and ephemeral."));m_status->setObjectName("queryStatus");m_status->setAccessibleName(tr("SQL execution and result status"));m_status->setWordWrap(true);m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(m_status);
     connect(m_run,&QPushButton::clicked,this,&QueryWorkbench::run);connect(m_cancel,&QPushButton::clicked,this,&QueryWorkbench::cancel);connect(m_columns,&QPushButton::clicked,this,&QueryWorkbench::chooseColumns);connect(m_copy,&QPushButton::clicked,this,&QueryWorkbench::copyValues);
     auto *runKey=new QShortcut(QKeySequence(Qt::CTRL|Qt::Key_Return),this);runKey->setContext(Qt::WidgetWithChildrenShortcut);connect(runKey,&QShortcut::activated,m_run,&QPushButton::click);
+    connect(m_runChange,&QPushButton::clicked,this,&QueryWorkbench::runChange);
+    auto *changeKey=new QShortcut(QKeySequence(Qt::CTRL|Qt::SHIFT|Qt::Key_Return),this);changeKey->setContext(Qt::WidgetWithChildrenShortcut);connect(changeKey,&QShortcut::activated,m_runChange,&QPushButton::click);
     connect(m_next,&QPushButton::clicked,this,[this]{if(m_page.value("next_offset").isDouble()){m_previousPages.append(m_page.value("offset").toInt());page(m_page.value("next_offset").toInt());}});connect(m_previous,&QPushButton::clicked,this,[this]{if(!m_previousPages.isEmpty())page(m_previousPages.takeLast());});
     connect(m_schema,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *node){
         if(node->parent())return;for(int i=0;i<m_schema->topLevelItemCount();++i){auto *other=m_schema->topLevelItem(i);if(other!=node){other->setExpanded(false);qDeleteAll(other->takeChildren());}}
@@ -386,12 +416,15 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     });
     connect(m_schema,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item){m_sql->insertPlainText(item->data(0,Qt::UserRole).toString());m_sql->setFocus();});
     connect(m_sql,&QPlainTextEdit::textChanged,this,&QueryWorkbench::draftChanged);connect(m_parameters,&QTableWidget::itemChanged,this,&QueryWorkbench::draftChanged);connect(m_parameters->model(),&QAbstractItemModel::rowsRemoved,this,&QueryWorkbench::draftChanged);connect(m_parameters->model(),&QAbstractItemModel::rowsInserted,this,&QueryWorkbench::draftChanged);
-    connect(m_client,&RestClient::configured,this,[this]{++m_generation;++m_pageGeneration;m_job.clear();m_running=false;m_startPending=false;m_result={};suspendView();m_info={};setLocked(true);});buttons();
+    connect(m_client,&RestClient::configured,this,[this]{++m_generation;++m_pageGeneration;m_job.clear();m_running=false;m_startPending=false;m_result={};m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();suspendView();m_info={};setLocked(true);});buttons();
 }
 QString QueryWorkbench::base()const{return "/v1/workbooks/"+m_info.value("id").toString()+"/queries/jobs";}
 void QueryWorkbench::bind(const QJsonObject &info){
-    if(m_info.value("id")!=info["id"]){++m_generation;m_job.clear();m_result={};m_running=false;m_startPending=false;m_catalog={};m_schema->clear();m_saved={};m_savedDigest.clear();suspendView();}
-    else if(m_info.value("state")!=info["state"]){m_result={};suspendView();m_status->setText(tr("Stored inputs changed. Rerun explicitly with reviewed parameter values."));}
+    if(m_info.value("id")!=info["id"]){++m_generation;m_job.clear();m_result={};m_running=false;m_startPending=false;m_catalog={};m_schema->clear();m_saved={};m_savedDigest.clear();m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();suspendView();}
+    else if(m_info.value("state")!=info["state"]){
+        // The refresh that follows a committed SQL change keeps its RETURNING rows and summary.
+        m_result={};if(m_changeState.isEmpty() || info["state"].toString()!=m_changeState){m_changeState.clear();suspendView();m_status->setText(tr("Stored inputs changed. Rerun explicitly with reviewed parameter values."));}
+    }
     m_info=info;m_source->setText(tr("Read-only SQL — %1").arg(QFileInfo(info["path"].toString()).fileName()));m_source->setToolTip(info["path"].toString());m_source->setAccessibleDescription(info["path"].toString());buttons();
 }
 void QueryWorkbench::setCatalog(const QJsonObject &catalog){
@@ -404,7 +437,7 @@ void QueryWorkbench::setLocked(bool locked){m_locked=locked;buttons();}
 void QueryWorkbench::draftChanged(){++m_editorRevision;m_result={};suspendView();if(!m_job.isEmpty())m_status->setText(tr("SQL or parameter declarations changed. Run explicitly to produce output for this draft."));}
 void QueryWorkbench::buttons(){
     m_run->setEnabled(!m_locked && !m_info.isEmpty() && !m_info.value("repair").toBool() && !m_running && !m_closing);m_cancel->setEnabled(!m_job.isEmpty() && !m_startPending);m_columns->setEnabled(!m_result.isEmpty() && !m_closing);m_copy->setEnabled(!m_page.isEmpty() && !m_closing);m_previous->setEnabled(!m_previousPages.isEmpty() && !m_closing);m_next->setEnabled(m_page.value("next_offset").isDouble() && !m_closing);
-    const bool writable=!m_locked && !m_info.isEmpty() && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();m_save->setEnabled(writable);m_saveAs->setEnabled(writable);m_delete->setEnabled(writable && !m_saved.isEmpty());m_export->setEnabled(!m_locked && !m_result.isEmpty() && !m_closing);m_savedName->setText(m_saved.isEmpty()?tr("Unsaved SQL"):m_saved.value("name").toString());
+    const bool writable=!m_locked && !m_info.isEmpty() && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();m_save->setEnabled(writable);m_saveAs->setEnabled(writable);m_delete->setEnabled(writable && !m_saved.isEmpty());m_export->setEnabled(!m_locked && !m_result.isEmpty() && !m_closing);if(m_runChange)m_runChange->setEnabled(canRunChange());m_savedName->setText(m_saved.isEmpty()?tr("Unsaved SQL"):m_saved.value("name").toString());
 }
 void QueryWorkbench::addParameter(const QJsonObject &parameter){
     if(m_parameters->rowCount()>=64)return;const int row=m_parameters->rowCount();m_parameters->insertRow(row);m_parameters->setItem(row,0,new QTableWidgetItem(parameter["name"].toString("parameter"+QString::number(row+1))));auto *type=new QComboBox;type->addItems({"text","integer","number","boolean","date","time","datetime"});type->setCurrentText(parameter["type"].toString("text"));type->setAccessibleName(tr("Parameter %1 type").arg(row+1));m_parameters->setCellWidget(row,1,type);auto *nullable=new QCheckBox;nullable->setChecked(parameter["nullable"].toBool());nullable->setAccessibleName(tr("Parameter %1 allows NULL").arg(row+1));m_parameters->setCellWidget(row,2,nullable);connect(type,&QComboBox::currentTextChanged,this,&QueryWorkbench::draftChanged);connect(nullable,&QCheckBox::toggled,this,&QueryWorkbench::draftChanged);
@@ -487,4 +520,138 @@ void QueryWorkbench::closeJob(std::function<void(QString)> completion){m_closing
 void QueryWorkbench::releaseForClose(){
     if(m_job.isEmpty()){m_running=false;m_closing=false;auto done=std::move(m_closeCompletion);buttons();if(done)done({});return;}
     const auto job=m_job;m_client->request(base()+"/"+job+"/release",{},[this,job](QJsonObject result,QString error){if(job!=m_job)return;if(error.isEmpty() || result["code"]=="JOB_NOT_FOUND"){m_job.clear();m_result={};suspendView();error.clear();}m_closing=false;auto done=std::move(m_closeCompletion);buttons();if(done)done(error);});
+}
+
+// ---- Managed SQL change: preview -> review -> sql_execute -> receipt ------
+// docs/design/managed-sql-plan.md §5.4. The preview never commits or runs hooks;
+// Apply submits the reviewed statement through the shared managed operation path.
+
+namespace {
+// NULL, empty text and an absent side (insert "before" / delete "after") stay visibly distinct.
+QTableWidgetItem *changeValueItem(const QJsonValue &value){
+    auto *item=new QTableWidgetItem;item->setFlags(item->flags()&~Qt::ItemIsEditable);
+    if(value.isUndefined()){item->setData(Qt::UserRole,QStringLiteral("absent"));return item;}
+    const bool null=value.isNull(),empty=value.isString() && value.toString().isEmpty();
+    if(null || empty){
+        item->setText(null?QStringLiteral("NULL"):QObject::tr("(empty text)"));
+        QFont font=item->font();font.setItalic(true);item->setFont(font);item->setForeground(QColor(0x64,0x74,0x8B));
+        item->setToolTip(null?QObject::tr("SQL NULL: no value"):QObject::tr("Empty text: a stored value, distinct from NULL"));
+        item->setData(Qt::UserRole,null?QStringLiteral("null"):QStringLiteral("empty"));return item;
+    }
+    item->setText(resultText(value));item->setToolTip(item->text());item->setData(Qt::UserRole,QStringLiteral("value"));return item;
+}
+// Explicit English plurals: untranslated %n would print a literal "row(s)".
+QString countText(int count,const QString &noun){return QStringLiteral("%1 %2%3").arg(count).arg(noun,count==1?QString():QStringLiteral("s"));}
+QTableWidgetItem *changeTextItem(const QString &text){auto *item=new QTableWidgetItem(text);item->setFlags(item->flags()&~Qt::ItemIsEditable);return item;}
+QString changeErrorText(const QJsonObject &body,const QString &fallback){
+    auto message=body.value("message").toString();if(message.isEmpty())message=fallback;
+    const auto code=body.value("code").toString();return code.isEmpty()?message:QStringLiteral("%1 (%2)").arg(message,code);
+}
+}
+
+bool QueryWorkbench::canRunChange()const{
+    return !m_locked && !m_info.isEmpty() && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool() && !m_running && !m_closing && !hasPendingChange() && !m_sql->toPlainText().trimmed().isEmpty();
+}
+QString QueryWorkbench::columnName(const QString &table,const QString &column)const{
+    for(const auto &entry:m_catalog.value("tables").toArray()){const auto t=entry.toObject();if(t["id"].toString()!=table)continue;for(const auto &c:t["columns"].toArray())if(c.toObject()["id"].toString()==column)return c.toObject()["name"].toString();}
+    return column;
+}
+void QueryWorkbench::runChange(){
+    if(!canRunChange())return;
+    const auto draft=definition();const auto parameters=draft["parameters"].toArray();
+    QJsonObject request{{"sql",draft["sql"]},{"parameters",parameters},{"values",QJsonObject{}},{"sample_limit",20}};
+    if(!parameters.isEmpty()){
+        // Same typed parameter prompt as Run / Refresh; values stay session drafts.
+        QJsonArray fields;for(const auto &parameter:parameters){const auto p=parameter.toObject();fields.append(QJsonObject{{"id",p["name"]},{"name",p["name"]},{"type",p["type"]},{"required",!p["nullable"].toBool()}});}
+        const auto info=m_info;const auto revision=m_editorRevision;bool reviewed=false;
+        RecordInputDialog editor(fields,m_values,this);editor.setObjectName("sqlChangeParameterValues");editor.setWindowTitle(tr("Review bound SQL change parameters"));
+        editor.explain(tr("Values are bound separately from SQL. Numbers use dot decimals, dates/times use ISO text, and NULL is explicit. A rolled-back preview of the affected rows follows; nothing is stored until you choose Apply Change."));
+        editor.applyRequested=[&editor,&reviewed]{reviewed=true;editor.accept();};editor.exec();
+        if(!reviewed)return;
+        m_values=editor.values();request["values"]=m_values;
+        if(info!=m_info || revision!=m_editorRevision || !canRunChange()){const auto message=tr("SQL or stored data changed while parameters were reviewed. Run as Change again.");m_status->setText(message);emit issue(message);return;}
+    }
+    previewChange(request);
+}
+void QueryWorkbench::previewChange(QJsonObject request){
+    if(!canRunChange())return;
+    const auto info=m_info;const auto revision=m_editorRevision;const auto generation=m_generation;request["expected_state"]=info["state"];
+    m_previewPending=true;m_result={};suspendView();m_status->setText(tr("Previewing SQL change in a rolled-back savepoint…"));emit busyRequested(true);
+    m_client->request("/v1/workbooks/"+info["id"].toString()+"/sql/preview",request,[this,info,revision,generation,request](QJsonObject result,QString error){
+        emit busyRequested(false);if(generation!=m_generation || info["id"]!=m_info.value("id"))return;m_previewPending=false;
+        auto fail=[this](const QString &message){m_status->setText(message);buttons();emit issue(message);};
+        if(!error.isEmpty()){fail(tr("SQL change preview failed: %1 Stored data is unchanged.").arg(changeErrorText(result,error)));return;}
+        if(!result["review_digest"].isString() || result["review_digest"].toString().isEmpty() || !result["summary"].isObject() || result["state"]!=info["state"]){fail(tr("Invalid SQL change preview response. Nothing was applied."));return;}
+        if(info["state"]!=m_info.value("state") || revision!=m_editorRevision){fail(tr("SQL or stored data changed during preview. Nothing was applied; run as change again."));return;}
+        m_status->setText(tr("Review the SQL change preview. Nothing is stored until Apply Change."));buttons();
+        if(!reviewChange(result)){m_status->setText(tr("SQL change cancelled. Stored data is unchanged; the SQL draft is retained."));buttons();return;}
+        if(info!=m_info || revision!=m_editorRevision || !canRunChange()){fail(tr("SQL, stored data or workbook access changed during review. Nothing was applied; run as change again."));return;}
+        const QJsonObject operation{{"action","sql_execute"},{"sql",request["sql"]},{"parameters",request["parameters"]},{"values",request["values"]},{"review_digest",result["review_digest"]},{"workbook",info["id"]},{"expected_state",info["state"]}};
+        m_awaitingChange=true;buttons();m_status->setText(tr("Applying the reviewed SQL change. Required Python rules and event bindings run now…"));
+        emit submitRequested(operation);
+    });
+}
+bool QueryWorkbench::reviewChange(const QJsonObject &preview){
+    const auto summary=preview["summary"].toObject();const auto tables=summary["tables"].toArray();const auto samples=preview["samples"].toArray();const bool canApply=preview["can_apply"].toBool();
+    QDialog review(this);review.setObjectName("sqlChangeReview");review.setWindowTitle(tr("Review SQL Change"));review.resize(860,580);auto *layout=new QVBoxLayout(&review);
+    auto *headline=new QLabel(tr("%1 will change: %2 inserted, %3 updated, %4 deleted.").arg(countText(summary["net_rows"].toInt(),tr("net row"))).arg(summary["inserted"].toInt()).arg(summary["updated"].toInt()).arg(summary["deleted"].toInt()));
+    headline->setObjectName("sqlChangeHeadline");QFont strong=headline->font();strong.setBold(true);headline->setFont(strong);layout->addWidget(headline);
+    QStringList notes{tr("Preview ran in a rolled-back savepoint; nothing was stored. Required Python rules and event bindings did not run and will run on Apply, so they may still reject or adjust this change.")};
+    for(const auto &line:preview["report"].toArray())if(line.isString() && !line.toString().isEmpty())notes.append(line.toString());
+    if(!canApply)notes.append(tr("Apply is blocked for this statement. Review the report above."));
+    auto *notice=new QLabel(notes.join('\n'));notice->setObjectName("sqlChangePreviewNotice");notice->setWordWrap(true);notice->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    notice->setStyleSheet(QStringLiteral("QLabel{background-color:#FFFBEB;color:#78350F;border:1px solid #FCD34D;border-radius:6px;padding:6px 10px;}"));layout->addWidget(notice);
+    auto *perTable=new QTableWidget(int(tables.size()),5);perTable->setObjectName("sqlChangeSummary");perTable->setAccessibleName(tr("Rows changed per table"));perTable->setHorizontalHeaderLabels({tr("Table"),tr("Inserted"),tr("Updated"),tr("Deleted"),tr("Net rows")});perTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);perTable->verticalHeader()->hide();perTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    for(int row=0;row<tables.size();++row){
+        const auto t=tables[row].toObject();perTable->setItem(row,0,changeTextItem(t["table_name"].toString(t["table_id"].toString())));
+        int col=1;for(const char *key:{"inserted","updated","deleted","net_rows"}){auto *count=changeTextItem(QString::number(t[QLatin1String(key)].toInt()));count->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);perTable->setItem(row,col++,count);}
+    }
+    perTable->setMaximumHeight(qMin(200,40+28*int(tables.size())));layout->addWidget(perTable);
+    // One row per changed column: an update lists only differing columns; insert/delete list the whole row.
+    auto *diff=new QTableWidget(0,6);diff->setObjectName("sqlChangeSamples");diff->setAccessibleName(tr("Sample rows before and after the change"));diff->setHorizontalHeaderLabels({tr("Table"),tr("Row"),tr("Change"),tr("Column"),tr("Before"),tr("After")});diff->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);diff->verticalHeader()->hide();diff->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    constexpr int maxDiffRows=2000;
+    for(const auto &entry:samples){
+        const auto sample=entry.toObject();const auto table=sample["table_id"].toString();const auto op=sample["op"].toString();const auto before=sample["before"].toObject(),after=sample["after"].toObject();
+        QStringList keys;for(const auto &t:m_catalog.value("tables").toArray())if(t.toObject()["id"].toString()==table)for(const auto &c:t.toObject()["columns"].toArray())keys.append(c.toObject()["id"].toString());
+        for(const auto &key:before.keys()+after.keys())if(!keys.contains(key))keys.append(key);
+        const QString change=op=="insert"?tr("Insert"):op=="delete"?tr("Delete"):op=="update"?tr("Update"):op;
+        for(const auto &key:keys){
+            if(diff->rowCount()>=maxDiffRows)break;
+            if(!before.contains(key) && !after.contains(key))continue;
+            if(op=="update" && before.value(key)==after.value(key))continue;
+            const int row=diff->rowCount();diff->insertRow(row);
+            diff->setItem(row,0,changeTextItem(sample["table_name"].toString(table)));diff->setItem(row,1,changeTextItem(sample["row_id"].isString()?sample["row_id"].toString():resultText(sample["row_id"])));diff->setItem(row,2,changeTextItem(change));diff->setItem(row,3,changeTextItem(columnName(table,key)));
+            diff->setItem(row,4,changeValueItem(before.contains(key)?before.value(key):QJsonValue(QJsonValue::Undefined)));diff->setItem(row,5,changeValueItem(after.contains(key)?after.value(key):QJsonValue(QJsonValue::Undefined)));
+        }
+    }
+    auto *sampleNote=new QLabel(samples.isEmpty()?tr("No sample rows: the statement changes no stored rows."):tr("Showing %1. NULL and (empty text) appear in italics; they are different stored values.").arg(countText(int(samples.size()),tr("sample row"))));sampleNote->setObjectName("sqlChangeSampleNote");sampleNote->setWordWrap(true);layout->addWidget(sampleNote);layout->addWidget(diff,1);
+    auto *buttons=new QDialogButtonBox;auto *apply=buttons->addButton(tr("Apply Change"),QDialogButtonBox::AcceptRole);apply->setObjectName("applySqlChange");apply->setEnabled(canApply);apply->setAutoDefault(false);
+    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel);cancel->setObjectName("cancelSqlChange");cancel->setAutoDefault(true);cancel->setDefault(true);layout->addWidget(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,&review,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&review,&QDialog::reject);cancel->setFocus();
+    const int outcome=m_changeReviewHandler?m_changeReviewHandler(review):review.exec();
+    return outcome==QDialog::Accepted && canApply;
+}
+void QueryWorkbench::showReturning(const QJsonObject &returning){
+    const auto columns=returning["columns"].toArray(),rows=returning["rows"].toArray();if(columns.isEmpty() || columns.size()>256)return;
+    const int count=int(qMin<qsizetype>(rows.size(),1000));m_grid->clear();m_grid->setColumnCount(int(columns.size()));m_grid->setRowCount(count);
+    QStringList labels;for(const auto &column:columns)labels.append(column.isObject()?column.toObject()["name"].toString():column.toString());m_grid->setHorizontalHeaderLabels(labels);
+    for(int r=0;r<count;++r){
+        const auto row=rows[r];const auto values=row.isObject()?row.toObject()["values"].toArray():row.toArray();
+        for(int c=0;c<columns.size();++c){auto *cell=changeValueItem(c<values.size()?values[c]:QJsonValue(QJsonValue::Undefined));if(cell->toolTip().isEmpty())cell->setToolTip(tr("RETURNING row %1 of the applied SQL change").arg(r+1));m_grid->setItem(r,c,cell);}
+    }
+}
+bool QueryWorkbench::changeReceipt(const QJsonObject &receipt){
+    if(m_changeOperation.isEmpty() || receipt["operation_id"].toString()!=m_changeOperation)return false;
+    const auto outcome=receipt["outcome"].toString();
+    if(outcome=="committed"){
+        m_changeOperation.clear();m_changeState=receipt["state"].toString();m_result={};suspendView();
+        const auto summary=receipt["sql_summary"].toObject();
+        auto text=tr("SQL change applied: %1 (%2 inserted, %3 updated, %4 deleted). Undo reverses it as one step.").arg(countText(summary["net_rows"].toInt(),tr("net row"))).arg(summary["inserted"].toInt()).arg(summary["updated"].toInt()).arg(summary["deleted"].toInt());
+        if(receipt["returning"].isObject()){const auto returning=receipt["returning"].toObject();showReturning(returning);text+=' '+tr("%1 shown below.").arg(countText(m_grid->rowCount(),tr("RETURNING row")));if(returning["truncated"].toBool())text+=' '+tr("RETURNING output was truncated.");}
+        m_status->setText(text);buttons();emit refreshRequested();
+    }else if(outcome=="rolled_back" || outcome=="rejected"){
+        m_changeOperation.clear();const auto message=(outcome=="rejected"?tr("SQL change rejected: %1"):tr("SQL change rolled back: %1")).arg(changeErrorText(receipt,tr("No reason was reported.")));
+        m_status->setText(message+' '+tr("Stored data is unchanged; the SQL draft is retained."));buttons();emit issue(message);
+    }else m_status->setText(tr("SQL change outcome unknown. Reconcile operation %1 before another change; the SQL draft is retained.").arg(m_changeOperation));
+    buttons();return true;
 }
