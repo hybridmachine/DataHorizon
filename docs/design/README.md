@@ -66,6 +66,7 @@ applications, and AI agents through REST.
 | [Python workspace design](python-workspace-design.md) | Approved design for the desktop workspace, names, owner-channel approval and event bindings, with as-built rulings |
 | [Python workspace guide](python-workspace-guide.md) | Supplies example, workspace window, picking, names, Review & approve, running, rules, SDK/CLI equivalents and known limits |
 | [Structured tables and query workbench plan](relational-workbench-plan.md) | Implemented bounded first M8 batch: native tables, managed record edits, relationships, read-only SQL, saved views and verification evidence |
+| [Managed SQL mutations & programmable SQL plan](managed-sql-plan.md) | Implemented M8 managed SQL DML (`sql_execute`, `/sql/preview`, stdlib TEMP trigger capture, bounded `RETURNING`), `ctx.sql()` in Python macros/hooks, workbook inter-module Python imports, Qt Query Workbench change mode, and [300k-record qualification evidence](evidence/managed-sql-qualification.json) |
 | [Table and query wireframes](relational-workbench-wireframes.md) | Qt object browser, table/schema review, record editing, relationships and query/result interactions |
 | [Relational manual acceptance](relational-workbench-manual.md) | Installed Customers/Orders fixture, required Python rule, independent edits, repair and pending physical GUI/VoiceOver steps |
 | [Preview qualification increments](preview-qualification-next-ten.md) | Authorized next ten tasks; revised macOS scope and per-task delivery evidence |

@@ -5226,7 +5226,7 @@ void MainWindow::refresh(const QString &selectSheet) {
 QString MainWindow::submit(QJsonObject operation) {
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return {};
     const auto action=operation["action"].toString();
-    if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action=="undo" || action=="redo")) {
+    if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action=="sql_execute" || action=="undo" || action=="redo")) {
         issue(tr("Return to sheets before applying a sheet operation."));return {};
     }
     if (action == "undo" || action == "redo") {

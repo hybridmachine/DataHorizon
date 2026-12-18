@@ -442,7 +442,7 @@ class ServiceTests(unittest.TestCase):
                           "hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_resolve","comment_delete","rich_text_set","rich_text_clear",
                           "validation_set","validation_delete",
                           "conditional_format_set","conditional_format_delete","conditional_format_reorder",
-                          "fixed_array_set","fixed_array_delete")
+                          "fixed_array_set","fixed_array_delete","sql_execute")
                 # Approved code examples execute in test_automation_clients;
                 # this service deliberately has no operator code activation.
                 # Name examples execute in test_names_clients (delete needs a live name id).
@@ -468,6 +468,10 @@ class ServiceTests(unittest.TestCase):
                             book.create_table('RelationParents',[dict(name='Key',required=True,unique=True)]);book.create_table('RelationChildren',[dict(name='Key')]);request['expected_state']=book.state
                         if action=='query_save':
                             review=book.preview_query(request['name'],request['sql']);request.update(review['source_request'],review_digest=review['review_digest'])
+                        if action=='sql_execute':
+                            book.create_table('Orders',[dict(name='status',type='text',required=True),dict(name='total',type='number',required=True)])
+                            book.insert_records('Orders',[dict(status='open',total=150.0)])
+                            request['expected_state']=book.state
                         if action=="list_edit":request["record_ids"]=[item["id"] for item in book.records("Records")["records"]]
                         if action=="move": request["cut_state"]=book.state
                         if action=='table_promote':

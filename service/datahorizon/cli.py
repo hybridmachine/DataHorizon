@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import unicodedata
@@ -345,6 +346,165 @@ def _parse_hide_span(text, is_col):
     return start0, end0
 
 
+# Managed `sql exec` exit codes (docs/design/managed-sql-plan.md §5.3). Other
+# commands keep the historical 0/1 contract.
+SQL_EXIT_OK, SQL_EXIT_ERROR, SQL_EXIT_REJECTED, SQL_EXIT_ROLLED_BACK, SQL_EXIT_STALE, SQL_EXIT_UNKNOWN = 0, 1, 2, 3, 4, 5
+SQL_PARAMETER_TYPES = ("text", "integer", "number", "boolean", "date", "time", "datetime")
+SQL_PARAMETER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
+SQL_INTEGER = re.compile(r"[+-]?[0-9]+\Z")
+MAX_SQL_BYTES = 1024 * 1024
+
+
+class SqlInputError(ValueError):
+    """Invalid `sql exec` input detected before any request was sent."""
+
+
+def _sql_parameter_head(text, option):
+    name, sep, kind = text.partition(":")
+    kind = kind if sep else "text"
+    if not SQL_PARAMETER_NAME.match(name):
+        raise SqlInputError(f"{option} {text!r}: parameter names use ASCII letters, digits and underscores, start with a letter, and omit the leading colon")
+    if kind not in SQL_PARAMETER_TYPES:
+        raise SqlInputError(f"{option} {text!r}: type must be one of {', '.join(SQL_PARAMETER_TYPES)}")
+    return name, kind
+
+
+def sql_parameter_value(name, kind, raw):
+    """Convert one --param VALUE to its typed JSON value; dates/times stay ISO text for the service to validate."""
+    if kind == "integer":
+        if not SQL_INTEGER.match(raw.strip()):
+            raise SqlInputError(f"--param {name}: integer value {raw!r} is not a whole number")
+        return int(raw)
+    if kind == "number":
+        try:
+            number = float(raw)
+        except ValueError:
+            number = math.nan
+        if not math.isfinite(number) or "_" in raw:
+            raise SqlInputError(f"--param {name}: number value {raw!r} must be a finite dot-decimal number")
+        return number
+    if kind == "boolean":
+        lowered = raw.strip().lower()
+        if lowered not in ("true", "false"):
+            raise SqlInputError(f"--param {name}: boolean value must be true or false")
+        return lowered == "true"
+    if kind in ("date", "time", "datetime") and not raw:
+        raise SqlInputError(f"--param {name}: {kind} value must be ISO text; use --null-param {name}:{kind} for NULL")
+    return raw
+
+
+def sql_parameters(params, null_params):
+    """Parse repeatable --param NAME[:TYPE]=VALUE and --null-param NAME[:TYPE] into declarations and values."""
+    declarations, values = [], {}
+    for text in params:
+        head, sep, raw = text.partition("=")
+        if not sep:
+            raise SqlInputError(f"--param {text!r}: expected NAME[:TYPE]=VALUE")
+        name, kind = _sql_parameter_head(head, "--param")
+        if name in values:
+            raise SqlInputError(f"Parameter {name!r} is declared more than once")
+        declarations.append({"name": name, "type": kind, "nullable": False})
+        values[name] = sql_parameter_value(name, kind, raw)
+    for text in null_params:
+        if "=" in text:
+            raise SqlInputError(f"--null-param {text!r}: expected NAME[:TYPE] without a value")
+        name, kind = _sql_parameter_head(text, "--null-param")
+        if name in values:
+            raise SqlInputError(f"Parameter {name!r} is declared more than once")
+        declarations.append({"name": name, "type": kind, "nullable": True})
+        values[name] = None
+    if len(declarations) > 64:
+        raise SqlInputError("At most 64 named parameters")
+    return declarations, values
+
+
+def sql_statement(args):
+    if args.sql_file is not None:
+        try:
+            with open(Path(args.sql_file).expanduser(), "rb") as source:
+                data = source.read(MAX_SQL_BYTES + 1)
+        except OSError as error:
+            raise SqlInputError(f"--file {args.sql_file}: {error.strerror or error}") from error
+        try:
+            sql = data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise SqlInputError(f"--file {args.sql_file}: SQL must be UTF-8 text") from error
+    else:
+        sql = args.sql
+        data = sql.encode("utf-8", "surrogatepass")
+    if len(data) > MAX_SQL_BYTES:
+        raise SqlInputError("SQL exceeds 1 MiB")
+    if not sql.strip():
+        raise SqlInputError("SQL is empty")
+    return sql
+
+
+def sql_exit_code(error):
+    """Map a failed `sql exec` to its documented outcome code."""
+    if isinstance(error, SqlInputError):
+        return SQL_EXIT_REJECTED
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        return SQL_EXIT_ERROR
+    code = body.get("code") if isinstance(body.get("code"), str) else ""
+    if body.get("outcome") == "unknown" or code == "OUTCOME_UNKNOWN":
+        return SQL_EXIT_UNKNOWN
+    if code.startswith("STALE") or code == "CONFLICT":
+        return SQL_EXIT_STALE
+    if body.get("outcome") == "rolled_back":
+        return SQL_EXIT_ROLLED_BACK
+    if isinstance(error, APIError) or body.get("outcome") == "rejected":
+        return SQL_EXIT_REJECTED
+    return SQL_EXIT_ERROR
+
+
+def _sql_table_lines(summary):
+    lines = []
+    for table in summary.get("tables") or []:
+        lines.append(terminal_text(
+            f"  {table.get('table_name', table.get('table_id', '?'))}: "
+            f"{table.get('inserted', 0)} inserted, {table.get('updated', 0)} updated, "
+            f"{table.get('deleted', 0)} deleted ({plural(table.get('net_rows', 0), 'net row')})"))
+    return lines
+
+
+def _sql_returning_lines(returning):
+    if not isinstance(returning, dict):
+        return []
+    columns = [str(column.get("name", column)) if isinstance(column, dict) else str(column) for column in returning.get("columns") or []]
+    rows = returning.get("rows") or []
+    lines = [terminal_text(f"RETURNING {plural(len(rows), 'row')}" + (" (truncated)" if returning.get("truncated") else "") + ":")]
+    # terminal_text escapes tabs, so columns use a visible separator. Strings are
+    # JSON-quoted so an empty string stays distinct from SQL NULL.
+    if columns:
+        lines.append("  " + " | ".join(terminal_text(column) for column in columns))
+    for row in rows:
+        values = row.get("values", row) if isinstance(row, dict) else row
+        lines.append("  " + " | ".join("NULL" if value is None else terminal_text(json.dumps(value, ensure_ascii=False, allow_nan=False)) for value in values))
+    return lines
+
+
+def sql_text(result, dry_run):
+    """Human-readable `sql exec` summary; --json prints the complete response instead."""
+    summary = (result.get("summary") if dry_run else result.get("sql_summary")) or {}
+    net = summary.get("net_rows", 0)
+    if dry_run:
+        head = ("Preview only (rolled back): " + plural(net, "net row") + " would change. "
+                + ("Apply is allowed." if result.get("can_apply") else "Apply is blocked; review the report."))
+    else:
+        head = f"SQL change {result.get('outcome', 'committed')}: {plural(net, 'net row')} (operation {result.get('operation_id')})"
+    lines = [terminal_text(head)]
+    if summary:
+        lines.append(terminal_text(f"{summary.get('inserted', 0)} inserted, {summary.get('updated', 0)} updated, {summary.get('deleted', 0)} deleted"))
+    lines.extend(_sql_table_lines(summary))
+    lines.extend(_sql_returning_lines(result.get("returning")))
+    for note in result.get("report") or []:
+        lines.append(terminal_text(str(note)))
+    if dry_run and result.get("review_digest"):
+        lines.append(terminal_text(f"review_digest: {result['review_digest']}"))
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", help="Attach to an existing localhost REST service at this base URL instead of starting one; reads the bearer token from the DATAHORIZON_TOKEN environment variable")
@@ -586,6 +746,21 @@ def main():
     query.add_argument('--export',choices=['csv','xlsx','ods'],help='run: export the completed result in this format')
     query.add_argument('--output',help='run --export: write the exported file to this path instead of printing it as JSON')
     query.add_argument('--overwrite',action='store_true',help='Replace an existing --output file')
+    sql_cmd=commands.add_parser('sql',help='Managed SQL changes (INSERT/UPDATE/DELETE/UPSERT/RETURNING) on registered tables; Python rules and bindings run on apply')
+    sql_actions=sql_cmd.add_subparsers(dest='sql_action',required=True)
+    sql_exec=sql_actions.add_parser('exec',help='Preview (--dry-run) or apply one managed SQL statement as an atomic, undoable operation',
+        description='Exit codes: 0 committed or dry-run allowed, 1 client/service error, 2 invalid input or rejected (including a dry-run whose Apply is blocked), 3 rolled back by a rule/constraint/hook, 4 stale state or review digest, 5 unknown outcome (inspect --operation-id with the outcome command).')
+    sql_source=sql_exec.add_mutually_exclusive_group(required=True)
+    sql_source.add_argument('--sql',help='One SQL statement using :name parameters')
+    sql_source.add_argument('--file',dest='sql_file',metavar='PATH',help='Read one UTF-8 SQL statement from PATH')
+    sql_exec.add_argument('--param',action='append',default=[],metavar='NAME[:TYPE]=VALUE',help='Bind :NAME (repeatable). TYPE is text (default), integer, number, boolean, date, time or datetime')
+    sql_exec.add_argument('--null-param',action='append',default=[],metavar='NAME[:TYPE]',help='Bind :NAME to SQL NULL as a nullable parameter (repeatable)')
+    sql_exec.add_argument('--dry-run',action='store_true',help='Preview inside a rolled-back savepoint; never commits and never runs Python rules or bindings')
+    sql_exec.add_argument('--sample-limit',type=int,default=20,help='--dry-run: maximum before/after sample rows (default 20, at most 100)')
+    sql_exec.add_argument('--operation-id',help='Caller-chosen operation ID, for checking the outcome after an interrupted call (generated when omitted)')
+    sql_exec.add_argument('--review-digest',help='review_digest from a --dry-run; apply fails as stale if the statement or stored state changed')
+    sql_exec.add_argument('--label',help='Custom Undo label')
+    sql_exec.add_argument('--json',action='store_true',help='Print the complete preview or receipt JSON instead of a summary')
     view=commands.add_parser('view',help='Native saved definitions; opening does not execute SQL')
     view.add_argument('view_action',choices=['list','read','preview','save','rename','delete'],help='list saved queries; read one; preview or save a definition from stdin JSON; rename; delete')
     view.add_argument('name',nargs='?',help='Saved query name (all actions except list)')
@@ -697,12 +872,21 @@ def main():
     releasing = False
     result = None
     published = report_error = None
+    sql_exit = SQL_EXIT_OK
     try:
         if args.approve_code and (args.url or args.command=="direct-sql"):raise ValueError("--approve-code configures an owned managed service; configure remote service approval at its operator startup")
         if args.command=='cancel-operation' and (not args.url or not args.handle):raise ValueError('cancel-operation requires --url and --handle for the existing service execution')
         if args.command == "operation-status" and args.handle and not args.url:
             raise ValueError("operation-status with --handle requires --url for the existing service execution")
         if args.command=='query' and ((args.output and not args.export) or (args.export and args.query_action!='run')):raise ValueError('Query file output requires query run --export FORMAT')
+        if args.command=='sql':
+            # Validate locally so invalid input never starts a service or sends a request.
+            if args.dry_run and (args.operation_id is not None or args.review_digest is not None or args.label is not None):
+                raise SqlInputError('--dry-run never commits; --operation-id, --review-digest and --label apply only without --dry-run')
+            if not args.dry_run and args.sample_limit!=20:raise SqlInputError('--sample-limit applies only with --dry-run')
+            if not 0<=args.sample_limit<=100:raise SqlInputError('--sample-limit must be between 0 and 100')
+            sql_source_text=sql_statement(args)
+            sql_declarations,sql_values=sql_parameters(args.param,args.null_param)
         if args.command in ("read", "set"):
             row, col = coordinates(args.address)
         if args.command == "merge":
@@ -1189,6 +1373,13 @@ def main():
                         result=book.set_presentation(pres,args.sheet)
                     elif args.command=='macro':result=book.run_macro(args.module,args.name,fingerprint=args.fingerprint,arguments=json.load(sys.stdin),operation_id=args.operation_id)
                     elif args.command=='tables':result=book.tables()
+                    elif args.command=='sql':
+                        if args.dry_run:
+                            result=book.sql_preview(sql_source_text,parameters=sql_declarations,values=sql_values,sample_limit=args.sample_limit)
+                            if result.get('can_apply') is not True:sql_exit=SQL_EXIT_REJECTED
+                        else:
+                            result=book.sql_execute(sql_source_text,parameters=sql_declarations,values=sql_values,review_digest=args.review_digest,operation_id=args.operation_id,label=args.label)
+                        output=json.dumps(result,allow_nan=False) if args.json else sql_text(result,args.dry_run)
                     elif args.command=='query':
                         import time
                         if args.query_action=='run':
@@ -1335,10 +1526,11 @@ def main():
                         result = book.operation_status(args.operation_id)
                     else:
                         result = book.outcome(args.operation_id)
-                    if args.command not in ('import-spreadsheet','export-spreadsheet'):output=json.dumps(result, allow_nan=False)
+                    if args.command not in ('import-spreadsheet','export-spreadsheet','sql'):output=json.dumps(result, allow_nan=False)
                     releasing=True
         releasing=False
         emit_result(output,result,args.command,published=published,report_error=report_error)
+        if sql_exit:sys.exit(sql_exit)
     except (APIError, OSError, HTTPException, ValueError, TypeError, KeyError, RuntimeError, FormulaError, sqlite3.Error) as error:
         if releasing:
             # Cleanup cannot replace a completed command's result or invite a
@@ -1349,8 +1541,9 @@ def main():
             if published is not None:
                 diagnostic["receipt"] = published
             emit_result(output,result,args.command,cleanup=diagnostic,published=published,report_error=report_error)
+            if sql_exit:sys.exit(sql_exit)
             return
-        code = "INVALID_ADDRESS" if isinstance(error, FormulaError) else "READ_ONLY" if getattr(error,"sqlite_errorcode",None)==sqlite3.SQLITE_READONLY else "CLIENT_ERROR"
+        code = "INVALID_ADDRESS" if isinstance(error, FormulaError) else "INVALID_ARGUMENT" if isinstance(error, SqlInputError) else "READ_ONLY" if getattr(error,"sqlite_errorcode",None)==sqlite3.SQLITE_READONLY else "CLIENT_ERROR"
         fallback = {"code": code, "message": str(error), "outcome": "rejected"}
         body=dict(getattr(error, "body", fallback))
         if isinstance(error, PublishedFileCleanupError) and args.command == "import-spreadsheet":
@@ -1363,7 +1556,7 @@ def main():
                         outcome="committed", path=published["path"], receipt=published, cause=body)
         if getattr(error,"cleanup_errors",None): body["cleanup_errors"]=error.cleanup_errors
         print(json_text(body), file=sys.stderr)
-        sys.exit(1)
+        sys.exit(sql_exit_code(error) if args.command=='sql' else 1)
 
 
 if __name__ == "__main__":

@@ -523,7 +523,7 @@ class StagedEdit:
         book = self.book
         with sql_deadline(self.db, book.deadline, cancel_event=book.cancel_event):
             for key, pair in book.changes.items():
-                if key[0] in ("table", "chart", "dh_object", "dh_relational", "dh_attachment"):
+                if key[0] in ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment"):
                     continue
                 book.check_operation()
                 old, new = self.stage_pair(key)

@@ -44,7 +44,37 @@ snapshots. Complete bounded query spools preserve label order, duplicate labels
 and exact large-integer tags. Saved definitions retain stable IDs, declarations,
 explicit defaults, dependencies and result shape. Opening a definition does not
 run it. Saved views are named definitions/results, not SQLite CREATE VIEW objects
-or editable/materialized tables. SQL mutations remain unavailable.
+or editable/materialized tables.
+
+### Managed SQL mutations
+
+Single parameterized DML statements (`INSERT`, `INSERT…SELECT`, `UPDATE`,
+`DELETE`, `WITH` CTEs, `ON CONFLICT DO UPDATE` / `DO NOTHING`,
+`INSERT OR REPLACE` / `UPDATE OR REPLACE`, and bounded `RETURNING`) execute
+against registered native tables through `POST /v1/workbooks/{workbook}/operations`
+(`action: "sql_execute"`) and preview inside a rolled-back savepoint via
+`POST /v1/workbooks/{workbook}/sql/preview` (which returns a `review_digest`
+without running hooks). Change capture uses connection-local stdlib SQLite
+TEMP AFTER triggers (zero APSW dependency, zero native format bump past v17,
+zero `main` schema triggers), preserving exact SQLite storage classes and
+enforcing hard in-trigger raw limits (10,000 raw events / 4 MiB charged
+payload) alongside the shared record-change accumulator's semantic validation
+(including canonical ISO `date`/`time`/`datetime` checks), 10,000-field /
+8-MiB history budgets, `on_table_change` and workbook `table_change` bindings,
+session Undo/Redo, durable idempotent receipts, and saved-query / chart /
+calculation invalidation. Bounded `RETURNING` is capped at 1,000 rows / 1 MiB /
+256 columns and is strictly a result projection, never a capture mechanism.
+
+Excluded statements reject cleanly with `SQL_DENIED` or `INVALID_SQL`: DDL,
+writes to sparse sheet `cells` or internal `dh_*`/`sqlite_*` tables, direct
+`_dh_row_id`/`rowid`/`_rowid_`/`oid` writes and positional `INSERT` without an
+explicit column list, multi-statement scripts, transaction/savepoint control,
+`PRAGMA`, `ATTACH`, `OR ROLLBACK` / `ON CONFLICT ROLLBACK`, user triggers,
+cascading FKs beyond native `RESTRICT`, non-allowlisted SQL functions, and
+non-`:name` placeholders. Direct SQLite access remains callback-free and never
+replays skipped handlers on refresh or reopen. See
+[the managed SQL plan](managed-sql-plan.md) and
+[300k-record qualification evidence](evidence/managed-sql-qualification.json).
 
 Table/filter and completed-query CSV/XLSX/ODS export reads the complete frozen
 scope, independent of the displayed page. This first interchange tier allows
@@ -73,8 +103,15 @@ sheet/table Undo/Redo. The executing service grants exact code fingerprints;
 permissions do not travel in workbook metadata. CSV/XLSX/ODS omit executable
 source and report native-only omissions. The
 [automation guide](python-automation-guide.md) specifies limits and the database
-rollback boundary for trusted Python. Custom worksheet functions, package
-installation and durable external-effect execution remain separate increments.
+rollback boundary for trusted Python. Approved macros and event bindings may
+import sibling workbook modules (`import <module>`) under the same
+`<workbook_uuid>:<code_fingerprint>` operator approval key without shadowing
+Python built-ins or the standard library, and may invoke `ctx.sql(statement,
+params=..., parameters=...)` inside the parent transaction broker for both
+bounded read-only queries (1,000 rows / 512 KiB) and managed SQL DML
+participating in change capture, hook rounds, atomic rollback, and single
+Undo/Redo. Custom worksheet functions, package installation and durable
+external-effect execution remain separate increments.
 
 Native v6 adds workbook names and event bindings; see the
 [workspace guide](python-workspace-guide.md). Event bindings remain native-only

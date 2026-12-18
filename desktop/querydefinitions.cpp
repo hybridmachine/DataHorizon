@@ -17,9 +17,16 @@ bool QueryWorkbench::hasUnsavedDefinition()const{
 }
 QJsonObject QueryWorkbench::recoveryDraft()const{return {{"definition",definition()},{"values",m_values},{"save_draft",m_saveDraft},{"operation_id",m_definitionOperation},{"query_job",m_job},{"path",m_info.value("path")},{"workbook_id",m_info.value("workbook_id")}};}
 void QueryWorkbench::discardDefinition(){m_saved={};m_savedDigest.clear();m_saveDraft={};m_values={};setDefinition({});buttons();}
-void QueryWorkbench::operationAdmitted(const QString &id){if(m_awaitingDefinition){m_awaitingDefinition=false;m_definitionOperation=id;}}
-void QueryWorkbench::admissionRejected(){if(m_awaitingDefinition){m_awaitingDefinition=false;m_status->setText(tr("Definition operation was not submitted. Review the draft again."));}}
+void QueryWorkbench::operationAdmitted(const QString &id){
+    if(m_awaitingChange){m_awaitingChange=false;m_changeOperation=id;buttons();return;}
+    if(m_awaitingDefinition){m_awaitingDefinition=false;m_definitionOperation=id;}
+}
+void QueryWorkbench::admissionRejected(){
+    if(m_awaitingChange){m_awaitingChange=false;const auto message=tr("SQL change was not submitted. Stored data is unchanged; review and run as change again.");m_status->setText(message);buttons();emit issue(message);return;}
+    if(m_awaitingDefinition){m_awaitingDefinition=false;m_status->setText(tr("Definition operation was not submitted. Review the draft again."));}
+}
 void QueryWorkbench::operationReceipt(const QJsonObject &receipt){
+    if(changeReceipt(receipt))return;
     if(m_definitionOperation.isEmpty() || receipt["operation_id"].toString()!=m_definitionOperation)return;
     if(receipt["outcome"]=="committed"){
         m_saved=receipt["query"].toObject();m_savedDigest=receipt["definition_digest"].toString();m_saveDraft={};m_definitionOperation.clear();m_status->setText(tr("Saved definition stored in the native workbook. Running remains explicit."));

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Spawned trusted Python with a bounded transaction broker, never a sandbox."""
 from contextlib import redirect_stdout,redirect_stderr
+import importlib.abc
+import importlib.machinery
 import multiprocessing
 import os
 import linecache
@@ -13,6 +15,39 @@ import types
 from .hooks import BrokerContext,HookFailure,_receive,_send
 
 
+class _WorkbookModuleLoader(importlib.abc.Loader):
+    def __init__(self,source,module_name):
+        self._source,self._module_name=source,module_name
+
+    def create_module(self,spec):
+        return None
+
+    def exec_module(self,module):
+        filename='<workbook:'+self._module_name+'>'
+        module.__file__=filename
+        linecache.cache[filename]=(len(self._source),None,self._source.splitlines(True),filename)
+        exec(compile(self._source,filename,'exec',dont_inherit=True),module.__dict__)
+
+
+class _WorkbookModuleFinder(importlib.abc.MetaPathFinder):
+    """Resolve sibling stored workbook modules without shadowing stdlib or builtins."""
+    def __init__(self,sources):
+        self._sources=dict(sources or {})
+        self._protected=frozenset(sys.builtin_module_names)|frozenset(getattr(sys,'stdlib_module_names',()))
+
+    def find_spec(self,fullname,path,target=None):
+        if '.' in fullname or fullname in self._protected or fullname not in self._sources:
+            return None
+        return importlib.machinery.ModuleSpec(fullname,_WorkbookModuleLoader(self._sources[fullname],fullname),origin='<workbook:'+fullname+'>')
+
+
+def _install_workbook_imports(sources):
+    if not sources:return None
+    finder=_WorkbookModuleFinder(sources)
+    sys.meta_path.insert(0,finder)
+    return finder
+
+
 def tail(text,maximum=8192):
     return text[-maximum:].encode('utf-8',errors='replace')[-maximum:].decode('utf-8',errors='ignore')
 
@@ -23,17 +58,27 @@ class MacroFailure(Exception):
 
 
 def _load(source,module_name,qualified='__datahorizon_workbook__'):
-    """Execute one stored module in a fresh namespace inside the worker."""
+    """Execute one stored module once per worker, reusing any already-imported workbook module."""
+    protected=frozenset(sys.builtin_module_names)|frozenset(getattr(sys,'stdlib_module_names',()))
+    can_share='.' not in module_name and module_name not in protected
+    expected_file='<workbook:'+module_name+'>'
+    if can_share and module_name in sys.modules:
+        existing=sys.modules[module_name]
+        if getattr(existing,'__file__',None)==expected_file:
+            sys.modules[qualified]=existing
+            return existing.__dict__
     loaded=types.ModuleType(qualified)
-    loaded.__file__='<workbook:'+module_name+'>'
+    loaded.__file__=expected_file
     sys.modules[loaded.__name__]=loaded
+    if can_share:
+        sys.modules.setdefault(module_name,loaded)
     namespace=loaded.__dict__
     linecache.cache[loaded.__file__]=(len(source),None,source.splitlines(True),loaded.__file__)
     exec(compile(source,namespace['__file__'],'exec',dont_inherit=True),namespace)
     return namespace
 
 
-def _worker(pipe,source,module_name,name,arguments,operation):
+def _worker(pipe,source,module_name,name,arguments,operation,workbook_modules=None):
     class Output:
         def write(self,text):
             chunk=tail(text)
@@ -44,6 +89,7 @@ def _worker(pipe,source,module_name,name,arguments,operation):
     try:
         with redirect_stdout(Output()),redirect_stderr(Output()):
             try:
+                _install_workbook_imports(workbook_modules)
                 namespace=_load(source,module_name)
                 result=namespace[name](BrokerContext(pipe,operation),**arguments)
             except BaseException:
@@ -66,7 +112,7 @@ def _reap(process):
     finally:process.close()
 
 
-def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics):
+def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics,*,workbook_modules=None):
     started=time.monotonic();deadline=min(deadline,started+2)
     parent=child=process=pump=None;stop=threading.Event()
     incoming=queue.Queue(maxsize=1);replies=queue.Queue(maxsize=1)
@@ -90,7 +136,7 @@ def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics):
     try:
         check()
         context=multiprocessing.get_context('spawn');parent,child=context.Pipe()
-        process=context.Process(target=_worker,args=(child,module['source'],module['name'],name,arguments,operation),daemon=True)
+        process=context.Process(target=_worker,args=(child,module['source'],module['name'],name,arguments,operation,workbook_modules),daemon=True)
         process.start();child.close();pump=threading.Thread(target=broker,daemon=True,name='DataHorizonMacroBroker');pump.start()
         while True:
             check()
@@ -111,7 +157,7 @@ def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics):
                 if set(message)!={'code','error'} or message['code'] not in ('MACRO_FAILED','MACRO_RESULT') or not isinstance(message['error'],str):raise MacroFailure('MACRO_PROTOCOL','Invalid macro failure',diagnostics['logs'])
                 diagnostics['traceback']=tail(message['error'])
                 raise MacroFailure(message['code'],message['error'],diagnostics['logs'])
-            if method not in ('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete'):
+            if method not in ('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete','sql'):
                 raise MacroFailure('MACRO_PROTOCOL','Unknown macro context method',diagnostics['logs'])
             try:result=dispatch(method,message)
             except Exception as error:
@@ -130,10 +176,10 @@ def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics):
         diagnostics['elapsed_ms']=round((time.monotonic()-started)*1000,3)
 
 
-CONTEXT_METHODS=('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete')
+CONTEXT_METHODS=('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete','sql')
 
 
-def _binding_worker(pipe,calls,operation):
+def _binding_worker(pipe,calls,operation,workbook_modules=None):
     class Output:
         text=''
         def write(self,text):
@@ -143,6 +189,7 @@ def _binding_worker(pipe,calls,operation):
     watchdog=threading.Timer(2.5,lambda:os._exit(124));watchdog.daemon=True;watchdog.start()
     try:
         with redirect_stdout(output),redirect_stderr(output):
+            _install_workbook_imports(workbook_modules)
             namespaces={};load_errors={}
             def summary(error):return tail(''.join(traceback.format_exception_only(type(error),error)).strip())
             for index,call in enumerate(calls):
@@ -168,7 +215,7 @@ def _binding_worker(pipe,calls,operation):
         watchdog.cancel();pipe.close()
 
 
-def invoke_bindings(calls,operation,dispatch,deadline):
+def invoke_bindings(calls,operation,dispatch,deadline,*,workbook_modules=None):
     """Run one round of admitted binding calls, in order, in one spawned worker inside the parent transaction.
 
     Returns [(call, 'BINDING_UNAVAILABLE')] for optional calls skipped because their module failed to load."""
@@ -200,7 +247,7 @@ def invoke_bindings(calls,operation,dispatch,deadline):
     try:
         context=multiprocessing.get_context('spawn');parent,child=context.Pipe()
         payload=[dict(required=call['binding']['required'],**{key:call[key] for key in ('module_name','source','function','changes')}) for call in calls]
-        process=context.Process(target=_binding_worker,args=(child,payload,operation),daemon=True)
+        process=context.Process(target=_binding_worker,args=(child,payload,operation,workbook_modules),daemon=True)
         process.start();child.close();pump=threading.Thread(target=broker,daemon=True,name='DataHorizonBindingBroker');pump.start()
         while True:
             if time.monotonic()>=deadline:raise timeout()
