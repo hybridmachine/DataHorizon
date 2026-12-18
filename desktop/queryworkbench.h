@@ -5,7 +5,7 @@
 #include <QJsonArray>
 #include <QPointer>
 #include <functional>
-class QPlainTextEdit;class QTableWidget;class QTreeWidget;class QPushButton;class QLabel;class RecordInputDialog;
+class QPlainTextEdit;class QTableWidget;class QTreeWidget;class QPushButton;class QLabel;class QDialog;class RecordInputDialog;
 class QueryWorkbench : public QWidget {
     Q_OBJECT
 public:
@@ -29,6 +29,12 @@ public:
     bool hasUnsavedDefinition()const;
     void discardDefinition();
     void exportTo(const QString &path,const QString &format);
+    /// Managed SQL change (sql_execute) currently awaiting admission or a receipt.
+    bool hasPendingChange()const{return m_previewPending || m_awaitingChange || !m_changeOperation.isEmpty();}
+    QString pendingChangeOperation()const{return m_changeOperation;}
+    /// Replaces the modal exec() of the "sqlChangeReview" dialog, e.g. for automated tests.
+    /// The handler inspects the fully built dialog and returns QDialog::Accepted to apply.
+    void setChangeReviewHandler(std::function<int(QDialog &)> handler){m_changeReviewHandler=std::move(handler);}
 signals:
     void issue(QString message);
     void submitRequested(QJsonObject operation);
@@ -50,6 +56,13 @@ private:
     void draftChanged();
     void saveDefinition(bool copy=false);
     void deleteDefinition();
+    bool canRunChange()const;
+    void runChange();
+    void previewChange(QJsonObject request);
+    bool reviewChange(const QJsonObject &preview);
+    bool changeReceipt(const QJsonObject &receipt);
+    void showReturning(const QJsonObject &returning);
+    QString columnName(const QString &table,const QString &column)const;
     RestClient *m_client;QJsonObject m_info,m_catalog,m_result,m_page,m_values;
     QJsonArray m_projection;QString m_job;quint64 m_generation=0,m_pageGeneration=0;
     quint64 m_editorRevision=0,m_runRevision=0;
@@ -64,4 +77,9 @@ private:
     bool m_awaitingDefinition=false;
     QLabel *m_savedName;
     QPushButton *m_save,*m_saveAs,*m_delete,*m_export;
+    // Managed SQL change: preview -> review -> sql_execute -> receipt.
+    QPushButton *m_runChange=nullptr;
+    QString m_changeOperation,m_changeState;
+    bool m_previewPending=false,m_awaitingChange=false;
+    std::function<int(QDialog &)> m_changeReviewHandler;
 };

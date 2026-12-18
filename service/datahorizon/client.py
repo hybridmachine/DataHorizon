@@ -1007,6 +1007,23 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+'/queries/preview',dict(name=name,sql=sql,parameters=parameters or [],defaults=defaults or {},expected_state=self.state,**({'query':query} if query else {})))
 
+    def sql_preview(self,sql,*,parameters=(),values=None,sample_limit=20):
+        """Dry-run managed SQL DML inside a rolled-back savepoint.
+
+        Never commits and never runs Python rules or event bindings; those run on
+        sql_execute. Pass the returned review_digest to sql_execute to apply
+        exactly the reviewed statement against the reviewed state.
+        """
+        self._ensure_open()
+        return self.client.request(self.base+'/sql/preview',dict(expected_state=self.state,sql=sql,parameters=list(parameters),values=values or {},sample_limit=sample_limit))
+
+    def sql_execute(self,sql,*,parameters=(),values=None,review_digest=None,operation_id=None,label=None):
+        """Apply one managed SQL DML statement as an atomic, undoable operation."""
+        extra={}
+        if review_digest is not None:extra['review_digest']=review_digest
+        if label is not None:extra['label']=label
+        return self.apply('sql_execute',None,operation_id,sql=sql,parameters=list(parameters),values=values or {},**extra)
+
     def save_query(self,preview):return self.apply('query_save',**preview['source_request'],review_digest=preview['review_digest'],expected_state=preview['state'])
 
     def query_definition(self,query):
