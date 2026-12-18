@@ -4,6 +4,57 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## M8 Managed SQL Mutations & Programmable SQL, December 17, 2026
+
+The [managed SQL plan](managed-sql-plan.md) (`GH-194`) enables managed single-statement
+SQL DML (`INSERT`, `INSERT…SELECT`, `UPDATE`, `DELETE`, `WITH` CTEs, `ON CONFLICT DO
+UPDATE`/`DO NOTHING`, `INSERT`/`UPDATE OR REPLACE`, and bounded `RETURNING`) over
+registered native relational tables without bumping the native format past v17 or
+adding any non-stdlib runtime dependency (`0` non-stdlib imports in
+`service/datahorizon/`). Change capture uses connection-local stdlib SQLite TEMP AFTER
+triggers (`sql_capture.py`, `sql_mutations.py`) feeding a shared record-change
+accumulator extracted in `relational_rows.py`, enforcing hard in-trigger raw limits
+(10,000 raw events / 4 MiB), native semantic type validation (including canonical ISO
+dates/times), `on_table_change` and workbook `table_change` bindings, session Undo/Redo,
+saved-query/chart/calculation invalidation, and durable idempotent receipts.
+
+`POST /v1/workbooks/{workbook}/sql/preview` runs read-only savepoint dry-runs returning
+per-table summaries, sample diffs, and a `review_digest` (without running hooks), and
+`POST /v1/workbooks/{workbook}/operations` accepts `action: "sql_execute"`, with
+`CAPABILITIES["managed_sql"] = true`, `managed_sql_matrix`, Python SDK
+(`sql_preview`/`sql_execute`), Managed CLI (`sql exec` with `--dry-run`, `--param`,
+`--null-param`, `--file`, and structured outcome exit codes), and Qt Query Workbench
+"Run as Change…" with a modal review dialog, `RETURNING` result display, and named
+`SQL change (N rows)` Undo/Redo.
+
+Two companion Python programmability upgrades landed in the same block with zero
+format bump: `ctx.sql()` in the transaction broker (`hooks.py`, `macro_runtime.py`,
+`engine.py`) for both bounded transactional SQL reads and managed DML inside macros and
+event bindings, and sibling workbook module imports (`import <module>`) in spawned
+macro/binding workers under the existing `<workbook_uuid>:<code_fingerprint>` operator
+approval key without shadowing Python built-ins or the standard library.
+
+The [300,000-row real `LocalService` qualification run](evidence/managed-sql-qualification.json)
+passed on Apple Silicon macOS 26.6.2 (Python 3.14.10, SQLite 3.54.1, uncontrolled OS
+caches): 20 small parameterized `sql_execute` UPDATEs measured `1.78 ms` p50 / `2.74 ms`
+p95 / `4.37 ms` max with single Undo/Redo; a 10,000 scalar-field bulk UPDATE (2,500 rows
+× 4 columns) completed in `70.00 ms`; a 1,000-row preview + reviewed execute took
+`23.71 ms` / `27.60 ms`; cooperative REST cancellation completed in `2.87 ms` (target
+`< 3,000 ms`) with complete rollback and `2.83 ms` same-handle recovery; peak service
+RSS was `54.33 MiB` (target `<= 256 MiB`); all 300,000 rows, `PRAGMA integrity_check`,
+and `0` `main` capture objects verified cleanly.
+
+The [verification ledger](evidence/managed-sql-verification.txt) records `74/74` focused
+Managed SQL / `ctx.sql()` / module-import / 4-path real-service parity / stress tests
+passing, `13/13` `managed_sql_desktop_tests` passing at both offscreen scales 1 and 2
+(including live `MainWindow` + real `LocalService` Undo/Redo), all `16/16` native CTest
+targets passing, relocated macOS installed preview smoke (`tests/package_smoke.py`)
+passing with Homebrew Python 3.14 on PATH, and full Python discovery (`3,275` tests,
+`46` optional skips) green after updating `tools/build_docs.py` (`sql`/`exec` CLI
+reference) and `tests/test_service.py` (`sql_execute` OpenAPI example, `70/70` rerun
+with 1 optional Doxygen skip). Windows, Linux, physical GUI/VoiceOver interaction,
+bundled clean-machine acceptance, and release signing remain open.
+
 ## LibreOffice Calc checkpoint, December 15, 2026
 
 On `3ddd94b`, the [interchange corpus](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports)

@@ -1181,7 +1181,7 @@ def _cli_group(name: str) -> str:
     if name in ("validations", "validation-choices", "validation-audit",
                 "validation-set", "validation-delete"):
         return "Data Validation"
-    if name.startswith("table") or name in ("tables", "relationship", "query", "view"):
+    if name.startswith("table") or name in ("tables", "relationship", "query", "view", "sql", "exec"):
         return "Tables & SQL"
     if name in ("code", "names", "bindings", "macro"):
         return "Python & Names"
@@ -1246,6 +1246,14 @@ CLI_EXAMPLES: dict[str, str] = {
     "query": (
         "printf '{\"sql\":\"SELECT Name FROM Customers ORDER BY Name\"}' \\\n"
         f"  | {_DH} demo.dhwb query run"
+    ),
+    "sql": (
+        f"{_DH} demo.dhwb sql exec --sql 'UPDATE Orders SET status = :status WHERE total > :min_total' \\\n"
+        "  --param status:text=flagged --param min_total:number=100 --dry-run"
+    ),
+    "exec": (
+        f"{_DH} demo.dhwb sql exec --sql 'UPDATE Orders SET status = :status WHERE total > :min_total' \\\n"
+        "  --param status:text=flagged --param min_total:number=100"
     ),
     "view": f"{_DH} demo.dhwb view list",
     "table-export": f"{_DH} demo.dhwb table-export Customers csv --output customers.csv --overwrite",

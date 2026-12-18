@@ -1,0 +1,43 @@
+# M8 Managed SQL Mutations & Programmable SQL — Verification Ledger (GH-194)
+
+Date: December 17, 2026
+Branch: feat/managed-sql
+Host: macOS 26.6.2 (arm64, Apple Silicon), Python 3.14.10, SQLite 3.54.1, Qt 6.12.0
+
+## 1. Focused Managed SQL & Programmable SQL Suites (74 tests, 0 failures)
+- `PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest tests/test_managed_sql_capture.py tests/test_managed_sql_engine.py tests/test_python_sql_and_imports.py tests/test_managed_sql_clients.py tests/test_managed_sql_stress.py tests/test_managed_sql_parity.py -v`
+  - `test_managed_sql_capture.py`: 38 passed (snapshot oracle across INSERT, INSERT...SELECT, UPDATE, DELETE, CTE DML, ON CONFLICT DO UPDATE/DO NOTHING, INSERT/UPDATE OR REPLACE, bounded RETURNING, full authorizer/admission denial matrix, raw event/byte limits, SQLITE_INTERRUPT recovery, preview isolation, physical table rebuild capture reinstallation)
+  - `test_managed_sql_engine.py`: 3 passed (preview/execute/Undo/Redo/idempotent receipt, required handler rollback + direct SQLite no-replay, capabilities & OpenAPI schema)
+  - `test_python_sql_and_imports.py`: 4 passed (Add-On A `ctx.sql()` read+write+hooks+single Undo + atomic rollback; Add-On B sibling workbook module imports for macros & bindings, stdlib non-shadowing, fingerprint approval invalidation)
+  - `test_managed_sql_clients.py`: 18 passed (SDK `sql_preview`/`sql_execute` payloads & errors, CLI `sql exec` parsing, `--dry-run`, `--param`/`--null-param`, `--file`, exit codes 0/1/2/3/4/5)
+  - `test_managed_sql_stress.py`: 5 passed (multi-round binding `ctx.sql()` + sheet edits + single Undo, 17-round recursion rollback, authorizer/progress teardown after repeated errors, direct SQLite zero `main` capture triggers, reopen receipt & integrity)
+  - `test_managed_sql_parity.py`: 6 passed (real `LocalService(owner_channel=True)` 4-path parity across REST, SDK, CLI `sql exec`, and Python macro `ctx.sql()`, 50-row rule rollback parity, idempotent replay, stale state/review, saved-query & chart invalidation, direct SQLite no-replay)
+
+## 2. Non-Stdlib Import Guard
+- Verified 0 non-stdlib imports across all Python modules in `service/datahorizon/` (`NON_STDLIB: []`).
+
+## 3. 300,000-Row Real LocalService Qualification Benchmark
+- Command: `PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 tests/qualify_managed_sql.py --output docs/design/evidence/managed-sql-qualification.json`
+- Transport: real HTTP via `LocalService`; disk SQLite (`8.97 MB` initial, `9.01 MB` final)
+- Verdict: `pass`
+  - Open 300,000-row table: `0.864 s`
+  - 20 small parameterized `sql_execute` UPDATEs: p50 `1.782 ms`, p95 `2.743 ms`, max `4.369 ms` (exact values + single Undo/Redo verified)
+  - Bounded 10,000 scalar-field bulk UPDATE (2,500 rows x 4 cols): `69.995 ms` (`charged_bytes = 375,572`)
+  - 1,000-row `/sql/preview` + reviewed `sql_execute`: `23.710 ms` / `27.596 ms`
+  - Cooperative REST cancellation: `2.870 ms` latency (target `< 3,000 ms`), durable `CANCELLED`/`rolled_back` receipt, 300,000-row digest unchanged, same-handle recovery `2.825 ms`
+  - Service peak RSS: `54.33 MiB` (target `<= 256 MiB`)
+  - Final verification: all 300,000 rows exact, `PRAGMA integrity_check = ok`, `main_capture_objects = 0`
+
+## 4. Full Python Discovery & Drift Guards
+- Full discovery prior to drift-guard update: 3,275 tests ran in 776.453s (`3,272` passed, `46` skipped, `3` failures limited to `CLI_EXAMPLES` / CLI group for new `sql`/`exec` subcommands in `tools/build_docs.py` and `sql_execute` OpenAPI example coverage in `tests/test_service.py`).
+- After fixing `tools/build_docs.py` and `tests/test_service.py`:
+  - `PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest tests/test_docs_build.py tests/test_service.py -v`: `70` tests ran (`69` passed, `1` optional Doxygen skip, `0` failures).
+
+## 5. Qt Desktop Build, CTest & Installed macOS Preview Smoke
+- `cmake --build build --target managed_sql_desktop_tests DataHorizon --parallel 4`: clean Release/Debug compile with 0 compiler warnings.
+- `QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=1 build/managed_sql_desktop_tests -v1` and `QT_SCALE_FACTOR=2`: `13/13` passed at scale 1 (`2.128 s`) and `13/13` passed at scale 2 (`1.883 s`), including live `MainWindow` + real `LocalService` `liveMainWindowSqlChangeUndoRedo`.
+- `ctest --test-dir build -E '^service$' --output-on-failure -j 2`: `16/16` native CTest targets passed (`100%`, `442.95 s`).
+- `cmake --install build --prefix build/package-managed-sql` + `tests/package_smoke.py build/package-managed-sql` (with Homebrew Python 3.14 on PATH): passed in `18 s` (relocated app, SDK, CLI, edit, calculation, native copy, Supplies interchange, and missing-service checks).
+
+## 6. Remaining Explicit Limits
+- Local macOS Apple Silicon measurements only (OS filesystem caches uncontrolled); Windows, Linux, physical GUI/VoiceOver interaction, Python 3.11–3.13 matrix reruns, bundled runtime clean-machine acceptance, and signing/notarization remain open.
