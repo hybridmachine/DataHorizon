@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Query Workbench "Run as Change…" (managed SQL DML) against a scripted local
 // REST double: preview -> review dialog -> sql_execute submission -> receipt.
+// liveMainWindowSqlChangeUndoRedo drives the same flow end to end through a real
+// MainWindow and its owned local service.
+#include "mainwindow.h"
 #include "queryworkbench.h"
 #include "restclient.h"
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
@@ -12,12 +16,15 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMap>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
@@ -133,6 +140,62 @@ std::function<int(QDialog &)> reviewer(Review &seen,const char *button){
         if(auto *target=dialog.findChild<QPushButton*>(button))target->click();
         return dialog.result();
     };
+}
+
+/// Synchronous request on @p client (GET when @p post is false). The shared reply outlives a timed-out wait.
+QJsonObject restCall(RestClient *client,const QString &path,const QJsonObject &body,QString *error,bool post=true){
+    struct Reply{bool done=false;QJsonObject payload;QString message;};
+    auto reply=std::make_shared<Reply>();
+    client->request(path,body,[reply](QJsonObject result,QString message){reply->done=true;reply->payload=result;reply->message=message;},post);
+    if(!QTest::qWaitFor([reply]{return reply->done;},15000)){*error=QStringLiteral("Timed out waiting for ")+path;return {};}
+    *error=reply->message;
+    return reply->payload;
+}
+
+/// Stored Orders rows (code -> qty), read through REST at the workbook's current state.
+QMap<QString,qint64> storedOrders(RestClient *client,const QString &workbook,QString *error){
+    const auto info=restCall(client,QStringLiteral("/v1/workbooks/")+workbook,{},error,false);
+    if(!error->isEmpty())return {};
+    const auto page=restCall(client,QStringLiteral("/v1/workbooks/")+workbook+QStringLiteral("/tables/read"),
+                             {{"table","Orders"},{"expected_state",info["state"]}},error);
+    if(!error->isEmpty())return {};
+    QString codeId,qtyId;
+    for(const auto &entry:page["columns"].toArray()){
+        const auto column=entry.toObject();
+        if(column["name"].toString()==QLatin1String("code"))codeId=column["id"].toString();
+        else if(column["name"].toString()==QLatin1String("qty"))qtyId=column["id"].toString();
+    }
+    QMap<QString,qint64> rows;
+    for(const auto &entry:page["records"].toArray()){
+        const auto values=entry.toObject()["values"].toObject();
+        rows.insert(values[codeId].toString(),values[qtyId].toInteger());
+    }
+    return rows;
+}
+
+QString describe(const QMap<QString,qint64> &rows){
+    QStringList parts;for(auto it=rows.cbegin();it!=rows.cend();++it)parts.append(it.key()+QStringLiteral("=")+QString::number(it.value()));
+    return parts.join(QStringLiteral(", "));
+}
+
+/// Waits for the operation to finish, succeed and refresh the window.
+bool finishedAndReady(QSignalSpy &done,QSignalSpy &ready,int timeoutMs){
+    if(!QTest::qWaitFor([&]{return !done.isEmpty();},timeoutMs) || !done.last().at(0).toBool())return false;
+    return QTest::qWaitFor([&]{return !ready.isEmpty();},timeoutMs);
+}
+
+/// MainWindow::submit, retried while the window is briefly busy, then waits for its commit and refresh.
+bool submitAndWait(MainWindow &window,const QJsonObject &operation,int timeoutMs=15000){
+    QSignalSpy done(&window,&MainWindow::operationFinished),ready(&window,&MainWindow::workbookReady);
+    if(!QTest::qWaitFor([&]{return !window.submit(operation).isEmpty();},timeoutMs))return false;
+    return finishedAndReady(done,ready,timeoutMs);
+}
+
+/// Triggers a MainWindow action (retried until the window admits its operation), then waits for commit and refresh.
+bool triggerAndWait(MainWindow &window,QAction *action,int timeoutMs=15000){
+    QSignalSpy admitted(&window,&MainWindow::operationAdmitted),done(&window,&MainWindow::operationFinished),ready(&window,&MainWindow::workbookReady);
+    if(!QTest::qWaitFor([&]{if(admitted.isEmpty() && action->isEnabled())action->trigger();return !admitted.isEmpty();},timeoutMs))return false;
+    return finishedAndReady(done,ready,timeoutMs);
 }
 
 } // namespace
@@ -322,6 +385,106 @@ private slots:
         connect(&prompt,&QTimer::timeout,bench.view.get(),[&]{auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());if(dialog && dialog->objectName()=="sqlChangeParameterValues")dialog->reject();});
         prompt.start();bench.runChange()->click();prompt.stop();
         QTest::qWait(50);QVERIFY(!bench.service.pending(previewPath));QVERIFY(!bench.view->hasPendingChange());QVERIFY(bench.runChange()->isEnabled());
+    }
+
+    /// Real MainWindow + owned local service: Run as Change -> real preview -> review -> MainWindow::submit ->
+    /// /operations receipt -> refresh with RETURNING rows -> Undo and Redo through the window's actions.
+    void liveMainWindowSqlChangeUndoRedo() {
+        QTemporaryDir temp;QVERIFY(temp.isValid());
+        StartupOptions options;options.automaticWorkbook=false;options.viewStatePath=temp.filePath("views-live-sql.ini");
+        MainWindow window(options);
+        QSignalSpy started(&window,&MainWindow::serviceReady);window.show();
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(),1,15000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);
+        window.openBook(temp.filePath("live-sql.dhwb"),true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,15000);
+        auto *client=window.findChild<RestClient *>(QString(),Qt::FindDirectChildrenOnly);QVERIFY(client);
+
+        // A native table seeded through MainWindow::submit, the path every desktop mutation takes.
+        QVERIFY(submitAndWait(window,{{"action","table_create"},{"name","Orders"},{"columns",QJsonArray{
+            QJsonObject{{"name","code"},{"type","text"},{"required",true},{"unique",true}},
+            QJsonObject{{"name","qty"},{"type","integer"},{"required",true}}}}}));
+        QVERIFY(submitAndWait(window,{{"action","table_insert"},{"table","Orders"},{"rows",QJsonArray{
+            QJsonObject{{"code","A1"},{"qty",1}},QJsonObject{{"code","A2"},{"qty",2}},
+            QJsonObject{{"code","B1"},{"qty",3}},QJsonObject{{"code","B2"},{"qty",4}}}}}));
+        const auto workbook=window.model()->workbook();QVERIFY(!workbook.isEmpty());
+        const QMap<QString,qint64> original{{"A1",1},{"A2",2},{"B1",3},{"B2",4}},changed{{"A1",11},{"A2",12},{"B1",3},{"B2",4}};
+        QString error;auto stored=storedOrders(client,workbook,&error);
+        QVERIFY2(error.isEmpty(),qPrintable(error));QVERIFY2(stored==original,qPrintable(describe(stored)));
+
+        // Data > Tables and queries…, then the SQL page.
+        auto *relational=window.findChild<QWidget *>("relationalWorkbench");auto *openRelational=window.findChild<QAction *>("relationalWorkbenchAction");
+        QVERIFY(relational && openRelational);
+        QVERIFY2(QTest::qWaitFor([&]{if(!relational->isVisible())openRelational->trigger();return relational->isVisible();},10000),"Tables and queries did not open");
+        auto *pages=window.findChild<QTabWidget *>("relationalPages");QVERIFY(pages);pages->setCurrentIndex(1);
+        auto *query=window.findChild<QueryWorkbench *>();QVERIFY(query);
+        auto *runChange=query->findChild<QPushButton *>("runSqlChange");auto *grid=query->findChild<QTableWidget *>("queryResults");auto *status=query->findChild<QLabel *>("queryStatus");
+        QVERIFY(runChange && grid && status);
+        const QString statement="UPDATE Orders SET qty = qty + :delta WHERE qty <= :ceiling RETURNING code, qty";
+        query->setDefinition({{"sql",statement},{"parameters",QJsonArray{QJsonObject{{"name","delta"},{"type","integer"},{"nullable",false}},
+                                                                      QJsonObject{{"name","ceiling"},{"type","integer"},{"nullable",false}}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(runChange->isEnabled(),10000);
+
+        int reviews=0;bool applyEnabled=false;QString headline,notice;
+        query->setChangeReviewHandler([&](QDialog &dialog){
+            ++reviews;
+            if(auto *label=dialog.findChild<QLabel *>("sqlChangeHeadline"))headline=label->text();
+            if(auto *label=dialog.findChild<QLabel *>("sqlChangePreviewNotice"))notice=label->text();
+            auto *apply=dialog.findChild<QPushButton *>("applySqlChange");applyEnabled=apply && apply->isEnabled();
+            if(!applyEnabled)return int(QDialog::Rejected);
+            apply->click();return dialog.result();
+        });
+        bool prompted=false;QTimer prompt;prompt.setInterval(10);
+        connect(&prompt,&QTimer::timeout,&window,[&]{
+            auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if(prompted || !dialog || dialog->objectName()!="sqlChangeParameterValues")return;
+            prompted=true;
+            dialog->findChild<QLineEdit *>("recordInput_0")->setText("10");
+            dialog->findChild<QLineEdit *>("recordInput_1")->setText("2");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        QSignalSpy submitted(query,&QueryWorkbench::submitRequested),issues(query,&QueryWorkbench::issue);
+        QSignalSpy finished(&window,&MainWindow::operationFinished),receipts(&window,&MainWindow::operationReceipt),ready(&window,&MainWindow::workbookReady);
+        prompt.start();runChange->click();prompt.stop();
+        QVERIFY2(prompted,"Run as Change prompts for typed parameter values");
+        auto problem=[&]{return issues.isEmpty()?status->text():issues.last().at(0).toString();};
+        QVERIFY2(QTest::qWaitFor([&]{return reviews==1;},15000),qPrintable(problem()));
+        QVERIFY(applyEnabled);
+        QVERIFY2(headline.contains("2 net rows"),qPrintable(headline));
+        QVERIFY2(notice.contains("will run on Apply"),qPrintable(notice));
+        QVERIFY2(finishedAndReady(finished,ready,20000),qPrintable(problem()));
+
+        QCOMPARE(submitted.count(),1);
+        const auto operation=submitted.at(0).at(0).toJsonObject();
+        QCOMPARE(operation["action"].toString(),QString("sql_execute"));
+        QCOMPARE(operation["sql"].toString(),statement);
+        QCOMPARE(operation["review_digest"].toString().size(),64);
+        QVERIFY(!receipts.isEmpty());
+        const auto receipt=receipts.last().at(0).toJsonObject();
+        QCOMPARE(receipt["outcome"].toString(),QString("committed"));
+        QCOMPARE(receipt["sql_summary"].toObject()["net_rows"].toInt(),2);
+
+        // RETURNING rows survive the refresh to the committed state.
+        QTRY_COMPARE_WITH_TIMEOUT(grid->rowCount(),2,5000);
+        QCOMPARE(grid->columnCount(),2);
+        QCOMPARE(grid->horizontalHeaderItem(0)->text(),QString("code"));QCOMPARE(grid->horizontalHeaderItem(1)->text(),QString("qty"));
+        QStringList returned;for(int row=0;row<grid->rowCount();++row)returned.append(grid->item(row,0)->text()+QStringLiteral("=")+grid->item(row,1)->text());
+        returned.sort();QCOMPARE(returned,(QStringList{"A1=11","A2=12"}));
+        QVERIFY2(status->text().contains("SQL change applied: 2 net rows"),qPrintable(status->text()));
+        stored=storedOrders(client,workbook,&error);QVERIFY2(error.isEmpty(),qPrintable(error));QVERIFY2(stored==changed,qPrintable(describe(stored)));
+
+        // One Undo through MainWindow reverses the change; Redo reapplies it.
+        auto *undo=window.findChild<QAction *>("undoAction");auto *redo=window.findChild<QAction *>("redoAction");QVERIFY(undo && redo);
+        QTRY_VERIFY2_WITH_TIMEOUT(undo->text().contains("SQL change"),qPrintable(undo->text()),10000);
+        QVERIFY2(triggerAndWait(window,undo),qPrintable(problem()));
+        stored=storedOrders(client,workbook,&error);QVERIFY2(error.isEmpty(),qPrintable(error));QVERIFY2(stored==original,qPrintable(describe(stored)));
+        QTRY_VERIFY2_WITH_TIMEOUT(redo->text().contains("SQL change"),qPrintable(redo->text()),10000);
+        QVERIFY2(!undo->text().contains("SQL change"),qPrintable(undo->text()));
+        QTRY_COMPARE_WITH_TIMEOUT(grid->rowCount(),0,5000); // RETURNING rows belong to the superseded state
+        QVERIFY2(triggerAndWait(window,redo),qPrintable(problem()));
+        stored=storedOrders(client,workbook,&error);QVERIFY2(error.isEmpty(),qPrintable(error));QVERIFY2(stored==changed,qPrintable(describe(stored)));
+        QTRY_VERIFY2_WITH_TIMEOUT(undo->text().contains("SQL change"),qPrintable(undo->text()),10000);
+        QCOMPARE(issues.count(),0);
     }
 };
 
