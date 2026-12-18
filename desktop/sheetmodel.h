@@ -56,6 +56,12 @@ public:
     QJsonObject effectiveStyle(const QModelIndex &index) const;
     /// Returns `true` if the tile containing @p index has been loaded from the service.
     bool loaded(const QModelIndex &index) const;
+    /// Returns `true` if either an authoritative or retained display tile is available for @p index.
+    bool hasDisplayTile(const QModelIndex &index) const;
+    /// Sets a display-only optimistic preview for an in-flight plain-value cell edit.
+    void setPendingDisplay(int sourceRowOneBased, int colOneBased, const QString &display, bool forceText = false);
+    /// Clears any in-flight optimistic display overrides and repaints affected cells.
+    void clearPendingDisplay();
     /// Returns `true` if the full untruncated cell source for @p index is available for editing.
     bool sourceReady(const QModelIndex &index) const;
     /// Requests the complete cell source for @p index if only a bounded display preview was loaded.
@@ -108,6 +114,13 @@ private:
         quint64 calcGeneration = 0;
         bool hasPending = false;
     };
+    struct PendingDisplay {
+        QString display;
+        QString submittedState;
+        bool numeric = false;
+    };
+    const Tile *displayTile(int tileRow, int tileCol) const;
+    QJsonObject displayCell(const QModelIndex &index) const;
     void fetch(int tileRow, int tileCol, bool isRefresh = false) const;
     void drainStaleRefresh() const;
     void evictOffscreenStaleTiles(quint64 serverGeneration);
@@ -128,6 +141,8 @@ private:
     SheetTablesIndex m_tablesIndex;
     QSet<quint64> m_visibleTiles;
     mutable QCache<quint64, Tile> m_cache{14*1024*1024};
+    mutable QHash<quint64, Tile> m_retained;
+    QHash<quint64, PendingDisplay> m_pendingDisplay;
     mutable QCache<quint64, QString> m_sources{2*1024*1024};
     mutable QSet<quint64> m_sourceLoading;
     mutable QSet<quint64> m_loading;

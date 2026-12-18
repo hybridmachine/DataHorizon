@@ -596,6 +596,55 @@ private slots:
         QVERIFY(!model.loaded(model.index(32, 0)));
     }
 
+    void sameSheetRebindRetainsDisplayWithoutEllipsisFlash() {
+        MockCalculationServer server;
+        QVERIFY(server.isListening());
+        server.verifying = false;
+        server.pendingCount = 0;
+        server.calcGeneration = 1;
+        server.value = 42.0;
+        RestClient client;
+        client.configure(server.url(), QStringLiteral("test-token"));
+        SheetModel model(&client, nullptr, 128, 32);
+        model.bind(server.workbookId, QStringLiteral("s1"), server.state, false);
+        const QModelIndex a1 = model.index(0, 0);
+        const QModelIndex b1 = model.index(0, 1);
+        // Unloaded cells render blank rather than an ellipsis filler.
+        QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(a1), 3000);
+        QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QStringLiteral("42"));
+
+        // Optimistic plain-value display renders immediately (and right-aligned for numbers)
+        // before the mutation/range round-trip settles.
+        model.setPendingDisplay(1, 2, QStringLiteral("4"), false);
+        QCOMPARE(model.data(b1, Qt::DisplayRole).toString(), QStringLiteral("4"));
+        QVERIFY(model.data(b1, Qt::TextAlignmentRole).toInt() & Qt::AlignRight);
+
+        model.setVisibleRanges({QRect(0, 0, 16, 32)});
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        server.state = QStringLiteral("state-2");
+        server.value = 99.0;
+        model.bind(server.workbookId, QStringLiteral("s1"), server.state, false);
+
+        // Same-sheet rebind must NOT reset the model or flash ellipsis filler while refreshing.
+        QCOMPARE(resetSpy.count(), 0);
+        QVERIFY(!model.loaded(a1));
+        QVERIFY(!model.flags(a1).testFlag(Qt::ItemIsEditable));
+        QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QStringLiteral("42"));
+        QCOMPARE(model.data(b1, Qt::DisplayRole).toString(), QStringLiteral("4"));
+
+        // Fresh tile lands in-place, clears pending override, and publishes authoritative values.
+        QTRY_VERIFY_WITH_TIMEOUT(model.loaded(a1), 3000);
+        QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QStringLiteral("99"));
+        QCOMPARE(model.data(b1, Qt::DisplayRole).toString(), QString());
+
+        // Switching to a different sheet resets cleanly and clears retained tiles.
+        model.bind(server.workbookId, QStringLiteral("s2"), server.state, false);
+        QCOMPARE(resetSpy.count(), 1);
+        QVERIFY(!model.loaded(a1));
+        QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QString());
+    }
+
 private:
     bool m_origNativeDialogs = false;
 };

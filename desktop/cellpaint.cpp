@@ -734,7 +734,7 @@ void paintCellContent(QPainter *painter,
             // Walk left to find an anchor non-empty center_across cell in loaded tiles.
             for (int c = col - 1; c >= 0 && (col - c) <= 64; --c) {
                 const QModelIndex probe = model->index(row, c);
-                if (!model->loaded(probe)) { anchorCol = -1; break; }
+                if (!model->hasDisplayTile(probe)) { anchorCol = -1; break; }
                 const QJsonObject pStyle = model->effectiveStyle(probe);
                 if (pStyle.value(QStringLiteral("align")).toString() != QLatin1String("center_across")) {
                     anchorCol = -1;
@@ -756,7 +756,7 @@ void paintCellContent(QPainter *painter,
             const int maxCols = model->columnCount();
             for (int c = anchorCol + 1; c < maxCols && (c - anchorCol) <= 64; ++c) {
                 const QModelIndex probe = model->index(row, c);
-                if (!model->loaded(probe)) break;
+                if (!model->hasDisplayTile(probe)) break;
                 const QJsonObject pStyle = model->effectiveStyle(probe);
                 if (pStyle.value(QStringLiteral("align")).toString() != QLatin1String("center_across")) break;
                 if (!probe.data(Qt::DisplayRole).toString().isEmpty()) break;

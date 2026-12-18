@@ -364,6 +364,9 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
         submit({{"action", "edit"}, {"label", "Edit cell"}, {"cells", QJsonArray{cell}},
                 {"workbook",target["workbook"]},{"sheet",target["sheet"]},{"expected_state",target["state"]}});
         if (!m_pendingId.isEmpty()) {
+            if (cell.contains("source") && !source.startsWith(QLatin1Char('=')) && kind != QLatin1String("formula")) {
+                m_model->setPendingDisplay(row, col, source, kind == QLatin1String("text"));
+            }
             m_recoveredDraft=target; m_draftSubmissionId=m_pendingId;
             if (!destination.isEmpty()) { m_enterNavigation=destination; m_enterNavigation["operation_id"]=m_pendingId; }
         }
@@ -5181,10 +5184,15 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     GridChrome::setSheetTabColors(m_tabs, tabColors);
     m_tabs->setCurrentIndex(current); m_tabs->blockSignals(false);
     if (!oldSheet.isEmpty() && m_tabs->tabData(current).toString()!=oldSheet) m_listSpec={};
+    const bool sameSheet = !m_model->projected() && info["id"].toString() == m_model->workbook()
+                           && m_tabs->tabData(current).toString() == m_model->sheet();
     m_model->bind(info["id"].toString(), m_tabs->tabData(current).toString(), info["state"].toString(), info["readonly"].toBool());
     restoreViewState();
     fetchSheetGeometry();
-    m_grid->setCurrentIndex(m_model->index(previousRow,previousColumn));
+    const QModelIndex targetIdx = m_model->index(previousRow, previousColumn);
+    if (!sameSheet || m_grid->currentIndex() != targetIdx) {
+        m_grid->setCurrentIndex(targetIdx);
+    }
     m_undo->setText(info["undo"].isString() ? "Undo " + info["undo"].toString() : "Undo");
     m_redo->setText(info["redo"].isString() ? "Redo " + info["redo"].toString() : "Redo");
     setBusy(false, readyStorageStatusText());
@@ -5668,6 +5676,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
     const bool invalidAcknowledgement = error.isEmpty() && !RestClient::validReceipt(result, operationId, true);
     if (invalidAcknowledgement) error = "Invalid mutation acknowledgement; reconcile its operation ID";
     if (!error.isEmpty()) {
+        m_model->clearPendingDisplay();
         m_enterNavigation={};
         const auto outcome = result["outcome"].toString();
         if (!invalidAcknowledgement && (outcome == "rolled_back" || outcome == "rejected")
