@@ -46,6 +46,7 @@ from .export_charts import workbook_drafts
 from .xlsx_stream import LARGE_CELLS, LARGE_EXPANDED, LARGE_PACKAGE, LARGE_SHEETS, export_lines, read_workbook, write_workbook
 from . import ods_stream
 from .ods_stream import read_workbook as ods_read_workbook, write_workbook as ods_write_workbook
+from .sql_mutations import MANAGED_SQL_MATRIX
 
 CAPABILITIES = {
     "api_version": 1, "format_version": MAX_NATIVE_FORMAT, "supported_format_versions": list(range(1, MAX_NATIVE_FORMAT + 1)), "new_file_format_version": 9, "max_operation_cells": MAX_CELLS,
@@ -58,15 +59,7 @@ CAPABILITIES = {
     "operations": ["list_edit","list_declare","list_reconcile","list_forget","metadata_set","metadata_delete","workbook_import", "edit", "paste", "move", "fill", "replace_all", "undo", "redo", "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete", "rows_insert", "rows_delete", "columns_insert", "columns_delete"],
     "interchange": ["csv", "xlsx", "ods"], "managed_sql": True, "remote_binding": False,
     "python_sql": True, "workbook_module_imports": True,
-    "managed_sql_matrix": {
-        "supported": ["INSERT", "INSERT_SELECT", "UPDATE", "DELETE", "WITH_DML", "UPSERT_DO_UPDATE", "UPSERT_DO_NOTHING", "OR_REPLACE", "BOUNDED_RETURNING"],
-        "excluded": ["DDL", "SHEET_CELLS", "METADATA_TABLES", "MULTI_STATEMENT", "TRANSACTION_CONTROL", "PRAGMA", "ATTACH", "OR_ROLLBACK", "DIRECT_ROW_ID_WRITE", "USER_TRIGGERS", "APSW"],
-        "max_raw_events": 10000,
-        "max_raw_bytes": 4 * 1024 * 1024,
-        "max_returning_rows": 1000,
-        "max_returning_bytes": 1024 * 1024,
-        "max_preview_samples": 100,
-    },
+    "managed_sql_matrix": MANAGED_SQL_MATRIX,
     "follow_up_work": False, "chunked_jobs": True, "preparation_jobs": True, "background_calculation":True, "structural_events":True,
     "large_structure_jobs": True,
     "max_preparation_jobs":4, "preparation_job_seconds":10, "preparation_retention_seconds":300,
