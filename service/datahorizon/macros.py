@@ -2,7 +2,7 @@
 """Explicit atomic macros participate in Workbook.mutate and its durable receipt."""
 import time
 from .engine import EngineError,encoded,require
-from .workbook_code import authorize,find,scalar
+from .workbook_code import authorize,find,modules,scalar
 from .macro_runtime import invoke,MacroFailure
 
 
@@ -23,7 +23,8 @@ def run(book,request):
     book.macro_diagnostics=diagnostics
     operation_deadline=book.deadline;book.deadline=min(operation_deadline,time.monotonic()+2)
     try:
-        result=invoke(module,declaration['name'],arguments,request['operation_id'],book.hook_dispatch,book.deadline,book.check_operation,diagnostics)
+        sibling_modules={item['name']:item['source'] for item in modules(book.db)}
+        result=invoke(module,declaration['name'],arguments,request['operation_id'],book.hook_dispatch,book.deadline,book.check_operation,diagnostics,workbook_modules=sibling_modules)
         try:result=scalar(declaration['result'],result)
         except EngineError as error:raise EngineError('MACRO_RESULT',str(error),409) from error
     except MacroFailure as error:

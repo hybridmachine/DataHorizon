@@ -3751,6 +3751,9 @@ class Workbook(CellReader):
             attachments.check_bounds(self.db, sheet)
 
     def hook_dispatch(self,method,args):
+        if method=='sql':
+            from . import sql_mutations
+            return sql_mutations.execute_broker_sql(self,args)
         if method.startswith('table_'):
             from .relational_rows import dispatch
             return dispatch(self,method,args)
@@ -3811,7 +3814,9 @@ class Workbook(CellReader):
             calls=admit(self,plan(self,events,table_batch,include_previous_names=round_index == 0),admission)
             if calls:
                 from .macro_runtime import invoke_bindings
-                skip(self,admission,invoke_bindings(calls,operation,self.hook_dispatch,self.deadline))
+                from .workbook_code import modules as code_modules
+                sibling_modules={item['name']:item['source'] for item in code_modules(self.db)}
+                skip(self,admission,invoke_bindings(calls,operation,self.hook_dispatch,self.deadline,workbook_modules=sibling_modules))
         require(not self.pending and not self.pending_tables, "HOOK_RECURSION", "Required handler or bindings exceeded 16 change rounds")
 
     def operation(self, operation_id):
@@ -3970,6 +3975,9 @@ class Workbook(CellReader):
                 elif kind=="macro_run":
                     from .macros import run as run_macro
                     reference_report=run_macro(self,request)
+                elif kind=="sql_execute":
+                    from . import sql_mutations
+                    reference_report=sql_mutations.mutate(self,request)
                 elif kind in ("module_save","module_delete"):
                     from .workbook_code import mutate as mutate_code
                     reference_report=mutate_code(self,request)
@@ -4617,7 +4625,11 @@ class Workbook(CellReader):
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                 elif self.changes:
                     self.redo.clear()
-                    label = request.get("label",{'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**attachments.UNDO_LABELS,**validations.UNDO_LABELS}.get(kind,kind.title()))
+                    sql_default_label = None
+                    if kind == "sql_execute":
+                        net_rows = (reference_report.get("sql_summary") or {}).get("net_rows", 0)
+                        sql_default_label = f"SQL change ({net_rows} row)" if net_rows == 1 else (f"SQL change ({net_rows} rows)" if net_rows > 1 else "SQL change")
+                    label = request.get("label", sql_default_label if sql_default_label is not None else {'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**attachments.UNDO_LABELS,**validations.UNDO_LABELS}.get(kind,kind.title()))
                     self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:

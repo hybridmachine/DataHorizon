@@ -56,7 +56,17 @@ CAPABILITIES = {
     "max_style_cells":MAX_CELLS, "max_summary_cells":MAX_CELLS, "max_viewport_cells": 4096, "max_clipboard_cells":MAX_CELLS, "max_request_bytes": 4 * 1024 * 1024,
     "formulas": ["arithmetic", "references", "concatenation", *sorted(SUPPORTED_FUNCTIONS)],
     "operations": ["list_edit","list_declare","list_reconcile","list_forget","metadata_set","metadata_delete","workbook_import", "edit", "paste", "move", "fill", "replace_all", "undo", "redo", "sheet_add", "sheet_rename", "sheet_duplicate", "sheet_reorder", "sheet_delete", "rows_insert", "rows_delete", "columns_insert", "columns_delete"],
-    "interchange": ["csv", "xlsx", "ods"], "managed_sql": False, "remote_binding": False,
+    "interchange": ["csv", "xlsx", "ods"], "managed_sql": True, "remote_binding": False,
+    "python_sql": True, "workbook_module_imports": True,
+    "managed_sql_matrix": {
+        "supported": ["INSERT", "INSERT_SELECT", "UPDATE", "DELETE", "WITH_DML", "UPSERT_DO_UPDATE", "UPSERT_DO_NOTHING", "OR_REPLACE", "BOUNDED_RETURNING"],
+        "excluded": ["DDL", "SHEET_CELLS", "METADATA_TABLES", "MULTI_STATEMENT", "TRANSACTION_CONTROL", "PRAGMA", "ATTACH", "OR_ROLLBACK", "DIRECT_ROW_ID_WRITE", "USER_TRIGGERS", "APSW"],
+        "max_raw_events": 10000,
+        "max_raw_bytes": 4 * 1024 * 1024,
+        "max_returning_rows": 1000,
+        "max_returning_bytes": 1024 * 1024,
+        "max_preview_samples": 100,
+    },
     "follow_up_work": False, "chunked_jobs": True, "preparation_jobs": True, "background_calculation":True, "structural_events":True,
     "large_structure_jobs": True,
     "max_preparation_jobs":4, "preparation_job_seconds":10, "preparation_retention_seconds":300,
@@ -66,7 +76,7 @@ CAPABILITIES = {
 
 CAPABILITIES['operations'].extend(['table_create','table_drop','table_promote','table_schema','table_insert','table_update','table_delete','index_create','index_drop'])
 CAPABILITIES['operations'].extend(['relationship_create','relationship_drop','table_repair'])
-CAPABILITIES['operations'].extend(['query_save','query_rename','query_delete'])
+CAPABILITIES['operations'].extend(['query_save','query_rename','query_delete','sql_execute'])
 CAPABILITIES['operations'].extend(['module_save','module_delete','macro_run'])
 CAPABILITIES['operations'].extend(['name_save','name_delete'])
 CAPABILITIES.update(names=True,max_names=1024,error_literal_cells=True,formula_defined_names=True,sheet_scoped_names=True,expression_names=True)
@@ -140,6 +150,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/queries/jobs/{job}/cancel":("post","Cancel execution or discard its completed result"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/release":("post","Release terminal query snapshot/result storage"),
     "/v1/workbooks/{workbook}/queries/preview":("post","Review authorization, dependencies and shape without evaluating data rows"),
+    "/v1/workbooks/{workbook}/sql/preview":("post","Preview a managed SQL DML statement inside a rolled-back savepoint without executing hooks"),
     "/v1/workbooks/{workbook}/queries/read":("post","Read a saved definition without executing it"),
     **{f"/v1/workbooks/{{workbook}}/tables/export/{format}":('post','Export a complete bounded table/filter values snapshot') for format in ('csv','xlsx','ods')},
     **{f"/v1/workbooks/{{workbook}}/queries/jobs/{{job}}/export/{format}":('post','Export the complete completed query result within interchange limits') for format in ('csv','xlsx','ods')},
@@ -400,6 +411,49 @@ def openapi():
              "description":"Create on blank cells or replace this exact fixed array. Up to 64 KiB of UTF-8."}),
         dict(fixed_example, formula="=A1:A3*B1:B3"))
     actions["fixed_array_delete"] = (list(fixed_coords), dict(fixed_coords, sheet=sheet), fixed_example)
+    sql_param_decl = {"type":"object","required":["name"],"additionalProperties":False,"properties":{
+        "name":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+        "type":{"type":"string","enum":["text","integer","number","boolean","date","time","datetime"],"default":"text"},
+        "nullable":{"type":"boolean","default":False}}}
+    schemas["SqlTableSummary"] = {"type":"object","required":["table_id","table_name","inserted","updated","deleted","net_rows"],"properties":{
+        "table_id":{"type":"string","format":"uuid"},"table_name":{"type":"string"},
+        "inserted":{"type":"integer","minimum":0},"updated":{"type":"integer","minimum":0},
+        "deleted":{"type":"integer","minimum":0},"net_rows":{"type":"integer","minimum":0}}}
+    schemas["SqlSummary"] = {"type":"object","required":["raw_events","charged_bytes","inserted","updated","deleted","net_rows","tables"],"properties":{
+        "raw_events":{"type":"integer","minimum":0},"charged_bytes":{"type":"integer","minimum":0},
+        "inserted":{"type":"integer","minimum":0},"updated":{"type":"integer","minimum":0},
+        "deleted":{"type":"integer","minimum":0},"net_rows":{"type":"integer","minimum":0},
+        "tables":{"type":"array","items":{"$ref":"#/components/schemas/SqlTableSummary"}}}}
+    schemas["SqlReturning"] = {"type":"object","nullable":True,"required":["columns","rows","truncated"],"properties":{
+        "columns":{"type":"array","items":{"type":"string"}},
+        "rows":{"type":"array","items":{"type":"array","items":{}}},
+        "truncated":{"type":"boolean"}}}
+    schemas["SqlPreviewRequest"] = {"type":"object","required":["expected_state","sql"],"additionalProperties":False,"properties":{
+        "expected_state":{"type":"string","minLength":1},
+        "sql":{"type":"string","minLength":1,"maxLength":65536},
+        "parameters":{"type":"array","maxItems":64,"items":sql_param_decl,"default":[]},
+        "values":{"type":"object","default":{}},
+        "sample_limit":{"type":"integer","minimum":0,"maximum":100,"default":20}},
+        "example":{"expected_state":"copy-from-workbook-info","sql":"UPDATE Orders SET status = :status WHERE total > :min_total",
+                   "parameters":[{"name":"status","type":"text","nullable":False},{"name":"min_total","type":"number","nullable":False}],
+                   "values":{"status":"flagged","min_total":100.0},"sample_limit":20}}
+    schemas["SqlPreviewResponse"] = {"type":"object","required":["state","can_apply","review_digest","hooks_executed","summary","samples","returning","report"],"properties":{
+        "state":{"type":"string"},"can_apply":{"type":"boolean"},"review_digest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "hooks_executed":{"type":"boolean","enum":[False]},"summary":{"$ref":"#/components/schemas/SqlSummary"},
+        "samples":{"type":"array","maxItems":100,"items":{"type":"object","required":["table_id","table_name","row_id","op","before","after"],"properties":{
+            "table_id":{"type":"string","format":"uuid"},"table_name":{"type":"string"},"row_id":{"type":"string"},
+            "op":{"type":"string","enum":["insert","update","delete"]},"before":{"type":"object","nullable":True},"after":{"type":"object","nullable":True}}}},
+        "returning":{"$ref":"#/components/schemas/SqlReturning"},"report":{"type":"array","items":{"type":"string"}}}}
+    schemas["Receipt"]["properties"]["sql_summary"] = {"$ref":"#/components/schemas/SqlSummary"}
+    schemas["Receipt"]["properties"]["returning"] = {"$ref":"#/components/schemas/SqlReturning"}
+    actions["sql_execute"] = (["sql"], {
+        "sql":{"type":"string","minLength":1,"maxLength":65536,"description":"Single parameterized DML statement (INSERT, UPDATE, DELETE, WITH...DML, UPSERT, optional bounded RETURNING) targeting registered native tables."},
+        "parameters":{"type":"array","maxItems":64,"items":sql_param_decl,"default":[]},
+        "values":{"type":"object","default":{}},
+        "review_digest":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Optional SHA-256 digest from /sql/preview; rejects with STALE_REVIEW (409) if the table schema, state, SQL, or bound parameters changed."}},
+        {"sql":"UPDATE Orders SET status = :status WHERE total > :min_total",
+         "parameters":[{"name":"status","type":"text","nullable":False},{"name":"min_total","type":"number","nullable":False}],
+         "values":{"status":"flagged","min_total":100.0}})
     for action, (required, properties, example) in actions.items():
         schema_name = "".join(word.title() for word in action.split("_"))+"Operation"
         mapping[action] = "#/components/schemas/"+schema_name
@@ -412,7 +466,7 @@ def openapi():
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
         if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
     install_attachments_constraints(schemas)
-    for operation in ("FixedArraySetOperation", "FixedArrayDeleteOperation"):
+    for operation in ("FixedArraySetOperation", "FixedArrayDeleteOperation", "SqlExecuteOperation"):
         schemas[operation]["additionalProperties"] = False
     install_validations_constraints(schemas)
     schemas["ConditionalFormatDeleteOperation"]["oneOf"] = [{"required":["id"]},{"required":["r1","c1","r2","c2"]}]
@@ -810,6 +864,7 @@ def openapi():
             schema = {"$ref":"#/components/schemas/"+name}
             if path == "/v1/uploads/{upload}/release": schema={"$ref":"#/components/schemas/UploadReleaseRequest"}
             if '/queries/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/QueryDefinitionRequest'}
+            if '/sql/' in path and path.endswith('/preview'):schema={'$ref':'#/components/schemas/SqlPreviewRequest'}
             if '/queries/' in path and path.endswith('/read'):schema={'$ref':'#/components/schemas/QueryReadRequest'}
             if '/tables/export/' in path or '/queries/jobs/' in path and '/export/' in path:schema={'$ref':'#/components/schemas/RelationalExportRequest'}
             if '/queries/jobs/' in path and '/export/' in path:schema={'$ref':'#/components/schemas/QueryExportRequest'}
@@ -849,6 +904,8 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/FunctionCatalog"}}}
         elif path=="/v1/format/preview":
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/FormatPreviewResponse"}}}
+        elif path.endswith("/sql/preview"):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/SqlPreviewResponse"}}}
         elif path.endswith("/styles"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/Styles"}}}
         elif path.endswith("/navigate"):
@@ -1917,6 +1974,9 @@ class Service(ThreadingHTTPServer):
         if method=='POST' and suffix==['queries','jobs']:return book.query_jobs().start(body)
         if method=='POST' and suffix==['queries','preview']:
             from .query_views import preview
+            return preview(book,body)
+        if method=='POST' and suffix==['sql','preview']:
+            from .sql_mutations import preview
             return preview(book,body)
         if method=='POST' and suffix==['queries','read']:
             from .query_views import read

@@ -99,6 +99,12 @@ class BrokerContext:
 
     def table_delete(self,table,row_id):return self.request('table_delete',table=table,row_id=row_id)
 
+    def sql(self,statement,params=None,*,parameters=None):
+        payload=dict(sql=statement)
+        if params is not None:payload['params']=params
+        if parameters is not None:payload['parameters']=list(parameters)
+        return self.request('sql',**payload)
+
 
 def _worker(pipe, path, changes, operation, event='on_change'):
     class LogTail:
@@ -187,7 +193,7 @@ def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
                 if set(message)!={'error'} or not isinstance(message['error'],str):
                     raise HookFailure("Invalid Python handler failure message")
                 raise HookFailure(message["error"])
-            if method not in ('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete'):
+            if method not in ('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete','sql'):
                 raise HookFailure("Unknown Python handler broker method")
             try:
                 replies.put({"result": dispatch(method, message)})
