@@ -23,7 +23,7 @@ def _make_orders_workbook(temp):
             {"name": "due", "type": "date", "nullable": True} if False else {"name": "due", "type": "date", "required": False},
         ],
     })
-    table_id = r1["table_id"]
+    table_id = r1["table"]["id"]
     book.mutate({
         "action": "table_insert",
         "operation_id": "op-seed-orders",

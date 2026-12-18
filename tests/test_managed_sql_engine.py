@@ -24,7 +24,7 @@ class ManagedSqlEngineTests(unittest.TestCase):
                 {"name": "name", "type": "text", "required": True},
                 {"name": "active", "type": "boolean", "required": True},
             ],
-        })["table_id"]
+        })["table"]["id"]
         t_ord = book.mutate({
             "action": "table_create",
             "operation_id": "op-t-ord",
@@ -36,7 +36,7 @@ class ManagedSqlEngineTests(unittest.TestCase):
                 {"name": "price", "type": "number", "required": True},
                 {"name": "order_date", "type": "date", "required": False},
             ],
-        })["table_id"]
+        })["table"]["id"]
         book.mutate({
             "action": "relationship_create",
             "operation_id": "op-rel",
