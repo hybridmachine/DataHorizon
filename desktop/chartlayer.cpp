@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "chartlayer.h"
+#include "sheetmodel.h"
 #include "chartspec.h"
 #include "frozenpanes.h"
 #include "restclient.h"
@@ -109,6 +110,9 @@ ChartLayer::ChartLayer(RestClient *client,QTableView *body,FrozenPanes *frozen,Q
     }
     auto *model=body->model();
     connect(model,&QAbstractItemModel::modelReset,this,&ChartLayer::queueRelayout);
+    if (auto *sheetModel = qobject_cast<SheetModel *>(model)) {
+        connect(sheetModel, &SheetModel::bindingChanged, this, &ChartLayer::queueRelayout);
+    }
     connect(model,&QAbstractItemModel::layoutChanged,this,&ChartLayer::queueRelayout);
     connect(model,&QAbstractItemModel::rowsInserted,this,&ChartLayer::queueRelayout);
     connect(model,&QAbstractItemModel::rowsRemoved,this,&ChartLayer::queueRelayout);

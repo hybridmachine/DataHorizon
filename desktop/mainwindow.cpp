@@ -364,6 +364,9 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
         submit({{"action", "edit"}, {"label", "Edit cell"}, {"cells", QJsonArray{cell}},
                 {"workbook",target["workbook"]},{"sheet",target["sheet"]},{"expected_state",target["state"]}});
         if (!m_pendingId.isEmpty()) {
+            if (cell.contains("source") && !source.startsWith(QLatin1Char('=')) && kind != QLatin1String("formula")) {
+                m_model->setPendingDisplay(row, col, source, kind == QLatin1String("text"));
+            }
             m_recoveredDraft=target; m_draftSubmissionId=m_pendingId;
             if (!destination.isEmpty()) { m_enterNavigation=destination; m_enterNavigation["operation_id"]=m_pendingId; }
         }
@@ -382,7 +385,10 @@ MainWindow::MainWindow(const StartupOptions &options, QWidget *parent)
             refresh();
         }
     });
-    connect(m_model, &SheetModel::tileLoaded, this, &MainWindow::syncSource);
+    connect(m_model, &SheetModel::tileLoaded, this, [this] {
+        syncSource();
+        flushDeferredStyleAction();
+    });
     connect(m_model, &SheetModel::pendingTilesObserved, this, [this] {
         startCalculationStatusPolling({}, true);
     });
@@ -977,7 +983,7 @@ void MainWindow::buildUi() {
     auto *tracePrecedentsAction = add(edit,tr("Trace precedents…"),{},[this]{traceFormula("precedents");});tracePrecedentsAction->setObjectName("tracePrecedentsAction");tracePrecedentsAction->setIcon(UiIcons::icon(QStringLiteral("trace_prec")));
     auto *traceDependentsAction = add(edit,tr("Trace dependents…"),{},[this]{traceFormula("dependents");});traceDependentsAction->setObjectName("traceDependentsAction");traceDependentsAction->setIcon(UiIcons::icon(QStringLiteral("trace_dep")));
     clearFindResults();
-    connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::clearFindResults);
+    connect(m_model,&SheetModel::bindingChanged,this,&MainWindow::clearFindResults);
     connect(m_client,&RestClient::configured,this,&MainWindow::clearFindResults);
     add(edit, tr("Replace all in selection…"), QKeySequence::Replace, [this] { findDialog(true); });
     add(edit, tr("Reconcile unknown operation"), {}, [this] { reconcile(); })->setObjectName("reconcileAction");
@@ -998,16 +1004,26 @@ void MainWindow::buildUi() {
     conditionalAction->setObjectName("conditionalFormatsAction");
     add(formatMenu,tr("Format Cells…"),QKeySequence("Ctrl+1"),[this]{showFormatCells();})->setObjectName("formatCellsAction");
     auto *enterTemporalAction = add(edit,tr("Enter date/time…"),{},[this]{enterTemporal();});enterTemporalAction->setObjectName("enterTemporalAction");enterTemporalAction->setIcon(UiIcons::icon(QStringLiteral("calendar")));
-    auto *boldAction = add(formatMenu, tr("Bold"), QKeySequence::Bold, [this] { format({{"bold", !m_model->effectiveStyle(m_grid->currentIndex())["bold"].toBool()}}); }, true);
-    auto *italicAction = add(formatMenu, tr("Italic"), QKeySequence::Italic, [this] { format({{"italic", !m_model->effectiveStyle(m_grid->currentIndex())["italic"].toBool()}}); });
+    auto *boldAction = add(formatMenu, tr("Bold"), QKeySequence::Bold, [this] {
+        runWithLoadedCurrentStyle([this] { format({{"bold", !m_model->effectiveStyle(m_grid->currentIndex())["bold"].toBool()}}); });
+    }, true);
+    auto *italicAction = add(formatMenu, tr("Italic"), QKeySequence::Italic, [this] {
+        runWithLoadedCurrentStyle([this] { format({{"italic", !m_model->effectiveStyle(m_grid->currentIndex())["italic"].toBool()}}); });
+    });
     auto *underlineAction = add(formatMenu, tr("Underline"), QKeySequence::Underline, [this] {
-        const auto ul = m_model->effectiveStyle(m_grid->currentIndex())["underline"].toString();
-        format({{"underline", ul.isEmpty() || ul == "none" ? "single" : "none"}});
+        runWithLoadedCurrentStyle([this] {
+            const auto ul = m_model->effectiveStyle(m_grid->currentIndex())["underline"].toString();
+            format({{"underline", ul.isEmpty() || ul == "none" ? "single" : "none"}});
+        });
     });
     underlineAction->setObjectName("underlineAction");
-    auto *strikeAction = add(formatMenu, tr("Strikethrough"), {}, [this] { format({{"strike", !m_model->effectiveStyle(m_grid->currentIndex())["strike"].toBool()}}); });
+    auto *strikeAction = add(formatMenu, tr("Strikethrough"), {}, [this] {
+        runWithLoadedCurrentStyle([this] { format({{"strike", !m_model->effectiveStyle(m_grid->currentIndex())["strike"].toBool()}}); });
+    });
     strikeAction->setObjectName("strikeAction");
-    auto *wrapAction = add(formatMenu, tr("Wrap text"), {}, [this] { format({{"wrap", !m_model->effectiveStyle(m_grid->currentIndex())["wrap"].toBool()}}); });wrapAction->setObjectName("wrapTextAction");wrapAction->setIcon(UiIcons::icon(QStringLiteral("wrap")));
+    auto *wrapAction = add(formatMenu, tr("Wrap text"), {}, [this] {
+        runWithLoadedCurrentStyle([this] { format({{"wrap", !m_model->effectiveStyle(m_grid->currentIndex())["wrap"].toBool()}}); });
+    });wrapAction->setObjectName("wrapTextAction");wrapAction->setIcon(UiIcons::icon(QStringLiteral("wrap")));
     auto *allBordersAction = add(formatMenu, tr("All cell borders"), {}, [this] { format({{"border","box"}}); });allBordersAction->setObjectName("allBordersAction");allBordersAction->setIcon(UiIcons::icon(QStringLiteral("borders")));
     add(formatMenu, tr("Clear cell borders"), {}, [this] { format({{"border","none"}}); })->setObjectName("clearBordersAction");
     auto *clearFormatsAction = add(formatMenu,tr("Clear formatting"),{},[this]{clearCells("formats");});clearFormatsAction->setObjectName("clearFormatsAction");clearFormatsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
@@ -1283,7 +1299,7 @@ void MainWindow::buildUi() {
         if (id == QLatin1String("dismiss")) m_refreshBanner->clearBanner();
     });
     layout->addWidget(m_refreshBanner);
-    connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::updateListSummary);
+    connect(m_model,&SheetModel::bindingChanged,this,&MainWindow::updateListSummary);
     m_grid = new KeyboardGridView; m_grid->setObjectName("grid"); m_grid->setAccessibleName(tr("Spreadsheet")); m_grid->setModel(m_model);
     m_grid->viewport()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_grid->viewport(), &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) { showCellContextMenu(m_grid, pos); });
@@ -1489,7 +1505,8 @@ void MainWindow::buildUi() {
     connect(m_charts,&ChartLayer::failed,this,&MainWindow::issue);
     // A stale read refreshes, as other stale reads do; the refresh lists again.
     connect(m_charts,&ChartLayer::stale,m_model,&SheetModel::externalChange);
-    connect(m_model,&QAbstractItemModel::modelReset,this,[this]{
+    connect(m_model,&SheetModel::bindingChanged,this,[this]{
+        m_deferredStyleAction = {};
         // Another workbook, none, or a list view ends a chart pick; another sheet keeps it.
         if(chartPickActive() && (m_model->workbook()!=m_chartPickWorkbook || m_model->projected()))cancelChartPick();
         // Returning to the chart's sheet, another sheet shown instead ends the pick.
@@ -1633,7 +1650,7 @@ void MainWindow::buildUi() {
         m_grid->addAction(action);for(auto *pane:m_frozenTop->views())pane->addAction(action);m_navigationActions.append(action);
     }
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{++m_navigationGeneration;if(!m_applyingNavigation)m_navigationExtending=false;});
-    connect(m_model,&QAbstractItemModel::modelReset,this,[this]{if(m_painterPending || m_painterDragging || (!m_painterRows.isEmpty() && (m_model->workbook()!=m_painterOrigin["workbook"].toString() || m_model->state()!=m_painterOrigin["expected_state"].toString() || m_model->projected())))cancelFormatPainter();++m_navigationGeneration;m_navigationExtending=false;});
+    connect(m_model,&SheetModel::bindingChanged,this,[this]{if(m_painterPending || m_painterDragging || (!m_painterRows.isEmpty() && (m_model->workbook()!=m_painterOrigin["workbook"].toString() || m_model->state()!=m_painterOrigin["expected_state"].toString() || m_model->projected())))cancelFormatPainter();++m_navigationGeneration;m_navigationExtending=false;});
     connect(m_client,&RestClient::configured,this,[this]{++m_navigationFlight;++m_navigationGeneration;m_navigationPending=false;m_navigationExtending=false;});
     auto *sheetTabStrip = new QWidget(central);
     sheetTabStrip->setObjectName("sheetTabStrip");
@@ -1748,10 +1765,11 @@ void MainWindow::buildUi() {
         if (m_model->fixedArray(m_grid->currentIndex()).isValid() && !m_source->isModified()) syncSource();
     });
     connect(m_grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &, const QModelIndex &) {
+        m_deferredStyleAction = {};
         syncCommentsPanel(false);
         updateAttachmentActions();
     });
-    connect(m_model,&QAbstractItemModel::modelReset,this,&MainWindow::queueSummary);
+    connect(m_model,&SheetModel::bindingChanged,this,&MainWindow::queueSummary);
     connect(m_client,&RestClient::configured,this,[this]{
         ++m_summaryFlight;m_summaryInFlight=false;m_summaryKey={};queueSummary();
         stopCalculationStatusPolling(false, true);
@@ -3419,22 +3437,27 @@ void MainWindow::ensureVisibleCurrent() {
 
 void MainWindow::applyVisibility() {
     QScopedValueRollback<bool> applying(m_applyingView,true);
-    for(int row:m_hiddenViewRows) m_grid->setRowHidden(row,false);
-    for(int col:m_hiddenViewColumns) m_grid->setColumnHidden(col,false);
-    m_hiddenViewRows.clear(); m_hiddenViewColumns.clear();
+    QSet<int> nextHiddenRows, nextHiddenCols;
     for(int source:m_hiddenRows) {
         const int row=m_model->viewRow(source);
-        if(row>=0 && row<m_model->rowCount()) {m_grid->setRowHidden(row,true); m_hiddenViewRows.insert(row);}
+        if(row>=0 && row<m_model->rowCount()) nextHiddenRows.insert(row);
     }
     // A projection can exclude every visible source row. Keep one displayed row
     // reachable without changing the stored source-coordinate preferences.
-    if(m_model->rowCount()>0 && m_hiddenViewRows.size()==m_model->rowCount()) {
+    if(m_model->rowCount()>0 && nextHiddenRows.size()==m_model->rowCount()) {
         const int row=0; const int src=m_model->sourceRow(row);
         m_hiddenRows.remove(src); m_presentation.unhideRow(src);
-        m_grid->setRowHidden(row,false); m_hiddenViewRows.remove(row);
+        nextHiddenRows.remove(row);
         issue("This list would hide every row. Its first source row was shown.");
     }
-    for(int col:m_hiddenColumns) {m_grid->setColumnHidden(col,true); m_hiddenViewColumns.insert(col);}
+    for(int col:m_hiddenColumns) {
+        if(col>=0 && col<m_model->columnCount()) nextHiddenCols.insert(col);
+    }
+    for(int row:m_hiddenViewRows) if(!nextHiddenRows.contains(row)) m_grid->setRowHidden(row,false);
+    for(int col:m_hiddenViewColumns) if(!nextHiddenCols.contains(col)) m_grid->setColumnHidden(col,false);
+    for(int row:nextHiddenRows) if(!m_hiddenViewRows.contains(row)) m_grid->setRowHidden(row,true);
+    for(int col:nextHiddenCols) if(!m_hiddenViewColumns.contains(col)) m_grid->setColumnHidden(col,true);
+    m_hiddenViewRows=nextHiddenRows; m_hiddenViewColumns=nextHiddenCols;
     m_model->setHiddenSections(m_hiddenRows,m_hiddenColumns);
     const int hiddenRowTotal=m_presentation.hiddenRowCount();
     const int hiddenColTotal=m_presentation.hiddenColumnCount();
@@ -5181,10 +5204,15 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     GridChrome::setSheetTabColors(m_tabs, tabColors);
     m_tabs->setCurrentIndex(current); m_tabs->blockSignals(false);
     if (!oldSheet.isEmpty() && m_tabs->tabData(current).toString()!=oldSheet) m_listSpec={};
+    const bool sameSheet = !m_model->projected() && info["id"].toString() == m_model->workbook()
+                           && m_tabs->tabData(current).toString() == m_model->sheet();
     m_model->bind(info["id"].toString(), m_tabs->tabData(current).toString(), info["state"].toString(), info["readonly"].toBool());
     restoreViewState();
     fetchSheetGeometry();
-    m_grid->setCurrentIndex(m_model->index(previousRow,previousColumn));
+    const QModelIndex targetIdx = m_model->index(previousRow, previousColumn);
+    if (!sameSheet || m_grid->currentIndex() != targetIdx) {
+        m_grid->setCurrentIndex(targetIdx);
+    }
     m_undo->setText(info["undo"].isString() ? "Undo " + info["undo"].toString() : "Undo");
     m_redo->setText(info["redo"].isString() ? "Redo " + info["redo"].toString() : "Redo");
     setBusy(false, readyStorageStatusText());
@@ -5224,6 +5252,7 @@ void MainWindow::refresh(const QString &selectSheet) {
 }
 
 QString MainWindow::submit(QJsonObject operation) {
+    m_deferredStyleAction = {};
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return {};
     const auto action=operation["action"].toString();
     if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action=="sql_execute" || action=="undo" || action=="redo")) {
@@ -5668,6 +5697,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
     const bool invalidAcknowledgement = error.isEmpty() && !RestClient::validReceipt(result, operationId, true);
     if (invalidAcknowledgement) error = "Invalid mutation acknowledgement; reconcile its operation ID";
     if (!error.isEmpty()) {
+        m_model->clearPendingDisplay();
         m_enterNavigation={};
         const auto outcome = result["outcome"].toString();
         if (!invalidAcknowledgement && (outcome == "rolled_back" || outcome == "rejected")
@@ -7050,6 +7080,38 @@ void MainWindow::showFormatCells() {
         return;
     }
     format(style,target,dialog.replaceStyle());
+}
+
+void MainWindow::runWithLoadedCurrentStyle(std::function<void()> fn) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
+    const QModelIndex current = m_grid->currentIndex();
+    if (!current.isValid()) return;
+    if (m_model->loaded(current)) {
+        fn();
+        return;
+    }
+    m_model->cell(current);
+    m_deferredStyleAction = DeferredStyleAction{
+        m_model->workbook(), m_model->sheet(), m_model->state(),
+        QPersistentModelIndex(current), std::move(fn)
+    };
+}
+
+void MainWindow::flushDeferredStyleAction() {
+    if (!m_deferredStyleAction.run) return;
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
+    if (m_model->workbook() != m_deferredStyleAction.workbook
+        || m_model->sheet() != m_deferredStyleAction.sheet
+        || m_model->state() != m_deferredStyleAction.state
+        || !m_deferredStyleAction.current.isValid()
+        || m_grid->currentIndex() != m_deferredStyleAction.current) {
+        m_deferredStyleAction = {};
+        return;
+    }
+    if (!m_model->loaded(m_deferredStyleAction.current)) return;
+    auto fn = std::move(m_deferredStyleAction.run);
+    m_deferredStyleAction = {};
+    fn();
 }
 
 void MainWindow::adjustDecimals(int change) {

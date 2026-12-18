@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QTimer>
 #include <QPointer>
+#include <cmath>
 
 static QString conditionalDescription(const QJsonObject &cell) {
     QStringList parts;
@@ -32,6 +33,8 @@ SheetModel::SheetModel(RestClient *client, QObject *parent, int rows, int cols)
             m_loading.clear();
             m_staleRefresh.clear();
             m_sourceLoading.clear();
+            m_retained.clear();
+            m_pendingDisplay.clear();
         });
     }
 }
@@ -94,6 +97,67 @@ bool SheetModel::loaded(const QModelIndex &index) const {
     return index.isValid() && m_cache.contains(tileKey(index.row()/32, index.column()/16));
 }
 
+bool SheetModel::hasDisplayTile(const QModelIndex &index) const {
+    if (!index.isValid()) return false;
+    const quint64 key = tileKey(index.row()/32, index.column()/16);
+    return m_cache.contains(key) || m_retained.contains(key);
+}
+
+const SheetModel::Tile *SheetModel::displayTile(int tileRow, int tileCol) const {
+    const quint64 key = tileKey(tileRow, tileCol);
+    if (const auto *tile = m_cache.object(key)) return tile;
+    fetch(tileRow, tileCol);
+    const auto it = m_retained.constFind(key);
+    return it != m_retained.constEnd() ? &(*it) : nullptr;
+}
+
+QJsonObject SheetModel::displayCell(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const int row = index.row();
+    const auto *tile = displayTile(row/32, index.column()/16);
+    if (!tile) return {};
+    auto item = tile->cells.value((row%32)*16 + index.column()%16);
+    if (item["source_omitted"].toBool() && m_cache.contains(tileKey(row/32, index.column()/16))) {
+        if (auto *source = m_sources.object(tileKey(sourceRow(row)+1, index.column()+1))) item["source"] = *source;
+    }
+    return item;
+}
+
+void SheetModel::setPendingDisplay(int sourceRowOneBased, int colOneBased, const QString &display, bool forceText) {
+    if (sourceRowOneBased < 1 || colOneBased < 1) return;
+    bool numeric = false;
+    if (!forceText) {
+        const QString trimmed = display.trimmed();
+        if (!trimmed.isEmpty()) {
+            bool ok = false;
+            const double val = trimmed.toDouble(&ok);
+            numeric = ok && std::isfinite(val);
+        }
+    }
+    const quint64 key = tileKey(sourceRowOneBased, colOneBased);
+    m_pendingDisplay.insert(key, PendingDisplay{display, m_state, numeric});
+    const int vRow = viewRow(sourceRowOneBased - 1);
+    const int col = colOneBased - 1;
+    if (vRow >= 0 && vRow < rowCount() && col >= 0 && col < columnCount()) {
+        const QModelIndex idx = index(vRow, col);
+        emit dataChanged(idx, idx, {Qt::DisplayRole, Qt::TextAlignmentRole});
+    }
+}
+
+void SheetModel::clearPendingDisplay() {
+    if (m_pendingDisplay.isEmpty()) return;
+    const auto keys = m_pendingDisplay.keys();
+    m_pendingDisplay.clear();
+    for (quint64 key : keys) {
+        const int vRow = viewRow(int(key >> 32) - 1);
+        const int col = int(quint32(key)) - 1;
+        if (vRow >= 0 && vRow < rowCount() && col >= 0 && col < columnCount()) {
+            const QModelIndex idx = index(vRow, col);
+            emit dataChanged(idx, idx, {Qt::DisplayRole, Qt::TextAlignmentRole});
+        }
+    }
+}
+
 QJsonObject SheetModel::cell(const QModelIndex &index) const {
     if (!index.isValid()) return {};
     const int row = index.row();
@@ -133,20 +197,31 @@ static QString arrayDescription(const SheetModel *model, const QModelIndex &inde
         .arg(range, SheetModel::columnName(bounds.left()) + QString::number(bounds.top()));
 }
 
-QJsonObject SheetModel::effectiveStyle(const QModelIndex &index) const {
-    if (!index.isValid()) return {};
-    const int row = index.row();
-    auto *tile = m_cache.object(tileKey(row/32, index.column()/16));
-    if (!tile) { fetch(row/32, index.column()/16); return {}; }
-    const auto item = tile->cells.value((row%32)*16 + index.column()%16);
+static QJsonObject styleFromTile(const SheetModel *model, const QJsonObject &item, const SheetStyles &tileStyles, int row, int col) {
     if (item.contains(QStringLiteral("effective_style"))) {
         return item.value(QStringLiteral("effective_style")).toObject();
     }
     const auto cellStyle = item.value(QStringLiteral("style")).toObject();
-    if (tile->tileStyles.isEmpty()) return cellStyle;
-    const int srcRow = sourceRow(row);
+    if (tileStyles.isEmpty()) return cellStyle;
+    const int srcRow = model->sourceRow(row);
     if (srcRow < 0) return cellStyle;
-    return tile->tileStyles.effectiveStyle(srcRow + 1, index.column() + 1, cellStyle);
+    return tileStyles.effectiveStyle(srcRow + 1, col + 1, cellStyle);
+}
+
+QJsonObject SheetModel::effectiveStyle(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const int row = index.row();
+    const auto *tile = m_cache.object(tileKey(row/32, index.column()/16));
+    if (!tile) { fetch(row/32, index.column()/16); return {}; }
+    return styleFromTile(this, tile->cells.value((row%32)*16 + index.column()%16), tile->tileStyles, row, index.column());
+}
+
+QJsonObject SheetModel::displayEffectiveStyle(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const int row = index.row();
+    const auto *tile = displayTile(row/32, index.column()/16);
+    if (!tile) return {};
+    return styleFromTile(this, tile->cells.value((row%32)*16 + index.column()%16), tile->tileStyles, row, index.column());
 }
 
 bool SheetModel::sourceReady(const QModelIndex &index) const {
@@ -183,15 +258,76 @@ void SheetModel::ensureSource(const QModelIndex &index) const {
 
 QVariant SheetModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid()) return {};
-    if (role == EffectiveStyleRole) return QVariant::fromValue(effectiveStyle(index));
-    auto item = cell(index);
-    auto style = effectiveStyle(index);
-    switch (role) {
-    case CellRole: item["row"]=sourceRow(index.row())+1; item["col"]=index.column()+1; return QVariant::fromValue(item);
-    case Qt::DisplayRole: return loaded(index) ? item.value("display").toString() : QStringLiteral("…");
-    case Qt::EditRole:
+    if (role == EffectiveStyleRole) return QVariant::fromValue(displayEffectiveStyle(index));
+    if (role == Qt::EditRole) {
+        auto item = cell(index);
         if (!sourceReady(index)) { ensureSource(index); return {}; }
         return item.value("source").toString();
+    }
+    if (role == Qt::AccessibleTextRole || role == Qt::AccessibleDescriptionRole) {
+        auto item = cell(index);
+        const auto address=columnName(index.column()+1)+QString::number(sourceRow(index.row())+1);
+        if(!loaded(index)) return tr("%1: Loading cell").arg(address);
+        QString base;
+        if(item["calculation"]=="pending") base = tr("%1: Calculating stored formula; input retained").arg(address);
+        else if(item["kind"]=="error") base = tr("%1: Error value %2").arg(address,item["source"].toString());
+        else if(item.contains("error")) base = tr("%1: %2. %3. Input retained").arg(address,item["display"].toString().left(256),item["error"].toString().left(512));
+        else {
+            const auto display=item["display"].toString();
+            base = tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());
+        }
+        const auto owner = arrayDescription(this, index);
+        if (!owner.isEmpty()) base += ". " + owner;
+        const QJsonObject hl = item.value(QStringLiteral("hyperlink")).toObject();
+        if (item.contains(QStringLiteral("hyperlink")) && !hl.isEmpty()) {
+            const QString hlTip = hl.value(QStringLiteral("tooltip")).toString();
+            const QString hlTarget = hl.value(QStringLiteral("target")).toString();
+            if (!hlTip.isEmpty() && hlTip != hlTarget) {
+                base += tr(". Link: %1 (%2)").arg(hlTip, hlTarget);
+            } else if (!hlTarget.isEmpty()) {
+                base += tr(". Link: %1").arg(hlTarget);
+            }
+        }
+        const QJsonObject cm = item.value(QStringLiteral("comment")).toObject();
+        if (item.contains(QStringLiteral("comment")) && !cm.isEmpty()) {
+            QString author = cm.value(QStringLiteral("author")).toString();
+            QString preview = cm.value(QStringLiteral("preview")).toString();
+            int entryCount = cm.value(QStringLiteral("entry_count")).toInt(0);
+            if (entryCount <= 0 && cm.contains(QStringLiteral("entries"))) {
+                const QJsonArray entries = cm.value(QStringLiteral("entries")).toArray();
+                entryCount = int(entries.size());
+                if (!entries.isEmpty()) {
+                    const QJsonObject first = entries.first().toObject();
+                    author = first.value(QStringLiteral("author")).toString();
+                    preview = first.value(QStringLiteral("text")).toString().left(128);
+                }
+            }
+            QString cDesc = cm.value(QStringLiteral("resolved")).toBool(false) ? tr("Resolved comment") : tr("Comment");
+            if (!author.isEmpty()) cDesc += tr(" by %1").arg(author);
+            if (!preview.isEmpty()) cDesc += tr(": %1").arg(preview);
+            if (entryCount > 1) {
+                const int replies = entryCount - 1;
+                cDesc += replies == 1 ? tr(" (+1 reply)") : tr(" (+%1 replies)").arg(replies);
+            }
+            base += QStringLiteral(". ") + cDesc;
+        }
+        const auto validation = validations.description(sourceRow(index.row())+1,index.column()+1);
+        if (!validation.isEmpty()) base += ". " + validation;
+        const auto description=conditionalDescription(item);
+        if(!description.isEmpty()) base += ". " + description;
+        return base;
+    }
+    const int srcRow = sourceRow(index.row());
+    const auto pendingIt = (!m_pendingDisplay.isEmpty() && srcRow >= 0)
+        ? m_pendingDisplay.constFind(tileKey(srcRow + 1, index.column() + 1))
+        : m_pendingDisplay.constEnd();
+    auto item = displayCell(index);
+    auto style = displayEffectiveStyle(index);
+    switch (role) {
+    case CellRole: item["row"]=srcRow+1; item["col"]=index.column()+1; return QVariant::fromValue(item);
+    case Qt::DisplayRole:
+        if (pendingIt != m_pendingDisplay.constEnd()) return pendingIt->display;
+        return hasDisplayTile(index) ? item.value("display").toString() : QString();
     case Qt::ToolTipRole: {
         QStringList parts;
         const auto owner = arrayDescription(this, index);
@@ -260,59 +396,6 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         }
         return tip;
     }
-    case Qt::AccessibleTextRole:
-    case Qt::AccessibleDescriptionRole: {
-        const auto address=columnName(index.column()+1)+QString::number(sourceRow(index.row())+1);
-        if(!loaded(index)) return tr("%1: Loading cell").arg(address);
-        QString base;
-        if(item["calculation"]=="pending") base = tr("%1: Calculating stored formula; input retained").arg(address);
-        else if(item["kind"]=="error") base = tr("%1: Error value %2").arg(address,item["source"].toString());
-        else if(item.contains("error")) base = tr("%1: %2. %3. Input retained").arg(address,item["display"].toString().left(256),item["error"].toString().left(512));
-        else {
-            const auto display=item["display"].toString();
-            base = tr("%1: %2%3").arg(address,display.isEmpty()?tr("Blank"):display.left(256),display.size()>256?tr(" (value shortened)"):QString());
-        }
-        const auto owner = arrayDescription(this, index);
-        if (!owner.isEmpty()) base += ". " + owner;
-        const QJsonObject hl = item.value(QStringLiteral("hyperlink")).toObject();
-        if (item.contains(QStringLiteral("hyperlink")) && !hl.isEmpty()) {
-            const QString hlTip = hl.value(QStringLiteral("tooltip")).toString();
-            const QString hlTarget = hl.value(QStringLiteral("target")).toString();
-            if (!hlTip.isEmpty() && hlTip != hlTarget) {
-                base += tr(". Link: %1 (%2)").arg(hlTip, hlTarget);
-            } else if (!hlTarget.isEmpty()) {
-                base += tr(". Link: %1").arg(hlTarget);
-            }
-        }
-        const QJsonObject cm = item.value(QStringLiteral("comment")).toObject();
-        if (item.contains(QStringLiteral("comment")) && !cm.isEmpty()) {
-            QString author = cm.value(QStringLiteral("author")).toString();
-            QString preview = cm.value(QStringLiteral("preview")).toString();
-            int entryCount = cm.value(QStringLiteral("entry_count")).toInt(0);
-            if (entryCount <= 0 && cm.contains(QStringLiteral("entries"))) {
-                const QJsonArray entries = cm.value(QStringLiteral("entries")).toArray();
-                entryCount = int(entries.size());
-                if (!entries.isEmpty()) {
-                    const QJsonObject first = entries.first().toObject();
-                    author = first.value(QStringLiteral("author")).toString();
-                    preview = first.value(QStringLiteral("text")).toString().left(128);
-                }
-            }
-            QString cDesc = cm.value(QStringLiteral("resolved")).toBool(false) ? tr("Resolved comment") : tr("Comment");
-            if (!author.isEmpty()) cDesc += tr(" by %1").arg(author);
-            if (!preview.isEmpty()) cDesc += tr(": %1").arg(preview);
-            if (entryCount > 1) {
-                const int replies = entryCount - 1;
-                cDesc += replies == 1 ? tr(" (+1 reply)") : tr(" (+%1 replies)").arg(replies);
-            }
-            base += QStringLiteral(". ") + cDesc;
-        }
-        const auto validation = validations.description(sourceRow(index.row())+1,index.column()+1);
-        if (!validation.isEmpty()) base += ". " + validation;
-        const auto description=conditionalDescription(item);
-        if(!description.isEmpty()) base += ". " + description;
-        return base;
-    }
     case Qt::FontRole:
         return CellPaint::buildCellFont(QFont(), style, false);
     case Qt::BackgroundRole:
@@ -327,7 +410,7 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         const auto valign = style.value("valign").toString();
         Qt::Alignment horizontal = Qt::AlignLeft;
         if (align == "center" || align == "center_across") horizontal = Qt::AlignHCenter;
-        else if (align == "right" || (align.isEmpty() && item.value("value").isDouble())) horizontal = Qt::AlignRight;
+        else if (align == "right" || (align.isEmpty() && (pendingIt != m_pendingDisplay.constEnd() ? pendingIt->numeric : item.value("value").isDouble()))) horizontal = Qt::AlignRight;
         else if (align == "justify" && style.value("wrap").toBool()) horizontal = Qt::AlignJustify;
         Qt::Alignment vertical = Qt::AlignVCenter;
         if (valign == "top") vertical = Qt::AlignTop;
@@ -360,8 +443,39 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
     m_serverGeneration = 0;
     m_completedGeneration = 0;
     m_refreshWhileDisabled = false;
+    const bool sameSheet = !m_projected && !workbook.isEmpty() && !sheet.isEmpty()
+                           && workbook == m_workbook && sheet == m_sheet;
+    if (sameSheet) {
+        QHash<quint64, Tile> nextRetained;
+        auto retainKey = [&](quint64 key) {
+            if (nextRetained.size() >= 64) return;
+            if (const auto *cached = m_cache.object(key)) {
+                nextRetained.insert(key, *cached);
+            } else {
+                const auto it = m_retained.constFind(key);
+                if (it != m_retained.constEnd()) nextRetained.insert(key, *it);
+            }
+        };
+        if (!m_visibleTiles.isEmpty()) {
+            for (quint64 key : m_visibleTiles) retainKey(key);
+        } else {
+            for (quint64 key : m_cache.keys()) retainKey(key);
+            for (auto it = m_retained.cbegin(); it != m_retained.cend(); ++it) retainKey(it.key());
+        }
+        m_retained = std::move(nextRetained);
+        ++m_generation;
+        m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
+        m_sources.clear(); m_sourceLoading.clear();
+        m_state = state; m_readonly = readonly;
+        for (quint64 key : m_visibleTiles) {
+            fetch(int(key >> 32), int(quint32(key)), true);
+        }
+        emit bindingChanged();
+        return;
+    }
     beginResetModel();
-    ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
+    ++m_generation; m_cache.clear(); m_retained.clear(); m_pendingDisplay.clear();
+    m_loading.clear(); m_staleRefresh.clear();
     m_sources.clear(); m_sourceLoading.clear();
     m_visibleTiles.clear();
     m_tablesIndex.clear();
@@ -369,6 +483,7 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
     m_projected = false; m_projection.clear();
     m_workbook = workbook; m_sheet = sheet; m_state = state; m_readonly = readonly;
     endResetModel();
+    emit bindingChanged();
 }
 
 void SheetModel::setBusy(bool value) { m_busy = value; }
@@ -381,10 +496,12 @@ void SheetModel::setSuspended(bool suspended){
     m_completedGeneration = 0;
     m_refreshWhileDisabled = false;
     beginResetModel();
-    ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
+    ++m_generation; m_cache.clear(); m_retained.clear(); m_pendingDisplay.clear();
+    m_loading.clear(); m_staleRefresh.clear();
     m_sources.clear(); m_sourceLoading.clear();
     m_visibleTiles.clear();
     endResetModel();
+    emit bindingChanged();
 }
 
 void SheetModel::setProjection(const QList<int> &rows) {
@@ -392,11 +509,13 @@ void SheetModel::setProjection(const QList<int> &rows) {
     m_completedGeneration = 0;
     m_refreshWhileDisabled = false;
     beginResetModel();
-    ++m_generation; m_cache.clear(); m_loading.clear(); m_staleRefresh.clear();
+    ++m_generation; m_cache.clear(); m_retained.clear(); m_pendingDisplay.clear();
+    m_loading.clear(); m_staleRefresh.clear();
     m_sources.clear(); m_sourceLoading.clear();
     m_visibleTiles.clear();
     m_projected = true; m_projection = rows;
     endResetModel();
+    emit bindingChanged();
 }
 
 void SheetModel::drainStaleRefresh() const {
@@ -533,6 +652,19 @@ void SheetModel::fetch(int tileRow, int tileCol, bool isRefresh) const {
             // bounds using its LRU order. Arbitrary key removal can repeatedly
             // evict another visible tile and prevent a viewport from settling.
             const auto cost = qMax(14*1024*1024/16, int(QJsonDocument(result).toJson(QJsonDocument::Compact).size()*3));
+            self->m_retained.remove(key);
+            if (!self->m_pendingDisplay.isEmpty()) {
+                const int rMin = tileRow*32 + 1, rMax = tileRow*32 + 32;
+                const int cMin = tileCol*16 + 1, cMax = tileCol*16 + 16;
+                for (auto it = self->m_pendingDisplay.begin(); it != self->m_pendingDisplay.end(); ) {
+                    const int pr = int(it.key() >> 32), pc = int(quint32(it.key()));
+                    if (it->submittedState != self->m_state && pr >= rMin && pr <= rMax && pc >= cMin && pc <= cMax) {
+                        it = self->m_pendingDisplay.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
             self->m_cache.insert(key, tile, cost);
             if (self->m_projected) {
                 if (self->rowCount()) emit self->dataChanged(self->index(0, tileCol*16), self->index(self->rowCount()-1, qMin(tileCol*16+15, self->m_cols-1)));
