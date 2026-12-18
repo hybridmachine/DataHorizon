@@ -735,7 +735,7 @@ void paintCellContent(QPainter *painter,
             for (int c = col - 1; c >= 0 && (col - c) <= 64; --c) {
                 const QModelIndex probe = model->index(row, c);
                 if (!model->hasDisplayTile(probe)) { anchorCol = -1; break; }
-                const QJsonObject pStyle = model->effectiveStyle(probe);
+                const QJsonObject pStyle = model->displayEffectiveStyle(probe);
                 if (pStyle.value(QStringLiteral("align")).toString() != QLatin1String("center_across")) {
                     anchorCol = -1;
                     break;
@@ -757,7 +757,7 @@ void paintCellContent(QPainter *painter,
             for (int c = anchorCol + 1; c < maxCols && (c - anchorCol) <= 64; ++c) {
                 const QModelIndex probe = model->index(row, c);
                 if (!model->hasDisplayTile(probe)) break;
-                const QJsonObject pStyle = model->effectiveStyle(probe);
+                const QJsonObject pStyle = model->displayEffectiveStyle(probe);
                 if (pStyle.value(QStringLiteral("align")).toString() != QLatin1String("center_across")) break;
                 if (!probe.data(Qt::DisplayRole).toString().isEmpty()) break;
                 endCol = c;

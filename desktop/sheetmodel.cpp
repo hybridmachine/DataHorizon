@@ -197,20 +197,31 @@ static QString arrayDescription(const SheetModel *model, const QModelIndex &inde
         .arg(range, SheetModel::columnName(bounds.left()) + QString::number(bounds.top()));
 }
 
-QJsonObject SheetModel::effectiveStyle(const QModelIndex &index) const {
-    if (!index.isValid()) return {};
-    const int row = index.row();
-    const auto *tile = displayTile(row/32, index.column()/16);
-    if (!tile) return {};
-    const auto item = tile->cells.value((row%32)*16 + index.column()%16);
+static QJsonObject styleFromTile(const SheetModel *model, const QJsonObject &item, const SheetStyles &tileStyles, int row, int col) {
     if (item.contains(QStringLiteral("effective_style"))) {
         return item.value(QStringLiteral("effective_style")).toObject();
     }
     const auto cellStyle = item.value(QStringLiteral("style")).toObject();
-    if (tile->tileStyles.isEmpty()) return cellStyle;
-    const int srcRow = sourceRow(row);
+    if (tileStyles.isEmpty()) return cellStyle;
+    const int srcRow = model->sourceRow(row);
     if (srcRow < 0) return cellStyle;
-    return tile->tileStyles.effectiveStyle(srcRow + 1, index.column() + 1, cellStyle);
+    return tileStyles.effectiveStyle(srcRow + 1, col + 1, cellStyle);
+}
+
+QJsonObject SheetModel::effectiveStyle(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const int row = index.row();
+    const auto *tile = m_cache.object(tileKey(row/32, index.column()/16));
+    if (!tile) { fetch(row/32, index.column()/16); return {}; }
+    return styleFromTile(this, tile->cells.value((row%32)*16 + index.column()%16), tile->tileStyles, row, index.column());
+}
+
+QJsonObject SheetModel::displayEffectiveStyle(const QModelIndex &index) const {
+    if (!index.isValid()) return {};
+    const int row = index.row();
+    const auto *tile = displayTile(row/32, index.column()/16);
+    if (!tile) return {};
+    return styleFromTile(this, tile->cells.value((row%32)*16 + index.column()%16), tile->tileStyles, row, index.column());
 }
 
 bool SheetModel::sourceReady(const QModelIndex &index) const {
@@ -247,7 +258,7 @@ void SheetModel::ensureSource(const QModelIndex &index) const {
 
 QVariant SheetModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid()) return {};
-    if (role == EffectiveStyleRole) return QVariant::fromValue(effectiveStyle(index));
+    if (role == EffectiveStyleRole) return QVariant::fromValue(displayEffectiveStyle(index));
     if (role == Qt::EditRole) {
         auto item = cell(index);
         if (!sourceReady(index)) { ensureSource(index); return {}; }
@@ -311,7 +322,7 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         ? m_pendingDisplay.constFind(tileKey(srcRow + 1, index.column() + 1))
         : m_pendingDisplay.constEnd();
     auto item = displayCell(index);
-    auto style = effectiveStyle(index);
+    auto style = displayEffectiveStyle(index);
     switch (role) {
     case CellRole: item["row"]=srcRow+1; item["col"]=index.column()+1; return QVariant::fromValue(item);
     case Qt::DisplayRole:
@@ -459,6 +470,7 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
         for (quint64 key : m_visibleTiles) {
             fetch(int(key >> 32), int(quint32(key)), true);
         }
+        emit bindingChanged();
         return;
     }
     beginResetModel();
@@ -471,6 +483,7 @@ void SheetModel::bind(const QString &workbook, const QString &sheet, const QStri
     m_projected = false; m_projection.clear();
     m_workbook = workbook; m_sheet = sheet; m_state = state; m_readonly = readonly;
     endResetModel();
+    emit bindingChanged();
 }
 
 void SheetModel::setBusy(bool value) { m_busy = value; }
@@ -488,6 +501,7 @@ void SheetModel::setSuspended(bool suspended){
     m_sources.clear(); m_sourceLoading.clear();
     m_visibleTiles.clear();
     endResetModel();
+    emit bindingChanged();
 }
 
 void SheetModel::setProjection(const QList<int> &rows) {
@@ -501,6 +515,7 @@ void SheetModel::setProjection(const QList<int> &rows) {
     m_visibleTiles.clear();
     m_projected = true; m_projection = rows;
     endResetModel();
+    emit bindingChanged();
 }
 
 void SheetModel::drainStaleRefresh() const {

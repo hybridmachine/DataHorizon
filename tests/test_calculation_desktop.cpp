@@ -116,10 +116,41 @@ public:
     quint64 calcGeneration = 1;
     double value = 42.0;
     bool forceCellPending = false;
+    bool cellBold = false;
+    bool holdRange = false;
     int statusGets = 0;
     int calcJobPosts = 0;
     int rangePosts = 0;
     int summaryPosts = 0;
+    QList<QJsonObject> operations;
+    QList<QPointer<QTcpSocket>> heldRanges;
+
+    void releaseHeldRanges() {
+        const auto sockets = std::exchange(heldRanges, {});
+        for (const auto &socket : sockets) {
+            if (!socket) continue;
+            sendRange(socket);
+        }
+    }
+
+    void sendRange(QTcpSocket *socket) {
+        QJsonObject style;
+        if (cellBold) style["bold"] = true;
+        QJsonObject cell{{"row", 1}, {"col", 1}, {"source", "=40+2"}, {"kind", "formula"}, {"input_kind", "formula"}, {"style", style}};
+        if (forceCellPending || pendingCount > 0 || verifying) {
+            cell["calculation"] = "pending";
+            cell["display"] = "…";
+            cell["value"] = QJsonValue::Null;
+        } else {
+            cell["calculation"] = "current";
+            cell["display"] = QString::number(value);
+            cell["value"] = value;
+        }
+        send(socket, {
+            {"state", state}, {"sheet", "s1"}, {"range", QJsonArray{1, 1, 32, 16}},
+            {"calculation_generation", qint64(calcGeneration)}, {"cells", QJsonArray{cell}},
+        });
+    }
 
     MockCalculationServer() {
         listen(QHostAddress::LocalHost, 0);
@@ -170,22 +201,38 @@ public:
                     send(socket, {{"code", "UNEXPECTED"}, {"message", "Unexpected calculation job"}}, 500);
                     return;
                 }
+                if (method == QLatin1String("GET") && path == QStringLiteral("/v1/workbooks/") + workbookId) {
+                    send(socket, {
+                        {"id", workbookId}, {"workbook_id", workbookId}, {"path", "calc.dhwb"},
+                        {"state", state}, {"readonly", false}, {"repair", false},
+                        {"tables", QJsonArray{}}, {"queries", QJsonArray{}}, {"relational_issues", QJsonArray{}},
+                        {"sheets", QJsonArray{QJsonObject{{"id", "s1"}, {"name", "Sheet1"}}}},
+                        {"storage", "stored"}, {"calculation", "stored"},
+                        {"calculation_status", statusObj()}, {"format_version", 9},
+                    });
+                    return;
+                }
+                if (method == QLatin1String("POST") && path == QStringLiteral("/v1/workbooks/") + workbookId + QStringLiteral("/operations")) {
+                    operations.append(body);
+                    const auto cells = body.value("cells").toArray();
+                    if (!cells.isEmpty()) {
+                        const auto style = cells.first().toObject().value("style").toObject();
+                        if (style.contains("bold")) cellBold = style.value("bold").toBool();
+                    }
+                    state = QStringLiteral("epoch:%1").arg(operations.size() + 1);
+                    send(socket, {
+                        {"operation_id", body.value("operation_id")}, {"outcome", "committed"},
+                        {"state", state}, {"changed_cells", 1},
+                    });
+                    return;
+                }
                 if (path.endsWith(QLatin1String("/range"))) {
                     ++rangePosts;
-                    QJsonObject cell{{"row", 1}, {"col", 1}, {"source", "=40+2"}, {"kind", "formula"}, {"input_kind", "formula"}, {"style", QJsonObject{}}};
-                    if (forceCellPending || pendingCount > 0 || verifying) {
-                        cell["calculation"] = "pending";
-                        cell["display"] = "…";
-                        cell["value"] = QJsonValue::Null;
-                    } else {
-                        cell["calculation"] = "current";
-                        cell["display"] = QString::number(value);
-                        cell["value"] = value;
+                    if (holdRange) {
+                        heldRanges.append(socket);
+                        return;
                     }
-                    send(socket, {
-                        {"state", state}, {"sheet", "s1"}, {"range", QJsonArray{1, 1, 32, 16}},
-                        {"calculation_generation", qint64(calcGeneration)}, {"cells", QJsonArray{cell}},
-                    });
+                    sendRange(socket);
                     return;
                 }
                 if (path.endsWith(QLatin1String("/names"))) {
@@ -643,6 +690,62 @@ private slots:
         QCOMPARE(resetSpy.count(), 1);
         QVERIFY(!model.loaded(a1));
         QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QString());
+    }
+
+    void delayedRangeDefersBoldToggleUntilFreshStyleLoads() {
+        MockCalculationServer server;
+        QVERIFY(server.isListening());
+        server.verifying = false;
+        server.pendingCount = 0;
+        server.calcGeneration = 1;
+        server.cellBold = false;
+
+        StartupOptions options;
+        options.url = server.url();
+        options.token = QStringLiteral("test-token");
+        options.automaticWorkbook = false;
+        MainWindow window(options);
+        window.show();
+        QSignalSpy ready(&window, &MainWindow::serviceReady);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 5000);
+        QSignalSpy opened(&window, &MainWindow::workbookReady);
+        window.openBook(QStringLiteral("/tmp/delayed-bold.dhwb"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 5000);
+        auto *model = window.model();
+        const QModelIndex a1 = model->index(0, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(a1), 3000);
+
+        QAction *boldAction = nullptr;
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->text() == QLatin1String("Bold")) {
+                boldAction = action;
+                break;
+            }
+        }
+        QVERIFY(boldAction != nullptr);
+
+        // Hold the next /range refresh after committing bold=true.
+        server.holdRange = true;
+        boldAction->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 2, 5000);
+        QCOMPARE(server.operations.size(), 1);
+        QCOMPARE(server.operations.last().value("cells").toArray().first().toObject().value("style").toObject().value("bold").toBool(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(!server.heldRanges.isEmpty(), 3000);
+        QVERIFY(!model->loaded(a1));
+        // Authoritative effectiveStyle() must NOT return retained stale styles while unloaded.
+        QVERIFY(model->effectiveStyle(a1).isEmpty());
+
+        // Triggering Bold again before /range arrives must NOT submit a stale bold=true op.
+        boldAction->trigger();
+        QTest::qWait(50);
+        QCOMPARE(server.operations.size(), 1);
+
+        // Releasing /range delivers bold=true; the deferred toggle then submits bold=false.
+        server.holdRange = false;
+        server.releaseHeldRanges();
+        QTRY_COMPARE_WITH_TIMEOUT(server.operations.size(), 2, 5000);
+        QCOMPARE(server.operations.last().value("cells").toArray().first().toObject().value("style").toObject().value("bold").toBool(), false);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 3, 5000);
     }
 
 private:

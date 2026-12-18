@@ -308,6 +308,14 @@ private:
     void showFunctionHelp();
     void traceFormula(const QString &direction);
     void navigateTrace(const QJsonObject &target,const QJsonObject &scope);
+    struct DeferredStyleAction {
+        QString workbook, sheet, state;
+        QPersistentModelIndex current;
+        std::function<void()> run;
+    };
+    DeferredStyleAction m_deferredStyleAction;
+    void runWithLoadedCurrentStyle(std::function<void()> fn);
+    void flushDeferredStyleAction();
     void startService();
     void buildUi();
     void newBook();
