@@ -62,7 +62,7 @@ public:
     bool hasDisplayTile(const QModelIndex &index) const;
     /// Sets a display-only optimistic preview for an in-flight plain-value cell edit.
     void setPendingDisplay(int sourceRowOneBased, int colOneBased, const QString &display, bool forceText = false);
-    /// Clears any in-flight optimistic display overrides and repaints affected cells.
+    /// Discards previews from the failed operation, retaining earlier commits until refresh.
     void clearPendingDisplay();
     /// Returns `true` if the full untruncated cell source for @p index is available for editing.
     bool sourceReady(const QModelIndex &index) const;

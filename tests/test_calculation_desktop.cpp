@@ -686,6 +686,15 @@ private slots:
             QVERIFY(!model.sourceReady(index));
         }
 
+        // A later rejection must clear only its own preview, even with a range in flight.
+        const QModelIndex c1 = model.index(0, 2);
+        model.setPendingDisplay(1, 3, QStringLiteral("rejected"));
+        QCOMPARE(c1.data().toString(), QStringLiteral("rejected"));
+        model.clearPendingDisplay();
+        QCOMPARE(c1.data().toString(), QString());
+        QCOMPARE(b1.data().toString(), QStringLiteral("4"));
+        QVERIFY(model.cell(b1).isEmpty());
+
         // Fresh tile lands in-place, clears pending override, and publishes authoritative values.
         server.holdRange = false;
         server.releaseHeldRanges();

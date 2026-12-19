@@ -502,6 +502,7 @@ private slots:
         QVERIFY(alert && alert->text().contains("Sheet1!A1"));
         alert->accept();
         QCOMPARE(model->index(0,0).data().toString(),QString("Open"));
+        QTRY_COMPARE(model->cell(model->index(0,0))["value"].toString(),QString("Open"));
 
         w.findChild<QAction*>("dataValidationAction")->trigger();
         QTRY_VERIFY(w.findChild<DataValidationDialog*>());
