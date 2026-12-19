@@ -145,10 +145,18 @@ void SheetModel::setPendingDisplay(int sourceRowOneBased, int colOneBased, const
 }
 
 void SheetModel::clearPendingDisplay() {
-    if (m_pendingDisplay.isEmpty()) return;
-    const auto keys = m_pendingDisplay.keys();
-    m_pendingDisplay.clear();
-    for (quint64 key : keys) {
+    // A rejection only rolls back previews submitted against the current state.
+    // Earlier commits still need their display until the new range arrives.
+    QList<quint64> cleared;
+    for (auto it = m_pendingDisplay.begin(); it != m_pendingDisplay.end(); ) {
+        if (it->submittedState == m_state) {
+            cleared.append(it.key());
+            it = m_pendingDisplay.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (quint64 key : cleared) {
         const int vRow = viewRow(int(key >> 32) - 1);
         const int col = int(quint32(key)) - 1;
         if (vRow >= 0 && vRow < rowCount() && col >= 0 && col < columnCount()) {
