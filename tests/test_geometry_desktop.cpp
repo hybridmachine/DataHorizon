@@ -207,6 +207,8 @@ private slots:
         QVERIFY(confirmDialogSeen);
         QCOMPARE(grid->rowSpan(0, 0), 2);
         QCOMPARE(grid->columnSpan(0, 0), 2);
+        // The retained header text already matches while the merged style is loading.
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0, 0)), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0, 0)).toString(), QString("Header"), 5000);
         QCOMPARE(model->cell(model->index(0, 0))["style"].toObject()["align"].toString(), QString("center"));
 

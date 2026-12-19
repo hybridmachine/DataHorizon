@@ -32,13 +32,10 @@ and hicolor PNGs. Prebuilt assets and regeneration instructions are in
 [desktop/icons](../../desktop/icons/README.md); normal builds need no image tools.
 CTest uses Qt's offscreen platform for desktop tests. These tests do not
 replace native-platform keyboard, accessibility or installer acceptance.
-Whole-suite CTest limits are 300 seconds for Windows desktop, 180 for macOS
-desktop, and 120 for Python on Windows. The Windows baseline run took 171.77
-seconds after two 180-second suite timeouts. Hosted macOS twice exceeded the former
-90-second desktop budget without an assertion failure; identical runs passed.
-Linux desktop retains 90 seconds and macOS/Linux Python retain 45 seconds.
-Per-operation, hook and
-individual request deadlines are independent of these test-runner limits.
+The [toolchain baseline](toolchain-packaging-baseline.md) lists the CTest
+limits for each suite on all platforms. The toolchain report checks these
+against the configured build. Operation, hook and request deadlines are
+independent of the suite limits.
 Hosted macOS CI uses `macos-15`; GitHub's `macos-14` image entered retirement
 brownouts and is scheduled for removal on November 2, 2026.
 The numeric loopback service binds without reverse-DNS lookup, avoiding the

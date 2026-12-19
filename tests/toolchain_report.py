@@ -47,6 +47,7 @@ def build_report(build, grid_path):
         'attachments_desktop': 300,
         'conditional_formats_desktop': 300,
         'validations_desktop': 300,
+        'managed_sql_desktop': 120,
         'service': 1500,
     }
     if current['system'] == 'Darwin':

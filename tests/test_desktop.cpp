@@ -2730,7 +2730,11 @@ private slots:
         auto *grid=window.findChild<QTableView *>("grid");auto *model=window.model();grid->setCurrentIndex(model->index(0,0));QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);bool change=false;
         QTimer timer;connect(&timer,&QTimer::timeout,&window,[&]{auto *d=window.findChild<QDialog *>("temporalEntryDialog");if(!d || d->property("checked").toBool())return;d->setProperty("checked",true);d->findChild<QLineEdit *>("temporalSource")->setText("2024-02-29");if(change)grid->setCurrentIndex(model->index(1,1));d->accept();});timer.start(10);
         auto *action=window.findChild<QAction *>("enterTemporalAction");QVERIFY(action);action->trigger();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);QTRY_COMPARE_WITH_TIMEOUT(model->cell(model->index(0,0))["input_kind"].toString(),QString("date"),5000);
-        model->setData(model->index(0,0),"2024-03-01",Qt::EditRole);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("2024-03-01"),5000);QCOMPARE(model->cell(model->index(0,0))["input_kind"].toString(),QString("date"));
+        QVERIFY(model->setData(model->index(0,0),"2024-03-01",Qt::EditRole));
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);
+        QCOMPARE(model->data(model->index(0,0)).toString(),QString("2024-03-01"));
+        QCOMPARE(model->cell(model->index(0,0))["input_kind"].toString(),QString("date"));
         const auto exported=temp.filePath("dates.csv");window.exportCsvTo(exported);QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(exported+".dh-types.json"),5000);QFile companion(exported+".dh-types.json");QVERIFY(companion.open(QIODevice::ReadOnly));QCOMPARE(QJsonDocument::fromJson(companion.readAll()).object()["cells"].toArray()[0].toObject()["kind"].toString(),QString("date"));
         const auto state=model->state();change=true;action->trigger();QCOMPARE(model->state(),state);QVERIFY(window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText().contains("Date/time target changed"));
     }
@@ -3906,7 +3910,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(model->sourceReady(model->index(1,0)),5000);
         QVERIFY(model->setData(model->index(1,0),"50%",Qt::EditRole));
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);
-        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(1,0)).toString(),QString("50%"),5000);
+        // A pending grid edit can already paint "50%" before the stored number arrives.
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(1,0)),5000);
+        QCOMPARE(model->data(model->index(1,0)).toString(),QString("50%"));
+        QCOMPARE(model->cell(model->index(1,0))["kind"].toString(),QString("number"));
         QCOMPARE(model->cell(model->index(1,0))["value"].toDouble(),0.5);
         window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",2},{"source","=A1*100"}}}}});
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),4,10000);
@@ -3920,7 +3927,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString("6.99%"),5000);
         // Undo the formula, 50%, and initial 6.99% entry (reverts both value and auto-applied style)
         for(int step=7;step<=9;++step){window.submit({{"action","undo"}}); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),step,10000);}
-        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(0,0)).toString(),QString(),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(0,0)),5000);
+        QCOMPARE(model->data(model->index(0,0)).toString(),QString());
+        QCOMPARE(model->data(model->index(1,0)).toString(),QString());
         QVERIFY(model->cell(model->index(0,0))["style"].toObject().isEmpty());
     }
     void numericFunctionsRenderDecimalRoundingRules() {
@@ -6720,8 +6729,18 @@ private slots:
         QCOMPARE(model->cell(model->index(0,0))["kind"].toString(),QString("text"));
         QVERIFY(model->setData(model->index(1,0),"7",Qt::EditRole));
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);
-        QTRY_COMPARE_WITH_TIMEOUT(model->data(model->index(1,0)).toString(),QString("7"),5000);
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(1,0)),5000);
+        QCOMPARE(model->data(model->index(1,0)).toString(),QString("7"));
         QCOMPARE(model->cell(model->index(1,0))["kind"].toString(),QString("number"));
+        QCOMPARE(model->cell(model->index(1,0))["value"].toDouble(),7.0);
+
+        window.openBook(temp.filePath("typed-text.dhwb"),false,true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);
+        QTRY_VERIFY_WITH_TIMEOUT(model->loaded(model->index(1,0)),5000);
+        QCOMPARE(model->cell(model->index(0,0))["kind"].toString(),QString("text"));
+        QCOMPARE(model->cell(model->index(0,0))["source"].toString(),QString("=1+1"));
+        QCOMPARE(model->cell(model->index(1,0))["kind"].toString(),QString("number"));
+        QCOMPARE(model->cell(model->index(1,0))["value"].toDouble(),7.0);
     }
     void previousTransportSessionRepliesCannotReachCurrentUi() {
         QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost,0));

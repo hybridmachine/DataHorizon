@@ -51,6 +51,7 @@ The toolchain report checks every registered CTest suite against these time limi
 | Suites | Seconds |
 | --- | ---: |
 | Chart SVG smoke and macOS development bundle signature | 30 |
+| Managed SQL desktop | 120 |
 | Calculation desktop, modern UI and function helper | 180 |
 | Geometry, styles, number formats, formula reach, attachments and validation desktop | 300 |
 | Python workspace and chart authoring | 600 |

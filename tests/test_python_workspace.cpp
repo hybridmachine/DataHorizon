@@ -1791,6 +1791,7 @@ private slots:
         QCOMPARE(bindingRows(workspace),QStringList{"cells change in range 'Supplies'!B2:B4 → rules.check_quantity"});
         QVERIFY(approveCode(workspace));
         QSignalSpy finished(&window,&MainWindow::operationFinished);
+        QSignalSpy refreshed(&window,&MainWindow::workbookReady);
         QVERIFY(typeIntoCell(window,1,1,"-1"));
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(),1,15000);QVERIFY(!finished[0][0].toBool());
         const QString rejected="Rejected by rules.check_quantity: ValueError: Quantity cannot be negative · nothing stored";
@@ -1798,11 +1799,23 @@ private slots:
         QVERIFY2(issues(window).contains(rejected),qPrintable(issues(window)));
         // The rejected draft stays in the editor for correction; nothing was stored.
         auto *source=window.findChild<QLineEdit *>("source");
-        QCOMPARE(source->text(),QString("-1"));QVERIFY(source->isModified());QTRY_COMPARE_WITH_TIMEOUT(cell(window,1,1),QString("2"),10000);
-        QCOMPARE(grid(window)->currentIndex(),window.model()->index(1,1));
-        source->setFocus();source->selectAll();QTest::keyClicks(source,"5");QTest::keyClick(source,Qt::Key_Return);
-        QTRY_COMPARE_WITH_TIMEOUT(finished.count(),2,15000);QVERIFY(finished[1][0].toBool());
-        QTRY_COMPARE_WITH_TIMEOUT(cell(window,1,1),QString("5"),10000);
+        // The old display can show 2 while the rejected draft is still disabled.
+        QTRY_COMPARE_WITH_TIMEOUT(refreshed.count(),1,10000);
+        const auto target=window.model()->index(1,1);
+        QTRY_VERIFY_WITH_TIMEOUT(source->isEnabled() && window.model()->sourceReady(target),5000);
+        QCOMPARE(grid(window)->currentIndex(),target);
+        QCOMPARE(source->text(),QString("-1"));QVERIFY(source->isModified());
+        QCOMPARE(window.model()->cell(target)["value"].toDouble(),2.0);
+        source->setFocus();source->selectAll();QTest::keyClicks(source,"5");
+        QCOMPARE(source->text(),QString("5"));
+        QTest::keyClick(source,Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(),2,15000);
+        QVERIFY2(finished[1][0].toBool(),qPrintable(issues(window)));
+        QTRY_COMPARE_WITH_TIMEOUT(refreshed.count(),2,10000);
+        QTRY_COMPARE_WITH_TIMEOUT(window.model()->cell(target)["value"].toDouble(),5.0,10000);
+        QCOMPARE(cell(window,1,1),QString("5"));
+        QVERIFY(apply(window,{{"action","undo"}}));
+        QTRY_COMPARE_WITH_TIMEOUT(window.model()->cell(target)["value"].toDouble(),2.0,10000);
     }
 
     void scopeAcceptsNameAndPickedRange() {

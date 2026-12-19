@@ -671,17 +671,26 @@ private slots:
         QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
         server.state = QStringLiteral("state-2");
         server.value = 99.0;
+        server.holdRange = true;
         model.bind(server.workbookId, QStringLiteral("s1"), server.state, false);
 
         // Same-sheet rebind must NOT reset the model or flash ellipsis filler while refreshing.
+        QTRY_VERIFY_WITH_TIMEOUT(!server.heldRanges.isEmpty(), 3000);
         QCOMPARE(resetSpy.count(), 0);
         QVERIFY(!model.loaded(a1));
         QVERIFY(!model.flags(a1).testFlag(Qt::ItemIsEditable));
         QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QStringLiteral("42"));
         QCOMPARE(model.data(b1, Qt::DisplayRole).toString(), QStringLiteral("4"));
+        for (const auto &index : {a1, b1}) {
+            QVERIFY(model.cell(index).isEmpty());
+            QVERIFY(!model.sourceReady(index));
+        }
 
         // Fresh tile lands in-place, clears pending override, and publishes authoritative values.
+        server.holdRange = false;
+        server.releaseHeldRanges();
         QTRY_VERIFY_WITH_TIMEOUT(model.loaded(a1), 3000);
+        QCOMPARE(model.cell(a1)["value"].toDouble(), 99.0);
         QCOMPARE(model.data(a1, Qt::DisplayRole).toString(), QStringLiteral("99"));
         QCOMPARE(model.data(b1, Qt::DisplayRole).toString(), QString());
 

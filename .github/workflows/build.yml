@@ -144,11 +144,7 @@ jobs:
           name: failure-diagnostics-${{ runner.os }}
           path: |
             build/Testing/Temporary/*.log
-            build/desktop-tests.txt
-            build/python-workspace-tests.txt
-            build/chart-authoring-tests.txt
-            build/modern-ui-tests.txt
-            build/function-helper-tests.txt
+            build/*-tests.txt
             build/build-toolchain.json
           if-no-files-found: ignore
 
