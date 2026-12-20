@@ -5,6 +5,7 @@
 #include "macrodeclarationpanel.h"
 #include "codeeditor.h"
 #include "codeapprovaldialog.h"
+#include <QAccessible>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -1730,6 +1731,42 @@ private slots:
         QVERIFY(check("datetime","2026-11-10T12:30:00",&value).isEmpty());QVERIFY(!check("datetime","2026-11-10 12:30:00").isEmpty());QVERIFY(!check("datetime","2026-11-10T12:30:00Z").isEmpty());
         QVERIFY(check("text","",&value).isEmpty());QCOMPARE(value,QJsonValue(QString()));
         QVERIFY(!check("text",QString(65537,'x')).isEmpty());
+    }
+
+    void keyboardReviewsMacroApproval() {
+        RunSetup setup;
+        QVERIFY(setup.start("keyboard-approval.dhwb", false));
+        auto *workspace = setup.workspace;
+        bool cancelFocused = false, reachedApprove = false;
+        QString fingerprintName;
+        ModalDriver driver([&](QWidget *modal) {
+            auto *dialog = qobject_cast<QDialog *>(modal);
+            if (!dialog || dialog->objectName() != "codeApprovalDialog") return false;
+            auto *cancel = dialog->findChild<QPushButton *>("cancelButton");
+            auto *approve = dialog->findChild<QPushButton *>("approveButton");
+            auto *fingerprint = dialog->findChild<QLabel *>("approvalFingerprint");
+            if (fingerprint) {
+                if (auto *field = QAccessible::queryAccessibleInterface(fingerprint))
+                    fingerprintName = field->text(QAccessible::Name);
+            }
+            cancelFocused = cancel && cancel->isDefault() && dialog->focusWidget() == cancel;
+            if (cancelFocused && approve && approve->isEnabled()) {
+                // Button order varies by platform. Tab may pass through the fingerprint.
+                for (int i = 0; i < 4 && dialog->focusWidget() != approve && dialog->focusWidget(); ++i)
+                    QTest::keyClick(dialog->focusWidget(), Qt::Key_Tab);
+                reachedApprove = dialog->focusWidget() == approve;
+            }
+            if (reachedApprove) QTest::keyClick(approve, Qt::Key_Space);
+            if (dialog->isVisible()) dialog->reject();
+            return true;
+        });
+        reviewAction(workspace)->trigger();
+        QCOMPARE(driver.handled, 1);
+        QCOMPARE(fingerprintName, QString("Code fingerprint"));
+        QVERIFY(cancelFocused);
+        QVERIFY(reachedApprove);
+        QTRY_COMPARE_WITH_TIMEOUT(approval(workspace), QString("Approved for this session"), 10000);
+        QVERIFY(readCode(*setup.window)["approved"].toBool());
     }
 
     void runDisabledUntilApprovedWithReason() {

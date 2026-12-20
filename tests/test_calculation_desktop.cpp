@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "englishplurals.h"
 #include "mainwindow.h"
+#include <QAccessible>
 #include <QAction>
 #include <QCoreApplication>
 #include <QDate>
@@ -316,6 +317,96 @@ private slots:
 
     void cleanupTestCase() {
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, m_origNativeDialogs);
+    }
+
+    void keyboardReadsFormulaAndErrorBeyondFrozenRow() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        StartupOptions options;
+        options.automaticWorkbook = false;
+        options.viewStatePath = temp.filePath("views.ini");
+        options.recoveryDirectory = temp.filePath("recovery");
+        MainWindow window(options);
+        QSignalSpy ready(&window, &MainWindow::serviceReady);
+        QSignalSpy opened(&window, &MainWindow::workbookReady);
+        window.resize(560, 440);
+        window.show();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.count(), 1, 10000);
+        window.openBook(temp.filePath("keyboard.dhwb"), true);
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 10000);
+        window.submit({{"action", "edit"}, {"cells", QJsonArray{
+            QJsonObject{{"row", 1}, {"col", 1}, {"source", "Quantity"}},
+            QJsonObject{{"row", 501}, {"col", 1}, {"source", "=7*3"}},
+            QJsonObject{{"row", 501}, {"col", 2}, {"source", "=1/0"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 2, 10000);
+        auto *freeze = window.findChild<QAction *>("freezeTopRowAction");
+        auto *address = window.findChild<QLineEdit *>("address");
+        auto *source = window.findChild<QLineEdit *>("source");
+        auto *grid = window.findChild<QTableView *>("grid");
+        QVERIFY(freeze && address && source && grid);
+        freeze->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 3, 10000);
+        auto *top = window.findChild<QTableView *>("frozenTopRow");
+        QVERIFY(top && top->isVisible());
+        auto *pane = QAccessible::queryAccessibleInterface(grid);
+        auto *input = QAccessible::queryAccessibleInterface(source);
+        auto *location = QAccessible::queryAccessibleInterface(address);
+        QVERIFY(pane && input && location);
+        const auto state = window.model()->state();
+        address->setFocus();
+        QTest::keySequence(address, QKeySequence::SelectAll);
+        QTest::keyClicks(address, "A501");
+        QTest::keyClick(address, Qt::Key_Return);
+        QTRY_COMPARE(location->text(QAccessible::Value), QString("A501"));
+        QTRY_COMPARE(input->text(QAccessible::Value), QString("=7*3"));
+        QTRY_VERIFY(pane->text(QAccessible::Description).startsWith("A501: 21."));
+        QTRY_COMPARE(top->model()->index(0, 0).data(Qt::AccessibleTextRole).toString(), QString("A1: Quantity"));
+        QVERIFY(grid->viewport()->rect().intersects(grid->visualRect(grid->currentIndex())));
+
+        grid->setFocus();
+        window.activateWindow();
+        QTRY_COMPARE(window.focusWidget(), grid);
+        QString result;
+        bool timedOut = false;
+        QTimer watchdog;
+        connect(&watchdog, &QTimer::timeout, &window, [&] {
+            timedOut = true;
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+                dialog->reject();
+        });
+        watchdog.start(5000);
+        QTimer::singleShot(0, &watchdog, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                if (box->objectName() == "currentCellDescription") result = box->text();
+                QTest::keyClick(box, Qt::Key_Escape);
+            }
+        });
+        QTest::keySequence(grid, QKeySequence("Ctrl+Shift+I"));
+        watchdog.stop();
+        QVERIFY(!timedOut);
+        QCOMPARE(result, QString("A501: 21"));
+        // The offscreen plugin can leave every window inactive after a modal.
+        // Check the retained focus target before simulating window activation.
+        QCOMPARE(window.focusWidget(), grid);
+        window.activateWindow();
+        QTRY_COMPARE(window.focusWidget(), grid);
+        QTest::keyClick(grid, Qt::Key_Right);
+        QTRY_COMPARE(location->text(QAccessible::Value), QString("B501"));
+        QTRY_COMPARE(input->text(QAccessible::Value), QString("=1/0"));
+        QTRY_VERIFY(pane->text(QAccessible::Description).startsWith("B501: #DIV/0!"));
+        QVERIFY(pane->text(QAccessible::Description).contains("Input retained"));
+        QTest::keyClick(grid, Qt::Key_Right);
+        QTRY_VERIFY(pane->text(QAccessible::Description).startsWith("C501: Blank."));
+        QTRY_COMPARE(input->text(QAccessible::Value), QString());
+        QTest::keyClick(grid, Qt::Key_Left, Qt::ShiftModifier);
+        QCOMPARE(grid->selectionModel()->selectedIndexes().size(), 2);
+        auto *summary = window.findChild<QLabel *>("selectionSummary");
+        QVERIFY(summary);
+        auto *feedback = QAccessible::queryAccessibleInterface(summary);
+        QVERIFY(feedback);
+        QCOMPARE(feedback->text(QAccessible::Name), QString("Selection summary"));
+        QTRY_VERIFY(feedback->text(QAccessible::Description).contains("2 selected cells"));
+        QCOMPARE(window.model()->state(), state);
     }
 
     void runningTotalScrollEditResolvesAutomaticallyWithoutTileJobs() {
