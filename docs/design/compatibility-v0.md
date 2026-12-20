@@ -1252,7 +1252,9 @@ parity, and Qt desktop rendering and authoring, without changing
   omitted. XLSX export writes
   legacy `xl/comments*.xml` + minimal VML for all comments and adds
   `xl/threadedComments/` + `xl/persons/person.xml` when a sheet has multi-entry,
-  timestamped, or resolved threads.
+  timestamped, or resolved threads. The fallback note for each threaded
+  comment uses `tc={root GUID}` as its author so Excel can associate it
+  with the thread on save. The display name stays in the person record.
   - **ODS multi-entry thread flattening:** Because ODF 1.3 `<office:annotation>`
     supports a single note body per cell, exporting a multi-entry comment thread
     to ODS flattens replies into chronological `Author (timestamp): text`

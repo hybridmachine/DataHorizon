@@ -20,6 +20,10 @@ def smoke(prefix):
         if path.is_symlink() and not path.resolve().is_relative_to(prefix):
             raise ValueError("Installation contains a symlink outside its prefix: "+str(path.relative_to(prefix)))
     environment={k:v for k,v in os.environ.items() if not k.startswith(("PYTHON","DATAHORIZON_")) and k not in ("QT_QPA_PLATFORM","QT_PLUGIN_PATH","QT_QPA_PLATFORM_PLUGIN_PATH","QML2_IMPORT_PATH")}
+    if os.name == "nt":
+        # GUI-subsystem Qt applications otherwise route qCritical to the
+        # debugger even when the smoke test has redirected standard error.
+        environment["QT_FORCE_STDERR_LOGGING"] = "1"
     bundled = sys.platform=='darwin' and (prefix/'DataHorizon.app/Contents/Resources/runtime/bin/python3').is_file()
     if bundled:
         environment['PATH']='/usr/bin:/bin:/usr/sbin:/sbin'

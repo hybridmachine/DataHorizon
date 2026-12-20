@@ -4,6 +4,50 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 20, 2026 Windows preview
+
+The local x64 Release build used Visual Studio 2022, Qt 6.8.3 and Python
+3.14.10. The [Excel comparison](excel-interchange.md) records a live
+edit and reopen in all three modes and two diagnostic fixture corrections.
+Excel initially downgraded the I2 thread to a note. After correcting the
+fallback author, all three modes preserved the thread and all 15 formula
+anchors matched. A separate workbook retained two threads by the same
+author and one reply. The Excel files remain local.
+
+Windows installed builds now look for `python.exe` before `python3.exe`
+when using external Python. This machine's `python3.exe` was a WindowsApps
+alias. The CSV writer checks the target of a dangling symbolic link before
+publishing a date companion. A focused Qt run passed all 11 checks,
+including setup and cleanup, with real filesystem aliases.
+
+The relocated preview passed the package smoke tests with external Python,
+including the installed SDK's `inventory.double` macro under its original
+two-second budget. On Windows the service now reads owner approvals from
+a private duplicate of the pipe so a blocking read on standard input cannot
+stall Python worker startup. All 125 focused Python tests passed, including
+owner approval, macro lifecycle and rollback, managed SQL parity, attachment
+handling and Excel interchange. The SQL replay and OpenAPI examples now
+release their workbooks before temporary directories are removed.
+The full Python suite was not run on Windows.
+
+Windows offscreen Qt tests use the installed fonts and configured Python.
+Trace review defers pending row and column presentation writes through
+navigation validation. The chart panel keeps a partially selected query
+when refresh temporarily disables the controls. It reads columns once per
+workbook state, including after a chart change.
+
+On Windows CTest divides the compiled desktop, Python workspace and chart
+authoring test functions into three, two and two groups respectively. Each
+has a separate log and view state. The desktop editor checks the formula
+catalog in four batches. Chart import tests answer the review throughout
+the preview wait. Individual operation deadlines remain unchanged.
+
+All 19 native CTest groups passed across the Windows run and targeted
+reruns. Comparing the compiled Qt function lists with the logs accounted
+for all 479 functions in the three split suites exactly once. Those suites
+had 700 passing cases excluding setup and cleanup. The existing POSIX
+directory permission test skipped on Windows.
+
 ## December 19, 2026 verification
 
 The [main build](https://github.com/hybridmachine/DataHorizon/actions/runs/50455836282)
@@ -2165,7 +2209,7 @@ and limits.
 | M3 | Typed entries, 495 catalog functions, [stored results and background calculation](calculation-stage-5-plan.md), transactional hook reads, [range, expression and LAMBDA names](excel-fidelity-increment-8a-plan.md), structured references, [dynamic spills and fixed arrays](excel-fidelity-increment-8b-plan.md). | Broader Excel function, coercion, reference and array coverage, native usability and platform acceptance. |
 | M4 | Formula-aware moves, fill, history and structural edits with opt-in structural hooks. Native geometry, styles, custom formats, portable views, [links, comments and rich text](excel-fidelity-increment-5-plan.md), [validation](excel-fidelity-increment-6-plan.md) and [conditional formatting](excel-fidelity-increment-7-plan.md). | Full reference transformations, wider presentation fidelity, platform conventions and screen-reader acceptance. |
 | M5 | [Bounded lists and persistent record IDs](m3-m5-next-ten.md), external-edit reconciliation, reviewed bulk edits, formula-preserving filtered transfer, explicit locale conversion, durable atomic or batched jobs, sort and search paging, cancellation. | Wider locale, timezone and duration policies, larger scopes, production job scheduling, opening performance and manual acceptance. |
-| M6 | Native snapshots, integrity checks, recovery and external refresh. CSV transfers tabular data. [Reviewed XLSX/ODS transfers](compatibility-v0.md) support defined names (v13), attachments (v14), validation (v15), conditional formatting (v16) and fixed arrays (v17). XLSX supports selected dynamic arrays. [Calc saves](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports) cover both formats. | Excel-saved corpus, stable LibreOffice checks, [fidelity gaps](excel-spec-coverage.md), broader disk, permission and power-loss recovery and follow-up execution semantics. |
+| M6 | Native snapshots, integrity checks, recovery and external refresh. CSV transfers tabular data. [Reviewed XLSX/ODS transfers](compatibility-v0.md) support defined names (v13), attachments (v14), validation (v15), conditional formatting (v16) and fixed arrays (v17). XLSX supports selected dynamic arrays. [Stable Calc](calc-stable-interchange.md) covers both formats and [Windows Excel](excel-interchange.md) covers selected XLSX examples. | Cleared Excel-saved corpus, threaded comment preservation, [fidelity gaps](excel-spec-coverage.md), broader disk, permission and power-loss recovery and follow-up execution semantics. |
 | M7 | Automated macOS Release tests, native scale requests 1 and 2 and relocated smoke using external Python. The [bundled runtime baseline](macos-distribution.md) has separate local evidence. DataHorizon components use GPL-3.0-only. | Windows/Linux desktop qualification, physical input, screen readers, high DPI, clean-machine installers, signing, notarization and distribution review. |
 | M8 | Structured tables, indexes, relationships, saved read-only queries and [managed SQL writes](managed-sql-plan.md) with preview, hooks, Undo/Redo and receipts. [Workbook modules](python-automation-plan.md), sibling imports, atomic macros, `ctx.sql()`, approved cell/table bindings, [Python workspace](python-workspace-guide.md) and [defined names in formulas and interchange](compatibility-v0.md#defined-expression-origins-in-xlsx-and-ods). | Structure, open and code binding events, Python worksheet functions and packages, durable external effects, remote TLS/mTLS/password access, physical workspace and VoiceOver acceptance and remaining foundation gates. |
 

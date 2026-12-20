@@ -149,9 +149,14 @@ class OwnerChannelTests(unittest.TestCase):
 
     def test_interrupt_exits_cleanly_while_stdin_is_open_and_idle(self):
         command=[sys.executable,'-I','-B',str(Path(sys.modules['datahorizon.client'].__file__).with_name('launch.py')),'--owner-channel']
-        process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        # Windows cannot send SIGINT with Popen. Target only the service
+        # process group with the console break handled by stop_on_signals.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        interrupt = signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT
+        process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,
+                                 creationflags=flags)
         try:
-            json.loads(process.stdout.readline());time.sleep(0.3);process.send_signal(signal.SIGINT)
+            json.loads(process.stdout.readline());time.sleep(0.3);process.send_signal(interrupt)
             code=process.wait(timeout=10);errors=process.stderr.read()
         finally:
             if process.poll() is None:process.kill();process.wait()

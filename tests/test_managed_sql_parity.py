@@ -141,19 +141,16 @@ class Fixture:
 
 
 class ManagedSqlParityTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.service = LocalService(owner_channel=True)
-        cls.client = cls.service.client
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.service.close()
-
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.temp = Path(temp.name)
+        # The conflicting CLI replay deliberately leaves an unknown outcome.
+        # Its handle stays open until service shutdown. On Windows the file
+        # must be released before the temporary directory can be removed.
+        self.service = LocalService(owner_channel=True)
+        self.addCleanup(self.service.close)
+        self.client = self.service.client
 
     # -- fixture -----------------------------------------------------------------------------------------------
 

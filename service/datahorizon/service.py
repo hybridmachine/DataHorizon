@@ -2387,6 +2387,23 @@ class RequestHandler(BaseHTTPRequestHandler):
     do_PUT = run_request
 
 
+def _owner_stream():
+    fd = sys.stdin.fileno()
+    if os.name != "nt":
+        return open(fd, "rb", buffering=0, closefd=False)
+    # On Windows a blocking read on the standard input pipe can block
+    # child interpreter startup before multiprocessing reaches spawn_main.
+    # Keep the approval pipe private to this service and give children EOF.
+    owner = open(os.dup(fd), "rb", buffering=0)
+    try:
+        with open(os.devnull, "rb") as empty:
+            os.dup2(empty.fileno(), fd, inheritable=False)
+    except BaseException:
+        owner.close()
+        raise
+    return owner
+
+
 def read_owner_channel(stream, store, limit=4096):
     """Apply {"approve": key} lines read from an unbuffered stream.
 
@@ -2451,10 +2468,10 @@ def main():
     parser.add_argument("--owner-channel",action="store_true",help="Accept code approval lines from standard input (the owning parent process only)")
     args = parser.parse_args()
     server = Service(args.port, handler=args.handler.resolve() if args.handler else None,approved_code=args.approve_code,owner_channel=args.owner_channel)
+    if args.owner_channel:
+        threading.Thread(target=read_owner_channel,args=(_owner_stream(),server.approved_code),daemon=True).start()
     # Only the launching parent receives this credential through its private pipe.
     print(encoded({"url": f"http://127.0.0.1:{server.server_port}", "token": server.token, "api_version": 1}), flush=True)
-    if args.owner_channel:
-        threading.Thread(target=read_owner_channel,args=(open(sys.stdin.fileno(),'rb',buffering=0,closefd=False),server.approved_code),daemon=True).start()
     try:
         stop_on_signals()
         server.serve_forever()

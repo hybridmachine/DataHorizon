@@ -1,0 +1,163 @@
+{
+  "date": "2026-12-20",
+  "host": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.10",
+    "sqlite": "3.50.4"
+  },
+  "application": "Microsoft Excel 16.0.20625.20232",
+  "scope": "Local synthetic workbooks. Excel COM full calculation and XLSX save with alerts disabled. Files excluded from the redistributed corpus.",
+  "prior_run": "excel-windows.json",
+  "controls": {
+    "none": {
+      "fallback_author": "display name",
+      "xr_uid_and_shape_id": false,
+      "thread_in_excel_save": false
+    },
+    "uid": {
+      "fallback_author": "display name",
+      "xr_uid_and_shape_id": true,
+      "thread_in_excel_save": false
+    },
+    "author": {
+      "fallback_author": "tc={root GUID}",
+      "xr_uid_and_shape_id": false,
+      "thread_in_excel_save": true
+    },
+    "both": {
+      "fallback_author": "tc={root GUID}",
+      "xr_uid_and_shape_id": true,
+      "thread_in_excel_save": true
+    }
+  },
+  "formula_comparison": {
+    "workbooks": 4,
+    "total_formulas": 15,
+    "matched": 15,
+    "mismatched": 0,
+    "unevaluable_skipped": 0,
+    "volatile_skipped": 0,
+    "missing_cache": 0
+  },
+  "handoff": {
+    "source": {
+      "input_sha256": "f5caf43fa0cd264e1273bfd71595ecef08d7d57d4545b250bb14f825383427ac",
+      "excel_save_sha256": "5958802916272ddf4e9f7f0ef35680d8c28d9936967746582365098e06a9572c",
+      "I2_thread_and_fallback_link": true,
+      "reopened_cells": {
+        "B2": 2.0,
+        "D2": 5.0,
+        "E2": 5.0,
+        "F2": 4.0,
+        "J2": 2.0,
+        "J3": 3.0
+      },
+      "reopened_chart": [
+        2.0,
+        3.0
+      ]
+    },
+    "formulas": {
+      "input_sha256": "281ea74236d1c4fc4e75e105e8575b9e9bf1572226bd4aa04ee39a6b68b3bb41",
+      "excel_save_sha256": "5f3fe9f6dcb5c69715f829aec16f932d14790f15ba5f9a825246cf47391e23af",
+      "I2_thread_and_fallback_link": true,
+      "reopened_cells": {
+        "B2": 7.0,
+        "D2": 10.0,
+        "E2": 10.0,
+        "F2": 14.0,
+        "J2": 7.0,
+        "J3": 8.0
+      },
+      "reopened_chart": [
+        7.0,
+        3.0
+      ]
+    },
+    "mixed": {
+      "input_sha256": "b73f89c63762498d74dca84c0e0544f221ea9470c434f0455790572b9c0ec4ab",
+      "excel_save_sha256": "5ae5a4313d6fff89ad0139a3cb083f3d2b67669e335589e60381470421a481a3",
+      "I2_thread_and_fallback_link": true,
+      "reopened_cells": {
+        "B2": 7.0,
+        "D2": 10.0,
+        "E2": 10.0,
+        "F2": 14.0,
+        "J2": 7.0,
+        "J3": 8.0
+      },
+      "reopened_chart": [
+        7.0,
+        3.0
+      ]
+    },
+    "values": {
+      "input_sha256": "f88fab9196bcc7a7612f59f7b71c981a70ae7d60ebbcdf49205358fae28aebdf",
+      "excel_save_sha256": "10308e2fe8d5c5b9c0d4e16c1977016e464ddbc66ee615735e3ac57ee2f91764",
+      "I2_thread_and_fallback_link": true,
+      "reopened_cells": {
+        "B2": 7.0,
+        "D2": 5.0,
+        "E2": 5.0,
+        "F2": 4.0,
+        "J2": 2.0,
+        "J3": 3.0
+      },
+      "reopened_chart": [
+        7.0,
+        3.0
+      ]
+    }
+  },
+  "same_author_threads": {
+    "source": {
+      "input_sha256": "2fb8b9d471748e8fed9607a7029d5e1a0495394359a6f1290d6dff8c1613d0e3",
+      "excel_save_sha256": "fcbdab6f0b2b8cf54db00e91e9e85e904f8000294df5a3902b96131c86e8968a",
+      "roots": [
+        "A1",
+        "B1"
+      ],
+      "linked_replies": [
+        "A1"
+      ],
+      "authors_and_text_preserved": true
+    },
+    "formulas": {
+      "input_sha256": "ca7848660e05e0c8a838e3617e0c00974e09e178df602ec036f96dd15953a554",
+      "excel_save_sha256": "d1fc6d0cacee96eda5e4f72505c48d2a03d5d21598aa18aa764194d24bd00a47",
+      "roots": [
+        "A1",
+        "B1"
+      ],
+      "linked_replies": [
+        "A1"
+      ],
+      "authors_and_text_preserved": true
+    },
+    "mixed": {
+      "input_sha256": "ca7848660e05e0c8a838e3617e0c00974e09e178df602ec036f96dd15953a554",
+      "excel_save_sha256": "392267f570b46847cedb86065eb1892f08152652b71853135487326cabe1171b",
+      "roots": [
+        "A1",
+        "B1"
+      ],
+      "linked_replies": [
+        "A1"
+      ],
+      "authors_and_text_preserved": true
+    },
+    "values": {
+      "input_sha256": "9229b925e3ca5e57ef959921f8d9d45b4e69c8c7d2c5a319236eed3eb4f8c26d",
+      "excel_save_sha256": "ca1ddffceaa21bad765d2a2b13a148615221424437d27204d29e29b349f196f0",
+      "roots": [
+        "A1",
+        "B1"
+      ],
+      "linked_replies": [
+        "A1"
+      ],
+      "authors_and_text_preserved": true
+    }
+  },
+  "manual_inspection": "Not repeated after the fix. The four visual and repair prompt checks remain unset."
+}

@@ -419,6 +419,12 @@ class XlsxAttachmentsInterchangeTests(unittest.TestCase):
             self.assertEqual([el.get("ref") for el in tc], ["A1", "A1"])
             self.assertEqual(tc[0].get("done"), "1")
             self.assertEqual(tc[1].get("parentId"), tc[0].get("id"))
+            legacy = ET.fromstring(zf.read("xl/comments1.xml"))
+            authors = [el.text for el in legacy.find("{*}authors")]
+            by_ref = {note.get("ref"): authors[int(note.get("authorId"))]
+                      for note in legacy.find("{*}commentList")}
+            self.assertEqual(by_ref["A1"], "tc=" + tc[0].get("id"))
+            self.assertEqual(by_ref["B1"], "Carol")
 
     def test_xlsx_bounded_and_streaming_roundtrip_and_xml_verification(self):
         raw = self._build_rich_xlsx()

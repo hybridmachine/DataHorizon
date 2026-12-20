@@ -3079,7 +3079,7 @@ void MainWindow::commitNativePresentation() {
         return;
     }
     if (m_busy || m_unknown || m_releasing || m_jobClosing || m_largeClosing || m_queryClosing
-        || m_presentationFetchPending || m_source->isModified() || activeCellEditor()
+        || m_presentationFetchPending || m_traceReviewPending || m_source->isModified() || activeCellEditor()
         || m_painterPending || !m_painterRows.isEmpty()
         || m_pickingReference || m_externalPicking || chartPickActive()
         || m_chartSuggesting || !m_pendingChartSelect.isEmpty() || !m_chartToSelect.isEmpty()
@@ -7815,7 +7815,7 @@ void MainWindow::requestSummary() {
 }
 
 void MainWindow::traceFormula(const QString &direction) {
-    if(m_busy || m_unknown || m_info.isEmpty() || m_model->projected())return;
+    if(m_busy || m_traceReviewPending || m_unknown || m_info.isEmpty() || m_model->projected())return;
     const auto current=QPersistentModelIndex(m_grid->currentIndex());if(!current.isValid())return;
     const auto scope=targetContext();const auto service=m_client->url();captureGridDraft(false);if(!resolveDraft())return;
     if(m_busy || !matchesTarget(scope) || m_grid->currentIndex()!=current)return;
@@ -7840,7 +7840,12 @@ void MainWindow::traceFormula(const QString &direction) {
         auto *targets=new QListWidget(&dialog);targets->setObjectName("traceTargets");targets->setAccessibleName(tr("Navigable trace targets"));for(const auto &value:result["targets"].toArray()){const auto target=value.toObject();auto *item=new QListWidgetItem(target["sheet_name"].toString()+"!"+target["address"].toString(),targets);item->setData(Qt::UserRole,QVariant::fromValue(target));}layout->addWidget(targets,1);if(targets->count())targets->setCurrentRow(0);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);auto *go=buttons->addButton(tr("Go to selected"),QDialogButtonBox::ActionRole);go->setObjectName("traceGoButton");go->setEnabled(targets->count()>0);QJsonObject chosen;
         connect(go,&QPushButton::clicked,&dialog,[&]{if(auto *item=targets->currentItem()){chosen=item->data(Qt::UserRole).toJsonObject();dialog.accept();}});connect(targets,&QListWidget::itemDoubleClicked,&dialog,[go]{go->click();});connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);
-        if(dialog.exec()==QDialog::Accepted && !chosen.isEmpty())navigateTrace(chosen,scope);
+        // A pending hide/resize would commit a new workbook state inside
+        // the modal event loop, expiring the trace before Go can use it.
+        m_traceReviewPending=true;
+        const auto accepted=dialog.exec()==QDialog::Accepted;
+        m_traceReviewPending=false;
+        if(accepted && !chosen.isEmpty())navigateTrace(chosen,scope);
     });
 }
 
@@ -7848,7 +7853,10 @@ void MainWindow::navigateTrace(const QJsonObject &target,const QJsonObject &scop
     if(m_busy || m_unknown || !matchesTarget(scope) || m_model->projected() || m_source->isModified() || !validTraceTarget(target,m_info["sheets"].toArray()))return;
     const auto current=QPersistentModelIndex(m_grid->currentIndex());const auto generation=m_navigationGeneration,editorGeneration=m_referenceGeneration;const auto service=m_client->url();
     m_status->setText("Checking trace navigation…");
-    m_client->request(base(),{},[this,target,scope,current,generation,editorGeneration,service](QJsonObject info,QString error){
+    m_traceReviewPending=true;
+    m_client->requestInSession(base(),{},[this,target,scope,current,generation,editorGeneration,service](QJsonObject info,QString error){
+        m_traceReviewPending=false;
+        if(info["code"]=="SERVICE_CHANGED")return;
         if(service!=m_client->url() || generation!=m_navigationGeneration || editorGeneration!=m_referenceGeneration)return;
         bool editor=false;auto views=m_frozenTop->views();views.append(m_grid);for(auto *view:views)if(auto *delegate=dynamic_cast<CellDelegate *>(view->itemDelegate()))editor|=delegate->hasEditor();
         if(m_busy || m_unknown || !matchesTarget(scope) || m_grid->currentIndex()!=current || m_model->projected() || m_source->isModified() || m_address->isModified() || editor)return;

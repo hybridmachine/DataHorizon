@@ -73,7 +73,11 @@ bool write(const QString &path,const Snapshot &snapshot,const QString &native,Si
         }
         // QSaveFile follows the link at open. An absent target can be the
         // companion we are about to publish, even through parent aliases.
-        if(paired && QFileInfo(path).isSymLink() && !QFileInfo::exists(path)) {
+        // On Windows QFileInfo::exists can report the link itself even
+        // when its target is absent. Follow it before publishing either file.
+        const QFileInfo destination(path);
+        std::error_code ec;
+        if(paired && destination.isSymLink() && !std::filesystem::exists(destination.filesystemFilePath(),ec)) {
             error="Choose a CSV file without a dangling symbolic link for a date/time export.";
             return false;
         }

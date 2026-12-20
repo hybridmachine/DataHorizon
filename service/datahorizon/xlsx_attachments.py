@@ -987,13 +987,21 @@ def _legacy_fallback_text(payload):
     return "\n".join(lines)
 
 
+def _legacy_author(payload):
+    # Excel uses the fallback author's tc={GUID} to associate the note
+    # with the root thread. A display name here converts it to a plain note.
+    if _is_threaded_comment(payload):
+        return "tc={" + payload["entries"][0]["id"].upper() + "}"
+    return payload["entries"][0]["author"] if payload.get("entries") else ""
+
+
 def _build_legacy_comments_element(comments_list):
     """Build xl/commentsN.xml root <comments> element."""
     root = ET.Element("comments", xmlns=S)
     authors_el = ET.SubElement(root, "authors")
     author_to_idx = {}
     for _, _, payload in comments_list:
-        author = payload["entries"][0]["author"] if payload.get("entries") else ""
+        author = _legacy_author(payload)
         if author not in author_to_idx:
             author_to_idx[author] = len(author_to_idx)
             a_el = ET.SubElement(authors_el, "author")
@@ -1003,7 +1011,7 @@ def _build_legacy_comments_element(comments_list):
         a_el.text = ""
     clist = ET.SubElement(root, "commentList")
     for row, col, payload in comments_list:
-        author = payload["entries"][0]["author"] if payload.get("entries") else ""
+        author = _legacy_author(payload)
         aidx = author_to_idx.get(author, 0)
         cm_el = ET.SubElement(clist, "comment", ref=address(row, col), authorId=str(aidx))
         txt_el = ET.SubElement(cm_el, "text")

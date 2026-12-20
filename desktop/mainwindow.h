@@ -587,6 +587,7 @@ private:
     bool m_hadNativePresentation = false;
     bool m_presentationFetchPending = false;
     bool m_presentationDirty = false;
+    bool m_traceReviewPending = false;
     bool m_headerResizeDirty = false;
     bool m_normalizingMergeSelection = false;
     QMap<int,int> m_rowSizes, m_columnSizes;

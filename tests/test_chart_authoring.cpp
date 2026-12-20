@@ -2967,14 +2967,24 @@ private slots:
         choose(kindOf(window,"series1Values"),"Query column");choose(query,"Doubled");
         QTRY_COMPARE_WITH_TIMEOUT(proxy.queryReads,1,10000);
         window.findChild<QAction *>("refreshStoredDataAction")->trigger();QVERIFY(idle(window));QTest::qWait(300);QCOMPARE(proxy.queryReads,1);
+        QCOMPARE(kindOf(window,"series1Values")->currentText(),QString("Query column"));
+        QVERIFY(query->isVisible());QCOMPARE(query->currentText(),QString("Doubled"));
         proxy.releaseQueryReads();
         QTRY_COMPARE_WITH_TIMEOUT(itemsOf(column),(QStringList{"Twice","Once"}),10000);QVERIFY(column->isEnabled());
         QTest::qWait(200);QCOMPARE(proxy.queryReads,1);
+        const auto beforeChoice=window.model()->state();
         QSignalSpy requested(panelOf(window),&ChartPanel::changeRequested);
         choose(column,"Once");QCOMPARE(requested.count(),1);
         QTRY_COMPARE_WITH_TIMEOUT(layer->chart(id)["spec"].toObject()["series"].toArray()[0].toObject()["values"].toObject()["source"].toObject()["column"].toString(),QString("Once"),10000);
-        // Known columns are not read again.
-        QVERIFY(idle(window));QTRY_VERIFY_WITH_TIMEOUT(column->isEnabled(),5000);column->setFocus();QTest::qWait(200);QCOMPARE(proxy.queryReads,1);
+        // Committing the chart changes workbook state. The next focus reads
+        // the columns once for that state, even if focus was restored by Qt.
+        QVERIFY(idle(window));QVERIFY(window.model()->state()!=beforeChoice);
+        QTRY_VERIFY_WITH_TIMEOUT(column->isEnabled(),5000);
+        query->setFocus();column->setFocus();
+        QTRY_COMPARE_WITH_TIMEOUT(proxy.queryReads,2,5000);
+        QTRY_COMPARE_WITH_TIMEOUT(itemsOf(column),(QStringList{"Twice","Once"}),5000);
+        query->setFocus();column->setFocus();QTest::qWait(200);
+        QCOMPARE(proxy.queryReads,2);QCOMPARE(column->currentText(),QString("Once"));
     }
     void anAddedRowCanBeRemovedWhileAChangeIsAwaited() {
         PROXY_WINDOW;Q_UNUSED(grid);Q_UNUSED(model);QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Waiting",2,4));

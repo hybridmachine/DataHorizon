@@ -210,12 +210,30 @@ if(BUILD_TESTING)
     add_dependencies(desktop_tests savefile_crash)
     target_link_libraries(desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     target_compile_definitions(desktop_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    # Windows GUI-subsystem runners can lose stdout. Keep a Qt text log even
-    # when CTest cannot capture the process's console output.
-    add_test(NAME desktop COMMAND desktop_tests -o desktop-tests.txt,txt)
-    # These cover the complete process suites, including spawned services and
-    # modal-dialog automation. Individual operation deadlines remain unchanged.
-    set_tests_properties(desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-desktop.ini" TIMEOUT 1200)
+    # Windows service startup and modal automation can exhaust a single
+    # process timeout. Give each part its own view state and Qt text log.
+    function(add_large_qt_suite suite log_name state_name timeout windows_parts)
+        set(parts 1)
+        if(WIN32)
+            set(parts ${windows_parts})
+        endif()
+        foreach(part RANGE 1 ${parts})
+            if(parts GREATER 1)
+                set(name "${suite}_${part}")
+                set(state "${state_name}-${part}")
+                add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}"
+                    "-DRUNNER=$<TARGET_FILE:${suite}_tests>" "-DLOG=${log_name}-${part}-tests.txt"
+                    "-DPART=${part}" "-DPARTS=${parts}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunQtTestPart.cmake")
+            else()
+                set(name "${suite}")
+                set(state "${state_name}")
+                add_test(NAME ${name} COMMAND ${suite}_tests -o ${log_name}-tests.txt,txt)
+            endif()
+            set_tests_properties(${name} PROPERTIES TIMEOUT ${timeout}
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-${state}.ini")
+        endforeach()
+    endfunction()
+    add_large_qt_suite(desktop desktop desktop 1200 3)
     add_executable(calculation_desktop_tests tests/test_calculation_desktop.cpp)
     target_link_libraries(calculation_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME calculation_desktop COMMAND calculation_desktop_tests -o calculation-desktop-tests.txt,txt)
@@ -223,12 +241,10 @@ if(BUILD_TESTING)
     add_executable(python_workspace_tests tests/test_python_workspace.cpp)
     target_link_libraries(python_workspace_tests PRIVATE datahorizon_desktop Qt6::Test)
     target_compile_definitions(python_workspace_tests PRIVATE DATAHORIZON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME python_workspace COMMAND python_workspace_tests -o python-workspace-tests.txt,txt)
-    set_tests_properties(python_workspace PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-python.ini" TIMEOUT 600)
+    add_large_qt_suite(python_workspace python-workspace python 600 2)
     add_executable(chart_authoring_tests tests/test_chart_authoring.cpp)
     target_link_libraries(chart_authoring_tests PRIVATE datahorizon_desktop Qt6::Test)
-    add_test(NAME chart_authoring COMMAND chart_authoring_tests -o chart-authoring-tests.txt,txt)
-    set_tests_properties(chart_authoring PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-charts.ini" TIMEOUT 600)
+    add_large_qt_suite(chart_authoring chart-authoring charts 600 2)
     add_executable(modern_ui_tests tests/test_modern_ui.cpp)
     target_link_libraries(modern_ui_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME modern_ui COMMAND modern_ui_tests -o modern-ui-tests.txt,txt)
@@ -273,6 +289,14 @@ if(BUILD_TESTING)
     target_link_libraries(managed_sql_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME managed_sql_desktop COMMAND managed_sql_desktop_tests -o managed-sql-desktop-tests.txt,txt)
     set_tests_properties(managed_sql_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-managed-sql-desktop.ini" TIMEOUT 120)
+    if(WIN32)
+        # Qt's offscreen plugin has no Windows font database. Without a
+        # font directory it measures labels using the placeholder glyphs.
+        file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" windows_fonts)
+        get_property(native_tests DIRECTORY PROPERTY TESTS)
+        set_property(TEST ${native_tests} APPEND PROPERTY ENVIRONMENT
+            "QT_QPA_FONTDIR=${windows_fonts}" "DATAHORIZON_PYTHON=${DATAHORIZON_PYTHON_EXECUTABLE}")
+    endif()
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # Allow the same 25 minutes as the minimum Python job on hosted macOS.
     set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

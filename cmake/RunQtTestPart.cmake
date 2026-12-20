@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Discover the compiled slots so new tests and all their data rows run
+# without maintaining a second list of test names.
+execute_process(COMMAND "${RUNNER}" -functions
+    OUTPUT_VARIABLE functions COMMAND_ERROR_IS_FATAL ANY)
+string(REPLACE "\r" "" functions "${functions}")
+string(STRIP "${functions}" functions)
+string(REPLACE "\n" ";" functions "${functions}")
+list(LENGTH functions count)
+if(count LESS PARTS)
+    message(FATAL_ERROR "Too few Qt tests discovered in ${RUNNER}")
+endif()
+foreach(slot IN LISTS functions)
+    if(NOT slot MATCHES "^[a-zA-Z_][a-zA-Z_0-9]*\\(\\)$")
+        message(FATAL_ERROR "Unexpected Qt test name: ${slot}")
+    endif()
+endforeach()
+list(TRANSFORM functions REPLACE "\\(\\)$" "")
+math(EXPR first "${count} * (${PART} - 1) / ${PARTS}")
+math(EXPR length "${count} * ${PART} / ${PARTS} - ${first}")
+list(SUBLIST functions ${first} ${length} selected)
+message(STATUS "Running part ${PART} of ${PARTS} (${length} of ${count} functions)")
+execute_process(COMMAND "${RUNNER}" -o "${LOG},txt" ${selected} RESULT_VARIABLE result)
+if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "Qt test process returned ${result}. See ${LOG}")
+endif()
