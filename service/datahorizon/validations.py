@@ -41,6 +41,7 @@ from .formula import (
     address,
     adjust_interval,
     delete_sheet_references,
+    has_sheet_reference,
     move_references,
     rename_sheet_references,
     transform_structure,
@@ -1702,6 +1703,13 @@ def move_range(book, sheet_id, src_rect, dest_row, dest_col):
     target_name = book.db.execute("SELECT name FROM sheets WHERE id=?", (sheet_id,)).fetchone()[0]
     sheet_order = book.sheet_order()
 
+    def rewrite(rule, local_name, *, absolute_only=False):
+        def transform(src):
+            return move_references(src, local_name, target_name, src_rect, dr, dc,
+                                   target_id=sheet_id, sheet_order=sheet_order, absolute_only=absolute_only)
+        for key in ("formula1", "formula2"):
+            rule[key] = _rewrite_formula_text(rule[key], transform, qualified_only=local_name != target_name)
+
     # Rewrite cross-sheet validation formulas referencing the moved rectangle.
     for sid, sname, payload in book.db.execute(
         "SELECT o.sheet_id, s.name, o.payload FROM dh_objects o JOIN sheets s ON s.id=o.sheet_id "
@@ -1709,24 +1717,10 @@ def move_range(book, sheet_id, src_rect, dest_row, dest_col):
         (NAMESPACE, OBJECT_ID, sheet_id),
     ).fetchall():
         rules = json.loads(payload).get("rules", [])
-        changed = False
-        new_rules = []
-        for rule in rules:
-            updated = copy.deepcopy(rule)
-            for fkey in ("formula1", "formula2"):
-                orig = rule[fkey]
-                rewritten = _rewrite_formula_text(
-                    orig,
-                    lambda src: move_references(
-                        src, sname, target_name, src_rect, dr, dc,
-                        target_id=sheet_id, sheet_order=sheet_order,
-                    ),
-                )
-                if rewritten != orig:
-                    updated[fkey] = rewritten
-                    changed = True
-            new_rules.append(updated)
-        if changed:
+        new_rules = copy.deepcopy(rules)
+        for rule in new_rules:
+            rewrite(rule, sname)
+        if rules != new_rules:
             _store_sheet_rules(book, sid, new_rules, check_workbook=False)
 
     existing = sheet_rules(book.db, sheet_id)
@@ -1748,7 +1742,11 @@ def move_range(book, sheet_id, src_rect, dest_row, dest_col):
         if clipped_dest:
             coalesced_dest = coalesce_rects(clipped_dest)
             dest_top_r, dest_top_c = coalesced_dest[0][0], coalesced_dest[0][1]
-            moved = _reanchor_rule_formulas(rule, dest_top_r, dest_top_c)
+            # Resolve mixed references at the source slice first. The cut
+            # follows absolute components, the anchor shift handles relative ones.
+            moved = _reanchor_rule_formulas(rule, dest_top_r - dr, dest_top_c - dc)
+            rewrite(moved, target_name, absolute_only=True)
+            moved = _reanchor_rule_formulas(moved, dest_top_r, dest_top_c)
             moved["id"] = str(uuid.uuid4())
             moved["ranges"] = coalesced_dest
             moved_rules.append(moved)
@@ -1757,18 +1755,12 @@ def move_range(book, sheet_id, src_rect, dest_row, dest_col):
     cuts = [[r1, c1, r2, c2]] + moved_dest_rects
     remaining = _carve_from_rules(existing, cuts)
     # Rewrite references inside staying rules on sheet_id that point at the moved rectangle.
-    for rule in remaining:
-        for fkey in ("formula1", "formula2"):
-            orig = rule[fkey]
-            rewritten = _rewrite_formula_text(
-                orig,
-                lambda src: move_references(
-                    src, target_name, target_name, src_rect, dr, dc,
-                    target_id=sheet_id, sheet_order=sheet_order,
-                ),
-            )
-            if rewritten != orig:
-                rule[fkey] = rewritten
+    for index, rule in enumerate(remaining):
+        ar, ac = rule["anchor"]
+        if r1 <= ar <= r2 and c1 <= ac <= c2:
+            # A removed anchor must not drag the surviving relative template along.
+            rule = remaining[index] = _reanchor_rule_formulas(rule, *rule["ranges"][0][:2])
+        rewrite(rule, target_name)
     remaining.extend(moved_rules)
     require(len(remaining) <= MAX_RULES_PER_SHEET, "LIMIT",
             f"A sheet holds at most {MAX_RULES_PER_SHEET:,} data validation rules")
@@ -1883,14 +1875,17 @@ def apply_paste_rules(book, sheet_id, start_row, start_col, height, width, paste
         _store_sheet_rules(book, sheet_id, remaining)
 
 
-def _rewrite_formula_text(text, transform_fn):
+def _rewrite_formula_text(text, transform_fn, *, qualified_only=False):
     """Apply a formula reference rewrite helper to a validation operand starting with '='."""
     if not isinstance(text, str) or not text.startswith("="):
         return text
+    if qualified_only and not has_sheet_reference(text):
+        return text
     try:
         res = transform_fn(text)
-    except (Unmaintainable, FormulaError):
-        return text
+    except (Unmaintainable, FormulaError) as error:
+        raise EngineError("REFERENCE_TRANSFORM_UNAVAILABLE",
+                          f"Cannot safely transform a data validation reference: {error}") from error
     if isinstance(res, tuple):
         return res[0]
     return res
@@ -2001,12 +1996,10 @@ def adjust_structure(book, target, axis, start, count, delete):
                     changed = True
                 if reanchor_dr != 0 or reanchor_dc != 0:
                     for fkey in ("formula1", "formula2"):
-                        orig_f = updated[fkey]
-                        if isinstance(orig_f, str) and orig_f.startswith("="):
-                            try:
-                                updated[fkey] = translate(orig_f, reanchor_dr, reanchor_dc)
-                            except (Unmaintainable, FormulaError):
-                                pass
+                        updated[fkey] = _rewrite_formula_text(
+                            updated[fkey],
+                            lambda src: translate(src, reanchor_dr, reanchor_dc, reject_out_of_grid=True),
+                        )
             for fkey in ("formula1", "formula2"):
                 orig = updated[fkey]
                 rewritten = _rewrite_formula_text(
@@ -2015,6 +2008,7 @@ def adjust_structure(book, target, axis, start, count, delete):
                         src, sname, target_name, axis, start, count, delete,
                         target_id=target, sheet_order=sheet_order,
                     ),
+                    qualified_only=sid != target,
                 )
                 updated[fkey] = rewritten
                 if rewritten != rule[fkey]:
@@ -2042,6 +2036,7 @@ def rename_sheet(book, target, old_name, new_name):
                 rewritten = _rewrite_formula_text(
                     orig,
                     lambda src: rename_sheet_references(src, old_name, new_name, target_id=target),
+                    qualified_only=True,
                 )
                 if rewritten != orig:
                     updated[fkey] = rewritten
@@ -2070,6 +2065,7 @@ def copy_sheet(book, target, new_id, *, old_name=None, new_name=None, table_rena
                     val = _rewrite_formula_text(
                         val,
                         lambda src: rename_sheet_references(src, old_name, new_name, target_id=target, new_id=new_id),
+                        qualified_only=True,
                     )
                 if table_renames:
                     for old_t, new_t in table_renames.items():
@@ -2099,6 +2095,7 @@ def break_sheet(book, target):
                 rewritten = _rewrite_formula_text(
                     orig,
                     lambda src: delete_sheet_references(src, sname, target_name, target_id=target),
+                    qualified_only=True,
                 )
                 if rewritten != orig:
                     updated[fkey] = rewritten

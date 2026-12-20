@@ -361,8 +361,10 @@ the reference rejects the operation. A deletion can produce `#REF!`.
 The receipt lists affected table names once in `broken_table_formulas`.
 The Issues dock displays these separately from grid cell addresses.
 See the [import](../../tests/test_import_name_capture.py) and
-[table tests](../../tests/test_sheet_table_formulas.py). This does
-not establish that named ranges or expression names follow a Cut.
+[table tests](../../tests/test_sheet_table_formulas.py). The
+[name tests](../../tests/test_move_names.py) cover fixed targets and
+caller-relative templates. See [references across edits and transfers](reference-maintenance.md)
+for Cut, chart and validation sources, worksheet tables and ODS conversion limits.
 
 ### LET and LAMBDA in XLSX
 

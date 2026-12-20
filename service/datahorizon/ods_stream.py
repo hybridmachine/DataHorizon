@@ -886,7 +886,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                     f, sheet_names=names, defined_names=wb_defined_set, sheet_tables=table_admission_map, report=report),
             )
             if wb_ne is not None: out.emit(_markup(wb_ne))
-            db_el = ods_database_ranges_element(sheet_tables_map, auto_filters_map, names)
+            db_el = ods_database_ranges_element(sheet_tables_map, auto_filters_map, names, report)
             if db_el is not None: out.emit(_markup(db_el))
             out.emit("</office:spreadsheet></office:body></office:document-content>")
             out.flush()

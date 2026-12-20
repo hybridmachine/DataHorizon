@@ -4317,6 +4317,7 @@ class Workbook(CellReader):
                     entries=list(stack[-1][1].items())
                     att_touched_sheets=set()
                     name_rewrites = []
+                    check_tables = False
                     for key, (before, after) in (reversed(entries) if kind=='undo' else entries):
                         wanted, current = (before, after) if kind == "undo" else (after, before)
                         if key[0]=='table':
@@ -4354,7 +4355,7 @@ class Workbook(CellReader):
                             if ns in (sheet_tables.SHEET_TABLE_NAMESPACE,sheet_tables.AUTO_FILTER_NAMESPACE):
                                 self._catalog_changed=True
                                 if ns==sheet_tables.SHEET_TABLE_NAMESPACE:
-                                    sheet_tables.validate_workbook_tables(self.db)
+                                    check_tables = True
                             if ns==validations.NAMESPACE and wanted is not None:
                                 validations.validate_workbook(self.db)
                         elif key[0]=='dh_relational':
@@ -4380,6 +4381,9 @@ class Workbook(CellReader):
                     if name_rewrites:
                         from .names import apply_rewrites
                         apply_rewrites(self, name_rewrites)
+                    if check_tables:
+                        # A single cut can move several tables into one another's old positions.
+                        sheet_tables.validate_workbook_tables(self.db)
                     for att_sid in att_touched_sheets:
                         attachments.check_bounds(self.db, att_sid)
                 elif kind in ("rows_insert", "rows_delete", "columns_insert", "columns_delete"):
@@ -4796,6 +4800,7 @@ class Workbook(CellReader):
             from . import sheet_tables
             sheet_tables.transform_column_references(self, sheet, lambda src, local, target, order:
                 (move_references(src, local, target, rectangle, dr, dc, target_id=sheet, sheet_order=order), 0))
+            sheet_tables.adjust_move(self, sheet, rectangle, dr, dc)
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):

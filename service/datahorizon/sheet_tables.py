@@ -1099,6 +1099,53 @@ def mutate(book, request):
 # Structural Edit Maintenance (Bounded & 1M-cell Large Structure)
 # ---------------------------------------------------------------------------
 
+def adjust_move(book, sheet_id, rectangle, dr, dc):
+    """Follow complete tables and standalone filters through a same-sheet Cut."""
+    r1, c1, r2, c2 = rectangle
+    source = dict(r1=r1, c1=c1, r2=r2, c2=c2)
+    destination = dict(r1=r1+dr, c1=c1+dc, r2=r2+dr, c2=c2+dc)
+
+    def contains(outer, inner):
+        return (outer["r1"] <= inner["r1"] and inner["r2"] <= outer["r2"]
+                and outer["c1"] <= inner["c1"] and inner["c2"] <= outer["c2"])
+
+    def shift(item):
+        if contains(source, item):
+            return dict(item, r1=item["r1"]+dr, c1=item["c1"]+dc,
+                        r2=item["r2"]+dr, c2=item["c2"]+dc,
+                        filters=[dict(f, col=f["col"]+dc) for f in item["filters"]])
+        if not (_rects_overlap(item, source) or _rects_overlap(item, destination)):
+            return None
+        # A standalone filter has no implicit structured references. Its
+        # data cells may move freely as long as its header stays intact.
+        if "name" not in item:
+            header = dict(item, r2=item["r1"])
+            require(not (_rects_overlap(header, source) or _rects_overlap(header, destination)),
+                    "REFERENCE_TRANSFORM_UNAVAILABLE",
+                    "Cut would split an AutoFilter header. Move the whole filter range or use Copy.")
+            return None
+        # A move inside the data body retains the same implicit structured
+        # reference context. Crossing its boundary can silently rebind [@Col].
+        body = dict(item, r1=item["r1"] + int(item.get("header_row", True)),
+                    r2=item["r2"] - int(item.get("totals_row", False)))
+        require(contains(body, source) and contains(body, destination),
+                "REFERENCE_TRANSFORM_UNAVAILABLE",
+                f"Cut crosses the boundary of {item['name']}. Move the whole table or use Copy.")
+        return None
+
+    for _, tid, table in tables(book.db, sheet_id):
+        book.check_operation()
+        if moved := shift(table):
+            validated = validate_sheet_table(moved, expected_id=tid)
+            geometry.store_object(book, SHEET_TABLE_NAMESPACE, sheet_id, tid, validated, require_v13=True)
+            book._catalog_changed = True
+    for _, standalone in auto_filters(book.db, sheet_id):
+        if moved := shift(standalone):
+            geometry.store_object(book, AUTO_FILTER_NAMESPACE, sheet_id, AUTO_FILTER_ID,
+                                  validate_auto_filter(moved), require_v13=True)
+            book._catalog_changed = True
+
+
 def preflight_axis_structure(db, sheet_id, axis, start, count, delete):
     """Reject destructive axis edits that would delete only a sheet_table's header row."""
     if not delete or axis != "row":

@@ -630,19 +630,24 @@ def break_query(book, query_id):
 
 
 def adjust_move(book, sheet_id, rectangle, dest_row, dest_col):
-    """Move sources wholly inside a Cut rectangle with it; others stay."""
+    """Move complete range sources. A chart cannot represent a split source."""
     if not _has_charts(book):
         return
     r1, c1, r2, c2 = rectangle
     for owner, chart_id, payload in objects(book):
         changed = copy.deepcopy(payload)
         for source in _readable_sources(changed):
-            if source["sheet_id"] == sheet_id and r1 <= source["row1"] and source["row2"] <= r2 \
-                    and c1 <= source["col1"] and source["col2"] <= c2:
-                source["row1"] += dest_row - r1
-                source["row2"] += dest_row - r1
-                source["col1"] += dest_col - c1
-                source["col2"] += dest_col - c1
+            if (source["sheet_id"] != sheet_id or source["row2"] < r1 or source["row1"] > r2
+                    or source["col2"] < c1 or source["col1"] > c2):
+                continue
+            require(r1 <= source["row1"] and source["row2"] <= r2
+                    and c1 <= source["col1"] and source["col2"] <= c2,
+                    "REFERENCE_TRANSFORM_UNAVAILABLE",
+                    f"Cut intersects only part of a source for chart {payload['name']}. Move the whole source or use Copy.")
+            source["row1"] += dest_row - r1
+            source["row2"] += dest_row - r1
+            source["col1"] += dest_col - c1
+            source["col2"] += dest_col - c1
         if changed != payload:
             store(book, owner, chart_id, changed)
 
