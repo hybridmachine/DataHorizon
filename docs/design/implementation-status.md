@@ -4,6 +4,29 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 19, 2026 verification
+
+The [main build](https://github.com/hybridmachine/DataHorizon/actions/runs/50455836282)
+and [documentation workflow](https://github.com/hybridmachine/DataHorizon/actions/runs/50455836208)
+passed on [`1acee24`](https://github.com/hybridmachine/DataHorizon/commit/1acee24af89fd96313ba95f9c10e52101f241cf7).
+See the [milestone ledger](#milestone-ledger) for current scope and
+[the verification record](https://github.com/hybridmachine/DataHorizon/issues/201)
+for inspected artifacts, optional skips and earlier failures. Counts below
+are per run. Python totals include skips. The dated entries that follow
+describe the builds tested at the time.
+
+| Run | Result |
+| --- | --- |
+| [Hosted macOS Release](https://github.com/hybridmachine/DataHorizon/actions/runs/50455836282/job/155684073873) | All 17 CTest targets passed together, including the Python service suite. Qt 6.8.3 and Python 3.13.17. Both native display scales and relocated package smoke passed. |
+| Local macOS Release | The source tree of `580be4e` matched `1acee24`. All 17 targets passed together with 796 Qt checks and 3,279 Python tests, including 46 optional skips. Relocated package smoke passed. |
+| [Minimum Python 3.11.9](https://github.com/hybridmachine/DataHorizon/actions/runs/50455836282/job/155684073809) | Full discovery ran 3,279 tests with 37 optional skips and no failures. The nine additional local skips required PowerShell. |
+| [SQLite capture](https://github.com/hybridmachine/DataHorizon/actions/runs/50455836282/job/155684073562) | The separate APSW job passed all 15 tests and compared native and TEMP capture. |
+
+The hosted window was inactive and the installed package used external
+Python. Windows and Linux desktop qualification, physical input, VoiceOver,
+signed distribution and clean-machine acceptance remain open. Documentation
+checks on Windows and Linux cover the guides and examples.
+
 ## M8 Managed SQL Mutations & Programmable SQL, December 17, 2026
 
 The [managed SQL plan](managed-sql-plan.md) (`GH-194`) enables managed single-statement
@@ -44,16 +67,14 @@ p95 / `4.37 ms` max with single Undo/Redo; a 10,000 scalar-field bulk UPDATE (2,
 RSS was `54.33 MiB` (target `<= 256 MiB`); all 300,000 rows, `PRAGMA integrity_check`,
 and `0` `main` capture objects verified cleanly.
 
-The [verification ledger](evidence/managed-sql-verification.txt) records `74/74` focused
-Managed SQL / `ctx.sql()` / module-import / 4-path real-service parity / stress tests
-passing, `13/13` `managed_sql_desktop_tests` passing at both offscreen scales 1 and 2
-(including live `MainWindow` + real `LocalService` Undo/Redo), all `16/16` native CTest
-targets passing, relocated macOS installed preview smoke (`tests/package_smoke.py`)
-passing with Homebrew Python 3.14 on PATH, and full Python discovery (`3,275` tests,
-`46` optional skips) green after updating `tools/build_docs.py` (`sql`/`exec` CLI
-reference) and `tests/test_service.py` (`sql_execute` OpenAPI example, `70/70` rerun
-with 1 optional Doxygen skip). Windows, Linux, physical GUI/VoiceOver interaction,
-bundled clean-machine acceptance, and release signing remain open.
+The [December 17 verification ledger](evidence/managed-sql-verification.txt)
+records 78 passing focused Python tests, 13 Qt checks at each offscreen
+scale, all 16 non-service CTest targets and a relocated macOS package smoke
+test. Full Python discovery ran 3,275 tests with 3,226 passes, 46 skips and
+three failures in CLI documentation and OpenAPI example checks. After
+corrections, **only the documentation and service modules** were rerun.
+Of 70 tests, 69 passed and one Doxygen check was skipped. The
+[December 19 run](#december-19-2026-verification) supplies the full rerun.
 
 ## LibreOffice Calc checkpoint, December 15, 2026
 
@@ -1893,12 +1914,11 @@ milestone/release gates below remain open.
 
 ## Current result
 
-The [preview qualification batch](preview-qualification-next-ten.md) is now
-authorized with a separate branch/PR per task. The user limited qualification
-to macOS, deferred Windows/Linux work and selected GPLv3 for every component.
-Task 1's hosted macOS suites, experiments, native scales 1/2 and installed smoke
-pass at the tested source recorded in [its evidence](evidence/task1-macos-qualification.json).
-Physical input, VoiceOver, runtime bundling and installer acceptance remain open.
+The [December 19 verification](#december-19-2026-verification) supersedes
+the earlier [hosted baseline](evidence/task1-macos-qualification.json).
+The batch summaries below keep their original measurements. See the
+[milestone ledger](#milestone-ledger) for the features and limits in the
+combined build.
 
 The Qt Widgets/C++ desktop runs against an authenticated localhost Python REST
 service. The shared engine owns SQLite transactions, source typing, formulas,
@@ -1949,7 +1969,7 @@ Windows/Linux, accessibility, clean-machine/runtime and distribution gates remai
 
 The [editing/list usability batch](editing-lists-next-ten.md) adds bounded
 formula-aware Cut, canonical cross-pane selection, first-column and selected
-prefix freezing (up to 16 rows/8 columns), stored-input boundary jumps, eight-key/
+prefix freezing (initially 16 rows/8 columns, now 64/26), stored-input boundary jumps, eight-key/
 eight-filter typed editing, ordered filtered values copy/export, local named view
 definitions and state-checked Find pages across the full bounded scope. These
 remain shared-engine/REST operations and local presentation preferences, with
@@ -2021,7 +2041,8 @@ bounded disk spools, cancellation and stale-result protection. Native saved
 definitions retain explicit defaults/dependencies/shape without executing on
 open. Complete table/filter and frozen query exports use protected publication;
 the initial CSV/XLSX/ODS tier caps output at 10,000 values including headers and
-rejects oversized output without truncation. SQL writes remain deferred.
+rejects oversized output without truncation. The later [managed SQL batch](managed-sql-plan.md)
+added a separate **Run as Change…** action to the same pane.
 
 [Final integration evidence](evidence/relational-task10.json) records 232 Qt
 checks and 571 Python tests (19 optional skips, covered by isolated validator and
@@ -2081,14 +2102,10 @@ gates remain open.
 
 ## Python workspace batch
 
-The [workspace design](python-workspace-design.md) is implemented on local
-branch `claude/python-workspace`, which is stacked on the unmerged relational
-and automation branches. No pull request has been opened and no hosted CI has
-run for it.
-
-Native v6 adds two inert catalog kinds. Names label one cell or rectangle by
-sheet identity, move with row/column changes, can become broken, and are
-limited to 256. Event bindings attach a top-level workbook function to
+The [workspace design](python-workspace-design.md) introduced native v6
+names and event bindings. The initial 256 range names expanded to 1,024
+defined names in v13, including sheet scopes and expressions.
+Event bindings attach a top-level workbook function to
 `cell_change` (sheet, range or name scope) or `table_change` (table scope),
 up to 16, and are covered by the code fingerprint; a workbook without bindings
 keeps its previous fingerprint. Approved bindings run inside every managed edit
@@ -2126,34 +2143,39 @@ synthetic QTest input. The full native acceptance run did not complete in that
 session because its existing job-dialog activation check failed; the
 storyboard has not been performed by a person in the installed application.
 
-Open: names in formulas and XLSX/ODS interchange; Python custom worksheet
-functions; package installation; structure, workbook-open and code events for
-bindings; user-controllable binding order; a source/diff view in the approval
-dialog; changed-cell highlighting after a run; docking; crash-persistent drafts;
-debouncing the tables-view Cancel; listing rules in the table-drop
-confirmation. Physical input, VoiceOver, Windows/Linux and release gates remain open.
+Formulas and [whole-workbook XLSX/ODS transfers](compatibility-v0.md#defined-expression-origins-in-xlsx-and-ods)
+now support defined names within the documented limits. Open workspace
+items include Python custom worksheet functions, package installation,
+structure, workbook-open and code events for bindings, user-controllable
+binding order, an approval diff, changed-cell highlighting, docking,
+crash-persistent drafts, tables-view cancellation and a list of affected
+rules in the table-drop confirmation.
 
 ## Milestone ledger
 
+The [December 19 full run](#december-19-2026-verification) covers the
+combined preview. The linked feature reports document their own workloads
+and limits.
+
 | Increment | Evidence and scope | Remaining before full milestone closure |
 | --- | --- | --- |
-| M0 | [Initial contracts](initial-contracts.md), [compatibility](compatibility-v0.md), [native schema](native-format-v1.md), keyboard/state rules and numeric budgets recorded | Resolve deferred cases at their named milestones; no claim that historical PDFs have been regenerated |
-| M1 | Qt 6.12/C++17 builds locally; bounded TEMP/native SQLite capture and service/Python execution comparisons with typed changes, transaction/worker failures and receipts; sparse/dense/long-text/large-disk, formula-chain and Qt scroll/input harnesses with local evidence and CI artifact collection | Production framework/runtime and capture-binding adoption, cold-cache qualification and native platform performance acceptance; hosted artifacts require inspection |
-| M2 | Real GUI→REST→SQLite edit, shared CLI/SDK behavior, transactional handler fixture, rejection/timeout, receipts, direct access, stale writes, schema stop, API explorer, client handle lifecycle; restart/reopen and warned unknown-outcome recovery | Broader failure injection, clean-machine packaging evidence and service lifecycle hardening |
-| M3 | Typed entry/date functions and scalar contracts; bounded transitive dependency reuse/invalidation; state/generation/UTC-clock background calculations with pending/error/stale/cancelled results; transactional hook reads; bounded automatic visible/frozen viewport scheduling | Broader Excel functions/coercion/reference compatibility, native usability/accessibility and platform acceptance |
-| M4 | Typed/formula-aware copy, Cut/fill/history, supported sheet/row/column transforms; opt-in transactional before/after structural hooks; native v3 portable view settings; local hiding/freezing and cross-pane selection | Full Excel reference compatibility, broader presentation/view models, native platform conventions and screen-reader acceptance |
-| M5 | Portable named bounded list definitions and persistent declared-record UUIDs; explicit external-edit reconciliation; reviewed record bulk edits and formula-preserving filtered copy/XLSX/ODS export; explicit locale/temporal conversion; durable staged atomic/batched jobs, frozen global sort/find paging and cooperative cancellation | Wider locale/timezone/duration policies, larger scopes and performance qualification (including large-file opening budget), full SQL/query/relational models at M8, production job scheduling and platform/manual acceptance |
-| M6 | Native snapshots/recovery, bounded opening integrity checks and read-only inspection; conservative external refresh; bounded CSV/XLSX/ODS with conversion reports, local formula/style tiers and process-crash fixtures; Excel fidelity increment 1: degrade-and-report XLSX/ODS import (strict namespaces, `mixed` mode, every unimported feature reported), large staged import/export at measured limits (1,000,000 cells on the reference Mac), corpus and scorecard ([verification](evidence/excel-fidelity-1-verification.txt)); calculation stage 3: native v9 calculation store, sum-mode block/sheets input digests verified on open and refresh, `CALCULATION_VERSION` invalidation, interval-tree dependents index (`STORED_FORMULA_LIMIT = 140_000`), pending roots with sliced deletion (`DELETE_SLICE = 2_000`), store filling from reads and calculation jobs, differential and `SIGKILL` crash qualification ([result](calculation-stage-3.md)). [Stages 4–5](calculation-stage-5-plan.md) qualified the worker and stored reads locally. [Calc saves](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports) cover both formats | Excel-saved corpus, stable LibreOffice checks, remaining [fidelity gaps](excel-spec-coverage.md), broader XLSX/ODS application fidelity, comprehensive disk/permission/power-loss recovery, bundled runtime, follow-up execution semantics |
-| M7 | Automated local macOS tests and visual screenshot; local install smoke; hosted Windows/macOS/Linux build/test/install smoke passes after deployment-path fix | Native platform interaction, screen readers, high DPI, clean-machine installers, signing, compatibility matrices and distribution/license decisions |
-| M8 | Bounded native tables/relationships/indexes, read-only SQL and saved views; native v5 modules, exact service-local activation, atomic macros, required hooks/history and managed clients; native v6 names and cell/table event bindings, owner-channel approval and the Qt Python workspace (local branch, no PR) | Proven managed SQL writes, names in formulas/interchange, structure/open/code binding events, custom functions/packages, durable external effects, remote TLS/mTLS/password access, physical-input/VoiceOver acceptance of the workspace and remaining foundation/platform qualification |
+| M0 | [Initial contracts](initial-contracts.md), [compatibility](compatibility-v0.md), keyboard and state rules, numeric budgets and [native formats v1–v17](native-format-v1.md). New files start at v9. Managed writes upgrade older files as needed. Undo keeps the newer format. | Resolve deferred cases at their named milestones. Historical PDFs describe the original plan. |
+| M1 | Qt Widgets/C++17, service and worker experiments, [SQLite capture comparison](sqlite-capture-experiment.md), [capacity](macos-capacity-qualification.md), [opening](native-opening-performance.md) and [grid measurements](grid-frozen-row-experiment.md). The service uses standard-library TEMP triggers for managed SQL writes. APSW remains an experiment. | Production runtime and capture decisions, OS-cold measurements and platform performance acceptance. |
+| M2 | GUI, CLI and SDK share authenticated REST operations, OpenAPI examples, transaction receipts, stale-state and read-only checks, restart and unknown-outcome recovery. Direct SQLite changes refresh without replaying skipped handlers. | Broader failure injection, service lifecycle hardening and clean-machine packaging. |
+| M3 | Typed entries, 495 catalog functions, [stored results and background calculation](calculation-stage-5-plan.md), transactional hook reads, [range, expression and LAMBDA names](excel-fidelity-increment-8a-plan.md), structured references, [dynamic spills and fixed arrays](excel-fidelity-increment-8b-plan.md). | Broader Excel function, coercion, reference and array coverage, native usability and platform acceptance. |
+| M4 | Formula-aware moves, fill, history and structural edits with opt-in structural hooks. Native geometry, styles, custom formats, portable views, [links, comments and rich text](excel-fidelity-increment-5-plan.md), [validation](excel-fidelity-increment-6-plan.md) and [conditional formatting](excel-fidelity-increment-7-plan.md). | Full reference transformations, wider presentation fidelity, platform conventions and screen-reader acceptance. |
+| M5 | [Bounded lists and persistent record IDs](m3-m5-next-ten.md), external-edit reconciliation, reviewed bulk edits, formula-preserving filtered transfer, explicit locale conversion, durable atomic or batched jobs, sort and search paging, cancellation. | Wider locale, timezone and duration policies, larger scopes, production job scheduling, opening performance and manual acceptance. |
+| M6 | Native snapshots, integrity checks, recovery and external refresh. CSV transfers tabular data. [Reviewed XLSX/ODS transfers](compatibility-v0.md) support defined names (v13), attachments (v14), validation (v15), conditional formatting (v16) and fixed arrays (v17). XLSX supports selected dynamic arrays. [Calc saves](excel-fidelity-increment-8c-plan.md#calc-saves-and-reopening-exports) cover both formats. | Excel-saved corpus, stable LibreOffice checks, [fidelity gaps](excel-spec-coverage.md), broader disk, permission and power-loss recovery and follow-up execution semantics. |
+| M7 | Automated macOS Release tests, native scale requests 1 and 2 and relocated smoke using external Python. The [bundled runtime baseline](macos-distribution.md) has separate local evidence. DataHorizon components use GPL-3.0-only. | Windows/Linux desktop qualification, physical input, screen readers, high DPI, clean-machine installers, signing, notarization and distribution review. |
+| M8 | Structured tables, indexes, relationships, saved read-only queries and [managed SQL writes](managed-sql-plan.md) with preview, hooks, Undo/Redo and receipts. [Workbook modules](python-automation-plan.md), sibling imports, atomic macros, `ctx.sql()`, approved cell/table bindings, [Python workspace](python-workspace-guide.md) and [defined names in formulas and interchange](compatibility-v0.md#defined-expression-origins-in-xlsx-and-ods). | Structure, open and code binding events, Python worksheet functions and packages, durable external effects, remote TLS/mTLS/password access, physical workspace and VoiceOver acceptance and remaining foundation gates. |
 
 Later-stage facilities in this preview are bounded development slices. They do
 not waive the dependencies or completion criteria in the implementation plan.
 
 ## Evidence
 
-Build: CMake 4.4.2, Apple Clang 17, Qt 6.12.0, Python 3.14.6, Apple Silicon,
-macOS 26.6.2. Sources build with compiler warnings enabled. Tests exercise
+The original review used CMake 4.4.2, Apple Clang 17, Qt 6.12.0 and Python
+3.14.6 on Apple Silicon running macOS 26.6.2. Tests exercise
 actual REST and child processes; no substitute in-process GUI database path is
 used. The automated suite includes:
 
@@ -2196,12 +2218,13 @@ apply to the measured workload, not all possible active workbook combinations.
 `python3 tests/package_smoke.py build/package` exercises a real installed native
 application, managed edit and calculation using an ephemeral workbook. Python
 remains separately installed. This is an install smoke, not clean-machine or
-distribution qualification. CI describes Windows/macOS/Linux build/test/install
-jobs. The first hosted green matrix is recorded in
+distribution qualification. The [build workflow](../../.github/workflows/build.yml)
+defaults to macOS. A manual run can request all platforms. The historical
+Windows/macOS/Linux matrix is recorded in
 [PR #1](https://github.com/hybridmachine/DataHorizon/pull/1), following commit
 08d1d81's absolute Qt deployment prefix correction.
 The installed smoke uses the bundled native platform plugin (Cocoa here);
-Linux CI provides a display with Xvfb. Unit/interaction tests use offscreen Qt.
+the optional Linux job uses Xvfb. Unit/interaction tests use offscreen Qt.
 
 ## Next dependencies
 
@@ -2223,15 +2246,15 @@ reports bounded input/style/formula-syntax issues; real SQLite capacity/read-onl
 and Qt atomic-save crash fixtures cover additional failures. The local qualification
 driver adds native scale-1/2 automation, relocated install/missing-service checks and
 an inventoried development archive. Windows/Linux/manual/clean-machine/signing and
-runtime distribution gates remain open. Local verification is authoritative while hosted
-Actions credits are exhausted; Windows/Linux and manual acceptance remain open.
+runtime distribution gates remain open. The batch used local checks while
+hosted Actions credits were exhausted.
 
 The [next interchange/recovery increments](interchange-next-five.md) begin with
 cancellable, bounded CSV preparation jobs, XLSX input/formula/style and ODS
 interchange, plus bounded native integrity/inspection and process-crash recovery. Progress and result discard precede
 an explicit atomic managed Apply; no chunked commits or larger limits are claimed. Each increment was locally
-verified and reviewed before sequential merge; hosted platform qualification
-remains blocked. [Final local verification](evidence/interchange-verification.txt)
+verified and reviewed before sequential merge. Hosted checks were unavailable
+for that batch. [Final local verification](evidence/interchange-verification.txt)
 passes 257 Python tests without optional-binding skips, 94 Qt checks, Cocoa
 scales 1/2, native interchange/recovery flows and installed-app smoke. See the
 conversion tiers and remaining gates in that ledger.
@@ -2256,7 +2279,7 @@ required hooks; failed conversions disable Apply until corrected explicitly.
 [Final local evidence](evidence/editing-csv-verification.txt) passes 227 Python
 tests without skips in the optional-binding environment and 89 Qt checks, Cocoa
 scales 1/2, native typing/correction flows and installed-app smoke. Hosted jobs
-still do not start; platform qualification remains open.
+did not start for this batch.
 
 The user prioritized [five everyday spreadsheet increments](everyday-next-five.md)
 after PR #13. Text wrapping and all-cell borders now use native managed styles, with bounded loaded
@@ -2269,21 +2292,21 @@ state; projected lists and hidden row 1 temporarily suspend it.
 [Final local verification](evidence/everyday-verification.txt) passes 198 Python
 tests in the optional-binding environment, 82 Qt checks, native Cocoa scales 1/2,
 the existing grid benchmark and installed-app smoke. Native scale 1/2 keyboard, editor accessibility and modal
-cancellation checks also pass locally; hosted platforms remain pending.
+cancellation checks passed locally. Hosted results were pending for this batch.
 
 The [five qualification increments](qualification-next-five.md) now implement
 native-platform automation, cache/RSS measurement, HTTP admission, worker
 lifecycle hardening and an optional native capture-binding comparison. Native Qt
 acceptance now has an executable that checks the real REST-backed window at
 scale factors 1/2 with keyboard/clipboard, accessible names/extent and geometry
-checks. CI runs native Cocoa/Windows/Xcb plugins and collects JSON/screenshots.
+checks. CI collects JSON and screenshots using Cocoa by default or
+Cocoa, Windows and Xcb in the optional all-platform run.
 Physical input, screen-reader navigation and native dialogs remain unqualified.
 The cache/RSS increment adds 100 fresh-process and warm REST measurements over
 a generated 1.27-GB workbook, per-process service peaks and GUI peak RSS. See
 [the measured scope](qualification-next-five.md#cache-and-rss-evidence).
-OS-cold caches remain unqualified. Hosted checks are currently unavailable due
-to account billing/spending limits; the user authorized local verification and
-sequential merges until that capacity is restored.
+OS-cold caches remain unqualified. Hosted checks were unavailable at the time. Local verification and sequential
+merges covered this batch.
 HTTP admission now bounds handler concurrency, total slow-request reads and
 aggregate headers, with real-socket saturation/recovery tests that preserve
 durable operation outcomes. See [the contract](initial-contracts.md#jobs-limits-and-evidence).
@@ -2447,12 +2470,11 @@ The [baseline](toolchain-packaging-baseline.md) records C++17/Qt Widgets, CMake
 CMake emits actual compiler/generator/Qt/interpreter metadata; the report
 verifies it against runtime/grid artifacts and generated test budgets. A
 [local report](evidence/toolchain-benchmark.json) records the working host.
-New Python 3.11 jobs execute the complete Python suite on all three hosted
-systems and retain actual runtime/SQLite versions. Desktop jobs retain Qt
-6.8.3/Python 3.13. PR updates and main pushes run one matrix each, with superseded
-runs cancelled. The first four PR cycles were reviewed, verified and merged;
+The original Python 3.11 jobs ran the complete Python suite on three hosted
+systems and recorded runtime and SQLite versions. Desktop jobs used Qt
+6.8.3 and Python 3.13. The current default platform is macOS. The first four PR cycles were reviewed, verified and merged;
 their M1 evidence remains bounded and does not close native/release acceptance.
-Python bundling, clean-machine installers, signing and other component licenses
+Python bundling and licensing were addressed in the [November 9 baseline](#november-9-macos-distribution-baseline). Clean-machine installers and signing
 remain open. All PR #7 platform grid artifacts were inspected before merge.
 The new explicit Windows interpreter path exposed C++ escape sequences when
 embedded in the desktop launcher. Normalize native separators for the compiled

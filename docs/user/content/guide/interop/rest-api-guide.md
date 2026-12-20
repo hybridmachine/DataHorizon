@@ -110,6 +110,21 @@ Invoke-RestMethod -Method Post -Uri "$base/v1/workbooks/$($book.id)/close" `
 
 Errors use one JSON shape, `{"code": …, "message": …, "outcome": …}`, with an HTTP status. See [Error Codes](../../reference/error-codes.html).
 
+## Previewing and Applying SQL Changes
+
+With the [Orders example](../relational/sql-queries-and-views.html#sdk-cli-examples) open for editing, send this JSON to `POST /v1/workbooks/{workbook}/sql/preview`. Replace the placeholder with the state token from Open.
+
+```json
+{
+  "expected_state": "<state>",
+  "sql": "UPDATE Orders SET Amount = :amount WHERE OrderId = 3 RETURNING OrderId, Amount",
+  "parameters": [{"name": "amount", "type": "number"}],
+  "values": {"amount": 130}
+}
+```
+
+Check `can_apply`, `summary` and `samples` for the expected single update. Preview rolls back and skips Python rules. To apply, send the same body to `POST /v1/workbooks/{workbook}/operations` with three extra fields. Set `action` to `"sql_execute"`, generate an `operation_id`, and copy the preview's `review_digest`. Apply runs the applicable rules. Check the receipt's `outcome`, `sql_summary` and `returning` fields. For `STALE_STATE` or `STALE_REVIEW`, refresh and review again.
+
 ## Background Job Endpoints
 
 Long-running work runs as a job that you start, poll, and then release, so each HTTP request stays short:

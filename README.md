@@ -1,31 +1,42 @@
 # DataHorizon
 
-DataHorizon is a native spreadsheet application in early development, combining
-SQLite storage with Python 3 programmability. The desktop GUI uses Qt Widgets
-with C++ on Windows, macOS, and Linux. GUI, managed CLI, Python SDK, and external
-integrations share application behavior through a REST service.
+DataHorizon is a native spreadsheet that stores workbooks in SQLite and runs
+Python 3 code. The Qt Widgets/C++ desktop, managed CLI and Python SDK use the
+same authenticated localhost REST service.
 
-The repository now includes a Qt Widgets/C++ desktop, SQLite engine, authenticated
-localhost REST service, Python client and managed CLI. The local development
-preview supports spreadsheet editing, bounded views, 495 Excel functions with a
-stored calculation engine, native sheet geometry (merged cells, row/column sizes
-and defaults, hidden rows/columns with `SUBTOTAL`/`AGGREGATE`, `64×26` frozen
-panes, hidden sheets, and tab colors), wider cell styles (half-point sizes,
-underline/strikethrough/super/subscript, 18 pattern and linear/path gradient
-fills, all 14 border styles with colors and diagonals, rotation/stacked text,
-and RLE row/column default styles), custom number-format codes (ECMA-376 built-ins
-`0–49`, multi-section codes, section colors, and live preview), formula reach
-(native error-literal cells, workbook/sheet-scoped range & expression/`LAMBDA`
-defined names, Excel tables with ECMA-376 structured references, and AutoFilter),
-range operations, Undo/Redo, charts, structured SQLite tables, read-only SQL views,
-workbook Python modules/hooks, list projections, search, and XLSX/ODS/CSV
-interchange. The full implementation plan is still in progress; comments/hyperlinks,
-data validation, conditional formatting, legacy CSE / M365 dynamic-array
-interchange, and cross-platform release qualification remain ahead.
+This is a **development preview**. The [latest full verification](docs/design/implementation-status.md#december-19-2026-verification)
+covers automated macOS checks. Windows and Linux are desktop targets.
+Cross-platform release qualification, physical input, screen-reader testing
+and clean-machine installation remain open.
+
+## What you can do
+
+- **Edit sheets** with range operations, Undo/Redo, merged cells, hidden rows and columns,
+  frozen panes, cell styles, custom number formats, charts, search and filters.
+  Add hyperlinks and threaded comments, and view rich text. Use data validation for
+  entry rules and conditional formatting to highlight values.
+- **Calculate** with 495 functions from the Excel catalog, stored results and
+  background recalculation. Formulas can use workbook-scoped and sheet-scoped names for
+  ranges, expressions and `LAMBDA`, structured references to Excel tables,
+  dynamic spills and protected fixed arrays.
+- **Work with records** in structured SQLite tables with relationships and
+  indexes. Run and save read-only queries or [review a managed SQL change](docs/user/content/guide/relational/sql-queries-and-views.md#changing-records-with-sql)
+  to insert, update or delete records. Workbook macros and event rules can
+  use `ctx.sql()` in the same transaction as their other edits.
+- **Exchange data** with XLSX, ODS and CSV. Whole-workbook XLSX and ODS
+  transfers support fixed arrays and defined names where representable.
+  XLSX also supports a subset of dynamic arrays. Review conversion reports
+  for changed or omitted features.
+
+New files start at native format v9. This build supports
+[versions 1 through 17](docs/design/native-format-v1.md). Managed writes
+can upgrade older files. Saving a fixed array requires v17, and Undo keeps
+the newer format. See the [compatibility limits](docs/design/compatibility-v0.md)
+before sharing workbooks with older builds.
 
 ## Build and run
 
-With Qt installed in `~/Qt` on macOS:
+On macOS with Qt 6.12.0 installed in `~/Qt`, run the following from the repository root.
 
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.12.0/macos" -DCMAKE_BUILD_TYPE=Debug
@@ -34,7 +45,8 @@ ctest --test-dir build --output-on-failure
 open build/DataHorizon.app
 ```
 
-Python 3.11+, CMake 3.24+ and Qt 6.8+ are required. No pip dependencies are needed.
+The application requires Python 3.11+, CMake 3.24+ and Qt 6.8+ to build.
+The service uses the Python standard library. Some optional tests use extra packages.
 See [development instructions](docs/design/development.md) for CLI, Python,
 service operation, install smoke and the Supplies walkthrough.
 
@@ -59,8 +71,8 @@ service operation, install smoke and the Supplies walkthrough.
 ## Access and programmability
 
 Managed operations use the shared execution engine and applicable workbook
-Python hooks. Independent SQLite tools can access native stored data directly;
-they do not run DataHorizon's Python handlers or recalculation engine. Refreshing
+Python hooks. Independent SQLite tools can access native stored data directly.
+They do not run DataHorizon's Python handlers or recalculation engine. Refreshing
 externally edited data does not replay skipped change handlers.
 
 DataHorizon provides general spreadsheet, relational, and programming capabilities.
@@ -69,8 +81,7 @@ Users define business workflows in their own code or external applications.
 In the desktop application, Tools ▸ Python workspace opens a window beside the
 sheet for writing workbook modules, picking cell references, naming cells,
 approving code for the session, running macros and binding rules to edits. See
-the [Python workspace guide](docs/design/python-workspace-guide.md); it is part
-of the local development preview, not a qualified release.
+the [Python workspace guide](docs/design/python-workspace-guide.md).
 
 ## License direction
 

@@ -1,3 +1,5 @@
+Use **Run / Refresh** to read a structured table or **Run as Change…** to [review and apply a SQL change](#changing-records-with-sql). Both work in the **Read-only SQL** tab of **Tables & SQL**.
+
 Run read-only SQLite `SELECT` queries, including CTEs (`WITH`), joins, aggregates, window functions, and typed named parameters, over the structured tables in a workbook. Each query runs as a cancellable background job on a private snapshot of the workbook, so a long query doesn't block edits and never sees an uncommitted change.
 
 > [!IMPORTANT]
@@ -37,12 +39,29 @@ The result is a read-only, frozen copy. Column aliases don't imply a type, dupli
 
 The tables use the Customers & Orders example from [Structured Tables & Records](@root/guide/relational/structured-tables.html).
 
+## Changing Records with SQL
+
+In the [Customers & Orders example](#sdk-cli-examples), order 3 has an amount of 125. To correct that amount in the desktop app, open the workbook for editing and enter this statement in **Tables & SQL → Read-only SQL**. Remove unused parameter declarations first.
+
+```sql
+UPDATE Orders SET Amount = 130 WHERE OrderId = 3 RETURNING OrderId, Amount
+```
+
+1. Choose **Run as Change…**. Check that the preview shows one updated row and that the amount changes from 125 to 130. **Cancel** leaves the workbook unchanged.
+2. Choose **Apply Change**. The result grid shows order 3 and its new amount. Use **Undo** in the same session to restore 125.
+
+The preview rolls back the statement and skips Python rules. Apply runs the statement and applicable rules in one transaction. A failing required rule rolls back the change. If the data or statement changed since review, refresh and preview again.
+
+You can apply one `INSERT` with an explicit column list, `UPDATE` or `DELETE` to a registered structured table. Supported forms include `WITH`, `INSERT … SELECT`, `ON CONFLICT DO UPDATE` or `DO NOTHING`, and `INSERT OR REPLACE` or `UPDATE OR REPLACE`. Use the table editor for schema changes. Record IDs are read-only. DataHorizon owns the transaction.
+
+The service captures up to 10,000 row changes and 4 MiB before combining repeated changes. Exceeding either limit rolls back the statement. `RETURNING` output has separate limits of 256 columns, 1,000 rows and 1 MiB. Check `returning.truncated` in the receipt. The number of rows shown can be smaller than the number changed.
+
 ## Query Rules and Limits
 
 | Rule | Detail |
 | --- | --- |
 | Statement | One `SELECT`, or `WITH … SELECT`. Anything else fails with `SQL_DENIED`. |
-| Writes | Not available through SQL in this preview. Change data with the table editor, Python macros, CLI `table-records`, or the SDK record methods. |
+| Writes | Use [Run as Change…](#changing-records-with-sql) for changes. Saved definitions and query jobs only read data. |
 | Parameters | `:name` only (ASCII letters, digits, and underscores, starting with a letter). `?`, `@name`, and `$name` are rejected. At most 64 parameters. Each one is declared with a type, and every declared parameter needs a value. |
 | SQL size | At most 64 KiB (65,536 bytes) of UTF-8. |
 | Functions | An allowlist: core scalar and aggregate functions (`abs`, `coalesce`, `count`, `ifnull`, `iif`, `instr`, `length`, `lower`, `upper`, `max`, `min`, `round`, `substr`, `sum`, `total`, `trim`, `replace`, `printf`/`format`, `hex`, `unhex`, `typeof`, …), date and time functions (`date`, `time`, `datetime`, `julianday`, `strftime`, `unixepoch`, `timediff`), JSON functions (`json`, `json_extract`, `json_object`, `json_array`, `json_group_array`, …), and window functions (`row_number`, `rank`, `dense_rank`, `lag`, `lead`, `first_value`, `ntile`, …). Other functions, including `random()` and `randomblob()`, fail with `SQL_DENIED`. |
@@ -163,7 +182,7 @@ printf '{"sql":"SELECT Name, Region FROM Customers ORDER BY Name"}' \
 :::
 
 > [!NOTE]
-> `query run` exits with code `0` even when the SQL is rejected. Check the `status` field in its JSON output: `"completed"` or `"failed"` (with an `error` object).
+> `query run` rejects a write before starting the job. An accepted query can still fail during execution with exit code `0`. Check for `"status": "completed"` in the result.
 
 ### Save and run a saved query definition
 
@@ -209,3 +228,46 @@ printf '{"min_total":300}' \
 :::
 
 Other saved-definition operations: `view read NAME`, `view preview NAME` (review without saving), `view rename NAME --new-name NEW`, and `view delete NAME`. In the SDK: `query_definition()`, `rename_query()`, and `delete_query()`. Export a finished result with `book.export_query(job_id, "csv")` or `query run --export csv --output FILE`.
+
+### Preview and apply a change
+
+Run the setup for your tab above on a fresh workbook. These examples check the preview before changing order 3. The review digest ties the change to the statement, parameters and workbook data you reviewed. If you omit it, the service can apply a statement without a prior preview.
+
+:::tabs[sync=iface]
+=== Python SDK
+<!-- doc-test: group=sql-sdk -->
+```python
+from datahorizon.client import LocalService
+
+with LocalService() as client, client.open("store-sdk.dhwb") as book:
+    sql = "UPDATE Orders SET Amount = :amount WHERE OrderId = 3 RETURNING OrderId, Amount"
+    args = dict(parameters=[{"name": "amount", "type": "number"}], values={"amount": 130})
+    preview = book.sql_preview(sql, **args)
+    if not preview["can_apply"] or preview["summary"]["updated"] != 1:
+        raise RuntimeError(preview)
+    receipt = book.sql_execute(sql, review_digest=preview["review_digest"], **args)
+    print(receipt["outcome"], receipt["returning"]["rows"])
+```
+=== CLI
+<!-- doc-test: group=sql-cli -->
+```sh
+export PYTHONPATH=service
+sql="UPDATE Orders SET Amount = :amount WHERE OrderId = 3 RETURNING OrderId, Amount"
+python3 -m datahorizon.cli store-cli.dhwb sql exec --sql "$sql" \
+  --param amount:number=130 --dry-run --json > preview.json
+cat preview.json
+```
+
+Check that the preview allows Apply and shows the expected change to order 3. To commit it, run the following in the same shell.
+
+<!-- doc-test: group=sql-cli -->
+```sh
+export PYTHONPATH=service
+sql="UPDATE Orders SET Amount = :amount WHERE OrderId = 3 RETURNING OrderId, Amount"
+digest=$(python3 -c 'import json; print(json.load(open("preview.json"))["review_digest"])')
+python3 -m datahorizon.cli store-cli.dhwb sql exec --sql "$sql" \
+  --param amount:number=130 --review-digest "$digest" --json
+```
+:::
+
+Both examples return a committed receipt with order 3 and amount 130. The CLI starts a separate service for each file-mode command. To keep session history between commands, use [an attached service](@root/guide/interop/cli-guide.html#attached-service-mode-url).

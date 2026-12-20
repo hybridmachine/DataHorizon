@@ -82,9 +82,13 @@ Read methods return the service's JSON as Python dictionaries. Write methods ret
 | **Workbook handle** | `refresh()`, `snapshot()`, `close()`, `info`, `state` |
 | **Cells, edits & calculation** | `read()`, `read_styles()`, `set()`, `set_localized()`, `apply()`, `calculate()`, `calculation_status()`, `wait_for_calculation()`, `find()`, `trace()`, `summary()`, `navigate()` |
 | **Geometry, styles & formats** | `merges()`, `merge_cells()`, `unmerge_cells()`, `get_presentation()`, `set_presentation()`, `set_sheet_properties()`, `sheet_styles()`, `set_sheet_styles()` |
+| **Cell attachments** | `attachments()`, `set_hyperlink()`, `add_comment()`, `set_rich_text()` |
+| **Validation and formatting rules** | `validations()`, `set_validation()`, `audit_validations()`, `conditional_formats()`, `set_conditional_format()` |
+| **Fixed arrays** | `set_fixed_array()`, `delete_fixed_array()` |
 | **Excel sheet tables & AutoFilter** | `sheet_tables()`, `save_sheet_table()`, `delete_sheet_table()`, `set_auto_filter()`, `clear_auto_filter()` |
 | **Structured tables** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `preview_record_edits()`, `apply_record_preview()`, `create_index()`, `drop_index()`, `export_table()` |
 | **Relationships** | `create_relationship()`, `drop_relationship()`, `inspect_relationships()`, `preview_orphan_repair()`, `apply_orphan_repair()` |
+| **[Managed SQL changes](../relational/sql-queries-and-views.html#preview-and-apply-a-change)** | `sql_preview()`, `sql_execute()` |
 | **SQL queries & saved definitions** | `run_query()`, `query()` (status, pages, cancel, release), `preview_query()`, `save_query()`, `query_definition()`, `rename_query()`, `delete_query()`, `run_saved_query()`, `export_query()` |
 | **Charts** | `charts()`, `suggest_chart()`, `create_chart()`, `update_chart()`, `delete_chart()`, `resolve_chart()`, `render_chart()` |
 | **Python code, names & macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()`, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |
