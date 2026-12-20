@@ -48,4 +48,35 @@ with tempfile.TemporaryDirectory() as temp,LocalService() as client,client.open(
         written = restored.export_spreadsheet_file(output)
         assert written["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
     assert book.read(r1=1, c1=2, r2=1, c2=2)["cells"][0]["value"] == 42
-print("Installed SDK and service passed calculation, records, conversion, jobs, v17 recovery and protected export")
+
+# The installed service must be able to spawn a worker under its own interpreter.
+# Only this synthetic module is approved, through the owning process.
+owner = LocalService(owner_channel=True)
+with owner as client, tempfile.TemporaryDirectory() as temp, client.open(Path(temp)/"sql.dhwb", create=True) as book:
+    book.create_table("Items", [dict(name="qty", type="integer", required=True)])
+    book.insert_records("Items", [dict(qty=2)])
+    sql = "UPDATE Items SET qty = qty + 1 RETURNING qty"
+    preview = book.sql_preview(sql)
+    assert preview["returning"]["rows"] == [[3]]
+    receipt = book.sql_execute(sql, review_digest=preview["review_digest"])
+    assert receipt["outcome"] == "committed" and receipt["returning"]["rows"] == [[3]]
+    book.save_module("inventory",
+                     "def double(ctx):\n"
+                     "    ctx.sql('UPDATE Items SET qty = qty * 2')\n"
+                     "    return ctx.sql('SELECT qty FROM Items')['rows'][0][0]\n",
+                     [dict(name="double", parameters=[], result=dict(type="integer", nullable=False))],
+                     fingerprint=book.code()["fingerprint"])
+    code = book.code()
+    assert not code["approved"]
+    owner.approve(code["activation_key"])
+    deadline = time.monotonic() + 5
+    while not book.code()["approved"]:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Installed service did not acknowledge workbook approval")
+        time.sleep(0.02)
+    result = book.run_macro("inventory", "double", fingerprint=code["fingerprint"])
+    assert result["outcome"] == "committed" and result["macro_result"] == 6
+    assert book.sql_preview(sql)["returning"]["rows"] == [[7]]
+    book.apply("undo")
+    assert book.sql_preview(sql)["returning"]["rows"] == [[4]]
+print("Installed SDK and service passed calculation, records, conversion, jobs, v17 recovery, protected export, SQL and macros")

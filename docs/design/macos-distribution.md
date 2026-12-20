@@ -34,8 +34,8 @@ provides the installed CLI with the same isolated runtime and relocated service
 root. External SDK programs may still use their own supported Python to call
 REST. Ordinary direct SQLite remains a separate explicitly bypassing path.
 
-This is a development distribution baseline. Signing identities available on
-this desktop report zero valid identities. Developer ID signing/notarization
+This is a development distribution baseline. The original Task 9 run had
+no valid signing identity. Developer ID signing, notarization
 and actual clean-system acceptance remain pending. The artifact must include
 exact corresponding source and matching dependency materials before release.
 
