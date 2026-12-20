@@ -109,9 +109,15 @@ class ChartStructure(unittest.TestCase):
         self.apply("undo")
         self.assertEqual(self.values()["ref"], "B2:B13")
 
-    def test_cut_leaves_a_partly_overlapping_source(self):
-        self.apply("move", sheet="Sheet1", r1=1, c1=2, r2=5, c2=2, row=1, col=6,
-                   cut_state=self.book.state())
+    def test_cut_rejects_a_partly_overlapping_source(self):
+        self.apply("edit", cells=[dict(row=2, col=2, source="42")])
+        state = self.book.state()
+        with self.assertRaises(EngineError) as caught:
+            self.apply("move", sheet="Sheet1", r1=1, c1=2, r2=5, c2=2, row=1, col=6, cut_state=state)
+        self.assertEqual(caught.exception.body["code"], "REFERENCE_TRANSFORM_UNAVAILABLE")
+        self.assertIn("chart", caught.exception.body["message"])
+        self.assertEqual(self.book.state(), state)
+        self.assertEqual(self.book.read("Sheet1", dict(r2=2, c2=6))["cells"][0]["col"], 2)
         self.assertEqual(self.values()["ref"], "B2:B13")
 
     def test_duplicate_sheet_does_not_copy_charts(self):

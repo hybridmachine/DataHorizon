@@ -10,7 +10,7 @@ from collections import ChainMap
 from dataclasses import dataclass
 
 from .engine import EngineError, MAX_CELLS, MAX_COLS, encoded, integer, require, typed, validate_style
-from .formula import CELL_ERRORS, Parser, FormulaError, address, split_ref, translate
+from .formula import CELL_ERRORS, Parser, FormulaError, address, column_name, split_ref, translate
 from .formulas.refs import ADDRESS, parse_ref_endpoint
 from .formulas.registry import NATIVE_TO_ODS, ODS_TO_NATIVE
 from .borders import (
@@ -167,13 +167,16 @@ def native_to_ods(source,bounds=None,sheet_names=None,*,defined_names=None,sheet
             from .ods_tables import ods_resolve_structured_ref_to_a1
             resolved=ods_resolve_structured_ref_to_a1(item[1],item[2],sheet_tables,current_sheet,current_cell)
             require(resolved is not None,"UNSUPPORTED_FORMULA","Structured reference cannot be resolved for ODS export")
-            sh,r1,c1,r2,c2=resolved
+            sh,r1,c1,r2,c2,this_row=resolved
             if report is not None:
                 report.add("formula.structured_reference","approximated",
-                           "Structured reference translated to equivalent A1 range for ODS export",
+                           "Structured reference converted to A1 coordinates that do not track table resizing",
                            sheet=current_sheet,cell=address(*current_cell) if current_cell else None)
             p=_sheet_prefix(sh)
-            a1,a2=address(r1,c1),address(r2,c2)
+            # A repeated rule must keep reading the same list on every row.
+            # Only @ / #This Row depends on the row evaluating the formula.
+            marker="" if this_row else "$"
+            a1,a2=f"${column_name(c1)}{marker}{r1}",f"${column_name(c2)}{marker}{r2}"
             return f"[{p}.{a1}]" if (r1,c1)==(r2,c2) else f"[{p}.{a1}:{p}.{a2}]"
         if kind=="array":
             return "{"+"|".join(";".join(render(ch) for ch in row_items) for row_items in item[1])+"}"
@@ -1427,7 +1430,7 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
             convert_formula=lambda f:native_to_ods(f,None,names,defined_names=wb_defined_set,sheet_tables=table_admission_map,report=conversions),
         )
         if wb_ne is not None: spreadsheet.append(wb_ne)
-        db_el=ods_database_ranges_element(sheet_tables_map,auto_filters_map,names)
+        db_el=ods_database_ranges_element(sheet_tables_map,auto_filters_map,names,conversions)
         if db_el is not None: spreadsheet.append(db_el)
     if export_flags["xlink"] and "xmlns:xlink" in root.attrib:
         # ElementTree emits xmlns:xlink automatically because Clark-notated {XLINK}href is present; avoid duplicate attribute.

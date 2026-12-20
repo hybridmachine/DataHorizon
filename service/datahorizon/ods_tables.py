@@ -452,7 +452,7 @@ def _ods_filter_element(filters, c1):
     return flt_el
 
 
-def ods_database_ranges_element(tables_by_sheet, auto_filters_by_sheet, sheet_names):
+def ods_database_ranges_element(tables_by_sheet, auto_filters_by_sheet, sheet_names, report):
     """Build ``<table:database-ranges>`` under ``<office:spreadsheet>``, or ``None`` if empty."""
     root = ET.Element(q(T, "database-ranges"))
     anon_idx = 0
@@ -460,6 +460,15 @@ def ods_database_ranges_element(tables_by_sheet, auto_filters_by_sheet, sheet_na
         sh = _quote_ods_sheet(sname)
         for tbl in (tables_by_sheet or {}).get(sname) or ():
             r1, c1, r2, c2 = tbl["r1"], tbl["c1"], tbl["r2"], tbl["c2"]
+            # Database ranges retain the grid but have no calculated-column
+            # or totals definitions. Locate each omission at its column.
+            for col, definition in enumerate(tbl["columns"], c1):
+                for field in ("calculated_formula", "totals_formula", "totals_function"):
+                    if definition.get(field) is not None:
+                        report.add("sheet.table", "omitted", field, sheet=sname,
+                                   cell=address(r1 if field == "calculated_formula" else r2, col))
+            if tbl.get("totals_row"):
+                report.add("sheet.table", "omitted", "totals_row", sheet=sname, cell=address(r2, c1))
             target = f"{sh}.{address(r1, c1)}:{sh}.{address(r2, c2)}"
             attrs = {
                 q(T, "name"): tbl["name"],
@@ -490,7 +499,7 @@ def ods_database_ranges_element(tables_by_sheet, auto_filters_by_sheet, sheet_na
 
 
 def ods_resolve_structured_ref_to_a1(table_name, spec_text, table_map, current_sheet, current_cell):
-    """Resolve a structured reference to ``(sheet_name, r1, c1, r2, c2)`` for OpenFormula A1 export translation."""
+    """Resolve the bounds and whether the row varies with the evaluating cell."""
     if not table_map:
         return None
     tbl = None
@@ -514,4 +523,4 @@ def ods_resolve_structured_ref_to_a1(table_name, spec_text, table_map, current_s
         )
     except FormulaError:
         return None
-    return tbl["sheet"], r1, c1, r2, c2
+    return tbl["sheet"], r1, c1, r2, c2, "this_row" in st_mod.parse_structured_spec(spec_text)[0]
