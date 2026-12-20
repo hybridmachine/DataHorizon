@@ -1,4 +1,4 @@
-Use the DataHorizon CLI to do from a terminal, a script, or a CI job what you do in the desktop app: create workbooks, enter values and formulas, apply many edits at once, import and export Excel and ODS files, run read-only SQL, and check what happened to a write. The CLI goes through the same managed engine as the desktop app, so Python rules, formulas, and Undo history behave the same way. Many guide pages also show the CLI command for the task they describe.
+Use the DataHorizon CLI to do from a terminal, a script, or a CI job what you do in the desktop app: create workbooks, enter values and formulas, apply many edits at once, import and export Excel and ODS files, query structured tables, apply SQL changes, and check what happened to a write. The CLI goes through the same managed engine as the desktop app, so Python rules, formulas, and Undo history behave the same way. Many guide pages also show the CLI command for the task they describe.
 
 Most commands print one JSON result on `stdout`. Spreadsheet import and export print a conversion report and a summary. Use `--report-json` for a report file that a script can read. Errors print a JSON object on `stderr` and set a non-zero [exit code](#exit-codes). The CLI currently has {{count:cli_commands}} subcommands. The [CLI Reference](../../reference/cli-reference.html) lists every subcommand, flag, and default.
 
@@ -56,6 +56,7 @@ The `read` result reports the stored `source` (`=SUM(10, 25.5)`), the calculated
 | Excel sheet tables and AutoFilter | `sheet-table-save`, `sheet-tables`, `auto-filter-set`, `auto-filter-clear` |
 | Structured tables and records | `tables`, `table-create`, `table-records`, `table-export` |
 | Read-only SQL and saved query definitions | `query run`, `view` |
+| [Preview and apply a SQL change](../relational/sql-queries-and-views.html#preview-and-apply-a-change) | `sql exec --sql SQL --dry-run --json`, then `sql exec --sql SQL --review-digest DIGEST --json` |
 | Charts | `charts list`, `charts suggest`, `charts render` |
 | Wait for calculation | `calculation status`, `calculation wait` |
 | Check what happened to a write | `outcome <operation-id>`, `operation-status <operation-id>` |
@@ -257,6 +258,10 @@ python -m datahorizon.cli store.dhwb operation-status $receipt.operation_id
 See [Recovery, Receipts & Reliability](recovery-and-reliability.html#durable-operation-receipts-unknown-outcomes) for how to act on each outcome.
 
 ## Exit Codes
+
+**SQL changes** use distinct exit codes. For `sql exec`, `0` means the preview permits Apply or the change committed, `1` means a client or service error, `2` means invalid input or rejection, `3` means rollback, `4` means stale data or review, and `5` means an unknown outcome. For `5`, check the operation ID with `outcome` before retrying. Use `--json` for the full preview or receipt.
+
+The following table covers other commands.
 
 | Exit code | Meaning | Where the details are |
 | --- | --- | --- |

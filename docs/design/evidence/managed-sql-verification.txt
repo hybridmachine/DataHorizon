@@ -28,10 +28,14 @@ Host: macOS 26.6.2 (arm64, Apple Silicon), Python 3.14.10, SQLite 3.54.1, Qt 6.1
   - Service peak RSS: `54.33 MiB` (target `<= 256 MiB`)
   - Final verification: all 300,000 rows exact, `PRAGMA integrity_check = ok`, `main_capture_objects = 0`
 
-## 4. Full Python Discovery & Drift Guards
-- Full discovery prior to drift-guard update: 3,275 tests ran in 776.453s (`3,272` passed, `46` skipped, `3` failures limited to `CLI_EXAMPLES` / CLI group for new `sql`/`exec` subcommands in `tools/build_docs.py` and `sql_execute` OpenAPI example coverage in `tests/test_service.py`).
+## 4. Full discovery before corrections and targeted rerun after corrections
+- Full discovery prior to drift-guard update: 3,275 tests ran in 776.453s (`3,226` passed, `46` skipped, `3` failures limited to `CLI_EXAMPLES` / CLI group for new `sql`/`exec` subcommands in `tools/build_docs.py` and `sql_execute` OpenAPI example coverage in `tests/test_service.py`).
 - After fixing `tools/build_docs.py` and `tests/test_service.py`:
   - `PYTHONPATH=service /opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14 -m unittest tests/test_docs_build.py tests/test_service.py -v`: `70` tests ran (`69` passed, `1` optional Doxygen skip, `0` failures).
+
+The 70-test rerun covered only documentation and service tests. The later full
+regression on merged main (1acee24, December 19) is recorded separately at
+https://github.com/hybridmachine/DataHorizon/issues/201.
 
 ## 5. Qt Desktop Build, CTest & Installed macOS Preview Smoke
 - `cmake --build build --target managed_sql_desktop_tests DataHorizon --parallel 4`: clean Release/Debug compile with 0 compiler warnings.

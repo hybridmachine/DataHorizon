@@ -25,6 +25,7 @@ This build reads and writes native format versions 1 through {{format_version}}.
 | **14** | Cell hyperlinks, comment threads and rich text |
 | **15** | Data validation |
 | **16** | Conditional formatting |
+| **17** | Fixed array formulas and their protected ranges |
 
 ## Limits
 
@@ -40,6 +41,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | `max_clipboard_cells` | 10,000 | Cells one copy can read |
 | `max_request_bytes` | 4 MiB | Largest JSON request body |
 | `query_result_rows` / `query_result_values` / `query_spool_bytes` | 100,000 / 1,000,000 / 64 MiB | Largest SQL query result |
+| `managed_sql` / `managed_sql_matrix` | `true` / statement types, limits and exclusions | [Managed SQL changes](@root/guide/relational/sql-queries-and-views.html#changing-records-with-sql) to registered structured tables |
 | `max_bindings` | 16 | Python event rules per workbook |
 | `macro_worker_seconds` | 2 | Time budget for one macro run |
 | `max_names` | 1,024 | Defined names per workbook |
@@ -80,10 +82,13 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | **{{count:functions}} implemented worksheet functions** | Calculated | Function names and prefixes translated | OpenFormula and supported Calc extensions translated | Values only |
 | **{{count:unmatched_functions}} Excel functions not implemented yet** | Kept as written (`#NAME?` when calculated) | Mixed import uses a usable saved result when available | Check the report for formulas kept, converted or omitted | Values only |
 | **Dynamic arrays and `LET` / `LAMBDA`** | Calculated each session; results are not stored in the file | Supported dynamic formulas use Excel array metadata and `_xlfn.` names | Mapped where supported; otherwise reported | Values only |
-| **Defined names, Excel sheet tables, AutoFilter, error values** | Full (1,024 names, 256 tables) | Full round-trip | Full round-trip (structured references become A1 references) | Values only |
+| **[Fixed arrays](@root/guide/interop/import-and-export.html#fixed-arrays)** | Protected ranges in v17 | Supported whole-workbook array formulas | Supported whole-workbook matrix formulas | Values only |
+| **[Defined names](@root/guide/interop/import-and-export.html#formula-names)** | Up to 1,024 | Relative references can need approximation | Sheet-dependent names may refer to the first sheet | Values only |
+| **Excel sheet tables, AutoFilter, error values** | Up to 256 tables | Supported features preserved | Structured references become A1 references | Values only |
+| **Data validation and conditional formatting** | Rule definitions | Supported whole-workbook rules | Supported whole-workbook rules | Omitted |
 | **Custom number formats and serial date import** | Full | Full round-trip (`native` or `serial` date import) | Full round-trip | Omitted |
 | **Cell styles and row/column default styles** | Full | Theme colors resolved and named styles flattened | Some patterns, dash styles and trailing blank cells use approximations shown in the report | Omitted |
-| **Hyperlinks and comments** | Kept | Check the report for lost formatting | Calc can display a formatted link label as plain text | Cell text only |
+| **Hyperlinks, comments and rich text** | Kept | Check the report for lost formatting | Calc can display a formatted link label as plain text | Cell text only |
 | **Sheet layout (merges, sizes, hidden rows/columns, frozen panes, tab colors)** | Full | Full round-trip | Full round-trip | Omitted |
 | **Charts from sheet ranges** | Full (6 types) | Native Excel chart | Native ODS chart | Omitted |
 | **Charts from tables or queries** | Full | Skipped and reported | Skipped and reported | Omitted |
@@ -126,7 +131,7 @@ These features are not available in this preview:
 
 - **Printing and page setup** (print areas, headers and footers, page breaks, print preview). Export to XLSX or ODS and print from another application.
 - Custom Python worksheet functions (UDFs).
-- Writing data with SQL through DataHorizon (`INSERT`, `UPDATE`, `DELETE`); managed SQL is read-only. [Direct SQLite access](@root/guide/interop/direct-sqlite-access.html) can write, without DataHorizon's rules.
+- Schema changes, transaction control and writes to sheet cells or internal metadata through managed SQL.
 - Network access from other computers (TLS, mTLS, password authentication), several people editing at once over a network, and signed installers.
 
 ## Technical Details

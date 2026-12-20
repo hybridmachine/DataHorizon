@@ -54,6 +54,23 @@ Macros, rules, and handlers receive `ctx` as their first argument. Each call is 
 
 `table` is a table name (case-insensitive) or table ID. `row_id` is a record ID as decimal text, for example `"1"`. Values use the column type: `str` for text, `int` for integer, `float` for number, `bool` for boolean, and ISO text for date, time, and date-time.
 
+### SQL inside a transaction
+
+Use `ctx.sql(statement, params=None, *, parameters=None)` to query or change [structured tables](@root/guide/relational/sql-queries-and-views.html#changing-records-with-sql) in the current operation. Bind values by name. Pass `parameters` for explicit type declarations. A query returns `columns` and `rows` and fails if it exceeds 1,000 rows or 512 KiB. A change returns `summary` and optional `returning` data. Check `returning.truncated` for output beyond 200 rows or 256 KiB. Changes run immediately in the parent transaction and roll back with it.
+
+For the Orders example, declare this macro with no arguments and an integer result. It changes order 3 and reads the new value before commit.
+
+```python
+def correct_order(ctx):
+    result = ctx.sql("UPDATE Orders SET Amount = :amount WHERE OrderId = 3", {"amount": 130})
+    check = ctx.sql("SELECT Amount FROM Orders WHERE OrderId = 3")
+    if check["rows"] != [[130]]:
+        raise ValueError("Order 3 was not updated")
+    return result["summary"]["net_rows"]
+```
+
+Workbook code can import another module in the same workbook, for example `from pricing import total`. Built-in and standard library modules take precedence. Editing an imported module changes the code fingerprint and requires renewed approval.
+
 ### How references are resolved
 
 | `ref` | Resolved as |

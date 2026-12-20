@@ -98,7 +98,7 @@ Errors from `ctx` calls inside a macro or rule don't reach the caller under thei
 | `REPAIR_HANDLE_REQUIRED` | 409 | rejected | An orphan repair was requested on an ordinary handle. | Open the workbook with **File → Open for relationship repair…** or `--repair`. |
 | `REPAIR_SCOPE` | 409 | rejected | A repair handle allows only reviewed orphan repairs. | Reopen the workbook normally for other work. |
 | `FOREIGN_KEY_ORPHAN` | 409 | rejected | Child records have no matching parent, so the relationship cannot be created. | Correct the child keys first. |
-| `SQL_DENIED` | 400 or 403 | rejected | The SQL is not a single read-only SELECT, or it uses a forbidden table or function. | Query only structured tables with read-only SQL. |
+| `SQL_DENIED` | 400 or 403 | rejected | A statement, table or function is forbidden for this operation. | Use a query for `SELECT` or [a managed change](@root/guide/relational/sql-queries-and-views.html#changing-records-with-sql) for `INSERT`, `UPDATE` or `DELETE` on a registered structured table. |
 | `INVALID_SQL` | 400 | rejected | The SQL text is empty, too long (over 64 KiB), or uses unsupported parameter syntax. | Use `:name` parameters and shorter SQL. |
 | `QUERY_FAILED` | 409 | rejected | SQLite reported an error while running the query, for example a missing table or column. The CLI reports it inside `"status": "failed"` with exit code `0`. | Correct the query. |
 | `QUERY_VALUE` | 409 | rejected | A result contains a BLOB or a non-finite number. | Convert the value in SQL, for example with `hex()`. |
