@@ -2202,6 +2202,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(kind->currentText(),QString("Range"),5000);QCOMPARE(rangeOf(window,"series1Values")->text(),QString("B2:B4"));
         QVERIFY(rangeOf(window,"series1Values")->isVisible());QCOMPARE(requested.count(),0);
     }
+    void aKindLeftIncompleteDuringALockEndsWhenFocusDoesNotReturn() {
+        CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Waiting kind",2,4));activate(window);
+        QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);const auto id=layer->overlays().first()->chartId();QVERIFY(openPanel(window,layer,id));
+        QSignalSpy requested(panelOf(window),&ChartPanel::changeRequested);
+        auto *kind=kindOf(window,"series1Values");
+        kind->setFocus();QTest::keyClick(kind,Qt::Key_Down);QCOMPARE(kind->currentText(),QString("Table column"));
+        // A lock moves focus away but keeps the unfinished choice.
+        panelOf(window)->setLocked(true);QTest::qWait(50);QCOMPARE(kind->currentText(),QString("Table column"));
+        // The person moves on during the wait, so focus is not restored.
+        // A modifier press keeps the chart selected, unlike a click on a cell.
+        grid->setFocus();QTest::keyClick(grid,Qt::Key_Shift);QTest::qWait(50);
+        panelOf(window)->setLocked(false);
+        QTRY_COMPARE_WITH_TIMEOUT(kind->currentText(),QString("Range"),5000);QCOMPARE(rangeOf(window,"series1Values")->text(),QString("B2:B4"));
+        QCOMPARE(requested.count(),0);
+    }
     void removeAndMoveAreHeldWhileASourceIsBroken() {
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));
         auto range=[](const QString &sheet,const QString &ref){return QJsonObject{{"source",QJsonObject{{"kind","range"},{"sheet",sheet},{"ref",ref}}}};};

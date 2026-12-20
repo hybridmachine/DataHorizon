@@ -31,6 +31,7 @@ MAX_COMMENT_PARTS_PER_SHEET = 64
 _PERSON_UUID_NS = uuid.UUID("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
 _C0_ANY_RE = re.compile(r"[\x00-\x1f\x7f]")
 _C0_COMMENT_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_THREAD_LINK_AUTHOR_RE = re.compile(r"tc=\{[0-9A-Fa-f-]+\}")
 _TRUE = ("1", "true")
 _FALSE = ("0", "false")
 
@@ -914,6 +915,10 @@ def read_sheet_comments(archive, rel_info, persons, ns, budget, *, sheet, report
                         aidx = int(author_idx_raw)
                         if 0 <= aidx < len(authors):
                             author = authors[aidx]
+                    # Excel names a threaded comment's fallback author tc={GUID}.
+                    # Without the threaded part that is a link, not a person.
+                    if _THREAD_LINK_AUTHOR_RE.fullmatch(author):
+                        author = ""
                     text_el = None
                     for child in item:
                         if local(child.tag) == "text":

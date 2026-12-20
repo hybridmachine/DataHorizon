@@ -95,6 +95,10 @@ void ChartSourceField::checkAbandoned() {
     });
 }
 
+void ChartSourceField::recheckAbandoned() {
+    if(m_kindChanged)checkAbandoned();
+}
+
 void ChartSourceField::setPicking(bool picking,bool restore) {
     if(m_picking==picking)return;
     m_picking=picking;
