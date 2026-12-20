@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Measurement provenance must not turn denied cache eviction into cold evidence."""
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -13,6 +14,36 @@ from qualify_m3_m5 import committed_batch_ids, verify_calculation_store
 
 
 class CacheMeasurementTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "uses Darwin F_NOCACHE")
+    def test_cold_workbook_fails_when_a_page_is_resident(self):
+        with patch("cache_rss_benchmark.resident_pages", return_value=(1, 10)):
+            with self.assertRaisesRegex(RuntimeError, "1/10 pages resident"):
+                measurements(1, 10, sparse_rows=10, cold_workbook=True)
+
+    def test_cold_workbook_is_separate_from_global_purge(self):
+        with self.assertRaises(ValueError):
+            measurements(1, 10, purge=purge_os_cache, cold_workbook=True)
+
+    def test_empty_residency_after_read_invalidates_cold_result(self):
+        with patch("cache_rss_benchmark.cold_copy", side_effect=self._copy_fixture), \
+             patch("cache_rss_benchmark.resident_pages", return_value=(0, 10)):
+            with self.assertRaisesRegex(RuntimeError, "No resident"):
+                measurements(1, 10, sparse_rows=10, cold_workbook=True)
+
+    def test_open_set_prepares_independent_copies_for_both_modes(self):
+        with patch("calculation_open_set.cold_copy", side_effect=self._copy_fixture) as copy, \
+             patch("calculation_open_set.resident_pages", return_value=(2, 10)):
+            report = measure(rows=12, count=2, cold_workbook=True)
+        self.assertEqual(len({call.args[1] for call in copy.call_args_list}), 4)
+        for mode in ("readonly", "writable"):
+            for sample in report[mode]["samples"]:
+                self.assertEqual((sample["pages_checked"], sample["resident_before_open"]), (10, 0))
+
+    @staticmethod
+    def _copy_fixture(source, destination):
+        destination.write_bytes(source.read_bytes())
+        return 10
+
     def test_job_benchmark_measures_stored_reuse_and_selective_invalidation(self):
         with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp)/"probe.dhwb", create=True)) as book:
             cells = []
