@@ -55,6 +55,7 @@ applications, and AI agents through REST.
 | Document | Contents |
 | --- | --- |
 | [Implementation status](implementation-status.md) | Current local evidence, milestone gaps and next dependencies |
+| [Workbook compatibility matrix](compatibility-matrix.md) | Import, editing, export and reopen limits, [stable Calc checks](calc-stable-interchange.md) and [Excel acceptance on Windows](excel-interchange.md) |
 | [Python automation plan](python-automation-plan.md) | Native modules, exact operator activation, atomic macros, clients and verification/review ledger |
 | [Python automation guide](python-automation-guide.md) | Runnable example, module API, activation, cancellation, durable results and execution limits |
 | [Calculation design](calculation-design.md) | Approved design for stored results and scaled recalculation (Excel fidelity increment 10): freshness by input digests, incremental recalculation, read contracts |

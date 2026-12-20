@@ -900,6 +900,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
             extra_ns += f' xmlns:dc="{DC}"'
         if extra_ns:
             root_tag = root_tag[:-len(suffix)] + extra_ns + suffix
+        common_styles = context["styles"].common_styles()
         head = xlsx_stream._DECLARATION+(root_tag+_markup(automatic)).encode("utf-8")
         expanded.charge(len(head))
         extra_parts = list(objects); extra_manifest = list(entries)
@@ -916,7 +917,7 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
                     while chunk := source.read(1024*1024):
                         part.write(chunk)
                         checkpoint(progress.cells, "Writing workbook")
-                for part_name, root in package_parts(extra_parts, extra_manifest, gradients=context["styles"].gradient_elements):
+                for part_name, root in package_parts(extra_parts, extra_manifest, common_styles=common_styles):
                     data = xml(root)
                     expanded.charge(len(data))
                     archive.writestr(part_name, data)

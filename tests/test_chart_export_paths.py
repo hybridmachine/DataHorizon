@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 import uuid
+from xml.etree import ElementTree as ET
 import zipfile
 
 from datahorizon import service as service_module
@@ -109,6 +110,30 @@ class ChartBooks(unittest.TestCase):
 
 
 class InlineChartExportTests(ChartBooks):
+    def test_calc_chart_defaults_on_both_export_paths(self):
+        book = self.data_book("calc-defaults")
+        for fmt in FORMATS:
+            path = Path(self.temp.name) / ("defaults." + fmt)
+            book.export_spreadsheet_file(path)
+            result = book.export_spreadsheet(fmt, scope="workbook")
+            for source in (path, io.BytesIO(base64.b64decode(result["file_base64"]))):
+                with self.subTest(fmt=fmt, streamed=source == path), zipfile.ZipFile(source) as archive:
+                    if fmt == "xlsx":
+                        rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+                        theme, = [r.get("Target") for r in rels if r.get("Type").endswith("/theme")]
+                        root = ET.fromstring(archive.read("xl/" + theme))
+                        self.assertIsNotNone(root.find(".//{*}accent1/{*}srgbClr"))
+                        fills = root.findall(".//{*}fillStyleLst/{*}solidFill/{*}schemeClr")
+                        self.assertEqual([f.get("val") for f in fills], ["phClr"] * 3)
+                    else:
+                        root = ET.fromstring(archive.read("Object 1/content.xml"))
+                        from datahorizon.ods_charts import CHART, STYLE_NAME, Y, q
+                        shown = {s.get(q(Y, "name")) for s in root.findall(".//{*}style")
+                                 if s.find(".//{*}chart-properties").get(q(CHART, "display-label")) == "true"}
+                        axes = root.findall(".//{*}axis")
+                        self.assertEqual(len(axes), 2)
+                        self.assertTrue(all(a.get(STYLE_NAME) in shown for a in axes))
+
     def test_whole_workbook_export_writes_range_charts(self):
         book = self.data_book("whole")
         for fmt in FORMATS:

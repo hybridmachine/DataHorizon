@@ -162,6 +162,7 @@ def elements(geom, styles, name, names, report, visible, tables):
                 else:
                     text = next(k for k,v in KINDS.items() if v==kind and kind!="aboveAverage")
                 style = styles.name(item["style"],report=report)
+                styles.conditional_names.add(style)
                 ET.SubElement(group,q(C,"condition"),{q(C,"value"):text,q(C,"apply-style-name"):style,
                               q(C,"base-cell-address"):addr(*item["anchor"])})
             root.append(group)

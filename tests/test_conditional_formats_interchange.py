@@ -41,6 +41,12 @@ class ConditionalTransfers(unittest.TestCase):
                 if fmt=="xlsx":
                     styles = ET.fromstring(package.read("xl/styles.xml"))
                     self.assertEqual(len(styles.findall(".//{*}dxf")),1)
+                else:
+                    from datahorizon.ods import CALCEXT_NS, Y, q
+                    styles = ET.fromstring(package.read("styles.xml"))
+                    target = root.find(".//{*}condition").attrib[q(CALCEXT_NS, "apply-style-name")]
+                    self.assertIn(target, [s.get(q(Y, "name")) for s in styles.findall("./{*}styles/{*}style")])
+                    self.assertNotIn(target, [s.get(q(Y, "name")) for s in root.findall(".//{*}style")])
             for reader in (True,False):
                 book = self.load(path,reader)
                 self.verify(book)
