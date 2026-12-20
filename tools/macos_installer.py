@@ -64,6 +64,31 @@ def audit(bundle):
     return {'macho_files':len(binaries), 'all_non_system_dependencies_internal':True, 'strict_signature_verified':True}
 
 
+def verify_materials(bundle, root):
+    """Compare the pinned build's shipped notices and font with the source archive inputs."""
+    resources = bundle / 'Contents/Resources'
+    files = {Path(name): Path('licenses') / name for name in ('COPYING', 'LICENSES.md')}
+    for name in ('DejaVuSans.ttf', 'LICENSE-DejaVu.txt', 'DejaVuSans-metrics.json'):
+        path = Path('service/datahorizon/fonts') / name
+        files[path] = path
+    for source, target in [('packaging/python', 'licenses/python'),
+                           ('packaging/qt/6.12.0', 'licenses/qt-6.12.0')]:
+        entries = command('git', '-C', root, 'ls-files', '-z', '--', source).split('\0')
+        if not any(entries):
+            raise ValueError('Missing source materials for ' + source)
+        for entry in filter(None, entries):
+            files[Path(entry)] = Path(target) / Path(entry).relative_to(source)
+    for source, target in files.items():
+        installed = resources / target
+        if not installed.is_file() or sha256(installed) != sha256(root / source):
+            raise ValueError('Missing or changed distribution material: ' + str(target))
+    frameworks = sorted(p.stem for p in (bundle / 'Contents/Frameworks').glob('*.framework'))
+    if set(frameworks) != {'QtCore', 'QtDBus', 'QtGui', 'QtNetwork', 'QtSvg', 'QtWidgets'}:
+        raise ValueError('Review Qt source and notice coverage for ' + str(frameworks))
+    return {'verified_files': len(files), 'frameworks': frameworks,
+            'plugins': sorted(p.name for p in (bundle / 'Contents/PlugIns').rglob('*.dylib'))}
+
+
 def build(prefix, output, dependency_dir, root):
     if sys.platform != 'darwin':
         raise ValueError('The native DMG builder requires macOS')
@@ -75,6 +100,7 @@ def build(prefix, output, dependency_dir, root):
     if provenance['source_commit'] != head:
         raise ValueError('Installed bundle is from another source commit; reconfigure/build/install')
     result = {'source_commit':head, 'platform':'macOS 15+ ARM64', 'audit':audit(app),
+              'materials': verify_materials(app, root),
               'developer_id_signed':False, 'notarized':False, 'clean_machine_qualified':False,
               'release_qualified':False, 'files':[]}
     output.mkdir(parents=True, exist_ok=False)
@@ -113,6 +139,8 @@ def build(prefix, output, dependency_dir, root):
             if not attached:
                 raise ValueError('Owned disk image mount was not confirmed')
             result['mounted_audit'] = audit(mount/app.name)
+            if verify_materials(mount/app.name, root) != result['materials']:
+                raise ValueError('Mounted framework, plugin or notice inventory differs')
             if (mount/'Applications').readlink()!=Path('/Applications'):
                 raise ValueError('Installer application destination link differs')
             # Copy the mounted app into a private installation prefix, then use
@@ -133,7 +161,7 @@ def build(prefix, output, dependency_dir, root):
             print('Disk-image cleanup needs inspection; preserved '+temp, file=sys.stderr)
     for path in sorted(output.iterdir()):
         result['files'].append({'name':path.name,'bytes':path.stat().st_size,'sha256':sha256(path)})
-    result['limits']=['No Developer ID identity or notarization credentials available',
+    result['limits']=['Development signing only. This builder does not use Developer ID or notarization.',
                      'Mounted/relocated smoke is not an actual clean-machine run',
                      'Full dependency source/build and distribution review remains a release gate']
     (output/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')

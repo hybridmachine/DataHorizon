@@ -84,6 +84,16 @@ def smoke(prefix):
                 or 'DATAHORIZON_PYTHON' not in failed.stderr
                 or 'missing-private-interpreter' in failed.stdout + failed.stderr):
             raise RuntimeError("Invalid interpreter did not produce a safe startup diagnostic")
+        if bundled:
+            interpreter = Path(python)
+            held = interpreter.with_name("python3.disabled")
+            interpreter.rename(held)
+            try:
+                missing = subprocess.run(command, cwd=temp, env=environment, capture_output=True, text=True, timeout=10)
+            finally:
+                held.rename(interpreter)
+            if missing.returncode != 4 or "installed Python runtime is incomplete" not in missing.stderr:
+                raise RuntimeError("Missing bundled Python did not produce an explicit runtime error")
         launcher=relocated/service; disabled=launcher.with_name("launch.disabled")
         launcher.rename(disabled)
         try: missing=subprocess.run(command,cwd=temp,env=environment,capture_output=True,text=True,timeout=10)
@@ -94,6 +104,8 @@ def smoke(prefix):
             "native_snapshot_recovery":True,"cli_snapshot_recovery":True,
             "supplies_interchange":json.loads(supplies.stdout),
             "sdk_protected_export":True,"cli_export_report_failure":True,
+            "reviewed_sql_and_macro_undo":True,
+            "missing_bundled_runtime_fails_explicitly":True if bundled else None,
             "missing_interpreter_fails_explicitly":True,
             "missing_service_fails_explicitly":True,"python_bundled":bundled,"developer_path_removed":bundled,
             "runtime_dependency":"Bundled checksum-pinned CPython" if bundled else "Separately installed Python",

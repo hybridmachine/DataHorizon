@@ -22,9 +22,19 @@ audited again, copied to a private installation prefix and subjected to relocate
 GUI/managed CLI/SDK/service smoke with developer PATH overrides removed. The owned
 mount is detached even when verification fails.
 
-This is not a qualified release installer. No Developer ID identity is available
-on this desktop, and notarization credentials and an actual clean Mac/VM have
-not been provided. The manifest therefore retains `release_qualified=false`,
+The builder compares the mounted and installed inventories of Qt frameworks
+and plugins. It checks the GPL text, licensing guide, Qt and Python notices
+and provenance, and the DejaVu font, metrics and license against the source
+checkout. These checks detect missing and altered files. Review the source
+coverage of embedded libraries separately before distribution.
+
+The relocated SDK also previews and applies a managed SQL edit, approves a
+synthetic workbook module, runs its transactional SQL macro and verifies Undo.
+Only a disposable copy has its bundled interpreter removed to test startup
+diagnostics. The test restores it before checking the missing service.
+
+The development builder always uses ad-hoc signatures, independently of
+the identities available on the build host. Its manifest retains `release_qualified=false`,
 `developer_id_signed=false`, `notarized=false` and `clean_machine_qualified=false`.
 Physical input, VoiceOver, signed first-launch Gatekeeper behavior and full
 corresponding dependency-source/distribution review remain release gates. The
