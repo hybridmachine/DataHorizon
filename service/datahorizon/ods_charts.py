@@ -491,12 +491,14 @@ def chart_document(draft):
     if draft["categories"] is not None and not scatter:
         _add(horizontal, "chart:categories", **{"table:cell-range-address": format_reference(draft["categories"], "ods")})
     if kind != "pie":
+        # Calc hides axis labels on imported charts unless explicitly enabled.
+        _style(styles, "axis-x", **{"chart:display-label": "true"})
+        horizontal.set("chart:style-name", "axis-x")
         vertical = _add(area, "chart:axis", **{"chart:dimension": "y", "chart:name": "primary-y"})
         limits = {f"chart:{word}": repr(float(draft[key])) for key, word in (("min", "minimum"), ("max", "maximum"))
                   if draft[key] is not None}
-        if limits:
-            _style(styles, "axis-y", **limits)
-            vertical.set("chart:style-name", "axis-y")
+        _style(styles, "axis-y", **{"chart:display-label": "true", **limits})
+        vertical.set("chart:style-name", "axis-y")
         if titles[1] is not None:
             _title(vertical, _clean(titles[1]))
     for item in draft["series"]:

@@ -1121,6 +1121,11 @@ def package_parts(names,extra=(),overrides=(),*,hidden_sheets=None,defined_names
     relationships=ET.Element("Relationships",xmlns=P)
     for index in range(1,len(names)+1): node(relationships,"Relationship",Id="rId"+str(index),Type=R+"/worksheet",Target=f"worksheets/sheet{index}.xml")
     node(relationships,"Relationship",Id="styles",Type=R+"/styles",Target="styles.xml")
+    from .xlsx_charts import CHART_TYPE, chart_theme
+    if any(kind == CHART_TYPE for _, kind in overrides):
+        extra = [*extra, ("xl/theme/theme1.xml", chart_theme())]
+        overrides = [*overrides, ("xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml")]
+        node(relationships,"Relationship",Id="theme",Type=R+"/theme",Target="theme/theme1.xml")
     for rid,rel_type,target in workbook_rels:
         node(relationships,"Relationship",Id=rid,Type=rel_type,Target=target)
     mainrels=ET.Element("Relationships",xmlns=P)

@@ -313,6 +313,17 @@ class DocsBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_docs.excel_category("NEWFN", "Brand-new engine group")
 
+    def test_compatibility_matrix_accounts_for_each_catalog_gap_once(self) -> None:
+        matrix = (REPO_ROOT / "docs/design/compatibility-matrix.md").read_text(encoding="utf-8")
+        section = matrix.split("## All ", 1)[1].split("\n## ", 1)[0]
+        listed = []
+        for count, row in re.findall(r"^\| [^|]+ \| (\d+) \| (.*) \|$", section, re.MULTILINE):
+            functions = re.findall(r"`([^`]+)`", row)
+            self.assertEqual(int(count), len(functions), row)
+            listed.extend(functions)
+        self.assertCountEqual(listed, build_docs.UNMATCHED_EXCEL_CATEGORY.keys())
+        self.assertTrue(section.startswith(f"{len(listed)} missing functions"))
+
     def test_functions_page_filters_use_excel_categories(self) -> None:
         body, _ = build_docs.generate_functions_page(function_catalog(), [])
         pills = set(re.findall(r'data-filter-cat="([^"]+)"', body)) - {"all"}

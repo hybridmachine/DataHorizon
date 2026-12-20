@@ -960,6 +960,7 @@ class OdsStyleTable:
     Both ODS exporters name every cell style through one table, so the same cells in the same order get the
     same style names and data styles. More than MAX_EXPORT_STYLES distinct styles is LIMIT."""
     def __init__(self,automatic):
+        self.conditional_names = set()
         self.automatic=automatic; self.ids={}; self.numeric={}; self.custom_formats={}; self.gradients={}; self.gradient_elements=[]
         number=node(automatic,q(N,"number-style"),**{q(Y,"name"):"N2"}); node(number,q(N,"number"),**{q(N,"decimal-places"):"2",q(N,"min-integer-digits"):"1"})
         textstyle=node(automatic,q(N,"text-style"),**{q(Y,"name"):"NT"}); node(textstyle,q(N,"text-content"))
@@ -969,6 +970,24 @@ class OdsStyleTable:
     @property
     def has_gradients(self):
         return bool(self.gradients)
+
+    def common_styles(self):
+        """Move conditional targets to styles.xml once all sheets have been written.
+
+        Calc resolves apply-style-name only against named styles. Keep one definition
+        even where ordinary cells use that same style. Number formats can refer to
+        other formats through style:map, so move the whole set if needed.
+        """
+        if not self.conditional_names:
+            return self.gradient_elements
+        targets = [item for item in self.automatic if item.get(q(Y, "family")) == "table-cell"
+                   and item.get(q(Y, "name")) in self.conditional_names]
+        formats = []
+        if any(q(Y, "data-style-name") in item.attrib for item in targets):
+            formats = [item for item in self.automatic if item.tag in DATA_STYLE_TAGS]
+        moved = set(targets + formats)
+        self.automatic[:] = [item for item in self.automatic if item not in moved]
+        return self.gradient_elements + formats + targets
 
     def name(self,style,*,report=None):
         """The style:name of native `style`, adding its definition on first use."""
@@ -1238,12 +1257,11 @@ def export_ods_cell(cell,style_name,*,sheet,mode,report,whole,bounds=None,names=
     return out,text_nodes
 
 
-def package_parts(extra=(),manifest=(),*,gradients=()):
+def package_parts(extra=(),manifest=(),*,common_styles=()):
     """The styles and manifest parts of an ODS export, after its mimetype and content.xml, then the `extra` (path,
     element) parts, whose manifest entries `manifest` lists as (full path, media type)."""
     styles=ET.Element(q(O,"document-styles"),{q(O,"version"):"1.3"}); styles_el=node(styles,q(O,"styles"))
-    for grad in gradients:
-        styles_el.append(grad)
+    styles_el.extend(common_styles)
     listing=ET.Element(q(M,"manifest"),{q(M,"version"):"1.3"})
     for name,mime in (("/",MIME),("content.xml","text/xml"),("styles.xml","text/xml"),*manifest):
         node(listing,q(M,"file-entry"),**{q(M,"full-path"):name,q(M,"media-type"):mime})
@@ -1441,10 +1459,11 @@ def _ods_file(snapshot,snapshots,names,selected_mode,whole,head,found,left_out,b
         extra_parts.append(("settings.xml",settings_el))
         extra_manifest.append(("settings.xml","text/xml"))
     output=io.BytesIO()
+    common_styles = style_table.common_styles()
     with zipfile.ZipFile(output,"w",compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("mimetype",MIME,compress_type=zipfile.ZIP_STORED)
         # The chart objects count against the expanded size with every other part.
-        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest,gradients=style_table.gradient_elements)]]
+        parts=[(name,xml(part)) for name,part in [("content.xml",root),*package_parts(extra_parts,extra_manifest,common_styles=common_styles)]]
         require(sum(len(data) for _,data in parts)<=16*1024*1024,"LIMIT","Expanded ODS export exceeds 16 MiB")
         for name,data in parts: archive.writestr(name,data)
     result={"file_base64":base64.b64encode(output.getvalue()).decode(),"state":snapshot["state"],"report":report+conversions.lines(),

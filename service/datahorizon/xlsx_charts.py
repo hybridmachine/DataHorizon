@@ -549,6 +549,38 @@ def _add(parent, tag, text=None, **attributes):
     return element
 
 
+def chart_theme():
+    """Supply the workbook defaults Calc uses to paint unstyled chart series."""
+    from .chart_render import PALETTE
+
+    theme = ET.Element("a:theme", {"xmlns:a": NS_A, "name": "DataHorizon"})
+    elements = _add(theme, "a:themeElements")
+    scheme = _add(elements, "a:clrScheme", name="DataHorizon")
+    colours = {"dk1": "000000", "lt1": "FFFFFF", "dk2": "203047", "lt2": "E7EDF5",
+               **{f"accent{i}": rgb[1:].upper() for i, rgb in enumerate(PALETTE[:6], 1)},
+               "hlink": "005CB2", "folHlink": "67449C"}
+    for name, rgb in colours.items():
+        _add(_add(scheme, "a:" + name), "a:srgbClr", val=rgb)
+    fonts = _add(elements, "a:fontScheme", name="DataHorizon")
+    for kind in ("majorFont", "minorFont"):
+        font = _add(fonts, "a:" + kind)
+        for script in ("latin", "ea", "cs"):
+            _add(font, "a:" + script, typeface="Arial" if script == "latin" else "")
+    # DrawingML requires at least three entries in each style list. A colour
+    # scheme alone leaves the columns and legend swatches invisible in Calc.
+    styles = _add(elements, "a:fmtScheme", name="DataHorizon")
+    fills = _add(styles, "a:fillStyleLst")
+    lines = _add(styles, "a:lnStyleLst")
+    effects = _add(styles, "a:effectStyleLst")
+    backgrounds = _add(styles, "a:bgFillStyleLst")
+    for width in ("6350", "12700", "19050"):
+        line = _add(lines, "a:ln", w=width)
+        for container in (fills, line, backgrounds):
+            _add(_add(container, "a:solidFill"), "a:schemeClr", val="phClr")
+        _add(_add(effects, "a:effectStyle"), "a:effectLst")
+    return theme
+
+
 def _title_element(parent, text):
     title = _add(parent, "c:title")
     rich = _add(_add(title, "c:tx"), "c:rich")
