@@ -6,6 +6,7 @@
 #include "mainwindow.h"
 #include "queryworkbench.h"
 #include "restclient.h"
+#include <QAccessible>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -19,6 +20,7 @@
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -426,13 +428,56 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(runChange->isEnabled(),10000);
 
         int reviews=0;bool applyEnabled=false;QString headline,notice;
+        bool appliedByKeyboard=false;
         query->setChangeReviewHandler([&](QDialog &dialog){
             ++reviews;
             if(auto *label=dialog.findChild<QLabel *>("sqlChangeHeadline"))headline=label->text();
             if(auto *label=dialog.findChild<QLabel *>("sqlChangePreviewNotice"))notice=label->text();
             auto *apply=dialog.findChild<QPushButton *>("applySqlChange");applyEnabled=apply && apply->isEnabled();
             if(!applyEnabled)return int(QDialog::Rejected);
-            apply->click();return dialog.result();
+            // Enter the real dialog loop so its default focus and accessible
+            // controls are exercised before the operation is submitted.
+            QTimer::singleShot(5000,&dialog,&QDialog::reject);
+            QTimer::singleShot(0,&dialog,[&]{
+                const auto cleanup=qScopeGuard([&]{if(dialog.isVisible())dialog.reject();});
+                auto *cancel=dialog.findChild<QPushButton *>("cancelSqlChange");
+                auto *summary=dialog.findChild<QTableWidget *>("sqlChangeSummary");
+                auto *samples=dialog.findChild<QTableWidget *>("sqlChangeSamples");
+                QVERIFY(cancel && cancel->isDefault() && summary && samples);
+                QCOMPARE(dialog.focusWidget(),cancel);
+                auto *counts=QAccessible::queryAccessibleInterface(summary);
+                auto *changes=QAccessible::queryAccessibleInterface(samples);
+                QVERIFY(counts && changes);
+                QCOMPARE(counts->text(QAccessible::Name),QString("Rows changed per table"));
+                QCOMPARE(changes->text(QAccessible::Name),QString("Sample rows before and after the change"));
+
+                // Follow platform button order, then retrace the same focus path.
+                QList<QWidget *> path;
+                for(int i=0;i<4;++i){
+                    auto *control=dialog.focusWidget();
+                    QVERIFY(control && !path.contains(control));
+                    path.append(control);
+                    if(control==summary || control==samples){
+                        auto *table=qobject_cast<QTableWidget *>(control);
+                        QTest::keyClick(table,Qt::Key_Home);
+                        QTest::keyClick(table,Qt::Key_Right);
+                        QCOMPARE(table->currentColumn(),1);
+                    }
+                    QTest::keyClick(control,Qt::Key_Tab);
+                }
+                QCOMPARE(dialog.focusWidget(),cancel);
+                QVERIFY(path.contains(summary) && path.contains(samples) && path.contains(apply));
+                for(auto it=path.crbegin();it!=path.crend();++it){
+                    QTest::keyClick(dialog.focusWidget(),Qt::Key_Backtab,Qt::ShiftModifier);
+                    QCOMPARE(dialog.focusWidget(),*it);
+                }
+                for(int i=0;i<path.indexOf(apply);++i)
+                    QTest::keyClick(dialog.focusWidget(),Qt::Key_Tab);
+                QCOMPARE(dialog.focusWidget(),apply);
+                appliedByKeyboard=true;
+                QTest::keyClick(apply,Qt::Key_Space);
+            });
+            return dialog.exec();
         });
         bool prompted=false;QTimer prompt;prompt.setInterval(10);
         connect(&prompt,&QTimer::timeout,&window,[&]{
@@ -450,6 +495,7 @@ private slots:
         auto problem=[&]{return issues.isEmpty()?status->text():issues.last().at(0).toString();};
         QVERIFY2(QTest::qWaitFor([&]{return reviews==1;},15000),qPrintable(problem()));
         QVERIFY(applyEnabled);
+        QVERIFY(appliedByKeyboard);
         QVERIFY2(headline.contains("2 net rows"),qPrintable(headline));
         QVERIFY2(notice.contains("will run on Apply"),qPrintable(notice));
         QVERIFY2(finishedAndReady(finished,ready,20000),qPrintable(problem()));

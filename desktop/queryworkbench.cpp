@@ -609,6 +609,10 @@ bool QueryWorkbench::reviewChange(const QJsonObject &preview){
     perTable->setMaximumHeight(qMin(200,40+28*int(tables.size())));layout->addWidget(perTable);
     // One row per changed column: an update lists only differing columns; insert/delete list the whole row.
     auto *diff=new QTableWidget(0,6);diff->setObjectName("sqlChangeSamples");diff->setAccessibleName(tr("Sample rows before and after the change"));diff->setHorizontalHeaderLabels({tr("Table"),tr("Row"),tr("Change"),tr("Column"),tr("Before"),tr("After")});diff->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);diff->verticalHeader()->hide();diff->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    // The review tables are read-only. Keep arrows for cell navigation and
+    // let Tab and Shift+Tab move between tables and the decision buttons.
+    perTable->setTabKeyNavigation(false);
+    diff->setTabKeyNavigation(false);
     constexpr int maxDiffRows=2000;
     for(const auto &entry:samples){
         const auto sample=entry.toObject();const auto table=sample["table_id"].toString();const auto op=sample["op"].toString();const auto before=sample["before"].toObject(),after=sample["after"].toObject();
@@ -625,8 +629,12 @@ bool QueryWorkbench::reviewChange(const QJsonObject &preview){
         }
     }
     auto *sampleNote=new QLabel(samples.isEmpty()?tr("No sample rows: the statement changes no stored rows."):tr("Showing %1. NULL and (empty text) appear in italics; they are different stored values.").arg(countText(int(samples.size()),tr("sample row"))));sampleNote->setObjectName("sqlChangeSampleNote");sampleNote->setWordWrap(true);layout->addWidget(sampleNote);layout->addWidget(diff,1);
-    auto *buttons=new QDialogButtonBox;auto *apply=buttons->addButton(tr("Apply Change"),QDialogButtonBox::AcceptRole);apply->setObjectName("applySqlChange");apply->setEnabled(canApply);apply->setAutoDefault(false);
-    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel);cancel->setObjectName("cancelSqlChange");cancel->setAutoDefault(true);cancel->setDefault(true);layout->addWidget(buttons);
+    // Create the default Cancel button first. Otherwise tabbing into the
+    // button box can skip Apply Change and return straight to Cancel.
+    auto *buttons=new QDialogButtonBox;
+    auto *cancel=buttons->addButton(QDialogButtonBox::Cancel);cancel->setObjectName("cancelSqlChange");cancel->setAutoDefault(true);cancel->setDefault(true);
+    auto *apply=buttons->addButton(tr("Apply Change"),QDialogButtonBox::AcceptRole);apply->setObjectName("applySqlChange");apply->setEnabled(canApply);apply->setAutoDefault(false);
+    layout->addWidget(buttons);
     connect(buttons,&QDialogButtonBox::accepted,&review,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&review,&QDialog::reject);cancel->setFocus();
     const int outcome=m_changeReviewHandler?m_changeReviewHandler(review):review.exec();
     return outcome==QDialog::Accepted && canApply;
