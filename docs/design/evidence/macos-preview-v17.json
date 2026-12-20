@@ -1,0 +1,196 @@
+{
+  "source_commit": "34365b80edfdae7f87d831458e14128c327d57f0",
+  "platform": "macOS 15+ ARM64",
+  "audit": {
+    "macho_files": 29,
+    "all_non_system_dependencies_internal": true,
+    "strict_signature_verified": true
+  },
+  "materials": {
+    "verified_files": 187,
+    "frameworks": [
+      "QtCore",
+      "QtDBus",
+      "QtGui",
+      "QtNetwork",
+      "QtSvg",
+      "QtWidgets"
+    ],
+    "plugins": [
+      "libqapplenetworkinformation.dylib",
+      "libqcertonlybackend.dylib",
+      "libqcocoa.dylib",
+      "libqgif.dylib",
+      "libqico.dylib",
+      "libqjpeg.dylib",
+      "libqmacstyle.dylib",
+      "libqopensslbackend.dylib",
+      "libqsecuretransportbackend.dylib",
+      "libqsvg.dylib",
+      "libqsvgicon.dylib"
+    ]
+  },
+  "developer_id_signed": false,
+  "notarized": false,
+  "clean_machine_qualified": false,
+  "release_qualified": false,
+  "files": [
+    {
+      "name": "DataHorizon-macOS-arm64-development.dmg",
+      "bytes": 76595530,
+      "sha256": "dabf1707237767cc0ff20d62b4f32d906bc0a1c82ba5cb21cd6348f7cecda33f"
+    },
+    {
+      "name": "DataHorizon-source.tar.gz",
+      "bytes": 25528365,
+      "sha256": "d548331eedfe2dcc9efb798c1030fbbdf8b17e8a3ceb1c659d642ed94ec1cb4f"
+    },
+    {
+      "name": "Python-3.13.18.tar.xz",
+      "bytes": 23243936,
+      "sha256": "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68"
+    },
+    {
+      "name": "cpython-3.13.18+20261026-aarch64-apple-darwin-pgo+lto-full.tar.zst",
+      "bytes": 61179160,
+      "sha256": "5706f1fdf82f7ea10b56a9b9cbadfa5f372010568a9794f19e0af4c48d975f34"
+    },
+    {
+      "name": "qtbase-everywhere-src-6.12.0.tar.xz",
+      "bytes": 51220268,
+      "sha256": "a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307"
+    },
+    {
+      "name": "qtsvg-everywhere-src-6.12.0.tar.xz",
+      "bytes": 2341876,
+      "sha256": "e4ab39534ec97987b1b9b60ef7f4d3253d5912a69f8c713a01753174a4029331"
+    }
+  ],
+  "mounted_audit": {
+    "macho_files": 29,
+    "all_non_system_dependencies_internal": true,
+    "strict_signature_verified": true
+  },
+  "mounted_copy_smoke": {
+    "platform": "Darwin",
+    "relocated_managed_edit_calculation": true,
+    "temporal_types_and_ten_functions": true,
+    "m3_m5_installed_sdk_service": true,
+    "developer_overrides_removed": true,
+    "native_snapshot_recovery": true,
+    "cli_snapshot_recovery": true,
+    "supplies_interchange": {
+      "chart_quantities": [
+        2.0,
+        6.0,
+        3.0
+      ],
+      "csv_source_rows": [
+        1,
+        3,
+        4
+      ],
+      "history": [
+        "18.00",
+        "20.50",
+        "18.00",
+        "20.50"
+      ],
+      "ods": {
+        "edited_chart": [
+          2.0,
+          8.0,
+          3.0
+        ],
+        "edited_total": "23.00",
+        "export_counts": {
+          "approximated": 4,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        },
+        "export_entries": [
+          {
+            "category": "formula.cache_omitted",
+            "count": 4,
+            "detail": "result not evaluated; written without a cached value, so the target must recalculate it",
+            "samples": [
+              {
+                "cell": "D2",
+                "sheet": "Sheet1"
+              },
+              {
+                "cell": "D3",
+                "sheet": "Sheet1"
+              },
+              {
+                "cell": "D4",
+                "sheet": "Sheet1"
+              },
+              {
+                "cell": "D6",
+                "sheet": "Sheet1"
+              }
+            ],
+            "severity": "approximated"
+          }
+        ],
+        "formulas": 4,
+        "import_counts": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        },
+        "imported": {
+          "cells": 19,
+          "charts": 1,
+          "sheets": 1
+        }
+      },
+      "reopened_total": "20.50",
+      "xlsx": {
+        "edited_chart": [
+          2.0,
+          8.0,
+          3.0
+        ],
+        "edited_total": "23.00",
+        "export_counts": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        },
+        "export_entries": [],
+        "formulas": 4,
+        "import_counts": {
+          "approximated": 0,
+          "converted": 0,
+          "omitted": 0,
+          "unevaluable": 0
+        },
+        "imported": {
+          "cells": 19,
+          "charts": 1,
+          "sheets": 1
+        }
+      }
+    },
+    "sdk_protected_export": true,
+    "cli_export_report_failure": true,
+    "reviewed_sql_and_macro_undo": true,
+    "missing_bundled_runtime_fails_explicitly": true,
+    "missing_interpreter_fails_explicitly": true,
+    "missing_service_fails_explicitly": true,
+    "python_bundled": true,
+    "developer_path_removed": true,
+    "runtime_dependency": "Bundled checksum-pinned CPython",
+    "clean_machine_qualified": false
+  },
+  "limits": [
+    "Development signing only. This builder does not use Developer ID or notarization.",
+    "Mounted/relocated smoke is not an actual clean-machine run",
+    "Full dependency source/build and distribution review remains a release gate"
+  ]
+}

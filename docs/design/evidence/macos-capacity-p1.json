@@ -1,0 +1,930 @@
+{
+  "service_commit": "1acee24af89fd96313ba95f9c10e52101f241cf7",
+  "hardware": "Apple M1, 8 GiB",
+  "reports": {
+    "capacity/benchmark": {
+      "recorded_at_utc": "2026-12-20T01:31:33.438215+00:00",
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "architecture": "arm64",
+      "python": "3.13.18",
+      "sqlite": "3.53.1",
+      "cpu_count": 8,
+      "transport": "authenticated loopback REST",
+      "formula_chains": {
+        "16": {
+          "samples": 100,
+          "median_ms": 9.681,
+          "p95_ms": 57.891,
+          "expected": 16,
+          "p95_target_ms": 150
+        },
+        "64": {
+          "samples": 100,
+          "median_ms": 7.032,
+          "p95_ms": 56.419,
+          "expected": 64,
+          "p95_target_ms": 150
+        },
+        "128": {
+          "samples": 100,
+          "median_ms": 4.129,
+          "p95_ms": 21.631,
+          "expected": 128,
+          "p95_target_ms": 150
+        },
+        "129": {
+          "samples": 100,
+          "median_ms": 3.677,
+          "p95_ms": 14.006,
+          "expected": 129,
+          "p95_target_ms": 150
+        },
+        "edit_and_fresh_read": {
+          "samples": 100,
+          "median_ms": 29.897,
+          "p95_ms": 81.419
+        }
+      },
+      "limitations": [
+        "No cold OS-cache, native GUI, frozen-pane or cross-platform qualification from a single run.",
+        "Peak RSS is unavailable on Windows in this stdlib driver; timings remain available."
+      ],
+      "dataset": {
+        "storage_fixture_cells": 390001,
+        "shape": "100k sparse cells, 100x100 dense cells, 280k 1-KiB text cells; formula chains are additional"
+      },
+      "first_read_viewport": {
+        "samples": 1,
+        "median_ms": 8.209,
+        "p95_ms": 8.209
+      },
+      "os_cache_state": "uncontrolled",
+      "warm_viewport": {
+        "samples": 100,
+        "median_ms": 4.381,
+        "p95_ms": 7.258
+      },
+      "distant_viewport": {
+        "samples": 100,
+        "median_ms": 4.081,
+        "p95_ms": 6.112
+      },
+      "edit_acknowledgement": {
+        "samples": 100,
+        "median_ms": 4.778,
+        "p95_ms": 8.211
+      },
+      "dense_viewport": {
+        "samples": 100,
+        "median_ms": 21.002,
+        "p95_ms": 25.208
+      },
+      "large_disk_viewport": {
+        "samples": 100,
+        "median_ms": 6.043,
+        "p95_ms": 11.659
+      },
+      "database_bytes": 340549632,
+      "driver_peak_rss_bytes": 35291136,
+      "service_peak_rss_bytes": 86147072
+    },
+    "capacity/qualify_m3_m5": {
+      "recorded_at_utc": "2026-12-20T01:33:02.432152+00:00",
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "python": "3.13.18",
+      "dataset": {
+        "native_bytes": 334921728,
+        "numeric_cells": 100000,
+        "formulas": 1000,
+        "long_text_cells": 280000,
+        "larger_than_256_mib": true
+      },
+      "calculation_store": {
+        "stored_results": 1000,
+        "precedent_rectangles": 1000,
+        "cached_reads": 1000,
+        "invalidated_results": 1,
+        "retained_results": 999,
+        "refreshed_first": 400002.0
+      },
+      "formula_range": {
+        "samples": 20,
+        "median_ms": 54.522,
+        "p95_ms": 168.928
+      },
+      "background_calculation_ms": 1051.813,
+      "global_sort_100000_rows_ms": 24633.428,
+      "sorted_rows_verified": 100000,
+      "result_pages": {
+        "samples": 391,
+        "median_ms": 10.833,
+        "p95_ms": 25.26
+      },
+      "read_job_retained_disk": {
+        "snapshot_bytes": 334970880,
+        "journal_bytes": 6828032,
+        "other_bytes": 0,
+        "total_bytes": 341798912
+      },
+      "read_job_disk_after_release": {
+        "snapshot_bytes": 0,
+        "journal_bytes": 0,
+        "other_bytes": 0,
+        "total_bytes": 0
+      },
+      "edit_job_staged_disk": {
+        "snapshot_bytes": 0,
+        "journal_bytes": 1675264,
+        "other_bytes": 0,
+        "total_bytes": 1675264
+      },
+      "cancel_after_committed_cells": 1000,
+      "cancel_confirmation_ms": 36.011,
+      "resume_remaining_ms": 3967.849,
+      "unique_committed_batches": 20,
+      "service_peak_rss_bytes": 69222400,
+      "limitations": [
+        "Fresh process and warm OS caches; no OS cache purge or compositor latency measurement.",
+        "The memory target applies to this single-workbook workload; no universal memory/latency guarantee.",
+        "Worker cancellation is cooperative at declared checkpoints; external side effects cannot be rolled back."
+      ]
+    },
+    "capacity/qualify_managed_sql": {
+      "schema_version": 1,
+      "generated_at": "2026-12-20T01:32:44.638364+00:00",
+      "host": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+        "machine": "arm64",
+        "python": "3.13.18",
+        "sqlite": "3.53.1"
+      },
+      "git_commit": "1acee24af89fd96313ba95f9c10e52101f241cf7",
+      "driver_sha256": "931d07db9911ea7d9f89159699238188298c1aa8e8477e132b46ed547e81bbf2",
+      "transport": "real HTTP via LocalService; disk SQLite",
+      "verdict": "fail",
+      "limitations": [
+        "Single host; OS filesystem caches uncontrolled; no cross-platform release claim"
+      ],
+      "dataset": {
+        "rows": 300000,
+        "file_size_bytes": 8970240,
+        "lookup_plan": [
+          [
+            3,
+            0,
+            39,
+            "SEARCH Records USING INDEX lookup_idx (lookup=?)"
+          ]
+        ],
+        "setup": "Registered engine schema/index, closed, direct SQLite bulk seed, reopened"
+      },
+      "phases": [
+        {
+          "name": "open_300000_rows",
+          "service": "managed_sql",
+          "peak_rss_bytes": 51281920,
+          "samples": 94,
+          "failed": true,
+          "seconds": 5.028
+        }
+      ],
+      "service_memory": {
+        "peak_rss_mib": 55.4375,
+        "ru_maxrss_bytes": 58130432,
+        "sampled_peak_bytes": 51281920,
+        "target_mib": 256,
+        "method": "LocalService child sampled every 50 ms plus wait4 ru_maxrss; driver excluded",
+        "verdict": "pass"
+      },
+      "error": {
+        "type": "APIError",
+        "message": "Table validation exceeded the opening budget"
+      }
+    },
+    "retest/qualify_managed_sql": {
+      "schema_version": 1,
+      "generated_at": "2026-12-20T01:36:59.234850+00:00",
+      "host": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+        "machine": "arm64",
+        "python": "3.13.18",
+        "sqlite": "3.53.1"
+      },
+      "git_commit": "1acee24af89fd96313ba95f9c10e52101f241cf7",
+      "driver_sha256": "931d07db9911ea7d9f89159699238188298c1aa8e8477e132b46ed547e81bbf2",
+      "transport": "real HTTP via LocalService; disk SQLite",
+      "verdict": "pass",
+      "limitations": [
+        "Single host; OS filesystem caches uncontrolled; no cross-platform release claim"
+      ],
+      "dataset": {
+        "rows": 300000,
+        "file_size_bytes": 8970240,
+        "lookup_plan": [
+          [
+            3,
+            0,
+            39,
+            "SEARCH Records USING INDEX lookup_idx (lookup=?)"
+          ]
+        ],
+        "setup": "Registered engine schema/index, closed, direct SQLite bulk seed, reopened"
+      },
+      "small_updates": {
+        "verdict": "pass",
+        "samples_ms": [
+          20.002,
+          2.745,
+          1.9,
+          1.692,
+          1.628,
+          1.736,
+          2.102,
+          1.959,
+          2.034,
+          1.893,
+          2.152,
+          1.976,
+          2.127,
+          1.686,
+          1.654,
+          1.869,
+          2.841,
+          2.521,
+          2.204,
+          2.055
+        ],
+        "count": 20,
+        "p50_ms": 2.005,
+        "p95_ms": 2.841,
+        "max_ms": 20.002,
+        "percentile_method": "nearest rank (p95)",
+        "exact_values": true,
+        "single_undo_redo": true
+      },
+      "bulk_update": {
+        "verdict": "pass",
+        "duration_ms": 237.712,
+        "rows": 2500,
+        "scalar_fields": 10000,
+        "summary": {
+          "charged_bytes": 375572,
+          "deleted": 0,
+          "inserted": 0,
+          "net_rows": 2500,
+          "raw_events": 2500,
+          "tables": [
+            {
+              "deleted": 0,
+              "inserted": 0,
+              "net_rows": 2500,
+              "table_id": "2583871b-b898-479d-9862-0b7f7f6ed4ca",
+              "table_name": "Records",
+              "updated": 2500
+            }
+          ],
+          "updated": 2500
+        },
+        "exact_values": true
+      },
+      "reviewed_batch": {
+        "verdict": "pass",
+        "rows": 1000,
+        "preview_ms": 54.967,
+        "execute_ms": 147.388,
+        "digest": "f05f259c2d07a514f3b16d3a4026fa52cac9e1704a62488ad24695e7350e2d88",
+        "repeated_digest_match": true,
+        "execute_digest_accepted": true,
+        "preview_rolled_back": true,
+        "exact_values": true
+      },
+      "cancellation": {
+        "verdict": "pass",
+        "latency_ms": 2.575,
+        "total_ms": 155.456,
+        "signal": "REST cancel endpoint sets the active engine cancel_event",
+        "durable_receipt_verified": true,
+        "code": "CANCELLED",
+        "outcome": "rolled_back",
+        "target_ms": 3000,
+        "full_data_digest_unchanged": true,
+        "state_unchanged": true,
+        "same_handle_recovery": true,
+        "recovery_ms": 3.13
+      },
+      "final_verification": {
+        "verdict": "pass",
+        "exact_rows_checked": 300000,
+        "integrity_check": "ok",
+        "main_capture_objects": 0,
+        "file_size_bytes": 9011200
+      },
+      "phases": [
+        {
+          "name": "open_300000_rows",
+          "service": "managed_sql",
+          "peak_rss_bytes": 70795264,
+          "samples": 17,
+          "seconds": 0.857
+        },
+        {
+          "name": "20_parameterized_updates",
+          "service": "managed_sql",
+          "peak_rss_bytes": 65781760,
+          "samples": 3,
+          "seconds": 0.059
+        },
+        {
+          "name": "bulk_10000_scalar_fields",
+          "service": "managed_sql",
+          "peak_rss_bytes": 69091328,
+          "samples": 7,
+          "seconds": 0.238
+        },
+        {
+          "name": "preview_1000_rows",
+          "service": "managed_sql",
+          "peak_rss_bytes": 69697536,
+          "samples": 3,
+          "seconds": 0.055
+        },
+        {
+          "name": "reviewed_execute_1000_rows",
+          "service": "managed_sql",
+          "peak_rss_bytes": 69746688,
+          "samples": 4,
+          "seconds": 0.147
+        },
+        {
+          "name": "cooperative_cancellation",
+          "service": "managed_sql",
+          "peak_rss_bytes": 69779456,
+          "samples": 5,
+          "seconds": 0.156
+        }
+      ],
+      "service_memory": {
+        "peak_rss_mib": 68.1875,
+        "ru_maxrss_bytes": 71499776,
+        "sampled_peak_bytes": 70795264,
+        "target_mib": 256,
+        "method": "LocalService child sampled every 50 ms plus wait4 ru_maxrss; driver excluded",
+        "verdict": "pass"
+      }
+    },
+    "retest/qualify_calculation": {
+      "recorded_at_utc": "2026-12-20T01:41:19.906196+00:00",
+      "milestone": "Calculation Stage 5 (Full Qualification)",
+      "host": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+        "machine": "arm64",
+        "python": "3.13.18",
+        "sqlite": "3.53.1",
+        "end_load": [
+          4.286,
+          13.421,
+          15.212
+        ],
+        "os_cache_state": "warm/uncontrolled"
+      },
+      "fixture": {
+        "rows": 100000,
+        "cells": 1000003,
+        "formula_count": 100003,
+        "before_store_bytes": 73236480,
+        "after_store_bytes": 80986112,
+        "v9_growth_bytes": 7749632,
+        "v9_growth_pct": 10.58,
+        "seed_s": 5.323
+      },
+      "budgets": {
+        "open_budget_s": 5,
+        "open_within_budget": true,
+        "edit_ack_budget_ms": 100.0,
+        "edit1_within_budget": true,
+        "edit2_within_budget": true,
+        "service_rss_budget_mib": 256.0,
+        "max_service_rss_mib": 154.12,
+        "all_rss_within_budget": true
+      },
+      "chained_acceptance": {
+        "summary": {
+          "repeats": 3,
+          "open_verified_passes": 3,
+          "open_s_median": 3.341,
+          "warm_cached_viewport_ms_median": 35.0,
+          "edit1_ack_ms_median": 5.0,
+          "edit2_ack_ms_median": 2.0,
+          "first_visible_current_s_median": 0.3184,
+          "whole_chain_completion_s_median": 16.1448,
+          "service_peak_rss_mib_median": 107.95,
+          "service_peak_rss_mib_max": 123.64
+        },
+        "samples": [
+          {
+            "repeat": 1,
+            "start_load": [
+              9.119,
+              22.912,
+              18.307
+            ],
+            "open_s": 3.678,
+            "open_verified": true,
+            "warm_cached_viewport_ms": 43.0,
+            "edit1_ack_ms": 13.0,
+            "edit2_ack_ms": 4.0,
+            "first_visible_current_s": 0.6628,
+            "whole_chain_completion_s": 16.1448,
+            "expected_final_j": 4799795,
+            "service_lifetime_peak_rss_bytes": 113197056,
+            "service_lifetime_peak_rss_mib": 107.95
+          },
+          {
+            "repeat": 2,
+            "start_load": [
+              8.614,
+              21.924,
+              18.061
+            ],
+            "open_s": 2.714,
+            "open_verified": true,
+            "warm_cached_viewport_ms": 27.0,
+            "edit1_ack_ms": 5.0,
+            "edit2_ack_ms": 2.0,
+            "first_visible_current_s": 0.2655,
+            "whole_chain_completion_s": 12.8653,
+            "expected_final_j": 4799795,
+            "service_lifetime_peak_rss_bytes": 129646592,
+            "service_lifetime_peak_rss_mib": 123.64
+          },
+          {
+            "repeat": 3,
+            "start_load": [
+              6.747,
+              20.633,
+              17.687
+            ],
+            "open_s": 3.341,
+            "open_verified": true,
+            "warm_cached_viewport_ms": 35.0,
+            "edit1_ack_ms": 5.0,
+            "edit2_ack_ms": 2.0,
+            "first_visible_current_s": 0.3184,
+            "whole_chain_completion_s": 17.0941,
+            "expected_final_j": 4799795,
+            "service_lifetime_peak_rss_bytes": 112934912,
+            "service_lifetime_peak_rss_mib": 107.7
+          }
+        ]
+      },
+      "sigkill_recovery": {
+        "rows": 100000,
+        "results_surviving_kill": 102,
+        "last_row_already_done_before_reopen": false,
+        "reopen_s": 5.585,
+        "open_to_complete_s": 43.5893,
+        "last_row_value": 4799784,
+        "victim_peak_rss_bytes": null,
+        "recovery_peak_rss_bytes": 161611776,
+        "recovery_peak_rss_mib": 154.12
+      },
+      "direct_edit_closed": {
+        "rows": 100000,
+        "edited_row": 100000,
+        "reopen_s": 3.337,
+        "wait_affected_s": 0.84,
+        "unaffected_cells_verified_current": 20,
+        "expected_final_j": 4799825,
+        "service_lifetime_peak_rss_bytes": 100990976,
+        "service_lifetime_peak_rss_mib": 96.31
+      },
+      "structural_recalc": {
+        "rows": 100000,
+        "rows_insert_s": 11.082,
+        "recalc_completion_s": 16.328,
+        "expected_final_j": 4799775,
+        "service_lifetime_peak_rss_bytes": 102924288,
+        "service_lifetime_peak_rss_mib": 98.16
+      },
+      "expanding_prefix_sum": {
+        "rows": 2000,
+        "formula_count": 4003,
+        "file_bytes": 1941504,
+        "open_s": 0.125,
+        "edit_ack_ms": 32.0,
+        "first_visible_current_s": 0.0809,
+        "whole_column_completion_s": 12.308,
+        "service_lifetime_peak_rss_bytes": 74416128,
+        "service_lifetime_peak_rss_mib": 70.97
+      },
+      "overflow_above_cap": {
+        "formulas": 150000,
+        "stored_formula_limit": 140000,
+        "index_cap_reached": true,
+        "indexed_formulas": 140000,
+        "open_s": 0.434,
+        "initial_wait_s": 26.114,
+        "edit_ack_ms": 9.0,
+        "post_edit_wait_s": 26.048,
+        "service_lifetime_peak_rss_bytes": 119717888,
+        "service_lifetime_peak_rss_mib": 114.17
+      }
+    },
+    "retest/calculation_open_set": {
+      "recorded_at_utc": "2026-12-20T01:41:27.921699+00:00",
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "python": "3.13.18",
+      "sqlite": "3.53.1",
+      "workload": "Separate paths copied from one verified workbook. Cached reads only. OS cache uncontrolled.",
+      "metric": "Process lifetime maximum RSS in bytes. One new service per mode.",
+      "cells_per_book": 1000003,
+      "formulas_per_book": 100003,
+      "bytes_per_book": 80986112,
+      "readonly": {
+        "startup_peak_bytes": 70483968,
+        "samples": [
+          {
+            "workbooks": 1,
+            "open_ms": 3607.343,
+            "first_tail_ms": 26.132,
+            "peak_bytes": 73121792,
+            "after_shared_handle_peak_bytes": 73121792
+          },
+          {
+            "workbooks": 2,
+            "open_ms": 4096.862,
+            "first_tail_ms": 4.885,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          },
+          {
+            "workbooks": 3,
+            "open_ms": 2997.859,
+            "first_tail_ms": 1.369,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          },
+          {
+            "workbooks": 4,
+            "open_ms": 2992.702,
+            "first_tail_ms": 1.672,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          },
+          {
+            "workbooks": 5,
+            "open_ms": 3025.493,
+            "first_tail_ms": 1.457,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          },
+          {
+            "workbooks": 6,
+            "open_ms": 3824.262,
+            "first_tail_ms": 7.585,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          },
+          {
+            "workbooks": 7,
+            "open_ms": 3088.697,
+            "first_tail_ms": 1.003,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          },
+          {
+            "workbooks": 8,
+            "open_ms": 2563.794,
+            "first_tail_ms": 0.951,
+            "peak_bytes": 74121216,
+            "after_shared_handle_peak_bytes": 74121216
+          }
+        ],
+        "final_peak_bytes": 74121216
+      },
+      "writable": {
+        "startup_peak_bytes": 69877760,
+        "samples": [
+          {
+            "workbooks": 1,
+            "open_ms": 3072.314,
+            "first_tail_ms": 26.755,
+            "peak_bytes": 101859328,
+            "after_shared_handle_peak_bytes": 102629376
+          },
+          {
+            "workbooks": 2,
+            "open_ms": 3393.128,
+            "first_tail_ms": 1.586,
+            "peak_bytes": 105168896,
+            "after_shared_handle_peak_bytes": 105168896
+          },
+          {
+            "workbooks": 3,
+            "open_ms": 3114.201,
+            "first_tail_ms": 0.951,
+            "peak_bytes": 118112256,
+            "after_shared_handle_peak_bytes": 118112256
+          },
+          {
+            "workbooks": 4,
+            "open_ms": 3426.032,
+            "first_tail_ms": 1.85,
+            "peak_bytes": 120717312,
+            "after_shared_handle_peak_bytes": 120717312
+          },
+          {
+            "workbooks": 5,
+            "open_ms": 3271.753,
+            "first_tail_ms": 1.188,
+            "peak_bytes": 127729664,
+            "after_shared_handle_peak_bytes": 127778816
+          },
+          {
+            "workbooks": 6,
+            "open_ms": 5788.133,
+            "first_tail_ms": 2.838,
+            "peak_bytes": 130416640,
+            "after_shared_handle_peak_bytes": 130416640
+          },
+          {
+            "workbooks": 7,
+            "open_ms": 3141.894,
+            "first_tail_ms": 0.988,
+            "peak_bytes": 144408576,
+            "after_shared_handle_peak_bytes": 144424960
+          },
+          {
+            "workbooks": 8,
+            "open_ms": 2906.903,
+            "first_tail_ms": 1.091,
+            "peak_bytes": 170475520,
+            "after_shared_handle_peak_bytes": 170475520
+          }
+        ],
+        "final_peak_bytes": 172605440
+      }
+    },
+    "retest/cold-million": {
+      "recorded_at_utc": "2026-12-20T01:47:19.772007+00:00",
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "python": "3.13.18",
+      "sqlite": "3.53.1",
+      "workload": "Separate paths copied from one verified workbook. Cached reads only. Cold workbook pages via F_NOCACHE, fsync and mincore. Other caches uncontrolled.",
+      "metric": "Process lifetime maximum RSS in bytes. One new service per mode.",
+      "cells_per_book": 1000003,
+      "formulas_per_book": 100003,
+      "bytes_per_book": 80986112,
+      "readonly": {
+        "startup_peak_bytes": 54902784,
+        "samples": [
+          {
+            "workbooks": 1,
+            "open_ms": 2835.97,
+            "first_tail_ms": 20.653,
+            "peak_bytes": 63946752,
+            "after_shared_handle_peak_bytes": 63946752,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 2,
+            "open_ms": 2382.08,
+            "first_tail_ms": 0.933,
+            "peak_bytes": 69206016,
+            "after_shared_handle_peak_bytes": 69206016,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 3,
+            "open_ms": 2493.939,
+            "first_tail_ms": 0.943,
+            "peak_bytes": 74350592,
+            "after_shared_handle_peak_bytes": 74350592,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 4,
+            "open_ms": 2296.372,
+            "first_tail_ms": 0.96,
+            "peak_bytes": 79740928,
+            "after_shared_handle_peak_bytes": 79757312,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 5,
+            "open_ms": 2203.836,
+            "first_tail_ms": 1.009,
+            "peak_bytes": 85377024,
+            "after_shared_handle_peak_bytes": 85377024,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 6,
+            "open_ms": 2182.148,
+            "first_tail_ms": 0.96,
+            "peak_bytes": 90914816,
+            "after_shared_handle_peak_bytes": 90914816,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 7,
+            "open_ms": 2175.235,
+            "first_tail_ms": 1.045,
+            "peak_bytes": 96534528,
+            "after_shared_handle_peak_bytes": 96550912,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 8,
+            "open_ms": 2153.146,
+            "first_tail_ms": 0.906,
+            "peak_bytes": 102105088,
+            "after_shared_handle_peak_bytes": 102105088,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          }
+        ],
+        "final_peak_bytes": 102105088
+      },
+      "writable": {
+        "startup_peak_bytes": 54853632,
+        "samples": [
+          {
+            "workbooks": 1,
+            "open_ms": 2526.334,
+            "first_tail_ms": 19.189,
+            "peak_bytes": 88768512,
+            "after_shared_handle_peak_bytes": 88801280,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 2,
+            "open_ms": 2598.504,
+            "first_tail_ms": 0.916,
+            "peak_bytes": 113180672,
+            "after_shared_handle_peak_bytes": 113180672,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 3,
+            "open_ms": 2514.299,
+            "first_tail_ms": 0.913,
+            "peak_bytes": 139689984,
+            "after_shared_handle_peak_bytes": 139689984,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 4,
+            "open_ms": 2619.263,
+            "first_tail_ms": 0.951,
+            "peak_bytes": 165724160,
+            "after_shared_handle_peak_bytes": 165756928,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 5,
+            "open_ms": 2462.583,
+            "first_tail_ms": 0.888,
+            "peak_bytes": 192135168,
+            "after_shared_handle_peak_bytes": 192135168,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 6,
+            "open_ms": 2604.046,
+            "first_tail_ms": 0.882,
+            "peak_bytes": 218480640,
+            "after_shared_handle_peak_bytes": 218480640,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 7,
+            "open_ms": 2506.001,
+            "first_tail_ms": 0.951,
+            "peak_bytes": 244875264,
+            "after_shared_handle_peak_bytes": 244891648,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          },
+          {
+            "workbooks": 8,
+            "open_ms": 2468.995,
+            "first_tail_ms": 0.878,
+            "peak_bytes": 271171584,
+            "after_shared_handle_peak_bytes": 271187968,
+            "pages_checked": 4943,
+            "resident_before_open": 0
+          }
+        ],
+        "final_peak_bytes": 271187968
+      }
+    },
+    "retest/cold": {
+      "recorded_at_utc": "2026-12-20T01:38:47.043246+00:00",
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "python": "3.13.18",
+      "sqlite": "3.53.1",
+      "limitations": [
+        "Native validation may warm SQLite pages before the first viewport; opening plus first read is the end-to-end metric.",
+        "Peak RSS/working set is per owned service process; no worker processes are active in this fixture.",
+        "Dataset-specific memory evidence is not a bound on all workbook shapes or multiple open engines."
+      ],
+      "dataset": {
+        "sparse_cells": 100000,
+        "long_text_cells": 270000,
+        "database_bytes": 323158016,
+        "larger_than_service_memory_target": true
+      },
+      "fresh_process_start_open_first_read": {
+        "samples": 10,
+        "median_ms": 3987.396,
+        "p95_ms": 4411.114
+      },
+      "fresh_process_first_viewport_only": {
+        "samples": 10,
+        "median_ms": 52.095,
+        "p95_ms": 66.347
+      },
+      "viewport_scope": [
+        269969,
+        1,
+        270000,
+        16
+      ],
+      "warm_viewport": {
+        "samples": 10,
+        "median_ms": 2.74,
+        "p95_ms": 31.196
+      },
+      "service_peak_rss_bytes": 61128704,
+      "driver_peak_rss_bytes": 74530816,
+      "service_memory_target_bytes": 268435456,
+      "measured_service_within_target": true,
+      "os_cache_purge_before_every_fresh_sample": false,
+      "workbook_cache_preparation": {
+        "pages_per_copy": 19724,
+        "resident_before_open": 0,
+        "verified_copies": 10,
+        "method": "F_NOCACHE + fsync + mincore"
+      },
+      "cache_state": "cold workbook pages, other OS caches uncontrolled"
+    },
+    "retest/cache_rss_benchmark": {
+      "recorded_at_utc": "2026-12-20T01:37:04.511203+00:00",
+      "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+      "python": "3.13.18",
+      "sqlite": "3.53.1",
+      "limitations": [
+        "Native validation may warm SQLite pages before the first viewport; opening plus first read is the end-to-end metric.",
+        "Peak RSS/working set is per owned service process; no worker processes are active in this fixture.",
+        "Dataset-specific memory evidence is not a bound on all workbook shapes or multiple open engines."
+      ],
+      "dataset": {
+        "sparse_cells": 100000,
+        "long_text_cells": 270000,
+        "database_bytes": 323158016,
+        "larger_than_service_memory_target": true
+      },
+      "fresh_process_start_open_first_read": {
+        "samples": 10,
+        "median_ms": 2242.77,
+        "p95_ms": 2990.745
+      },
+      "fresh_process_first_viewport_only": {
+        "samples": 10,
+        "median_ms": 23.436,
+        "p95_ms": 56.578
+      },
+      "viewport_scope": [
+        269969,
+        1,
+        270000,
+        16
+      ],
+      "warm_viewport": {
+        "samples": 10,
+        "median_ms": 2.223,
+        "p95_ms": 29.792
+      },
+      "service_peak_rss_bytes": 76316672,
+      "driver_peak_rss_bytes": 69926912,
+      "service_memory_target_bytes": 268435456,
+      "measured_service_within_target": true,
+      "os_cache_purge_before_every_fresh_sample": false,
+      "cache_state": "uncontrolled OS caches"
+    }
+  }
+}
