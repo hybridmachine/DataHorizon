@@ -3331,8 +3331,12 @@ private:
     }
     // Chooses a list entry from the keyboard, as a person would.
     static void choose(QComboBox *combo,const QString &text) {
-        // Typed letters search the list; a pause first starts a new search.
-        QTest::qWait(QApplication::keyboardInputInterval()+50);combo->setFocus();QTest::keyClicks(combo,text);
+        // Search with the first word. Space in "Query column" or "Table
+        // column" opens the popup and can leave keyboard focus on its view.
+        QTest::qWait(QApplication::keyboardInputInterval()+50);
+        combo->setFocus();
+        QTest::keyClicks(combo,text.section(' ',0,0));
+        QVERIFY(!combo->view()->isVisible());
         QCOMPARE(combo->currentText(),text);
     }
     // True when the overlay's own painting is the highlight colour at point.
