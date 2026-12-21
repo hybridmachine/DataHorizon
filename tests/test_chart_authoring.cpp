@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "chartlayer.h"
 #include "chartpanel.h"
+#include "servicepaths.h"
 #include "chartspec.h"
 #include "formulaeditor.h"
 #include "mainwindow.h"
@@ -1686,7 +1687,7 @@ private slots:
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Future",2,4));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);const auto id=layer->overlays().first()->chartId();
         // Another program stores a newer specification version (direct SQLite access).
-        QProcess direct;direct.start(qEnvironmentVariable("DATAHORIZON_PYTHON","python3"),{"-c",
+        QProcess direct;direct.start(resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON")).python,{"-c",
             "import json,sqlite3,sys\n"
             "db=sqlite3.connect(sys.argv[1])\n"
             "for i,p in db.execute(\"SELECT id,payload FROM dh_objects WHERE namespace='chart'\").fetchall():\n"

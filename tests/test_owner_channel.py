@@ -65,6 +65,13 @@ class ApprovalStoreTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
 
 
+def _has_console():
+    """True when this process has a console that a child process group can share."""
+    import ctypes
+    processes=(ctypes.c_uint32*1)()
+    return ctypes.windll.kernel32.GetConsoleProcessList(processes,1)>0
+
+
 class OwnerChannelTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
@@ -147,7 +154,20 @@ class OwnerChannelTests(unittest.TestCase):
             self.assertIsNone(service.process.poll());book.code()
         with self.assertRaises(RuntimeError):service.approve(key_for(str(uuid.uuid4())))
 
+    def test_missing_owner_channel_stops_with_a_message_before_the_handshake(self):
+        # As when the process starts without descriptor 0: Python sets sys.stdin to None.
+        package=Path(sys.modules['datahorizon.client'].__file__).parent.parent
+        script=("import sys;sys.path.insert(0,sys.argv.pop(1));sys.stdin=None;"
+                "sys.argv=['service','--owner-channel'];from datahorizon.service import main;main()")
+        process=subprocess.run([sys.executable,'-I','-B','-c',script,str(package)],stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
+        self.assertEqual(process.returncode,2);self.assertEqual(process.stdout,'')
+        self.assertIn('owner channel on standard input is unavailable',process.stderr)
+        self.assertNotIn('Traceback',process.stderr)
+
     def test_interrupt_exits_cleanly_while_stdin_is_open_and_idle(self):
+        if os.name == 'nt' and not _has_console():
+            self.skipTest('Ctrl+Break needs a console shared with the service')
         command=[sys.executable,'-I','-B',str(Path(sys.modules['datahorizon.client'].__file__).with_name('launch.py')),'--owner-channel']
         # Windows cannot send SIGINT with Popen. Target only the service
         # process group with the console break handled by stop_on_signals.

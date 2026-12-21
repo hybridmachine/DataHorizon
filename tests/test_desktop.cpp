@@ -855,7 +855,7 @@ private slots:
             else if(phase==3 && dialog->objectName()=="relationshipViolationInspector"){phase=4;auto *orphans=dialog->findChild<QTableWidget *>("relationshipOrphans");QCOMPARE(orphans->rowCount(),1);orphans->setCurrentCell(0,0);auto *button=dialog->findChild<QPushButton *>("repairRelationshipKeys");QTimer::singleShot(0,button,&QPushButton::click);}
             else if(phase==4 && dialog->objectName()=="recordInputDialog"){phase=5;dialog->findChild<QCheckBox *>("recordNull_0")->setChecked(false);dialog->findChild<QLineEdit *>("recordInput_0")->setText("C001");dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();}
         });timer.start();window.findChild<QPushButton *>("tableRelationships")->click();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),5,10000);timer.stop();QCOMPARE(phase,2);
-        QProcess direct;direct.start(qEnvironmentVariable("DATAHORIZON_PYTHON","python3"),{"-c","import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute(\"INSERT INTO Orders(Customer) VALUES('missing')\"); db.commit(); db.close()",path});QVERIFY(direct.waitForFinished(10000));QCOMPARE(direct.exitCode(),0);
+        QProcess direct;direct.start(resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON")).python,{"-c","import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute(\"INSERT INTO Orders(Customer) VALUES('missing')\"); db.commit(); db.close()",path});QVERIFY(direct.waitForFinished(10000));QCOMPARE(direct.exitCode(),0);
         window.openBook(path,false,false,true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),6,10000);QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<QPushButton *>("addTableRecord")->isEnabled(),5000);
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QTreeWidget *>("relationalObjects")->topLevelItemCount()>=1 && window.findChild<QTreeWidget *>("relationalObjects")->topLevelItem(0)->childCount()==2,5000);
         phase=3;timer.start();window.findChild<QPushButton *>("relationshipViolations")->click();QTRY_COMPARE_WITH_TIMEOUT(opened.count(),7,10000);timer.stop();QCOMPARE(phase,5);
@@ -6969,7 +6969,10 @@ private slots:
         connect(&answer,&QTimer::timeout,&window,[&]{
             if(auto *review=visibleDialog(window,"spreadsheetImportReview")) {
                 answer.stop();
-                if(summary)*summary=review->findChild<QLabel *>("importReviewSummary")->text();
+                // A missing summary fails this import, not the whole process.
+                auto *label=review->findChild<QLabel *>("importReviewSummary");
+                if(!label){review->reject();return;}
+                if(summary)*summary=label->text();
                 auto *apply=review->findChild<QPushButton *>("importApply");
                 reviewed=apply && apply->isEnabled();
                 if(reviewed)apply->click();else review->reject();

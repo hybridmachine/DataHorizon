@@ -292,10 +292,10 @@ if(BUILD_TESTING)
     if(WIN32)
         # Qt's offscreen plugin has no Windows font database. Without a
         # font directory it measures labels using the placeholder glyphs.
+        # Tests resolve Python as the application does, so no override is set.
         file(TO_CMAKE_PATH "$ENV{SystemRoot}/Fonts" windows_fonts)
         get_property(native_tests DIRECTORY PROPERTY TESTS)
-        set_property(TEST ${native_tests} APPEND PROPERTY ENVIRONMENT
-            "QT_QPA_FONTDIR=${windows_fonts}" "DATAHORIZON_PYTHON=${DATAHORIZON_PYTHON_EXECUTABLE}")
+        set_property(TEST ${native_tests} APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=${windows_fonts}")
     endif()
     add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
     # Allow the same 25 minutes as the minimum Python job on hosted macOS.

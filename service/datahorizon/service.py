@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import copy
+import errno
 import hashlib
 import hmac
 from http.client import LineTooLong
@@ -2388,6 +2389,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 
 def _owner_stream():
+    # sys.stdin is None when the process started without descriptor 0. The
+    # descriptor may since belong to another file, such as the service socket.
+    if sys.stdin is None:
+        raise OSError(errno.EBADF, "standard input is not open")
     fd = sys.stdin.fileno()
     if os.name != "nt":
         return open(fd, "rb", buffering=0, closefd=False)
@@ -2469,7 +2474,16 @@ def main():
     args = parser.parse_args()
     server = Service(args.port, handler=args.handler.resolve() if args.handler else None,approved_code=args.approve_code,owner_channel=args.owner_channel)
     if args.owner_channel:
-        threading.Thread(target=read_owner_channel,args=(_owner_stream(),server.approved_code),daemon=True).start()
+        # Set up before the handshake so no child inherits the approval pipe.
+        # Without the channel the parent could never approve code: stop here.
+        try:
+            owner = _owner_stream()
+        except OSError as error:
+            server.server_close()
+            print(f"DataHorizon service: the owner channel on standard input is unavailable ({error}).",
+                  file=sys.stderr, flush=True)
+            sys.exit(2)
+        threading.Thread(target=read_owner_channel,args=(owner,server.approved_code),daemon=True).start()
     # Only the launching parent receives this credential through its private pipe.
     print(encoded({"url": f"http://127.0.0.1:{server.server_port}", "token": server.token, "api_version": 1}), flush=True)
     try:
