@@ -88,7 +88,9 @@ void ChartSourceField::checkAbandoned() {
         // Refresh temporarily disables the panel and moves focus away.
         // Keep the unfinished choice until the panel can restore focus.
         if(!m_kindChanged || !isEnabled() || m_picking || QApplication::activePopupWidget())return;
-        auto *focus=QApplication::focusWidget();
+        // ChartPanel restores focus in its own window. While that window is
+        // inactive, the application focus belongs to a different window.
+        auto *focus=window()->focusWidget();
         if(focus && isAncestorOf(focus))return;
         m_kindChanged=false;
         emit abandoned();

@@ -178,6 +178,22 @@ class ChartJobTests(unittest.TestCase):
         self.assertEqual((code(caught), caught.exception.status), ("STALE_STATE", 409))
         self.assertEqual(self.book.chart_jobs().jobs.entries, {})
 
+    def test_close_cancels_render_waiting_for_workbook_lock(self):
+        # The last handle closes its jobs while holding the workbook lock.
+        # A render queued behind that lock must exit before it is released.
+        jobs = self.book.chart_jobs().jobs
+        with self.book.lock, patch.object(jobs, "CLOSE_WAIT", 1):
+            job = self.start("render")
+            entry = jobs.entries[job["job_id"]]
+            deadline = time.monotonic() + 5
+            while entry["phase"] == "Queued":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+            self.assertEqual(entry["phase"], "Waiting for calculation")
+            jobs.close()
+            self.assertFalse(entry["worker"].is_alive())
+            self.assertEqual(entry["status"], "cancelled")
+
     def test_cancel_and_release(self):
         entered, resume, read = threading.Event(), threading.Event(), Workbook.read
 

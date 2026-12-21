@@ -81,6 +81,23 @@ def _check_cancel(cancel_event):
         raise EngineError("CANCELLED", "Operation cancelled", 409)
 
 
+@contextmanager
+def _consumer_lock(book, cancel_event):
+    # Closing the last handle cancels and joins jobs under this same lock.
+    # A waiting consumer must be able to exit without acquiring it first.
+    if cancel_event is None:
+        with book.lock:
+            yield
+        return
+    while not book.lock.acquire(timeout=0.05):
+        _check_cancel(cancel_event)
+    try:
+        _check_cancel(cancel_event)
+        yield
+    finally:
+        book.lock.release()
+
+
 class StoredValueReader:
     """Calculator-compatible reader serving verified stored and session results inside a pinned snapshot."""
 
@@ -312,7 +329,7 @@ def _wait_off_lock(
     _check_cancel(cancel_event)
     if book.worker is None:
         return
-    with book.lock:
+    with _consumer_lock(book, cancel_event):
         book.refresh(deadline=max(deadline, time.monotonic() + 2))
         if expected_state is not None and book.state() != expected_state:
             raise EngineError("STALE_STATE", stale_message or "Workbook changed; refresh and try again", 409)
@@ -327,7 +344,7 @@ def _wait_off_lock(
 
     def _is_ready():
         nonlocal stale_moved
-        with book.lock:
+        with _consumer_lock(book, cancel_event):
             book.refresh(deadline=max(deadline, time.monotonic() + 2))
             if expected_state is not None and book.state() != expected_state:
                 stale_moved = True
@@ -372,7 +389,7 @@ def wait_and_pin(
         _check_cancel(cancel_event)
 
         retry = False
-        with book.lock:
+        with _consumer_lock(book, cancel_event):
             book.refresh(deadline=max(deadline, time.monotonic() + 2))
             if expected_state is not None and book.state() != expected_state:
                 raise EngineError("STALE_STATE", stale_message or "Workbook changed; refresh and try again", 409)
@@ -441,7 +458,7 @@ def wait_before_readonly_snapshot(
         _check_cancel(cancel_event)
 
         retry = False
-        with book.lock:
+        with _consumer_lock(book, cancel_event):
             book.refresh(deadline=max(deadline, time.monotonic() + 2))
             if expected_state is not None and book.state() != expected_state:
                 raise EngineError("STALE_STATE", stale_message or "Workbook changed; refresh and try again", 409)

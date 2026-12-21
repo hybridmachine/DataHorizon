@@ -2203,6 +2203,23 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(kind->currentText(),QString("Range"),5000);QCOMPARE(rangeOf(window,"series1Values")->text(),QString("B2:B4"));
         QVERIFY(rangeOf(window,"series1Values")->isVisible());QCOMPARE(requested.count(),0);
     }
+    void aKindRestoredDuringALockSurvivesAnInactiveWindow() {
+        CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Inactive",2,4));activate(window);
+        QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
+        QVERIFY(openPanel(window,layer,layer->overlays().first()->chartId()));
+        auto *kind=kindOf(window,"series1Values");
+        kind->setFocus();QTest::keyClick(kind,Qt::Key_Down);
+        QCOMPARE(kind->currentText(),QString("Table column"));
+        panelOf(window)->setLocked(true);
+        QWidget other;other.show();other.activateWindow();QVERIFY(QTest::qWaitForWindowActive(&other));
+        panelOf(window)->setLocked(false);
+        // The panel restored its window's focus, but this window is not active.
+        QCOMPARE(window.focusWidget(),static_cast<QWidget *>(kind));
+        QVERIFY(QApplication::focusWidget()!=kind);
+        QTest::qWait(50);
+        QCOMPARE(kind->currentText(),QString("Table column"));
+        activate(window);QTRY_VERIFY(kind->hasFocus());
+    }
     void aKindLeftIncompleteDuringALockEndsWhenFocusDoesNotReturn() {
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Waiting kind",2,4));activate(window);
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);const auto id=layer->overlays().first()->chartId();QVERIFY(openPanel(window,layer,id));
@@ -2970,7 +2987,7 @@ private slots:
         QVERIFY(!review.contains("_error"));auto save=review["source_request"].toObject();save["action"]="query_save";save["review_digest"]=review["review_digest"];
         QVERIFY(applied(window,opened,save));
         if(auto *back=window.findChild<QPushButton *>("returnToSheets");back && back->isVisible())back->click();
-        QVERIFY(addChart(window,opened,"Lazy",2,4));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
+        QVERIFY(addChart(window,opened,"Lazy",2,4));activate(window);QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
         const auto id=layer->overlays().first()->chartId();QVERIFY(openPanel(window,layer,id));
         auto *query=window.findChild<QComboBox *>("series1ValuesQuery"),*column=window.findChild<QComboBox *>("series1ValuesQueryColumn");
         QTRY_COMPARE_WITH_TIMEOUT(query->count(),2,10000);
@@ -2981,6 +2998,7 @@ private slots:
         // while that read is answered does not read it again.
         proxy.holdQueryReads=true;
         choose(kindOf(window,"series1Values"),"Query column");choose(query,"Doubled");
+        QTRY_VERIFY_WITH_TIMEOUT(query->hasFocus(),5000);
         QTRY_COMPARE_WITH_TIMEOUT(proxy.queryReads,1,10000);
         window.findChild<QAction *>("refreshStoredDataAction")->trigger();QVERIFY(idle(window));QTest::qWait(300);QCOMPARE(proxy.queryReads,1);
         QCOMPARE(kindOf(window,"series1Values")->currentText(),QString("Query column"));
