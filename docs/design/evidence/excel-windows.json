@@ -1,0 +1,298 @@
+{
+  "excel_build": "16.0.20625.20232 (Excel 16.0, build 20625)",
+  "saved_on": "2026-12-20",
+  "redistribution_terms": "Local testing only. Excel resaves have not been cleared for redistribution.",
+  "seed_sha256": "fedc1340ec33d2c365983682310ee4ccf9d1c0dce5b683ca7a7cfe01fc0f8f46",
+  "service_revision": "1304ccfed19ed29219de33fa2be3ce799f85b646",
+  "host": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.10",
+    "sqlite": "3.50.4"
+  },
+  "method": "Excel desktop automation, full rebuild and Save As XLSX. Alerts suppressed. Manual acceptance tracked separately.",
+  "handoff": {
+    "workbooks": 4,
+    "total_formulas": 15,
+    "matched": 15,
+    "mismatched": 0,
+    "unevaluable_skipped": 0,
+    "volatile_skipped": 0,
+    "missing_cache": 0,
+    "fixture": "tests/qualify_excel_interchange.py with chart at A5 and G:H set to 128 px",
+    "observations": {
+      "source": {
+        "excel_sha256": "42aeb58461bf0fb57aceefdd83322074cbb473727a1ff7eaca187de5566b75c0",
+        "open": [
+          2,
+          5,
+          5,
+          4,
+          6,
+          2,
+          3,
+          29
+        ],
+        "reopen": [
+          2,
+          5,
+          5,
+          4,
+          6,
+          2,
+          3,
+          29
+        ]
+      },
+      "formulas": {
+        "excel_sha256": "18f5c2ae013cdacd3855d1eb9ce1045398c3b8fdf81e9b4ce0ea922b4ae81df9",
+        "open": [
+          4,
+          7,
+          7,
+          8,
+          6,
+          4,
+          5,
+          29
+        ],
+        "edit": [
+          7,
+          10,
+          10,
+          14,
+          6,
+          7,
+          8,
+          29
+        ],
+        "reopen": [
+          7,
+          10,
+          10,
+          14,
+          6,
+          7,
+          8,
+          29
+        ]
+      },
+      "mixed": {
+        "excel_sha256": "b51fb0ad5f908cb0cf639ab50542e68f5091b7a0b9c1aaca98e228bf73bab493",
+        "open": [
+          4,
+          7,
+          7,
+          8,
+          6,
+          4,
+          5,
+          29
+        ],
+        "edit": [
+          7,
+          10,
+          10,
+          14,
+          6,
+          7,
+          8,
+          29
+        ],
+        "reopen": [
+          7,
+          10,
+          10,
+          14,
+          6,
+          7,
+          8,
+          29
+        ]
+      },
+      "values": {
+        "excel_sha256": "797cf93125e3f976a7117c131a0075dd63c33942674aae01e0fcf485848883a8",
+        "open": [
+          4,
+          5,
+          5,
+          4,
+          6,
+          2,
+          3,
+          29
+        ],
+        "edit": [
+          7,
+          5,
+          5,
+          4,
+          6,
+          2,
+          3,
+          29
+        ],
+        "reopen": [
+          7,
+          5,
+          5,
+          4,
+          6,
+          2,
+          3,
+          29
+        ]
+      }
+    },
+    "columns": [
+      "B2",
+      "D2",
+      "E2",
+      "F2",
+      "F3",
+      "J2",
+      "J3",
+      "K2"
+    ],
+    "feature_checks": "At all 11 readings Excel returned the expected date display, hyperlink, comment text, bold flags, validation settings and chart series. The I2 thread did not survive the first Excel save.",
+    "ui": "Separate read-only opens of the four DataHorizon exports and four Excel saves showed the expected values and charts without an observed repair prompt. Direct entry of 11 triggered validation on the seed and all four Excel saves. Cancel restored 2 or 7. Pasting 11 on the seed bypassed the alert.",
+    "strict_verification": {
+      "exit_code": 1,
+      "threaded_comment_missing": [
+        "formulas export",
+        "mixed export",
+        "values export",
+        "Excel source",
+        "Excel formulas",
+        "Excel mixed",
+        "Excel values"
+      ],
+      "manual_checks_failed_for_same_loss": [
+        "source",
+        "formulas",
+        "mixed",
+        "values"
+      ]
+    }
+  },
+  "comparison": {
+    "workbooks": 13,
+    "total_formulas": 59,
+    "matched": 57,
+    "mismatched": 0,
+    "unevaluable_skipped": 0,
+    "volatile_skipped": 2,
+    "missing_cache": 0,
+    "source": "tests/qualify_calc_saves.py seed_bytes for all 15 SEEDS",
+    "files": {
+      "calendar.xlsx": {
+        "seed_sha256": "15d89cebd3dc34f6a22dfdb28e1233fa52dc6fdd69f5a65327765123536a97b5",
+        "excel_sha256": "022cda803abdda530c1b8dd4d3f4d13da4ae334582f82091709affbf3c8c8838",
+        "matched": 3
+      },
+      "conditional-formatting.xlsx": {
+        "seed_sha256": "7fe05268bda43f097611fc6bfde42ef30cb86c57f046236b8f0d4ce8bcdddaec",
+        "excel_sha256": "f4f3981be96a43208aa8730cf1face96b982a01443ba903a26b4fd2bb7ea5874",
+        "matched": 0
+      },
+      "data-validation.xlsx": {
+        "seed_sha256": "26056c3e1cfc286fb86baca2ff48100a7895ee4fb87eba281ae5244199dedaa7",
+        "excel_sha256": "9872337fc9e6a83180253a7e0dffbffaa734e14f85cf32daa3ba601eca6e7616",
+        "matched": 0
+      },
+      "defined-names.xlsx": {
+        "seed_sha256": "30e668b5b4511842738545efed8870085e2464be84849d5c6d1ae2c603c02793",
+        "excel_sha256": "0b5f6d4d2c23ea7f67b0ea4b8454a9da262e8c87ded077e4e505ee6db6e428fe",
+        "matched": 2
+      },
+      "excel-table.xlsx": {
+        "seed_sha256": "d4a50a0508e8a2f388955af19a0e8594d5894c1e36333a1c36480decdd4430b1",
+        "open_error": "Unable to get the Open property of the Workbooks class"
+      },
+      "hyperlink-comment.xlsx": {
+        "seed_sha256": "8be84377fb1416cdf7dbe7f45d164f0cbc0df9f8835f8d82c38a0a9f15d652e9",
+        "excel_sha256": "06e5709774a48091c45578495004c14f229184d0e07e4f4e0e868799b81b494f",
+        "matched": 0
+      },
+      "information.xlsx": {
+        "seed_sha256": "d9c5cf4f59b9d05d7a8f99f2b4102a60785a432df9951fcb3692804cb6600dbb",
+        "excel_sha256": "b2331afaf60d788c4dbf5e13f207010e89c9601da9d7e845625b87de7693c573",
+        "matched": 13,
+        "B13": {
+          "formula": "_xlfn.ISOMITTED(A5)",
+          "type": "b",
+          "value": "0"
+        }
+      },
+      "lookup-criteria.xlsx": {
+        "seed_sha256": "1b2a3650993797c39ec8dce49f70765bb6e1a5d082e792dee2cd6c4e122615f8",
+        "excel_sha256": "7eb45108a3dd41770551a374bd919c027b760fe8c1bdb5e99608865c13b3fcf4",
+        "matched": 9,
+        "skipped": [
+          {
+            "sheet": "Lookup",
+            "cell": "G10",
+            "reason": "formula.volatile",
+            "source": "=OFFSET(A1,1,1)"
+          },
+          {
+            "sheet": "Lookup",
+            "cell": "G11",
+            "reason": "formula.volatile",
+            "source": "=INDIRECT(\"B2\")"
+          }
+        ]
+      },
+      "math-dates.xlsx": {
+        "seed_sha256": "ba1e3c541d3564ee29978668f82faef428a4691e8e0d41f14c406a8940a119e4",
+        "excel_sha256": "7df0dfb6c1faf74e9fd234ee707863d6dd2e9bb9dc0f64354c82e8cea7f5d6ad",
+        "matched": 11
+      },
+      "matrix.xlsx": {
+        "seed_sha256": "22cb15849d87c0547908bae10cc2ab0b0e1a17b7c049586e41494d5b11a8d4b4",
+        "excel_sha256": "261933b4d676af46a6c46404955c02451113d13ee038521e328139a84bc984cc",
+        "matched": 1
+      },
+      "merged-cells.xlsx": {
+        "seed_sha256": "6f6035459080e091facfbfc05b32fbe5c5f59e9b07c2c46e81ed90147661cd59",
+        "excel_sha256": "0cab6376af6be36784cca2a68d0e375a6801fef80260a8aebc31288193d88d63",
+        "matched": 1
+      },
+      "number-formats.xlsx": {
+        "seed_sha256": "2e434c458f6a021ac2e87dd63c2178cd4fcdeb73a9ab6dfe3205d0e3c186a87f",
+        "excel_sha256": "5ad83d1aa18d2f131ab4f4ace0fc1c6e24bd169805d5cc9e117ab9cd061487eb",
+        "matched": 0
+      },
+      "rounding.xlsx": {
+        "seed_sha256": "21c06f2834db1a877fa98a8aeb0d4f4f175af606b049190b80714d98751af4e6",
+        "excel_sha256": "be634ec18a1b9c025e8dca003c4060190bafa1079d7a7bfdbce3b775fbe6703c",
+        "matched": 14
+      },
+      "shared-formulas.xlsx": {
+        "seed_sha256": "b433aaa4c638d6375dc37f0256b38a25ef2d5885675721853ff2a4f350e48d88",
+        "excel_sha256": "54ebcd5e8a6ae96c66bf92f31af3b4cc962b13a1298e2bce1529187e5c7b88e3",
+        "matched": 3
+      },
+      "theme-colours.xlsx": {
+        "seed_sha256": "f84f3dbf56b16a485ebc211d19b399bc71555a94dc1774dbd00d5d7531786e3f",
+        "open_error": "Unable to get the Open property of the Workbooks class"
+      }
+    }
+  },
+  "diagnostic_copies": {
+    "workbooks": 2,
+    "total_formulas": 1,
+    "matched": 1,
+    "mismatched": 0,
+    "unevaluable_skipped": 0,
+    "volatile_skipped": 0,
+    "missing_cache": 0,
+    "excel-table.xlsx": {
+      "seed_sha256": "ce03ace2e3a9a6682633e6424175218fb57e991bff615dbe9b6fa2b8644feae6",
+      "excel_sha256": "cafc3208a0e62b2eafd9b52cfca288e57244f0921f55b2c22989a7ece324d058"
+    },
+    "theme-colours.xlsx": {
+      "seed_sha256": "c793fcdb14df1f87fcdc14eec0f9dae1087c9c1649e2d4e2ddce857b20d6802e",
+      "excel_sha256": "9a9f90ddc32ff672c5a01356aaa08d9160f8f8a7ea9ff44614c3ac37522cf387"
+    }
+  }
+}

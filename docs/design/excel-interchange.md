@@ -1,9 +1,60 @@
 # Excel acceptance on Windows
 
+## December 20, 2026 local comparison
+
+On Windows 11 build 26300, Microsoft Excel 16.0.20625.20232 recalculated
+the synthetic workbooks and saved new XLSX copies. The [local measurements](evidence/excel-windows.json)
+record the build, service revision, file hashes, readings and exclusions.
+The [compatibility matrix](compatibility-matrix.md) distinguishes this run
+from the committed corpus.
+
+| Test | Result |
+| --- | --- |
+| Managed handoff below | All 15 formula anchors in four Excel saves matched fresh DataHorizon calculations. The values-only save contained no formulas. |
+| Live edit and reopen | For formulas and mixed, changing B2 from 4 to 7 in Excel changed both sums from 7 to 10, F2 from 8 to 14 and J2:J3 from 4,5 to 7,8. Values mode retained the source results. All three charts changed from 4,3 to 7,3. The results survived reopening. |
+| Same 15 generated inputs as [stable Calc](calc-stable-interchange.md) | Excel opened 13. Of 59 formula positions, 57 matched, with OFFSET and INDIRECT skipped as volatile. Excel saved FALSE for Info!B13, matching DataHorizon where Calc saved #NAME?. |
+
+The original seed's chart covered A1 and Excel displayed hashes for G2.
+The revised seed moves the chart to A5 and widens G:H. The table, date,
+link label, results and chart were visible in Excel. On the seed and all
+four Excel saves, typing 11 into B2 triggered a validation alert and
+Cancel restored 2 or 7. Pasting 11 on the seed did not trigger that
+alert. The managed import reported date serial conversion, comment rich
+text approximation and conversion of the chart gap width.
+
+**Threaded comments now survive an Excel save.** In the first run Excel
+converted I2 to a plain note before the managed import. The verifier checks
+for a live thread separately from “Check quantity.” in the fallback text.
+The [follow-up measurements](evidence/excel-windows-followup.json) compare
+four variants of the same seed. Only the two with `tc={root GUID}` as the
+fallback author survived as threads. Adding `xr:uid` and `shapeId` alone
+did not help. The exporter now writes that marker per thread and keeps the
+display name in the person record. Ordinary notes retain their author.
+
+With the fix, I2 survived Excel's first save and all three managed exports
+and Excel resaves. All 15 formula anchors matched again. A second workbook
+had two threads by the same author and one reply. Excel's `CommentThreaded`
+API returned both threads and the reply before and after saving in each
+mode. The saved XML preserved their authors, text and reply linkage.
+
+The broader comparison used `seed_bytes` from [qualify_calc_saves.py](../../tests/qualify_calc_saves.py).
+Excel's ordinary automation open failed for the hand-built `excel-table.xlsx`
+and `theme-colours.xlsx`. Both opened on a separate diagnostic pass. In
+the table copy, D1 and D2 moved out of the fourth XML row into rows 1
+and 2. Excel and DataHorizon then agreed on 12 for `SUM(Sales[Amount])`.
+In the theme copy, the fixture's color scheme was placed inside a complete
+theme from the Excel-saved source. It contains no formulas. These copies
+remain separate from the baseline and the committed fixtures.
+
 [Issue #209](https://github.com/hybridmachine/DataHorizon/issues/209) remains
-open. No Microsoft Excel build, Excel-saved fixture or independent Excel
-result has been verified here. The [compatibility matrix](compatibility-matrix.md)
-separates local controls from vendor evidence.
+open. The automated saves used full calculation rebuilds with alerts
+suppressed. Separate read-only UI passes on the initial run opened the seed,
+three exports and four Excel saves without an observed repair prompt. The
+follow-up was automated and leaves the four manual inspections open. Excel files
+remain local pending redistribution review.
+The committed corpus scorecards still exclude them.
+
+## Procedure
 
 The [handoff script](../../tests/qualify_excel_interchange.py) creates one
 small synthetic workbook through the managed SDK. The source is the

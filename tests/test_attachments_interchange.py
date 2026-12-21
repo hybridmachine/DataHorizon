@@ -419,6 +419,35 @@ class XlsxAttachmentsInterchangeTests(unittest.TestCase):
             self.assertEqual([el.get("ref") for el in tc], ["A1", "A1"])
             self.assertEqual(tc[0].get("done"), "1")
             self.assertEqual(tc[1].get("parentId"), tc[0].get("id"))
+            legacy = ET.fromstring(zf.read("xl/comments1.xml"))
+            authors = [el.text for el in legacy.find("{*}authors")]
+            by_ref = {note.get("ref"): authors[int(note.get("authorId"))]
+                      for note in legacy.find("{*}commentList")}
+            self.assertEqual(by_ref["A1"], "tc=" + tc[0].get("id"))
+            self.assertEqual(by_ref["B1"], "Carol")
+
+    def test_legacy_fallback_without_thread_part_does_not_import_link_as_author(self):
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            with closing(Workbook(tmp / "threads.dhwb", create=True)) as wb:
+                _op(wb, "comment_add", sheet="Sheet1", row=1, col=1, text="Check quantity.", author="Fixture")
+                _op(wb, "comment_add", sheet="Sheet1", row=1, col=1, text="Confirmed.", author="Responder", reply=True)
+                exported = base64.b64decode(xlsx_export(wb.read_workbook(), {"mode": "formulas", "scope": "workbook"})["file_base64"])
+            # A reader that drops the threaded part keeps only Excel's fallback note.
+            stripped = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(exported)) as src, zipfile.ZipFile(stripped, "w") as dst:
+                self.assertTrue(any(name.startswith("xl/threadedComments/") for name in src.namelist()))
+                for name in src.namelist():
+                    if not name.startswith("xl/threadedComments/"):
+                        dst.writestr(name, src.read(name))
+            preview = xlsx_preview({"file_base64": b64(stripped.getvalue()), "scope": "workbook"})
+            with closing(Workbook(tmp / "reimported.dhwb", create=True)) as wb2:
+                _apply_preview_workbook(wb2, preview)
+                notes = [payload for (row, col, kind), payload in _list_atts(wb2, "Sheet1").items()
+                         if (row, col, kind) == (1, 1, "comment")]
+            self.assertEqual(len(notes), 1)
+            self.assertEqual([entry["author"] for entry in notes[0]["entries"]], [""])
+            self.assertIn("Comment: (Fixture) Check quantity.", notes[0]["entries"][0]["text"])
 
     def test_xlsx_bounded_and_streaming_roundtrip_and_xml_verification(self):
         raw = self._build_rich_xlsx()

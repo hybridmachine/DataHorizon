@@ -85,12 +85,20 @@ void ChartSourceField::checkAbandoned() {
     // Decided once focus has landed: a move within the field keeps the
     // change, and so does a pick, which takes focus to the grid.
     QTimer::singleShot(0,this,[this]{
-        if(!m_kindChanged || m_picking || QApplication::activePopupWidget())return;
-        auto *focus=QApplication::focusWidget();
+        // Refresh temporarily disables the panel and moves focus away.
+        // Keep the unfinished choice until the panel can restore focus.
+        if(!m_kindChanged || !isEnabled() || m_picking || QApplication::activePopupWidget())return;
+        // ChartPanel restores focus in its own window. While that window is
+        // inactive, the application focus belongs to a different window.
+        auto *focus=window()->focusWidget();
         if(focus && isAncestorOf(focus))return;
         m_kindChanged=false;
         emit abandoned();
     });
+}
+
+void ChartSourceField::recheckAbandoned() {
+    if(m_kindChanged)checkAbandoned();
 }
 
 void ChartSourceField::setPicking(bool picking,bool restore) {

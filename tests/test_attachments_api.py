@@ -181,10 +181,8 @@ class AttachmentsOpenAPITests(unittest.TestCase):
         schemas = spec["components"]["schemas"]
         mapping = schemas["OperationRequest"]["discriminator"]["mapping"]
 
-        with tempfile.TemporaryDirectory() as temp:
-            book = Workbook(Path(temp) / "examples.dhwb", create=True)
-            self.addCleanup(book.close)
-
+        with (tempfile.TemporaryDirectory() as temp,
+              closing(Workbook(Path(temp) / "examples.dhwb", create=True)) as book):
             comment_entry_id = None
             order = (
                 "hyperlink_set",

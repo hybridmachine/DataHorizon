@@ -423,6 +423,8 @@ void ChartPanel::resume() {
         if(!now || now==m_focusAfterLock)m_focus->setFocus(Qt::OtherFocusReason);
     }
     forgetFocus();
+    // A kind change kept through the wait ends if focus did not come back.
+    for(auto *field:findChildren<ChartSourceField *>())field->recheckAbandoned();
     if(m_deferred.isEmpty())return;
     const auto field=std::exchange(m_deferred,{});
     if(m_deferredChart==chartId())apply(field);else loadField(field);

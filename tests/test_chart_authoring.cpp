@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "chartlayer.h"
 #include "chartpanel.h"
+#include "servicepaths.h"
 #include "chartspec.h"
 #include "formulaeditor.h"
 #include "mainwindow.h"
@@ -1686,7 +1687,7 @@ private slots:
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Future",2,4));
         QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);const auto id=layer->overlays().first()->chartId();
         // Another program stores a newer specification version (direct SQLite access).
-        QProcess direct;direct.start(qEnvironmentVariable("DATAHORIZON_PYTHON","python3"),{"-c",
+        QProcess direct;direct.start(resolveServicePaths(QCoreApplication::applicationDirPath(),qEnvironmentVariable("DATAHORIZON_PYTHON")).python,{"-c",
             "import json,sqlite3,sys\n"
             "db=sqlite3.connect(sys.argv[1])\n"
             "for i,p in db.execute(\"SELECT id,payload FROM dh_objects WHERE namespace='chart'\").fetchall():\n"
@@ -2201,6 +2202,38 @@ private slots:
         rangeOf(window,"categoriesSource")->setFocus();
         QTRY_COMPARE_WITH_TIMEOUT(kind->currentText(),QString("Range"),5000);QCOMPARE(rangeOf(window,"series1Values")->text(),QString("B2:B4"));
         QVERIFY(rangeOf(window,"series1Values")->isVisible());QCOMPARE(requested.count(),0);
+    }
+    void aKindRestoredDuringALockSurvivesAnInactiveWindow() {
+        CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Inactive",2,4));activate(window);
+        QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
+        QVERIFY(openPanel(window,layer,layer->overlays().first()->chartId()));
+        auto *kind=kindOf(window,"series1Values");
+        kind->setFocus();QTest::keyClick(kind,Qt::Key_Down);
+        QCOMPARE(kind->currentText(),QString("Table column"));
+        panelOf(window)->setLocked(true);
+        QWidget other;other.show();other.activateWindow();QVERIFY(QTest::qWaitForWindowActive(&other));
+        panelOf(window)->setLocked(false);
+        // The panel restored its window's focus, but this window is not active.
+        QCOMPARE(window.focusWidget(),static_cast<QWidget *>(kind));
+        QVERIFY(QApplication::focusWidget()!=kind);
+        QTest::qWait(50);
+        QCOMPARE(kind->currentText(),QString("Table column"));
+        activate(window);QTRY_VERIFY(kind->hasFocus());
+    }
+    void aKindLeftIncompleteDuringALockEndsWhenFocusDoesNotReturn() {
+        CHART_WINDOW;QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Waiting kind",2,4));activate(window);
+        QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);const auto id=layer->overlays().first()->chartId();QVERIFY(openPanel(window,layer,id));
+        QSignalSpy requested(panelOf(window),&ChartPanel::changeRequested);
+        auto *kind=kindOf(window,"series1Values");
+        kind->setFocus();QTest::keyClick(kind,Qt::Key_Down);QCOMPARE(kind->currentText(),QString("Table column"));
+        // A lock moves focus away but keeps the unfinished choice.
+        panelOf(window)->setLocked(true);QTest::qWait(50);QCOMPARE(kind->currentText(),QString("Table column"));
+        // The person moves on during the wait, so focus is not restored.
+        // A modifier press keeps the chart selected, unlike a click on a cell.
+        grid->setFocus();QTest::keyClick(grid,Qt::Key_Shift);QTest::qWait(50);
+        panelOf(window)->setLocked(false);
+        QTRY_COMPARE_WITH_TIMEOUT(kind->currentText(),QString("Range"),5000);QCOMPARE(rangeOf(window,"series1Values")->text(),QString("B2:B4"));
+        QCOMPARE(requested.count(),0);
     }
     void removeAndMoveAreHeldWhileASourceIsBroken() {
         CHART_WINDOW;QVERIFY(fillChartData(window,opened));
@@ -2954,7 +2987,7 @@ private slots:
         QVERIFY(!review.contains("_error"));auto save=review["source_request"].toObject();save["action"]="query_save";save["review_digest"]=review["review_digest"];
         QVERIFY(applied(window,opened,save));
         if(auto *back=window.findChild<QPushButton *>("returnToSheets");back && back->isVisible())back->click();
-        QVERIFY(addChart(window,opened,"Lazy",2,4));QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
+        QVERIFY(addChart(window,opened,"Lazy",2,4));activate(window);QTRY_COMPARE_WITH_TIMEOUT(layer->overlays().size(),1,5000);
         const auto id=layer->overlays().first()->chartId();QVERIFY(openPanel(window,layer,id));
         auto *query=window.findChild<QComboBox *>("series1ValuesQuery"),*column=window.findChild<QComboBox *>("series1ValuesQueryColumn");
         QTRY_COMPARE_WITH_TIMEOUT(query->count(),2,10000);
@@ -2965,16 +2998,27 @@ private slots:
         // while that read is answered does not read it again.
         proxy.holdQueryReads=true;
         choose(kindOf(window,"series1Values"),"Query column");choose(query,"Doubled");
+        QTRY_VERIFY_WITH_TIMEOUT(query->hasFocus(),5000);
         QTRY_COMPARE_WITH_TIMEOUT(proxy.queryReads,1,10000);
         window.findChild<QAction *>("refreshStoredDataAction")->trigger();QVERIFY(idle(window));QTest::qWait(300);QCOMPARE(proxy.queryReads,1);
+        QCOMPARE(kindOf(window,"series1Values")->currentText(),QString("Query column"));
+        QVERIFY(query->isVisible());QCOMPARE(query->currentText(),QString("Doubled"));
         proxy.releaseQueryReads();
         QTRY_COMPARE_WITH_TIMEOUT(itemsOf(column),(QStringList{"Twice","Once"}),10000);QVERIFY(column->isEnabled());
         QTest::qWait(200);QCOMPARE(proxy.queryReads,1);
+        const auto beforeChoice=window.model()->state();
         QSignalSpy requested(panelOf(window),&ChartPanel::changeRequested);
         choose(column,"Once");QCOMPARE(requested.count(),1);
         QTRY_COMPARE_WITH_TIMEOUT(layer->chart(id)["spec"].toObject()["series"].toArray()[0].toObject()["values"].toObject()["source"].toObject()["column"].toString(),QString("Once"),10000);
-        // Known columns are not read again.
-        QVERIFY(idle(window));QTRY_VERIFY_WITH_TIMEOUT(column->isEnabled(),5000);column->setFocus();QTest::qWait(200);QCOMPARE(proxy.queryReads,1);
+        // Committing the chart changes workbook state. The next focus reads
+        // the columns once for that state, even if focus was restored by Qt.
+        QVERIFY(idle(window));QVERIFY(window.model()->state()!=beforeChoice);
+        QTRY_VERIFY_WITH_TIMEOUT(column->isEnabled(),5000);
+        query->setFocus();column->setFocus();
+        QTRY_COMPARE_WITH_TIMEOUT(proxy.queryReads,2,5000);
+        QTRY_COMPARE_WITH_TIMEOUT(itemsOf(column),(QStringList{"Twice","Once"}),5000);
+        query->setFocus();column->setFocus();QTest::qWait(200);
+        QCOMPARE(proxy.queryReads,2);QCOMPARE(column->currentText(),QString("Once"));
     }
     void anAddedRowCanBeRemovedWhileAChangeIsAwaited() {
         PROXY_WINDOW;Q_UNUSED(grid);Q_UNUSED(model);QVERIFY(fillChartData(window,opened));QVERIFY(addChart(window,opened,"Waiting",2,4));
@@ -3287,8 +3331,12 @@ private:
     }
     // Chooses a list entry from the keyboard, as a person would.
     static void choose(QComboBox *combo,const QString &text) {
-        // Typed letters search the list; a pause first starts a new search.
-        QTest::qWait(QApplication::keyboardInputInterval()+50);combo->setFocus();QTest::keyClicks(combo,text);
+        // Search with the first word. Space in "Query column" or "Table
+        // column" opens the popup and can leave keyboard focus on its view.
+        QTest::qWait(QApplication::keyboardInputInterval()+50);
+        combo->setFocus();
+        QTest::keyClicks(combo,text.section(' ',0,0));
+        QVERIFY(!combo->view()->isVisible());
         QCOMPARE(combo->currentText(),text);
     }
     // True when the overlay's own painting is the highlight colour at point.

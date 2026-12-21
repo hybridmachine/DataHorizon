@@ -72,6 +72,17 @@ class ExcelHandoff(unittest.TestCase):
                 self.assertEqual({s["cell"] for s in entry["samples"]}, check.ANCHORS)
                 self.assertFalse(record["package"]["numbers"].keys() & check.ANCHORS)
 
+    def test_fixture_leaves_inputs_and_date_visible(self):
+        with ZipFile(self.seed) as archive:
+            sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+            drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        # Drawing anchors are zero-based. The table and spill occupy rows 1–3.
+        self.assertGreaterEqual(int(drawing.findtext(".//{*}from/{*}row")), 3)
+        for col in (7, 8):
+            span = next(c for c in sheet.findall(".//{*}col")
+                        if int(c.get("min")) <= col <= int(c.get("max")))
+            self.assertGreaterEqual(float(span.get("width")), 12)
+
     def test_synthetic_producer_and_stale_recalculation_cannot_pass(self):
         package = check.inspect_package(self.seed)
         package["numbers"] = check.expected(4, "formulas")
@@ -83,6 +94,37 @@ class ExcelHandoff(unittest.TestCase):
         self.assertEqual({i["location"] for i in issues if i["feature"] == "hyperlink"}, {"Sheet1!H2"})
         self.assertEqual({i["location"] for i in issues if i["feature"] == "dynamic array"},
                          {"Sheet1!J2", "Sheet1!J3"})
+
+    def test_fallback_note_does_not_count_as_a_preserved_thread(self):
+        fallback = self.directory/"fallback.xlsx"
+        with ZipFile(self.seed) as src, ZipFile(fallback, "x") as dst:
+            for part in src.namelist():
+                if not part.startswith("xl/threadedComments/"):
+                    dst.writestr(part, src.read(part))
+        package = check.inspect_package(fallback)
+        self.assertTrue(package["features"]["I2 comment"])
+        issues = check.check_package("fallback", package, "formulas", 2, excel=False)
+        self.assertEqual([(i["location"], i["feature"]) for i in issues],
+                         [("Sheet1!I2", "threaded comment")])
+
+    def test_same_author_threads_link_to_their_own_roots(self):
+        path = self.directory/"threads.xlsx"
+        with self.client.open(self.directory/"threads.dhwb", create=True) as book:
+            book.add_comment(1, 1, "Check quantity.", author="Fixture")
+            book.add_comment(1, 1, "Confirmed.", author="Responder", reply=True)
+            book.add_comment(1, 2, "Another topic.", author="Fixture")
+            book.export_spreadsheet_file(path)
+        with ZipFile(path) as archive:
+            notes = ET.fromstring(archive.read("xl/comments1.xml"))
+            threads = ET.fromstring(archive.read("xl/threadedComments/threadedComment1.xml"))
+        authors = [node.text for node in notes.find("{*}authors")]
+        roots = {c.get("ref"): c.get("id") for c in threads if c.get("parentId") is None}
+        self.assertEqual(set(roots), {"A1", "B1"})
+        self.assertNotEqual(roots["A1"], roots["B1"])
+        self.assertEqual([c.get("parentId") for c in threads if c.get("parentId")], [roots["A1"]])
+        self.assertEqual({note.get("ref"): authors[int(note.get("authorId"))]
+                          for note in notes.find("{*}commentList")},
+                         {ref: "tc=" + root for ref, root in roots.items()})
 
     def test_info_and_external_reference_reports_match_managed_results(self):
         fixtures = Path(__file__).resolve().parent/"fixtures"

@@ -56,6 +56,9 @@ public:
     // Shows a picked range as if it had been typed.
     void showPicked(const QString &text);
     void focusText();
+    // A kind change kept while the field was disabled ends now if focus is
+    // still outside the field. Called once the panel has restored focus.
+    void recheckAbandoned();
 signals:
     // Enter or focus-out in the text field.
     void textFinished();

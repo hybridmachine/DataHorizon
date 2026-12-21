@@ -39,9 +39,13 @@ ServicePaths resolveServicePaths(const QString &applicationDir,const QString &py
         return result;
     }
     if(development) {result.python=QString::fromUtf8(DATAHORIZON_PYTHON);result.runtimeSource="development";return result;}
-    result.python=QStandardPaths::findExecutable("python3");
 #ifdef Q_OS_WIN
-    if(result.python.isEmpty()) result.python=QStandardPaths::findExecutable("python");
+    // CPython for Windows installs python.exe. A separate python3.exe may
+    // only be the WindowsApps Store alias, even with CPython on PATH.
+    result.python=QStandardPaths::findExecutable("python");
+    if(result.python.isEmpty()) result.python=QStandardPaths::findExecutable("python3");
+#else
+    result.python=QStandardPaths::findExecutable("python3");
 #endif
     result.runtimeSource="external";
     if(result.python.isEmpty()) result.error="Python 3.11+ with SQLite is required. Install it or set DATAHORIZON_PYTHON to a trusted interpreter.";

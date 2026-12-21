@@ -31,6 +31,7 @@ MAX_COMMENT_PARTS_PER_SHEET = 64
 _PERSON_UUID_NS = uuid.UUID("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
 _C0_ANY_RE = re.compile(r"[\x00-\x1f\x7f]")
 _C0_COMMENT_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_THREAD_LINK_AUTHOR_RE = re.compile(r"tc=\{[0-9A-Fa-f-]+\}")
 _TRUE = ("1", "true")
 _FALSE = ("0", "false")
 
@@ -914,6 +915,10 @@ def read_sheet_comments(archive, rel_info, persons, ns, budget, *, sheet, report
                         aidx = int(author_idx_raw)
                         if 0 <= aidx < len(authors):
                             author = authors[aidx]
+                    # Excel names a threaded comment's fallback author tc={GUID}.
+                    # Without the threaded part that is a link, not a person.
+                    if _THREAD_LINK_AUTHOR_RE.fullmatch(author):
+                        author = ""
                     text_el = None
                     for child in item:
                         if local(child.tag) == "text":
@@ -987,13 +992,21 @@ def _legacy_fallback_text(payload):
     return "\n".join(lines)
 
 
+def _legacy_author(payload):
+    # Excel uses the fallback author's tc={GUID} to associate the note
+    # with the root thread. A display name here converts it to a plain note.
+    if _is_threaded_comment(payload):
+        return "tc={" + payload["entries"][0]["id"].upper() + "}"
+    return payload["entries"][0]["author"] if payload.get("entries") else ""
+
+
 def _build_legacy_comments_element(comments_list):
     """Build xl/commentsN.xml root <comments> element."""
     root = ET.Element("comments", xmlns=S)
     authors_el = ET.SubElement(root, "authors")
     author_to_idx = {}
     for _, _, payload in comments_list:
-        author = payload["entries"][0]["author"] if payload.get("entries") else ""
+        author = _legacy_author(payload)
         if author not in author_to_idx:
             author_to_idx[author] = len(author_to_idx)
             a_el = ET.SubElement(authors_el, "author")
@@ -1003,7 +1016,7 @@ def _build_legacy_comments_element(comments_list):
         a_el.text = ""
     clist = ET.SubElement(root, "commentList")
     for row, col, payload in comments_list:
-        author = payload["entries"][0]["author"] if payload.get("entries") else ""
+        author = _legacy_author(payload)
         aidx = author_to_idx.get(author, 0)
         cm_el = ET.SubElement(clist, "comment", ref=address(row, col), authorId=str(aidx))
         txt_el = ET.SubElement(cm_el, "text")

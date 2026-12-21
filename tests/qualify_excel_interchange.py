@@ -47,8 +47,10 @@ def seed(client, path):
         book.set_validation([[2, 2, 3, 2]], "whole", operator="between", formula1="0", formula2="10")
         book.set_conditional_format([[2, 2, 3, 2]], "cellIs", operator="greaterThan",
                                     formula1="3", style={"bold": True})
+        # Keep the date and link legible and the input cells accessible in Excel.
+        book.set_presentation({"column_ranges": [[6, 7, 128]]})
         chart = book.suggest_chart("Sheet1", r1=1, c1=1, r2=3, c2=2, type="column")
-        book.create_chart(chart["spec"])
+        book.create_chart(chart["spec"], anchor={"row": 5, "col": 1})
         return book.export_spreadsheet_file(path)
 
 
@@ -159,6 +161,8 @@ def inspect_package(path):
                 (f.text or "").replace("'", "") == "Sheet1!$B$2:$B$3" for f in xml(chart).findall(".//{*}f")),
             "H2 hyperlink": target == "https://example.com/",
             "I2 comment": any("Check quantity." in "".join(note.itertext()) for note in notes),
+            "I2 threaded comment": any(note.tag.endswith("}threadedComment") and
+                                       "Check quantity." in "".join(note.itertext()) for note in notes),
             "F2:F3 fixed range": fixed is not None and fixed.get("ref") == "F2:F3",
         }
         app = xml("docProps/app.xml") if "docProps/app.xml" in archive.namelist() else ET.Element("empty")
