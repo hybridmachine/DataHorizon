@@ -196,9 +196,7 @@ class ValidationsOpenAPITests(unittest.TestCase):
         schemas = spec["components"]["schemas"]
         mapping = schemas["OperationRequest"]["discriminator"]["mapping"]
 
-        with tempfile.TemporaryDirectory() as temp:
-            book = Workbook(Path(temp) / "examples.dhwb", create=True)
-            self.addCleanup(book.close)
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp) / "examples.dhwb", create=True)) as book:
 
             # Execute validation_set example.
             set_schema = schemas[mapping["validation_set"].rsplit("/", 1)[-1]]
@@ -994,10 +992,8 @@ class ValidationsRestSdkCliTests(unittest.TestCase):
         self.assertEqual(local_aud["violations"], [])
 
     def test_audit_truncation_read_limits_labels_uuid_and_bool_rejections(self):
-        with tempfile.TemporaryDirectory() as temp:
-            wb_path = Path(temp) / "audit_edge.dhwb"
-            book = Workbook(wb_path, create=True)
-            self.addCleanup(book.close)
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp) / "audit_edge.dhwb", create=True)) as book:
+            wb_path = book.path
 
             # 1. Custom Undo label on validation_set and validation_delete.
             set_res = book.mutate({

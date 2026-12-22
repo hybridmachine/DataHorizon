@@ -4,6 +4,50 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 21, 2026 Python suite on Windows
+
+The full Python suite ran on Windows 11 for the first time, with Python
+3.14.10. The first run failed in 27 of the 216 files in `tests/`. After the
+fixes, a run of all 243 files (3,311 tests, 65 skipped) in three parallel
+lanes failed in five. Four were timing failures under load. The fifth was the sweep
+defect below. All five files then passed with less load, on the final code.
+
+Service defects found and fixed:
+
+- A formula error, a refused query or a cancelled export could leave a cursor
+  open after its connection closed. Windows then kept the file locked, so a
+  closed workbook could not be moved and cleanup errors hid the real outcome.
+- Stopping the service waited up to two minutes for a blocked upload and 30
+  seconds for a blocked download. Windows wakes a blocked socket only when
+  it is closed.
+- Each table row change rescanned every earlier change in the operation. A
+  10,000-row insert took 8 seconds against the five-second budget and now
+  takes about 0.6. This affected every platform.
+- A supplied staging directory was always refused, because Windows does not
+  report POSIX permission bits.
+- A starting service opened the owner markers of live services to look for
+  leftovers. On Windows that brief read could make another service's query
+  release fail. Live owners are now skipped by the process ID in the name.
+- A Python handler that timed out before its worker had started left its
+  broker thread running after the call returned.
+
+Owner-channel macros work on Windows since #235. The user guide no longer
+warns against them and its two examples run there. On Windows an upload cannot
+be released while a job reads it. The service answers `JOB_CONFLICT`.
+
+**Python worker startup remains slow on Windows.** A worker that loads the
+engine took about 0.7 seconds on the idle test machine. Sixteen chained
+rule rounds exceed the five-second operation budget, so the operation rolls
+back with a timeout before it reaches `HOOK_RECURSION`. The product budget is
+unchanged. The four tests of that limit use a longer one. Under heavy load a
+single handler can exceed its two seconds.
+
+On Windows CTest runs the suite in four parts of up to an hour each, and the
+minimum Python job allows three hours. The hosted macOS run of `86ec7fb`
+failed once in `exportCancelDuringDownloadWritesNoFile`. The test polled the
+export by downloading it, which can block the release it waits for. It
+now polls the job.
+
 ## December 20, 2026 Windows preview
 
 The local x64 Release build used Visual Studio 2022, Qt 6.8.3 and Python
@@ -28,7 +72,7 @@ stall Python worker startup. All 125 focused Python tests passed, including
 owner approval, macro lifecycle and rollback, managed SQL parity, attachment
 handling and Excel interchange. The SQL replay and OpenAPI examples now
 release their workbooks before temporary directories are removed.
-The full Python suite was not run on Windows.
+The full Python suite was not run on Windows until December 21.
 
 Windows offscreen Qt tests use the installed fonts and configured Python.
 Trace review defers pending row and column presentation writes through
@@ -2209,7 +2253,7 @@ and limits.
 | M3 | Typed entries, 495 catalog functions, [stored results and background calculation](calculation-stage-5-plan.md), transactional hook reads, [range, expression and LAMBDA names](excel-fidelity-increment-8a-plan.md), structured references, [dynamic spills and fixed arrays](excel-fidelity-increment-8b-plan.md). | Broader Excel function, coercion, reference and array coverage, native usability and platform acceptance. |
 | M4 | Formula-aware moves, fill, history and structural edits with opt-in structural hooks. Native geometry, styles, custom formats, portable views, [links, comments and rich text](excel-fidelity-increment-5-plan.md), [validation](excel-fidelity-increment-6-plan.md) and [conditional formatting](excel-fidelity-increment-7-plan.md). | Full reference transformations, wider presentation fidelity, platform conventions and screen-reader acceptance. |
 | M5 | [Bounded lists and persistent record IDs](m3-m5-next-ten.md), external-edit reconciliation, reviewed bulk edits, formula-preserving filtered transfer, explicit locale conversion, durable atomic or batched jobs, sort and search paging, cancellation. | Wider locale, timezone and duration policies, larger scopes, production job scheduling, opening performance and manual acceptance. |
-| M6 | Native snapshots, integrity checks, recovery and external refresh. CSV transfers tabular data. [Reviewed XLSX/ODS transfers](compatibility-v0.md) support defined names (v13), attachments (v14), validation (v15), conditional formatting (v16) and fixed arrays (v17). XLSX supports selected dynamic arrays. [Stable Calc](calc-stable-interchange.md) covers both formats and [Windows Excel](excel-interchange.md) covers selected XLSX examples. | Cleared Excel-saved corpus, threaded comment preservation, [fidelity gaps](excel-spec-coverage.md), broader disk, permission and power-loss recovery and follow-up execution semantics. |
+| M6 | Native snapshots, integrity checks, recovery and external refresh. CSV transfers tabular data. [Reviewed XLSX/ODS transfers](compatibility-v0.md) support defined names (v13), attachments (v14), validation (v15), conditional formatting (v16) and fixed arrays (v17). XLSX supports selected dynamic arrays. [Stable Calc](calc-stable-interchange.md) covers both formats and [Windows Excel](excel-interchange.md) covers selected XLSX examples. | Cleared Excel-saved corpus, [fidelity gaps](excel-spec-coverage.md), broader disk, permission and power-loss recovery and follow-up execution semantics. |
 | M7 | Automated macOS Release tests, native scale requests 1 and 2 and relocated smoke using external Python. The [bundled runtime baseline](macos-distribution.md) has separate local evidence. DataHorizon components use GPL-3.0-only. | Windows/Linux desktop qualification, physical input, screen readers, high DPI, clean-machine installers, signing, notarization and distribution review. |
 | M8 | Structured tables, indexes, relationships, saved read-only queries and [managed SQL writes](managed-sql-plan.md) with preview, hooks, Undo/Redo and receipts. [Workbook modules](python-automation-plan.md), sibling imports, atomic macros, `ctx.sql()`, approved cell/table bindings, [Python workspace](python-workspace-guide.md) and [defined names in formulas and interchange](compatibility-v0.md#defined-expression-origins-in-xlsx-and-ods). | Structure, open and code binding events, Python worksheet functions and packages, durable external effects, remote TLS/mTLS/password access, physical workspace and VoiceOver acceptance and remaining foundation gates. |
 

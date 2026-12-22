@@ -232,8 +232,13 @@ class LargePreparationTests(unittest.TestCase):
         real = service_module.read_workbook
         def replacing(package, request, sink, checkpoint):
             # The client releases the upload and stores different bytes under the same ID.
-            self.assertEqual(self.post('/v1/uploads/u/release', {})[0], 200)
-            self.upload('u', replacement)
+            status, answer = self.post('/v1/uploads/u/release', {})
+            if os.name == 'nt':
+                # Windows keeps a file that is being read, so the release is refused and the upload stays.
+                self.assertEqual((status, answer['code']), (409, 'JOB_CONFLICT'))
+            else:
+                self.assertEqual(status, 200)
+                self.upload('u', replacement)
             return real(package, request, sink, checkpoint)
         with self.service(), patch.object(service_module, 'read_workbook', replacing):
             self.upload('u', original)
@@ -243,7 +248,7 @@ class LargePreparationTests(unittest.TestCase):
             self.assertEqual(job['result']['source']['sha256'], hashlib.sha256(original).hexdigest())
             self.assertEqual([s['name'] for s in job['result']['sheets']], ['Inputs', 'Summary', 'Empty'])
             self.assertEqual(job['result']['stored_cells'], 49)
-            self.assertEqual((self.server.staging.root/'upload-u.upload').read_bytes(), replacement)
+            self.assertEqual((self.server.staging.root/'upload-u.upload').read_bytes(), original if os.name == 'nt' else replacement)
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs are unavailable')
     def test_fifo_is_rejected_promptly_even_when_swapped_in(self):
@@ -265,6 +270,7 @@ class LargePreparationTests(unittest.TestCase):
             self.assertEqual(self.stages(), [])
 
     @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root can read any file')
+    @unittest.skipUnless(os.name == 'posix', 'chmod cannot deny reading on Windows')
     def test_unreadable_source_path_is_invalid_path(self):
         with self.service():
             target = self.temp/'locked.xlsx'; target.write_bytes(FIXTURE.read_bytes()); target.chmod(0)

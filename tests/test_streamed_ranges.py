@@ -815,7 +815,8 @@ class ScanStrategyAndLazyDecodingTests(RangeCase):
         import calculation_stage2_benchmark as benchmark
         with patch.object(os, "getloadavg", side_effect=AttributeError("getloadavg"), create=True):
             self.assertIsNone(benchmark.load_average())
-        self.assertEqual(len(benchmark.load_average()), 3)
+        if hasattr(os, "getloadavg"):
+            self.assertEqual(len(benchmark.load_average()), 3)
 
 
 if __name__ == "__main__":

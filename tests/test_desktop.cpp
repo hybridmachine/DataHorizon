@@ -5259,8 +5259,9 @@ private slots:
         QFile file(output); QVERIFY(file.open(QIODevice::ReadOnly)); const auto data=file.readAll();
         QVERIFY(data.startsWith("PK")); QVERIFY(data.contains("xl/workbook.xml"));
         QCOMPARE(QDir(temp.filePath("out")).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList({"whole.xlsx"}));
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+        // Poll the job, not the export: each export read is a download, which blocks the window's own release.
+        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),10000);
+        QCOMPARE(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"));
         QCOMPARE(opened.count(),1);
     }
     void importExpiredStageOffersToPrepareAgain_data() {
@@ -5664,7 +5665,10 @@ private slots:
             QCOMPARE(serviceCall(owner,"/v1/uploads/"+upload+"/release").first["released"].toBool(),true);
         } else {
             QTRY_VERIFY_WITH_TIMEOUT(!proxy.heldTransfer,5000);
-            QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/exports/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+            // Releasing the export also forgets its job. Poll the job: polling the export would download it,
+            // and a download in progress makes the service refuse the window's own release.
+            QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),10000);
+            QCOMPARE(serviceCall(owner,"/v1/exports/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"));
             QCOMPARE(QDir(out).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList());
         }
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);

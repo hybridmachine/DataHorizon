@@ -297,10 +297,19 @@ if(BUILD_TESTING)
         get_property(native_tests DIRECTORY PROPERTY TESTS)
         set_property(TEST ${native_tests} APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=${windows_fonts}")
     endif()
-    add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
-    # Allow the same 25 minutes as the minimum Python job on hosted macOS.
-    set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 1500)
+    if(WIN32)
+        # Starting processes is slow on Windows, and much of this suite does.
+        foreach(part RANGE 1 4)
+            add_test(NAME service_${part} COMMAND "${Python3_EXECUTABLE}" tests/run_service_part.py ${part} 4)
+            set_tests_properties(service_${part} PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 3600)
+        endforeach()
+    else()
+        add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
+        # Allow the same 25 minutes as the minimum Python job on hosted macOS.
+        set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 1500)
+    endif()
 endif()
 
 install(TARGETS DataHorizon BUNDLE DESTINATION . RUNTIME DESTINATION bin)

@@ -222,5 +222,9 @@ def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
                 finally:
                     process.close()
         finally:
-            if pump is not None and pump.ident is not None: pump.join(timeout=1)
+            started=pump is not None and pump.ident is not None
+            if started: pump.join(timeout=1)
             if parent is not None: parent.close()
+            # On Windows a worker ended before it took its pipe end leaves that end open in this process, so the
+            # pump sees no end of file. Closing the parent end wakes it.
+            if started: pump.join(timeout=1)

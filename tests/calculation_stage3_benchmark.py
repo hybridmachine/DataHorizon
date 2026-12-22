@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import resource
 import shutil
 import sqlite3
 import statistics

@@ -1112,6 +1112,11 @@ class Service(ThreadingHTTPServer):
         for connection in transfers:
             try: connection.shutdown(socket.SHUT_RDWR)
             except OSError: pass
+            if os.name == "nt":
+                # Windows leaves a blocked read or write waiting after shutdown; only closing the socket wakes it.
+                # detach() keeps the handler from closing a handle number that may have been reused.
+                try: socket.close(connection.detach())
+                except OSError: pass
         for worker in workers:
             worker.join()
         self.jobs.close()

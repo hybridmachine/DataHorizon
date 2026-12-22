@@ -25,7 +25,7 @@ def alive(pid):
         finally:kernel.CloseHandle(handle)
     try:os.kill(pid,0)
     except ProcessLookupError:return False
-    except (PermissionError,OSError):return True
+    except (OSError,OverflowError):return True  # In doubt, including a number no process can have.
     return True
 
 
@@ -35,12 +35,14 @@ def cleanup_terminated():
         match=re.fullmatch(r'datahorizon-query-([1-9][0-9]*)-([0-9a-f]{32})-[A-Za-z0-9_-]+',directory.name)
         if match is None or directory.is_symlink():continue
         try:
+            # Leave a live service's marker unopened: on Windows even a brief read makes its own cleanup fail.
+            if alive(int(match[1])):continue
             stat=directory.stat()
             if hasattr(os,'getuid') and stat.st_uid!=os.getuid():continue
             marker=directory/'owner.json'
             if marker.is_symlink() or marker.stat().st_size>4096:continue
             owner=json.loads(marker.read_text())
-            if owner!=dict(pid=int(match[1]),nonce=match[2]) or alive(owner['pid']):continue
+            if owner!=dict(pid=int(match[1]),nonce=match[2]):continue
             shutil.rmtree(directory)
         except (OSError,ValueError,TypeError):continue
 

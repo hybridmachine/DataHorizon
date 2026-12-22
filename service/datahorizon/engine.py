@@ -3,7 +3,7 @@
 
 import copy
 import csv
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import io
 import json
@@ -61,6 +61,8 @@ SNAPSHOT_PAGES = 1024           # database pages copied between cancellation che
 # workbook_import from a prepared stage: the service puts the stage file's path in this request field (a client
 # cannot), the operation may exceed MAX_CELLS, and it runs under STAGE_SECONDS loading STAGE_BATCH cells at a time.
 STAGE_PATH = "_stage_path"
+# One ordinary managed operation, its Python handlers included.
+OPERATION_SECONDS = 5
 STAGE_SECONDS = 300
 STAGE_BATCH = 10_000
 NUMBER_SOURCE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
@@ -701,6 +703,7 @@ class WorkbookStream:
 
     def __init__(self, db, state, catalog, native):
         self.db, self.state, self.catalog, self.native = db, state, catalog, native
+        self._rows = weakref.WeakSet()  # one unfinished sheet's cursor would keep the snapshot file open
         from . import attachments, fixed_arrays
         self.fixed_arrays = fixed_arrays.catalog(db)
         from .geometry_interchange import read_sheet_geometry
@@ -715,6 +718,10 @@ class WorkbookStream:
         self.sheet_has_attachments = [identity in att_sheets for identity, _ in catalog]
         # Formulas store sheet identities; one search finds which of them a source mentions.
         self._identities = re.compile("|".join(re.escape(identity) for identity, _ in catalog))
+
+    def close(self):
+        """Release the cursors of sheets left half read, as a cancelled export leaves them."""
+        for rows in list(self._rows): rows.close()
 
     def __iter__(self):
         for identity, name in self.catalog:
@@ -756,6 +763,7 @@ class WorkbookStream:
 
     def _cells(self, sheet, sheet_name):
         rows = self.db.execute("SELECT row,col,source,kind,style FROM cells WHERE sheet_id=? ORDER BY row,col", (sheet,))
+        self._rows.add(rows)
         if sheet not in self._att_sheets:
             for row, col, source, kind, style in rows:
                 yield self._build_cell(row, col, source, kind, style)
@@ -946,6 +954,7 @@ class Workbook(CellReader):
         self._chart_jobs=None
         self._operation_jobs=None
         self._query_jobs=None
+        self._scans=weakref.WeakSet()  # cursors handed to lazy readers; see _lazy
         self.cancel_event=None
         self.structure_before_image=None
         self._read_cancel_event=cancel_event
@@ -1281,6 +1290,8 @@ class Workbook(CellReader):
         if self._calculation_jobs is not None:self._calculation_jobs.close()
         if self._chart_jobs is not None:self._chart_jobs.close()
         with self.lock:
+            for cursor in list(self._scans):cursor.close()
+            self._scans.clear()  # closing twice is allowed
             self.db.close()
             self._close_temp_store(detach=False)
 
@@ -2409,6 +2420,14 @@ class Workbook(CellReader):
         self._calculators.append(calc)
         return calc
 
+    def _lazy(self, sql, args):
+        """A cursor for a generator that may never be finished: a formula error keeps its traceback, and with it a
+        half-read scan. An open cursor outlives db.close and keeps the file open, so Windows could not replace or
+        delete a closed workbook. close() closes these first."""
+        cursor = self.db.execute(sql, args)
+        self._scans.add(cursor)
+        return cursor
+
     def scan(self, sheet, r1, c1, r2, c2):
         """(row, col, (source, kind)) for the stored cells of a rectangle in row, then column order, undecoded: the
         calculator decodes a cell with stored_item when it reads it, so a cell it never reads is never validated.
@@ -2420,12 +2439,12 @@ class Workbook(CellReader):
         sampled rows show it pays."""
         if r2-r1 < SEEK_ROWS or self._rows_are_wide(sheet, r1, c1, r2, c2):
             for row in range(r1, r2+1):
-                for col, source, kind in self.db.execute(
+                for col, source, kind in self._lazy(
                         "SELECT col,source,kind FROM cells WHERE sheet_id=? AND row=? AND col BETWEEN ? AND ? ORDER BY col",
                         (sheet, row, c1, c2)):
                     yield row, col, (source, kind)
             return
-        for row, col, source, kind in self.db.execute(
+        for row, col, source, kind in self._lazy(
                 "SELECT row,col,source,kind FROM cells WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? ORDER BY row,col",
                 (sheet, r1, r2, c1, c2)):
             yield row, col, (source, kind)
@@ -2442,7 +2461,7 @@ class Workbook(CellReader):
         for row in rows:
             require(time.monotonic()<=deadline,"TIMEOUT","Range query exceeded its time budget")
             # Row equality lets the primary key bound the column scan as well.
-            yield from self.db.execute(
+            yield from self._lazy(
                 "SELECT row,col,source,kind,style FROM cells WHERE sheet_id=? AND row=? AND col BETWEEN ? AND ? ORDER BY col",
                 (sheet,row,c1,c2))
 
@@ -3309,7 +3328,8 @@ class Workbook(CellReader):
                 catalog=list(db.execute("SELECT id,name FROM sheets ORDER BY position,id LIMIT ?",(LARGE_SHEETS+1,)))
                 from .interchange import validate_sheet_names
                 validate_sheet_names([name for _,name in catalog],LARGE_SHEETS)
-                yield WorkbookStream(db,state,catalog,self.native_catalog(omissions=True,charts=True,db=db))
+                with closing(WorkbookStream(db,state,catalog,self.native_catalog(omissions=True,charts=True,db=db))) as stream:
+                    yield stream
             finally:
                 db.close()
         finally:
@@ -3877,12 +3897,12 @@ class Workbook(CellReader):
                     # Release cursors on the worker's read connection before
                     # this operation needs SQLite's exclusive commit lock.
                     self.worker.wake()
-                self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged else 5)
+                self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged else OPERATION_SECONDS)
                 self.bulk_loaded = 0
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
                 self.changes, self.pending = {}, {}
                 self._cell_change_count = 0
-                self.pending_tables={};self.table_record_keys=set();self.table_field_changes=set();self._table_step_seq=0
+                self.pending_tables={};self.table_record_keys=set();self.table_field_changes=set();self._table_step_seq=self._table_change_count=0
                 self.table_schema_keys=set();self.relational_before={}
                 self.macro_diagnostics=None;self.binding_notices=[]
                 self.structure_touched=set();self.structural_marks={};self.structural_records={}

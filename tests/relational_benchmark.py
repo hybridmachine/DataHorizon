@@ -5,11 +5,12 @@ from pathlib import Path
 import argparse
 import json
 import platform
-import resource
 import sqlite3
 import subprocess
 import sys
 import time
+try:import resource
+except ImportError:resource=None  # Windows: the child peak is reported as unmeasured
 from datahorizon.client import LocalService
 
 
@@ -76,7 +77,7 @@ def run(directory,rows=300000,payload_bytes=1024,reuse=False):
             report['sparse_sheet_value']=book.read(r1=1,c1=1,r2=1,c2=1)['cells'][0]['value'];assert report['sparse_sheet_value']==6
             try:report['service_rss_sample_bytes']=int(subprocess.check_output(['ps','-o','rss=','-p',str(service.process.pid)],text=True).strip())*1024
             except (OSError,subprocess.CalledProcessError,ValueError):report['service_rss_sample_bytes']=None
-    peak=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss;report['service_process_peak_rss_bytes']=peak if sys.platform=='darwin' else peak*1024
+    peak=resource and resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss;report['service_process_peak_rss_bytes']=peak if peak is None or sys.platform=='darwin' else peak*1024
     report['memory_scope']='Combined engine and query threads in one service process; no separate query worker process. Child peak is OS-reported after service exit.'
     report['unqualified']='True OS-cold runs, eight concurrent workbooks, worst-case SQLite temporary-sort disk and universal capacity are not claimed.'
     return report

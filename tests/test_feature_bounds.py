@@ -32,8 +32,9 @@ PKG = xlsx_builder.TRANSITIONAL["pkg"]
 TRACED_LIMIT = 64*1024*1024
 RSS_LIMIT = 192*1024*1024
 # A runaway guard, not a performance figure: the two largest inputs take 10-12 s traced on the measuring machine
-# and about twice that on a hosted CI runner.
-SECONDS = 60
+# and about twice that on a hosted CI runner. Tracing costs far more on Windows: a million merged ranges take about 85 s
+# traced against 16 s without it.
+SECONDS = 180 if os.name == "nt" else 60
 
 # Runs one streaming reader on argv[2] (format argv[1]) and prints its outcome and memory as JSON.
 PROBE = r"""
@@ -85,7 +86,7 @@ print(json.dumps(outcome))
 def probe(fmt, path, *extra):
     """`extra` ["digest"]: the outcome also carries the SHA-256 of every imported "row,col,source\\n" in arrival order."""
     environment = {**os.environ, "PYTHONPATH": str(TESTS.parent/"service")}
-    done = subprocess.run([sys.executable, "-c", PROBE, fmt, str(path), *extra], capture_output=True, text=True, env=environment, timeout=120)
+    done = subprocess.run([sys.executable, "-c", PROBE, fmt, str(path), *extra], capture_output=True, text=True, env=environment, timeout=2*SECONDS)
     if done.returncode: raise AssertionError(done.stderr)
     return json.loads(done.stdout)
 

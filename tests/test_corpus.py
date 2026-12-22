@@ -15,6 +15,7 @@ sys.path.insert(0, str(CORPUS))
 import corpus_scorecard  # noqa: E402
 import generate_feature_workbooks  # noqa: E402
 from test_export_unevaluable import ServiceCase, formula_sources  # noqa: E402
+from xlsx_builder import package_parts  # noqa: E402
 
 
 class CorpusTests(unittest.TestCase):
@@ -97,7 +98,7 @@ class CorpusTests(unittest.TestCase):
     def test_the_feature_workbooks_are_what_the_generator_produces(self):
         for name, build in generate_feature_workbooks.FILES.items():
             with self.subTest(file=name):
-                self.assertEqual((CORPUS / name).read_bytes(), build())
+                self.assertEqual(package_parts((CORPUS / name).read_bytes()), package_parts(build()))
         generated = {f"tests/fixtures/corpus/{name}" for name in generate_feature_workbooks.FILES}
         self.assertEqual(generated, {e["file"] for e in self.provenance if e["hand_built"]})
 

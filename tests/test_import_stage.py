@@ -302,6 +302,7 @@ class ImportStageTests(Base):
         self.rejects("INVALID_STAGE", open_readonly, foreign)
         self.rejects("JOB_NOT_FOUND", open_readonly, Path(self.directory.name)/"missing")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
     def test_file_mode_when_created_by_staging(self):
         with Staging() as staging:
             path = staging.new("stage", "abc")
@@ -395,6 +396,7 @@ class ImportStageTests(Base):
 
 
 class StagingTests(Base):
+    @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
     def test_supplied_root_is_validated_not_chmodded(self):
         root = Path(self.directory.name)/"open"
         root.mkdir()
@@ -454,7 +456,7 @@ class StagingTests(Base):
     def test_directory_is_private_and_removed(self):
         staging = Staging()
         root = staging.root
-        self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+        if os.name == "posix": self.assertEqual(root.stat().st_mode & 0o777, 0o700)
         self.assertTrue(root.name.startswith(f"datahorizon-{os.getpid()}-"))
         staging.close()
         self.assertFalse(root.exists())
@@ -463,7 +465,7 @@ class StagingTests(Base):
     def test_given_root_is_private(self):
         root = Path(self.directory.name)/"nested"/"stage"
         with Staging(root) as staging:
-            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            if os.name == "posix": self.assertEqual(root.stat().st_mode & 0o777, 0o700)
             staging.new("upload", "a")
         self.assertFalse(root.exists())
 

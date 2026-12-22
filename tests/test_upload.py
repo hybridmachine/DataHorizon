@@ -97,7 +97,7 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(result, {'upload_id': 'book-1', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
             path = server.staging.path('upload', 'book-1')
             self.assertEqual(path.parent, server.staging.root)
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            if os.name == "posix": self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.read_bytes(), data)
 
     def test_oversized_and_empty_lengths_are_rejected_without_reading_or_creating(self):

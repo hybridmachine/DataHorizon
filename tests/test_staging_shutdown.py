@@ -12,7 +12,9 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
+from datahorizon import query_storage
 from datahorizon.client import LocalService
 from datahorizon.engine import EngineError
 from datahorizon.service import Service
@@ -90,6 +92,19 @@ class SweepTests(unittest.TestCase):
         for kept in (unmarked, live, other, foreign):
             self.assertTrue(kept.exists(), kept)
 
+    def test_a_live_services_marker_is_never_opened(self):
+        # Opening it for a moment is enough to make that service's own cleanup fail on Windows.
+        live = make_leftover(self.root, os.getppid())
+        query = self.root/f"datahorizon-query-{os.getppid()}-{'0'*32}-abc"; query.mkdir()
+        (query/"owner.json").write_text(json.dumps({"pid": os.getppid(), "nonce": "0"*32}))
+        (self.root/f"datahorizon-query-{'9'*30}-{'0'*32}-abc").mkdir()  # no process has this number
+        opened = AssertionError("opened a live service's marker")
+        with patch.object(tempfile, "gettempdir", return_value=str(self.root)), \
+             patch.object(Path, "read_text", side_effect=opened), patch.object(Path, "read_bytes", side_effect=opened):
+            self.assertEqual(sweep_terminated(), 0)
+            query_storage.cleanup_terminated()
+        self.assertTrue(live.exists() and query.exists())
+
     def test_a_marker_that_is_not_a_regular_small_file_is_not_trusted(self):
         gone = dead_pid()
         linked = make_leftover(self.root, gone, marker=False)
@@ -132,9 +147,14 @@ class ShutdownTests(unittest.TestCase):
             finally:
                 started = time.monotonic()
                 service.close()
-            # The polite stop within LocalService's wait: an orderly exit, not the kill that follows a timeout.
-            self.assertEqual(service.process.returncode, 0)
             self.assertLess(time.monotonic()-started, 3)
+            if os.name == "nt":
+                # Windows ends the process without a signal. The next service start removes what it left.
+                self.assertTrue(directory.exists())
+                LocalService().close()
+            else:
+                # The polite stop within LocalService's wait: an orderly exit, not the kill that follows a timeout.
+                self.assertEqual(service.process.returncode, 0)
             self.assertFalse(directory.exists())
 
     @unittest.skipIf(os.name == "nt", "Windows terminates the process without a signal; the next start sweeps instead")

@@ -176,6 +176,8 @@ class LargeExportTests(unittest.TestCase):
     def downloaded(self, export_id):
         status, headers, data = self.download(export_id)
         self.assertEqual(status, 200, data)
+        # The last byte can arrive before the service closes the download, and an open one blocks release.
+        self.wait_idle()
         return data
 
     def export_file(self, export_id):

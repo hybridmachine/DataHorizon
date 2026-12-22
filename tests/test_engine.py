@@ -1319,5 +1319,27 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.cells()[(1,1)]["value"],8)
 
 
+
+class ClosedFileTests(unittest.TestCase):
+    def test_close_releases_the_file_from_an_unfinished_scan(self):
+        # A formula error's traceback can keep a half-read scan alive. Its cursor must not outlast close:
+        # Windows would refuse to move or delete the workbook.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)/"scan.dhwb"
+            with closing(Workbook(path, create=True)) as book:
+                book.mutate(dict(action="edit", operation_id="seed", expected_state=book.state(),
+                                 cells=[dict(row=row, col=1, source=str(row)) for row in range(1, 200)]))
+                sheet = book.sheet("Sheet1")
+                scans = [book.scan(sheet, 1, 1, 199, 1), book.scan(sheet, 1, 1, 2, 1),
+                         book.range_cells(sheet, range(1, 3), 1, 1, time.monotonic()+5)]
+                for scan in scans:
+                    next(scan)
+                book.close()  # closing() then closes it a second time
+            path.rename(path.with_name("moved.dhwb"))
+            for scan in scans:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    next(scan)
+
+
 if __name__ == "__main__":
     unittest.main()

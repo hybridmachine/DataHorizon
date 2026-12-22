@@ -306,7 +306,8 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(fresh.stat().st_mode & 0o777, ordinary)
             kept = self.temp/'kept.ods'; kept.write_bytes(b'old'); os.chmod(kept, 0o640)
             book.export_spreadsheet_file(kept, overwrite=True)
-            self.assertEqual(kept.stat().st_mode & 0o777, 0o640); self.assertNotEqual(kept.read_bytes(), b'old')
+            if os.name == "posix": self.assertEqual(kept.stat().st_mode & 0o777, 0o640)
+            self.assertNotEqual(kept.read_bytes(), b'old')
 
     def test_a_dangling_symlink_destination_is_refused_before_the_job(self):
         link = self.temp/'dangling.xlsx'; os.symlink(self.temp/'missing-target', link)

@@ -34,6 +34,7 @@ class ManagedSqlCaptureTests(unittest.TestCase):
         book = self.book
         book.changes = {}
         book.pending_tables = {}
+        book._table_change_count = 0
         book.table_record_keys = set()
         book.table_field_changes = set()
         book.change_bytes = 0

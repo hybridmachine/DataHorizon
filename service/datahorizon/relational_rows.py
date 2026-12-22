@@ -53,11 +53,18 @@ def _changed_columns(item,before,after):
             or type(before[col['id']]) is not type(after[col['id']])}
 
 
+def store_change(book,key,pair):
+    """Keep one record change. The count of these entries spares _check_budget a pass over every earlier change,
+    which made a bulk insert quadratic."""
+    if key not in book.changes:book._table_change_count=getattr(book,'_table_change_count',0)+1
+    book.changes[key]=pair
+
+
 def _check_budget(book,item,row_id,before,after,changed):
     size=book.change_bytes+len(encoded([before,after]).encode())
     require(size<=8*1024*1024,'LIMIT','Operation before/after history exceeds 8 MiB')
     new_fields=len(changed) if row_id is None else len({(item['id'],row_id,col) for col in changed}-book.table_field_changes)
-    non_table=sum(1 for key in book.changes if key[0] not in ('table','table_step'))
+    non_table=len(book.changes)-getattr(book,'_table_change_count',0)
     require(non_table+len(book.table_field_changes)+new_fields<=10000,
             'LIMIT','Operation including generated edits exceeds 10,000 scalar fields')
     return size
@@ -83,19 +90,19 @@ def record_change(book,item,row_id,before,after,*,enforce_limits=True,precharged
             book.change_bytes=_check_budget(book,item,row_id,before,after,changed)
         else:
             book.change_bytes=precharged_size
-    key=('table',item['id'],row_id);book.table_record_keys.add(key)
+    # A record joins table_record_keys exactly when its first change (or step) is kept.
+    key=('table',item['id'],row_id);has_prior=key in book.table_record_keys;book.table_record_keys.add(key)
     book.table_field_changes.update((item['id'],row_id,col) for col in changed)
     if enforce_limits:
         require(len(book.table_record_keys)<=10000,'LIMIT','An operation affects at most 10,000 records')
     last_key=next(reversed(book.changes),None) if book.changes else None
-    has_prior=key in book.changes or any(k[0]=='table_step' and k[1]==item['id'] and k[2]==row_id for k in book.changes)
     if not has_prior:
-        book.changes[key]=[before,after]
+        store_change(book,key,[before,after])
     elif last_key==key:
         book.changes[key]=[book.changes[key][0],after]
     else:
         seq=getattr(book,'_table_step_seq',0)
-        book.changes[('table_step',item['id'],row_id,seq)]=[before,after]
+        store_change(book,('table_step',item['id'],row_id,seq),[before,after])
         book._table_step_seq=seq+1
     pending_original=book.pending_tables.get(key,{}).get('before',before)
     schema_changed=book.pending_tables.get(key,{}).get('schema_changed',False)
@@ -125,7 +132,7 @@ def record_steps(book,raw_steps,net_transitions,*,enforce_limits=True):
         book.table_field_changes.update((item['id'],row_id,col) for col in changed)
         if enforce_limits:
             require(len(book.table_record_keys)<=10000,'LIMIT','An operation affects at most 10,000 records')
-        book.changes[('table_step',item['id'],row_id,seq)]=[step_before,step_after]
+        store_change(book,('table_step',item['id'],row_id,seq),[step_before,step_after])
         seq+=1
     book._table_step_seq=seq
     for item,row_id,before,after in net_transitions:
@@ -165,7 +172,7 @@ def apply_step(book,item,row_id,expected_current,wanted):
     book.table_field_changes.update((item['id'],row_id,col) for col in changed)
     require(len(book.table_record_keys)<=10000,'LIMIT','An operation affects at most 10,000 records')
     seq=getattr(book,'_table_step_seq',0)
-    book.changes[('table_step',item['id'],row_id,seq)]=[before,after]
+    store_change(book,('table_step',item['id'],row_id,seq),[before,after])
     book._table_step_seq=seq+1
     pending_original=book.pending_tables.get(rec_key,{}).get('before',before)
     schema_changed=book.pending_tables.get(rec_key,{}).get('schema_changed',False)
