@@ -6000,16 +6000,13 @@ private slots:
                 return;
             }
             if(auto *picker=qobject_cast<QFileDialog *>(modal)) {
+                // Type the absolute path. Selecting it needs QFileSystemModel, which loads asynchronously.
                 if(!pickerInitialized) {
                     pickerInitialized=true; picker->setDirectory(temp.path());
+                    auto *name=picker->findChild<QLineEdit *>("fileNameEdit"); QVERIFY(name); name->setText(path);
                 }
-                // QFileSystemModel loads asynchronously. Reapply the absolute
-                // filename until the chooser accepts it, rather than clicking
-                // Open on a directory while the first selection is still loading.
-                picker->selectFile(path);
-                if(picker->selectedFiles()!=QStringList{path}) return;
                 if(auto *buttons=picker->findChild<QDialogButtonBox *>())
-                    if(auto *open=buttons->button(QDialogButtonBox::Open);open && open->isEnabled()) open->click();
+                    if(auto *open=buttons->button(QDialogButtonBox::Open);open && open->isEnabled()) QTimer::singleShot(0,open,[open]{open->click();});
             } else if(auto *dialog=qobject_cast<QDialog *>(modal);dialog && dialog->objectName()=="csvOptionsDialog") {
                 auto *encoding=dialog->findChild<QComboBox *>("csvEncoding");
                 auto *delimiter=dialog->findChild<QComboBox *>("csvDelimiter");
@@ -7007,7 +7004,9 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(changed.count(),before+1,20000);QVERIFY(changed.last()[0].toBool());
             QTRY_VERIFY_WITH_TIMEOUT(opened.count()>states,10000);
             if(charts) {
-                QVERIFY2(review.contains("16 stored cells and 1 chart from") && !review.contains("(s)"),qPrintable(review));
+                // The locale joins the counts: English uses "and", the C locale of a bare Linux session a comma.
+                const auto counts=QLocale().createSeparatedList({"16 stored cells","1 chart"});
+                QVERIFY2(review.contains(counts+" from") && !review.contains("(s)"),qPrintable(review));
                 QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("16 cells and 1 chart"),5000);
                 QVERIFY2(!status->text().contains("(s)") && !status->text().contains("1 charts"),qPrintable(status->text()));
             } else {

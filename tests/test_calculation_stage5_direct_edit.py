@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -339,6 +340,10 @@ class Stage5DirectEditFreshnessTests(unittest.TestCase):
             )
             activation_key = book.code()["activation_key"]
             local.approve(activation_key)
+            deadline = time.monotonic() + 5  # The owner channel delivers it in the background.
+            while not book.code()["approved"]:
+                self.assertLess(time.monotonic(), deadline, "Approval did not reach the workbook")
+                time.sleep(0.02)
 
             # Confirm the handler runs on a normal managed edit to A1.
             book.set(1, 1, "6")

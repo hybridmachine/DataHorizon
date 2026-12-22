@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,10 @@ class GeometryQualificationTests(unittest.TestCase):
                     )
                     code3 = book.code()
                     local.approve(code3["activation_key"])
+                    deadline = time.monotonic() + 5  # The owner channel delivers it in the background.
+                    while not book.code()["approved"]:
+                        self.assertLess(time.monotonic(), deadline, "Approval did not reach the workbook")
+                        time.sleep(0.02)
 
                     with self.assertRaises(APIError) as raised:
                         book.merge_cells(1, 1, 1, 2, sheet="Sheet1", confirm_discard=True)
