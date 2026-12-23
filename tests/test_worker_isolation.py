@@ -154,7 +154,7 @@ class WorkerIsolationTests(unittest.TestCase):
         process = multiprocessing.get_context('spawn').Process(target=expiring_worker, args=(self.start,), daemon=True)
         process.start()
         process.join(10)
-        self.assertNotEqual(process.exitcode, 0)
+        self.assertEqual(process.exitcode, -signal.SIGKILL)
         self.assertTrue(gone(self.program()), 'the program is still running')
         process.close()
 

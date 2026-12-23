@@ -41,8 +41,8 @@ into the runtime and the chart font. The versions match those the pinned runtime
 reports. The itcl and thread libraries are built from the Tcl archive. On
 December 23, 2026 all 14 linked archives matched their recorded SHA-256 values,
 and both pinned Git commits existed. DataHorizon keeps no copies of them. Repeat
-the check before each public delivery, and replace a dead link with a source that
-has the same checksum. The owner makes the final licensing decision.
+the check before each public delivery. A different checksum stops the release.
+Replace a dead link with a source that has the same checksum. The owner makes the final licensing decision.
 
 ## Scope and evidence
 
