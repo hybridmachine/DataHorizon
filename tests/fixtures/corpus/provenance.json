@@ -211,7 +211,7 @@
     "producer": "DataHorizon test generator (standard library)",
     "producer_version": null,
     "saved_on": "2026-11-11",
-    "sha256": "8524f77eca131e414b4a89aab661bc577cd15d7a438b830497130a23a1ff6e45",
+    "sha256": "422c323cd77446ce6b0376f032bd95ef656e4a6cfca24f441ad1b89e95491892",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
     "unsupported_features": [
       "data_tables"
@@ -228,7 +228,7 @@
     "producer": "DataHorizon test generator (standard library)",
     "producer_version": null,
     "saved_on": "2026-11-11",
-    "sha256": "d28e2f9a11783960a7407f92c179c29892a4cad331aabb7e1cfee2d509da7bf7",
+    "sha256": "7d7ecf3eecff9002fcc89dc9aeca682547997e7b4782a173bf583d9fab500699",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
     "unsupported_features": []
   },
@@ -245,7 +245,7 @@
     "producer": "DataHorizon test generator (standard library)",
     "producer_version": null,
     "saved_on": "2026-11-11",
-    "sha256": "588c3e0a565d408a3b0106e688fef290e399cb571cc46f1c7972c5606ed541c7",
+    "sha256": "02077879b0d5c667ee2007c33498047e2181f17007300c98daf64510563c24c9",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
     "unsupported_features": []
   },
@@ -302,7 +302,7 @@
     "producer": "DataHorizon test generator (standard library)",
     "producer_version": null,
     "saved_on": "2026-11-11",
-    "sha256": "7cb3e4746f6f39ed64c08314d050d67cc039a6f4af9e240a9b455f9b13a2e340",
+    "sha256": "695741a7c15c4628c0b4dbec8d6ceae0566491746b495d6ef2cf79f116a496da",
     "source": "tests/fixtures/corpus/generate_feature_workbooks.py (hand-built approximation of Excel output)",
     "unsupported_features": [
       "external_references"
@@ -745,7 +745,7 @@
     "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
     "saved_on": "2026-12-15",
     "sha256": "9cf21c24858aad7009589334330619995109e8ac7db31f328149bd3dcc2fadc8",
-    "source": "Headless Calc conversion of excel-table.xlsx from the DataHorizon corpus. See corpus README.",
+    "source": "Headless Calc conversion of excel-table.xlsx from the DataHorizon corpus, before its December 2026 structure repair. See corpus README.",
     "unsupported_features": []
   },
   {
@@ -761,7 +761,7 @@
     "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
     "saved_on": "2026-12-15",
     "sha256": "ce2599056e026e0176b30f01300a4995365455b3f0d95931238078b0677ba97c",
-    "source": "Headless Calc conversion of excel-table.xlsx from the DataHorizon corpus. See corpus README.",
+    "source": "Headless Calc conversion of excel-table.xlsx from the DataHorizon corpus, before its December 2026 structure repair. See corpus README.",
     "unsupported_features": [
       "page_setup"
     ]
@@ -1075,7 +1075,7 @@
     "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
     "saved_on": "2026-12-15",
     "sha256": "c2619d2802e6eff7da8b565a9aaef5027cf0d02b2e3fb92ce880e6c1668367ce",
-    "source": "Headless Calc conversion of theme-colours.xlsx from the DataHorizon corpus. See corpus README.",
+    "source": "Headless Calc conversion of theme-colours.xlsx from the DataHorizon corpus, before its December 2026 structure repair. See corpus README.",
     "unsupported_features": [
       "default_padding"
     ]
@@ -1092,7 +1092,7 @@
     "producer_version": "LibreOfficeDev 26.8.0.0.alpha0 (2c87e51eeaa2b413ff4ae097b2705eea1995d8e5)",
     "saved_on": "2026-12-15",
     "sha256": "7c1ac7a16898c48efa35ee853067c51a08ab4fd9ddfc42e4a0b9a32eb6ab2dda",
-    "source": "Headless Calc conversion of theme-colours.xlsx from the DataHorizon corpus. See corpus README.",
+    "source": "Headless Calc conversion of theme-colours.xlsx from the DataHorizon corpus, before its December 2026 structure repair. See corpus README.",
     "unsupported_features": [
       "page_setup"
     ]

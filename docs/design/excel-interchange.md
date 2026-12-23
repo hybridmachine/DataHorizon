@@ -46,6 +46,15 @@ In the theme copy, the fixture's color scheme was placed inside a complete
 theme from the Excel-saved source. It contains no formulas. These copies
 remain separate from the baseline and the committed fixtures.
 
+The committed fixtures have since been repaired. The generator now numbers
+each row from its cells and refuses a cell in the wrong row. That check also
+found misplaced cells in `array-data-table.xlsx` and
+`external-3d-references.xlsx`, which were not part of the Excel comparison.
+`theme-colours.xlsx` now has its own complete theme with font and format
+schemes. DataHorizon's import scorecards did not change. **Excel has not yet
+opened any of the four repaired files.** The recorded hashes and errors above
+describe the earlier fixtures.
+
 [Issue #209](https://github.com/hybridmachine/DataHorizon/issues/209) remains
 open. The automated saves used full calculation rebuilds with alerts
 suppressed. Separate read-only UI passes on the initial run opened the seed,

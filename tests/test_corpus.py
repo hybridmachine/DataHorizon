@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from xml.etree import ElementTree as ET
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
@@ -102,9 +103,57 @@ class CorpusTests(unittest.TestCase):
         generated = {f"tests/fixtures/corpus/{name}" for name in generate_feature_workbooks.FILES}
         self.assertEqual(generated, {e["file"] for e in self.provenance if e["hand_built"]})
 
+    @staticmethod
+    def generated_parts(prefix):
+        return [(name, part[0], ET.fromstring(part[-1])) for name, build in generate_feature_workbooks.FILES.items()
+                for part in package_parts(build()) if part[0].startswith(prefix) and part[0].endswith(".xml")]
+
+    def test_generated_cells_sit_in_their_own_rows(self):
+        # DataHorizon trusts the cell reference, but Excel refuses to open a workbook that breaks this.
+        sheets = self.generated_parts("xl/worksheets/")
+        self.assertGreater(len(sheets), 20)
+        for name, part, sheet in sheets:
+            with self.subTest(file=name, part=part):
+                rows = sheet.findall("{*}sheetData/{*}row")
+                numbers = [int(row.get("r")) for row in rows]
+                self.assertEqual(numbers, sorted(set(numbers)))
+                misplaced = [(row.get("r"), cell.get("r")) for row in rows for cell in row.findall("{*}c")
+                             if cell.get("r").lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != row.get("r")]
+                self.assertEqual(misplaced, [])
+                for row in rows:
+                    columns = [cell.get("r").rstrip("0123456789") for cell in row.findall("{*}c")]
+                    self.assertEqual(columns, sorted(set(columns), key=lambda name: (len(name), name)))
+
+    def test_generated_themes_are_complete(self):
+        # CT_BaseStyles requires all three schemes, and Excel refuses a theme without them.
+        themes = self.generated_parts("xl/theme/")
+        self.assertTrue(themes)
+        for name, part, theme in themes:
+            with self.subTest(file=name, part=part):
+                elements = theme.find("{*}themeElements")
+                self.assertEqual([child.tag.split("}")[1] for child in elements], ["clrScheme", "fontScheme", "fmtScheme"])
+                for font in ("majorFont", "minorFont"):
+                    self.assertEqual([child.tag.split("}")[1] for child in elements.find("{*}fontScheme/{*}" + font)],
+                                     ["latin", "ea", "cs"])
+                for styles in ("fillStyleLst", "lnStyleLst", "effectStyleLst", "bgFillStyleLst"):
+                    self.assertGreaterEqual(len(elements.find("{*}fmtScheme/{*}" + styles)), 3, styles)
+
+    def test_the_generator_refuses_cells_that_do_not_form_ordered_rows(self):
+        cell = generate_feature_workbooks.n
+        for lines in ([[cell("A1", 1), cell("D2", 2)]], [[cell("A2", 1)], [cell("A1", 2)]], [[cell("A1", 1)], [cell("B1", 2)]], [[]],
+                      [[cell("D1", 1), cell("A1", 2)]], [[cell("A1", 1), cell("A1", 2)]], [[cell("AA1", 1), cell("B1", 2)]]):
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                generate_feature_workbooks.rows(*lines)
+
+    def test_the_generator_numbers_rows_from_their_cells(self):
+        cell = generate_feature_workbooks.n
+        xml = generate_feature_workbooks.rows([cell("A1", 1)], [cell("A5", 2)], attributes={5: ' hidden="1"'})
+        self.assertIn('<row r="5" hidden="1"><c r="A5"', xml)
+        with self.assertRaises(ValueError):
+            generate_feature_workbooks.rows([cell("A1", 1)], attributes={2: ' hidden="1"'})
+
     def test_calc_fixtures_are_application_saves_in_both_formats(self):
         from zipfile import ZipFile
-        from xml.etree import ElementTree as ET
         pairs = {}
         for entry in self.provenance:
             path = ROOT / entry["file"]
