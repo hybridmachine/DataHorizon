@@ -103,12 +103,19 @@ def third_party_sources(root):
                   else re.fullmatch('[0-9a-f]{64}', entry.get('sha256', '')))
         if not (entry.get('module') and entry.get('version') and entry.get('url', '').startswith('https://') and pinned):
             raise ValueError('Incomplete source entry: ' + str(entry.get('module')))
-    versions = {entry['module']: entry['version'] for entry in python}
+    versions = {entry['module']: entry['version'] for entry in entries}
+    missing = {'qtbase', 'qtsvg', 'dejavu-fonts'} - set(versions)
+    if missing:
+        raise ValueError('No source entry for bundled components: ' + ', '.join(sorted(missing)))
+    if {versions['qtbase'], versions['qtsvg']} != {'6.12.0'}:
+        raise ValueError('Qt sources do not match the shipped Qt 6.12.0')
     if (versions.get('cpython'), versions.get('python-build-standalone')) != (runtime['python_version'], runtime['release']):
         raise ValueError('Python sources do not match the pinned runtime')
     covered = {name for entry in python for name in entry.get('libraries', ())}
+    # The runtime ships its own Tcl and Tk, although its build record marks them as system libraries.
     linked = {link['name'] for variants in read('python/PYTHON.json')['build_info']['extensions'].values()
-              for variant in variants for link in variant.get('links') or () if not link.get('system') and not link.get('framework')}
+              for variant in variants for link in variant.get('links') or ()
+              if not link.get('framework') and (not link.get('system') or link['name'].startswith('tcl'))}
     if linked - covered:
         raise ValueError('No source entry for bundled libraries: ' + ', '.join(sorted(linked - covered)))
     return entries
