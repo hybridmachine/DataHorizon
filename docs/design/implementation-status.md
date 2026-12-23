@@ -4,6 +4,36 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 23, 2026 hosted Linux run
+
+[Run 51402359886](https://github.com/hybridmachine/DataHorizon/actions/runs/51402359886)
+is the first hosted run to pass every Linux job. It used the new `linux`
+choice for manual runs, on `3d25065`. All 16 CTest groups passed, including
+`desktop`, which had failed in run 51271497301. The minimum Python suite
+passed on 3.11.18. The measurement, native acceptance and installed-application
+steps ran on Linux for the first time.
+
+The environment was Ubuntu 24.04.5 x86-64 with Qt 6.8.3, Python 3.13.18 and
+SQLite 3.45.1.
+
+| Measurement | p95 | Target |
+| --- | --- | --- |
+| Scroll to a usable viewport | 8.3 ms | 150 ms |
+| Distant jump to a usable viewport | 8.2 ms | 150 ms |
+| Formula chains of 16 to 129 cells | 0.8 ms | 150 ms |
+
+The longest event-loop gap was 29 ms against a 50 ms target. Peak service
+memory was 47 MiB against 256 MiB while reading a 313 MiB workbook. Native
+acceptance passed on X11 at scales 1 and 2, and the saved screenshots of the
+grid and the Python workspace were inspected at scale 1, plus the grid at
+scale 2.
+
+**This does not qualify Linux.** Input was synthetic under Xvfb, the disk
+cache was uncontrolled and each timing came from one run. The run used Qt 6.8.3
+and an external Python, not a packaged application. Wayland, physical input,
+screen readers and clean-machine installation remain unchecked. The Windows job
+still fails one scheduler test, so #212 stays open.
+
 ## December 21, 2026 Python suite on Windows
 
 The full Python suite ran on Windows 11 for the first time, with Python
