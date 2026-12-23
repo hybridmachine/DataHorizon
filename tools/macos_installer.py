@@ -89,7 +89,55 @@ def verify_materials(bundle, root):
             'plugins': sorted(p.name for p in (bundle / 'Contents/PlugIns').rglob('*.dylib'))}
 
 
-def build(prefix, output, dependency_dir, root):
+def third_party_sources(root):
+    """The exact source of every bundled component; raises when one is missing or incomplete."""
+    def read(name):
+        return json.loads((root / 'packaging' / name).read_text(encoding='utf-8'))
+    python, runtime = read('python/sources.json'), read('runtime-macos-arm64.json')
+    entries = read('qt/6.12.0/sources.json') + python + read('fonts/sources.json')
+    entries.append({'module': 'python-build-standalone build archive', 'version': runtime['release'],
+                    'sha256': runtime['provenance_archive_sha256'], 'url': runtime['provenance_archive_url']})
+    for entry in entries:
+        # A repository tree has no stable archive checksum, so it is pinned by its full Git commit.
+        pinned = (re.fullmatch('[0-9a-f]{40}', entry['commit']) and entry['commit'] in entry['url'] if 'commit' in entry
+                  else re.fullmatch('[0-9a-f]{64}', entry.get('sha256', '')))
+        if not (entry.get('module') and entry.get('version') and entry.get('url', '').startswith('https://') and pinned):
+            raise ValueError('Incomplete source entry: ' + str(entry.get('module')))
+    versions = {entry['module']: entry['version'] for entry in entries}
+    missing = {'qtbase', 'qtsvg', 'dejavu-fonts'} - set(versions)
+    if missing:
+        raise ValueError('No source entry for bundled components: ' + ', '.join(sorted(missing)))
+    if {versions['qtbase'], versions['qtsvg']} != {'6.12.0'}:
+        raise ValueError('Qt sources do not match the shipped Qt 6.12.0')
+    if (versions.get('cpython'), versions.get('python-build-standalone')) != (runtime['python_version'], runtime['release']):
+        raise ValueError('Python sources do not match the pinned runtime')
+    covered = {name for entry in python for name in entry.get('libraries', ())}
+    # The runtime ships its own Tcl and Tk, although its build record marks them as system libraries.
+    linked = {link['name'] for variants in read('python/PYTHON.json')['build_info']['extensions'].values()
+              for variant in variants for link in variant.get('links') or ()
+              if not link.get('framework') and (not link.get('system') or link['name'].startswith('tcl'))}
+    if linked - covered:
+        raise ValueError('No source entry for bundled libraries: ' + ', '.join(sorted(linked - covered)))
+    return entries
+
+
+def write_source_files(root, head, output):
+    """Archive DataHorizon's own source and list where to get everyone else's."""
+    entries = third_party_sources(root)
+    lines = ['# Source code for this DataHorizon release', '',
+             f'DataHorizon was built from Git commit `{head}`. That exact source, with its build and',
+             'installation scripts, is `DataHorizon-source.tar.gz`, offered beside the disk image.', '',
+             'DataHorizon does not change the source of the components below. Each link is the exact version used.',
+             'Check a downloaded archive against its SHA-256. Repository links name a full Git commit.',
+             'If a link stops working, contact the DataHorizon project for a copy.', '',
+             '| Component | Version | Source | SHA-256 or Git commit |', '| --- | --- | --- | --- |']
+    lines += [f"| {e['module']} | {e['version']} | <{e['url']}> | `{e.get('sha256') or e['commit']}` |" for e in entries]
+    (output / 'SOURCES.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    command('git', '-C', root, 'archive', '--format=tar.gz', '--prefix=DataHorizon/',
+            '--output=' + str(output / 'DataHorizon-source.tar.gz'), head)
+
+
+def build(prefix, output, root):
     if sys.platform != 'darwin':
         raise ValueError('The native DMG builder requires macOS')
     if command('git', '-C', root, 'status', '--porcelain').strip():
@@ -104,30 +152,15 @@ def build(prefix, output, dependency_dir, root):
               'developer_id_signed':False, 'notarized':False, 'clean_machine_qualified':False,
               'release_qualified':False, 'files':[]}
     output.mkdir(parents=True, exist_ok=False)
-    source = output/'DataHorizon-source.tar.gz'
-    subprocess.run(['git','-C',str(root),'archive','--format=tar.gz','--prefix=DataHorizon/','--output='+str(source),head],check=True)
-    dependencies = json.loads((root/'packaging/qt/6.12.0/sources.json').read_text())
-    runtime = json.loads((root/'packaging/runtime-macos-arm64.json').read_text())
-    dependencies += [{'url':runtime['provenance_archive_url'],'sha256':runtime['provenance_archive_sha256']},
-                     {'url':'https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz',
-                      'sha256':'abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68'}]
-    from urllib.parse import unquote, urlparse
-    for item in dependencies:
-        name = unquote(Path(urlparse(item['url']).path).name)
-        archive = dependency_dir/name
-        # The runtime provenance download may have a convenient local alias.
-        if not archive.exists() and name.startswith('cpython-'):
-            archive = dependency_dir/'cpython-3.13.18-full.tar.zst'
-        if sha256(archive) != item['sha256']:
-            raise ValueError('Dependency source checksum differs: '+name)
-        shutil.copyfile(archive, output/name)
+    write_source_files(root, head, output)
     temp = tempfile.mkdtemp(prefix='datahorizon-dmg-')
     safe_to_remove = True
     try:
         stage = Path(temp)/'stage';stage.mkdir()
         shutil.copytree(app,stage/app.name,symlinks=True)
         (stage/'Applications').symlink_to('/Applications',target_is_directory=True)
-        (stage/'READ ME.txt').write_text('DataHorizon development preview for macOS 15+ Apple Silicon.\nCopy DataHorizon.app to Applications to install. Workbooks store edits automatically.\nThis ad-hoc signed development image is not Developer ID signed or notarized.\nClean-machine and physical/VoiceOver acceptance remain pending.\nSee the accompanying source archives, manifest and bundled licenses.\n')
+        (stage/'READ ME.txt').write_text('DataHorizon development preview for macOS 15+ Apple Silicon.\nCopy DataHorizon.app to Applications to install. Workbooks store edits automatically.\nThis ad-hoc signed development image is not Developer ID signed or notarized.\nClean-machine and physical/VoiceOver acceptance remain pending.\nSee SOURCES.md for the source code of every component.\n')
+        shutil.copyfile(output/'SOURCES.md', stage/'SOURCES.md')
         image = output/'DataHorizon-macOS-arm64-development.dmg'
         command('hdiutil','create','-quiet','-format','UDZO','-volname','DataHorizon Development','-srcfolder',stage,image)
         mount = Path(temp)/'mounted';mount.mkdir()
@@ -141,6 +174,8 @@ def build(prefix, output, dependency_dir, root):
             result['mounted_audit'] = audit(mount/app.name)
             if verify_materials(mount/app.name, root) != result['materials']:
                 raise ValueError('Mounted framework, plugin or notice inventory differs')
+            if sha256(mount/'SOURCES.md') != sha256(output/'SOURCES.md'):
+                raise ValueError('Mounted source list differs')
             if (mount/'Applications').readlink()!=Path('/Applications'):
                 raise ValueError('Installer application destination link differs')
             # Copy the mounted app into a private installation prefix, then use
@@ -163,7 +198,7 @@ def build(prefix, output, dependency_dir, root):
         result['files'].append({'name':path.name,'bytes':path.stat().st_size,'sha256':sha256(path)})
     result['limits']=['Development signing only. This builder does not use Developer ID or notarization.',
                      'Mounted/relocated smoke is not an actual clean-machine run',
-                     'Full dependency source/build and distribution review remains a release gate']
+                     'Confirming the linked source archives and distribution review remain release gates']
     (output/'manifest.json').write_text(json.dumps(result,indent=2)+'\n')
     return result
 
@@ -172,6 +207,5 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prefix',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--dependency-dir',type=Path,required=True)
     args=parser.parse_args()
-    print(json.dumps(build(args.prefix.resolve(),args.output.resolve(),args.dependency_dir.resolve(),Path(__file__).resolve().parents[1]),indent=2))
+    print(json.dumps(build(args.prefix.resolve(),args.output.resolve(),Path(__file__).resolve().parents[1]),indent=2))

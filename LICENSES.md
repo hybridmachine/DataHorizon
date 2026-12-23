@@ -33,6 +33,11 @@ neighboring `DejaVuSans-metrics.json` holds advance widths read from that file
 by `tools/font_metrics.py`.
 
 A distributable artifact must accompany the exact DataHorizon source, build and
-installation scripts and matching dependency source/materials. Developer ID
+installation scripts. Under GPLv3 section 6(d), source for third-party components
+may stay on their projects' servers. `tools/macos_installer.py` therefore writes
+`SOURCES.md` from `packaging/qt/6.12.0/sources.json`, `packaging/python/sources.json`,
+`packaging/fonts/sources.json` and `packaging/runtime-macos-arm64.json`. Publish that
+list next to every download, and keep a private copy of each linked archive: the
+DataHorizon distributor remains responsible for the source staying available. Developer ID
 signing, notarization, clean-machine acceptance and complete distribution review
 remain release gates. Ad-hoc development signing does not establish those gates.

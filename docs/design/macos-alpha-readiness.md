@@ -35,9 +35,12 @@ GPL-3.0-only project notice, COPYING, build and installation scripts and
 dependency manifests. The six recorded sizes and digests were rechecked
 against the local files. The [Qt source list](../../packaging/qt/6.12.0/sources.json)
 covers QtBase and QtSvg. CPython source and the full runtime build archive
-accompany the image. That archive includes binaries and recipes. Complete
-corresponding source coverage for bundled libraries and vendored components
-still needs distribution review before public delivery.
+accompanied that image. Later images replace these archives with `SOURCES.md`,
+which links to Qt, CPython, the runtime's build scripts, the ten libraries built
+into the runtime and the chart font. The versions match those the pinned runtime
+reports. The itcl and thread libraries are built from the Tcl archive. Before
+public delivery, each linked archive still needs its checksum confirmed and a
+private backup, and the owner makes the final licensing decision.
 
 ## Scope and evidence
 
