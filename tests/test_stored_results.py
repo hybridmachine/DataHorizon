@@ -92,8 +92,8 @@ class StoredResultsTests(unittest.TestCase):
         self.apply(cells=[dict(row=1, col=1, source="5")])
         self.assertEqual(self.value(1, 2), 6)
 
-        # Force time-budget #LIMIT! with a zero-second calculator; neither it nor its reader is stored.
-        calc = self.book.calculator(seconds=0)
+        # Force time-budget #LIMIT! with an expired calculator; neither it nor its reader is stored.
+        calc = self.book.calculator(seconds=-1)
         with self.assertRaises(FormulaError) as raised:
             calc.cell(sheet, 2, 3)
         self.assertEqual(raised.exception.code, "#LIMIT!")

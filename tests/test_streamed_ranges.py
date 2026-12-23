@@ -129,7 +129,7 @@ class StreamedRangeTests(RangeCase):
         sheet = book.sheet(S)
         self.assertEqual(scans, [(sheet, 1+band*formula.SCAN_ROWS, 1, (band+1)*formula.SCAN_ROWS, 1) for band in range(5)])
         self.assertTrue(all(band in checks for band in range(5)))  # a check before each band
-        late = book.calculator(seconds=0, transactional=True)
+        late = book.calculator(seconds=-1, transactional=True)  # already expired, however coarse the clock
         self.assertEqual(self.outcome(late, book, "E1"), "#LIMIT!")
 
     def test_a_scan_stops_reading_bands_when_its_reader_stops(self):

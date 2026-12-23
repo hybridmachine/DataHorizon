@@ -48,6 +48,13 @@ failed once in `exportCancelDuringDownloadWritesNoFile`. The test polled the
 export by downloading it, which can block the release it waits for. It
 now polls the job.
 
+The first hosted three-platform run, of `edf5590`, failed on every platform
+in test code only. Linux counted the test run's own memory against small
+services, and one macOS test used an approval before it arrived. On Windows
+one test file could not be imported by the split runner, and three tests
+expected a zero-second budget to have expired before the clock had ticked.
+These are fixed. Issue #212 records the hosted reruns.
+
 ## December 20, 2026 Windows preview
 
 The local x64 Release build used Visual Studio 2022, Qt 6.8.3 and Python

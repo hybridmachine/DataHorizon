@@ -6,9 +6,11 @@ import sys
 import unittest
 
 
+ROOT = Path(__file__).resolve().parent
+
+
 def part_files(part, parts):
-    root = Path(__file__).resolve().parent
-    files = sorted(".".join(path.relative_to(root).with_suffix("").parts) for path in root.rglob("test_*.py"))
+    files = sorted(".".join(path.relative_to(ROOT).with_suffix("").parts) for path in ROOT.rglob("test_*.py"))
     return files[part-1::parts]
 
 
@@ -19,6 +21,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.part <= args.parts:
         parser.error("part must be from 1 to parts")
+    # Discovery from the repository root also lets a test import its siblings as tests.<name>.
+    sys.path.insert(1, str(ROOT.parent))
     names = part_files(args.part, args.parts)
     print(f"Running part {args.part} of {args.parts} ({len(names)} files)", flush=True)
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(names))
