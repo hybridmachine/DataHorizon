@@ -7,6 +7,7 @@ LibreOffice would save; the files are meant to be replaced or supplemented by ap
 byte-for-byte reproducible (fixed ZIP times). Run: python3 tests/fixtures/corpus/generate_feature_workbooks.py
 [--check] [--out DIRECTORY]; --check exits non-zero if a file on disk differs from what this script produces."""
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -38,8 +39,20 @@ def f(ref, formula, value=None, style=None, extra=""):
 
 
 def rows(*lines, attributes=None):
-    attributes = attributes or {}
-    return "".join(f'<row r="{i}"{attributes.get(i, "")}>{"".join(cells)}</row>' for i, cells in enumerate(lines, 1))
+    """Row elements numbered from their cells' references. Excel refuses a sheet whose cells sit in another row."""
+    attributes, numbered = attributes or {}, {}
+    for line in lines:
+        cells = "".join(line)
+        numbers = {int(number) for number in re.findall(r'<c r="[A-Z]+(\d+)"', cells)}
+        if len(numbers) != 1:
+            raise ValueError(f"A row needs cells from exactly one row, found {sorted(numbers)}")
+        number = numbers.pop()
+        if number <= max(numbered, default=0):
+            raise ValueError(f"Row {number} is out of order")
+        numbered[number] = cells
+    if set(attributes) - set(numbered):
+        raise ValueError(f"Attributes name absent rows: {sorted(set(attributes) - set(numbered))}")
+    return "".join(f'<row r="{number}"{attributes.get(number, "")}>{cells}</row>' for number, cells in numbered.items())
 
 
 def content_types(overrides, defaults=()):
@@ -257,8 +270,8 @@ def array_and_data_table():
 
 
 def excel_table():
-    cells = rows([s("A1", "Item"), s("B1", "Amount")], [s("A2", "Pens"), n("B2", 3)], [s("A3", "Ink"), n("B3", 9)],
-                 [s("D1", "Total"), f("D2", "SUM(Sales[Amount])", 12)])
+    cells = rows([s("A1", "Item"), s("B1", "Amount"), s("D1", "Total")],
+                 [s("A2", "Pens"), n("B2", 3), f("D2", "SUM(Sales[Amount])", 12)], [s("A3", "Ink"), n("B3", 9)])
     table = (f'<table xmlns="{MAIN}" id="1" name="Sales" displayName="Sales" ref="A1:B3" totalsRowShown="0">'
              '<autoFilter ref="A1:B3"/><tableColumns count="2"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Amount"/></tableColumns>'
              '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" showRowStripes="1" showColumnStripes="0"/></table>')
@@ -272,8 +285,17 @@ def theme_colours():
     scheme = "".join(f'<a:{tag}><a:srgbClr val="{value}"/></a:{tag}>' for tag, value in (
         ("dk1", "000000"), ("lt1", "FFFFFF"), ("dk2", "44546A"), ("lt2", "E7E6E6"), ("accent1", "4472C4"), ("accent2", "ED7D31"),
         ("accent3", "A5A5A5"), ("accent4", "FFC000"), ("accent5", "5B9BD5"), ("accent6", "70AD47"), ("hlink", "0563C1"), ("folHlink", "954F72")))
+    typeface = '<a:ea typeface=""/><a:cs typeface=""/>'
+    fill = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
+    lines = "".join(f'<a:ln w="{width}">{fill}<a:prstDash val="solid"/></a:ln>' for width in (6350, 12700, 19050))
+    effects = "<a:effectStyle><a:effectLst/></a:effectStyle>" * 3
     theme = ('<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme"><a:themeElements>'
-             f'<a:clrScheme name="Office">{scheme}</a:clrScheme></a:themeElements></a:theme>')
+             f'<a:clrScheme name="Office">{scheme}</a:clrScheme>'
+             f'<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/>{typeface}</a:majorFont>'
+             f'<a:minorFont><a:latin typeface="Calibri"/>{typeface}</a:minorFont></a:fontScheme>'
+             f'<a:fmtScheme name="Office"><a:fillStyleLst>{fill * 3}</a:fillStyleLst><a:lnStyleLst>{lines}</a:lnStyleLst>'
+             f'<a:effectStyleLst>{effects}</a:effectStyleLst><a:bgFillStyleLst>{fill * 3}</a:bgFillStyleLst></a:fmtScheme>'
+             '</a:themeElements></a:theme>')
     fonts = ('<font><sz val="11"/><name val="Calibri"/></font>'
              '<font><b/><sz val="11"/><color theme="4"/><name val="Calibri"/></font>'
              '<font><sz val="11"/><color indexed="10"/><name val="Calibri"/></font>'

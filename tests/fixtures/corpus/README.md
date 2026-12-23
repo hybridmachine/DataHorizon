@@ -19,9 +19,14 @@ formats, conditional formatting, data validation, hyperlink and comment, defined
 formulas, an Excel table, theme/indexed colours with a named style, the strict namespace, shared formulas, error
 values, 3D and external references, a chart sheet beside a worksheet; ODS: merged cells, number style, validation, repeated blank validation spans). The validation examples include cross-sheet x14 lists, date and time bounds and relative custom formulas. **They are hand-built
 approximations** of what Excel or LibreOffice would write, kept minimal where the exact form was uncertain
-(for example the theme holds only a colour scheme and the comment drawing is a bare VML note). They await
+(for example the theme repeats one plain fill and the comment drawing is a bare VML note). They await
 replacement by application-saved files and are labelled `hand_built: true`. Their producer is the generator,
 never an application.
+
+In December 2026 four of them were repaired because Excel refuses their structure: cells sat in the wrong row in
+`excel-table.xlsx`, `array-data-table.xlsx` and `external-3d-references.xlsx`, and `theme-colours.xlsx` had an
+incomplete theme. The `calc-excel-table.*` and `calc-theme-colours.*` saves came from the earlier versions. Excel
+has not yet opened the repaired files.
 
 The `dynamic-arrays.xlsx` example intentionally stores 92 and 93 in B2:B3.
 A formulas or mixed import must calculate 2 and 3 from the SEQUENCE anchor.
