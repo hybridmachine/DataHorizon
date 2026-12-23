@@ -51,6 +51,30 @@ class DistributionSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'sqlite3'):
             installer.third_party_sources(self.root)
 
+    def test_every_required_component_must_be_listed(self):
+        for name, module in (('packaging/qt/6.12.0/sources.json', 'qtbase'), ('packaging/qt/6.12.0/sources.json', 'qtsvg'),
+                             ('packaging/fonts/sources.json', 'dejavu-fonts')):
+            with self.subTest(module=module):
+                shutil.copyfile(ROOT / name, self.root / name)
+                self.change(name, lambda value: value.remove(next(e for e in value if e['module'] == module)))
+                with self.assertRaisesRegex(ValueError, module):
+                    installer.third_party_sources(self.root)
+                shutil.copyfile(ROOT / name, self.root / name)
+
+    def test_qt_sources_must_match_the_shipped_version(self):
+        self.change('packaging/qt/6.12.0/sources.json', lambda value: value[0].update(version='6.11.0'))
+        with self.assertRaisesRegex(ValueError, 'Qt 6.12.0'):
+            installer.third_party_sources(self.root)
+
+    def test_bundled_tcl_libraries_need_a_source_although_the_runtime_calls_them_system(self):
+        for library in ('tcl9.0', 'tcl9tk9.0'):
+            with self.subTest(library=library):
+                shutil.copyfile(ROOT / 'packaging/python/sources.json', self.root / 'packaging/python/sources.json')
+                self.change('packaging/python/sources.json',
+                            lambda value: [e['libraries'].remove(library) for e in value if library in e.get('libraries', ())])
+                with self.assertRaisesRegex(ValueError, library):
+                    installer.third_party_sources(self.root)
+
     def test_incomplete_entries_are_refused(self):
         for name in ('packaging/qt/6.12.0/sources.json', 'packaging/python/sources.json'):
             for field, value in (('version', ''), ('url', ''), ('url', 'http://example.com/source.tar.gz'), ('sha256', ''), ('sha256', 'abc')):
