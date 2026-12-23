@@ -8,6 +8,7 @@ import os
 import queue
 from contextlib import redirect_stderr, redirect_stdout
 import runpy
+import signal
 import time
 import threading
 import traceback
@@ -47,6 +48,44 @@ def supports_event(path,event):
         if len(data)>1024*1024:return False
         return any(isinstance(node,ast.FunctionDef) and node.name==event for node in ast.parse(data).body)
     except (OSError,SyntaxError,ValueError):return False
+
+
+def prepare_worker():
+    """Set up a new worker process before any workbook code or handler runs.
+
+    The token belongs to a service the user connects to, so workbook code must not see it. On POSIX the worker
+    leads its own process group, so stopping it also stops the programs it started. This is not a sandbox.
+    """
+    os.environ.pop('DATAHORIZON_TOKEN',None)
+    if os.name=='posix':os.setsid()
+
+
+def _signal_group(pid,number):
+    """Signal the group the worker leads. A worker that has not set up its group yet leads none, so nothing is sent."""
+    try:os.killpg(pid,number)
+    except OSError:pass  # No such group, or on macOS a group whose members have all exited.
+
+
+def stop_worker(process,*,finished=False):
+    """End and reap a worker. Programs it started end with it, unless it finished and reported its result."""
+    if process.pid is None:return
+    # Signal the group before reaping the worker, so its process ID still belongs to it.
+    group=os.name=='posix' and not finished
+    if group:_signal_group(process.pid,signal.SIGTERM)
+    else:process.join(timeout=0.1)
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=1)
+    if group:_signal_group(process.pid,signal.SIGKILL)
+    if process.is_alive():
+        process.kill()
+        process.join()
+
+
+def worker_expired():
+    """Watchdog action inside a worker that outlived its budget, for example because the service is gone."""
+    if os.name=='posix' and os.getpgrp()==os.getpid():os.killpg(os.getpid(),signal.SIGKILL)
+    os._exit(124)
 
 
 class BrokerContext:
@@ -107,6 +146,8 @@ class BrokerContext:
 
 
 def _worker(pipe, path, changes, operation, event='on_change'):
+    prepare_worker()
+
     class LogTail:
         def __init__(self):
             self.text=""
@@ -121,7 +162,7 @@ def _worker(pipe, path, changes, operation, event='on_change'):
     logs=LogTail()
     # Also bound ordinary Python execution if the service is terminated before
     # its parent-side timeout can reap this worker. This is not a sandbox.
-    watchdog=threading.Timer(2.5,lambda:os._exit(124))
+    watchdog=threading.Timer(2.5,worker_expired)
     watchdog.daemon=True
     watchdog.start()
     # Workbook print/logging cannot corrupt the parent's startup protocol or
@@ -145,6 +186,7 @@ def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
     # Charge startup to the same invocation budget, not a fresh post-spawn one.
     deadline = min(deadline, time.monotonic() + 2)
     parent=child=process=pump=None
+    finished=False
     incoming,replies=queue.Queue(),queue.Queue()
 
     def broker_io():
@@ -188,10 +230,12 @@ def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
             method = message.pop("method",None)
             if method == "done":
                 if message: raise HookFailure("Invalid Python handler completion message")
+                finished=True
                 return
             if method == "failed":
                 if set(message)!={'error'} or not isinstance(message['error'],str):
                     raise HookFailure("Invalid Python handler failure message")
+                finished=True
                 raise HookFailure(message["error"])
             if method not in ('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete','sql'):
                 raise HookFailure("Unknown Python handler broker method")
@@ -210,17 +254,8 @@ def invoke(path, changes, operation, dispatch, deadline, *, event='on_change'):
         try:
             if child is not None: child.close()
             if process is not None:
-                try:
-                    if process.pid is not None:
-                        process.join(timeout=0.1)
-                        if process.is_alive():
-                            process.terminate()
-                            process.join(timeout=1)
-                        if process.is_alive():
-                            process.kill()
-                            process.join()
-                finally:
-                    process.close()
+                try: stop_worker(process,finished=finished)
+                finally: process.close()
         finally:
             started=pump is not None and pump.ident is not None
             if started: pump.join(timeout=1)

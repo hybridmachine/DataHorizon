@@ -285,7 +285,9 @@ The time limits include starting a Python worker process, which typically takes 
 - **Isolated mode (`-I`).** The service and its workers ignore `PYTHONPATH` and other `PYTHON*` environment variables, and don't add your user site-packages directory to `sys.path`. The handler file's own directory isn't on `sys.path` either, so it can't import a module stored next to it.
 - **Imports.** The standard library is always available. To use third-party packages, install them into the interpreter's own environment (for example, a virtual environment) and run DataHorizon with that interpreter.
 - **Fresh process per run.** Each macro run, each round of rules, and each handler call starts a new worker and loads the code again. Nothing persists between runs except what you write to the workbook.
-- **Not a sandbox.** Workers run with your account's access to files and the network, and a rollback can't undo their effects outside the workbook.
+- **Environment variables.** Workers inherit the service's environment variables, except `DATAHORIZON_TOKEN`. Don't start DataHorizon with other secrets in its environment if workbook code shouldn't read them.
+- **Programs your code starts.** If your code returns or raises an exception, programs it started keep running. If DataHorizon stops the worker, for example because it ran out of time or you canceled the operation, or if the worker crashes, those programs are stopped too on macOS and Linux. On Windows they keep running. A program that moves itself to another process group or session also keeps running.
+- **Not a sandbox.** Workers run with your account's access to files, other processes, and the network. Hiding the token and stopping programs don't change that, and a rollback can't undo effects outside the workbook.
 
 Codes that reach a client are listed in [Error Codes](@root/reference/error-codes.html). Macro- and `ctx`-specific codes are described on this page. If a macro times out or the wrong interpreter starts, see [Troubleshooting](@root/guide/interop/troubleshooting.html).
 
