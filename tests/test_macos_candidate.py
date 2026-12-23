@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Candidate signing refuses ambiguous identities and mismatched builds, and never reveals the identity."""
+import contextlib
+import io
+import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
@@ -69,6 +74,32 @@ class CandidateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'SOURCES.md'):
                 candidate.sign(root, root, root / 'artifacts', root / 'signed')
             self.assertFalse((root / 'signed').exists())
+
+    def test_a_source_list_that_differs_from_the_manifest_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'SOURCES.md').write_text('edited')
+            (root / 'manifest.json').write_text(json.dumps({'files': [{'name': 'SOURCES.md', 'sha256': '0' * 64}]}))
+            with self.assertRaisesRegex(ValueError, 'SOURCES.md'):
+                candidate._artifacts(root)
+            digest = candidate.sha256(root / 'SOURCES.md')
+            (root / 'manifest.json').write_text(json.dumps({'files': [{'name': 'SOURCES.md', 'sha256': digest}]}))
+            self.assertEqual(candidate._artifacts(root)[1], root / 'SOURCES.md')
+
+    def test_a_failed_check_removes_the_copied_app(self):
+        with self.assertRaisesRegex(ValueError, 'check failed'):
+            with candidate._workspace() as work:
+                (work / 'installed').mkdir()
+                raise ValueError('check failed')
+        self.assertFalse(work.exists())
+
+    def test_a_still_mounted_image_is_never_deleted(self):
+        with mock.patch.object(Path, 'is_mount', return_value=True), contextlib.redirect_stderr(io.StringIO()) as errors:
+            with candidate._workspace() as work:
+                (work / 'mounted').mkdir()
+        self.addCleanup(shutil.rmtree, work)
+        self.assertTrue(work.exists())
+        self.assertIn(str(work), errors.getvalue())
 
 
 if __name__ == '__main__':

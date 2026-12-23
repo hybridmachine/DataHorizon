@@ -81,7 +81,10 @@ def _artifacts(artifacts):
     for path in (manifest, sources):
         if not path.is_file():
             raise ValueError('The artifacts folder has no ' + path.name)
-    return json.loads(manifest.read_text(encoding='utf-8')), sources
+    recorded = json.loads(manifest.read_text(encoding='utf-8'))
+    if sha256(sources) not in [item['sha256'] for item in recorded['files'] if item['name'] == sources.name]:
+        raise ValueError('SOURCES.md differs from the one recorded in the manifest')
+    return recorded, sources
 
 
 def sign(source, prefix, artifacts, output):
@@ -117,6 +120,19 @@ def sign(source, prefix, artifacts, output):
     report.update(image_bytes=image.stat().st_size, sha256=sha256(image))
     (output / 'signed.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     return report
+
+
+@contextlib.contextmanager
+def _workspace():
+    """A private folder, removed even after a failed check unless the image is still mounted in it."""
+    work = Path(tempfile.mkdtemp(prefix='datahorizon-candidate-'))
+    try:
+        yield work
+    finally:
+        if (work / 'mounted').is_mount():
+            print('The disk image is still mounted; preserved ' + str(work), file=sys.stderr)
+        else:
+            shutil.rmtree(work)
 
 
 @contextlib.contextmanager
@@ -175,9 +191,7 @@ def verify(source, artifacts, output):
     command('spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', '-v', image)
     report.update(notarized=True, staple_validated=True, gatekeeper_dmg=True,
                   stapled_sha256=sha256(image), stapled_bytes=image.stat().st_size)
-    # Not a TemporaryDirectory: if detaching fails, cleanup must not walk into the mounted image.
-    work = Path(tempfile.mkdtemp(prefix='datahorizon-candidate-'))
-    with _mounted(image, work) as mount:
+    with _workspace() as work, _mounted(image, work) as mount:
         app = mount / 'DataHorizon.app'
         report['mounted_audit'] = audit(app)
         if verify_materials(app, source) != manifest['materials']:
@@ -194,7 +208,6 @@ def verify(source, artifacts, output):
         report.update(_smoke(local, source, work))
         command('codesign', '--verify', '--deep', '--strict', local)
     report['detached'] = True
-    shutil.rmtree(work)
     report['limits'] = ['Verified on a development Mac. Clean-machine installation is a separate check.',
                         'Physical input and VoiceOver acceptance are separate checks.']
     (output / 'verified.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
