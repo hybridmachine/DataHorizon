@@ -120,6 +120,9 @@ class CorpusTests(unittest.TestCase):
                 misplaced = [(row.get("r"), cell.get("r")) for row in rows for cell in row.findall("{*}c")
                              if cell.get("r").lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != row.get("r")]
                 self.assertEqual(misplaced, [])
+                for row in rows:
+                    columns = [cell.get("r").rstrip("0123456789") for cell in row.findall("{*}c")]
+                    self.assertEqual(columns, sorted(set(columns), key=lambda name: (len(name), name)))
 
     def test_generated_themes_are_complete(self):
         # CT_BaseStyles requires all three schemes, and Excel refuses a theme without them.
@@ -137,7 +140,8 @@ class CorpusTests(unittest.TestCase):
 
     def test_the_generator_refuses_cells_that_do_not_form_ordered_rows(self):
         cell = generate_feature_workbooks.n
-        for lines in ([[cell("A1", 1), cell("D2", 2)]], [[cell("A2", 1)], [cell("A1", 2)]], [[cell("A1", 1)], [cell("B1", 2)]], [[]]):
+        for lines in ([[cell("A1", 1), cell("D2", 2)]], [[cell("A2", 1)], [cell("A1", 2)]], [[cell("A1", 1)], [cell("B1", 2)]], [[]],
+                      [[cell("D1", 1), cell("A1", 2)]], [[cell("A1", 1), cell("A1", 2)]], [[cell("AA1", 1), cell("B1", 2)]]):
             with self.subTest(lines=lines), self.assertRaises(ValueError):
                 generate_feature_workbooks.rows(*lines)
 

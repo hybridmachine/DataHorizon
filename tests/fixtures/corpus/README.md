@@ -23,9 +23,9 @@ approximations** of what Excel or LibreOffice would write, kept minimal where th
 replacement by application-saved files and are labelled `hand_built: true`. Their producer is the generator,
 never an application.
 
-In December 2026 four of them were repaired because Excel refuses their structure: cells sat in the wrong row in
-`excel-table.xlsx`, `array-data-table.xlsx` and `external-3d-references.xlsx`, and `theme-colours.xlsx` had an
-incomplete theme. The `calc-excel-table.*` and `calc-theme-colours.*` saves came from the earlier versions. Excel
+In December 2026 four of them were repaired. Excel had refused `excel-table.xlsx`, where cells sat in the wrong
+row, and `theme-colours.xlsx`, which had an incomplete theme. A scan found the same row mistake in
+`array-data-table.xlsx` and `external-3d-references.xlsx`, which Excel had not been asked to open. The `calc-excel-table.*` and `calc-theme-colours.*` saves came from the earlier versions. Excel
 has not yet opened the repaired files.
 
 The `dynamic-arrays.xlsx` example intentionally stores 92 and 93 in B2:B3.

@@ -43,7 +43,10 @@ def rows(*lines, attributes=None):
     attributes, numbered = attributes or {}, {}
     for line in lines:
         cells = "".join(line)
-        numbers = {int(number) for number in re.findall(r'<c r="[A-Z]+(\d+)"', cells)}
+        references = re.findall(r'<c r="([A-Z]+)(\d+)"', cells)
+        columns, numbers = [(len(column), column) for column, _ in references], {int(number) for _, number in references}
+        if columns != sorted(set(columns)):
+            raise ValueError("Cells in a row need increasing columns")
         if len(numbers) != 1:
             raise ValueError(f"A row needs cells from exactly one row, found {sorted(numbers)}")
         number = numbers.pop()
