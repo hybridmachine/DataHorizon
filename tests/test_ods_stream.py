@@ -689,6 +689,10 @@ class LargeOdsServiceTests(unittest.TestCase):
     def download(self, export_id):
         status, data, headers = self.request('GET', '/v1/exports/'+export_id)
         self.assertEqual(status, 200, data)
+        # The last byte can arrive before the service closes the download, and an open one blocks release.
+        for _ in range(500):
+            if not self.service.jobs.downloads: break
+            time.sleep(.01)
         return data, headers
 
     def staging_names(self):

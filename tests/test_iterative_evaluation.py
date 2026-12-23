@@ -544,7 +544,7 @@ class IterativeEvaluationTests(unittest.TestCase):
 
     def test_a_read_past_its_deadline_is_a_limit_error(self):
         book = self.book({"B1": "1", "A1": "=B1+1"})
-        calculator = book.calculator(seconds=0, transactional=True)
+        calculator = book.calculator(seconds=-1, transactional=True)
         with self.assertRaises(FormulaError) as error:
             calculator.cell(book.sheet(S), 1, 1)
         self.assertEqual(error.exception.code, "#LIMIT!")

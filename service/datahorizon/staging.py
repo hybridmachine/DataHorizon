@@ -69,9 +69,10 @@ def sweep_terminated(root=None):
         match = OWNED_NAME.fullmatch(directory.name)
         if match is None: continue
         pid = int(match[1])
-        if pid == os.getpid() or _owner(directory, pid) is None: continue
+        if pid == os.getpid(): continue
         try:
-            if alive(pid): continue
+            # Leave a live service's marker unopened: on Windows even a brief read makes its own cleanup fail.
+            if alive(pid) or _owner(directory, pid) is None: continue
             shutil.rmtree(directory)
             removed += 1
         except OSError:
@@ -102,7 +103,7 @@ class Staging:
             else:
                 info = self.root.lstat()
                 if (not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid())
-                        or info.st_mode & 0o022):
+                        or (os.name != "nt" and info.st_mode & 0o022)):  # Windows reports no access rights here
                     raise ValueError("A supplied staging root must be a directory owned by the current user "
                                      "and not group- or world-writable")
         if self._owned:
@@ -188,7 +189,11 @@ class Staging:
     def release(self, kind, identifier):
         with self._lock:
             path = self._file(kind, identifier)
-            self._remove(path)
+            try: self._remove(path)
+            except PermissionError:
+                # Windows does not delete a file that is still being read; elsewhere the reader keeps its bytes.
+                require(os.name != "nt", "JOB_CONFLICT", "That staging entry is still in use; retry when its job finishes", 409)
+                raise
 
     def _remove(self, path):
         path.unlink(missing_ok=True)

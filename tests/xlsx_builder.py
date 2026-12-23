@@ -11,6 +11,14 @@ STRICT = {"main": "http://purl.oclc.org/ooxml/spreadsheetml/main",
           "pkg": "http://schemas.openxmlformats.org/package/2006/relationships"}
 
 
+def package_parts(data):
+    """A package's parts in order. Deflate output varies by zlib build (Windows Python 3.14 uses zlib-ng), so a
+    generated package is compared with a committed one by content."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return [(part.filename, part.date_time, part.compress_type, part.external_attr, archive.read(part))
+                for part in archive.infolist()]
+
+
 def _escape(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 

@@ -142,10 +142,7 @@ If the code changes after you read the key, the key no longer matches and `run_m
 
 ### Option B: approve over the owner channel
 
-> [!WARNING]
-> **Known issue on Windows:** with `owner_channel=True`, macros currently fail with `MACRO_TIMEOUT` on Windows. Use Option A there. See [Troubleshooting](@root/guide/interop/troubleshooting.html).
-
-<!-- doc-test: group=sdk-approve skip-os=windows reason="Owner-channel macro execution times out with MACRO_TIMEOUT on Windows (known issue)" -->
+<!-- doc-test: group=sdk-approve -->
 ```python
 import time
 from datahorizon.client import LocalService

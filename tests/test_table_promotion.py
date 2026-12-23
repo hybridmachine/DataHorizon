@@ -3,6 +3,7 @@ from contextlib import closing
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 import os
 import json
@@ -119,7 +120,8 @@ class TablePromotionTests(unittest.TestCase):
         handler=Path(self.temp.name)/'recursive.py'
         handler.write_text("def on_table_structure(ctx,event): pass\ndef on_table_change(ctx,changes):\n ctx.table_insert(changes[0]['table'],{'ID':'again','Amount':1})\n")
         self.book.handler=str(handler)
-        with self.assertRaises(EngineError) as error:self.promote(self.preview())
+        # Each round starts a worker; 16 of them can outlast the ordinary budget on Windows.
+        with patch('datahorizon.engine.OPERATION_SECONDS',60),self.assertRaises(EngineError) as error:self.promote(self.preview())
         self.assertEqual(error.exception.body['code'],'HOOK_RECURSION');self.assertFalse(self.book.info()['tables'])
 
 

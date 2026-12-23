@@ -93,9 +93,6 @@ The file uses a native format version this build does not support, usually becau
 
 A macro has 2 seconds to run. All Python rule calls in one round share one worker and 2 seconds. Longer runs fail with `MACRO_TIMEOUT` or `BINDING_TIMEOUT`, and their changes are undone. Make the code do less work per run, for example by reading a range once with `ctx.values()` instead of cell by cell.
 
-> [!WARNING]
-> **Known issue on Windows:** Macros run through the owner-channel approval path (`LocalService(owner_channel=True)` followed by `approve()` in the SDK) currently fail with `MACRO_TIMEOUT` on Windows, even when the macro itself is fast. The desktop app's **Review & Approve** uses the same owner channel and may be affected. Workaround: start the service with the exact activation key instead, using the CLI's `--approve-code` or `LocalService(approved_code=[…])` in the SDK. See [Python Client SDK](@root/guide/python/python-sdk.html).
-
 ## Save a Copy Fails with `TIMEOUT` or `SNAPSHOT_FAILED`
 
 - **`TIMEOUT` during Save a copy** means the service exceeded its 5-second budget. Preserve the destination for [inspection](recovery-and-reliability.html). To copy a large file manually, close the workbook in every application, stop any service using it and copy the `.dhwb` file to a new location.

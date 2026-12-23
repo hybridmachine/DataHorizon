@@ -468,6 +468,7 @@ def execute_dml(book, sql, *, parameters=(), values=None, review_digest=None,
              ('changes', 'pending_tables', 'table_record_keys', 'table_field_changes')}
     saved['change_bytes'] = book.change_bytes
     saved['_table_step_seq'] = getattr(book, '_table_step_seq', 0)
+    saved['_table_change_count'] = getattr(book, '_table_change_count', 0)
     db.execute('SAVEPOINT dh_sql_dml')
     try:
         journal = sql_capture.Journal(db, registered, max_events=MAX_RAW_EVENTS, max_bytes=MAX_RAW_BYTES)
@@ -554,7 +555,7 @@ def preview(book, args):
             shadow = SimpleNamespace(db=book.db, id=book.id, path=book.path, state=book.state,
                                      deadline=deadline, cancel_event=None,
                                      changes={}, pending_tables={}, table_record_keys=set(),
-                                     table_field_changes=set(), change_bytes=0, _table_step_seq=0)
+                                     table_field_changes=set(), change_bytes=0, _table_step_seq=0, _table_change_count=0)
             meta = {}
             result = execute_dml(shadow, sql, parameters=parameters, values=args.get('values', {}), _out_meta=meta)
             digest = meta['review_digest']

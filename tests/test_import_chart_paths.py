@@ -1089,8 +1089,9 @@ class SelectionChartLimitTests(unittest.TestCase):
 class ChartFixtureTests(unittest.TestCase):
     def test_committed_two_sheet_fixture_is_what_its_generator_writes(self):
         import generate_chart_workbook
-        self.assertEqual((FIXTURES / "charts-two-sheets.xlsx").read_bytes(), generate_chart_workbook.build())
-        self.assertEqual((FIXTURES / "charts-one-sheet.xlsx").read_bytes(), generate_chart_workbook.build(1))
+        from xlsx_builder import package_parts
+        self.assertEqual(package_parts((FIXTURES / "charts-two-sheets.xlsx").read_bytes()), package_parts(generate_chart_workbook.build()))
+        self.assertEqual(package_parts((FIXTURES / "charts-one-sheet.xlsx").read_bytes()), package_parts(generate_chart_workbook.build(1)))
 
 
 MAX_CHARTS_HELD = 64
@@ -1284,9 +1285,7 @@ class ImportReportCleanUpTests(unittest.TestCase):
 class SelectionRollbackTests(unittest.TestCase):
     def test_failing_change_handler_rolls_back_charts(self):
         source = "def refuse(ctx, changes):\n    raise ValueError('binding was called')\n"
-        with tempfile.TemporaryDirectory() as temp:
-            book = Workbook(Path(temp) / "run.dhwb", create=True)
-            self.addCleanup(book.close)
+        with tempfile.TemporaryDirectory() as temp, closing(Workbook(Path(temp) / "run.dhwb", create=True)) as book:
 
             def apply(action, **args):
                 return book.mutate({"action": action, "operation_id": str(uuid.uuid4()), "expected_state": book.state(), **args})

@@ -60,9 +60,6 @@ Approval lasts for the current service session only and is never saved in the `.
 
 Approved code runs with your own account's access to files and the network. It is not sandboxed, and Undo can't reverse effects outside the workbook. Approve only code you trust.
 
-> [!WARNING]
-> **Known issue on Windows:** approval sent to the service through its private owner channel currently makes macros fail with `MACRO_TIMEOUT` when run from the SDK (`LocalService(owner_channel=True)`). Desktop **Review & approve** uses the same channel and may be affected. As a workaround, start the service or CLI with `--approve-code <activation-key>`, as in the terminal example below. See [Troubleshooting](@root/guide/interop/troubleshooting.html).
-
 ### 6. Run
 
 1. Open the **Run** tab, choose `restock_pens`, enter `2` for `extra`, and click **Run**.
@@ -121,7 +118,7 @@ printf '{"extra":2}' | PYTHONPATH=service python3 -m datahorizon.cli --approve-c
 
 The `exercise` action approves the code over the owner channel, runs the macro, undoes it, and shows a rejected macro run and a rejected edit. It prints a JSON report:
 
-<!-- doc-test: group=supplies-cli skip-os=windows reason="Owner-channel approval times out with MACRO_TIMEOUT on Windows (known issue)" -->
+<!-- doc-test: group=supplies-cli -->
 ```sh
 PYTHONPATH=service python3 examples/supplies_workspace.py exercise Supplies.dhwb
 ```

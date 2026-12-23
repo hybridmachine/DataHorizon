@@ -62,6 +62,8 @@ During Excel Fidelity increment 6, hosted macOS runs took up to 842 seconds
 for the desktop suite and 1,048 seconds for the service suite. The standalone
 minimum-runtime CI job also has a 25-minute ceiling. These limits apply to
 whole suites. Operation, hook and HTTP deadlines remain unchanged.
+Windows starts processes slowly. There CTest runs the service suite in four
+parts of up to an hour each, and the minimum-runtime job allows three hours.
 Qt SVG renders service-produced chart SVG and is required on every build platform.
 
 The earlier Windows desktop budget followed two 180-second timeouts and a passing 171.77-second

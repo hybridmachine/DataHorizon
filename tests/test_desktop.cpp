@@ -2704,23 +2704,26 @@ private slots:
         MainWindow window(options); window.show(); openFresh(window,temp.filePath("book.dhwb"));
         auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
         QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
-        bool optionsShown=false;
+        bool optionsShown=false,pickerSeen=false,timedOut=false;
         QTimer answer;
         connect(&answer,&QTimer::timeout,&window,[&] {
             auto *modal=QApplication::activeModalWidget();
             if(auto *picker=qobject_cast<QFileDialog *>(modal)) {
-                picker->setDirectory(temp.path()); picker->selectFile(file.fileName());
-                if(picker->selectedFiles()==QStringList{file.fileName()})
-                    QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
+                // Type the absolute path once. Selecting it needs QFileSystemModel, which loads asynchronously, and
+                // setting the directory again on every tick can keep a slow machine from ever finishing.
+                if(pickerSeen) return;
+                pickerSeen=true; picker->setDirectory(temp.path());
+                auto *name=picker->findChild<QLineEdit *>("fileNameEdit"); QVERIFY(name); name->setText(file.fileName());
+                QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
             } else if(auto *dialog=qobject_cast<QDialog *>(modal)) {
                 optionsShown=true; dialog->reject();
             }
         });
-        QTimer::singleShot(5000,&window,[] {
-            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        QTimer::singleShot(10000,&window,[&] {
+            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) { timedOut=true; dialog->reject(); }
         });
         answer.start(10); window.findChild<QAction *>("importAction")->trigger(); answer.stop();
-        QVERIFY(!optionsShown); QVERIFY(admitted.isEmpty());
+        QVERIFY(pickerSeen); QVERIFY(!timedOut); QVERIFY(!optionsShown); QVERIFY(admitted.isEmpty());
         QVERIFY(issues->toPlainText().contains("empty CSV temporal companion"));
     }
     void temporalCsvCompanionPreviewRestoresMixedTypes() {
@@ -5259,8 +5262,9 @@ private slots:
         QFile file(output); QVERIFY(file.open(QIODevice::ReadOnly)); const auto data=file.readAll();
         QVERIFY(data.startsWith("PK")); QVERIFY(data.contains("xl/workbook.xml"));
         QCOMPARE(QDir(temp.filePath("out")).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList({"whole.xlsx"}));
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
-        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+        // Poll the job, not the export: each export read is a download, which blocks the window's own release.
+        QTRY_COMPARE_WITH_TIMEOUT(serviceCall(window,"/v1/jobs/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"),10000);
+        QCOMPARE(serviceCall(window,"/v1/exports/"+job,false).first["code"].toString(),QString("JOB_NOT_FOUND"));
         QCOMPARE(opened.count(),1);
     }
     void importExpiredStageOffersToPrepareAgain_data() {
@@ -5664,7 +5668,10 @@ private slots:
             QCOMPARE(serviceCall(owner,"/v1/uploads/"+upload+"/release").first["released"].toBool(),true);
         } else {
             QTRY_VERIFY_WITH_TIMEOUT(!proxy.heldTransfer,5000);
-            QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/exports/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
+            // Releasing the export also forgets its job. Poll the job: polling the export would download it,
+            // and a download in progress makes the service refuse the window's own release.
+            QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),10000);
+            QCOMPARE(serviceCall(owner,"/v1/exports/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"));
             QCOMPARE(QDir(out).entryList(QDir::Files|QDir::Hidden|QDir::NoDotAndDotDot),QStringList());
         }
         QTRY_COMPARE_WITH_TIMEOUT(serviceCall(owner,"/v1/jobs/"+id,false).first["code"].toString(),QString("JOB_NOT_FOUND"),5000);
@@ -5996,16 +6003,13 @@ private slots:
                 return;
             }
             if(auto *picker=qobject_cast<QFileDialog *>(modal)) {
+                // Type the absolute path. Selecting it needs QFileSystemModel, which loads asynchronously.
                 if(!pickerInitialized) {
                     pickerInitialized=true; picker->setDirectory(temp.path());
+                    auto *name=picker->findChild<QLineEdit *>("fileNameEdit"); QVERIFY(name); name->setText(path);
                 }
-                // QFileSystemModel loads asynchronously. Reapply the absolute
-                // filename until the chooser accepts it, rather than clicking
-                // Open on a directory while the first selection is still loading.
-                picker->selectFile(path);
-                if(picker->selectedFiles()!=QStringList{path}) return;
                 if(auto *buttons=picker->findChild<QDialogButtonBox *>())
-                    if(auto *open=buttons->button(QDialogButtonBox::Open);open && open->isEnabled()) open->click();
+                    if(auto *open=buttons->button(QDialogButtonBox::Open);open && open->isEnabled()) QTimer::singleShot(0,open,[open]{open->click();});
             } else if(auto *dialog=qobject_cast<QDialog *>(modal);dialog && dialog->objectName()=="csvOptionsDialog") {
                 auto *encoding=dialog->findChild<QComboBox *>("csvEncoding");
                 auto *delimiter=dialog->findChild<QComboBox *>("csvDelimiter");
@@ -7003,7 +7007,9 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(changed.count(),before+1,20000);QVERIFY(changed.last()[0].toBool());
             QTRY_VERIFY_WITH_TIMEOUT(opened.count()>states,10000);
             if(charts) {
-                QVERIFY2(review.contains("16 stored cells and 1 chart from") && !review.contains("(s)"),qPrintable(review));
+                // The locale joins the counts: English uses "and", the C locale of a bare Linux session a comma.
+                const auto counts=QLocale().createSeparatedList({"16 stored cells","1 chart"});
+                QVERIFY2(review.contains(counts+" from") && !review.contains("(s)"),qPrintable(review));
                 QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("16 cells and 1 chart"),5000);
                 QVERIFY2(!status->text().contains("(s)") && !status->text().contains("1 charts"),qPrintable(status->text()));
             } else {

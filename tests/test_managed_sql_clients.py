@@ -236,7 +236,7 @@ class ManagedSqlCliTests(unittest.TestCase):
 
     def test_execute_from_file_with_null_param_and_review(self):
         source = self.temp / "change.sql"
-        source.write_text("INSERT INTO Orders (note) VALUES (:note) RETURNING id, note\n", encoding="utf-8")
+        source.write_text("INSERT INTO Orders (note) VALUES (:note) RETURNING id, note\n", encoding="utf-8", newline="\n")
         result = self.run_cli("--file", str(source), "--null-param", "note", "--operation-id", "op-cli",
                               "--review-digest", "d" * 64, "--label", "Add note")
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -5,6 +5,7 @@ import tempfile
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 import uuid
 from datahorizon.engine import Workbook,EngineError
 from datahorizon.workbook_code import activation,fingerprint
@@ -84,7 +85,8 @@ class MacroTests(unittest.TestCase):
     def test_required_hook_recursion_rolls_back_the_whole_macro(self):
         self.install("def run(ctx):\n    ctx.set('Sheet1',1,1,'a')\n    return 1\n")
         handler=Path(self.temp.name)/'cycle.py';handler.write_text("def on_change(ctx,changes):\n    ctx.set('Sheet1',1,1,'a' if ctx.value('Sheet1',1,1)=='b' else 'b')\n");self.book.handler=handler
-        with self.assertRaises(EngineError) as error:self.run_macro()
+        # Each round starts a worker; 16 of them can outlast the ordinary budget on Windows.
+        with patch('datahorizon.engine.OPERATION_SECONDS',60),self.assertRaises(EngineError) as error:self.run_macro()
         self.assertEqual(error.exception.body['code'],'HOOK_RECURSION');self.assertIsNone(self.cell())
 
     def test_scalar_null_boolean_and_iso_kinds_are_explicit(self):

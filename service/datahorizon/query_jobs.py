@@ -96,8 +96,8 @@ class QueryJobs:
             snapshot,registered=self._snapshot(entry);deadline=min(time.monotonic()+seconds,bound);rows=[];size=0;max_rows=min(max_rows,self.max_rows)
             with closing(sqlite3.connect(snapshot,isolation_level=None)) as db:
                 configure(db);dependencies,denied=authorize(db,registered)
-                with self._executing(entry,db,deadline,denied):
-                    results=self._results(entry,db,deadline,dependencies);columns=[col['name'] for col in next(results)]
+                with self._executing(entry,db,deadline,denied),closing(self._results(entry,db,deadline,dependencies)) as results:
+                    columns=[col['name'] for col in next(results)]
                     for row in results:
                         require(len(rows)<max_rows,'QUERY_LIMIT',f'Query exceeds {max_rows:,} rows',409);size+=len(encoded(row).encode())
                         require(size<=self.run_once_bytes,'QUERY_LIMIT','Query result exceeds 16 MiB in memory',409);rows.append(row)
@@ -142,7 +142,12 @@ class QueryJobs:
 
     def _results(self,entry,db,deadline,dependencies):
         """Yield the result columns, then each row of transport scalars, under the shared result checks."""
-        cursor=db.execute(entry['sql'],entry['values']);require(cursor.description is not None,'SQL_DENIED','Only a read-only SELECT result is supported')
+        # An open cursor, kept alive by a failure's traceback, holds the snapshot file open past the
+        # connection's close. Windows then refuses to delete it and the cleanup error hides the failure.
+        with closing(db.execute(entry['sql'],entry['values'])) as cursor:yield from self._rows(entry,cursor,deadline,dependencies)
+
+    def _rows(self,entry,cursor,deadline,dependencies):
+        require(cursor.description is not None,'SQL_DENIED','Only a read-only SELECT result is supported')
         columns=[dict(id=str(index),name=col[0]) for index,col in enumerate(cursor.description)]
         require(1<=len(columns)<=256,'QUERY_LIMIT','At most 256 result columns')
         require(all(len(col['name'].encode())<=1024 for col in columns) and sum(len(col['name'].encode()) for col in columns)<=65536,'QUERY_LIMIT','Result labels exceed 1 KiB each or 64 KiB total; use shorter explicit aliases')
@@ -164,8 +169,8 @@ class QueryJobs:
                 output.execute('PRAGMA page_size=4096');output.execute('PRAGMA cache_size=-2048');output.execute('PRAGMA max_page_count='+str(self.max_bytes//4096));output.execute('CREATE TABLE result(row_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
                 count=size=0;columns=[]
                 with self.lock:entry['phase']='Executing read-only SQL'
-                with self._executing(entry,db,deadline,denied):
-                    results=self._results(entry,db,deadline,dependencies);columns=next(results)
+                with self._executing(entry,db,deadline,denied),closing(self._results(entry,db,deadline,dependencies)) as results:
+                    columns=next(results)
                     for row in results:
                         count+=1;payload=encoded(row);size+=len(payload.encode());require(size<=self.max_bytes,'QUERY_LIMIT','Query result spool exceeds 64 MiB',409)
                         output.execute('INSERT INTO result VALUES(?,?)',(count-1,payload))

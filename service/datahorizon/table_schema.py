@@ -5,7 +5,7 @@ import time
 import uuid
 from .engine import EngineError, encoded, require, boolean, sql_deadline
 from .relational import table, tables, columns, name, quote, table_sql, store, structure_hook
-from .relational_rows import raw
+from .relational_rows import raw, store_change
 from .table_promotion import convert
 
 
@@ -76,7 +76,7 @@ def capture(book,item,identity,before,after,*,schema_changed=False,changed_colum
             'LIMIT','Operation including schema/hook changes exceeds 10,000 scalar fields')
     book.change_bytes+=len(encoded([before,after]).encode());require(book.change_bytes<=8*1024*1024,'LIMIT','Operation before/after history exceeds 8 MiB')
     book.table_field_changes.update(added);book.table_record_keys.add(key)
-    original=book.changes.get(key,[before,after])[0];book.changes[key]=[original,after]
+    original=book.changes.get(key,[before,after])[0];store_change(book,key,[original,after])
     pending_before=book.pending_tables.get(key,{}).get('before',before)
     if schema_changed:book.table_schema_keys.add(key)
     book.pending_tables[key]=dict(table=item['id'],row_id=identity,before=pending_before,after=after,schema_changed=schema_changed)

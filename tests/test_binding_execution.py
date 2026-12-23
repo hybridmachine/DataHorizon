@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import uuid
 
 from datahorizon.bindings import bindings
@@ -372,7 +373,8 @@ class BindingExecutionTests(unittest.TestCase):
 
     def test_seventeen_rounds_is_hook_recursion(self):
         self.bind('bump',scope=dict(kind='sheet',sheet='Log'))
-        outcome=self.failure(lambda:self.edit(1,1,'start',sheet='Log'))
+        # Each round starts a worker; 16 of them can outlast the ordinary budget on Windows.
+        with patch('datahorizon.engine.OPERATION_SECONDS',60):outcome=self.failure(lambda:self.edit(1,1,'start',sheet='Log'))
         self.assertEqual(outcome['code'],'HOOK_RECURSION');self.assertIsNone(self.log());self.assertIsNone(self.log(9))
 
     def test_row_insert_does_not_call_cell_bindings(self):

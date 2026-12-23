@@ -75,11 +75,24 @@ def resident_reader():
 
 
 def maxrss_bytes(usage):
-    return usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss*1024
+    """A reaped child's peak, or None on Linux: exec carries the launching process's own peak into ru_maxrss, so a
+    small child of a large test run reports the run's memory. MeasuredService reads VmHWM there instead."""
+    return usage.ru_maxrss if sys.platform == "darwin" else None
+
+
+def high_water_bytes(pid):
+    """A live Linux process's peak resident memory since it was executed; None elsewhere or once it has ended."""
+    if not sys.platform.startswith("linux"): return None
+    try:
+        with open(f"/proc/{pid}/status") as status:
+            for line in status:
+                if line.startswith("VmHWM:"): return int(line.split()[1])*1024
+    except OSError: pass
+    return None
 
 
 class MeasuredService:
-    """A LocalService whose child is sampled per phase; stop() reaps it with wait4 to read its ru_maxrss."""
+    """A LocalService whose child is sampled per phase; stop() returns its peak (ru_maxrss, or VmHWM on Linux)."""
 
     def __init__(self, temp, role):
         self.role, self.temp = role, Path(temp)
@@ -95,6 +108,7 @@ class MeasuredService:
             else: os.environ["TMPDIR"] = previous
         self.client, self.pid = self.local.client, self.local.process.pid
         self.baseline = self.read(self.pid)
+        self.high_water = high_water_bytes(self.pid)
         self.sampler = threading.Thread(target=self._sample, daemon=True)
         self.sampler.start()
 
@@ -102,8 +116,9 @@ class MeasuredService:
         while not self.done.wait(SAMPLE_SECONDS): self._take()
 
     def _take(self):
-        value = self.read(self.pid)
+        value, high = self.read(self.pid), high_water_bytes(self.pid)
         with self.lock:
+            if high is not None: self.high_water = max(high, self.high_water or 0)
             if value is not None and self.phase is not None:
                 self.phase["peak_rss_bytes"] = max(self.phase["peak_rss_bytes"], value)
                 self.phase["samples"] += 1
@@ -133,15 +148,15 @@ class MeasuredService:
                 self.phase = None
 
     def stop(self):
-        """Stop the child and return its ru_maxrss in bytes (None if it could not be reaped here)."""
-        self.done.set(); self.sampler.join(timeout=1)
-        process, peak = self.local.process, None
+        """Stop the child and return its peak resident memory in bytes (None if it could not be measured)."""
+        self.done.set(); self.sampler.join(timeout=1); self._take()
+        process, peak = self.local.process, self.high_water
         if process.poll() is None:
             process.terminate()
             try:
                 _, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
-                peak = maxrss_bytes(usage)
+                peak = maxrss_bytes(usage) or peak
             except ChildProcessError: pass
         self.local.close()
         return peak

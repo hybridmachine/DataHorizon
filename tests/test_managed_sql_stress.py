@@ -125,7 +125,9 @@ def second(ctx, changes):
         ctx.sql("UPDATE Derived SET qty=qty+1 WHERE key='a'")
 ''', [('Items', 'recurse')])
         before, state, entries = self.snapshot(), self.book.state(), len(self.book.undo)
-        with patch.object(self.book, 'hook_dispatch', wraps=self.book.hook_dispatch) as dispatch:
+        # Each round starts a worker; 16 of them can outlast the ordinary budget on Windows.
+        with patch('datahorizon.engine.OPERATION_SECONDS', 60), \
+             patch.object(self.book, 'hook_dispatch', wraps=self.book.hook_dispatch) as dispatch:
             with self.assertRaises(EngineError) as caught:
                 self.apply('sql_execute', sql="UPDATE Items SET qty=qty+1 WHERE key='a'")
         self.assertEqual(caught.exception.body['code'], 'HOOK_RECURSION')
