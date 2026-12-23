@@ -4,7 +4,6 @@ from contextlib import redirect_stdout,redirect_stderr
 import importlib.abc
 import importlib.machinery
 import multiprocessing
-import os
 import linecache
 import queue
 import sys
@@ -12,7 +11,7 @@ import threading
 import time
 import traceback
 import types
-from .hooks import BrokerContext,HookFailure,_receive,_send
+from .hooks import BrokerContext,HookFailure,_receive,_send,prepare_worker,stop_worker,worker_expired
 
 
 class _WorkbookModuleLoader(importlib.abc.Loader):
@@ -79,13 +78,14 @@ def _load(source,module_name,qualified='__datahorizon_workbook__'):
 
 
 def _worker(pipe,source,module_name,name,arguments,operation,workbook_modules=None):
+    prepare_worker()
     class Output:
         def write(self,text):
             chunk=tail(text)
             if chunk:_send(pipe,dict(method='log',text=chunk))
             return len(text)
         def flush(self):pass
-    watchdog=threading.Timer(2.5,lambda:os._exit(124));watchdog.daemon=True;watchdog.start()
+    watchdog=threading.Timer(2.5,worker_expired);watchdog.daemon=True;watchdog.start()
     try:
         with redirect_stdout(Output()),redirect_stderr(Output()):
             try:
@@ -102,19 +102,15 @@ def _worker(pipe,source,module_name,name,arguments,operation,workbook_modules=No
         watchdog.cancel();pipe.close()
 
 
-def _reap(process):
+def _reap(process,finished):
     if process is None:return
-    try:
-        if process.pid is not None:
-            process.join(timeout=.05)
-            if process.is_alive():process.terminate();process.join(timeout=.5)
-            if process.is_alive():process.kill();process.join()
+    try:stop_worker(process,finished=finished)
     finally:process.close()
 
 
 def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics,*,workbook_modules=None):
     started=time.monotonic();deadline=min(deadline,started+2)
-    parent=child=process=pump=None;stop=threading.Event()
+    parent=child=process=pump=None;stop=threading.Event();finished=False
     incoming=queue.Queue(maxsize=1);replies=queue.Queue(maxsize=1)
     diagnostics.update(logs='')
     def offer(message):
@@ -152,9 +148,10 @@ def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics,*
                 diagnostics['logs']=tail(diagnostics['logs']+message['text']);continue
             if method=='done':
                 if set(message)!={'result'}:raise MacroFailure('MACRO_PROTOCOL','Invalid macro completion',diagnostics['logs'])
-                check();return message['result']
+                finished=True;check();return message['result']
             if method=='failed':
                 if set(message)!={'code','error'} or message['code'] not in ('MACRO_FAILED','MACRO_RESULT') or not isinstance(message['error'],str):raise MacroFailure('MACRO_PROTOCOL','Invalid macro failure',diagnostics['logs'])
+                finished=True
                 diagnostics['traceback']=tail(message['error'])
                 raise MacroFailure(message['code'],message['error'],diagnostics['logs'])
             if method not in ('get','value','values','set','table_schema','table_get','table_set','table_insert','table_delete','sql'):
@@ -170,7 +167,7 @@ def invoke(module,name,arguments,operation,dispatch,deadline,check,diagnostics,*
     finally:
         stop.set()
         if child is not None:child.close()
-        _reap(process)
+        _reap(process,finished)
         if parent is not None:parent.close()
         if pump is not None:pump.join(timeout=1)
         diagnostics['elapsed_ms']=round((time.monotonic()-started)*1000,3)
@@ -180,13 +177,14 @@ CONTEXT_METHODS=('get','value','values','set','table_schema','table_get','table_
 
 
 def _binding_worker(pipe,calls,operation,workbook_modules=None):
+    prepare_worker()
     class Output:
         text=''
         def write(self,text):
             self.text=tail(self.text+text);return len(text)
         def flush(self):pass
     output=Output()
-    watchdog=threading.Timer(2.5,lambda:os._exit(124));watchdog.daemon=True;watchdog.start()
+    watchdog=threading.Timer(2.5,worker_expired);watchdog.daemon=True;watchdog.start()
     try:
         with redirect_stdout(output),redirect_stderr(output):
             _install_workbook_imports(workbook_modules)
@@ -221,7 +219,7 @@ def invoke_bindings(calls,operation,dispatch,deadline,*,workbook_modules=None):
     Returns [(call, 'BINDING_UNAVAILABLE')] for optional calls skipped because their module failed to load."""
     from .engine import EngineError
     started=time.monotonic();deadline=min(deadline,started+2)
-    parent=child=process=pump=None;stop=threading.Event();running=[0];skipped=[]
+    parent=child=process=pump=None;stop=threading.Event();finished=False;running=[0];skipped=[]
     incoming=queue.Queue(maxsize=1);replies=queue.Queue(maxsize=1)
     def failure(code,text,status=409,**details):
         call=calls[running[0]]
@@ -265,9 +263,10 @@ def invoke_bindings(calls,operation,dispatch,deadline,*,workbook_modules=None):
             method=message.pop('method',None)
             if method=='done':
                 if message or running[0]!=len(calls)-1:raise failure('BINDING_FAILED','invalid binding worker completion')
-                return skipped
+                finished=True;return skipped
             if method=='failed':
                 if set(message)!={'code','error','traceback','logs'} or message['code'] not in ('BINDING_FAILED','BINDING_UNAVAILABLE') or not all(isinstance(value,str) for value in message.values()):raise failure('BINDING_FAILED','invalid binding worker failure')
+                finished=True
                 if message['code']=='BINDING_UNAVAILABLE':
                     raise failure('BINDING_UNAVAILABLE','the module failed to load: '+message['error'],traceback=message['traceback'],logs=message['logs'])
                 raise failure('BINDING_FAILED',message['error'],traceback=message['traceback'],logs=message['logs'])
@@ -285,6 +284,6 @@ def invoke_bindings(calls,operation,dispatch,deadline,*,workbook_modules=None):
     finally:
         stop.set()
         if child is not None:child.close()
-        _reap(process)
+        _reap(process,finished)
         if parent is not None:parent.close()
         if pump is not None and pump.ident is not None:pump.join(timeout=1)

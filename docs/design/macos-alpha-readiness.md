@@ -38,9 +38,11 @@ covers QtBase and QtSvg. CPython source and the full runtime build archive
 accompanied that image. Later images replace these archives with `SOURCES.md`,
 which links to Qt, CPython, the runtime's build scripts, the ten libraries built
 into the runtime and the chart font. The versions match those the pinned runtime
-reports. The itcl and thread libraries are built from the Tcl archive. Before
-public delivery, each linked archive still needs its checksum confirmed and a
-private backup, and the owner makes the final licensing decision.
+reports. The itcl and thread libraries are built from the Tcl archive. On
+December 23, 2026 all 14 linked archives matched their recorded SHA-256 values,
+and both pinned Git commits existed. DataHorizon keeps no copies of them. Repeat
+the check before each public delivery. A different checksum stops the release.
+Replace a dead link with a source that has the same checksum. The owner makes the final licensing decision.
 
 ## Scope and evidence
 

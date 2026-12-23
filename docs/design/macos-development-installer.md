@@ -19,11 +19,15 @@ python3 tools/macos_installer.py --prefix /new/package --output /new/artifacts
 ```
 
 The builder downloads nothing and does not check that the links still work.
-Before a release, download each linked archive once, compare its checksum and
-keep a private backup copy. The image is mounted read-only in an owned private path,
-audited again, copied to a private installation prefix and subjected to relocated
-GUI/managed CLI/SDK/service smoke with developer PATH overrides removed. The owned
-mount is detached even when verification fails.
+Before a release, download each linked archive once and compare its checksum.
+If a checksum differs, stop the release. Do not change the recorded value to
+match. Replace a dead link with another source of the same version whose
+checksum matches the recorded one. DataHorizon keeps no copies of these archives.
+
+The image is mounted read-only in an owned private path, audited again, copied
+to a private installation prefix and subjected to relocated GUI/managed CLI/SDK/service
+smoke with developer PATH overrides removed. The owned mount is detached even
+when verification fails.
 
 The builder compares the mounted and installed inventories of Qt frameworks
 and plugins. It checks the GPL text, licensing guide, Qt and Python notices

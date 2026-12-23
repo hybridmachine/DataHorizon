@@ -102,6 +102,9 @@ class DistributionSourceTests(unittest.TestCase):
             self.assertIn('DataHorizon/COPYING', archive.getnames())
         document = (output / 'SOURCES.md').read_text(encoding='utf-8')
         self.assertIn(head, document)
+        # We keep no copies, so the document must not promise one.
+        self.assertIn('If a link stops working, report it to the DataHorizon project so it can be replaced.', document)
+        self.assertNotIn('for a copy', document)
         for entry in installer.third_party_sources(ROOT):
             for value in (entry['module'], entry['version'], entry['url'], entry.get('sha256') or entry['commit']):
                 self.assertIn(value, document)
