@@ -2704,23 +2704,26 @@ private slots:
         MainWindow window(options); window.show(); openFresh(window,temp.filePath("book.dhwb"));
         auto *issues=window.findChild<QPlainTextEdit *>("operationIssues"); QVERIFY(issues);
         QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
-        bool optionsShown=false;
+        bool optionsShown=false,pickerSeen=false,timedOut=false;
         QTimer answer;
         connect(&answer,&QTimer::timeout,&window,[&] {
             auto *modal=QApplication::activeModalWidget();
             if(auto *picker=qobject_cast<QFileDialog *>(modal)) {
-                picker->setDirectory(temp.path()); picker->selectFile(file.fileName());
-                if(picker->selectedFiles()==QStringList{file.fileName()})
-                    QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
+                // Type the absolute path once. Selecting it needs QFileSystemModel, which loads asynchronously, and
+                // setting the directory again on every tick can keep a slow machine from ever finishing.
+                if(pickerSeen) return;
+                pickerSeen=true; picker->setDirectory(temp.path());
+                auto *name=picker->findChild<QLineEdit *>("fileNameEdit"); QVERIFY(name); name->setText(file.fileName());
+                QMetaObject::invokeMethod(picker,"accept",Qt::QueuedConnection);
             } else if(auto *dialog=qobject_cast<QDialog *>(modal)) {
                 optionsShown=true; dialog->reject();
             }
         });
-        QTimer::singleShot(5000,&window,[] {
-            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        QTimer::singleShot(10000,&window,[&] {
+            if(auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) { timedOut=true; dialog->reject(); }
         });
         answer.start(10); window.findChild<QAction *>("importAction")->trigger(); answer.stop();
-        QVERIFY(!optionsShown); QVERIFY(admitted.isEmpty());
+        QVERIFY(pickerSeen); QVERIFY(!timedOut); QVERIFY(!optionsShown); QVERIFY(admitted.isEmpty());
         QVERIFY(issues->toPlainText().contains("empty CSV temporal companion"));
     }
     void temporalCsvCompanionPreviewRestoresMixedTypes() {
