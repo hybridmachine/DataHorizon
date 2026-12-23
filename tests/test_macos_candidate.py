@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Candidate signing refuses ambiguous identities and mismatched builds, and never reveals the identity."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+TOOLS = Path(__file__).resolve().parents[1] / 'tools'
+sys.path.insert(0, str(TOOLS))
+import macos_candidate as candidate  # noqa: E402
+
+FIRST, SECOND = 'A1' * 20, 'B2' * 20
+
+
+def listing(*entries):
+    lines = [f'  {i}) {digest} "{name}"' for i, (digest, name) in enumerate(entries, 1)]
+    return '\n'.join(lines + [f'     {len(entries)} valid identities found'])
+
+
+class CandidateTests(unittest.TestCase):
+    def test_the_single_developer_id_is_selected(self):
+        text = listing((SECOND, 'Apple Development: Example (TEAM)'), (FIRST, 'Developer ID Application: Example (TEAM)'))
+        self.assertEqual(candidate.developer_id(text), FIRST)
+
+    def test_missing_or_ambiguous_identities_are_refused_without_naming_them(self):
+        for entries in ([], [(SECOND, 'Apple Development: Example (TEAM)')],
+                        [(FIRST, 'Developer ID Application: Example (TEAM)'), (SECOND, 'Developer ID Application: Other (TEAM2)')]):
+            with self.subTest(entries=entries), self.assertRaisesRegex(ValueError, 'exactly one') as raised:
+                candidate.developer_id(listing(*entries))
+            for secret in (FIRST, SECOND, 'Example', 'Other', 'TEAM'):
+                self.assertNotIn(secret, str(raised.exception))
+
+    def test_nested_code_is_signed_before_the_code_that_contains_it(self):
+        app = Path('/x/DataHorizon.app')
+        contents = app / 'Contents'
+        main, framework = contents / 'MacOS/DataHorizon', contents / 'Frameworks/QtCore.framework'
+        loose = [contents / 'Frameworks/libextra.dylib', contents / 'PlugIns/platforms/libqcocoa.dylib',
+                 contents / 'Resources/runtime/bin/python3']
+        order = candidate.signing_order(app, [main, framework / 'Versions/A/QtCore', *loose])
+        self.assertEqual(set(order[:3]), set(loose))
+        self.assertEqual(order[3:], [framework, app])
+
+    def test_every_revision_must_match(self):
+        candidate.check_revision('a', 'a', 'a')
+        for values in (('b', 'a', 'a'), ('a', 'b', 'a'), ('a', 'a', 'b')):
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, 'different source commits'):
+                candidate.check_revision(*values)
+
+    def test_messages_hide_the_identity(self):
+        text = candidate.redact(f'{FIRST}: failed\nAuthority=Developer ID Application: Example (TEAM)\nTeamIdentifier=TEAM\n', FIRST)
+        self.assertIn('failed', text)
+        for secret in (FIRST, 'Example', 'TEAM'):
+            self.assertNotIn(secret, text)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'codesign is a macOS tool')
+    def test_a_failed_signature_reports_the_file_and_not_the_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'example'
+            path.write_bytes(b'not code')
+            with self.assertRaisesRegex(RuntimeError, 'example') as raised:
+                candidate.sign_path(path, FIRST)
+        self.assertNotIn(FIRST, str(raised.exception))
+
+    def test_a_missing_source_list_stops_signing_before_any_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'artifacts').mkdir()
+            (root / 'artifacts/manifest.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'SOURCES.md'):
+                candidate.sign(root, root, root / 'artifacts', root / 'signed')
+            self.assertFalse((root / 'signed').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

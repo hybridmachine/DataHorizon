@@ -73,3 +73,33 @@ passes all three jobs, Cocoa scales 1/2 and installed smoke. The local bundled
 service suite runs 464 tests successfully (19 optional skips). The
 [verification record](evidence/task10-verification.json) identifies the exact
 tested implementation and intentionally incomplete release gates.
+
+## Signed candidate
+
+[macos_candidate.py](../../tools/macos_candidate.py) turns a tested development
+build into a Developer ID candidate. It needs a clean checkout of the same commit,
+the installed app and the output folder of `macos_installer.py`. It stops when
+those come from different commits, or when the keychain does not hold exactly one
+Developer ID Application identity. It never prints that identity.
+
+```sh
+python3 tools/macos_candidate.py sign --source . --prefix /new/package --artifacts /new/artifacts --output /new/candidate
+```
+
+The owner then submits and staples the image. This uploads it to Apple:
+
+```sh
+xcrun notarytool submit /new/candidate/DataHorizon-arm64-candidate.dmg --keychain-profile PROFILE --wait
+xcrun stapler staple /new/candidate/DataHorizon-arm64-candidate.dmg
+```
+
+`verify` fails until the image is stapled. It checks the staple, both Gatekeeper
+assessments, the mounted contents and `SOURCES.md`, then runs a copied app with a
+system-only PATH.
+
+```sh
+python3 tools/macos_candidate.py verify --source . --artifacts /new/artifacts --output /new/candidate
+```
+
+`signed.json` and `verified.json` record the results. Both run on a development
+Mac, so they do not replace clean-machine installation.
