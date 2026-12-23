@@ -129,7 +129,7 @@ def write_source_files(root, head, output):
              'installation scripts, is `DataHorizon-source.tar.gz`, offered beside the disk image.', '',
              'DataHorizon does not change the source of the components below. Each link is the exact version used.',
              'Check a downloaded archive against its SHA-256. Repository links name a full Git commit.',
-             'If a link stops working, contact the DataHorizon project for a copy.', '',
+             'If a link stops working, report it to the DataHorizon project so it can be replaced.', '',
              '| Component | Version | Source | SHA-256 or Git commit |', '| --- | --- | --- | --- |']
     lines += [f"| {e['module']} | {e['version']} | <{e['url']}> | `{e.get('sha256') or e['commit']}` |" for e in entries]
     (output / 'SOURCES.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
