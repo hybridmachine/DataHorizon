@@ -190,13 +190,13 @@ On macOS 15+ with Apple Silicon you can build an app that carries its own Python
 2. Pass its location to CMake with `-DDATAHORIZON_RUNTIME_ROOT=<runtime-dir>`, then build and install.
 3. Optionally package the installed app as a development disk image with `tools/macos_installer.py`.
 
-<!-- doc-test: skip reason="macOS packaging; needs Qt, a trusted runtime archive and dependency sources" -->
+<!-- doc-test: skip reason="macOS packaging; needs Qt and a trusted runtime archive" -->
 ```sh
 python3 tools/stage_runtime.py --archive /trusted/download.tar.gz --destination /new/runtime
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/Qt/6.8.3/macos" -DDATAHORIZON_RUNTIME_ROOT=/new/runtime -DCMAKE_INSTALL_PREFIX=/new/package
 cmake --build build --parallel
 cmake --install build
-python3 tools/macos_installer.py --prefix /new/package --output /new/artifacts --dependency-dir /trusted/downloads
+python3 tools/macos_installer.py --prefix /new/package --output /new/artifacts
 ```
 
 A runtime-staged app differs from a plain build in three ways:

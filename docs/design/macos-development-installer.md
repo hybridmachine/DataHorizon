@@ -7,17 +7,20 @@ is a normal copy; the builder does not modify the user's Applications directory.
 The builder requires committed source and a matching installed source stamp.
 It verifies the app's strict resource signature, every Mach-O non-system library
 reference resolves inside the app, and no deployed Mach-O minimum exceeds macOS
-15. It packages the exact Git source archive, checksum-verified QtBase/QtSvg and
-CPython sources and Python build provenance. The manifest records exact sizes,
-SHA-256 values, tested source and explicit qualification limits.
+15. It packages the exact Git source archive and writes `SOURCES.md`, which links
+to the exact source of Qt, CPython, the libraries inside the Python runtime and
+the chart font. `SOURCES.md` is placed beside the image and inside it. The build
+stops if a bundled Python library has no source entry, or if an entry lacks its
+version, link or checksum. The manifest records exact sizes, SHA-256 values,
+tested source and explicit qualification limits.
 
 ```sh
-python3 tools/macos_installer.py --prefix /new/package --output /new/artifacts --dependency-dir /trusted/downloads
+python3 tools/macos_installer.py --prefix /new/package --output /new/artifacts
 ```
 
-Official archives must already be downloaded under their original filenames (the
-Python full archive may use `cpython-3.13.18-full.tar.zst`). No downloaded file is
-executed by the builder. The image is mounted read-only in an owned private path,
+The builder downloads nothing and does not check that the links still work.
+Before a release, download each linked archive once, compare its checksum and
+keep a private backup copy. The image is mounted read-only in an owned private path,
 audited again, copied to a private installation prefix and subjected to relocated
 GUI/managed CLI/SDK/service smoke with developer PATH overrides removed. The owned
 mount is detached even when verification fails.

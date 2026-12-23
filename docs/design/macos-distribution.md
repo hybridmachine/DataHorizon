@@ -37,7 +37,8 @@ REST. Ordinary direct SQLite remains a separate explicitly bypassing path.
 This is a development distribution baseline. The original Task 9 run had
 no valid signing identity. Developer ID signing, notarization
 and actual clean-system acceptance remain pending. The artifact must include
-exact corresponding source and matching dependency materials before release.
+exact DataHorizon source, and `SOURCES.md` must link to the exact source of every
+bundled dependency next to the download.
 
 The combined implementation passes 223 Qt checks, 464 Python tests (19 optional
 skips), the resource-signature regression and installed GUI/managed CLI/SDK smoke
