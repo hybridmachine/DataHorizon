@@ -481,6 +481,23 @@ def complete_snapshot(db, values):
     db.commit()
 
 
+def error_counts(db, used, dependencies):
+    """Count the cells that read as NULL because they hold an error, in the columns a query used."""
+    counts = []
+    formula = FORMULA.format("c")
+    for source in used:
+        cols = [column["col"] for column in included(source) if column["id"] in dependencies.get(source["id"], ())]
+        if not cols:
+            continue
+        count = db.execute(
+            f"SELECT count(*) FROM cells c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col IN ({','.join(map(str, cols))})"
+            f" AND CASE WHEN {formula} THEN EXISTS(SELECT 1 FROM dh_calc_results r WHERE r.sheet=(SELECT number FROM dh_calc_sheets"
+            f" WHERE sheet_id=c.sheet_id) AND r.row=c.row AND r.col=c.col AND r.kind=8) ELSE {cell_values.error_sql('c')} END",
+            (source["sheet_id"], source["row1"], source["row2"])).fetchone()[0]
+        counts.append(dict(source=source["id"], name=source["name"], count=count))
+    return counts
+
+
 # --- Operations ---------------------------------------------------------------------------------------------------
 
 def check_name(book, value, *, besides=None):

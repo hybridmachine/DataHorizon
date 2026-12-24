@@ -182,9 +182,14 @@ class QueryJobs:
                         if count%128==0:
                             with self.lock:entry['rows_processed']=count
                     output.commit();self._checkpoint(entry,deadline)
+                errors=[]
+                if sources:
+                    from .live_sources import error_counts
+                    db.set_authorizer(None)
+                    with self._executing(entry,db,deadline,denied):errors=error_counts(db,sources,dependencies)
                 disk=spool.stat().st_size;require(disk<=self.max_bytes,'QUERY_LIMIT','Query result file exceeds 64 MiB',409)
                 return dict(columns=columns,row_count=count,value_count=count*len(columns),spool_bytes=disk,encoded_bytes=size,snapshot_bytes=snapshot_bytes,snapshot_seconds=snapshot_seconds,execution_seconds=time.monotonic()-execution_started,
-                    dependencies=[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],
+                    dependencies=[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],source_errors=errors,
                     report=['Read-only SQLite result; aliases do not imply declared types. Large integers use tagged decimal strings. No partial results are published.'])
         finally:
             for path in (snapshot,Path(str(snapshot)+'-wal'),Path(str(snapshot)+'-shm')):

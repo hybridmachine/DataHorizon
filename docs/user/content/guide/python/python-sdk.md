@@ -89,6 +89,7 @@ Read methods return the service's JSON as Python dictionaries. Write methods ret
 | **Structured tables** | `tables()`, `create_table()`, `drop_table()`, `preview_table()`, `promote_table()`, `preview_table_schema()`, `alter_table()`, `read_table()`, `insert_records()`, `update_records()`, `delete_records()`, `preview_record_edits()`, `apply_record_preview()`, `create_index()`, `drop_index()`, `export_table()` |
 | **Relationships** | `create_relationship()`, `drop_relationship()`, `inspect_relationships()`, `preview_orphan_repair()`, `apply_orphan_repair()` |
 | **[Managed SQL changes](../relational/sql-queries-and-views.html#preview-and-apply-a-change)** | `sql_preview()`, `sql_execute()` |
+| **[Sheet sources for SQL](../relational/sql-queries-and-views.html#querying-sheet-data)** | `sources()`, `save_source()`, `delete_source()` |
 | **SQL queries & saved definitions** | `run_query()`, `query()` (status, pages, cancel, release), `preview_query()`, `save_query()`, `query_definition()`, `rename_query()`, `delete_query()`, `run_saved_query()`, `export_query()` |
 | **Charts** | `charts()`, `suggest_chart()`, `create_chart()`, `update_chart()`, `delete_chart()`, `resolve_chart()`, `render_chart()` |
 | **Python code, names & macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()`, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |

@@ -113,7 +113,7 @@ The handler file defines top-level functions:
 | `on_change(ctx, changes)` | Cell changes. Each item has the same shape a **cells change** rule receives. Define it whenever cells can change. |
 | `on_table_change(ctx, changes)` | Structured-table record changes. |
 | `on_structure(ctx, event)` | Sheet and row/column structure: sheets added, renamed, duplicated, reordered, or deleted; rows or columns inserted or deleted; whole-workbook import; Excel sheet tables and AutoFilters. |
-| `on_table_structure(ctx, event)` | Structured tables, indexes, relationships, and saved query definitions created, changed, or removed. |
+| `on_table_structure(ctx, event)` | Structured tables, indexes, relationships, saved query definitions, and sheet sources created, changed, or removed. |
 | `on_name_structure(ctx, event)` | Workbook Names saved or deleted. |
 | `on_code_structure(ctx, event)` | Workbook modules and rules saved or deleted. |
 

@@ -104,6 +104,19 @@ class SourceQueryTests(SourceCase):
         used = self.result["dependencies"]
         self.assertEqual(used, [dict(table=live_sources.find(self.book.db, "Sales")["id"], columns=sorted([columns["Item"], columns["Qty"]]))])
 
+    def test_skipped_errors_are_counted_in_the_columns_used(self):
+        self.edit([["Item", "Qty", "Total"], ["Bolts", "#N/A", "=1/0"], ["Gears", "4", "=B3*2"], ["Nuts", "2", "#REF!"]])
+        self.source(reference="Sheet1!A1:C4")
+
+        def skipped(sql):
+            self.query(sql)
+            return [(item["name"], item["count"]) for item in self.result["source_errors"]]
+        self.assertEqual(self.query("SELECT sum(Total),sum(_errors) FROM Sales"), [(8, 3)])
+        self.assertEqual(skipped("SELECT sum(Total) FROM Sales"), [("Sales", 2)])
+        self.assertEqual(skipped("SELECT Item FROM Sales WHERE Qty>1"), [("Sales", 1)])
+        self.assertEqual(skipped("SELECT Item FROM Sales"), [("Sales", 0)])
+        self.assertEqual(skipped("SELECT 1"), [])
+
     def test_a_full_width_source_reads_with_select_star(self):
         self.edit([[f"c{col}" for col in range(1, 255)], ["1"] * 254])
         self.source("Wide", "Sheet1!A1:IT2")

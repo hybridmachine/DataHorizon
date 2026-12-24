@@ -1,7 +1,9 @@
 # Live views over sheet data
 
-Draft 0.9, December 23, 2026. Stage 1 has started: format v18 and its typed cell
-column exist, but nothing in the product uses them yet.
+Draft 1.0, December 23, 2026. Stage 1 is implemented: sheet ranges and sheet
+tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
+SQLite programs. [Section 9](#9-delivery-stages) lists what differs from the
+design. Stages 2 to 4 are not started.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
