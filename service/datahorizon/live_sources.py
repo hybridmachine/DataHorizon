@@ -10,10 +10,11 @@ spilled array they show. ``settle`` runs when background calculation is idle and
 that state before any cell and fails while the source is not ready, so an outside reader never gets a partial total.
 """
 
+import time
 import uuid
 
 from . import cell_values
-from .engine import EngineError, encoded, require, valid_uuid
+from .engine import EngineError, require, valid_uuid
 
 FORMAT_VERSION = 18
 ACTIONS = ("source_save", "source_delete")
@@ -26,6 +27,9 @@ MAX_COLUMN_CHARS = 255
 ROW, ERRORS = "_row", "_errors"
 FIELDS = {"id", "name", "target", "sheet_id", "row1", "row2", "columns", "problem"}
 COLUMN_FIELDS = {"id", "name", "col", "included"}
+INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
+CALCULATION_SECONDS = 30
+MAX_OVERLAY = 200_000
 FORMULA = "({0}.kind='formula' OR ({0}.kind='auto' AND {0}.source GLOB '=*'))"
 
 
@@ -369,6 +373,114 @@ def settle(book):
     return bool(book.store_write(lambda: _write_reasons(book.db, wanted)))
 
 
+# --- Queries inside DataHorizon -----------------------------------------------------------------------------------
+
+def mentioned(db, sql):
+    """Return the sources that a statement names, refusing a CTE that takes a source's name.
+
+    SQLite reports a read inside such a CTE as if the source's view had made it, which would open internal tables.
+    """
+    items = sources(db)
+    if not items or not isinstance(sql, str):
+        return []
+    from .sql_mutations import _cte_names, _tokens
+    tokens = _tokens(sql)
+    words = {text.lower() for kind, text in tokens if kind in ("word", "identifier", "string")}
+    used = [source for source in items if source["name"].lower() in words]
+    taken = _cte_names(tokens) & {source["name"].lower() for source in items}
+    require(not taken, "SQL_DENIED", "A WITH query cannot use the name of a source", 403)
+    return used
+
+
+def prepare_query(book, sql, cancel_event, state, deadline):
+    """Wait until every formula and array behind the sources in ``sql`` is calculated. Return those sources."""
+    from .query_jobs import owned
+    until = min(deadline, time.monotonic() + CALCULATION_SECONDS)
+    with owned(book, cancel_event, until):
+        used = mentioned(book.db, sql)
+        for source in used:
+            require(source["problem"] is None, "SOURCE_BROKEN", source["problem"] or "", 409)
+        if not used:
+            return used
+        runs = [run for source in used for run in _runs(source)]
+        if book.worker is not None and book.state() == state and not book._rects_resolved_locked(runs):
+            book._prioritize_target_rects_locked(runs)
+
+    def calculated():
+        # Do not queue for the lock here: whoever holds it may be waiting for this query to stop.
+        if not book.lock.acquire(timeout=.05):
+            return False
+        try:
+            book.refresh(deadline=time.monotonic() + 2)
+            require(book.state() == state, "STALE_STATE", "Workbook changed while waiting on calculation", 409)
+            return book._rects_resolved_locked(runs) or book.worker.is_idle_for((state, book.version))
+        finally:
+            book.lock.release()
+    if book.worker is not None:
+        book.worker.wait_until(calculated, until, cancel_event=cancel_event)
+    require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
+    return used
+
+
+def overlay(book, used):
+    """Collect the results and spilled cells that only this session knows, for the state being copied."""
+    results, spilled = [], {}
+    # A read-only or distrusted workbook keeps its verified results in a temporary store, and the file's may be stale.
+    unstored = (" AND NOT EXISTS (SELECT 1 FROM main.dh_calc_results r WHERE r.sheet=(SELECT number FROM main.dh_calc_sheets"
+                " WHERE sheet_id=c.sheet_id) AND r.row=c.row AND r.col=c.col)") if book.store.schema == "main" else ""
+    for source in used:
+        runs = list(_runs(source))
+        require(book._rects_resolved_locked(runs), "CALCULATION_PENDING",
+                f"{source['name']} is still being calculated. Run the query again", 409)
+        for run in runs:
+            spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*run).items())
+            for row, col in book.db.execute(
+                    "SELECT row,col FROM main.cells c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? AND "
+                    + FORMULA.format("c") + unstored, (run[0], run[1], run[3], run[2], run[4])):
+                key = (run[0], row, col)
+                found, value = book.store.result(key)
+                if not found:
+                    found, value = book.session.result(key)
+                require(found, "CALCULATION_PENDING", f"{source['name']} is still being calculated. Run the query again", 409)
+                results.append((key, value))
+                require(len(results) + len(spilled) <= MAX_OVERLAY, "QUERY_LIMIT",
+                        f"Sources use more than {MAX_OVERLAY:,} results that are not stored in the file", 409)
+    return dict(results=results, spilled=spilled, sources=[source["id"] for source in used])
+
+
+def _input(value):
+    """Return the ``(source, kind)`` that stores a calculated value as a literal cell, or None for a blank."""
+    from .formula import FormulaError
+    from .temporal import Temporal
+    if value is None:
+        return None
+    if isinstance(value, FormulaError):
+        return value.code, "error"
+    if isinstance(value, bool):
+        return ("TRUE" if value else "FALSE"), "boolean"
+    if isinstance(value, (int, float)):
+        return repr(value), "number"
+    if isinstance(value, Temporal):
+        return str(value), value.kind
+    return value, "text"
+
+
+def complete_snapshot(db, values):
+    """Write session-only values into a private copy, so its source views show everything the grid does."""
+    from .calculation_store import _encode_result
+    numbers = dict(db.execute("SELECT sheet_id,number FROM dh_calc_sheets"))
+    for sheet in {key[0] for key, _ in values["results"]} - set(numbers):
+        numbers[sheet] = max(numbers.values(), default=0) + 1
+        db.execute("INSERT INTO dh_calc_sheets(number,sheet_id) VALUES(?,?)", (numbers[sheet], sheet))
+    db.executemany("INSERT OR REPLACE INTO dh_calc_results(sheet,row,col,kind,value,message) VALUES(?,?,?,?,?,?)",
+                   ((numbers[key[0]], key[1], key[2], *_encode_result(value)) for key, value in values["results"]))
+    db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,?,?)"
+                   " ON CONFLICT(sheet_id,row,col) DO UPDATE SET source=excluded.source,kind=excluded.kind",
+                   ((*key, *_input(value)) for key, value in values["spilled"].items() if value is not None))
+    db.executemany("UPDATE dh_source_state SET reason=NULL WHERE source_id=?", [(key,) for key in values["sources"]])
+    db.commit()
+
+
 # --- Operations ---------------------------------------------------------------------------------------------------
 
 def check_name(book, value, *, besides=None):
@@ -465,7 +577,3 @@ def summaries(db):
 def store_limit(kind, version):
     """Return the largest stored definition in bytes: sources repeat up to 64 KiB of column names."""
     return 1024 * 1024 if kind == KIND and version >= FORMAT_VERSION else 256 * 1024
-
-
-__all__ = ["ACTIONS", "KIND", "adjust_move", "adjust_structure", "finalize", "find", "mutate", "settle", "sources",
-           "store_limit", "summaries", "validate", "view_sql", "encoded"]

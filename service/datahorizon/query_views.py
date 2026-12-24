@@ -115,7 +115,10 @@ def build(book,args,deadline):
     existing=next((item for item in queries(book.db) if item['id']==identity),None)
     require(existing is not None or len(queries(book.db))<64,'LIMIT','At most 64 saved queries')
     name=query_name(args.get('name'));require(not any(item['id']!=identity and item['name'].casefold()==name.casefold() for item in queries(book.db)),'QUERY_EXISTS','A query with this name already exists',409)
-    sql=args.get('sql');parameters,deps,shape=prepare(book.db,sql,args.get('parameters',[]),tables(book.db),deadline)
+    sql=args.get('sql')
+    from .live_sources import mentioned
+    require(not mentioned(book.db,sql),'SOURCE_NOT_SAVABLE','Saved queries cannot read sheet sources yet. Run the query without saving it',409)
+    parameters,deps,shape=prepare(book.db,sql,args.get('parameters',[]),tables(book.db),deadline)
     defaults=args.get('defaults',{});require(isinstance(defaults,dict),'INVALID_PARAMETERS','Saved defaults must be an explicit object');known={p['name']:p for p in parameters};normalized={}
     for key,value in defaults.items():
         require(key in known,'INVALID_PARAMETERS','Default has no matching parameter declaration');p=known[key];normalized[key]=convert(dict(name=key,type=p['type'],required=not p['nullable']),value,'invariant')

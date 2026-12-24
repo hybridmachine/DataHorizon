@@ -57,10 +57,19 @@ def bindings(sql,declarations,values):
     return normalized,result
 
 
-def authorize(db,registered):
+def authorize(db,registered,sources=()):
+    """Allow registered tables and, for ``sources``, their views and the internal tables those views read.
+
+    SQLite names the innermost view or CTE behind each read. The caller must already have refused a CTE that uses a
+    source's name (``live_sources.mentioned``); nothing else can make a query's own read look like a source's.
+    """
+    from .live_sources import INTERNAL
     known={t['name'].lower():t for t in registered};dependencies={};denied=[]
+    views={item['name'].lower() for item in sources}
+    known.update((item['name'].lower(),dict(id=item['id'],columns=[dict(id=c['id'],name=c['name']) for c in item['columns'] if c['included']]+[dict(id=name,name=name) for name in ('_row','_errors')])) for item in sources)
     def check(action,one,two,database,trigger):
         if action in (sqlite3.SQLITE_SELECT,sqlite3.SQLITE_RECURSIVE):return sqlite3.SQLITE_OK
+        if action==sqlite3.SQLITE_READ and one in INTERNAL and database=='main' and (trigger or '').lower() in views:return sqlite3.SQLITE_OK
         if action==sqlite3.SQLITE_READ:
             item=known.get((one or '').lower())
             if database in (None,'main') and item is not None and (not two or any(c['name'].lower()==two.lower() for c in item['columns']) or two.lower()=='_dh_row_id'):

@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Managed SQL over live sources: complete values, waiting for calculation, and private internal tables."""
+
+from contextlib import closing
+import sqlite3
+import time
+import unittest
+from unittest import mock
+
+from datahorizon import live_sources
+from datahorizon.engine import EngineError
+from datahorizon.query_jobs import QueryJobs
+from test_format_v9 import mutate
+from test_live_sources import SALES, SourceCase
+
+
+class SourceQueryTests(SourceCase):
+    def setUp(self):
+        super().setUp()
+        self.jobs = QueryJobs(self.book)
+        self.addCleanup(lambda: self.jobs.close())
+        self.count = 0
+
+    def query(self, sql, **options):
+        """Run SQL as the workbench does; return its rows, or raise its error."""
+        self.count += 1
+        job = f"q{self.count}"
+        self.jobs.start(dict(job_id=job, sql=sql, expected_state=self.book.state(), **options))
+        deadline = time.monotonic() + 40
+        while (view := self.jobs.access(job))["status"] == "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+        try:
+            if view["status"] != "completed":
+                raise EngineError(view["error"]["code"], view["error"]["message"])
+            page = self.jobs.page(job, dict(expected_state=view["state"]))
+            self.result = view.get("result")
+            return [tuple(row["values"] if isinstance(row, dict) else row) for row in page["rows"]]
+        finally:
+            self.jobs.access(job, "release")
+
+    def fails(self, code, sql):
+        with self.assertRaises(EngineError) as caught:
+            self.query(sql)
+        self.assertEqual(caught.exception.body["code"], code, str(caught.exception))
+        return str(caught.exception)
+
+    def test_join_a_source_with_a_table_and_another_source(self):
+        self.edit(SALES)
+        self.source()
+        self.edit([["Id", "Region"], ["101", "West"], ["102", "East"]], 10, 1)
+        self.source("Customers", "Sheet1!A10:B12")
+        mutate(self.book, action="table_create", name="Targets", columns=[{"name": "Region"}, {"name": "Goal", "type": "number"}])
+        mutate(self.book, action="table_insert", table="Targets", rows=[{"Region": "West", "Goal": 40}, {"Region": "East", "Goal": 200}])
+        rows = self.query("SELECT c.Region,sum(s.Total) AS Total,t.Goal FROM Sales s JOIN Customers c ON c.Id=s.CustomerId "
+                          "JOIN Targets t ON t.Region=c.Region GROUP BY c.Region ORDER BY 1")
+        self.assertEqual(rows, [("East", 120.0, 200.0), ("West", 45.0, 40.0)])
+
+    def test_a_query_right_after_an_edit_waits_for_the_new_total(self):
+        self.edit(SALES)
+        self.source()
+        for quantity in range(20, 30):
+            self.edit([[str(quantity)]], 2, 3)
+            self.assertEqual(self.query("SELECT sum(Total) FROM Sales"), [(quantity * 2.5 + 140,)])
+
+    def test_spilled_cells_and_unstored_results_are_included(self):
+        self.edit([["Total"], [""], ["10"]], 1, 2)
+        self.source(reference="Sheet1!B1:B3")
+        self.edit([["=SEQUENCE(1,2)"]], 2, 1)
+        self.assertEqual(self.query("SELECT sum(Total),count(*) FROM Sales"), [(12, 2)])
+        self.assertIsNotNone(self.settled())
+        self.edit([["=YEAR(NOW())*0+5"]], 3, 2)
+        self.assertEqual(self.query("SELECT sum(Total) FROM Sales"), [(7,)])
+        self.assertEqual(self.outside("SELECT count(*) FROM cells WHERE row=2 AND col=2 AND source='2'"), [(0,)])
+
+    def test_every_spilled_type_reads_as_the_grid_shows_it(self):
+        self.edit([["", "a", "b", "c", "d"]])
+        self.source(reference="Sheet1!B1:E2")
+        self.edit([['=HSTACK(0,TRUE,"x",DATE(2024,2,29),1/0)']], 2, 1)
+        grid = {cell["col"]: cell for cell in self.book.read("Sheet1", dict(r1=2, c1=2, r2=2, c2=5))["cells"]}
+        self.assertEqual((grid[2]["value"], grid[3]["value"]), (True, "x"))
+        self.assertEqual(self.query("SELECT a,b,c,d,_errors FROM Sales"), [(1, "x", "2024-02-29", None, 1)])
+
+    def test_internal_tables_stay_private(self):
+        self.edit(SALES)
+        self.source()
+        self.fails("SQL_DENIED", "SELECT source FROM cells")
+        for sql in ("SELECT * FROM Sales WHERE Qty IN (SELECT source FROM cells)", "SELECT (SELECT source FROM cells) FROM Sales",
+                    "WITH Sales AS (SELECT source FROM cells) SELECT * FROM Sales",
+                    "WITH \"SALES\"(a) AS MATERIALIZED (SELECT source FROM cells) SELECT a FROM Sales",
+                    "WITH [Sales] AS (SELECT source FROM cells) SELECT * FROM Sales",
+                    "SELECT * FROM (WITH 'sales' AS (SELECT source FROM cells) SELECT * FROM Sales)",
+                    "WITH x AS (SELECT * FROM Sales),y AS (SELECT * FROM cells) SELECT 1 FROM x,y",
+                    "SELECT * FROM (SELECT source FROM cells) AS Sales", "SELECT reason FROM dh_source_state",
+                    "SELECT Sales.Qty FROM Sales JOIN dh_calc_results r ON 1", "SELECT sql FROM sqlite_schema,Sales"):
+            with self.subTest(sql=sql):
+                self.fails("SQL_DENIED", sql)
+        self.assertEqual(self.query("SELECT count(*) FROM (SELECT Qty FROM Sales) AS cells"), [(3,)])
+
+    def test_columns_used_are_reported(self):
+        self.edit(SALES)
+        columns = {column["name"]: column["id"] for column in self.source()["columns"]}
+        self.query("SELECT Item FROM Sales WHERE Qty>5")
+        used = self.result["dependencies"]
+        self.assertEqual(used, [dict(table=live_sources.find(self.book.db, "Sales")["id"], columns=sorted([columns["Item"], columns["Qty"]]))])
+
+    def test_a_full_width_source_reads_with_select_star(self):
+        self.edit([[f"c{col}" for col in range(1, 255)], ["1"] * 254])
+        self.source("Wide", "Sheet1!A1:IT2")
+        self.query("SELECT * FROM Wide")
+        self.assertEqual(self.result["value_count"], 256)
+
+    def test_a_source_that_cannot_be_calculated_in_time_fails(self):
+        self.edit(SALES)
+        self.source()
+        with mock.patch.object(self.book, "_rects_resolved_locked", return_value=False), mock.patch.object(live_sources, "CALCULATION_SECONDS", .2):
+            self.assertIn("still being calculated", self.fails("CALCULATION_PENDING", "SELECT sum(Total) FROM Sales"))
+
+    def test_a_source_of_any_size_waits_for_its_formulas(self):
+        rows = [["N", "Twice"], *([str(row), f"=A{row}*2*Z$1"] for row in range(2, 6002))]
+        for start in range(0, len(rows), 4000):  # One edit takes at most 10,000 cells.
+            self.edit(rows[start:start + 4000], start + 1)
+        self.edit([["1"]], 1, 26)
+        self.source(reference="Sheet1!A1:B6001")
+        for factor in (3, 5):
+            self.edit([[str(factor)]], 1, 26)
+            self.assertEqual(self.query("SELECT sum(Twice),sum(N),count(*) FROM Sales"), [(factor * 36_018_000, 18_009_000, 6000)])
+
+    def test_a_read_only_workbook_uses_its_own_results(self):
+        self.edit(SALES)
+        self.source()
+        self.settled()
+        self.book.close()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE cells SET source='100' WHERE row=2 AND col=3")
+        self.start(readonly=True)
+        self.jobs = QueryJobs(self.book)
+        self.assertEqual(self.query("SELECT sum(Total) FROM Sales"), [(390,)])
+
+    def test_a_broken_source_says_why_and_saving_is_refused(self):
+        self.edit(SALES)
+        name = self.source()["name_id"]
+        with self.assertRaises(EngineError) as caught:
+            mutate(self.book, action="query_save", name="Kept", sql="SELECT Qty FROM Sales", parameters=[], review_digest="x")
+        self.assertEqual(caught.exception.body["code"], "SOURCE_NOT_SAVABLE")
+        mutate(self.book, action="name_delete", name_id=name)
+        self.assertIn("defined name was deleted", self.fails("SOURCE_BROKEN", "SELECT Qty FROM Sales"))
+
+
+if __name__ == "__main__":
+    unittest.main()
