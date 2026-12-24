@@ -1,7 +1,7 @@
 # Live views over sheet data
 
-Draft 0.6, December 23, 2026. Proposed design; nothing here is implemented.
-This draft answers three design reviews of pull request 244.
+Draft 0.7, December 23, 2026. Proposed design; nothing here is implemented.
+This draft answers four design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
 
@@ -271,7 +271,7 @@ program.
 
 `SELECT *` is expanded to named columns when a view is saved, including inside
 subqueries and CTEs. A column added later does not appear until the user adds
-it.
+it. Expansion can make the SQL much longer; section 7.2 sets the limits.
 
 ### 5.2 What each edit does
 
@@ -480,8 +480,9 @@ and the new object commit together. If either fails, the file keeps its previous
 version and content.
 
 Outside tools need SQLite 3.31 or later, the first version with generated
-columns, built with the JSON functions. Those are always included from 3.38. An
-older version cannot open the upgraded file. Section 7.2 limits saved views to
+columns. The reader must be built with JSON support, because the state check
+uses it. JSON is included by default from 3.38, but a build can still leave it
+out. A version before 3.31 cannot open the upgraded file. Section 7.2 limits saved views to
 SQL that this version can run. The third design review ran the proposed SQL on a
 build of SQLite 3.31.1 with JSON functions.
 
@@ -492,16 +493,41 @@ allowlist and no parameters. It may read sources, structured tables and other
 views. Cycles are rejected. The first limits are 64 views, 64 sources and a
 nesting depth of 8, to be confirmed by measurement.
 
-**Portable SQL.** Every reader that meets the minimum in section 7.1 must be able
-to run every saved view and get the same values. When a view is saved, the
-service checks:
+**SQL size.** SQL that the user writes keeps the existing limit of 64 KiB. SQL
+that DataHorizon expands or rewrites may be longer. For a source at both limits
+in section 3, `SELECT *` expands from 15 bytes to about 65 KiB, or 131 KiB with
+table prefixes and aliases. The saved definition also holds the column names and
+IDs, so it reaches 271 to 401 KiB. That is over the present limit of 256 KiB for
+one catalog object.
+
+| Limit in v18 | Size |
+| --- | --- |
+| SQL written by the user | 64 KiB, unchanged |
+| SQL after DataHorizon expands or rewrites it | 256 KiB |
+| Catalog object of kind `source` or `view` | 1 MiB |
+| Whole catalog | 16 MiB, unchanged |
+
+The service checks all four before it saves. If one is exceeded, it refuses the
+save, names the limit and suggests selecting fewer columns. An existing
+definition stays as it was. If an automatic rename would exceed a limit, the
+edit uses the prompt.
+
+**Portable SQL.** The design makes two separate promises about readers that meet
+the minimum in section 7.1:
+
+1. **Every saved view runs.** This holds for every view.
+2. **Results match.** This holds only for the operations listed under "Matching
+   results" below.
+
+For the first promise, the service checks these when a view is saved:
 
 - **Syntax**, against a list of what SQLite 3.31 supports.
 - **Functions and their number of arguments.** `json_valid(x)` is accepted.
   `json_valid(x, 1)` is refused because it needs 3.45.
-- **Literal format strings and date modifiers.** `strftime('%F', d)` is refused
-  because 3.31 returns `NULL` for `%F` without an error. `'%Y-%m-%d'` is
-  accepted.
+- **Literal format strings, date modifiers and dates.** `strftime('%F', d)` is
+  refused because 3.31 returns `NULL` for `%F` without an error. `'%Y-%m-%d'` is
+  accepted. `date('2023-02-29')` is refused because that day does not exist and
+  versions disagree on the result.
 
 A refusal names the item. It suggests a replacement only when that replacement
 gives the same result:
@@ -542,8 +568,37 @@ saved query, which runs only inside DataHorizon.
 `NATURAL JOIN` is refused because its conditions change when a table gains a
 column. `sqlite_version()` is refused because its result depends on the reader.
 
-The check cannot cover values known only at run time. Examples are a format
-string built by an expression, JSON5 text, and local time zones.
+**Matching results.** For the same file, every supported reader returns the same
+values for:
+
+- stored values and formula results, read without conversion
+- comparing, joining, grouping and filtering on those values
+- `COUNT`, `MIN` and `MAX`
+- `SUM` over integers that stays within 64 bits
+- dates and times that DataHorizon stores as those types, with the accepted
+  functions and formats
+
+Row order matches only when `ORDER BY` decides it completely.
+
+These can differ. The values come from the fourth design review, which ran one
+file on both versions:
+
+| Operation | SQLite 3.31.1 | SQLite 3.50.4 | Rule |
+| --- | --- | --- | --- |
+| `SUM` of `1e15`, `0.01`, `-1e15` | `0.0` | `0.01` | Allowed. `SUM`, `TOTAL` and `AVG` over decimals can differ. |
+| `SUM(Total) > 0` on the same values | `0` | `1` | Allowed with a warning, because it can change which rows appear |
+| `json_array(doc)`, where another view builds `doc` with `json()` | `[[1,2]]` | `["[1,2]"]` | Refused. Write `json_array(json(doc))`. |
+| `date('2023-02-29')` | `2023-02-29` | `2023-03-01` | Refused as a literal. Text cells that hold such dates can still differ. |
+
+Refusing decimal totals would make views useless for ordinary spreadsheets, so
+the service allows them. When a view compares, joins, groups or sorts on a
+decimal total, saving shows a warning. Rounding does not remove the difference:
+`round(SUM(Total), 2)` still gives `0.01` on 3.50.4, and `0.0` stays `0.0`. Exact
+totals need whole numbers, such as cents.
+
+Other values known only at run time can also differ. Examples are a format
+string built by an expression, decimal numbers converted to text, JSON5 text and
+local time zones. The user guide must list these cases.
 
 Schema changes to structured tables already refuse to break a dependent saved
 query. The same rule extends to views, using the prompt in section 5.3.
@@ -624,8 +679,8 @@ Each stage is useful on its own.
 
 | Stage | Delivers | Done when |
 | --- | --- | --- |
-| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; an array that spills into a source from outside makes external reads fail and managed totals include it; changing an excluded column leaves the row count unchanged; `SELECT *` works at 254 data columns and at the name limit with multibyte headers; reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
-| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
+| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; an array that spills into a source from outside makes external reads fail and managed totals include it; changing an excluded column leaves the row count unchanged; `SELECT *` works at 254 data columns and at the name limit with multibyte headers, under the service's SQL limits; reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
+| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values for every operation in the matching list; the four version examples in section 7.2 behave as described; a full-width `SELECT *` view saves and reopens, and one over a size limit is refused without changing the existing definition; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
 
