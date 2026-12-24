@@ -5,78 +5,193 @@
     "sqlite": "3.50.4"
   },
   "samples": 3,
+  "note": "The run with formulas took one sample of each operation. Other programs kept all processors busy during these runs.",
   "runs": [
     {
       "rows": 10000,
       "cells": 80000,
       "formulas": true,
-      "edit_before": 0.026,
-      "create Orders": 0.646,
-      "create Customers": 0.272,
-      "ready_after_create": 22.093,
-      "edit_after": 0.022,
-      "ready_after_edit": 0.81,
+      "edit_before": 0.041,
+      "create Orders": 0.431,
+      "create Customers": 0.535,
+      "ready_after_create": 23.602,
+      "edit_after": 0.027,
+      "ready_after_edit": 0.6,
       "edit_inside": 0.016,
-      "ready_after_edit_inside": 0.575,
+      "ready_after_edit_inside": 0.636,
       "outside": {
-        "total": 0.342,
-        "filter": 0.424,
-        "join and group": 0.428
+        "total": 0.506,
+        "filter": 0.497,
+        "join and group": 0.59
       },
       "managed": {
-        "total": 0.84,
-        "filter": 0.855,
-        "join and group": 0.82
+        "total": 1.056,
+        "filter": 1.862,
+        "join and group": 1.606
       },
-      "file_bytes": 12115968
+      "structural edits by number of sources": {
+        "0": {
+          "add a sheet": 0.05,
+          "rename a sheet": 0.671,
+          "insert a row in another sheet": 3.491,
+          "save a name": 0.038,
+          "insert a row in the sources": 4.3
+        },
+        "2": {
+          "add a sheet": 0.02,
+          "rename a sheet": 0.966,
+          "insert a row in another sheet": 1.354,
+          "save a name": 0.263,
+          "insert a row in the sources": 4.592,
+          "edit one cell": 0.015,
+          "ready again": 22.47
+        },
+        "8": {
+          "create the last source": 0.035,
+          "add a sheet": 0.031,
+          "rename a sheet": 1.008,
+          "insert a row in another sheet": 1.551,
+          "save a name": 0.215,
+          "insert a row in the sources": 3.902,
+          "edit one cell": 0.014,
+          "ready again": 20.617
+        },
+        "64": {
+          "create the last source": 0.053,
+          "add a sheet": 0.037,
+          "rename a sheet": 1.927,
+          "insert a row in another sheet": 1.816,
+          "save a name": 0.264,
+          "insert a row in the sources": 4.428,
+          "edit one cell": 0.086,
+          "ready again": 48.909
+        }
+      },
+      "file_bytes": 11386880
     },
     {
       "rows": 100000,
       "cells": 800000,
       "formulas": false,
-      "edit_before": 0.016,
-      "create Orders": 4.074,
-      "create Customers": 1.03,
-      "ready_after_create": 3.831,
-      "edit_after": 0.016,
-      "ready_after_edit": 3.22,
-      "edit_inside": 0.017,
-      "ready_after_edit_inside": 3.683,
+      "edit_before": 0.013,
+      "create Orders": 4.635,
+      "create Customers": 0.947,
+      "ready_after_create": 4.376,
+      "edit_after": 0.015,
+      "ready_after_edit": 3.153,
+      "edit_inside": 0.013,
+      "ready_after_edit_inside": 3.06,
       "outside": {
-        "total": 3.072,
-        "filter": 4.037,
-        "join and group": 3.533
+        "total": 3.236,
+        "filter": 3.825,
+        "join and group": 4.093
       },
       "managed": {
-        "total": 6.261,
-        "filter": 6.442,
-        "join and group": 7.475
+        "total": 6.681,
+        "filter": 7.412,
+        "join and group": 9.546
       },
-      "file_bytes": 110239744
+      "structural edits by number of sources": {
+        "0": {
+          "add a sheet": 0.013,
+          "rename a sheet": 0.2,
+          "insert a row in another sheet": 0.565,
+          "save a name": 0.024,
+          "insert a row in the sources": 31.353
+        },
+        "2": {
+          "add a sheet": 0.019,
+          "rename a sheet": 0.982,
+          "insert a row in another sheet": 1.479,
+          "save a name": 0.537,
+          "insert a row in the sources": 28.658,
+          "edit one cell": 0.015,
+          "ready again": 2.713
+        },
+        "8": {
+          "create the last source": 0.32,
+          "add a sheet": 0.013,
+          "rename a sheet": 0.479,
+          "insert a row in another sheet": 0.563,
+          "save a name": 0.218,
+          "insert a row in the sources": 18.642,
+          "edit one cell": 0.017,
+          "ready again": 1.961
+        },
+        "64": {
+          "create the last source": 0.385,
+          "add a sheet": 0.051,
+          "rename a sheet": 0.729,
+          "insert a row in another sheet": 0.732,
+          "save a name": 0.484,
+          "insert a row in the sources": 44.261,
+          "edit one cell": 0.078,
+          "ready again": 4.955
+        }
+      },
+      "file_bytes": 107511808
     },
     {
       "rows": 200000,
       "cells": 1600000,
       "formulas": false,
       "edit_before": 0.014,
-      "create Orders": 9.293,
-      "create Customers": 1.943,
-      "ready_after_create": 8.116,
-      "edit_after": 0.017,
-      "ready_after_edit": 8.795,
-      "edit_inside": 0.02,
-      "ready_after_edit_inside": 8.39,
+      "create Orders": 10.449,
+      "create Customers": 1.84,
+      "ready_after_create": 9.358,
+      "edit_after": 0.018,
+      "ready_after_edit": 10.26,
+      "edit_inside": 0.018,
+      "ready_after_edit_inside": 7.76,
       "outside": {
-        "total": 7.568,
-        "filter": 8.439,
-        "join and group": 8.852
+        "total": 5.281,
+        "filter": 7.869,
+        "join and group": 8.096
       },
       "managed": {
-        "total": 13.847,
-        "filter": 13.91,
-        "join and group": 13.59
+        "total": "TIMEOUT",
+        "filter": 14.377,
+        "join and group": 11.156
       },
-      "file_bytes": 220880896
+      "structural edits by number of sources": {
+        "0": {
+          "add a sheet": 0.018,
+          "rename a sheet": 0.624,
+          "insert a row in another sheet": 0.85,
+          "save a name": 0.021,
+          "insert a row in the sources": 77.891
+        },
+        "2": {
+          "add a sheet": 0.027,
+          "rename a sheet": 1.654,
+          "insert a row in another sheet": 2.421,
+          "save a name": 1.603,
+          "insert a row in the sources": 63.477,
+          "edit one cell": 0.011,
+          "ready again": 4.344
+        },
+        "8": {
+          "create the last source": 0.642,
+          "add a sheet": 0.018,
+          "rename a sheet": 1.516,
+          "insert a row in another sheet": 1.84,
+          "save a name": 0.889,
+          "insert a row in the sources": 46.099,
+          "edit one cell": 0.017,
+          "ready again": 5.579
+        },
+        "64": {
+          "create the last source": 0.695,
+          "add a sheet": 0.069,
+          "rename a sheet": 1.308,
+          "insert a row in another sheet": 1.161,
+          "save a name": 0.631,
+          "insert a row in the sources": 37.751,
+          "edit one cell": 0.05,
+          "ready again": 4.983
+        }
+      },
+      "file_bytes": 220913664
     }
   ]
 }

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Measure live sources: creating the first one, reading them, and what they add to an edit.
 
+Structural edits are measured with more and more sources over the same large range, the worst case for their scans.
+
 Each row has six literal cells, one formula and one text key. The cells are written straight into a default-format file,
 so the size does not depend on import time. "Outside" is a plain sqlite3 connection. "Managed" is a query job, which
 copies the workbook first. Results are specific to the host; run it on an idle computer.
@@ -69,6 +71,47 @@ def edit_seconds(book, count=9):
     return statistics.median(times)
 
 
+def structural_seconds(book, count):
+    """Return the median seconds, or the error code, of edits that change the shape of the workbook."""
+    result = {}
+    for label, request in (("add a sheet", dict(action="sheet_add")), ("rename a sheet", dict(action="sheet_rename", sheet="People")),
+                           ("insert a row in another sheet", dict(action="rows_insert", sheet="People", start=5, count=1)),
+                           ("save a name", dict(action="name_save", reference="People!A1:B2"))):
+        times = []
+        for _ in range(count):
+            named = {} if request["action"] == "rows_insert" else dict(name=f"N{uuid.uuid4().hex}"[:20])
+            book.wait_for_calculation(timeout=30)
+            started = time.perf_counter()
+            try:
+                mutate(book, **request, **named)
+            except EngineError as error:
+                times = error.body["code"]
+                break
+            times.append(time.perf_counter() - started)
+            if request["action"] == "sheet_rename":
+                mutate(book, action="sheet_rename", sheet=named["name"], name="People")
+        result[label] = times if isinstance(times, str) else statistics.median(times)
+    # An edit of this size needs the service's confirmed structural path.
+    started = time.perf_counter()
+    book.mutate(dict(operation_id=str(uuid.uuid4()), expected_state=book.state(), action="rows_insert", sheet="Sheet1", start=5, count=1),
+                large_structure_progress=lambda _: None)
+    result["insert a row in the sources"] = time.perf_counter() - started
+    return result
+
+
+def add_sources(book, wanted):
+    """Add sources over the range of Orders. Return the seconds, or the error code, of creating the last one."""
+    last = None
+    while len(book.info()["sources"]) < wanted:
+        started = time.perf_counter()
+        try:
+            mutate(book, action="source_save", name=f"More{len(book.info()['sources'])}", defined_name="Orders")
+        except EngineError as error:
+            return error.body["code"]
+        last = time.perf_counter() - started
+    return last
+
+
 def ready_seconds(path, name="Orders", limit=300):
     started = time.perf_counter()
     while time.perf_counter() - started < limit:
@@ -100,7 +143,8 @@ def measure(rows, formulas, samples):
             book.start_calculation_worker()
             book.wait_for_calculation(timeout=30)
             result["edit_before"] = edit_seconds(book)
-            for name, reference in (("Orders", f"Sheet1!A1:H{rows + 1}"), ("Customers", "People!A1:B1001")):
+            shapes = {"0": structural_seconds(book, samples)}
+            for name, reference in (("Orders", f"Sheet1!A1:H{rows + 2}"), ("Customers", "People!A1:B1001")):
                 started = time.perf_counter()
                 try:
                     mutate(book, action="source_save", name=name, reference=reference)
@@ -128,6 +172,11 @@ def measure(rows, formulas, samples):
             for label, sql in QUERIES.items():
                 result["managed"][label] = managed_seconds(book, jobs, sql)
             jobs.close()
+            for wanted in (2, 8, 64):
+                created = add_sources(book, wanted)
+                shapes[str(wanted)] = {**({"create the last source": created} if created else {}), **structural_seconds(book, samples),
+                                       "edit one cell": edit_seconds(book), "ready again": ready_seconds(path)}
+            result["structural edits by number of sources"] = shapes
         result["file_bytes"] = path.stat().st_size
     return result
 
