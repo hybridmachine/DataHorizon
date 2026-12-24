@@ -3452,7 +3452,7 @@ class Workbook(CellReader):
         if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone():
             present.add("attachment")
         if present:
-            labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes",
+            labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes","source":"sheet sources",
                     "name":"names","module":"Python modules","binding":"event bindings","chart":"charts",
                     "merges":"merged cells","sheet_table":"sheet tables","auto_filter":"auto-filters",
                     "attachment":"cell attachments","data_validation":"data validation rules",

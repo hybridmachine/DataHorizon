@@ -728,7 +728,7 @@ three runs, except the ones in DataHorizon, which ran once.
 [Evidence](evidence/live-sources.json) comes from
 `tests/live_source_benchmark.py`. What it shows:
 
-- Query time grows in step with the rows, about 3 to 4 s per 100,000 rows of
+- Query time grows in step with the rows, about 3 to 4.5 s per 100,000 rows of
   eight columns. The size of the result does not matter, because the view reads
   every included column. Leaving out unused columns makes every query faster.
 - DataHorizon copies the workbook first, which about doubles the time.

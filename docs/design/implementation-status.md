@@ -23,7 +23,14 @@ differences from the plan and the
 [measurements](live-views-design.md#8-measurements). Saved views, the prompt for
 breaking edits and the wizard are later stages.
 
-VERIFICATION
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 250 Python
+test files ran, 3,391 tests with 73 skipped, five files at a time. Seven tests
+failed. One still used version 18 as its example of an unknown format, and is
+fixed. Six missed time limits under that load and pass alone. Two of those are
+close to their limits, and `main` misses the same limits in some runs on this
+computer. All 40 groups of documentation examples passed. All 19 desktop suites
+passed. The OpenAPI
+schema checks were skipped because their validators are not installed there.
 
 ## December 23, 2026 hosted Linux run
 
