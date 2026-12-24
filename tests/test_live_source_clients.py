@@ -3,6 +3,7 @@
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -21,6 +22,7 @@ except ImportError:
     OAS30Validator = None
 
 CLI = [sys.executable, "-m", "datahorizon.cli"]
+SERVICE = str(Path(__file__).resolve().parents[1] / "service")  # A relative PYTHONPATH would not reach another folder.
 ROWS = [["Item", "Qty", "Price", "Total"], ["Bolts", "10", "2.5", "=B2*C2"], ["Gears", "4", "30", "=B3*C3"]]
 CELLS = [{"row": r, "col": c, "source": source, "kind": "auto"} for r, row in enumerate(ROWS, 1) for c, source in enumerate(row, 1)]
 
@@ -42,7 +44,8 @@ class SourceClientTests(unittest.TestCase):
         return [row["values"] if isinstance(row, dict) else row for row in rows]
 
     def cli(self, *arguments):
-        done = subprocess.run([*CLI, str(self.path), "sources", *arguments], capture_output=True, text=True)
+        done = subprocess.run([*CLI, str(self.path), "sources", *arguments], capture_output=True, text=True,
+                              env={**os.environ, "PYTHONPATH": SERVICE})
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 

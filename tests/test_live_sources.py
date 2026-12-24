@@ -13,11 +13,12 @@ import time
 import unittest
 from unittest import mock
 
-from datahorizon import live_sources, table_schema
+from datahorizon import live_sources, names, table_schema
 from datahorizon.engine import EngineError, Workbook
 from datahorizon.relational import tables
 from test_format_v9 import mutate
 
+SERVICE = str(Path(__file__).resolve().parents[1] / "service")
 SALES = [["CustomerId", "Item", "Qty", "Price", "Total"], ["101", "Bolts", "10", "2.5", "=C2*D2"],
          ["102", "Gears", "4", "30", "=C3*D3"], ["101", "Nuts", "50", "0.4", "=C4*D4"]]
 
@@ -47,9 +48,16 @@ class SourceCase(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute(sql).fetchall()
 
-    def reason(self, name="Sales"):
+    def definition(self, name="Sales"):
         with self.book.lock:  # The calculation worker uses the same connection.
-            identity = live_sources.find(self.book.db, name)["id"]
+            return live_sources.find(self.book.db, name)
+
+    def names(self):
+        with self.book.lock:
+            return names.names(self.book.db)
+
+    def reason(self, name="Sales"):
+        identity = self.definition(name)["id"]
         return self.outside(f"SELECT reason FROM dh_source_state WHERE source_id='{identity}'")[0][0]
 
     def settled(self, name="Sales"):
@@ -175,10 +183,12 @@ class SourceTests(SourceCase):
         self.source()
         self.assertIsNone(self.settled())
         self.book.close()
-        code = ("import os,sys\nfrom datahorizon.engine import Workbook\nfrom test_format_v9 import mutate\n"
+        # The process gets every path it needs, because the caller's PYTHONPATH may be relative or not set.
+        code = ("import os,sys\nsys.path.insert(0,sys.argv[2])\nfrom datahorizon.engine import Workbook\n"
                 "book=Workbook(sys.argv[1])\n"
-                "mutate(book,action='edit',sheet='Sheet1',cells=[dict(row=2,col=3,source='20',kind='auto')])\nos._exit(7)")
-        self.assertEqual(subprocess.run([sys.executable, "-c", code, str(self.path)]).returncode, 7)
+                "book.mutate(dict(operation_id='crash',expected_state=book.state(),action='edit',sheet='Sheet1',"
+                "cells=[dict(row=2,col=3,source='20',kind='auto')]))\nos._exit(7)")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code, str(self.path), SERVICE]).returncode, 7)
         with self.assertRaisesRegex(sqlite3.OperationalError, "recalculating Sales"):
             self.outside("SELECT sum(Total) FROM Sales")
         self.start()
@@ -192,7 +202,8 @@ class SourceTests(SourceCase):
         mutate(self.book, action="name_delete", name_id=broken)
         mutate(self.book, action="table_create", name="Goals", columns=[dict(name="Item"), dict(name="Goal", type="number")])
         mutate(self.book, action="table_insert", table="Goals", rows=[dict(Item="Bolts", Goal=5)])
-        table = next(item for item in tables(self.book.db) if item["name"] == "Goals")
+        with self.book.lock:
+            table = next(item for item in tables(self.book.db) if item["name"] == "Goals")
         columns = [dict(column) for column in table["columns"]]
         columns[1]["name"] = "Target"
         change = dict(table="Goals", name="Targets", columns=columns)
@@ -283,7 +294,7 @@ class SourceTests(SourceCase):
         before = {column["name"]: column["id"] for column in self.source()["columns"]}
 
         def columns():
-            return {column["name"]: column["id"] for column in live_sources.find(self.book.db, "Sales")["columns"]}
+            return {column["name"]: column["id"] for column in self.definition()["columns"]}
         mutate(self.book, action="columns_insert", sheet="Sheet1", start=3, count=1)
         self.assertEqual({name: columns()[name] for name in before}, before)
         self.edit([["Unit"]], 1, 3)
@@ -305,7 +316,7 @@ class SourceTests(SourceCase):
         mutate(self.book, action="move", sheet="Sheet1", r1=1, c1=1, r2=2, c2=2, row=4, col=5,
                cut_state=self.book.state())
         self.assertEqual(self.outside("SELECT _row,Region,Total FROM Sales"), [(5, "East", 5)])
-        self.assertEqual([column["id"] for column in live_sources.find(self.book.db, "Sales")["columns"]],
+        self.assertEqual([column["id"] for column in self.definition()["columns"]],
                          [column["id"] for column in before])
 
     def test_undo_restores_a_renamed_header(self):
