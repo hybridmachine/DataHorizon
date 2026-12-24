@@ -1,0 +1,712 @@
+# Live views over sheet data
+
+Draft 0.8, December 23, 2026. Proposed design; nothing here is implemented.
+This draft answers five design reviews of pull request 244.
+The owner has decided the points in section 2. Everything else is a proposal
+for review.
+
+## 1. Purpose
+
+Let people query ordinary sheet data with SQL, join it, and save the result as
+a read-only view. People without SQL skills use a wizard. People with SQL
+skills write SQL. Both work on the same query. Any SQLite tool can read the
+saved views.
+
+Today the SQL workbench reads only structured tables. Querying a sheet range
+means copying it into a table first, and the copy does not follow later edits.
+Joins, saved queries, export and charts from saved queries already work on
+structured tables.
+
+Not in scope: writing through a view, materialized views, and synchronizing a
+sheet range with a structured table.
+
+## 2. Owner decisions
+
+1. Views are real SQLite `CREATE VIEW` objects, visible to every consumer of
+   the file.
+2. Views read the stored sheet cells directly. There is no synchronized copy.
+   A speed penalty is acceptable in exchange for one source of truth.
+3. Views are read-only and support joins.
+4. When an edit changes the shape of data that a view uses, DataHorizon checks
+   the affected views. If a view would break, the user updates it together with
+   the data.
+5. A wizard and a SQL editor work on the same query.
+6. When a column is renamed, DataHorizon fixes the views that use it and tells
+   the user. It does not ask first.
+7. A stored error such as `#N/A` does not make a query fail. SQL skips it, and
+   DataHorizon shows how many errors there are.
+
+Decision 1 replaces the statement in
+[native formats](native-format-v1.md) that a saved view is not SQLite `VIEW`
+DDL. That document changes when the format is implemented.
+
+## 3. Model
+
+| Term | Meaning |
+| --- | --- |
+| Source | A sheet range made available to SQL. It has a SQL name and named columns. |
+| Source view | The SQLite view DataHorizon generates for a source. It turns cells into rows and columns. |
+| View | A named query the user saves. It reads sources, structured tables and other views. |
+| Saved query | The existing feature. It keeps typed parameters, which a SQLite view cannot have. |
+
+A source is one of:
+
+- an Excel-style sheet table
+- a defined name that refers to one rectangular range
+- any other selected range, which first receives a defined name
+
+Structured tables are already SQL tables and need no source.
+
+Sources and views share one SQL namespace with structured tables. SQL names
+follow the existing rule: 1–64 ASCII letters, digits or underscores, starting
+with a letter. If a table or range name does not fit, the user chooses a SQL
+name when creating the source. Column names keep the header text and are quoted
+in SQL. Blank and duplicate headers follow the sheet-table rule (`Column3`,
+`Amount2`). The generated names `_row` and `_errors` count as taken, so a header
+named `_row` becomes `_row2`. The stored name and the name SQL shows always agree.
+
+`SELECT *` must work on every source, so a source stays within the limits for a
+managed query result:
+
+- At most 254 data columns. With `_row` and `_errors` that makes 256.
+- At most 64 KiB (65,536 bytes) of column names in total. This counts the UTF-8
+  bytes of the final names, after duplicates are renamed, including `_row` and
+  `_errors`. Wide sources with long non-Latin headers can reach it.
+
+Both are checked when the source is created, when it grows and when a header is
+renamed.
+
+| Over the limit after | Result |
+| --- | --- |
+| Creating a source | The user shortens names or leaves columns out |
+| Inserting a column | The edit succeeds, the column is left out of the source and a notice says so |
+| Renaming a header | Prompt to shorten the name or leave the column out |
+
+## 4. Reading cells as rows
+
+### 4.1 Typed cell value
+
+A cell stores its input as text plus a kind. The kind `auto` means the type is
+worked out from the text. Doing that on every read made the first prototype
+slow (section 8).
+
+Add a stored generated column to `cells`:
+
+```sql
+value GENERATED ALWAYS AS (<typed value of source and kind>) STORED
+```
+
+SQLite computes it on every write, including writes from outside tools. It uses
+only built-in SQL functions, which keeps the rule in the
+[data model](data-model.md) that storage must not depend on Python callbacks.
+It cannot disagree with the input it is derived from.
+
+| Cell | Value in SQL |
+| --- | --- |
+| Number | Integer or real |
+| Text | Text, without a leading apostrophe marker |
+| Boolean | `1` or `0` |
+| Date, time, datetime | ISO text |
+| Blank, null, error | `NULL` |
+| Formula | `NULL` here; the source view reads the stored result |
+
+The expression must agree with `typed()` in `engine.py`. A test compares the two
+over every kind and over the number, sign, exponent and error edge cases.
+
+### 4.2 Source view
+
+For a sheet table `Sales` with columns Item, Qty and Total, the generated view
+has this shape:
+
+```sql
+CREATE VIEW "Sales" AS
+SELECT c.row AS "_row",
+       max(CASE WHEN c.col = 1 THEN <value> END) AS "Item",
+       max(CASE WHEN c.col = 2 THEN <value> END) AS "Qty",
+       max(CASE WHEN c.col = 4 THEN <value> END) AS "Total",
+       sum(CASE WHEN <cell is an error in a source column>
+                THEN 1 ELSE 0 END) AS "_errors"
+FROM (<state check>) g CROSS JOIN cells c
+WHERE g.ok = 1 AND c.sheet_id = '<id>'
+  AND c.row BETWEEN 2 AND 500 AND c.col IN (1, 2, 4)
+GROUP BY c.row
+HAVING count(CASE WHEN NOT (c.kind = 'auto' AND c.source = '')
+                  THEN 1 END) > 0
+```
+
+`<value>` is `c.value`, or the stored formula result when the cell holds a
+formula. Section 4.3 defines that and the state check.
+
+The view scans only the source's own columns. An excluded column, here column 3,
+cannot add a row or an error.
+
+- The header row and totals row are excluded.
+- `_row` is the current sheet row. It is not a stable record identity.
+- A row appears when at least one source column has an input. A blank cell that
+  only carries formatting is not an input. Explicit empty text, an explicit
+  null, an error and a formula are inputs, whatever their value. This is the
+  engine's own rule for a blank input.
+- Rows hidden by a filter are included.
+- A merged area supplies its value from its top-left cell only.
+- A stored error such as `#N/A` becomes `NULL`, whether it was typed or is a
+  formula result. SQL aggregates such as `SUM` skip it.
+
+`_errors` is the number of errors in the row's source columns. It lets an
+outside tool find out that a total skipped something:
+
+```sql
+SELECT sum(Total), sum(_errors) FROM Sales
+```
+
+It counts errors in every source column, so it can be above zero when the
+queried column has none. DataHorizon shows the error count beside each source
+and on each view that reads it. A saved view exposes `_errors` to outside tools
+only if the user includes it. The wizard offers to add it.
+
+The view refers to the sheet by ID, so renaming a sheet does not affect it.
+
+### 4.3 Formula results
+
+DataHorizon calculates formulas; SQLite does not. An outside tool sees the last
+result stored in the file.
+
+A prototype showed the risk. After changing a quantity from 10 to 20, the view
+returned the new quantity with the old total until DataHorizon recalculated.
+Returning `NULL` instead is not enough. `SUM` ignores `NULL`, so a total over
+one missing and one ready result looks valid but is only partial. An empty
+`dh_calc_roots` does not prove that results are ready either: the engine clears
+it after removing invalid results, which can be before it stores new ones.
+
+Spilled arrays have the same problem and are harder to see. A formula outside
+the source can spill into it. In a test, `=SEQUENCE(1,2)` in A2 put 2 in B2.
+Nothing is stored for B2, so a view over column B returned 10 instead of 12.
+
+**Rule: a query on a source either gets complete, current values or fails. It
+never gets a partial or outdated result.** This covers managed edits. Section
+5.5 covers edits made by outside tools.
+
+**State check.** A new derived table, `dh_source_state`, has one row per source.
+An empty `reason` means the source is ready. Anything else is why it is not:
+
+```sql
+SELECT CASE WHEN count(*) = 1 AND max(reason) IS NULL THEN 1
+            ELSE json_extract('{}', coalesce(max(reason),
+                 'Source has no state; open it in DataHorizon'))
+       END AS ok
+FROM dh_source_state WHERE source_id = '<id>'
+```
+
+A SQLite view has no direct way to raise an error, so the expression calls a
+built-in function with an invalid argument that carries the message. The reader
+sees `bad JSON path: 'DataHorizon is recalculating Sales; retry'`.
+
+The view reads the state before any cell. This matters: a check attached to the
+cells never runs when the range has no stored cells, for example when all its
+values are spilled. In a test of ten query shapes, including filters, `EXISTS`,
+outer joins and aggregates over a saved view, every query failed while the
+source was not ready.
+
+**Setting the state.**
+
+1. Every managed edit marks a source "recalculating" in its own commit when the
+   source contains a formula, or when an array formula could spill into it. That
+   is any array formula on the same sheet that starts at or above the source's
+   last row and at or left of its last column. The edit may be on another sheet,
+   because it can change the size of the array.
+2. The service then calculates the source's formulas and the extent of those
+   arrays.
+3. It marks the source ready only when no invalidation is pending, every formula
+   in the source has a stored result and no spilled cell falls in its columns
+   and rows.
+
+A crash or an unfinished calculation leaves the source not ready. A source with
+no formulas and no array in reach stays ready through every edit.
+
+As a second check, a formula cell without a stored result also raises an error.
+
+- The error affects every query on the source, including ones that do not use
+  the formula column.
+- A reader that streams rows must discard any it received before an error, as
+  with any failed query.
+- The state is normally "recalculating" only briefly. In a small test, new
+  results were stored within about 0.1 seconds.
+
+**Values that are never stored.** Outside tools cannot read:
+
+- results of `NOW()`, `TODAY()`, `RAND()`, `INDIRECT()`, `OFFSET()` and formulas
+  past the engine's 140,000-formula limit
+- cells filled by a spilled or fixed array, wherever its formula is
+
+When a source is created, DataHorizon lists such columns and leaves them out
+unless the user keeps them. If the user keeps one, or one appears later, outside
+queries on that source fail. DataHorizon marks the source "needs attention" and
+names the column and the formula's cell. If an array's size depends on a value
+such as `NOW()`, the source stays unavailable to outside tools while the array
+could reach it.
+
+**Queries run inside DataHorizon** use a private snapshot. The service first
+calculates the source formulas and the arrays that reach the source. It writes
+the formula results and the spilled cells into the snapshot and marks the source
+ready there. The view then returns every value the grid shows. In the example
+above the total is 12. A query that cannot finish the calculation in time fails.
+
+## 5. Shape changes
+
+### 5.1 Tracking use
+
+Each saved view records the sources and columns it reads. DataHorizon works out
+which ranges are in use from those records. It does not store a separate
+attribute on the range, because the two could disagree. The user still sees the
+result as an attribute: the Name Manager, the table options and the workbook
+dock show "Used by 2 views".
+
+Sheet-table columns have names but no stored identity. The source therefore
+gives each column its own ID, and view dependencies use those IDs.
+
+SQLite does not report every column a view depends on. The keys of
+`JOIN ... USING (Code)` are missing when the output does not show them. To find
+the real list, the service gives each source column a placeholder name in turn.
+The view uses the column if it no longer compiles or compiles to a different
+program.
+
+`SELECT *` is expanded to named columns when a view is saved, including inside
+subqueries and CTEs. A column added later does not appear until the user adds
+it. Expansion can make the SQL much longer; section 7.2 sets the limits.
+
+### 5.2 What each edit does
+
+| Edit | Result |
+| --- | --- |
+| Insert or delete rows | Source range adjusts. No prompt. |
+| Move the whole range, rename the sheet | Source adjusts. No prompt. |
+| Insert a column | Source adjusts. Views are checked. Prompt only if a check fails. |
+| Delete or rename a column no view uses | Source adjusts. Views are checked. Prompt only if a check fails. |
+| Rename a column a view uses | Views are fixed automatically and checked. A notice names them. Prompt if a check fails. |
+| Clear the header of a column a view uses | Prompt |
+| Rename a header past the name limit in section 3 | Prompt |
+| Delete a column a view uses | Prompt |
+| Delete the range, table, name or sheet of a used source | Prompt |
+| Change ordinary cell values | No check |
+
+The check covers every view that reads the changed source, directly or through
+another view, even when the changed column is not one it uses. A new
+`Customers.Region` column makes a plain `Region` ambiguous in a view that joins
+Sales to Customers. It can also take over an alias of the same name.
+
+**One check for every shape change.** The service compiles the view twice, using
+empty tables with the same columns in the same positions:
+
+| Edit | Old shape has | New shape has |
+| --- | --- | --- |
+| Add a column | A placeholder name | The new name |
+| Delete a column | The old name | A placeholder name |
+| Rename a column | The old name | The new name |
+
+A view passes when SQLite produces the same program for both and the output
+names match. In tests this caught a new
+column that made a name ambiguous, one that took over an alias, and one that
+added a condition to a `NATURAL JOIN` without changing the columns SQLite
+reports. It accepted harmless additions and renames.
+
+A mismatch leads to a prompt, so a false alarm costs a question, not a wrong
+result.
+
+Typing, pasting, filling, clearing, import and Python can all change a header
+cell. The check belongs in the engine commit path, not in the individual
+commands. It runs next to the existing structural maintenance for names, sheet
+tables and charts.
+
+For a rename, DataHorizon updates the column reference in each view and keeps
+the view's own output column name. If `Region` becomes `Area`, a view that
+selected `Region` now selects `"Area" AS "Region"`. Charts, other views and
+outside tools that read the view keep working. Comments and formatting in
+hand-written SQL are preserved.
+
+A rename must keep the meaning of every reference, including references to
+aliases. In this view, renaming `Qty` to `Area` makes `GROUP BY Area` mean the
+quantity instead of the region, with the same columns read and the same output
+names:
+
+```sql
+SELECT Region AS Area, SUM(Qty) AS Total FROM Sales GROUP BY Area
+```
+
+1. If the new name matches an alias in the view, the rewrite qualifies the
+   affected references, here `GROUP BY Sales.Region`.
+2. If the column is a `USING` key, the rewrite uses `ON` with both names.
+3. The service runs the check above on the original and the rewritten SQL.
+4. If the rewrite or the check fails, the edit uses the prompt.
+
+The notice does not block work: "Renamed Region to Area. 2 views updated." It
+links to the views. One Undo restores the header and the views. REST, CLI, SDK
+and Python callers do not resubmit; the receipt lists the updated views.
+
+### 5.3 Prompt
+
+```text
++----------------------------------------------------------------+
+| Deleting "Region" affects 2 views                              |
+|                                                                |
+|  View               Problem                    Fix             |
+|  Sales by region    Groups by Region           [Edit view...]  |
+|  Open orders        Shows Region               [Remove column] |
+|                                                                |
+|  Your change is saved when every view is fixed.                |
+|                                                                |
+|                          [Cancel]  [Save changes]  (disabled)  |
++----------------------------------------------------------------+
+```
+
+- **Edit view** opens the wizard or SQL editor against the new shape.
+- **Remove column** is offered when the column is only displayed, not used in a
+  join, filter, grouping or calculation.
+- **Delete view** is offered when the whole source is going away.
+- Views that depend on a changed view are checked too and listed in order.
+- Cancel leaves the data and the views unchanged.
+
+The dialog is keyboard accessible and names each problem in text.
+
+### 5.4 One transaction
+
+The edit and the view changes commit together or not at all. The service
+validates every affected view against the proposed shape before the commit.
+
+**Undo.** Undo must restore the data and the views in one step. The engine
+cannot do this today: every structural edit clears Undo and Redo. Stage 2 adds
+history for structural edits that affect a source. An entry holds the removed
+cells and their formatting, the changed names, tables and references, and the
+previous source and view definitions.
+
+An edit whose entry would not fit the 16 MiB history budget still works, but the
+user must first confirm that it clears Undo and Redo. Large structural edits
+already ask for this confirmation. Other clients receive the same confirmation
+error.
+
+REST, CLI, SDK and Python callers cannot show a dialog. The service rejects the
+edit with a structured error that lists the views, the problems and a review
+digest. The caller resubmits the edit with a fix for each view. This follows the
+existing pattern for merges that would discard data. There is no option that
+silently leaves a view broken.
+
+### 5.5 Changes made outside DataHorizon
+
+An outside tool can change cells or views without a check. When DataHorizon
+opens or refreshes the file, it validates each source and view. A broken view is
+marked "needs attention" with its reason. It does not block the workbook from
+opening, and it does not run until it is fixed.
+
+If a view's DDL differs from the stored definition, DataHorizon reports it and
+offers to restore the stored definition.
+
+An outside edit to a formula's input leaves the stored result out of date until
+DataHorizon next opens or refreshes the file. The same applies to an array
+formula added or resized by an outside edit. SQL alone cannot detect this. The
+user guide must say so.
+
+## 6. Wizard and SQL editor
+
+One query has one SQL text. That text is what DataHorizon saves and runs. The
+wizard is a way to write it.
+
+```text
++--------------------------------------------------------------------+
+| New view: Sales by region                       [Wizard | SQL]     |
++----------------------+---------------------------------------------+
+| 1 Data               |  Sales  joined to  Customers                |
+| 2 Join            *  |  Sales.CustomerId = Customers.Id            |
+| 3 Columns            |  Keep: (o) matching rows only               |
+| 4 Filter             |        ( ) all rows from Sales              |
+| 5 Summarize          |  ! 3 customers appear twice. Totals may     |
+| 6 Sort               |    count some sales more than once.         |
++----------------------+---------------------------------------------+
+| Preview (first 100 rows)                                           |
+| Region      Total                                                  |
+| East        125.00                                                 |
++--------------------------------------------------------------------+
+| SELECT c.Region, sum(s.Total) AS Total FROM Sales s JOIN ...       |
++--------------------------------------------------------------------+
+|                                            [Cancel]  [Save view]   |
++--------------------------------------------------------------------+
+```
+
+- Steps can be visited in any order and edited later.
+- Join suggestions come from existing relationships first, then from columns
+  with the same name and compatible values. A suggestion is never applied
+  without the user choosing it.
+- The wizard warns when a join key repeats, because totals can be counted twice.
+- The SQL pane always shows the statement the wizard produces.
+
+Editing the SQL:
+
+- If the statement still fits the wizard's steps, the steps update.
+- If it does not fit, the wizard says which part it cannot show. The SQL stays
+  exactly as written.
+- In that case the user can choose **Build on this result**. The wizard starts a
+  new view that reads the hand-written one.
+
+The wizard supports one `SELECT` over joined sources with chosen columns, simple
+expressions, filters, grouping, the common aggregates and sorting. Window
+functions, CTEs, set operations and subqueries need the SQL editor. The service
+decides whether SQL fits the wizard, so every client gives the same answer.
+
+Entry points: **Data > New view**, **Data > Query this range** on a selection,
+the sheet context menu, and **New view** in the workbook dock. The current
+location, under Tables & SQL, was not found by the owner while looking for it.
+
+An open view appears as a read-only grid tab beside the sheets. It supports
+sorting, copying, export and charts through the existing result path. It
+refreshes when opened, and is marked out of date when its data changes.
+
+## 7. Storage, validation and access
+
+### 7.1 Format
+
+This needs a new native format version, v18 at the time of writing. The current
+version rejects any file that contains a view with `SCHEMA_CHANGED`, so older
+builds will refuse a v18 file.
+
+- `cells` gains the generated column. SQLite cannot add a stored generated
+  column to an existing table, so the upgrade rebuilds `cells`.
+- `dh_source_state` is a new derived table (section 4.3).
+- `dh_relational` gains the kinds `source` and `view`. They hold the
+  definitions, column IDs, dependencies and result shape.
+- Each source and view has one SQLite view generated from its definition.
+- The schema check adds the expected views to the expected schema.
+
+The upgrade runs when the first source or the first view is created, whichever
+comes first, and never on open. A view over structured tables needs it even when
+the workbook has no sheet source. So does converting a saved query. The upgrade
+and the new object commit together. If either fails, the file keeps its previous
+version and content.
+
+Outside tools need SQLite 3.31 or later, the first version with generated
+columns. The reader must be built with JSON support, because the state check
+uses it. JSON is included by default from 3.38, but a build can still leave it
+out. A version before 3.31 cannot open the upgraded file. Section 7.2 limits saved views to
+SQL that this version can run. The third design review ran the proposed SQL on a
+build of SQLite 3.31.1 with JSON functions.
+
+### 7.2 View SQL
+
+A view is one `SELECT` or `WITH ... SELECT`, using the existing function
+allowlist and no parameters. It may read sources, structured tables and other
+views. Cycles are rejected. The first limits are 64 views, 64 sources and a
+nesting depth of 8, to be confirmed by measurement.
+
+**SQL size.** SQL that the user writes keeps the existing limit of 64 KiB. SQL
+that DataHorizon expands or rewrites may be longer. For a source at both limits
+in section 3, `SELECT *` expands from 15 bytes to about 65 KiB, or 131 KiB with
+table prefixes and aliases. The saved definition also holds the column names and
+IDs, so it reaches 271 to 401 KiB. That is over the present limit of 256 KiB for
+one catalog object.
+
+| Limit in v18 | Size |
+| --- | --- |
+| SQL written by the user | 64 KiB, unchanged |
+| SQL after DataHorizon expands or rewrites it | 256 KiB |
+| Catalog object of kind `source` or `view` | 1 MiB |
+| Whole catalog | 16 MiB, unchanged |
+
+The service checks all four before it saves. If one is exceeded, it refuses the
+save, names the limit and suggests selecting fewer columns. An existing
+definition stays as it was. If an automatic rename would exceed a limit, the
+edit uses the prompt.
+
+SQLite also applies a connection's SQL length limit while it loads the schema. A
+new connection that sets the 64 KiB limit first cannot open a file with a longer
+view. The service must load the schema first and then set the user limit.
+
+**Portable SQL.** The design makes two separate promises about readers that meet
+the minimum in section 7.1:
+
+1. **Every saved view runs.** This holds for every view.
+2. **Results match.** This holds only for the operations listed under "Matching
+   results" below.
+
+For the first promise, the service checks these when a view is saved:
+
+- **Syntax**, against a list of what SQLite 3.31 supports.
+- **Functions and their number of arguments.** `json_valid(x)` is accepted.
+  `json_valid(x, 1)` is refused because it needs 3.45.
+- **Literal format strings, date modifiers and dates.** `strftime('%F', d)` is
+  refused because 3.31 returns `NULL` for `%F` without an error. `'%Y-%m-%d'` is
+  accepted. `date('2023-02-29')` is refused because that day does not exist and
+  versions disagree on the result.
+
+A refusal names the item. It suggests a replacement only when that replacement
+gives the same result:
+
+| Not allowed in a saved view | Needs SQLite | Same result |
+| --- | --- | --- |
+| `RIGHT JOIN` | 3.39 | `LEFT JOIN` with the sides swapped. Earlier joins move into a subquery. |
+| `FULL JOIN` | 3.39 | See below |
+| `IS DISTINCT FROM`, `IS NOT DISTINCT FROM` | 3.39 | `IS NOT`, `IS` |
+| `->>` | 3.38 | `json_extract()` with a full path such as `'$.name'` |
+| `->` | 3.38 | None in general. It returns JSON, so a string keeps its quotes. |
+| `iif()` | 3.32 | `CASE` |
+| `substring()`, `format()` | 3.34, 3.38 | `substr()`, `printf()` |
+| `unixepoch(x)` | 3.38 | `CAST(strftime('%s', x) AS INTEGER)` |
+| `sign(x)` | 3.35 | `CASE`, for numbers only |
+| `unhex()`, `timediff()` | 3.41, 3.43 | None |
+| `MATERIALIZED` hints | 3.35 | Leave out the hint |
+| `ORDER BY` inside an aggregate | 3.44 | None. Sorting the result rows does not reorder values already joined into one string. |
+| `NATURAL JOIN` | Any | `JOIN ... USING` with the shared names listed |
+
+A `FULL JOIN` needs both directions, with matched rows kept only once:
+
+```sql
+SELECT a.v, b.w FROM A a LEFT JOIN B b ON a.k = b.k
+UNION ALL
+SELECT a.v, b.w FROM B b LEFT JOIN A a ON a.k = b.k
+WHERE a._row IS NULL
+```
+
+`_row` is never `NULL` in a source, so the last line keeps only unmatched rows.
+A structured table uses `_dh_row_id`. Without that line, matched rows are counted
+twice. The service offers this rewrite only for a single join of two sources or
+tables.
+
+Where there is no equivalent, the message explains the difference and offers a
+saved query, which runs only inside DataHorizon.
+
+`NATURAL JOIN` is refused because its conditions change when a table gains a
+column. `sqlite_version()` is refused because its result depends on the reader.
+
+**Matching results.** For the same file, every supported reader returns the same
+values for:
+
+- stored values and formula results, read without conversion
+- comparing, joining, grouping and filtering on those values
+- `COUNT`, `MIN` and `MAX`
+- `SUM` over integers that stays within 64 bits
+- dates and times that DataHorizon stores as those types, with the accepted
+  functions and formats, when they have no more than three decimal places in the
+  seconds
+
+Row order matches only when `ORDER BY` decides it completely.
+
+These can differ. The values come from the fourth and fifth design reviews,
+which ran the same file on both versions:
+
+| Operation | SQLite 3.31.1 | SQLite 3.50.4 | Rule |
+| --- | --- | --- | --- |
+| `SUM` of `1e15`, `0.01`, `-1e15` | `0.0` | `0.01` | Allowed. `SUM`, `TOTAL` and `AVG` over decimals can differ. |
+| `SUM(Total) > 0` on the same values | `0` | `1` | Allowed with a warning, because it can change which rows appear |
+| `json_array(doc)`, where another view builds `doc` with `json()` | `[[1,2]]` | `["[1,2]"]` | Refused. Write `json_array(json(doc))`. |
+| `date('2023-02-29')` | `2023-02-29` | `2023-03-01` | Refused as a literal. Text cells that hold such dates can still differ. |
+| `strftime('%f', dt)` for `12:34:56.9999` | `57.000` | `56.999` | Allowed. Times finer than a millisecond can differ, so a filter on the result can select different rows. |
+
+Refusing decimal totals would make views useless for ordinary spreadsheets, so
+the service allows them. When a view compares, joins, groups or sorts on a
+decimal total, saving shows a warning. Rounding does not remove the difference:
+`round(SUM(Total), 2)` still gives `0.01` on 3.50.4, and `0.0` stays `0.0`. Exact
+totals need whole numbers, such as cents.
+
+DataHorizon stores times to the microsecond, but SQLite's date functions keep only
+milliseconds, and versions round differently. Comparing the stored values
+themselves is exact, because they are ISO text.
+
+Other values known only at run time can also differ. Examples are a format
+string built by an expression, decimal numbers converted to text, JSON5 text and
+local time zones. The user guide must list these cases.
+
+Schema changes to structured tables already refuse to break a dependent saved
+query. The same rule extends to views, using the prompt in section 5.3.
+
+### 7.3 Keeping internal tables private
+
+Managed SQL must reach `cells` only through a source view. SQLite's authorizer
+reports which view a read came from, but that name alone is not proof. In a
+test, this statement passed a check based only on the view name:
+
+```sql
+WITH Sales AS (SELECT source FROM cells) SELECT * FROM Sales
+```
+
+The service must therefore reject a CTE whose name matches a source, view or
+table before it applies the authorizer. Stage 1 includes tests for this and for
+aliases, nested views and quoted names.
+
+### 7.4 Rebuilding structured tables
+
+Changing a structured table's columns drops the table and renames a rebuilt copy
+into its place. During the rename, SQLite checks every view in the file. A valid
+view that reads the table fails that check, because the table is briefly
+missing. In a test, one broken view also blocked the rebuild of a table it had
+nothing to do with.
+
+A rebuild therefore does the following in one transaction:
+
+1. Keep the definition of every view in the file, including source views and
+   views marked "needs attention".
+2. Drop the views, starting with those no other view reads.
+3. Rebuild the table.
+4. Recreate the views in dependency order.
+5. Run the check in section 5.2 on views that read the table. Views that were
+   already broken are restored as they were.
+
+If any step fails, the table and all views return to their previous state. The
+same steps apply to any later format change that rebuilds `cells`.
+
+## 8. Measurements
+
+Scratch benchmark, December 23, 2026: Windows 11, 8 logical CPUs, SQLite 3.50.4,
+100,000 rows by 8 columns, one column of stored formula results, one run each.
+
+| Operation | First prototype | With typed column |
+| --- | --- | --- |
+| Filter on one column | 9.8 s | 1.6 s |
+| Total of one column | 8.1 s | 1.0 s |
+| Join to 1,000 rows, grouped total | 8.2 s | 1.5 s |
+| Load 800,000 cells | 2.4 s | 20 s |
+
+These numbers guide the design and are not a qualification. The query times in
+the first column come from a run on its own. The other figures come from a run
+with four benchmark processes at once. The scripts were not kept, so stage 1
+adds a benchmark to the repository. Managed snapshots, calculation and the
+desktop grid were not measured.
+
+An alternative using one lookup per column was faster for a single column but
+did not finish the join within 10 seconds. It is not proposed.
+
+The table does not include the checks from section 4.3 or the row rule from
+section 4.2. In a separate in-memory test of the same size, an earlier form of
+the checks and the row rule raised query time by about 30% (0.41 s to 0.54 s,
+median of three). The state check itself runs once per query. Finding the arrays
+that could reach a source adds work to managed edits and was not measured.
+
+The slower load is the main cost. The likely cause is working out the type of
+`auto` cells in SQL. Stage 1 tests whether storing an explicit kind at entry
+reduces it.
+
+The stage 1 benchmark measures the first-source upgrade and later imports
+separately. Both formats use identical inputs and the same number of processes.
+The results set the slowdown budget.
+
+## 9. Delivery stages
+
+Each stage is useful on its own.
+
+| Stage | Delivers | Done when |
+| --- | --- | --- |
+| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; an array that spills into a source from outside makes external reads fail and managed totals include it; changing an excluded column leaves the row count unchanged; `SELECT *` works at 254 data columns and at the name limit with multibyte headers, under the service's SQL limits; reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
+| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values for every operation in the matching list; the version examples in section 7.2 behave as described, including `12:34:56.1235` and `12:34:56.9999`; a full-width `SELECT *` view saves and reopens on a new connection, which reads it with a short `SELECT *` and still refuses oversized user SQL, and one over a size limit is refused without changing the existing definition; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
+| 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
+| 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
+
+XLSX and ODS cannot hold these views. Export writes the view's values if the
+user asks for them and reports the lost definition.
+
+## 10. Settled in review
+
+1. **Growing ranges.** Creating a source from a range suggests making it a sheet
+   table. A fixed range stays available.
+2. **Views created by outside tools.** DataHorizon keeps rejecting unknown schema
+   objects. Adopting them would be a separate, reviewed operation.
+3. **Saved queries.** A saved query without parameters can be converted to a
+   view. The original stays until the conversion succeeds.
+
+## 11. Open question
+
+**Import slowdown budget.** Set this from the stage 1 benchmark. If the cost
+cannot be reduced, the typed column could be dropped in favor of slower reads.
