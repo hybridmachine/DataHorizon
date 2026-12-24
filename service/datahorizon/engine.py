@@ -1688,10 +1688,10 @@ class Workbook(CellReader):
             from . import geometry
             from .relational import tables
             from .query_views import summaries
-            from .live_sources import summaries as source_summaries
+            from .live_sources import overview
             props = geometry.all_sheet_properties(self.db)
             return {"id": self.id, "path": str(self.path), "state": self.state(), "readonly": self.readonly,
-                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),"sources":source_summaries(self.db),
+                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),"sources":overview(self.db),
                     "repair":self.repair,"relational_issues":self.relational_issues,
                     "sheets": [{"id": s, "name": n,
                                 "hidden": props.get(s, {}).get("hidden", False),

@@ -91,6 +91,7 @@ def install(schemas, actions):
             "sheets": {"type": "array", "items": {"$ref": "#/components/schemas/SheetSummary"}},
             "tables": {"type": "array", "items": {"type": "object"}},
             "queries": {"type": "array", "items": {"type": "object"}},
+            "sources": {"type": "array", "items": {"type": "object"}, "description": "Live sources: id, name and external_ready. The relational catalog holds their columns"},
             "repair": {"type": "boolean"},
             "relational_issues": {"type": "array", "items": {"type": "object"}},
             "undo": {"type": "string", "nullable": True},

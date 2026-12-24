@@ -225,8 +225,11 @@ def catalog(book,args):
                 from .table_indexes import indexes
                 from .relationships import relationships
                 from .query_views import summaries
+                from .live_sources import summaries as source_summaries
                 result=dict(state=book.state(),tables=tables(book.db),indexes=indexes(book.db),relationships=relationships(book.db),queries=summaries(book.db))
                 require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Relational catalog exceeds 4 MiB')
+                # The limits on sources bound this part, so many wide sources cannot make the tables unreadable.
+                result['sources']=source_summaries(book.db)
                 return result
         finally:book.db.execute('ROLLBACK')
 

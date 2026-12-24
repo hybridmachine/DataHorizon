@@ -563,8 +563,15 @@ def mutate(book, request):
                 columns=[dict(id=column["id"], name=column["name"], included=column["included"]) for column in source["columns"]])
 
 
+def overview(db):
+    """List sources briefly for the workbook information, which clients read after every edit."""
+    items = sources(db)
+    reasons = _reasons(db) if items else {}
+    return [dict(id=source["id"], name=source["name"], external_ready=reasons.get(source["id"], "") is None) for source in items]
+
+
 def summaries(db):
-    """Describe sources for the workbook information and the SQL schema tree."""
+    """Describe sources with their columns for the SQL schema tree."""
     items = sources(db)
     reasons = _reasons(db) if items else {}
     return [dict(id=source["id"], name=source["name"], sheet_id=source["sheet_id"], target=source["target"],
