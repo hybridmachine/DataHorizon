@@ -28,6 +28,8 @@ remain UI and schema decisions.
 Views preserve their query definitions and explicit ordering. A view result
 does not inherently have stable record identity or an unambiguous edit target.
 Editable views and refreshable materializations need additional contracts.
+The draft [live views design](live-views-design.md) proposes SQLite views that
+read sheet cells directly.
 
 ## Identity and references
 
