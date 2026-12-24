@@ -11,11 +11,12 @@ def install(schemas, actions):
         "name": {**sql_name, "description": sql_name["description"] + ". Required when creating a source"},
         "source": {**source, "description": "Present to change an existing source instead of creating one"},
         "reference": {"type": "string", "minLength": 1, "description":
-                      "Range whose first row holds the column names, such as Sheet1!A1:E100. It gets a defined name equal to the source name"},
+                      "Range whose first row holds the column names, such as Sheet1!A1:E100. It gets a defined name equal to the source name, with _ added if that cannot be a defined name. "
+                      "For an existing source, the defined name it created moves to the new range"},
         "defined_name": {"type": "string", "minLength": 1, "description": "Existing range name; its first row holds the column names"},
         "sheet_table": {"type": "string", "minLength": 1, "description": "Name or ID of an Excel-style sheet table"},
         "exclude": {"type": "array", "items": {"type": "string"}, "description":
-                    f"Column names to leave out. A source includes at most {MAX_COLUMNS} columns and 65,536 bytes of column names"},
+                    f"Column names to leave out. Without it, an existing source keeps its choice for columns with the same name. A source includes at most {MAX_COLUMNS} columns and 65,536 bytes of column names"},
     }
     actions["source_save"] = ([], properties, {"name": "Sales", "reference": "Sheet1!A1:E100"})
     actions["source_delete"] = (["source"], {"source": source}, {"source": "Sales"})
@@ -27,7 +28,7 @@ def install(schemas, actions):
         "properties": {
             "id": {"type": "string", "format": "uuid"},
             "name": sql_name,
-            "sheet_id": {"type": "string"},
+            "sheet_id": {"type": "string", "nullable": True, "description": "Null while the source has lost its range"},
             "target": {"type": "object", "required": ["kind", "id"], "properties": {
                 "kind": {"type": "string", "enum": ["name", "sheet_table"]}, "id": {"type": "string", "format": "uuid"}}},
             "columns": {"type": "array", "items": column, "description":

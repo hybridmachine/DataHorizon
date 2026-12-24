@@ -116,8 +116,8 @@ def build(book,args,deadline):
     require(existing is not None or len(queries(book.db))<64,'LIMIT','At most 64 saved queries')
     name=query_name(args.get('name'));require(not any(item['id']!=identity and item['name'].casefold()==name.casefold() for item in queries(book.db)),'QUERY_EXISTS','A query with this name already exists',409)
     sql=args.get('sql')
-    from .live_sources import mentioned
-    require(not mentioned(book.db,sql),'SOURCE_NOT_SAVABLE','Saved queries cannot read sheet sources yet. Run the query without saving it',409)
+    from .live_sources import used_sources
+    require(not used_sources(book.db,sql),'SOURCE_NOT_SAVABLE','Saved queries cannot read sheet sources yet. Run the query without saving it',409)
     parameters,deps,shape=prepare(book.db,sql,args.get('parameters',[]),tables(book.db),deadline)
     defaults=args.get('defaults',{});require(isinstance(defaults,dict),'INVALID_PARAMETERS','Saved defaults must be an explicit object');known={p['name']:p for p in parameters};normalized={}
     for key,value in defaults.items():

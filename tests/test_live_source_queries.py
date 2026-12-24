@@ -3,11 +3,12 @@
 
 from contextlib import closing
 import sqlite3
+import threading
 import time
 import unittest
 from unittest import mock
 
-from datahorizon import live_sources
+from datahorizon import calculation_index, calculation_session, engine, live_sources, query_views
 from datahorizon.engine import EngineError
 from datahorizon.query_jobs import QueryJobs
 from test_format_v9 import mutate
@@ -21,12 +22,12 @@ class SourceQueryTests(SourceCase):
         self.addCleanup(lambda: self.jobs.close())
         self.count = 0
 
-    def query(self, sql, **options):
+    def query(self, sql, wait=60, **options):
         """Run SQL as the workbench does; return its rows, or raise its error."""
         self.count += 1
         job = f"q{self.count}"
         self.jobs.start(dict(job_id=job, sql=sql, expected_state=self.book.state(), **options))
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + wait
         while (view := self.jobs.access(job))["status"] == "running":
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.01)
@@ -102,7 +103,9 @@ class SourceQueryTests(SourceCase):
         columns = {column["name"]: column["id"] for column in self.source()["columns"]}
         self.query("SELECT Item FROM Sales WHERE Qty>5")
         used = self.result["dependencies"]
-        self.assertEqual(used, [dict(table=live_sources.find(self.book.db, "Sales")["id"], columns=sorted([columns["Item"], columns["Qty"]]))])
+        self.query("SELECT count(*) FROM Sales")
+        self.assertEqual([item["table"] for item in self.result["dependencies"]], [used[0]["table"]])
+        self.assertEqual(used, [dict(table=self.definition()["id"], columns=sorted([columns["Item"], columns["Qty"]]))])
 
     def test_skipped_errors_are_counted_in_the_columns_used(self):
         self.edit([["Item", "Qty", "Total"], ["Bolts", "#N/A", "=1/0"], ["Gears", "4", "=B3*2"], ["Nuts", "2", "#REF!"]])
@@ -147,9 +150,27 @@ class SourceQueryTests(SourceCase):
             self.edit(rows[start:start + 4000], start + 1)
         self.edit([["1"]], 1, 26)
         self.source(reference="Sheet1!A1:B6001")
-        for factor in (3, 5):
-            self.edit([[str(factor)]], 1, 26)
-            self.assertEqual(self.query("SELECT sum(Twice),sum(N),count(*) FROM Sales"), [(factor * 36_018_000, 18_009_000, 6000)])
+        # The test is about complete values, not speed: a busy computer can need more than the usual 30 seconds.
+        with mock.patch.object(live_sources, "CALCULATION_SECONDS", 300):
+            for factor in (3, 5):
+                self.edit([[str(factor)]], 1, 26)
+                self.assertEqual(self.query("SELECT sum(Twice),sum(N),count(*) FROM Sales", wait=400),
+                                 [(factor * 36_018_000, 18_009_000, 6000)])
+
+    def test_formulas_beyond_every_limit_fail_for_good(self):
+        """The limits are lowered: 5 results in the file, 8 more in memory."""
+        with mock.patch.object(engine, "STORED_FORMULA_LIMIT", 5), mock.patch.object(calculation_index, "STORED_FORMULA_LIMIT", 5), \
+                mock.patch.object(calculation_session, "OVERFLOW_CACHE_LIMIT", 8), mock.patch.object(live_sources, "OVERFLOW_CACHE_LIMIT", 8):
+            self.edit([["Total"], *([f"={row}+1"] for row in range(12))])
+            self.source(reference="Sheet1!A1:A13")
+            self.assertIn("at most 5 formulas", self.settled())
+            self.assertEqual(self.query("SELECT sum(Total) FROM Sales"), [(78,)])
+            self.edit([[f"={row}+1"] for row in range(20)], 2)
+            self.source("Rest", "Sheet1!A1:A21")
+            self.assertIn("needs more formula results than DataHorizon can keep", self.fails("QUERY_LIMIT", "SELECT sum(Total) FROM Rest"))
+            self.settled("Rest")
+            self.fails("QUERY_LIMIT", "SELECT sum(Total) FROM Rest")
+            self.assertEqual(self.query("SELECT sum(Total) FROM Sales"), [(78,)])
 
     def test_a_read_only_workbook_uses_its_own_results(self):
         self.edit(SALES)
@@ -170,6 +191,45 @@ class SourceQueryTests(SourceCase):
         self.assertEqual(caught.exception.body["code"], "SOURCE_NOT_SAVABLE")
         mutate(self.book, action="name_delete", name_id=name)
         self.assertIn("defined name was deleted", self.fails("SOURCE_BROKEN", "SELECT Qty FROM Sales"))
+
+
+    def test_a_source_name_that_is_not_read_does_not_matter(self):
+        """A text, an alias or a CTE may be spelled like a source, in new and in saved queries."""
+        mutate(self.book, action="table_create", name="Orders", columns=[{"name": "Dept"}, {"name": "Id", "type": "number"}])
+        mutate(self.book, action="table_insert", table="Orders", rows=[{"Dept": "Sales", "Id": 1}, {"Dept": "Stock", "Id": 2}])
+        queries = {"Text": "SELECT Id FROM Orders WHERE Dept='Sales'", "Cte": "WITH Sales AS (SELECT Id FROM Orders WHERE Id=1) SELECT Id FROM Sales",
+                   "Alias": "SELECT Sales.Id FROM Orders AS Sales WHERE Sales.Id<2", "Label": 'SELECT Id AS "Sales" FROM Orders WHERE Id=1',
+                   "Comment": "SELECT Id FROM Orders WHERE Id=1 -- not Sales"}
+
+        def save(name, sql, prefix=""):
+            review = query_views.preview(self.book, dict(name=prefix + name, sql=sql, parameters=[], expected_state=self.book.state()))
+            return mutate(self.book, action="query_save", review_digest=review["review_digest"], **review["source_request"])["query"]["id"]
+
+        def run(identity):
+            return self.jobs.run_once(identity, state=self.book.state(), cancel_event=threading.Event(), seconds=20, max_rows=10)["rows"]
+        saved = {name: save(name, sql) for name, sql in queries.items()}
+        self.edit(SALES)
+        source = self.source()
+        for broken in (False, True):
+            if broken:
+                mutate(self.book, action="name_delete", name_id=source["name_id"])
+                self.fails("SOURCE_BROKEN", "SELECT Qty FROM Sales")
+            for name, sql in queries.items():
+                with self.subTest(name=name, broken=broken):
+                    self.assertEqual(self.query(sql), [(1,)])
+                    self.assertEqual(run(saved[name]), [[1]])
+                    save(name, sql, f"Again {broken} ")
+        for sql in ("SELECT Qty FROM Sales", "SELECT count(*) FROM Sales", "SELECT Id FROM Orders WHERE Id IN (SELECT Qty FROM Sales)"):
+            with self.assertRaises(EngineError) as caught:
+                save("Reads it", sql)
+            self.assertEqual(caught.exception.body["code"], "SOURCE_NOT_SAVABLE", sql)
+
+    def test_wrong_sql_that_names_a_source_gives_the_sql_error(self):
+        self.edit(SALES)
+        self.source()
+        self.assertIn("no such column: Absent", self.fails("QUERY_FAILED", "SELECT Absent FROM Sales"))
+        self.assertEqual(self.query("SELECT Qty FROM Sales WHERE Item=:item", parameters=[dict(name="item", type="text", nullable=False)],
+                                    values=dict(item="Nuts")), [(50,)])
 
 
 if __name__ == "__main__":

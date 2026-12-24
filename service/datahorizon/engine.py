@@ -51,6 +51,10 @@ DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in 
 
 MAX_CELLS = 10_000
 MAX_NATIVE_FORMAT = 18
+# What a workbook remembers about its committed data. An operation can load or replace these from data it has not
+# committed yet, so a rollback puts them back. Code that may run before a commit must replace them, not change them.
+COMMITTED_CACHES = ("_spill_candidates", "_spill_candidates_loaded", "_source_formulas", "_names_cache", "_tables_cache",
+                    "_fixed_arrays", "_hidden_rows_cache", "_total_formulas", "_stored_counts", "_stored_counts_gen")
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -928,7 +932,7 @@ class Workbook(CellReader):
         self._in_mutation: bool = False
         self._hidden_rows_cache: dict[str, tuple] = {}
         self._hidden_rows_changed: bool = False
-        self._source_formulas = {}  # Whether each live source contains a formula, by source ID
+        self._source_formulas = {}  # See live_sources._with_formulas
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -1610,7 +1614,7 @@ class Workbook(CellReader):
             self._spill_candidates = {}
             self._spill_candidates_loaded = False
             self._hidden_rows_cache = {}
-            self._source_formulas.clear()
+            self._source_formulas = {}
             self._names_cache = None
             self._tables_cache = None
             self.version, self.epoch = current, str(uuid.uuid4())
@@ -3947,6 +3951,7 @@ class Workbook(CellReader):
                                   409 if isinstance(error,(OSError,sqlite3.Error)) else 500,
                                   "unknown",operation_id=operation) from error
             in_transaction = True
+            caches = {}
             import_plan = None
             store_before = self.store
             upgraded = False
@@ -3954,6 +3959,7 @@ class Workbook(CellReader):
             self._hidden_rows_changed = False
             self._catalog_changed = False
             self._tx_fixed_arrays = None
+            self._tx_spill_candidates = None
             self._rehash = True
             self._validation_exempt_coords = set()
             self._hook_edited_coords = set()
@@ -3968,6 +3974,7 @@ class Workbook(CellReader):
                 self.check_operation()
                 # The writer lock closes the check/write race with independent tools.
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
+                caches = {name: getattr(self, name) for name in COMMITTED_CACHES}
                 require(request.get("expected_state") == self.state(), "STALE_STATE", "Workbook changed. Refresh and review the edit before retrying", 409)
                 require(self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]<MAX_REVISION,
                         "REVISION_LIMIT","Workbook revision limit reached; edits are unavailable without a format migration",409)
@@ -4404,6 +4411,10 @@ class Workbook(CellReader):
                             if rkind == "name" and current is not None and wanted is not None:
                                 name_rewrites.append((current, wanted))
                                 continue
+                            if rkind == "source":  # Creating or removing one clears the history.
+                                from .live_sources import store as store_source
+                                store_source(self, wanted)
+                                continue
                             if wanted is None:
                                 self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
                             else:
@@ -4586,8 +4597,10 @@ class Workbook(CellReader):
                     self._names_cache = None
                     self._tables_cache = None
                     self._fixed_arrays = None
-                    self._spill_candidates = {}
-                    self._spill_candidates_loaded = False
+                if self._tx_spill_candidates is not None:
+                    self._spill_candidates, self._spill_candidates_loaded = self._tx_spill_candidates, True
+                elif structural and kind not in live_sources.QUIET or self._catalog_changed or self.bulk_loaded:
+                    self._spill_candidates, self._spill_candidates_loaded = {}, False
                 elif self._spill_candidates_loaded:
                     fixed_anchors = {area.anchor for area in self.fixed_arrays}
                     for key, (_before, after) in self.changes.items():
@@ -4693,6 +4706,8 @@ class Workbook(CellReader):
                 if not in_transaction:
                     raise EngineError("OUTCOME_UNKNOWN","Data may have committed; reconcile the durable receipt",500,"unknown",operation_id=operation) from error
                 self.store = store_before
+                for name, value in caches.items():
+                    setattr(self, name, value)
                 if not self.db.in_transaction:
                     # SQLITE_INTERRUPT during a write can roll back the whole
                     # transaction, including its savepoint. Reacquire ownership
@@ -4838,8 +4853,6 @@ class Workbook(CellReader):
                     attachments.check_bounds(self.db, sheet)
             from .charts import adjust_move
             adjust_move(self,sheet,rectangle,dest_row,dest_col)
-            from .live_sources import adjust_move as move_sources
-            move_sources(self,sheet,rectangle,dr,dc)
             geometry.apply_move_merges(self,sheet,moving_merges,staying_merges,dr,dc)
             from . import validations
             validations.move_range(self, sheet, rectangle, dest_row, dest_col)
@@ -4849,6 +4862,8 @@ class Workbook(CellReader):
             sheet_tables.transform_column_references(self, sheet, lambda src, local, target, order:
                 (move_references(src, local, target, rectangle, dr, dc, target_id=sheet, sheet_order=order), 0))
             sheet_tables.adjust_move(self, sheet, rectangle, dr, dc)
+            from .live_sources import adjust_move as move_sources
+            move_sources(self, sheet)
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):
