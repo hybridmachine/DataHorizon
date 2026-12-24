@@ -1,6 +1,7 @@
 # Live views over sheet data
 
-Draft 0.2, December 23, 2026. Proposed design; nothing here is implemented.
+Draft 0.3, December 23, 2026. Proposed design; nothing here is implemented.
+This draft answers the design review of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
 
@@ -59,7 +60,13 @@ follow the existing rule: 1–64 ASCII letters, digits or underscores, starting
 with a letter. If a table or range name does not fit, the user chooses a SQL
 name when creating the source. Column names keep the header text and are quoted
 in SQL. Blank and duplicate headers follow the sheet-table rule (`Column3`,
-`Amount2`).
+`Amount2`). The generated name `_row` counts as taken, so a header named `_row`
+becomes `_row2`. The stored name and the name SQL shows always agree.
+
+A source has at most 256 columns, the same as a structured table. The limit is
+checked when the source is created and when it grows. If an inserted column
+would exceed it, the edit succeeds, the new column is left out of the source and
+a notice says so.
 
 ## 4. Reading cells as rows
 
@@ -107,17 +114,23 @@ FROM cells c
 WHERE c.sheet_id = '<id>' AND c.row BETWEEN 2 AND 500
   AND c.col BETWEEN 1 AND 4
 GROUP BY c.row
+HAVING count(CASE WHEN NOT (c.kind = 'auto' AND c.source = '')
+                  THEN 1 END) > 0
 ```
 
-`<value>` is `c.value`, or the stored result from `dh_calc_results` when the
+`<value>` is `c.value`, or the guarded formula result from section 4.3 when the
 cell holds a formula.
 
 - The header row and totals row are excluded.
 - `_row` is the current sheet row. It is not a stable record identity.
-- A row with no input in any source column is omitted.
+- A row appears when at least one source column has an input. A blank cell that
+  only carries formatting is not an input. Explicit empty text, an explicit
+  null, an error and a formula are inputs, whatever their value. This is the
+  engine's own rule for a blank input.
 - Rows hidden by a filter are included.
 - A merged area supplies its value from its top-left cell only.
-- An error becomes `NULL`. The source preview reports how many there are.
+- A stored error such as `#N/A` becomes `NULL`. The source preview reports how
+  many there are. See open question 2.
 
 The view refers to the sheet by ID, so renaming a sheet does not affect it.
 
@@ -128,32 +141,51 @@ result stored in the file.
 
 A prototype showed the risk. After changing a quantity from 10 to 20, the view
 returned the new quantity with the old total until DataHorizon recalculated.
-A wrong number is worse than a missing one, so:
+Returning `NULL` instead is not enough. `SUM` ignores `NULL`, so a total over
+one missing and one ready result looks valid but is only partial. An empty
+`dh_calc_roots` does not prove that results are ready either: the engine clears
+it after removing invalid results, which can be before it stores new ones.
 
-1. After a managed edit, a source view must not return a result that the edit
-   made out of date. It returns `NULL` until the new result is stored.
-2. DataHorizon recalculates the formulas used by sources straight after the
-   edit, in the background.
+**Rule: a query that needs a formula result either gets the current result or
+fails. It never gets a partial or outdated one.** This covers outdated results
+from managed edits. Section 5.5 covers edits made by outside tools.
 
-The proposed mechanism uses `dh_calc_roots`, which already records pending
-invalidation in the same commit as the edit. The source view returns formula
-results only when that table is empty. This blanks more cells than necessary
-for a short time but needs no extra work in the commit.
+For each formula cell, the source view checks two things:
 
-A small test supports this. In 20 edits to the input of a two-formula chain,
-the file held outdated results straight after the edit, and `dh_calc_roots`
-flagged them every time. New results were stored within about 0.1 seconds. The
-test did not cover large dependency chains, bulk edits, Undo or a crash. Stage 1
-must prove that no committed state exposes an outdated result in those cases.
+1. `dh_calc_roots` is empty, so no stored result is waiting to be invalidated.
+2. The cell has a row in `dh_calc_results`.
 
-Some results are never stored, including `NOW()`, `TODAY()`, `RAND()`,
-`INDIRECT()`, `OFFSET()` and spilled array cells. Outside tools see `NULL`. The
-source preview names the affected columns.
+If either check fails, the view raises an error. A SQLite view has no direct way
+to raise one, so the expression calls a built-in function with an invalid
+argument that carries the message:
 
-Queries run inside DataHorizon use a private snapshot. The service first
-calculates the source formulas and writes their results into that snapshot, so
-managed queries can include results that outside tools cannot see. A query that
-cannot finish the calculation in time fails; it does not return partial totals.
+```sql
+json_extract('{}', 'DataHorizon is recalculating Total; retry')
+```
+
+The reader sees `bad JSON path: 'DataHorizon is recalculating Total; retry'`.
+The error also passes through saved views that aggregate or join the source.
+
+- The error can affect queries that do not use the formula column, because the
+  source view computes a whole row at once.
+- A reader that streams rows may receive some before the error. It must discard
+  them, as with any failed query.
+- DataHorizon recalculates the formulas used by sources straight after an edit,
+  so the error is normally short. In a small test, new results were stored
+  within about 0.1 seconds.
+
+**Results that are never stored.** These include `NOW()`, `TODAY()`, `RAND()`,
+`INDIRECT()`, `OFFSET()`, spilled array cells and formulas past the engine's
+140,000-formula limit. For outside tools the error would be permanent. When a
+source is created, DataHorizon lists such columns and leaves them out unless the
+user keeps them. If the user keeps one, or such a formula appears later, outside
+queries on that source fail and DataHorizon marks the source "needs attention"
+with the column and reason.
+
+**Queries run inside DataHorizon** use a private snapshot. The service first
+calculates the source formulas and writes their results into that snapshot. The
+same guard then passes, including for results that are never stored in the file.
+A query that cannot finish the calculation in time fails.
 
 ## 5. Shape changes
 
@@ -176,14 +208,24 @@ later does not appear until the user adds it.
 | Edit | Result |
 | --- | --- |
 | Insert or delete rows | Source range adjusts. No prompt. |
-| Insert a column | Source range and column positions adjust. No prompt. |
 | Move the whole range, rename the sheet | Source adjusts. No prompt. |
-| Delete or rename a column no view uses | Source adjusts. No prompt. |
-| Rename a column a view uses | Views are fixed automatically. A notice names them. |
+| Insert a column | Source adjusts. Views are checked. Prompt only if a check fails. |
+| Delete or rename a column no view uses | Source adjusts. Views are checked. Prompt only if a check fails. |
+| Rename a column a view uses | Views are fixed automatically and checked. A notice names them. Prompt if a check fails. |
 | Clear the header of a column a view uses | Prompt |
 | Delete a column a view uses | Prompt |
 | Delete the range, table, name or sheet of a used source | Prompt |
 | Change ordinary cell values | No check |
+
+The check covers every view that reads the changed source, directly or through
+another view, even when the changed column is not one it uses. A new
+`Customers.Region` column makes a plain `Region` ambiguous in a view that joins
+Sales to Customers. It can also take over an alias of the same name.
+
+For an added column, or a change to an unused one, a view passes when it still
+prepares, reads the same column IDs and returns the same output columns. A
+column that takes over a name always adds its ID to the list, so it is detected.
+Saved queries already use this kind of check.
 
 Typing, pasting, filling, clearing, import and Python can all change a header
 cell. The check belongs in the engine commit path, not in the individual
@@ -193,12 +235,30 @@ tables and charts.
 For a rename, DataHorizon updates the column reference in each view and keeps
 the view's own output column name. If `Region` becomes `Area`, a view that
 selected `Region` now selects `"Area" AS "Region"`. Charts, other views and
-outside tools that read the view keep working.
+outside tools that read the view keep working. Comments and formatting in
+hand-written SQL are preserved.
 
-The service checks each rewritten view before the commit. It must read the same
-column IDs and return the same output columns as before. If the check fails, or
-the SQL cannot be rewritten safely, the edit uses the prompt instead. Comments
-and formatting in hand-written SQL are preserved.
+Matching column IDs and output names is not enough for a rename. In this view,
+renaming `Qty` to `Area` makes `GROUP BY Area` mean the quantity instead of the
+region, with the same columns read and the same output names:
+
+```sql
+SELECT Region AS Area, SUM(Qty) AS Total FROM Sales GROUP BY Area
+```
+
+Every reference must keep its original meaning, including references to
+aliases:
+
+1. If the new name matches an alias in the view, the rewrite qualifies the
+   affected references, here `GROUP BY Sales.Region`.
+2. The service compiles the old view against the old shape and the new view
+   against the new shape, using empty tables. SQLite must produce the same
+   program for both, and the output names must match.
+3. If the rewrite or the comparison fails, the edit uses the prompt.
+
+In a test of ten statements, the comparison caught every rename that changed a
+result and accepted ordinary joins, grouping and CTEs. A mismatch leads to a
+prompt, so a false alarm costs a question, not a wrong result.
 
 The notice does not block work: "Renamed Region to Area. 2 views updated." It
 links to the views. One Undo restores the header and the views. REST, CLI, SDK
@@ -233,7 +293,17 @@ The dialog is keyboard accessible and names each problem in text.
 
 The edit and the view changes commit together or not at all. The service
 validates every affected view against the proposed shape before the commit.
-Undo restores the data and the views in one step.
+
+**Undo.** Undo must restore the data and the views in one step. The engine
+cannot do this today: every structural edit clears Undo and Redo. Stage 2 adds
+history for structural edits that affect a source. An entry holds the removed
+cells and their formatting, the changed names, tables and references, and the
+previous source and view definitions.
+
+An edit whose entry would not fit the 16 MiB history budget still works, but the
+user must first confirm that it clears Undo and Redo. Large structural edits
+already ask for this confirmation. Other clients receive the same confirmation
+error.
 
 REST, CLI, SDK and Python callers cannot show a dialog. The service rejects the
 edit with a structured error that lists the views, the problems and a review
@@ -326,7 +396,8 @@ builds will refuse a v18 file.
 - The schema check adds the expected views to the expected schema.
 
 Outside tools need SQLite 3.31 or later, the first version with generated
-columns. An older version cannot open the upgraded file.
+columns, with SQLite's JSON functions for the guard in section 4.3. An older
+version cannot open the upgraded file.
 
 ### 7.2 View SQL
 
@@ -373,9 +444,17 @@ desktop grid were not measured.
 An alternative using one lookup per column was faster for a single column but
 did not finish the join within 10 seconds. It is not proposed.
 
+The table does not include the guard from section 4.3 or the row rule from
+section 4.2. In a separate in-memory test of the same size, adding both raised
+query time by about 30% (0.41 s to 0.54 s, median of three).
+
 The slower load is the main cost. The likely cause is working out the type of
 `auto` cells in SQL. Stage 1 tests whether storing an explicit kind at entry
 reduces it.
+
+The stage 1 benchmark measures the first-source upgrade and later imports
+separately. Both formats use identical inputs and the same number of processes.
+The results set the slowdown budget.
 
 ## 9. Delivery stages
 
@@ -383,23 +462,28 @@ Each stage is useful on its own.
 
 | Stage | Delivers | Done when |
 | --- | --- | --- |
-| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; no committed state exposes an outdated formula result; internal tables stay private; load and query limits are recorded |
-| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; edit and view fixes commit and undo together; a rename keeps every view's columns and results unchanged; plain SQLite reads every view |
+| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; the 256-column limit and `_row` rule are tested; internal tables stay private; upgrade, import and query costs are recorded |
+| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; plain SQLite reads every view |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
 
 XLSX and ODS cannot hold these views. Export writes the view's values if the
 user asks for them and reports the lost definition.
 
-## 10. Open questions
+## 10. Settled in review
 
-1. **Bulk load cost.** What slowdown is acceptable for large imports? If stage 1
-   cannot reduce it, the upgrade could apply only to workbooks that use sources,
-   as proposed, or the typed column could be dropped in favor of slower reads.
-2. **Growing ranges.** A defined name has fixed edges, so rows typed below it are
-   not included. Should creating a source from a range suggest making it a sheet
-   table?
-3. **Views created by outside tools.** The proposal keeps today's behavior and
-   refuses unknown objects. Should DataHorizon offer to adopt them instead?
-4. **Saved queries.** Should a saved query without parameters be offered for
-   conversion to a view?
+1. **Growing ranges.** Creating a source from a range suggests making it a sheet
+   table. A fixed range stays available.
+2. **Views created by outside tools.** DataHorizon keeps rejecting unknown schema
+   objects. Adopting them would be a separate, reviewed operation.
+3. **Saved queries.** A saved query without parameters can be converted to a
+   view. The original stays until the conversion succeeds.
+
+## 11. Open questions
+
+1. **Import slowdown budget.** Set this from the stage 1 benchmark. If the cost
+   cannot be reduced, the typed column could be dropped in favor of slower reads.
+2. **Stored errors.** A cell showing `#N/A` becomes `NULL`, so `SUM` skips it,
+   while the same formula in a sheet shows an error. Failing instead would make
+   one bad cell block every query on the source. The proposal keeps `NULL` and
+   shows an error count beside the source and on views that read it.
