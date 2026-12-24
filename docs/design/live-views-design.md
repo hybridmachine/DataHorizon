@@ -694,20 +694,50 @@ version of the expression. It now recognizes plain digits, plain decimals and
 words first, and stores only numbers and booleans. Median of three imports of a
 generated XLSX file with 100,000 cells, on the same computer:
 
-| Operation | Default format | Format v18 | Change |
+| Operation | Cells | Default format | Format v18 | Change |
+| --- | --- | --- | --- | --- |
+| Apply an import | 100,000 | 1.69 s | 1.87 s | +11% |
+| Apply an import | 500,000 | 12.4 s | 14.9 s | +21% |
+| File size | 500,000 | 138.1 MB | 141.2 MB | +2.3% |
+
+Only applying writes the column. Preparing takes most of an import, 91 s for
+500,000 cells, and does not depend on the format. Over a whole import the cost is
+about 2%. Preparing the same file varied by up to 25% between runs, more than
+the cost itself. The larger size has two samples per format.
+
+Evidence: [100,000 cells](evidence/live-views-typed-column.json) and
+[500,000 cells](evidence/live-views-typed-column-500k.json), from
+`tests/live_view_benchmark.py`. Only a workbook with a source pays this cost.
+
+**Stage 1 result for sources.** Rows have eight columns. Queries are medians of
+three runs, except the ones in DataHorizon, which ran once.
+
+| Operation | 10,000 rows, one formula column | 100,000 rows, no formulas | 200,000 rows, no formulas |
 | --- | --- | --- | --- |
-| Prepare and apply an import | 10.8 s | 11.5 s | +6% |
-| Apply only | 1.69 s | 1.87 s | +11% |
-| File size | 27.5 MB | 28.2 MB | +2.5% |
+| Create the first source, with the upgrade | 0.65 s | 4.1 s | 9.3 s |
+| Create a second, small source | 0.27 s | 1.0 s | 1.9 s |
+| One-cell edit before any source | 0.03 s | 0.02 s | 0.01 s |
+| One-cell edit with two sources | 0.02 s | 0.02 s | 0.02 s |
+| From another program: total of one column | 0.34 s | 3.1 s | 7.6 s |
+| From another program: filter on one column | 0.42 s | 4.0 s | 8.4 s |
+| From another program: join to 1,000 rows, grouped total | 0.43 s | 3.5 s | 8.9 s |
+| In DataHorizon: total of one column | 0.84 s | 6.3 s | 13.8 s |
+| In DataHorizon: filter on one column | 0.85 s | 6.4 s | 13.9 s |
+| In DataHorizon: join to 1,000 rows, grouped total | 0.82 s | 7.5 s | 13.6 s |
 
-Upgrading the imported workbook took 0.26, 0.29 and 2.06 s. The slow run is not
-explained. [Evidence](evidence/live-views-typed-column.json) comes from
-`tests/live_view_benchmark.py`. Larger files and query times with this version
-of the column are still to be measured.
+[Evidence](evidence/live-sources.json) comes from
+`tests/live_source_benchmark.py`. What it shows:
 
-The stage 1 benchmark measures the first-source upgrade and later imports
-separately. Both formats use identical inputs and the same number of processes.
-The results set the slowdown budget.
+- Query time grows in step with the rows, about 3 to 4 s per 100,000 rows of
+  eight columns. The size of the result does not matter, because the view reads
+  every included column. Leaving out unused columns makes every query faster.
+- DataHorizon copies the workbook first, which about doubles the time.
+- Edits did not get measurably slower.
+- The first source copies every cell. An operation may normally take 5 s, so
+  this one may take 120 s.
+- A source on a plain range creates a name, and a new name makes DataHorizon
+  calculate every formula again. With 10,000 formulas other programs waited 22 s.
+  A source on an existing name or sheet table keeps the stored results.
 
 ## 9. Delivery stages
 
@@ -719,6 +749,22 @@ Each stage is useful on its own.
 | 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values for every operation in the matching list; the version examples in section 7.2 behave as described, including `12:34:56.1235` and `12:34:56.9999`; a full-width `SELECT *` view saves and reopens on a new connection, which reads it with a short `SELECT *` and still refuses oversized user SQL, and one over a size limit is refused without changing the existing definition; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
+
+**Stage 1 as built.** These points differ from the sections above:
+
+- Section 4.3 says that creating a source lists columns that outside tools can
+  never read and leaves them out. The source includes them. Outside reads then
+  fail with a message that names the column and the formula's cell, and the user
+  can leave the column out.
+- DataHorizon shows the number of errors after each query, counted in the columns
+  that the query used. It does not show a count beside each source.
+- A header that would exceed the limit on names is left out with a notice. The
+  prompt in section 5.3 is part of stage 2, as is the check when an edit removes
+  a source's range. Until then such a source needs attention and its queries say
+  why.
+- Creating a source from a range does not suggest a sheet table.
+- Saved queries, chart sources and SQL changes cannot read a source.
+- Creating, changing or removing a source clears Undo.
 
 XLSX and ODS cannot hold these views. Export writes the view's values if the
 user asks for them and reports the lost definition.
@@ -734,5 +780,7 @@ user asks for them and reports the lost definition.
 
 ## 11. Open question
 
-**Import slowdown budget.** Set this from the stage 1 benchmark. If the cost
-cannot be reduced, the typed column could be dropped in favor of slower reads.
+**Import slowdown budget.** Stage 1 measured 11 to 21% on applying an import and
+about 2% on the whole import, only in workbooks that have a source. The owner
+still has to accept this or set a lower limit. The typed column could be dropped
+in favor of slower reads.

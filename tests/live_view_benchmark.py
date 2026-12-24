@@ -87,11 +87,12 @@ def main():
             upgrades.append(upgrade(path))
     median = {name: {key: round(statistics.median(run[key] for run in values), 3) for key in values[0]}
               for name, values in runs.items()}
-    total = {name: sum(values.values()) for name, values in median.items()}
+    prepare = statistics.median(run["prepare_seconds"] for name in runs for run in runs[name])
     report = {
         "host": {"system": platform.platform(), "python": platform.python_version(), "sqlite": sqlite3.sqlite_version},
         "cells": args.cells, "samples": args.samples, "import_median": median,
-        "import_slowdown": round(total["typed"] / total["default"], 3),
+        # Preparing does not depend on the format, so both formats share its median and its noise stays out of the ratio.
+        "import_slowdown": round((prepare + median["typed"]["apply_seconds"]) / (prepare + median["default"]["apply_seconds"]), 3),
         "apply_slowdown": round(median["typed"]["apply_seconds"] / median["default"]["apply_seconds"], 3),
         "raw_insert_median": {name: round(statistics.median(values), 3) for name, values in raw.items()},
         "first_upgrade_seconds": [round(value, 3) for value in upgrades],

@@ -527,6 +527,7 @@ def _new_target(book, request):
     # Any other range first gets a defined name, so it follows row and column edits like every named range.
     created = names_module.mutate(book, dict(action="name_save", operation_id=request["operation_id"],
                                              name=request["name"], reference=value))
+    book._catalog_changed = True  # Formulas that already use the new name must be calculated again.
     return dict(kind="name", id=created["name_id"]), created["name_id"]
 
 

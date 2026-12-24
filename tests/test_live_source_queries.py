@@ -123,6 +123,18 @@ class SourceQueryTests(SourceCase):
         self.query("SELECT * FROM Wide")
         self.assertEqual(self.result["value_count"], 256)
 
+    def test_select_star_works_at_the_column_and_name_limits(self):
+        labels = [f"{col:03}" + "\u3042" * 84 for col in range(254)]  # 64,770 bytes; the view's SQL is longer than 64 KiB.
+        self.edit([labels, ["1"] * 254])
+        self.source("Wide", "Sheet1!A1:IT2")
+        self.assertGreater(len(self.outside("SELECT sql FROM sqlite_schema WHERE name='Wide'")[0][0].encode()), 65536)
+        self.query("SELECT * FROM Wide")
+        self.assertEqual([column["name"] for column in self.result["columns"]], ["_row", *labels, "_errors"])
+        self.reopen()
+        self.jobs = QueryJobs(self.book)
+        self.query("SELECT * FROM Wide")
+        self.assertEqual(self.result["value_count"], 256)
+
     def test_a_source_that_cannot_be_calculated_in_time_fails(self):
         self.edit(SALES)
         self.source()

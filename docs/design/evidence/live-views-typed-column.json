@@ -16,7 +16,7 @@
       "apply_seconds": 1.87
     }
   },
-  "import_slowdown": 1.063,
+  "import_slowdown": 1.016,
   "apply_slowdown": 1.107,
   "raw_insert_median": {
     "default": 0.269,

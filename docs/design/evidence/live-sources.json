@@ -1,0 +1,82 @@
+{
+  "host": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.10",
+    "sqlite": "3.50.4"
+  },
+  "samples": 3,
+  "runs": [
+    {
+      "rows": 10000,
+      "cells": 80000,
+      "formulas": true,
+      "edit_before": 0.026,
+      "create Orders": 0.646,
+      "create Customers": 0.272,
+      "ready_after_create": 22.093,
+      "edit_after": 0.022,
+      "ready_after_edit": 0.81,
+      "edit_inside": 0.016,
+      "ready_after_edit_inside": 0.575,
+      "outside": {
+        "total": 0.342,
+        "filter": 0.424,
+        "join and group": 0.428
+      },
+      "managed": {
+        "total": 0.84,
+        "filter": 0.855,
+        "join and group": 0.82
+      },
+      "file_bytes": 12115968
+    },
+    {
+      "rows": 100000,
+      "cells": 800000,
+      "formulas": false,
+      "edit_before": 0.016,
+      "create Orders": 4.074,
+      "create Customers": 1.03,
+      "ready_after_create": 3.831,
+      "edit_after": 0.016,
+      "ready_after_edit": 3.22,
+      "edit_inside": 0.017,
+      "ready_after_edit_inside": 3.683,
+      "outside": {
+        "total": 3.072,
+        "filter": 4.037,
+        "join and group": 3.533
+      },
+      "managed": {
+        "total": 6.261,
+        "filter": 6.442,
+        "join and group": 7.475
+      },
+      "file_bytes": 110239744
+    },
+    {
+      "rows": 200000,
+      "cells": 1600000,
+      "formulas": false,
+      "edit_before": 0.014,
+      "create Orders": 9.293,
+      "create Customers": 1.943,
+      "ready_after_create": 8.116,
+      "edit_after": 0.017,
+      "ready_after_edit": 8.795,
+      "edit_inside": 0.02,
+      "ready_after_edit_inside": 8.39,
+      "outside": {
+        "total": 7.568,
+        "filter": 8.439,
+        "join and group": 8.852
+      },
+      "managed": {
+        "total": 13.847,
+        "filter": 13.91,
+        "join and group": 13.59
+      },
+      "file_bytes": 220880896
+    }
+  ]
+}

@@ -163,6 +163,13 @@ class SourceTests(SourceCase):
         self.assertEqual(self.outside(count), [(3,)])
         self.assertEqual(self.book.read("Sheet1", dict(r1=2, c1=5, r2=2, c2=5))["cells"][0]["value"], 50)
 
+    def test_a_name_created_for_a_source_recalculates_formulas_that_use_it(self):
+        self.edit([["A"], ["5"]])
+        self.edit([["=SUM(Sales)"]], 1, 4)
+        self.source(reference="Sheet1!A1:A2")
+        self.assertTrue(self.book.wait_for_calculation(timeout=30)["completed"])
+        self.assertEqual(self.book.read("Sheet1", dict(r1=1, c1=4, r2=1, c2=4))["cells"][0]["value"], 5)
+
     def test_a_crash_before_recalculation_leaves_the_source_closed(self):
         self.edit(SALES)
         self.source()

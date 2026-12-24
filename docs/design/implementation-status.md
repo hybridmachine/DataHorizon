@@ -4,6 +4,27 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 23, 2026 sheet sources for SQL
+
+Stage 1 of [live views over sheet data](live-views-design.md) is implemented. A
+range, a defined name or a sheet table can be given a SQL name. The SQL editor,
+REST, the SDK and the CLI query it, and the file holds it as a read-only SQLite
+view for other programs. The first source upgrades the workbook to
+[native format v18](native-format-v1.md#typed-cell-values-format-v18).
+
+A read either gets complete values or fails with the reason, including after bulk
+edits, Undo and a process that ends before recalculation. A randomized test edits
+values, formulas and arrays while a second connection reads, and compares every
+successful read with the grid.
+
+**Limits.** Saved queries, charts and SQL changes cannot read a source. Source
+changes clear Undo. The [design](live-views-design.md#9-delivery-stages) lists the
+differences from the plan and the
+[measurements](live-views-design.md#8-measurements). Saved views, the prompt for
+breaking edits and the wizard are later stages.
+
+VERIFICATION
+
 ## December 23, 2026 hosted Linux run
 
 [Run 51402359886](https://github.com/hybridmachine/DataHorizon/actions/runs/51402359886)

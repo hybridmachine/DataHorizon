@@ -4503,7 +4503,7 @@ class Workbook(CellReader):
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
                 upgraded = self._upgraded_calc
-                # No formula can read a source. Only a name created for one can change results, and it marks the catalog.
+                # No formula can read a source. A name created for one can change results; live_sources then marks the catalog.
                 resets_results = structural and kind not in ("source_save", "source_delete")
                 commit_spill_names, commit_has_tables = _spill_catalog(self.db)
                 if self._rehash and self.store is not None:

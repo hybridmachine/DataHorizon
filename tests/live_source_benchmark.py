@@ -74,7 +74,7 @@ def ready_seconds(path, name="Orders", limit=300):
     while time.perf_counter() - started < limit:
         try:
             with closing(sqlite3.connect(path)) as db:
-                db.execute(f"SELECT 1 FROM {name} LIMIT 1").fetchone()
+                db.execute(f"SELECT count(*),sum(_errors) FROM {name}").fetchone()  # Reads every row, unlike LIMIT 1.
             return time.perf_counter() - started
         except sqlite3.OperationalError:
             time.sleep(.02)
