@@ -1,7 +1,7 @@
 # Live views over sheet data
 
-Draft 0.5, December 23, 2026. Proposed design; nothing here is implemented.
-This draft answers both design reviews of pull request 244.
+Draft 0.6, December 23, 2026. Proposed design; nothing here is implemented.
+This draft answers three design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
 
@@ -65,11 +65,22 @@ in SQL. Blank and duplicate headers follow the sheet-table rule (`Column3`,
 `Amount2`). The generated names `_row` and `_errors` count as taken, so a header
 named `_row` becomes `_row2`. The stored name and the name SQL shows always agree.
 
-A source has at most 254 data columns. With `_row` and `_errors` that makes 256,
-the limit for a managed query result, so `SELECT *` works on every source. The
-limit is checked when the source is created and when it grows. If an inserted
-column would exceed it, the edit succeeds, the new column is left out of the
-source and a notice says so.
+`SELECT *` must work on every source, so a source stays within the limits for a
+managed query result:
+
+- At most 254 data columns. With `_row` and `_errors` that makes 256.
+- At most 64 KiB (65,536 bytes) of column names in total. This counts the UTF-8
+  bytes of the final names, after duplicates are renamed, including `_row` and
+  `_errors`. Wide sources with long non-Latin headers can reach it.
+
+Both are checked when the source is created, when it grows and when a header is
+renamed.
+
+| Over the limit after | Result |
+| --- | --- |
+| Creating a source | The user shortens names or leaves columns out |
+| Inserting a column | The edit succeeds, the column is left out of the source and a notice says so |
+| Renaming a header | Prompt to shorten the name or leave the column out |
 
 ## 4. Reading cells as rows
 
@@ -272,6 +283,7 @@ it.
 | Delete or rename a column no view uses | Source adjusts. Views are checked. Prompt only if a check fails. |
 | Rename a column a view uses | Views are fixed automatically and checked. A notice names them. Prompt if a check fails. |
 | Clear the header of a column a view uses | Prompt |
+| Rename a header past the name limit in section 3 | Prompt |
 | Delete a column a view uses | Prompt |
 | Delete the range, table, name or sheet of a used source | Prompt |
 | Change ordinary cell values | No check |
@@ -454,18 +466,24 @@ version rejects any file that contains a view with `SCHEMA_CHANGED`, so older
 builds will refuse a v18 file.
 
 - `cells` gains the generated column. SQLite cannot add a stored generated
-  column to an existing table, so the upgrade rebuilds `cells` in one
-  transaction. It runs when the first source is created, not on open.
+  column to an existing table, so the upgrade rebuilds `cells`.
 - `dh_source_state` is a new derived table (section 4.3).
 - `dh_relational` gains the kinds `source` and `view`. They hold the
   definitions, column IDs, dependencies and result shape.
 - Each source and view has one SQLite view generated from its definition.
 - The schema check adds the expected views to the expected schema.
 
+The upgrade runs when the first source or the first view is created, whichever
+comes first, and never on open. A view over structured tables needs it even when
+the workbook has no sheet source. So does converting a saved query. The upgrade
+and the new object commit together. If either fails, the file keeps its previous
+version and content.
+
 Outside tools need SQLite 3.31 or later, the first version with generated
 columns, built with the JSON functions. Those are always included from 3.38. An
 older version cannot open the upgraded file. Section 7.2 limits saved views to
-SQL that this version can run.
+SQL that this version can run. The third design review ran the proposed SQL on a
+build of SQLite 3.31.1 with JSON functions.
 
 ### 7.2 View SQL
 
@@ -475,29 +493,57 @@ views. Cycles are rejected. The first limits are 64 views, 64 sources and a
 nesting depth of 8, to be confirmed by measurement.
 
 **Portable SQL.** Every reader that meets the minimum in section 7.1 must be able
-to run every saved view. The service accepts only a listed set of syntax and
-functions and rejects the rest when saving, naming the item and an alternative.
+to run every saved view and get the same values. When a view is saved, the
+service checks:
 
-| Not allowed in a saved view | Needs SQLite | Use instead |
+- **Syntax**, against a list of what SQLite 3.31 supports.
+- **Functions and their number of arguments.** `json_valid(x)` is accepted.
+  `json_valid(x, 1)` is refused because it needs 3.45.
+- **Literal format strings and date modifiers.** `strftime('%F', d)` is refused
+  because 3.31 returns `NULL` for `%F` without an error. `'%Y-%m-%d'` is
+  accepted.
+
+A refusal names the item. It suggests a replacement only when that replacement
+gives the same result:
+
+| Not allowed in a saved view | Needs SQLite | Same result |
 | --- | --- | --- |
-| `RIGHT JOIN` | 3.39 | `LEFT JOIN` with the tables swapped |
-| `FULL JOIN` | 3.39 | Two `LEFT JOIN` queries and `UNION ALL` |
-| `IS [NOT] DISTINCT FROM` | 3.39 | `IS NOT`, `IS` |
-| `->`, `->>` | 3.38 | `json_extract()` |
+| `RIGHT JOIN` | 3.39 | `LEFT JOIN` with the sides swapped. Earlier joins move into a subquery. |
+| `FULL JOIN` | 3.39 | See below |
+| `IS DISTINCT FROM`, `IS NOT DISTINCT FROM` | 3.39 | `IS NOT`, `IS` |
+| `->>` | 3.38 | `json_extract()` with a full path such as `'$.name'` |
+| `->` | 3.38 | None in general. It returns JSON, so a string keeps its quotes. |
 | `iif()` | 3.32 | `CASE` |
 | `substring()`, `format()` | 3.34, 3.38 | `substr()`, `printf()` |
-| `sign()`, `unixepoch()`, `unhex()`, `timediff()` | 3.35 to 3.43 | `CASE` or `strftime()` where possible |
+| `unixepoch(x)` | 3.38 | `CAST(strftime('%s', x) AS INTEGER)` |
+| `sign(x)` | 3.35 | `CASE`, for numbers only |
+| `unhex()`, `timediff()` | 3.41, 3.43 | None |
 | `MATERIALIZED` hints | 3.35 | Leave out the hint |
-| `ORDER BY` inside an aggregate | 3.44 | Sort in the reader |
-| `NATURAL JOIN` | Any | `JOIN ... USING` or `ON` |
+| `ORDER BY` inside an aggregate | 3.44 | None. Sorting the result rows does not reorder values already joined into one string. |
+| `NATURAL JOIN` | Any | `JOIN ... USING` with the shared names listed |
 
-`NATURAL JOIN` is refused for a different reason: its conditions change when a
-table gains a column. `sqlite_version()` is refused because its result depends on
-the reader. SQL that is not portable can still be a saved query, which runs only
-inside DataHorizon.
+A `FULL JOIN` needs both directions, with matched rows kept only once:
 
-The list covers syntax and function names. It cannot check a format string built
-at run time, such as a newer `strftime()` code.
+```sql
+SELECT a.v, b.w FROM A a LEFT JOIN B b ON a.k = b.k
+UNION ALL
+SELECT a.v, b.w FROM B b LEFT JOIN A a ON a.k = b.k
+WHERE a._row IS NULL
+```
+
+`_row` is never `NULL` in a source, so the last line keeps only unmatched rows.
+A structured table uses `_dh_row_id`. Without that line, matched rows are counted
+twice. The service offers this rewrite only for a single join of two sources or
+tables.
+
+Where there is no equivalent, the message explains the difference and offers a
+saved query, which runs only inside DataHorizon.
+
+`NATURAL JOIN` is refused because its conditions change when a table gains a
+column. `sqlite_version()` is refused because its result depends on the reader.
+
+The check cannot cover values known only at run time. Examples are a format
+string built by an expression, JSON5 text, and local time zones.
 
 Schema changes to structured tables already refuse to break a dependent saved
 query. The same rule extends to views, using the prompt in section 5.3.
@@ -515,6 +561,27 @@ WITH Sales AS (SELECT source FROM cells) SELECT * FROM Sales
 The service must therefore reject a CTE whose name matches a source, view or
 table before it applies the authorizer. Stage 1 includes tests for this and for
 aliases, nested views and quoted names.
+
+### 7.4 Rebuilding structured tables
+
+Changing a structured table's columns drops the table and renames a rebuilt copy
+into its place. During the rename, SQLite checks every view in the file. A valid
+view that reads the table fails that check, because the table is briefly
+missing. In a test, one broken view also blocked the rebuild of a table it had
+nothing to do with.
+
+A rebuild therefore does the following in one transaction:
+
+1. Keep the definition of every view in the file, including source views and
+   views marked "needs attention".
+2. Drop the views, starting with those no other view reads.
+3. Rebuild the table.
+4. Recreate the views in dependency order.
+5. Run the check in section 5.2 on views that read the table. Views that were
+   already broken are restored as they were.
+
+If any step fails, the table and all views return to their previous state. The
+same steps apply to any later format change that rebuilds `cells`.
 
 ## 8. Measurements
 
@@ -557,8 +624,8 @@ Each stage is useful on its own.
 
 | Stage | Delivers | Done when |
 | --- | --- | --- |
-| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; an array that spills into a source from outside makes external reads fail and managed totals include it; changing an excluded column leaves the row count unchanged; `SELECT *` works at 254 data columns; reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
-| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; a SQLite 3.31 build runs representative views, and SQL outside the portable set is refused |
+| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; an array that spills into a source from outside makes external reads fail and managed totals include it; changing an excluded column leaves the row count unchanged; `SELECT *` works at 254 data columns and at the name limit with multibyte headers; reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
+| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
 
