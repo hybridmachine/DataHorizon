@@ -554,6 +554,8 @@ def axis_metadata(book, target, axis, start, count, delete, *, large=False):
     broken_names = names.adjust_structure(*args)
     broken_bindings = sorted(bindings.adjust_structure(*args) + bindings.scoped_to_names(book, broken_names))
     broken_charts, over_limit_charts = charts.adjust_structure(*args)
+    from . import live_sources
+    live_sources.adjust_structure(*args)
     return {key: value for key, value in (
         ("broken_names", broken_names), ("broken_charts", broken_charts),
         ("charts_over_limit", over_limit_charts), ("broken_bindings", broken_bindings),

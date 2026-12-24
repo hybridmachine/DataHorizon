@@ -927,6 +927,7 @@ class Workbook(CellReader):
         self._in_mutation: bool = False
         self._hidden_rows_cache: dict[str, tuple] = {}
         self._hidden_rows_changed: bool = False
+        self._source_formulas = {}  # Whether each live source contains a formula, by source ID
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -1608,6 +1609,7 @@ class Workbook(CellReader):
             self._spill_candidates = {}
             self._spill_candidates_loaded = False
             self._hidden_rows_cache = {}
+            self._source_formulas.clear()
             self._names_cache = None
             self._tables_cache = None
             self.version, self.epoch = current, str(uuid.uuid4())
@@ -1686,9 +1688,10 @@ class Workbook(CellReader):
             from . import geometry
             from .relational import tables
             from .query_views import summaries
+            from .live_sources import summaries as source_summaries
             props = geometry.all_sheet_properties(self.db)
             return {"id": self.id, "path": str(self.path), "state": self.state(), "readonly": self.readonly,
-                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),
+                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),"sources":source_summaries(self.db),
                     "repair":self.repair,"relational_issues":self.relational_issues,
                     "sheets": [{"id": s, "name": n,
                                 "hidden": props.get(s, {}).get("hidden", False),
@@ -3983,7 +3986,7 @@ class Workbook(CellReader):
                 table_structural = isinstance(kind, str) and kind in (
                     "sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear",
                 )
-                structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete")
+                structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete","source_save","source_delete")
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
                 from . import records
@@ -4018,6 +4021,9 @@ class Workbook(CellReader):
                 elif kind in ("name_save","name_delete"):
                     from .names import mutate as mutate_name
                     reference_report=mutate_name(self,request)
+                elif kind in ("source_save","source_delete"):
+                    from .live_sources import mutate as mutate_source
+                    reference_report=mutate_source(self,request)
                 elif kind in ("chart_create","chart_update","chart_delete"):
                     from .charts import mutate as mutate_chart
                     reference_report=mutate_chart(self,request)
@@ -4550,6 +4556,10 @@ class Workbook(CellReader):
                                 self.store.add_roots(cell_roots)
                             for key in cell_changes:
                                 self.store.delete_formula(key)
+                from . import live_sources
+                source_notices = live_sources.finalize(self)
+                if source_notices:
+                    reference_report["source_notices"] = source_notices
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":len({(key[1],key[2]) for key in self.changes if key[0] in ('table','table_step')}),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
@@ -4823,6 +4833,8 @@ class Workbook(CellReader):
                     attachments.check_bounds(self.db, sheet)
             from .charts import adjust_move
             adjust_move(self,sheet,rectangle,dest_row,dest_col)
+            from .live_sources import adjust_move as move_sources
+            move_sources(self,sheet,rectangle,dr,dc)
             geometry.apply_move_merges(self,sheet,moving_merges,staying_merges,dr,dc)
             from . import validations
             validations.move_range(self, sheet, rectangle, dest_row, dest_col)

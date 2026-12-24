@@ -44,6 +44,8 @@ def mutate(book,args):
     if args['action']=='index_create':
         target=table(book.db,args.get('table'));item=dict(id=str(uuid.uuid4()),name=name(args.get('name')),table=target['id'],columns=args.get('columns'),unique=boolean(args.get('unique',False),'unique'),owner='user')
         validate(item,before);existing=indexes(book.db)
+        from .relational import no_source
+        no_source(book.db,item['name'])
         require(len(existing)<128,'LIMIT','At most 128 indexes');require(not any(i['name'].lower()==item['name'].lower() for i in [*existing,*before]),'INDEX_EXISTS','SQL object name already exists',409)
         with sql_deadline(book.db,book.deadline,cancel_event=book.cancel_event):book.db.execute(sql(item,target))
         store(book,'index',item);result=dict(index=item)

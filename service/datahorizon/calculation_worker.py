@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 
-from . import engine
+from . import engine, live_sources
 from .calculation_freshness import missing_block_digests
 from .calculation_results import CollectingCalculator, StoreCalculator
 from .calculation_store import BLOCK_ROWS, CalculationStore, blocks
@@ -1044,6 +1044,12 @@ class CalculationWorker:
                 with self.workbook_lock():
                     self.check_state(state)
                     has_clock = book.session.has_pending_clock()
+                    # Outside readers may use a source again only once its results are in the file.
+                    settled = has_clock or live_sources.settle(book)
+                if not settled:
+                    self.requested.wait(.05)
+                    self.checkpoint()
+                    continue
                 if has_clock:
                     with self.workbook_lock():
                         self.check_state(state)

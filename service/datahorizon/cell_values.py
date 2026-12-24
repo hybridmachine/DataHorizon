@@ -59,6 +59,13 @@ def cell_sql(cells="cells"):
  WHEN {kind} IN ('text','date','time','datetime') THEN {source} END"""
 
 
+def error_sql(cells="cells"):
+    """SQL that is 1 for a typed or unmaintained error cell and 0 for any other cell that is not a formula."""
+    kind, source = f"{cells}.kind", f"{cells}.source"
+    return (f"({kind} IN ('error','unmaintained')"
+            f" OR ({kind}='auto' AND {source} GLOB '#*' AND upper({source}) IN ({_ERRORS})))")
+
+
 # The version 1 table with the generated column added after its last stored column.
 CELLS = f"""CREATE TABLE cells (sheet_id TEXT NOT NULL REFERENCES sheets(id) ON DELETE CASCADE,
  row INTEGER NOT NULL CHECK(row BETWEEN 1 AND 1048576),

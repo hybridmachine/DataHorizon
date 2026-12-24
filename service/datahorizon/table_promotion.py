@@ -44,6 +44,8 @@ def prepare(book,args,*,deadline=None):
     try:
         requested_name=name(args.get('name'))
         require(not any(item['name'].lower()==requested_name.lower() for item in tables(book.db)),'TABLE_EXISTS','Choose a table name that does not already exist')
+        from .relational import no_source
+        no_source(book.db,requested_name)
     except EngineError as error:issues.append(dict(code=error.body['code'],message=str(error)))
     with sql_deadline(book.db,deadline):
         for row in range(r1,r2+1):
