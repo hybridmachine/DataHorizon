@@ -31,7 +31,7 @@ Sources appear in the schema list with **(sheet)** after the name. You can join 
 | Hidden rows | Are included, also when a filter hides them. |
 | Limits | 64 sources in a workbook, 254 columns in a source, and 65,536 bytes of column names. DataHorizon stores the results of 140,000 formulas in a workbook. A query can read 16,384 more, and fails with `QUERY_LIMIT` beyond that. |
 
-If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. The same happens if you delete the row with the column names or every column that the source includes. Otherwise the first row of data would become the column names.
+If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. The same happens if you delete the row with the column names or every column that the source includes. DataHorizon doesn't take the first row of data as the new column names, because your totals would then miss that row.
 
 Point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. Columns that have the same names stay the same columns, and the ones you left out stay left out.
 
