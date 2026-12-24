@@ -1,0 +1,64 @@
+{
+  "host": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.10",
+    "sqlite": "3.50.4"
+  },
+  "cells": 100000,
+  "samples": 3,
+  "import_median": {
+    "default": {
+      "prepare_seconds": 9.154,
+      "apply_seconds": 1.689
+    },
+    "typed": {
+      "prepare_seconds": 9.661,
+      "apply_seconds": 1.87
+    }
+  },
+  "import_slowdown": 1.063,
+  "apply_slowdown": 1.107,
+  "raw_insert_median": {
+    "default": 0.269,
+    "typed": 0.337
+  },
+  "first_upgrade_seconds": [
+    2.063,
+    0.257,
+    0.29
+  ],
+  "file_bytes": {
+    "default": 27549696,
+    "typed": 28246016
+  },
+  "runs": {
+    "default": [
+      {
+        "prepare_seconds": 12.915710599860176,
+        "apply_seconds": 1.6886112000793219
+      },
+      {
+        "prepare_seconds": 9.1538299000822,
+        "apply_seconds": 1.704839900135994
+      },
+      {
+        "prepare_seconds": 9.134559799917042,
+        "apply_seconds": 1.1572957001626492
+      }
+    ],
+    "typed": [
+      {
+        "prepare_seconds": 10.576398600125685,
+        "apply_seconds": 1.8700842999387532
+      },
+      {
+        "prepare_seconds": 9.661360200028867,
+        "apply_seconds": 1.5668039000593126
+      },
+      {
+        "prepare_seconds": 8.668539999984205,
+        "apply_seconds": 2.414741500047967
+      }
+    ]
+  }
+}

@@ -44,12 +44,13 @@ from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
 from .calculation_results import StoreCalculator, TransactionalStoreCalculator, UnstorableCells
 from .calculation_session import SessionCalculationStore
 from .native_paths import companion_base, companion_paths, native_path
+from . import cell_values
 
 STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~26 ms; 100k-cell digest fill (~152 ms) defers
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
 
 MAX_CELLS = 10_000
-MAX_NATIVE_FORMAT = 17
+MAX_NATIVE_FORMAT = 18
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -694,6 +695,8 @@ def expected_schema(source=SCHEMA):
 
 EXPECTED_SCHEMA = expected_schema()
 EXPECTED_SCHEMA3 = expected_schema(SCHEMA+METADATA_SCHEMA)
+BASE_SCHEMA18 = cell_values.base_schema(SCHEMA+METADATA_SCHEMA)
+EXPECTED_SCHEMA18 = expected_schema(BASE_SCHEMA18)
 
 
 class WorkbookStream:
@@ -1169,6 +1172,14 @@ class Workbook(CellReader):
         self.ensure_v16()
         self.db.execute("UPDATE dh_meta SET format_version=17 WHERE format_version<17")
 
+    def ensure_v18(self):
+        """Transactionally upgrade a writable workbook to native format 18 (typed cell values for live views)."""
+        self.ensure_v17()
+        if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 18:
+            with sql_deadline(self.db, self.deadline, cancel_event=self.cancel_event):
+                cell_values.upgrade(self.db)
+            self.db.execute("UPDATE dh_meta SET format_version=18")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1336,15 +1347,15 @@ class Workbook(CellReader):
         deadline = getattr(self,"_opening_deadline",time.monotonic()+5) if deadline is None else deadline
         with sql_deadline(db,deadline,cancel_event=self._read_cancel_event):
             signature=schema_signature(db)
-            reserved=[row for row in signature if row[1] in {entry[1] for entry in EXPECTED_SCHEMA3}]
-            require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
+            reserved=[row for row in signature if row[1] in {entry[1] for entry in EXPECTED_SCHEMA18}]
+            require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved in (EXPECTED_SCHEMA3,EXPECTED_SCHEMA18),
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
             require(len(meta) == 1 and meta[0][0] in range(1, MAX_NATIVE_FORMAT + 1) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
-                registered=relational.validate_schema(db,signature,SCHEMA+METADATA_SCHEMA)
+                registered=relational.validate_schema(db,signature,BASE_SCHEMA18 if meta[0][0]>=18 else SCHEMA+METADATA_SCHEMA)
                 self.relational_issues=relational.validate_data(db,registered,deadline,repair=self.repair)
             else:
                 require(signature == (EXPECTED_SCHEMA3 if meta[0][0]==3 else EXPECTED_SCHEMA),"FORMAT_VERSION","Native schema/version mismatch",409)

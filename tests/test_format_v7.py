@@ -123,7 +123,7 @@ class FormatV7Tests(unittest.TestCase):
         self.assertEqual(read(reopened,'A1')['kind'],'unmaintained')
 
     def test_future_version_is_rejected_on_open(self):
-        self.new_book().close();self.raw('UPDATE dh_meta SET format_version=18')
+        self.new_book().close();self.raw('UPDATE dh_meta SET format_version=19')
         with self.assertRaises(EngineError) as raised:Workbook(self.path)
         self.assertEqual(raised.exception.body['code'],'FORMAT_VERSION')
 
@@ -210,7 +210,7 @@ class FormatV7Tests(unittest.TestCase):
     def test_rest_exposes_kind_versions_and_rejects_direct_kind(self):
         with LocalService() as client:
             capabilities=client.request('/v1/capabilities');api=client.request('/openapi.json')
-            self.assertEqual((capabilities['format_version'],capabilities['supported_format_versions']),(17,list(range(1,18))))
+            self.assertEqual((capabilities['format_version'],capabilities['supported_format_versions']),(18,list(range(1,19))))
             schemas=api['components']['schemas']
             self.assertIn('unmaintained',schemas['ClipboardCell']['properties']['kind']['enum'])
             self.assertIn('unmaintained',schemas['ClipboardCell']['properties']['input_kind']['enum'])

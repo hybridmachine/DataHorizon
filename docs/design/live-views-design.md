@@ -1,6 +1,7 @@
 # Live views over sheet data
 
-Draft 0.8, December 23, 2026. Proposed design; nothing here is implemented.
+Draft 0.9, December 23, 2026. Stage 1 has started: format v18 and its typed cell
+column exist, but nothing in the product uses them yet.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -93,13 +94,19 @@ slow (section 8).
 Add a stored generated column to `cells`:
 
 ```sql
-value GENERATED ALWAYS AS (<typed value of source and kind>) STORED
+value GENERATED ALWAYS AS (<number or boolean, otherwise NULL>) STORED
 ```
+
+The column holds only numbers and booleans. Recognizing a number is the slow
+part, and storing text a second time would make files much larger. The source
+view reads text, dates and times from the input itself.
 
 SQLite computes it on every write, including writes from outside tools. It uses
 only built-in SQL functions, which keeps the rule in the
 [data model](data-model.md) that storage must not depend on Python callbacks.
 It cannot disagree with the input it is derived from.
+
+The source view combines the column and the input:
 
 | Cell | Value in SQL |
 | --- | --- |
@@ -112,6 +119,11 @@ It cannot disagree with the input it is derived from.
 
 The expression must agree with `typed()` in `engine.py`. A test compares the two
 over every kind and over the number, sign, exponent and error edge cases.
+
+Two differences are accepted. SQLite and Python can round the last digit of a
+decimal number differently; in the test this did not happen for everyday numbers
+with up to six decimal places. The grid also reads digits from other scripts,
+such as Arabic-Indic digits, as numbers. SQL sees them as text.
 
 ### 4.2 Source view
 
@@ -134,8 +146,8 @@ HAVING count(CASE WHEN NOT (c.kind = 'auto' AND c.source = '')
                   THEN 1 END) > 0
 ```
 
-`<value>` is `c.value`, or the stored formula result when the cell holds a
-formula. Section 4.3 defines that and the state check.
+`<value>` is the typed value from section 4.1, or the stored formula result when
+the cell holds a formula. Section 4.3 defines that and the state check.
 
 The view scans only the source's own columns. An excluded column, here column 3,
 cannot add a row or an error.
@@ -675,9 +687,21 @@ the checks and the row rule raised query time by about 30% (0.41 s to 0.54 s,
 median of three). The state check itself runs once per query. Finding the arrays
 that could reach a source adds work to managed edits and was not measured.
 
-The slower load is the main cost. The likely cause is working out the type of
-`auto` cells in SQL. Stage 1 tests whether storing an explicit kind at entry
-reduces it.
+**Stage 1 result for the typed column.** The slow load came from the first
+version of the expression. It now recognizes plain digits, plain decimals and
+words first, and stores only numbers and booleans. Median of three imports of a
+generated XLSX file with 100,000 cells, on the same computer:
+
+| Operation | Default format | Format v18 | Change |
+| --- | --- | --- | --- |
+| Prepare and apply an import | 10.8 s | 11.5 s | +6% |
+| Apply only | 1.69 s | 1.87 s | +11% |
+| File size | 27.5 MB | 28.2 MB | +2.5% |
+
+Upgrading the imported workbook took 0.26, 0.29 and 2.06 s. The slow run is not
+explained. [Evidence](evidence/live-views-typed-column.json) comes from
+`tests/live_view_benchmark.py`. Larger files and query times with this version
+of the column are still to be measured.
 
 The stage 1 benchmark measures the first-source upgrade and later imports
 separately. Both formats use identical inputs and the same number of processes.

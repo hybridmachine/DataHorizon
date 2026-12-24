@@ -328,7 +328,7 @@ class StagedEdit:
         self.db.execute(f"CREATE TABLE {OLD} {STAGE_SCHEMA}")
         self.db.execute(f"CREATE TABLE {NEW} {STAGE_SCHEMA}")
         if not edit.new_name:
-            self.db.execute(f"INSERT INTO {OLD} SELECT * FROM main.cells WHERE {where}", args)
+            self.db.execute(f"INSERT INTO {OLD} SELECT sheet_id,row,col,source,kind,style FROM main.cells WHERE {where}", args)
         if edit.new_name:
             self.db.execute(
                 f"INSERT INTO {NEW} SELECT ?,row,col,source,kind,style FROM main.cells WHERE {where} AND {NONBLANK}",
@@ -406,7 +406,7 @@ class StagedEdit:
             where, args = edit.source_filter()
             self.db.execute(f"DELETE FROM main.cells WHERE {where}", args)
         self.db.execute(
-            f"INSERT INTO main.cells SELECT * FROM {NEW} WHERE true"
+            f"INSERT INTO main.cells(sheet_id,row,col,source,kind,style) SELECT * FROM {NEW} WHERE true"
             " ON CONFLICT(sheet_id,row,col) DO UPDATE SET source=excluded.source,kind=excluded.kind,style=excluded.style"
         )
 

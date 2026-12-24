@@ -1,4 +1,4 @@
-# Development native formats v1 through v17
+# Development native formats v1 through v18
 
 ## Sheet geometry format v10
 
@@ -805,3 +805,20 @@ sheet geometry digest and lists the bounds in the review summary.
 Prepare older stages again. The destination validates imported ownership
 before structure events, and verifies the installed catalog in the
 transaction after names and table references have been rewritten.
+
+## Typed cell values (format v18)
+
+Format 18 prepares a workbook for [live views over sheet data](live-views-design.md).
+Nothing in the product creates it yet; the first source or view will.
+
+- `cells` gains `value`, a stored generated column with the number or boolean of
+  a literal cell. It is `NULL` for text, dates, times, formulas, errors and
+  blanks. SQLite computes it on every write, including writes by outside tools.
+  Writers must not supply it: use an explicit column list in `INSERT`.
+- `dh_source_state(source_id, reason)` will record whether outside readers can
+  use a source. It is empty in this version.
+
+SQLite cannot add a stored generated column to an existing table, so the upgrade
+rebuilds `cells` in one transaction. The definition in `cell_values.py` is part
+of the schema check, and a test pins its text. Changing it needs a new format
+version. Files need SQLite 3.31 or later. Older DataHorizon versions reject v18.

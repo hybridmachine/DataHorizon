@@ -24,7 +24,7 @@ class ArrayApi(unittest.TestCase):
     def test_sdk_receipts_and_read_ownership(self):
         with LocalService() as client, closing(client.open(self.path, create=True)) as book:
             caps = client.request("/v1/capabilities")
-            self.assertEqual(caps["format_version"], 17)
+            self.assertEqual(caps["format_version"], 18)
             self.assertEqual(caps["max_fixed_array_cells"], 65536)
             self.assertTrue(caps["fixed_arrays"])
             schemas = client.request("/openapi.json")["components"]["schemas"]
