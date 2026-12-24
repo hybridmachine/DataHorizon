@@ -248,7 +248,8 @@ As a second check, a formula cell without a stored result also raises an error.
 **Values that are never stored.** Outside tools cannot read:
 
 - results of `NOW()`, `TODAY()`, `RAND()`, `INDIRECT()`, `OFFSET()` and formulas
-  past the engine's 140,000-formula limit
+  past the engine's 140,000-formula limit. The message names that limit and does
+  not ask the reader to retry.
 - cells filled by a spilled or fixed array, wherever its formula is
 
 When a source is created, DataHorizon lists such columns and leaves them out
@@ -641,6 +642,12 @@ The service must therefore reject a CTE whose name matches a source, view or
 table before it applies the authorizer. Stage 1 includes tests for this and for
 aliases, nested views and quoted names.
 
+This applies only to a statement that reads a source. The service first compiles
+a statement without access to any source. If that succeeds, the statement reads
+only structured tables, and a CTE, an alias or a text may have the name of a
+source. Otherwise creating a source named `Sales` would break saved queries that
+use `Sales` for something else.
+
 ### 7.4 Rebuilding structured tables
 
 Changing a structured table's columns drops the table and renames a rebuilt copy
@@ -710,34 +717,61 @@ Evidence: [100,000 cells](evidence/live-views-typed-column.json) and
 `tests/live_view_benchmark.py`. Only a workbook with a source pays this cost.
 
 **Stage 1 result for sources.** Rows have eight columns. Queries are medians of
-three runs, except the ones in DataHorizon, which ran once.
+three runs, except the ones in DataHorizon, which ran once. Everything with
+formulas ran once too. Other programs kept all processors busy, so expect
+better numbers on an idle computer.
 
 | Operation | 10,000 rows, one formula column | 100,000 rows, no formulas | 200,000 rows, no formulas |
 | --- | --- | --- | --- |
-| Create the first source, with the upgrade | 0.65 s | 4.1 s | 9.3 s |
-| Create a second, small source | 0.27 s | 1.0 s | 1.9 s |
-| One-cell edit before any source | 0.03 s | 0.02 s | 0.01 s |
-| One-cell edit with two sources | 0.02 s | 0.02 s | 0.02 s |
-| From another program: total of one column | 0.34 s | 3.1 s | 7.6 s |
-| From another program: filter on one column | 0.42 s | 4.0 s | 8.4 s |
-| From another program: join to 1,000 rows, grouped total | 0.43 s | 3.5 s | 8.9 s |
-| In DataHorizon: total of one column | 0.84 s | 6.3 s | 13.8 s |
-| In DataHorizon: filter on one column | 0.85 s | 6.4 s | 13.9 s |
-| In DataHorizon: join to 1,000 rows, grouped total | 0.82 s | 7.5 s | 13.6 s |
+| Create the first source, with the upgrade | 0.43 s | 4.6 s | 10.4 s |
+| Create a second, small source | 0.54 s | 0.9 s | 1.8 s |
+| One-cell edit before any source | 0.04 s | 0.01 s | 0.01 s |
+| One-cell edit with two sources | 0.03 s | 0.02 s | 0.02 s |
+| From another program: total of one column | 0.51 s | 3.2 s | 5.3 s |
+| From another program: filter on one column | 0.50 s | 3.8 s | 7.9 s |
+| From another program: join to 1,000 rows, grouped total | 0.59 s | 4.1 s | 8.1 s |
+| In DataHorizon: total of one column | 1.1 s | 6.7 s | Timed out |
+| In DataHorizon: filter on one column | 1.9 s | 7.4 s | 14.4 s |
+| In DataHorizon: join to 1,000 rows, grouped total | 1.6 s | 9.5 s | 11.2 s |
+
+Structural edits look for formulas and arrays that they do not list. This table
+has 100,000 rows without formulas. All sources but one read the same 800,000
+cells, which is the worst case.
+
+| Operation | No source | 2 sources | 8 sources | 64 sources |
+| --- | --- | --- | --- | --- |
+| Create the last source | | 0.9 s | 0.32 s | 0.39 s |
+| Add a sheet | 0.01 s | 0.02 s | 0.01 s | 0.05 s |
+| Rename a sheet | 0.20 s | 0.98 s | 0.48 s | 0.73 s |
+| Save a name | 0.02 s | 0.54 s | 0.22 s | 0.48 s |
+| Insert a row in another sheet | 0.57 s | 1.5 s | 0.56 s | 0.73 s |
+| Insert a row in the sources | 31 s | 29 s | 19 s | 44 s |
+| One-cell edit | 0.01 s | 0.02 s | 0.02 s | 0.08 s |
 
 [Evidence](evidence/live-sources.json) comes from
 `tests/live_source_benchmark.py`. What it shows:
 
-- Query time grows in step with the rows, about 3 to 4.5 s per 100,000 rows of
+- Query time grows in step with the rows, about 3 to 4 s per 100,000 rows of
   eight columns. The size of the result does not matter, because the view reads
   every included column. Leaving out unused columns makes every query faster.
-- DataHorizon copies the workbook first, which about doubles the time.
-- Edits did not get measurably slower.
+- DataHorizon copies the workbook first, which about doubles the time. The
+  copy may take 5 s. One of the three queries on 1,600,000 cells timed out, most
+  likely on that limit. Such a workbook is at the edge on a busy computer.
+- One-cell edits did not get measurably slower with two sources.
+- A structural edit reads all cells at most twice: once for the formulas in
+  sources that moved, and once for arrays. This does not depend on the number of
+  sources. The highest time for renaming a sheet or saving a name was 1.9 s. An operation may take 5 s.
+- Inserting a row into a large range takes the confirmed path for large edits,
+  which may take 300 s. Its time varied more between runs than with the number of
+  sources.
 - The first source copies every cell. An operation may normally take 5 s, so
   this one may take 120 s.
 - A source on a plain range creates a name, and a new name makes DataHorizon
-  calculate every formula again. With 10,000 formulas other programs waited 22 s.
+  calculate every formula again. With 10,000 formulas other programs waited 24 s.
   A source on an existing name or sheet table keeps the stored results.
+- With 64 sources over the same 10,000 formulas, other programs waited 49 s after
+  a structural edit, against 22 s with two sources. Each source checks its own
+  formulas.
 
 ## 9. Delivery stages
 
@@ -764,7 +798,29 @@ Each stage is useful on its own.
   why.
 - Creating a source from a range does not suggest a sheet table.
 - Saved queries, chart sources and SQL changes cannot read a source.
-- Creating, changing or removing a source clears Undo.
+- Creating, changing or removing a source clears Undo. Other edits that can be
+  undone record the source definition with the cells, so Undo and Redo restore
+  column IDs and which columns are left out. Structural edits still clear Undo.
+- Deleting the header row of a plain range makes the source need attention.
+  Otherwise the first data row would become the column names, and totals would
+  silently lose it. The user chooses the range again, which accepts its first row
+  as the header. A sheet table already refuses this edit.
+- Deleting every column that a source includes makes it need attention too. The
+  columns that were left out are not brought back.
+- A line break or tab in a header becomes a space, and a header is cut after 255
+  characters. A header that is a formula gives the formula's text, because a
+  column name must not change with a calculation. Sheet tables follow their own
+  rule, which names such a column `Column3`.
+- When a source is full, the columns it already has keep their place. A renamed
+  header comes next, and a new column last.
+- A source keeps its last known columns after it loses its range. A new range
+  matches them by name, so a column keeps its ID and stays left out.
+- A source on a plain range owns the defined name it created. Choosing another
+  range for the source moves that name. An existing name that refers to
+  something else is never changed; the user gets an error that says what it
+  refers to. A name such as `Q1` cannot be a defined name, so `_` is added.
+- A query on formulas past the 140,000-formula limit can use 16,384 more results
+  from memory. Beyond that it fails with `QUERY_LIMIT`.
 
 XLSX and ODS cannot hold these views. Export writes the view's values if the
 user asks for them and reports the lost definition.

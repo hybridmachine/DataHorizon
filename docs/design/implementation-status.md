@@ -15,21 +15,27 @@ view for other programs. The first source upgrades the workbook to
 A read either gets complete values or fails with the reason, including after bulk
 edits, Undo and a process that ends before recalculation. A randomized test edits
 values, formulas and arrays while a second connection reads, and compares every
-successful read with the grid.
+successful read with the grid. Another randomized test inserts, deletes and moves
+rows and columns, uses Undo and Redo and reopens the file. It checks that every
+column keeps its identity, its values and whether it is left out.
 
-**Limits.** Saved queries, charts and SQL changes cannot read a source. Source
-changes clear Undo. The [design](live-views-design.md#9-delivery-stages) lists the
+A review found that a failed commit could leave outdated information in memory, so
+that other programs read old totals. It also found that deleting all columns of a
+source made the workbook impossible to open. Both are fixed, with the smaller
+findings of that review.
+
+**Limits.** Saved queries, charts and SQL changes cannot read a source. Creating,
+changing or removing a source clears Undo. The [design](live-views-design.md#9-delivery-stages) lists the
 differences from the plan and the
 [measurements](live-views-design.md#8-measurements). Saved views, the prompt for
 breaking edits and the wizard are later stages.
 
-**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 250 Python
-test files ran, 3,391 tests with 73 skipped, five files at a time. Seven tests
-failed. One still used version 18 as its example of an unknown format, and is
-fixed. Six missed time limits under that load and pass alone. Two of those are
-close to their limits, and `main` misses the same limits in some runs on this
-computer. All 40 groups of documentation examples passed. All 19 desktop suites
-passed. The OpenAPI
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 251 Python
+test files ran after the review fixes, 3,417 tests with 73 skipped, three files at a
+time. Other programs kept all processors busy. 23 files had tests that missed a
+time limit or could not start a process in time. All of them pass when run alone
+on a less busy computer. The 19 desktop suites passed before the review fixes,
+which do not change the desktop code. The OpenAPI
 schema checks were skipped because their validators are not installed there.
 
 ## December 23, 2026 hosted Linux run

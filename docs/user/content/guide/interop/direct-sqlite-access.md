@@ -76,7 +76,11 @@ DataHorizon stores formula results in the file after it calculates them. Until t
 | `DataHorizon is recalculating Sales; retry` | Wait a moment and retry. If the workbook was closed before it finished, open it in DataHorizon first. |
 | `includes cells filled by the formula in …` | An array formula outside the source fills some of its cells. Only DataHorizon can show these. Use a query in DataHorizon. |
 | `whose result is not stored in the file` | The source has a formula such as `NOW()` that changes all the time. Leave that column out, or query in DataHorizon. |
-| `needs attention` | The range, name, or sheet table behind the source is gone. |
+| `needs formula results that are not stored in the file` | The workbook has more than 140,000 formulas, and DataHorizon stores no more results than that. Use fewer formulas, or query in DataHorizon. |
+| `that DataHorizon could not calculate` | Open the workbook in DataHorizon and check the formula. |
+| `needs attention` | The range, name, sheet table, or row with the column names behind the source is gone. |
+
+Only the first message goes away by waiting.
 
 SQLite puts `bad JSON path` before the message. Ignore that part: the view uses a JSON function to raise the error.
 

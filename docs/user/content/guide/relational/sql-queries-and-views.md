@@ -21,17 +21,21 @@ Sources appear in the schema list with **(sheet)** after the name. You can join 
 
 | Topic | What a source does |
 | --- | --- |
-| Column names | Come from the first row, or from the sheet table. An empty name becomes `Column3`. A repeated name gets a number, such as `Total2`. |
-| Edits | New values, renamed columns, and inserted or deleted rows and columns show up the next time you run a query. |
+| Column names | Come from the first row, or from the sheet table. An empty name becomes `Column3`. A repeated name gets a number, such as `Total2`. A line break becomes a space. A name longer than 255 characters is cut off. If a formula makes the name, the column is called by the formula's text, such as `="Q"&1`, so type the name instead. |
+| Edits | New values, renamed columns, and inserted or deleted rows and columns show up the next time you run a query. Undo also restores the columns of the source. A column inserted into a full source is left out, and the receipt says so. |
 | New rows | A sheet table grows as you add rows to it. A plain range grows only when you insert rows inside it. |
 | Formulas | Return their results. A query waits up to 30 seconds for them, then fails with `CALCULATION_PENDING`. |
 | Errors | An error such as `#N/A` reads as `NULL`, so `SUM` skips it. After a query, the status line shows how many cells in the columns you used hold an error. The extra column `_errors` counts the errors in each row. Use `SELECT SUM(Total), SUM(_errors) FROM Sales` to see whether a total left something out. |
 | Dates and text | Dates are ISO text such as `2026-11-05`. Text that looks like a number is a number, unless the cell is stored as text. |
 | Row number | `_row` is the current sheet row. It changes when rows move, so don't use it as an ID. |
 | Hidden rows | Are included, also when a filter hides them. |
-| Limits | 64 sources in a workbook, 254 columns in a source, and 65,536 bytes of column names. |
+| Limits | 64 sources in a workbook, 254 columns in a source, and 65,536 bytes of column names. DataHorizon stores the results of 140,000 formulas in a workbook. A query can read 16,384 more, and fails with `QUERY_LIMIT` beyond that. |
 
-If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. Point the source to another range with `sources save` in the CLI or `save_source()` in the SDK, or remove it.
+If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. The same happens if you delete the row with the column names or every column that the source includes. Otherwise the first row of data would become the column names.
+
+Point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. Columns that have the same names stay the same columns, and the ones you left out stay left out.
+
+A source on a plain range creates a defined name, normally with the same name as the source. `Q1` and `TRUE` can't be defined names, so there it adds `_`. If you move the source to another range, this name moves too, and formulas that use it follow. If you remove the source, the name stays. You can create the source again under that name for the same range.
 
 > [!NOTE]
 > A saved query or a [SQL change](#changing-records-with-sql) can't read a source yet. Run the query without saving it, or [create a structured table](@root/guide/relational/structured-tables.html) from the range. The first source upgrades the workbook to native format 18, which earlier DataHorizon versions can't open.

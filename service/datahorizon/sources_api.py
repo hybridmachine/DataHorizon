@@ -41,5 +41,5 @@ def install(schemas, actions):
     }
     schemas["Receipt"]["properties"].update(
         source_id={"type": "string", "format": "uuid", "description": "Source created, changed or deleted by this operation"},
-        source_notices={"type": "array", "items": {"type": "string"}, "description": "Columns that this edit pushed out of a full source"},
+        source_notices={"type": "array", "items": {"type": "string"}, "description": "Columns that this edit left out of a full source"},
     )

@@ -820,7 +820,9 @@ Creating the first source upgrades a workbook to it. New files still start at v9
   the view raises.
 - `dh_relational` gains the kind `source`, at most 1 MiB per object. It holds the
   SQL name, the defined name or sheet table it follows, the current sheet, rows
-  and columns, and why it needs attention, if it does.
+  and columns, and why it needs attention, if it does. `header_lost` is `true`
+  after the row with the column names was deleted. A source that lost its range
+  has no sheet and keeps its last known columns.
 - Each source has one SQLite view of the same name. `live_sources.view_sql`
   generates its text, which is part of the schema check. A changed or missing
   view makes the file fail to open with `SCHEMA_CHANGED`.
