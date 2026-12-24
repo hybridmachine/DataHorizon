@@ -5327,7 +5327,8 @@ void MainWindow::sendOperation(const QJsonObject &operation) {
     const auto action=operation["action"].toString();
     // A whole-workbook import can take minutes; its answer is awaited longer.
     // A lost answer is still reconciled through the operation ID below.
-    const int timeout=action=="workbook_import"?330000:15000;
+    // The first source of a large workbook copies all of its cells.
+    const int timeout=action=="workbook_import"?330000:action=="source_save"?150000:15000;
     m_client->request(base()+"/operations", operation, [this,operation,operationId,action](QJsonObject result, QString error) {
         if (m_pendingId!=operationId) return;
         static const QSet<QString> structuralActions{

@@ -145,6 +145,24 @@ class SourceTests(SourceCase):
                 self.assertIsNone(self.settled())
                 self.assertEqual(self.outside(total), [(expected,)])
 
+    def test_a_source_on_an_existing_name_keeps_formula_results(self):
+        self.edit(SALES)
+        mutate(self.book, action="name_save", name="Figures", reference="Sheet1!A1:E4")
+        self.assertTrue(self.book.wait_for_calculation(timeout=30)["completed"])
+        count = "SELECT count(*) FROM main.dh_calc_results"
+        with mock.patch.object(live_sources, "settle", return_value=False):
+            mutate(self.book, action="source_save", name="Sales", defined_name="Figures")
+            self.assertEqual(self.outside(count), [(3,)])
+        self.book.worker.wake()
+        self.assertIsNone(self.settled())
+        self.assertEqual(self.outside("SELECT sum(Total) FROM Sales"), [(165.0,)])
+        self.edit([["20"]], 2, 3)
+        self.assertIsNone(self.settled())
+        self.assertEqual(self.outside("SELECT sum(Total) FROM Sales"), [(190.0,)])
+        mutate(self.book, action="source_delete", source="Sales")
+        self.assertEqual(self.outside(count), [(3,)])
+        self.assertEqual(self.book.read("Sheet1", dict(r1=2, c1=5, r2=2, c2=5))["cells"][0]["value"], 50)
+
     def test_a_crash_before_recalculation_leaves_the_source_closed(self):
         self.edit(SALES)
         self.source()

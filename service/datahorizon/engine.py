@@ -65,6 +65,7 @@ STAGE_PATH = "_stage_path"
 # One ordinary managed operation, its Python handlers included.
 OPERATION_SECONDS = 5
 STAGE_SECONDS = 300
+SOURCE_UPGRADE_SECONDS = 120  # The first live source copies every cell into the format 18 table.
 STAGE_BATCH = 10_000
 NUMBER_SOURCE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PERCENT_SOURCE = re.compile(r"([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?%\Z")
@@ -3911,7 +3912,9 @@ class Workbook(CellReader):
                     # Release cursors on the worker's read connection before
                     # this operation needs SQLite's exclusive commit lock.
                     self.worker.wake()
-                self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged else OPERATION_SECONDS)
+                first_source = request.get("action") == "source_save" and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 18
+                self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged
+                                                    else SOURCE_UPGRADE_SECONDS if first_source else OPERATION_SECONDS)
                 self.bulk_loaded = 0
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
                 self.changes, self.pending = {}, {}
@@ -4500,9 +4503,11 @@ class Workbook(CellReader):
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
                 upgraded = self._upgraded_calc
+                # No formula can read a source. Only a name created for one can change results, and it marks the catalog.
+                resets_results = structural and kind not in ("source_save", "source_delete")
                 commit_spill_names, commit_has_tables = _spill_catalog(self.db)
                 if self._rehash and self.store is not None:
-                    if structural or self.table_record_keys or self._catalog_changed:
+                    if resets_results or self.table_record_keys or self._catalog_changed:
                         touched_sheets = {key[0] for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS}
                         if large:
                             touched_sheets |= {sid for sid, _, _ in self.store.digests()}
@@ -4629,7 +4634,7 @@ class Workbook(CellReader):
                     and not upgraded
                     and not emptied_distrust
                 )
-                if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys or self._catalog_changed:
+                if emptied_distrust or upgraded or not self._rehash or resets_results or self.table_record_keys or self._catalog_changed:
                     self._total_formulas = None
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
