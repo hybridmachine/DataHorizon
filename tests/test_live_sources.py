@@ -5,13 +5,17 @@ from contextlib import closing
 from pathlib import Path
 import random
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
-from datahorizon import live_sources
+from datahorizon import live_sources, table_schema
 from datahorizon.engine import EngineError, Workbook
+from datahorizon.relational import tables
 from test_format_v9 import mutate
 
 SALES = [["CustomerId", "Item", "Qty", "Price", "Total"], ["101", "Bolts", "10", "2.5", "=C2*D2"],
@@ -116,6 +120,63 @@ class SourceTests(SourceCase):
             else:
                 self.fail("The source did not become ready")
         self.assertIn("refused", seen)
+
+    def test_bulk_edits_and_undo_close_the_source_until_results_are_stored(self):
+        self.edit(SALES)
+        self.edit([["100"]], 9, 9)
+        self.source()
+        self.settled()
+        total = "SELECT sum(Total) FROM Sales"
+        steps = [
+            (dict(action="edit", sheet="Sheet1", cells=[dict(row=2, col=3, source="20", kind="auto")]), 190.0),
+            (dict(action="replace_all", sheet="Sheet1", r1=1, c1=1, r2=9, c2=9, needle="0.4", replacement="1"), 220.0),
+            (dict(action="fill", sheet="Sheet1", r1=2, c1=3, r2=4, c2=3), 670.0),
+            (dict(action="undo"), 220.0), (dict(action="undo"), 190.0), (dict(action="redo"), 220.0),
+            (dict(action="rows_insert", sheet="Sheet1", start=3, count=2), 220.0),
+            (dict(action="rows_delete", sheet="Sheet1", start=6, count=1), 170.0)]
+        # Holding the worker's pass keeps the time between the commit and the new results open.
+        for request, expected in steps:
+            with self.subTest(request=request["action"]):
+                with mock.patch.object(live_sources, "settle", return_value=False):
+                    mutate(self.book, **request)
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "recalculating Sales"):
+                        self.outside(total)
+                self.book.worker.wake()
+                self.assertIsNone(self.settled())
+                self.assertEqual(self.outside(total), [(expected,)])
+
+    def test_a_crash_before_recalculation_leaves_the_source_closed(self):
+        self.edit(SALES)
+        self.source()
+        self.assertIsNone(self.settled())
+        self.book.close()
+        code = ("import os,sys\nfrom datahorizon.engine import Workbook\nfrom test_format_v9 import mutate\n"
+                "book=Workbook(sys.argv[1])\n"
+                "mutate(book,action='edit',sheet='Sheet1',cells=[dict(row=2,col=3,source='20',kind='auto')])\nos._exit(7)")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code, str(self.path)]).returncode, 7)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "recalculating Sales"):
+            self.outside("SELECT sum(Total) FROM Sales")
+        self.start()
+        self.assertIsNone(self.settled())
+        self.assertEqual(self.outside("SELECT sum(Total) FROM Sales"), [(190.0,)])
+
+    def test_structured_tables_can_be_rebuilt_beside_sources(self):
+        self.edit(SALES)
+        broken = self.source()["name_id"]
+        self.source("Kept")
+        mutate(self.book, action="name_delete", name_id=broken)
+        mutate(self.book, action="table_create", name="Goals", columns=[dict(name="Item"), dict(name="Goal", type="number")])
+        mutate(self.book, action="table_insert", table="Goals", rows=[dict(Item="Bolts", Goal=5)])
+        table = next(item for item in tables(self.book.db) if item["name"] == "Goals")
+        columns = [dict(column) for column in table["columns"]]
+        columns[1]["name"] = "Target"
+        change = dict(table="Goals", name="Targets", columns=columns)
+        review = table_schema.preview(self.book, dict(change, expected_state=self.book.state()))
+        mutate(self.book, action="table_schema", review_digest=review["review_digest"], **change)
+        self.assertEqual(self.outside("SELECT Item,Target FROM Targets"), [("Bolts", 5.0)])
+        self.assertIsNone(self.settled("Kept"))
+        self.assertEqual(self.outside("SELECT count(*) FROM Kept"), [(3,)])
+        self.reopen()
 
     def test_literal_sources_stay_ready_through_edits(self):
         self.edit([["Region", "Total"], ["East", "5"], ["West", "7"]])
