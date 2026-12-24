@@ -934,6 +934,36 @@ private slots:
         QTest::mouseClick(window.findChild<QPushButton *>("returnToSheets"),Qt::LeftButton);
         QTRY_VERIFY_WITH_TIMEOUT(window.model()->loaded(window.model()->index(1,1)),5000);QCOMPARE(window.model()->cell(window.model()->index(1,1))["source"].toString(),QString("=1+2"));
     }
+    void querySelectionMakesASheetRangeReadableBySql() {
+        QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();
+        QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
+        QSignalSpy opened(&window,&MainWindow::workbookReady);window.openBook(temp.filePath("sources.dhwb"),true);QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
+        window.submit({{"action","edit"},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","Item"}},QJsonObject{{"row",1},{"col",2},{"source","Total"}},
+            QJsonObject{{"row",2},{"col",1},{"source","Bolts"}},QJsonObject{{"row",2},{"col",2},{"source","=10*2.5"}},
+            QJsonObject{{"row",3},{"col",1},{"source","Gears"}},QJsonObject{{"row",3},{"col",2},{"source","120"}},
+            QJsonObject{{"row",4},{"col",1},{"source","Nuts"}},QJsonObject{{"row",4},{"col",2},{"source","#N/A"}}}}});
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),2,10000);
+        auto *address=window.findChild<QLineEdit *>("address");address->setText("A1:B4");address->returnPressed();
+        int phase=0;QTimer timer;timer.setInterval(10);connect(&timer,&QTimer::timeout,&window,[&]{
+            auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());if(phase || !dialog || dialog->objectName()!="querySelectionOptions")return;
+            phase=1;QCOMPARE(dialog->findChild<QLineEdit *>("sourceName")->text(),QString("Sheet1"));dialog->findChild<QLineEdit *>("sourceName")->setText("Sales");
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });timer.start();window.findChild<QAction *>("querySelectionAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);timer.stop();QCOMPARE(phase,1);
+        auto *sql=window.findChild<QPlainTextEdit *>("querySql");auto *schema=window.findChild<QTreeWidget *>("querySchema");QVERIFY(sql && schema);
+        QTRY_COMPARE_WITH_TIMEOUT(sql->toPlainText(),QString("SELECT *\nFROM \"Sales\"\nLIMIT 100"),5000);
+        QTRY_COMPARE_WITH_TIMEOUT(schema->topLevelItemCount(),1,5000);auto *source=schema->topLevelItem(0);QCOMPARE(source->text(0),QString("Sales (sheet)"));
+        source->setExpanded(true);QStringList columns;for(int i=0;i<source->childCount();++i)columns.append(source->child(i)->data(0,Qt::UserRole).toString());
+        QCOMPARE(columns,QStringList({"\"Sales\".\"Item\"","\"Sales\".\"Total\"","\"Sales\".\"_row\"","\"Sales\".\"_errors\""}));
+        auto *query=window.findChild<QueryWorkbench *>();QVERIFY(!query->hasUnsavedDefinition());
+        window.findChild<QPushButton *>("runQuery")->click();
+        auto *grid=window.findChild<QTableWidget *>("queryResults");QTRY_VERIFY_WITH_TIMEOUT(grid->rowCount()==3 && grid->item(0,2),20000);
+        QCOMPARE(grid->item(0,1)->text(),QString("Bolts"));QCOMPARE(grid->item(0,2)->text(),QString("25"));QCOMPARE(grid->item(1,2)->text(),QString("120"));
+        QVERIFY(window.findChild<QLabel *>("queryStatus")->text().contains("Cells with errors read as empty: Sales: 1."));
+        // SQL that someone wrote is kept when another source is ready.
+        sql->setPlainText("SELECT 1");QVERIFY(!query->startWithSource("Sales"));QCOMPARE(sql->toPlainText(),QString("SELECT 1"));query->discardDefinition();
+        window.submit({{"action","source_delete"},{"source","Sales"}});QTRY_COMPARE_WITH_TIMEOUT(schema->topLevelItemCount(),0,10000);
+    }
     void relationalTablesUseRestAndKeepSheetActionsSeparate() {
         QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);window.show();
         QSignalSpy ready(&window,&MainWindow::serviceReady);QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);

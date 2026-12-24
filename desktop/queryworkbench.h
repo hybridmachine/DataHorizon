@@ -28,6 +28,8 @@ public:
     QJsonObject recoveryDraft()const;
     bool hasUnsavedDefinition()const;
     void discardDefinition();
+    /// Opens a starter query for a source, unless the editor holds unsaved SQL.
+    bool startWithSource(const QString &name);
     void exportTo(const QString &path,const QString &format);
     /// Managed SQL change (sql_execute) currently awaiting admission or a receipt.
     bool hasPendingChange()const{return m_previewPending || m_awaitingChange || !m_changeOperation.isEmpty();}
@@ -49,6 +51,7 @@ private:
     void terminal(const QJsonObject &status);
     void page(int offset=0);
     void chooseColumns();
+    void sourceMenu(const QPoint &position);
     void copyValues();
     void cancel();
     void releaseForClose();
@@ -74,6 +77,7 @@ private:
     QLabel *m_status,*m_source;QList<int> m_previousPages;
     QJsonObject m_saved,m_saveDraft;
     QString m_savedDigest,m_definitionOperation;
+    QString m_starter;  ///< The SQL that startWithSource() wrote. Until it is edited, it is not a draft worth keeping.
     bool m_awaitingDefinition=false;
     QLabel *m_savedName;
     QPushButton *m_save,*m_saveAs,*m_delete,*m_export;
