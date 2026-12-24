@@ -1,6 +1,6 @@
 # Live views over sheet data
 
-Draft 0.3, December 23, 2026. Proposed design; nothing here is implemented.
+Draft 0.4, December 23, 2026. Proposed design; nothing here is implemented.
 This draft answers the design review of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -33,6 +33,8 @@ sheet range with a structured table.
 5. A wizard and a SQL editor work on the same query.
 6. When a column is renamed, DataHorizon fixes the views that use it and tells
    the user. It does not ask first.
+7. A stored error such as `#N/A` does not make a query fail. SQL skips it, and
+   DataHorizon shows how many errors there are.
 
 Decision 1 replaces the statement in
 [native formats](native-format-v1.md) that a saved view is not SQLite `VIEW`
@@ -60,8 +62,8 @@ follow the existing rule: 1–64 ASCII letters, digits or underscores, starting
 with a letter. If a table or range name does not fit, the user chooses a SQL
 name when creating the source. Column names keep the header text and are quoted
 in SQL. Blank and duplicate headers follow the sheet-table rule (`Column3`,
-`Amount2`). The generated name `_row` counts as taken, so a header named `_row`
-becomes `_row2`. The stored name and the name SQL shows always agree.
+`Amount2`). The generated names `_row` and `_errors` count as taken, so a header
+named `_row` becomes `_row2`. The stored name and the name SQL shows always agree.
 
 A source has at most 256 columns, the same as a structured table. The limit is
 checked when the source is created and when it grows. If an inserted column
@@ -109,7 +111,9 @@ CREATE VIEW "Sales" AS
 SELECT c.row AS "_row",
        max(CASE WHEN c.col = 1 THEN <value> END) AS "Item",
        max(CASE WHEN c.col = 2 THEN <value> END) AS "Qty",
-       max(CASE WHEN c.col = 4 THEN <value> END) AS "Total"
+       max(CASE WHEN c.col = 4 THEN <value> END) AS "Total",
+       sum(CASE WHEN <cell is an error in a source column>
+                THEN 1 ELSE 0 END) AS "_errors"
 FROM cells c
 WHERE c.sheet_id = '<id>' AND c.row BETWEEN 2 AND 500
   AND c.col BETWEEN 1 AND 4
@@ -129,8 +133,20 @@ cell holds a formula.
   engine's own rule for a blank input.
 - Rows hidden by a filter are included.
 - A merged area supplies its value from its top-left cell only.
-- A stored error such as `#N/A` becomes `NULL`. The source preview reports how
-  many there are. See open question 2.
+- A stored error such as `#N/A` becomes `NULL`, whether it was typed or is a
+  formula result. SQL aggregates such as `SUM` skip it.
+
+`_errors` is the number of errors in the row's source columns. It lets an
+outside tool find out that a total skipped something:
+
+```sql
+SELECT sum(Total), sum(_errors) FROM Sales
+```
+
+It counts errors in every source column, so it can be above zero when the
+queried column has none. DataHorizon shows the error count beside each source
+and on each view that reads it. A saved view exposes `_errors` to outside tools
+only if the user includes it. The wizard offers to add it.
 
 The view refers to the sheet by ID, so renaming a sheet does not affect it.
 
@@ -462,7 +478,7 @@ Each stage is useful on its own.
 
 | Stage | Delivers | Done when |
 | --- | --- | --- |
-| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; the 256-column limit and `_row` rule are tested; internal tables stay private; upgrade, import and query costs are recorded |
+| 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; the 256-column limit and reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
 | 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; plain SQLite reads every view |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
@@ -479,11 +495,7 @@ user asks for them and reports the lost definition.
 3. **Saved queries.** A saved query without parameters can be converted to a
    view. The original stays until the conversion succeeds.
 
-## 11. Open questions
+## 11. Open question
 
-1. **Import slowdown budget.** Set this from the stage 1 benchmark. If the cost
-   cannot be reduced, the typed column could be dropped in favor of slower reads.
-2. **Stored errors.** A cell showing `#N/A` becomes `NULL`, so `SUM` skips it,
-   while the same formula in a sheet shows an error. Failing instead would make
-   one bad cell block every query on the source. The proposal keeps `NULL` and
-   shows an error count beside the source and on views that read it.
+**Import slowdown budget.** Set this from the stage 1 benchmark. If the cost
+cannot be reduced, the typed column could be dropped in favor of slower reads.
