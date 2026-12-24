@@ -1,7 +1,7 @@
 # Live views over sheet data
 
-Draft 0.7, December 23, 2026. Proposed design; nothing here is implemented.
-This draft answers four design reviews of pull request 244.
+Draft 0.8, December 23, 2026. Proposed design; nothing here is implemented.
+This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
 
@@ -512,6 +512,10 @@ save, names the limit and suggests selecting fewer columns. An existing
 definition stays as it was. If an automatic rename would exceed a limit, the
 edit uses the prompt.
 
+SQLite also applies a connection's SQL length limit while it loads the schema. A
+new connection that sets the 64 KiB limit first cannot open a file with a longer
+view. The service must load the schema first and then set the user limit.
+
 **Portable SQL.** The design makes two separate promises about readers that meet
 the minimum in section 7.1:
 
@@ -576,12 +580,13 @@ values for:
 - `COUNT`, `MIN` and `MAX`
 - `SUM` over integers that stays within 64 bits
 - dates and times that DataHorizon stores as those types, with the accepted
-  functions and formats
+  functions and formats, when they have no more than three decimal places in the
+  seconds
 
 Row order matches only when `ORDER BY` decides it completely.
 
-These can differ. The values come from the fourth design review, which ran one
-file on both versions:
+These can differ. The values come from the fourth and fifth design reviews,
+which ran the same file on both versions:
 
 | Operation | SQLite 3.31.1 | SQLite 3.50.4 | Rule |
 | --- | --- | --- | --- |
@@ -589,12 +594,17 @@ file on both versions:
 | `SUM(Total) > 0` on the same values | `0` | `1` | Allowed with a warning, because it can change which rows appear |
 | `json_array(doc)`, where another view builds `doc` with `json()` | `[[1,2]]` | `["[1,2]"]` | Refused. Write `json_array(json(doc))`. |
 | `date('2023-02-29')` | `2023-02-29` | `2023-03-01` | Refused as a literal. Text cells that hold such dates can still differ. |
+| `strftime('%f', dt)` for `12:34:56.9999` | `57.000` | `56.999` | Allowed. Times finer than a millisecond can differ, so a filter on the result can select different rows. |
 
 Refusing decimal totals would make views useless for ordinary spreadsheets, so
 the service allows them. When a view compares, joins, groups or sorts on a
 decimal total, saving shows a warning. Rounding does not remove the difference:
 `round(SUM(Total), 2)` still gives `0.01` on 3.50.4, and `0.0` stays `0.0`. Exact
 totals need whole numbers, such as cents.
+
+DataHorizon stores times to the microsecond, but SQLite's date functions keep only
+milliseconds, and versions round differently. Comparing the stored values
+themselves is exact, because they are ISO text.
 
 Other values known only at run time can also differ. Examples are a format
 string built by an expression, decimal numbers converted to text, JSON5 text and
@@ -680,7 +690,7 @@ Each stage is useful on its own.
 | Stage | Delivers | Done when |
 | --- | --- | --- |
 | 1. Sources | Format v18, typed column, source views, sources in the existing SQL editor, benchmark | SQL results match the grid for every cell kind; an aggregate read from a second connection between invalidation and recalculation fails instead of returning a partial total, including after bulk edits, Undo and a crash; formatted blanks add no rows; `_errors` matches the errors in the grid; an array that spills into a source from outside makes external reads fail and managed totals include it; changing an excluded column leaves the row count unchanged; `SELECT *` works at 254 data columns and at the name limit with multibyte headers, under the service's SQL limits; reserved names are tested; internal tables stay private; upgrade, import and query costs are recorded |
-| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values for every operation in the matching list; the four version examples in section 7.2 behave as described; a full-width `SELECT *` view saves and reopens, and one over a size limit is refused without changing the existing definition; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
+| 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values for every operation in the matching list; the version examples in section 7.2 behave as described, including `12:34:56.1235` and `12:34:56.9999`; a full-width `SELECT *` view saves and reopens on a new connection, which reads it with a short `SELECT *` and still refuses oversized user SQL, and one over a size limit is refused without changing the existing definition; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
 
