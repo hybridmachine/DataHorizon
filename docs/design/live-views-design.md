@@ -226,7 +226,10 @@ source was not ready.
    source contains a formula, or when an array formula could spill into it. That
    is any array formula on the same sheet that starts at or above the source's
    last row and at or left of its last column. The edit may be on another sheet,
-   because it can change the size of the array.
+   because it can change the size of the array. A formula that cannot spill may
+   count as an array formula. That costs a needless recalculation, never a wrong
+   total. An edit stops looking after a fixed number of formulas and treats the
+   rest as arrays, because it holds the workbook and may take 5 s.
 2. The service then calculates the source's formulas and the extent of those
    arrays.
 3. It marks the source ready only when no invalidation is pending, every formula
@@ -234,7 +237,8 @@ source was not ready.
    and rows.
 
 A crash or an unfinished calculation leaves the source not ready. A source with
-no formulas and no array in reach stays ready through every edit.
+no formulas and no array in reach stays ready through every edit, unless very
+many formulas are in reach.
 
 As a second check, a formula cell without a stored result also raises an error.
 
@@ -648,6 +652,13 @@ only structured tables, and a CTE, an alias or a text may have the name of a
 source. Otherwise creating a source named `Sales` would break saved queries that
 use `Sales` for something else.
 
+SQLite can take very long to compile a statement whose CTEs join each other. One
+with 11 such CTEs, in 470 characters, took 13 s. The service therefore looks for
+sources in an empty copy of the tables and views, without holding the workbook.
+SQLite asks the authorizer about every table and column while it compiles. After
+Cancel or the time limit, the authorizer refuses, which ends the compile.
+Reviewing a saved query holds the workbook, so its limit is 2 s.
+
 ### 7.4 Rebuilding structured tables
 
 Changing a structured table's columns drops the table and renames a rebuilt copy
@@ -723,16 +734,16 @@ better numbers on an idle computer.
 
 | Operation | 10,000 rows, one formula column | 100,000 rows, no formulas | 200,000 rows, no formulas |
 | --- | --- | --- | --- |
-| Create the first source, with the upgrade | 0.43 s | 4.6 s | 10.4 s |
-| Create a second, small source | 0.54 s | 0.9 s | 1.8 s |
+| Create the first source, with the upgrade | 0.43 s | 3.1 s | 10.4 s |
+| Create a second, small source | 0.54 s | 0.34 s | 1.8 s |
 | One-cell edit before any source | 0.04 s | 0.01 s | 0.01 s |
 | One-cell edit with two sources | 0.03 s | 0.02 s | 0.02 s |
-| From another program: total of one column | 0.51 s | 3.2 s | 5.3 s |
-| From another program: filter on one column | 0.50 s | 3.8 s | 7.9 s |
-| From another program: join to 1,000 rows, grouped total | 0.59 s | 4.1 s | 8.1 s |
-| In DataHorizon: total of one column | 1.1 s | 6.7 s | Timed out |
-| In DataHorizon: filter on one column | 1.9 s | 7.4 s | 14.4 s |
-| In DataHorizon: join to 1,000 rows, grouped total | 1.6 s | 9.5 s | 11.2 s |
+| From another program: total of one column | 0.51 s | 1.9 s | 5.3 s |
+| From another program: filter on one column | 0.50 s | 2.0 s | 7.9 s |
+| From another program: join to 1,000 rows, grouped total | 0.59 s | 2.0 s | 8.1 s |
+| In DataHorizon: total of one column | 1.1 s | 3.8 s | Timed out |
+| In DataHorizon: filter on one column | 1.9 s | 9.3 s | 14.4 s |
+| In DataHorizon: join to 1,000 rows, grouped total | 1.6 s | 8.0 s | 11.2 s |
 
 Structural edits look for formulas and arrays that they do not list. This table
 has 100,000 rows without formulas. All sources but one read the same 800,000
@@ -740,27 +751,47 @@ cells, which is the worst case.
 
 | Operation | No source | 2 sources | 8 sources | 64 sources |
 | --- | --- | --- | --- | --- |
-| Create the last source | | 0.9 s | 0.32 s | 0.39 s |
-| Add a sheet | 0.01 s | 0.02 s | 0.01 s | 0.05 s |
-| Rename a sheet | 0.20 s | 0.98 s | 0.48 s | 0.73 s |
-| Save a name | 0.02 s | 0.54 s | 0.22 s | 0.48 s |
-| Insert a row in another sheet | 0.57 s | 1.5 s | 0.56 s | 0.73 s |
-| Insert a row in the sources | 31 s | 29 s | 19 s | 44 s |
+| Create the last source | | 0.34 s | 0.45 s | 0.29 s |
+| Add a sheet | 0.01 s | 0.04 s | 0.02 s | 0.04 s |
+| Rename a sheet | 0.22 s | 0.76 s | 0.43 s | 0.47 s |
+| Save a name | 0.02 s | 0.37 s | 0.31 s | 0.21 s |
+| Insert a row in another sheet | 0.27 s | 0.63 s | 0.61 s | 0.41 s |
+| Insert a row in the sources | 25 s | 28 s | 20 s | 25 s |
 | One-cell edit | 0.01 s | 0.02 s | 0.02 s | 0.08 s |
+
+The next table has a source of three rows in a workbook with 200,000 formulas such
+as `=ROUND(A1*1.2,2)`. "Before" is the same measurement when every such edit
+looked at every formula in the workbook. An edit that takes 5 s is refused.
+
+| Edit, by the place of the formulas | No source | With the source | Before |
+| --- | --- | --- | --- |
+| On another sheet: save a name | 0.02 s | 0.02 s | Refused |
+| On another sheet: save a sheet table, or undo it | 0.02 s | 0.02 s | 4.4 to 4.9 s |
+| On another sheet: set a filter | 0.01 s | 0.02 s | 4.6 s |
+| Right of the source: the same edits | 0.02 s | 0.02 s | 4.6 to 4.9 s |
+| Above and left of the source: the same edits | 0.02 s | 0.12 to 0.18 s | Refused |
+| The same place, with formulas such as `=A1*2` | 0.02 s | 0.34 to 0.42 s | 2.8 to 3.4 s |
+| Any place: one-cell edit | 0.03 s | 0.03 s | 0.02 s |
 
 [Evidence](evidence/live-sources.json) comes from
 `tests/live_source_benchmark.py`. What it shows:
 
-- Query time grows in step with the rows, about 3 to 4 s per 100,000 rows of
+- Query time grows in step with the rows, about 2 to 4 s per 100,000 rows of
   eight columns. The size of the result does not matter, because the view reads
   every included column. Leaving out unused columns makes every query faster.
 - DataHorizon copies the workbook first, which about doubles the time. The
   copy may take 5 s. One of the three queries on 1,600,000 cells timed out, most
   likely on that limit. Such a workbook is at the edge on a busy computer.
 - One-cell edits did not get measurably slower with two sources.
-- A structural edit reads all cells at most twice: once for the formulas in
-  sources that moved, and once for arrays. This does not depend on the number of
-  sources. The highest time for renaming a sheet or saving a name was 1.9 s. An operation may take 5 s.
+- An edit of names, filters, sheet tables or whole rows and columns reads the
+  sheets of the sources at most twice: once for the formulas in sources that
+  moved, and once for formulas that start above and left of a source. This does not
+  depend on the number of sources, nor on formulas elsewhere.
+- Such an edit judges at most 50,000 simple formulas, or 2,000 that it has to
+  parse. If more are in reach, other programs wait for the calculation, even when
+  no array exists.
+- After such an edit, calculation finds the arrays of the whole workbook without
+  holding it. Edits do not wait for that. A query on a source does.
 - Inserting a row into a large range takes the confirmed path for large edits,
   which may take 300 s. Its time varied more between runs than with the number of
   sources.
@@ -803,8 +834,9 @@ Each stage is useful on its own.
   column IDs and which columns are left out. Structural edits still clear Undo.
 - Deleting the header row of a plain range makes the source need attention.
   Otherwise the first data row would become the column names, and totals would
-  silently lose it. The user chooses the range again, which accepts its first row
-  as the header. A sheet table already refuses this edit.
+  silently lose it. The user chooses the range again, or gives the defined name
+  another range. Both accept the first row as the header. Saving the name with the
+  same range does not. A sheet table already refuses this edit.
 - Deleting every column that a source includes makes it need attention too. The
   columns that were left out are not brought back.
 - A line break or tab in a header becomes a space, and a header is cut after 255
@@ -815,10 +847,13 @@ Each stage is useful on its own.
   header comes next, and a new column last.
 - A source keeps its last known columns after it loses its range. A new range
   matches them by name, so a column keeps its ID and stays left out.
-- A source on a plain range owns the defined name it created. Choosing another
-  range for the source moves that name. An existing name that refers to
-  something else is never changed; the user gets an error that says what it
-  refers to. A name such as `Q1` cannot be a defined name, so `_` is added.
+- A source on a plain range owns the defined name it created, and its definition
+  records this. Choosing another range for the source moves that name, also after
+  the source or the name was renamed. Renaming a source does not rename the name.
+  Other sources on the name follow it, and the receipt says so. A source never
+  changes a name it did not create, even one that has the SQL name of the source;
+  the user gets an error that says what the name refers to. When a source is
+  removed, its name stays and has no owner. A name such as `Q1` cannot be a defined name, so `_` is added.
 - A query on formulas past the 140,000-formula limit can use 16,384 more results
   from memory. Beyond that it fails with `QUERY_LIMIT`.
 

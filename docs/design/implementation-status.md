@@ -24,6 +24,14 @@ that other programs read old totals. It also found that deleting all columns of 
 source made the workbook impossible to open. Both are fixed, with the smaller
 findings of that review.
 
+A second review found that one small source made edits of names, filters and sheet
+tables look at every formula in the workbook. With 200,000 formulas such an edit
+took 5 s and was refused. It now looks only at formulas that start above and left of
+a source, and takes less than half a second. The same review led to three more
+changes. A query that compiles slowly no longer holds the workbook and can be
+cancelled. A source moves only the defined name that it created. Giving a name
+another range repairs a source whose header row was deleted.
+
 **Limits.** Saved queries, charts and SQL changes cannot read a source. Creating,
 changing or removing a source clears Undo. The [design](live-views-design.md#9-delivery-stages) lists the
 differences from the plan and the
@@ -31,10 +39,12 @@ differences from the plan and the
 breaking edits and the wizard are later stages.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 251 Python
-test files ran after the review fixes, 3,417 tests with 73 skipped, three files at a
-time. Other programs kept all processors busy. 23 files had tests that missed a
-time limit or could not start a process in time. All of them pass when run alone
-on a less busy computer. The 19 desktop suites passed before the review fixes,
+test files ran after the fixes of the second review, 3,428 tests with 73 skipped,
+three files at a time. Other programs kept all processors busy. 55 files had
+failures. One was a test helper that did not accept a new argument, which is
+fixed. The others missed a time limit or could not start a process in time. Every
+one of those tests passes when run alone, some only on a second or third try.
+The 19 desktop suites passed before the review fixes,
 which do not change the desktop code. The OpenAPI
 schema checks were skipped because their validators are not installed there.
 

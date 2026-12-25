@@ -24,7 +24,7 @@ Sources appear in the schema list with **(sheet)** after the name. You can join 
 | Column names | Come from the first row, or from the sheet table. An empty name becomes `Column3`. A repeated name gets a number, such as `Total2`. A line break becomes a space. A name longer than 255 characters is cut off. If a formula makes the name, the column is called by the formula's text, such as `="Q"&1`, so type the name instead. |
 | Edits | New values, renamed columns, and inserted or deleted rows and columns show up the next time you run a query. Undo also restores the columns of the source. A column inserted into a full source is left out, and the receipt says so. |
 | New rows | A sheet table grows as you add rows to it. A plain range grows only when you insert rows inside it. |
-| Formulas | Return their results. A query waits up to 30 seconds for them, then fails with `CALCULATION_PENDING`. |
+| Formulas | Return their results. A query waits up to 30 seconds for them, then fails with `CALCULATION_PENDING`. A workbook with very many formulas, such as 150,000, can need longer after an edit. Run the query again then. |
 | Errors | An error such as `#N/A` reads as `NULL`, so `SUM` skips it. After a query, the status line shows how many cells in the columns you used hold an error. The extra column `_errors` counts the errors in each row. Use `SELECT SUM(Total), SUM(_errors) FROM Sales` to see whether a total left something out. |
 | Dates and text | Dates are ISO text such as `2026-11-05`. Text that looks like a number is a number, unless the cell is stored as text. |
 | Row number | `_row` is the current sheet row. It changes when rows move, so don't use it as an ID. |
@@ -33,9 +33,11 @@ Sources appear in the schema list with **(sheet)** after the name. You can join 
 
 If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. The same happens if you delete the row with the column names or every column that the source includes. DataHorizon doesn't take the first row of data as the new column names, because your totals would then miss that row.
 
-Point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. Columns that have the same names stay the same columns, and the ones you left out stay left out.
+Point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. If the source has a defined name, you can also give that name another range under **Data → Name manager…**. This works after you deleted the row with the column names too: the first row of the new range then holds them. Columns that have the same names stay the same columns, and the ones you left out stay left out.
 
-A source on a plain range creates a defined name, normally with the same name as the source. `Q1` and `TRUE` can't be defined names, so there it adds `_`. If you move the source to another range, this name moves too, and formulas that use it follow. If you remove the source, the name stays. You can create the source again under that name for the same range.
+A source on a plain range creates a defined name, normally with the same name as the source. `Q1` and `TRUE` can't be defined names, so there it adds `_`. If you move the source to another range, this name moves too, and formulas and other sources that use it follow. This also works after you rename the source. The name keeps its own name.
+
+A source never changes a name that you made. If your name already has the source's SQL name and refers to another range, moving the source fails with `NAME_DUPLICATE`, and the message says what to do. If you remove a source, the name it created stays and counts as yours from then on. You can create the source again under that name for the same range.
 
 > [!NOTE]
 > A saved query or a [SQL change](#changing-records-with-sql) can't read a source yet. Run the query without saving it, or [create a structured table](@root/guide/relational/structured-tables.html) from the range. The first source upgrades the workbook to native format 18, which earlier DataHorizon versions can't open.

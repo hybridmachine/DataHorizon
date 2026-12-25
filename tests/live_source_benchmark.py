@@ -3,6 +3,9 @@
 
 Structural edits are measured with more and more sources over the same large range, the worst case for their scans.
 
+With --beside it measures edits of names, filters and sheet tables beside a source of three rows, while the workbook has
+that many formulas. Background calculation is off there, so the times are those of the edits alone.
+
 Each row has six literal cells, one formula and one text key. The cells are written straight into a default-format file,
 so the size does not depend on import time. "Outside" is a plain sqlite3 connection. "Managed" is a query job, which
 copies the workbook first. Results are specific to the host; run it on an idle computer.
@@ -23,6 +26,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "service")]
 from datahorizon.engine import EngineError, Workbook  # noqa: E402
+from datahorizon.formula import column_name  # noqa: E402
 from datahorizon.query_jobs import QueryJobs  # noqa: E402
 
 HEADERS = ["Id", "Customer", "Region", "Qty", "Price", "Discount", "Cost", "Total"]
@@ -181,6 +185,62 @@ def measure(rows, formulas, samples):
     return result
 
 
+def measure_beside(formulas, samples):
+    """Return the median seconds of edits without and with a small source, for formulas in different places."""
+    result = {"formulas": formulas}
+    for label, text in (("=ROUND(A1*1.2,2)", "=ROUND(A{0}*1.2,2)"), ("=A1*2", "=A{0}*2")):
+        # Where the formulas start decides what a source must check: only an array above or left of it can fill its cells.
+        for place, sheet, top, left in (("on another sheet", "People", 1, 1), ("right of the source", "Sheet1", 1, 1),
+                                        ("above the source", "Sheet1", formulas + 5, 6)):
+            col = 8 if place == "right of the source" else 3
+            with tempfile.TemporaryDirectory(prefix="datahorizon-live-source-") as temp:
+                path = Path(temp) / "beside.dhwb"
+                with closing(Workbook(path, create=True)) as book:
+                    mutate(book, action="sheet_add", name="People")
+                    ids = dict(book.db.execute("SELECT name,id FROM sheets"))
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,?,?)", (
+                        (ids["Sheet1"], row, at, value) for row in range(1, formulas + 1)
+                        for at, value in ((col - 1, str(row)), (col, text.format(row)))))
+                    db.executemany("INSERT INTO cells(sheet_id,row,col,source) VALUES(?,?,?,?)", (
+                        (ids[sheet], top + row, left, value) for row, value in enumerate(("Total", "1", "2"))))
+                first, last = f"{sheet}!{column_name(left)}{top}", f"{column_name(left)}{top + 2}"
+                times = {}
+                with closing(Workbook(path)) as book:
+                    for step, source in (("without", False), ("with", True)):
+                        if source:
+                            times["create the source"] = timed(book, action="source_save", name="Small", reference=f"{first}:{last}")
+                        for number in range(samples):
+                            tag = f"{step}{number}x"
+                            for edit, request in (
+                                    ("save a name", dict(action="name_save", name=tag, reference=f"{first}:{last}")),
+                                    ("save a sheet table", dict(action="sheet_table_save", sheet="People", name=tag + "t", r1=20 + 9 * number,
+                                                                c1=20 + source, r2=22 + 9 * number, c2=20 + source)),
+                                    ("undo it", dict(action="undo")),
+                                    ("set a filter", dict(action="auto_filter_set", sheet="People", r1=90, c1=1, r2=92 + number, c2=2)),
+                                    ("edit one cell", dict(action="edit", sheet=sheet, cells=[
+                                        dict(row=top + 1, col=left, source=str(number), kind="auto")]))):
+                                times.setdefault(edit, {}).setdefault(step, []).append(timed(book, **request))
+                result.setdefault(label, {})[place] = {
+                    edit: value if not isinstance(value, dict) else {step: middle(taken) for step, taken in value.items()}
+                    for edit, value in times.items()}
+    return result
+
+
+def timed(book, **request):
+    """Return the seconds that an edit took, or its error code."""
+    started = time.perf_counter()
+    try:
+        mutate(book, **request)
+    except EngineError as error:
+        return error.body["code"]
+    return time.perf_counter() - started
+
+
+def middle(times):
+    return next((value for value in times if isinstance(value, str)), None) or statistics.median(times)
+
+
 def rounded(value):
     if isinstance(value, dict):
         return {key: rounded(item) for key, item in value.items()}
@@ -190,12 +250,17 @@ def rounded(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, nargs="+", default=[10_000, 100_000])
+    parser.add_argument("--beside", type=int, nargs="+", help="Measure edits beside a small source with this many formulas instead")
     parser.add_argument("--samples", type=int, default=3)
     parser.add_argument("--literals", action="store_true", help="Use a literal instead of a formula in the Total column")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     report = {"host": {"system": platform.platform(), "python": platform.python_version(), "sqlite": sqlite3.sqlite_version},
-              "samples": args.samples, "runs": [rounded(measure(rows, not args.literals, args.samples)) for rows in args.rows]}
+              "samples": args.samples}
+    if args.beside:
+        report["beside a small source"] = [rounded(measure_beside(count, args.samples)) for count in args.beside]
+    else:
+        report["runs"] = [rounded(measure(rows, not args.literals, args.samples)) for rows in args.rows]
     text = json.dumps(report, indent=2) + "\n"
     if args.output:
         args.output.write_text(text, encoding="utf-8", newline="\n")

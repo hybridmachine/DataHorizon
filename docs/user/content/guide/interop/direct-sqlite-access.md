@@ -73,7 +73,7 @@ DataHorizon stores formula results in the file after it calculates them. Until t
 
 | Message contains | What to do |
 | --- | --- |
-| `DataHorizon is recalculating Sales; retry` | Wait a moment and retry. If the workbook was closed before it finished, open it in DataHorizon first. |
+| `DataHorizon is recalculating Sales; retry` | Wait a moment and retry. This can take minutes if the workbook has very many formulas. If the workbook was closed before it finished, open it in DataHorizon first. |
 | `includes cells filled by the formula in …` | An array formula outside the source fills some of its cells. Only DataHorizon can show these. Use a query in DataHorizon. |
 | `whose result is not stored in the file` | The source has a formula such as `NOW()` that changes all the time. Leave that column out, or query in DataHorizon. |
 | `needs formula results that are not stored in the file` | The workbook has more than 140,000 formulas, and DataHorizon stores no more results than that. Use fewer formulas, or query in DataHorizon. |
