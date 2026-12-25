@@ -578,6 +578,43 @@ class HistoryTests(ViewCase):
         self.assertEqual((self.book.undo, self.book.redo), ([], []))
         self.refuses("NO_HISTORY", action="undo")
 
+    def test_undo_of_a_structural_edit_does_not_check_validation_again(self):
+        """A rule can come after the values that it does not allow. They must not get lost with a row, a column or a sheet."""
+        self.edit([["500"]], 3, 3)
+        mutate(self.book, action="sheet_add", name="Other")
+        mutate(self.book, action="validation_set", sheet="Sheet1", ranges=[[2, 3, 4, 3]], type="whole", operator="between", formula1="1", formula2="99")
+        view = self.stored("ByRegion")["id"]
+        edit = dict(view=view, action="edit", sql="SELECT Code AS Region, 1 AS Total FROM Sales")
+
+        def everything():
+            return [self.outside(f"SELECT * FROM {name} ORDER BY 1,2,3") for name in ("sheets", "cells", "dh_objects", "dh_relational")]
+        for request, fix in ((dict(action="rows_delete", start=3), None), (dict(action="columns_insert", start=1), None),
+                             (dict(action="columns_delete", start=2, count=3), edit), (dict(action="sheet_delete"), dict(view=view, action="delete"))):
+            with self.subTest(action=request["action"]):
+                before = everything()
+                if fix:
+                    self.answer([fix], sheet="Sheet1", **request)
+                else:
+                    mutate(self.book, sheet="Sheet1", **request)
+                after = everything()
+                for action, state in (("undo", before), ("redo", after), ("undo", before)):
+                    mutate(self.book, action=action)
+                    self.assertEqual(everything(), state)
+        self.settled()
+        self.assertEqual(self.outside("SELECT max(Qty) FROM Sales"), [(500,)])
+        # What a handler writes meanwhile is checked. This one writes text into H1.
+        mutate(self.book, action="validation_set", sheet="Sheet1", ranges=[[1, 8, 1, 8]], type="whole", operator="between", formula1="1", formula2="99")
+        mutate(self.book, action="rows_insert", start=1)
+        self.book.handler = HOOK
+        self.refuses("VALIDATION_FAILED", action="undo")
+        self.book.handler = None
+        mutate(self.book, action="undo")
+
+    def test_the_summary_says_what_a_new_name_replaces(self):
+        with mock.patch.object(saved_views, "MAX_EXPANDED", len(self.stored("ByRegion")["sql"])):
+            review = self.review(action="source_save", source="Sales", name="SalesOfThisYear")
+        self.assertEqual(review["summary"], "Sales becomes SalesOfThisYear. This affects 1 view")
+
     def test_a_structural_edit_beside_every_source_still_clears_undo(self):
         mutate(self.book, action="sheet_add", name="Other")
         self.edit([["1"]], 9, 9)

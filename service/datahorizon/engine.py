@@ -4543,9 +4543,11 @@ class Workbook(CellReader):
                     finish_repair(self)
                     repaired_issues=relational.validate_data(self.db,relational.tables(self.db),self.deadline,repair=True)
                 records.finish(self,request,record_context)
+                # Undo of an edit of rows, columns or sheets returns cells that the user never typed again, so a rule that came
+                # after them must not keep it from doing so. What a handler writes is checked like after any other edit.
                 val_warnings, val_warning_count = validations.enforce_changes(
                     self,
-                    action=kind,
+                    action=None if restoring else kind,
                     exempt_coords=self._validation_exempt_coords,
                     hook_coords=self._hook_edited_coords,
                 )
