@@ -32,7 +32,18 @@ The [design](live-views-design.md#9-delivery-stages) lists the differences from 
 the [interface for clients](live-views-design.md#56-interface-for-clients) and the
 [measurements](live-views-design.md#8-measurements).
 
-**Verification**, on Windows 11 with Python 3.14.10. @@VERIFY@@
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All Python test files
+ran, 3,479 tests with 76 skipped, three processes at a time. For part of the run,
+starting a program took seconds. 107 tests failed. Run one by one, 103 of them pass
+at once. Two more pass on a later try: one with a time limit of 10 s, and one that
+fails as often in the version before this change. One had found that the list of
+documented operations lacked the new ones, which is fixed. One needs a real checkout
+and passes there.
+The desktop suites, built before this change, ran against the new service. 18 of 19
+pass. The other reached its limit of 20 minutes without a failure, and its last test
+passes alone. The OpenAPI schema checks were skipped because their validators are not
+installed there. The SQLite 3.31.1 used for the comparison has no JSON functions, so
+views that use them were not compared.
 
 ## December 23, 2026 sheet sources for SQL
 
