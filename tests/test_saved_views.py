@@ -629,6 +629,36 @@ class HistoryTests(ViewCase):
         self.book.handler = None
         mutate(self.book, action="undo")
 
+    def test_undo_goes_on_after_a_handler_changed_what_undo_put_back(self):
+        """The handler writes into H1: the header of a source, and a cell with formatted text that the edit moved."""
+        self.edit([["Kind", "Mark"], ["x", "1"], ["y", "2"]], 1, 7)
+        self.source("Marks", "Sheet1!G1:H3")
+        self.view("Seen", "SELECT Mark, Kind FROM Marks")
+        mutate(self.book, action="rich_text_set", sheet="Sheet1", row=1, col=8, runs=[dict(start=0, end=2, style=dict(bold=True))])
+
+        def everything():
+            return [self.outside(f"SELECT * FROM {name} ORDER BY 1,2,3") for name in ("sheets", "cells", "dh_objects", "dh_relational",
+                                                                                      "dh_cell_attachments")]
+        for request in (dict(action="rows_delete", start=3), dict(action="columns_insert", start=1)):
+            with self.subTest(action=request["action"]):
+                before = everything()
+                mutate(self.book, sheet="Sheet1", **request)
+                after = everything()
+                self.book.handler = HOOK
+                receipt = mutate(self.book, action="undo")
+                self.book.handler = None
+                self.assertEqual(receipt["view_notice"], "Renamed Mark to after:undo. 1 view updated.")
+                self.assertEqual(self.outside("SELECT * FROM pragma_table_info('Seen')")[0][1], "Mark")
+                changed = everything()
+                self.assertNotEqual(changed, before)
+                for action, state in (("redo", after), ("undo", changed), ("redo", after), ("undo", changed)):
+                    receipt = mutate(self.book, action=action)
+                    self.assertNotIn("source_notices", receipt)  # No other program changed anything.
+                    self.assertEqual(everything(), state)
+                self.edit([["Mark"]], 1, 8)
+                mutate(self.book, action="rich_text_set", sheet="Sheet1", row=1, col=8, runs=[dict(start=0, end=2, style=dict(bold=True))])
+        self.reopen()
+
     def test_the_summary_says_what_a_new_name_replaces(self):
         with mock.patch.object(saved_views, "MAX_EXPANDED", len(self.stored("ByRegion")["sql"])):
             review = self.review(action="source_save", source="Sales", name="SalesOfThisYear")

@@ -4627,6 +4627,9 @@ class Workbook(CellReader):
                                 self.store.delete_formula(key)
                 from . import live_sources
                 live_report = live_sources.finalize(self, restored=kind in ("undo", "redo"))
+                if restoring:
+                    from . import structure_history
+                    structure_history.merge(self)
                 for field in ("source_notices", "view_warnings"):
                     notes = [*(outside_notices if field == "source_notices" else ()), *reference_report.get(field, ()), *live_report.get(field, ())]
                     if notes:

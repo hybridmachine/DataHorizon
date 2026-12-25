@@ -18,6 +18,7 @@ KEYS = {
     "dh_relational": ("kind", "id"),
     "dh_cell_attachments": ("sheet_id", "row", "col", "kind"),
 }
+RECORDS = {"dh_object": "dh_objects", "dh_relational": "dh_relational", "dh_attachment": "dh_cell_attachments"}
 LABELS = {"rows_insert": "Insert rows", "rows_delete": "Delete rows", "columns_insert": "Insert columns",
           "columns_delete": "Delete columns", "sheet_rename": "Rename sheet", "sheet_delete": "Delete sheet",
           "name_save": "Change name", "name_delete": "Delete name"}
@@ -100,6 +101,22 @@ def restore_rows(book, rows):
     book._tx_fixed_arrays = book._fixed_arrays = None
     book._hidden_rows_cache = {}
     book._hidden_rows_changed = book._catalog_changed = True
+
+
+def merge(book):
+    """Leave one record for each row that Undo or Redo of such an edit put back.
+
+    A handler can change a row again in the same operation, for example when it writes into a header. ``changes`` then has a
+    second record of that row, and the next Undo could apply neither of them.
+    """
+    for key in [key for key in book.changes if key[0] in RECORDS]:
+        table = RECORDS[key[0]]
+        whole = ("row", table, *key[1:])
+        if whole in book.changes:
+            del book.changes[key]
+            where = " AND ".join(f"{quote(column)}=?" for column in KEYS[table])
+            found = book.db.execute(f"SELECT {','.join(map(quote, _columns(book.db, table)))} FROM main.{table} WHERE {where}", key[1:]).fetchone()
+            book.changes[whole] = [book.changes[whole][0], list(found) if found is not None else None]
 
 
 def _restore(book, rows):
