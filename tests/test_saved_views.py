@@ -380,7 +380,7 @@ class OutsideChangeTests(ViewCase):
         header = f"UPDATE cells SET source='{{}}' WHERE sheet_id='{sheet}' AND row=1 AND col=2"
         self.direct(header.format(""))
         for _ in range(2):
-            self.assertIn("View ByRegion needs attention: groups by Region and shows Region", self.attention("ByRegion"))
+            self.assertIn("View ByRegion needs attention: Region is no longer there. The view groups by Region and shows Region", self.attention("ByRegion"))
             self.assertIsNone(self.attention("Codes"))
             self.reopen()
         receipt = self.edit([["1"]], 9, 9)
@@ -478,7 +478,7 @@ class OutsideChangeTests(ViewCase):
         self.settled()
         self.direct("UPDATE cells SET source='' WHERE row=1 AND col=2")
         self.edit([["1"]], 9, 9)
-        with self.assertRaisesRegex(sqlite3.Error, "View Quoted needs attention: shows Region"):
+        with self.assertRaisesRegex(sqlite3.Error, "View Quoted needs attention: Region is no longer there. The view shows Region"):
             self.outside("SELECT * FROM Quoted")
 
 

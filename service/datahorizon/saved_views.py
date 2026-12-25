@@ -511,7 +511,10 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
             raise
         shown = _problem(item, before, uses, touched, old, shapes, error)
         if outside:
-            broken, item = _broken(before, shown["problem"][0].lower() + shown["problem"][1:])
+            why, lost = shown["problem"][0].lower() + shown["problem"][1:], shown["lost_columns"]
+            if lost:  # What the view does with a column does not say that the column is missing.
+                why = f"{', '.join(lost)} {'is' if len(lost) == 1 else 'are'} no longer there. The view {why}"
+            broken, item = _broken(before, why)
             return item, broken
         return shown, before
 
