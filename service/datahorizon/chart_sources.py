@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Read the cells of a chart's table-column and saved-query sources."""
+"""Read the cells of a chart's table-column, saved-query and view sources."""
 import time
 
-from . import query_views, relational
+from . import query_views, relational, saved_views
 from .chart_render import LIMIT_PIE_POINTS, LIMIT_POINTS, format_tick
 from .engine import EngineError, sql_deadline
 
@@ -95,6 +95,17 @@ def _limit_error(kind, name, limit):
                        f"the limit for a {'pie' if pie else 'series'} is {limit:,}")
 
 
+def find_view(book, source):
+    """Return the view that a view source names; raise SOURCE_BROKEN when it, or the column, is gone."""
+    from .charts import view_column
+    item = next((found for found in saved_views.views(book.db) if found["id"] == source["view_id"]), None)
+    if item is None:
+        raise _broken("A chart source names a view that no longer exists")
+    if view_column(item, source["column"]) is None:
+        raise _broken(f"View {item['name']} has no column named {source['column']}")
+    return item
+
+
 def find_query(book, source):
     """Return the saved query a query source names; raise SOURCE_BROKEN when it is gone."""
     if source["query_id"] is None:
@@ -105,26 +116,26 @@ def find_query(book, source):
     return item
 
 
-def run_query(run, item):
-    """Run a saved query through ``run``; return its result, or ``None`` when it holds more rows than any series may.
+def run_query(run, item, view=False):
+    """Run a saved query, or read a view, through ``run``; return its result, or ``None`` when it holds more rows than any series may.
 
     ``run`` is asked for at most QUERY_ROWS rows. Its row refusal is told from its other QUERY_LIMIT
     refusals (memory, labels, values) by that refusal's exact message. Every other refusal keeps its
-    code, status and details and names the saved query, except STALE_STATE and CANCELLED, which are
+    code, status and details and names the saved query or view, except STALE_STATE and CANCELLED, which are
     about the chart job rather than the query.
     """
     try:
-        result = run(item["id"])
+        result = run(item["id"], view=True) if view else run(item["id"])
     except EngineError as error:
         code = error.body["code"]
         if code == "QUERY_LIMIT" and error.body["message"] == f"Query exceeds {QUERY_ROWS:,} rows":
             return None
-        if code in ("STALE_STATE", "CANCELLED"):
+        if code in ("STALE_STATE", "CANCELLED", "VIEW_BROKEN"):
             raise
         if code == "TIMEOUT":
             error = EngineError("CALCULATION_FAILED", "The chart's sources could not be calculated in time", 409)
         details = {key: value for key, value in error.body.items() if key not in ("code", "message")}
-        raise EngineError(error.body["code"], f"Saved query {item['name']}: {error.body['message']}",
+        raise EngineError(error.body["code"], f"{'View' if view else 'Saved query'} {item['name']}: {error.body['message']}",
                           error.status, **details) from error
     return result
 
@@ -153,10 +164,10 @@ def keep_columns(result, wanted, spend):
     return {"columns": [result["columns"][index] for index in indexes], "rows": rows}
 
 
-def read_query(item, result, column, limit):
+def read_query(item, result, column, limit, kind="Saved query"):
     """Return one cell per result row of the named column; refuse a result over ``limit`` rows or a column that is not one."""
     if result is None or len(result["rows"]) > limit:
-        raise _limit_error("Saved query", item["name"], limit)
+        raise _limit_error(kind, item["name"], limit)
     check_column(item, result["columns"], column)
     return query_cells(result, column)
 

@@ -12,7 +12,7 @@ from .jobs import PreparationJobs
 from .temporal import utc_clock
 
 JOB_SECONDS = 30
-# A saved-query run's own budget; it is also bounded by the job's deadline.
+# The own budget of a saved query or a view; it is also bounded by the job's deadline.
 QUERY_SECONDS = 20
 KINDS = ("resolve", "render")
 FIELDS = {"job_id", "expected_state", "chart_id", "kind", "width", "height"}
@@ -73,12 +73,12 @@ class ChartJobs:
                 return rects
 
             def compute(payload, checkpoint):
-                def run_query(query_id):
+                def run_query(query_id, view=False):
                     # Runs on the live workbook, which must still be at the state the job started at,
                     # and stops at the job's own deadline.
                     return queries.run_once(
                         query_id, state=state, cancel_event=checkpoint.cancel_event, seconds=QUERY_SECONDS,
-                        max_rows=chart_sources.QUERY_ROWS, deadline=checkpoint.deadline)
+                        max_rows=chart_sources.QUERY_ROWS, deadline=checkpoint.deadline, view=view)
 
                 checkpoint(0, "Waiting for calculation")
                 with wait_before_readonly_snapshot(

@@ -22,7 +22,7 @@ def install(schemas, actions):
     size = {"type": "object", "additionalProperties": False, "required": ["width", "height"],
             "properties": {"width": {"type": "integer", "minimum": 64, "maximum": 4096}, "height": {"type": "integer", "minimum": 48, "maximum": 4096}},
             "description": "Pixel size; defaults to 480 by 300"}
-    spec = {"type": "object", "description": "Chart specification in input form: sources are ChartSource objects, a range, a table column or a saved query result column"}
+    spec = {"type": "object", "description": "Chart specification in input form: sources are ChartSource objects, a range, a table column, a saved query result column or a column of a view"}
     placement = {"name": name, "anchor": anchor, "offset": offset, "size": size}
     actions["chart_create"] = (["spec"], {"sheet": sheet, **placement, "spec": spec},
                                {"sheet": "Sheet1", "spec": EXAMPLE_SPEC})
@@ -50,7 +50,7 @@ def install(schemas, actions):
                            "description": "Charts this row or column edit pushed past a size limit (sorted chart IDs)"},
         broken_charts={"type": "array", "items": {"type": "string"},
                        "description": "Charts with a source this operation broke (chart IDs): a sheet delete, row or column delete, "
-                                      "table drop, column removal in a schema change or saved query delete. Present only when it breaks one"})
+                                      "table drop, column removal in a schema change, saved query delete, or a view that was deleted or lost the column. Present only when it breaks one"})
 
 
 def _ref(name):
@@ -83,17 +83,24 @@ def _install_specification(schemas):
                             "query": {"type": "string", "minLength": 1, "description": "Saved query name or stable query ID"},
                             "column": {"type": "string", "minLength": 1, "description": "Name of a column of the query result"}},
              "description": "One column of a saved query's result, run afresh for every resolve or render",
-             "example": {"kind": "query", "query": "Totals", "column": "Total"}}],
+             "example": {"kind": "query", "query": "Totals", "column": "Total"}},
+            {"type": "object", "additionalProperties": False, "required": ["kind", "view", "column"],
+             "properties": {"kind": {"type": "string", "enum": ["view"]},
+                            "view": {"type": "string", "minLength": 1, "description": "View name or stable view ID"},
+                            "column": {"type": "string", "minLength": 1, "description": "Column name of the view"}},
+             "description": "One column of a saved view, read afresh for every resolve or render, in the order of the view",
+             "example": {"kind": "view", "view": "SalesByRegion", "column": "Total"}}],
         "description": "A source in input form, by kind. Values, categories and x sources are one row or one column; a name source is one "
-                       "cell and so only a range. A table or saved query is held by identity once stored, so renaming it needs no chart "
-                       "maintenance; a query result column is held by its name",
+                       "cell and so only a range. A table, saved query or view is held by identity once stored, so renaming it needs no chart "
+                       "maintenance; a query result column is held by its name. A column of a view is too, and the chart follows a new name when the SQL "
+                       "of the view otherwise stays the same",
         "example": {"kind": "range", "sheet": "Sheet1", "ref": "A2:A13"}}
     nullable_text = {"type": "string", "nullable": True}
     series = {"type": "object", "additionalProperties": False, "required": ["name", "values"], "properties": {
         "name": {"oneOf": [
             {"type": "object", "additionalProperties": False, "required": ["text"], "properties": {"text": {"type": "string"}}},
             {"type": "object", "additionalProperties": False, "required": ["source"], "properties": {"source": _ref("ChartRangeSource")},
-             "description": "One cell of a range; a table or saved query is not a name source"}]},
+             "description": "One cell of a range; a table, saved query or view is not a name source"}]},
         "values": _part("Numeric values"),
         "x": {**_part("Numeric x values; required for scatter charts and refused otherwise"), "nullable": True}}}
     schemas["ChartSpec"] = {
@@ -129,7 +136,7 @@ def _install_catalog(schemas, sheet, chart_id, name, anchor, offset, size):
             "spec_version": {"type": "integer", "minimum": 1},
             "spec": {"type": "object", "description": "Stored specification: every key present, and each source as one of "
                      "{kind: range, sheet_id, row1, col1, row2, col2, broken, ref}, {kind: table, table_id, column_id, broken, table, column} or "
-                     "{kind: query, query_id, column, broken, query}; a broken range has null coordinates and ref, ref is A1 text without a sheet, "
+                     "{kind: query, query_id, column, broken, query} or {kind: view, view_id, column, broken, view}; a broken range has null coordinates and ref, ref is A1 text without a sheet, "
                      "and table, column and query are current names, null when broken"},
             "issue": {"type": "string", "nullable": True, "enum": ["INVALID_SPEC", "UNSUPPORTED_SPEC_VERSION", None],
                       "description": "Why the stored specification cannot be read; null for a readable chart"},
@@ -149,13 +156,15 @@ def _install_jobs(schemas, sheet, chart_id):
                        "r1": {**cell, "maximum": MAX_ROWS}, "c1": {**cell, "maximum": MAX_COLS},
                        "r2": {**cell, "maximum": MAX_ROWS}, "c2": {**cell, "maximum": MAX_COLS},
                        "table": {"type": "string", "minLength": 1, "description": "Table name or ID; not with sheet, r1, c1, r2 or c2"},
+                       "job_id": {"type": "string", "description": "A completed read of a view: /queries/jobs with view. Not with a table or rectangle"},
                        "type": {"type": "string", "enum": list(TYPES), "default": "column"}},
         "description": "Either a rectangle of at most 10,000 cells (sheet, r1, c1, r2, c2: a text first row is a header and a text first "
                        "column holds categories) or a table (integer and number columns are series in schema order; the first column that is "
-                       "neither numeric nor boolean holds the categories; the suggestion names the table and columns by ID and reads no rows)",
+                       "neither numeric nor boolean holds the categories; the suggestion names the table and columns by ID and reads no rows) or the "
+                       "rows of a view (a column with only numbers in the first 1,000 rows is a series)",
         "example": {"expected_state": "copy-from-workbook-info", "sheet": "Sheet1", "r1": 1, "c1": 1, "r2": 13, "c2": 3},
         "x-examples": {"rectangle": {"expected_state": "copy-from-workbook-info", "sheet": "Sheet1", "r1": 1, "c1": 1, "r2": 13, "c2": 3},
-                       "table": table_form}}
+                       "table": table_form, "view": {"job_id": "open-view", "type": "column"}}}
     schemas["ChartSuggestion"] = {"type": "object", "required": ["spec"], "properties": {"spec": _ref("ChartSpec")}}
     width = {"type": "integer", "minimum": 64, "maximum": 4096}
     height = {"type": "integer", "minimum": 48, "maximum": 4096}

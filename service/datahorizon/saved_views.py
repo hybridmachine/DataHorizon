@@ -690,10 +690,15 @@ def _listed(names):
 # --- Reviews: what an edit needs before it can commit ---------------------------------------------------------------
 
 class Review:
-    """An edit that waits for fixes. It holds everything needed to check them without the workbook."""
+    """An edit that waits for fixes. It holds everything needed to check them without the workbook.
 
-    def __init__(self, old, new, definitions, edited, crowded):
+    ``charts`` lists the charts that read each view (``charts.view_use``). They never ask for a fix. The review says which
+    ones would lose what they show.
+    """
+
+    def __init__(self, old, new, definitions, edited, crowded, charts=None):
         self.old, self.new, self.definitions, self.edited, self.crowded = old, new, definitions, edited, crowded
+        self.charts = charts or {}
         self.digest = hashlib.sha256(encoded([
             [entry for key, entry in sorted(old.items()) if entry != new.get(key)],
             [entry for key, entry in sorted(new.items()) if entry != old.get(key)],
@@ -703,13 +708,34 @@ class Review:
         return resolve(self.old, self.new, self.definitions, check, edited=self.edited,
                        fixes={key: fix for key, fix in fixes.items() if key in self.definitions})
 
-    def describe(self, outcome, fixes):
+    def chart_effects(self, outcome, check):
+        """Return ``{view: (new names of its columns, charts that lose a column)}`` for the views that charts read.
+
+        A column of a view is renamed when the new SQL runs the same program and only the result names differ. Then the
+        charts follow it. Otherwise nobody can say which column is which, and a chart whose column is gone shows nothing.
+        """
+        found = {}
+        for key, charts in self.charts.items() if outcome is not None else ():
+            before, after = self.definitions.get(key), outcome.definitions.get(key)
+            if before is None or before["columns"] == (after or before)["columns"] and after is not None:
+                continue
+            names = {view_sql.fold(column["name"]) for column in before["columns"]}
+            present = {view_sql.fold(column["name"]) for column in after["columns"]} if after is not None else set()
+            renamed = _new_names(before, after, self.new, outcome.definitions, check) if after is not None else {}
+            lost = [dict(chart, columns=[column["name"] for column in before["columns"] if view_sql.fold(column["name"]) in gone])
+                    for chart in charts if (gone := (set(chart["columns"]) & names) - present - renamed.keys())]
+            found[key] = renamed, lost
+        return found
+
+    def describe(self, outcome, fixes, effects=None):
         """Return the review as the interfaces show it."""
         sources = [dict(entry, status="fixed" if entry["source"] in fixes else "needs_fix", fixes=["leave_out"]) for entry in self.crowded]
         changes = [change.summary() for key, entry in self.old.items() if (change := Change(entry, self.new.get(key)))]
         items, size = [], 0
         for item in outcome.items:
             size += len(item.get("sql") or "")
+            if lost := (effects or {}).get(item["view"], ((), ()))[1]:
+                item = dict(item, charts=lost)
             items.append(dict(item, sql=None) if "sql" in item and size > 1024 * 1024 else item)  # Read the view for its SQL.
         return dict(digest=self.digest, complete=not outcome.open and all(entry["status"] == "fixed" for entry in sources),
                     summary=self.summary(changes, len(outcome.items)), changes=changes, sources=sources, views=items)
@@ -729,6 +755,27 @@ class Review:
                 said.append(f"{change['name']} becomes {change['new_name']}")
         said = said or ["The change"]
         return f"{'; '.join(said)}" + (f". This affects {count} view{'s' if count != 1 else ''}" if count else "")
+
+
+def _new_names(before, after, relations, views, check):
+    """Return ``{folded old name: new name}`` for the result columns that a view got under another name, or nothing.
+
+    Only a name that no other column of the view had counts as new, like the header of a sheet column."""
+    names, now = [[view_sql.fold(column["name"]) for column in view["columns"]] for view in (before, after)]
+    pairs = {old: after["columns"][place]["name"] for place, old in enumerate(names)
+             if len(names) == len(now) and names[place] != now[place] and old not in now and now[place] not in names}
+    if not pairs or before["problem"] is not None or after["problem"] is not None or before["dependencies"] != after["dependencies"]:
+        return {}
+    entry = {**relations, **{key: view_entry(view) for key, view in views.items()}}
+    try:
+        with closing(Shape(check)) as shape:
+            for used in before["dependencies"]:
+                shape.table(entry[used["relation"]]["name"], [(column["name"], column.get("type")) for column in entry[used["relation"]]["columns"]])
+            return pairs if shape.compile(before["sql"])[0] == shape.compile(after["sql"])[0] else {}
+    except EngineError as error:
+        if error.body["code"] in ("TIMEOUT", "CANCELLED"):
+            raise
+        return {}  # What the view reads got another name in the same edit.
 
 
 def parse_fixes(names, request):
@@ -777,10 +824,11 @@ def _reviewed(book, request, check):
 def check_fixes(book, request):
     """Say what the chosen fixes would do, without changing anything. This needs no lock."""
     require(set(request) <= {"digest", "fixes"}, "INVALID_ARGUMENT", "A review check has a digest and fixes")
-    found = _reviewed(book, request, deadline_check(time.monotonic() + 2 * COMPILE_SECONDS))
+    check = deadline_check(time.monotonic() + 2 * COMPILE_SECONDS)
+    found = _reviewed(book, request, check)
     require(found is not None, "STALE_REVIEW", "This review is no longer known. Submit the edit again for a new one", 409)
     review, fixes, outcome = found
-    return review.describe(outcome, fixes)
+    return review.describe(outcome, fixes, review.chart_effects(outcome, check))
 
 
 # --- The commit -----------------------------------------------------------------------------------------------------
@@ -801,15 +849,18 @@ def apply_shapes(book, old, new, current, started, crowded, restored):
     if not crowded and not edited and (not before or old == new):
         return {}, list(current.values())
     require(old == new or not any(edited.values()), "HOOK_CHANGED_SCHEMA_SOURCE", "A required hook changed what the view reads. Save it again", 409)
-    review = Review(old, new, before, edited, crowded)
+    from .charts import rename_view_columns, view_use
+    review = Review(old, new, before, edited, crowded, view_use(book))
+    check = deadline_check(book.deadline, book.cancel_event)
     work = book.view_work or {}
     chosen = work.get("fixes")
     if chosen is not None and chosen[0].digest == review.digest:
         _, fixes, outcome = chosen
         work["asked"] = False  # Answered.
     else:
-        fixes, outcome = {}, review.resolve({}, deadline_check(book.deadline, book.cancel_event))
-    described = review.describe(outcome, fixes)
+        fixes, outcome = {}, review.resolve({}, check)
+    effects = review.chart_effects(outcome, check)
+    described = review.describe(outcome, fixes, effects)
     if not described["complete"]:
         remember(book, review)
         count = len(outcome.open) + sum(entry["status"] != "fixed" for entry in described["sources"])
@@ -818,6 +869,10 @@ def apply_shapes(book, old, new, current, started, crowded, restored):
     changed = [key for key in current.keys() | outcome.definitions.keys() if outcome.definitions.get(key) != current.get(key)]
     for key in changed:
         live_sources.store(book, outcome.definitions.get(key), KIND, key, last=key == changed[-1])
+    for key, (renamed, _) in effects.items():
+        if renamed:
+            rename_view_columns(book, key, renamed)
+    lost = {chart["id"]: chart["name"] for _, charts in effects.values() for chart in charts}
     names = {}
     for item in outcome.items:
         names.setdefault(item["status"], []).append(item["name"])
@@ -829,6 +884,10 @@ def apply_shapes(book, old, new, current, started, crowded, restored):
         said += [f"{len(found)} view{'s' if len(found) != 1 else ''} {'can be read again' if status == 'healed' else status}"
                  for status, found in names.items()]
         notes["view_notice"] = ". ".join(said) + "."
+    if lost:
+        notes["broken_charts"] = sorted(lost)
+        said = f"{len(lost)} chart{'s' if len(lost) != 1 else ''} lost what {'they show' if len(lost) != 1 else 'it shows'}: {_listed(sorted(lost.values()))}."
+        notes["view_notice"] = " ".join(filter(None, (notes.get("view_notice"), said)))
     if outcome.warnings:
         notes["view_warnings"] = outcome.warnings
     return notes, list(outcome.definitions.values())
@@ -988,6 +1047,7 @@ def _snapshot(book, expected):
     with book.lock:
         book.refresh(deadline=time.monotonic() + COMPILE_SECONDS, settle=False)
         require(expected == book.state(), "STALE_STATE", "Workbook changed. Refresh and review the edit before retrying", 409)
+        from .charts import view_use
         from .query_views import queries
         sources, saved = definitions(book)
         found = issues(book)
@@ -997,7 +1057,7 @@ def _snapshot(book, expected):
             entry["problem"] = found.get(entry["id"], entry["problem"])
         schema = [sql for (sql,) in book.db.execute(
             "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")]
-        return dict(catalog=catalog, views=saved, tables=tables, sources=sources, queries=queries(book.db), schema=schema)
+        return dict(catalog=catalog, views=saved, tables=tables, sources=sources, queries=queries(book.db), schema=schema, charts=view_use(book))
 
 
 def _build(snapshot, request, check):
@@ -1115,13 +1175,10 @@ def mutate(book, request):
     if warnings:
         result["view_warnings"] = warnings
     if query is not None:
-        from .charts import reads_query
-        charts = reads_query(book, query["id"])
-        if charts:
-            result["query_kept"] = f"The saved query {query['name']} stays, because {len(charts)} chart{'s' if len(charts) > 1 else ''} read it"
-        else:
-            book.db.execute("DELETE FROM main.dh_relational WHERE kind='query' AND id=?", (query["id"],))
-            result["query_converted"] = query["id"]
+        from .charts import query_to_view
+        charts = query_to_view(book, query["id"], view["id"])
+        book.db.execute("DELETE FROM main.dh_relational WHERE kind='query' AND id=?", (query["id"],))
+        result.update(query_converted=query["id"], **(dict(charts_converted=charts) if charts else {}))
     structure_hook(book, request, "after", catalog)
     return result
 
@@ -1134,13 +1191,14 @@ def preview(book, request):
     view, warnings, _ = _build(snapshot, request, check)
     shapes = entries(snapshot["tables"], snapshot["sources"])
     outcome = resolve(shapes, shapes, snapshot["views"], check, edited={view["id"]: view})
-    review = Review(shapes, shapes, snapshot["views"], {view["id"]: view}, [])
+    review = Review(shapes, shapes, snapshot["views"], {view["id"]: view}, [], snapshot["charts"])
+    effects = review.chart_effects(outcome, check)
     if outcome.open:
         with book.lock:
             remember(book, review)
     return dict(state=request["expected_state"], view=view["id"] if "view" in request else None, name=view["name"], sql=view["sql"],
                 columns=[column["name"] for column in view["columns"]], reads=_reads(view, snapshot["catalog"]), warnings=warnings,
-                review=review.describe(outcome, {}) if outcome.items else None)
+                review=review.describe(outcome, {}, effects) if outcome.items else None, charts=effects.get(view["id"], ({}, []))[1])
 
 
 def _reads(view, catalog):
@@ -1191,8 +1249,11 @@ def summaries(book):
     saved, attention, reasons = _states(book)
     if not saved:
         return []
+    from .charts import view_use
+    charts = view_use(book)
     catalog = [*entries(_tables(book), live_sources.sources(book.db)).values(), *map(view_entry, saved.values())]
     return [dict(id=key, name=view["name"], columns=[column["name"] for column in view["columns"]],
+                 charts=[{field: chart[field] for field in ("id", "name", "sheet")} for chart in charts.get(key, ())],
                  reads=[dict(id=entry["id"], name=entry["name"], kind=entry["kind"]) for entry in _reads(view, catalog)],
                  external_ready=key not in attention and reasons[key] is None, external_reason=attention.get(key) or reasons[key],
                  attention=attention.get(key), altered=view["name"] in book.altered_views)

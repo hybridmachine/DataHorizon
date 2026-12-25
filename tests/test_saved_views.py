@@ -244,8 +244,8 @@ class DefinitionTests(ViewCase):
             type="column", categories=dict(source=dict(source, column="Code")),
             series=[dict(name=dict(text="Amount"), values=dict(source=dict(source, column="Amount")))]))
         result = mutate(self.book, action="view_save", name="Charted", query=charted)
-        self.assertIn("1 chart read", result["query_kept"])
-        self.assertEqual({item["name"] for item in self.book.info()["queries"]}, {"Charted", "New", "Typed"})
+        self.assertEqual((result["query_converted"], len(result["charts_converted"])), (charted, 1))
+        self.assertEqual({item["name"] for item in self.book.info()["queries"]}, {"New", "Typed"})
 
     # --- Compiling and the lock ---
 

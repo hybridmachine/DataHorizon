@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Read a stored chart's sources through the engine, and suggest a chart from a range or a table.
+"""Read a stored chart's sources through the engine, and suggest a chart from a range, a table or a view.
 
 ``resolve`` turns a stored chart payload into the plain values
 ``chart_render.render`` draws.  ``suggest`` proposes an input-form
-specification for a selected rectangle or a table.  Neither writes anything.
+specification for a selected rectangle, a table or a view.  Neither writes anything.
 """
 import math
 
@@ -18,7 +18,7 @@ SLICE_CELLS = 1_000
 
 
 def _check_sources(book, sources):
-    """Raise SOURCE_BROKEN for a source that names no data, or a sheet, table column or saved query that is gone."""
+    """Raise SOURCE_BROKEN for a source that names no data, or a sheet, table column, saved query or view column that is gone."""
     for source in sources:
         if charts.is_broken(source):
             raise EngineError("SOURCE_BROKEN", "A chart source no longer names its data", 409)
@@ -35,6 +35,8 @@ def _check_sources(book, sources):
                 # returns is a broken source, whatever running the query would have reported.
                 item = chart_sources.find_query(book, source)
                 chart_sources.check_column(item, [column["name"] for column in item["shape"]], source["column"])
+            if kind == "view":
+                chart_sources.find_view(book, source)
 
 
 def _slices(source):
@@ -87,7 +89,7 @@ def _cells(snapshot, source, state, role, chart_type, progress, query_result, sp
     """Return the cells of one source in order, ``None`` for an empty one.
 
     ``progress(cells)`` is called with the number of cells read so far in this source.
-    ``query_result(source)`` returns the saved query and its result for a query source.
+    ``query_result(source)`` returns the saved query or view, its result and the column's name in it.
     """
     kind = charts.source_kind(source)
     pie = chart_type == "pie" and role in ("values", "categories")
@@ -96,9 +98,9 @@ def _cells(snapshot, source, state, role, chart_type, progress, query_result, sp
         cells = chart_sources.read_table(snapshot, source, state, limit, spend)
         progress(len(cells))
         return cells
-    if kind == "query":
-        item, result = query_result(source)
-        cells = chart_sources.read_query(item, result, source["column"], limit)
+    if kind in ("query", "view"):
+        item, result, column = query_result(source)
+        cells = chart_sources.read_query(item, result, column, limit, "View" if kind == "view" else "Saved query")
         progress(len(cells))
         return cells
     read = _read(snapshot, source, state, progress, spend)
@@ -141,8 +143,8 @@ def _numbers(cells, source):
 def resolve(snapshot, payload, state, checkpoint=None, run_query=None):
     """Return the renderer's input for a stored chart, with point and gap counts.
 
-    ``run_query(query_id)`` runs a saved query and returns ``{"columns", "rows"}``; it is needed only
-    by a chart with a saved-query source. Each saved query runs once per resolve, outside any lock.
+    ``run_query(query_id)`` runs a saved query, and ``run_query(view_id, view=True)`` reads a view. Both return
+    ``{"columns", "rows"}`` and are needed only by a chart with such a source. Each runs once per resolve, outside any lock.
     """
     issue = charts.validate_stored(payload)
     if issue is not None:
@@ -153,8 +155,8 @@ def resolve(snapshot, payload, state, checkpoint=None, run_query=None):
     if limit is not None:
         raise limit
     sources = charts._sources(spec)
-    if run_query is None and any(charts.source_kind(source) == "query" for source in sources):
-        raise EngineError("INVALID_ARGUMENT", "Saved-query chart sources need a query runner")
+    if run_query is None and any(charts.source_kind(source) in ("query", "view") for source in sources):
+        raise EngineError("INVALID_ARGUMENT", "Saved-query and view chart sources need a query runner")
     _check_sources(snapshot, sources)
 
     cells_read = 0
@@ -169,17 +171,21 @@ def resolve(snapshot, payload, state, checkpoint=None, run_query=None):
                               f"the limit is {charts.LIMIT_SOURCE_BYTES:,} bytes across all sources")
 
     def query_result(source):
-        query_id = source["query_id"]
-        if query_id not in query_results:
+        view = charts.source_kind(source) == "view"
+        key = "view_id" if view else "query_id"
+
+        def column(of):
+            return charts.view_column(item, of["column"]) if view else of["column"]
+        if source[key] not in query_results:
             with snapshot.lock:
-                item = chart_sources.find_query(snapshot, source)
+                item = (chart_sources.find_view if view else chart_sources.find_query)(snapshot, source)
             if checkpoint is not None:
-                checkpoint(cells_read, "Running saved query")
-            wanted = {other["column"] for other in sources
-                      if charts.source_kind(other) == "query" and other["query_id"] == query_id}
-            result = chart_sources.keep_columns(chart_sources.run_query(run_query, item), wanted, spend)
-            query_results[query_id] = (item, result)
-        return query_results[query_id]
+                checkpoint(cells_read, "Reading view" if view else "Running saved query")
+            wanted = {column(other) for other in sources if other.get(key) == source[key]}
+            result = chart_sources.keep_columns(chart_sources.run_query(run_query, item, view), wanted, spend)
+            query_results[source[key]] = (item, result)
+        item, result = query_results[source[key]]
+        return item, result, column(source)
 
     def fetch(source, role):
         nonlocal cells_read
@@ -252,12 +258,34 @@ def _suggest_table(book, args, chart_type):
 
 
 def _table_suggestion(book, found, chart_type):
-    def source(column):
-        return {"kind": "table", "table": found["id"], "column": column["id"]}
+    return _column_suggestion(book, found["columns"], chart_type, "table",
+                              lambda column: {"kind": "table", "table": found["id"], "column": column["id"]})
 
-    columns = found["columns"]
+
+SAMPLE_ROWS = 1000
+
+
+def _suggest_view(book, args, chart_type):
+    """Suggest a specification over the columns of a view, from the first rows of a completed read of it.
+
+    A view declares no types. A column with numbers and no text is a series."""
+    with book.lock:
+        book.refresh()
+        require(args.get("expected_state") == book.state(), "STALE_STATE", "Workbook changed. Suggest the chart again", 409)
+    view, names, rows = book.query_jobs().sample(args["job_id"], SAMPLE_ROWS)
+    columns = []
+    for index, name in enumerate(names):
+        found = {"text" if isinstance(value, str) else "number" for row in rows if (value := row[index]) is not None}
+        if name not in ("_row", "_errors") and found:
+            columns.append({"name": name, "type": "number" if found == {"number"} else "text"})
+    with book.lock:
+        return _column_suggestion(book, columns, chart_type, "view", lambda column: {"kind": "view", "view": view["id"], "column": column["name"]})
+
+
+def _column_suggestion(book, columns, chart_type, what, source):
+    """Suggest a specification over columns with a ``name`` and ``type``; ``source`` turns one into a chart source."""
     data = [column for column in columns if column["type"] in ("integer", "number")]
-    require(data, "INVALID_SPEC", "The table holds no numeric data column")
+    require(data, "INVALID_SPEC", f"The {what} holds no numeric data column")
     label = next((column for column in columns if column["type"] not in ("integer", "number", "boolean")), None)
     x_column = None
     if chart_type == "scatter":
@@ -265,7 +293,7 @@ def _table_suggestion(book, found, chart_type):
         require(data, "INVALID_SPEC", "A scatter chart needs an x column and a value column")
     elif chart_type == "pie":
         data = data[:1]
-    require(len(data) <= LIMIT_SERIES, "LIMIT_SERIES", f"The table would make more than {LIMIT_SERIES} series")
+    require(len(data) <= LIMIT_SERIES, "LIMIT_SERIES", f"The {what} would make more than {LIMIT_SERIES} series")
     series = []
     for column in data:
         item = {"name": {"text": column["name"]}, "values": {"source": source(column)}}
@@ -280,12 +308,15 @@ def _table_suggestion(book, found, chart_type):
 
 
 def suggest(book, args, *, cancel_event=None):
-    """Suggest an input-form specification for the rectangle, or the table, in ``args``."""
+    """Suggest an input-form specification for the rectangle, the table or the read of a view in ``args``."""
     chart_type = args.get("type", "column")
     require(chart_type in charts.TYPES, "INVALID_ARGUMENT", f"type must be one of {', '.join(charts.TYPES)}")
-    if "table" in args:
-        clash = [key for key in ("sheet", "r1", "c1", "r2", "c2") if key in args]
-        require(not clash, "INVALID_ARGUMENT", f"table cannot be combined with {', '.join(clash)}")
+    whole = next((key for key in ("table", "job_id") if key in args), None)
+    if whole is not None:
+        clash = [key for key in ("sheet", "r1", "c1", "r2", "c2", "table", "job_id") if key in args and key != whole]
+        require(not clash, "INVALID_ARGUMENT", f"{whole} cannot be combined with {', '.join(clash)}")
+        if whole == "job_id":
+            return _suggest_view(book, args, chart_type)
         with book.lock:
             book.refresh()
             return _suggest_table(book, args, chart_type)

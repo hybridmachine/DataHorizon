@@ -109,13 +109,15 @@ def _check(chart, sheet_names, selection):
     if chart["issue"] is not None:
         raise _Skip("unsupported")
     found = list(_sources(chart["spec"]))
-    if any(charts.is_broken(source) for _, source in found):
+    if any(charts.is_broken(source) or charts.source_kind(source) == "view" and source["broken"] for _, source in found):
         raise _Skip("broken_source")
     kinds = {charts.source_kind(source) for _, source in found}
     if "table" in kinds:
         raise _Skip("table_source")
     if "query" in kinds:
         raise _Skip("query_source")
+    if "view" in kinds:
+        raise _Skip("view_source")
     for role, source in found:
         if source["sheet_id"] not in sheet_names:
             raise _Skip("source")

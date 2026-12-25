@@ -11,11 +11,12 @@ import json
 import math
 import uuid
 
-from . import query_views, relational
+from . import query_views, relational, saved_views
 from .chart_render import LIMIT_PIE_POINTS, LIMIT_POINTS, LIMIT_SERIES
 from .engine import MAX_COLS, MAX_ROWS, EngineError, encoded, require
 from .formula import FormulaError, adjust_interval, column_name, split_ref
 from .metadata import name as metadata_name
+from .view_sql import fold
 
 SPEC_VERSION = 1
 TYPES = ("column", "bar", "line", "area", "pie", "scatter")
@@ -80,13 +81,18 @@ def _check_extent(row1, col1, row2, col2, role, chart_type, limits=True):
 
 
 def source_kind(source):
-    """``"range"``, ``"table"`` or ``"query"`` for a stored source."""
+    """``"range"``, ``"table"``, ``"query"`` or ``"view"`` for a stored source."""
     return source["kind"]
 
 
 def is_broken(source):
-    """Whether a stored source no longer names its data; reads the stored form only."""
+    """Whether a stored source no longer names its data; reads the stored form only.
+
+    A view source always names its view and column. Whether they exist is looked up, so Undo of an edit that took one away
+    repairs the chart too."""
     kind = source_kind(source)
+    if kind == "view":
+        return False
     if kind == "table":
         return source["table_id"] is None or source["column_id"] is None
     if kind == "query":
@@ -121,14 +127,32 @@ def _input_query_source(book, value, role):
     return {"kind": "query", "query_id": found["id"], "column": value["column"]}, 0
 
 
+def view_column(view, column):
+    """The present name of a view's result column, or ``None``. SQL ignores the case of its letters."""
+    return next((item["name"] for item in view["columns"] if fold(item["name"]) == fold(column)), None)
+
+
+def _input_view_source(book, value, role):
+    value = _object(value, f"{role} source", ("kind", "view", "column"), ("kind", "view", "column"))
+    if not isinstance(value["column"], str):
+        raise _invalid("a view source names its view and column as text")
+    found = saved_views.find(book.db, value["view"])
+    column = view_column(found, value["column"])
+    if column is None:
+        raise EngineError("COLUMN_NOT_FOUND", f"View {found['name']} has no column {value['column']}")
+    return {"kind": "view", "view_id": found["id"], "column": column}, 0
+
+
 def _input_source(book, value, role, chart_type):
     kind = value.get("kind") if isinstance(value, dict) else None
-    if kind in ("table", "query") and role == "name":
+    if kind in ("table", "query", "view") and role == "name":
         raise _invalid("a series name source must be a range; use {'text': ...} for a fixed name")
     if kind == "table":
         return _input_table_source(book, value, role)
     if kind == "query":
         return _input_query_source(book, value, role)
+    if kind == "view":
+        return _input_view_source(book, value, role)
     value = _object(value, f"{role} source", ("kind", "sheet", "ref"))
     if value["kind"] != "range":
         raise _invalid("a source kind must be 'range'")
@@ -174,6 +198,11 @@ def _stored_source(book, value, role, chart_type):
         value = _stored_ids(value, role, ("kind", "query_id", "column"), ("query_id",))
         if not isinstance(value["column"], str) or not value["column"]:
             raise _invalid("a query source column must be non-empty text")
+        return dict(value), 0
+    if kind == "view":
+        value = _stored_ids(value, role, ("kind", "view_id", "column"), ())
+        if not all(isinstance(value[key], str) and value[key] for key in ("view_id", "column")):
+            raise _invalid("a view source holds its view id and column as text")
         return dict(value), 0
     value = _object(value, f"{role} source", ("kind", "sheet_id") + RECTANGLE_KEYS,
                     ("kind", "sheet_id") + RECTANGLE_KEYS)
@@ -395,12 +424,14 @@ def over_limit(payload):
 
 
 def _lookup(db, lookups, key):
-    """One catalog of ``lookups`` (``"tables"``, ``"queries"`` or ``"sheets"``), read from ``db`` at most once."""
+    """One catalog of ``lookups`` (``"tables"``, ``"queries"``, ``"views"`` or ``"sheets"``), read from ``db`` at most once."""
     if key not in lookups:
         if key == "tables":
             lookups[key] = {item["id"]: item for item in relational.tables(db)}
         elif key == "queries":
             lookups[key] = {item["id"]: item for item in query_views.queries(db)}
+        elif key == "views":
+            lookups[key] = {item["id"]: item for item in saved_views.views(db)}
         else:
             lookups[key] = {row[0] for row in db.execute("SELECT id FROM sheets")}
     return lookups[key]
@@ -422,11 +453,19 @@ def _describe_query_source(db, source, lookups):
     source["broken"] = found is None or [item["name"] for item in found["shape"]].count(source["column"]) != 1
 
 
+def _describe_view_source(db, source, lookups):
+    found = _lookup(db, lookups, "views").get(source["view_id"])
+    source["view"] = None if found is None else found["name"]
+    source["broken"] = found is None or view_column(found, source["column"]) is None
+
+
 def _describe_source(db, source, lookups):
     if source_kind(source) == "table":
         return _describe_table_source(db, source, lookups)
     if source_kind(source) == "query":
         return _describe_query_source(db, source, lookups)
+    if source_kind(source) == "view":
+        return _describe_view_source(db, source, lookups)
     source["broken"] = source["sheet_id"] is None or source["row1"] is None \
         or source["sheet_id"] not in _lookup(db, lookups, "sheets")
     source["ref"] = None
@@ -596,8 +635,8 @@ def break_sheet(book, sheet_id):
     return sorted(broken)
 
 
-def _break_sources(book, selects, breaks):
-    """Apply ``breaks`` to every readable source ``selects`` accepts; return the sorted ids of the charts that changed."""
+def _change_sources(book, selects, change):
+    """Apply ``change`` to every readable source ``selects`` accepts; return the sorted ids of the charts that changed."""
     if not _has_charts(book):
         return []
     broken = []
@@ -607,7 +646,7 @@ def _break_sources(book, selects, breaks):
         changed = copy.deepcopy(payload)
         hit = [source for source in _sources(changed["spec"]) if selects(source)]
         for source in hit:
-            breaks(source)
+            change(source)
         if hit:
             broken.append(chart_id)
             store(book, owner, chart_id, changed)
@@ -620,21 +659,47 @@ def break_table(book, table_id, kept_column_ids=None):
         return source_kind(source) == "table" and source["table_id"] == table_id and (
             kept_column_ids is None or source["column_id"] not in kept_column_ids)
 
-    return _break_sources(book, selects, lambda source: source.update(table_id=None, column_id=None))
+    return _change_sources(book, selects, lambda source: source.update(table_id=None, column_id=None))
 
 
 def break_query(book, query_id):
     """Break query sources on a deleted saved query; the result column name stays."""
-    return _break_sources(book, lambda source: source_kind(source) == "query" and source["query_id"] == query_id,
-                          lambda source: source.update(query_id=None))
+    return _change_sources(book, lambda source: source_kind(source) == "query" and source["query_id"] == query_id,
+                           lambda source: source.update(query_id=None))
 
 
-def reads_query(book, query_id):
-    """Return the ids of the charts that read a saved query."""
+def query_to_view(book, query_id, view_id):
+    """Let the charts that read a saved query read the view that replaces it. Its columns have the same names."""
+    def change(source):
+        column = source["column"]
+        source.clear()
+        source.update(kind="view", view_id=view_id, column=column)
+    return _change_sources(book, lambda source: source_kind(source) == "query" and source["query_id"] == query_id, change)
+
+
+def rename_view_columns(book, view_id, names):
+    """Follow new names of a view's columns. ``names`` maps folded old names to the new ones."""
+    return _change_sources(
+        book, lambda source: source_kind(source) == "view" and source["view_id"] == view_id and fold(source["column"]) in names,
+        lambda source: source.update(column=names[fold(source["column"])]))
+
+
+def view_use(book):
+    """Return ``{view id: [{"id", "name", "sheet", "columns"}]}``: the charts that read each view, with its folded columns."""
+    found = {}
     if not _has_charts(book):
-        return []
-    return [chart_id for _, chart_id, payload in objects(book) if validate_stored(payload) is None and any(
-        source_kind(source) == "query" and source["query_id"] == query_id for source in _sources(payload["spec"]))]
+        return found
+    sheets = dict(book.db.execute("SELECT id, name FROM sheets"))
+    for sheet_id, chart_id, payload in objects(book):
+        if validate_stored(payload) is not None:
+            continue
+        columns = {}
+        for source in _sources(payload["spec"]):
+            if source_kind(source) == "view":
+                columns.setdefault(source["view_id"], set()).add(fold(source["column"]))
+        for view_id, names in columns.items():
+            found.setdefault(view_id, []).append(dict(id=chart_id, name=payload["name"], sheet=sheets.get(sheet_id), columns=sorted(names)))
+    return found
 
 
 def adjust_move(book, sheet_id, rectangle, dest_row, dest_col):
@@ -726,6 +791,8 @@ def _input_form(db, sheet_id, chart_id, payload):
             rebuilt = {"kind": "table", "table": source["table_id"], "column": source["column_id"]}
         elif kind == "query":
             rebuilt = {"kind": "query", "query": source["query_id"], "column": source["column"]}
+        elif kind == "view":
+            rebuilt = {"kind": "view", "view": source["view_id"], "column": source["column"]}
         else:
             rebuilt = {"kind": "range", "sheet": source["sheet_id"], "ref": source["ref"]}
         source.clear()
