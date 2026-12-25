@@ -64,6 +64,8 @@ SAME = {
              "SELECT i, (SELECT count(*) FROM west WHERE west._row<=i+1) AS upto FROM n ORDER BY i",
     "Windowed": "SELECT Code, row_number() OVER (PARTITION BY Code ORDER BY _row) AS nr, lag(Region,1,'-') OVER (ORDER BY _row) AS before, "
                 "count(*) FILTER (WHERE Qty>0) OVER (ORDER BY _row ROWS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE NO OTHERS) AS near FROM Sales ORDER BY _row",
+    "Ranked": "SELECT Region, rank() OVER (ORDER BY max(Qty)) AS place, sum(count(*)) OVER () AS n FROM Sales GROUP BY Region ORDER BY Region",
+    "Ranked1": "SELECT count(*) AS n, rank() OVER (ORDER BY max(Qty)) AS place, printf('%,d|%,9i',max(Qty),-1234) AS p FROM Sales",
     "Combined": "SELECT Code FROM Sales UNION SELECT Code FROM People EXCEPT SELECT 'c2' ORDER BY 1",
     "Words": "SELECT CASE WHEN Qty>1 THEN 'many' ELSE 'few' END AS amount, upper(Region)||substr(Region,1,1) AS t, printf('%03d|%s',length(Region),Region) AS p, "
              "replace(Region,'e','E') AS r, coalesce(Code,'none') AS c, instr(Region,'s') AS i, hex(Region) AS h, typeof(Qty) AS k FROM Sales",

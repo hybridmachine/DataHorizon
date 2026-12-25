@@ -56,6 +56,13 @@ class PortableSqlTests(unittest.TestCase):
                 ("SELECT group_concat(Region ORDER BY Qty) FROM Sales", "ORDER BY inside a function", "saved query"),
                 ("SELECT max(Qty) AS m FROM Sales HAVING max(Qty)>1", "HAVING without GROUP BY", "outer SELECT"),
                 ("SELECT Qty FROM Sales ORDER BY count(Code)", "count() only in ORDER BY", "Add GROUP BY"),
+                ("SELECT sum(count(*)) OVER () AS x FROM Sales", "count() only in a window function", "Add GROUP BY"),
+                ("SELECT rank() OVER (ORDER BY sum(Qty)) AS r FROM Sales", "sum() only in a window function", "Add GROUP BY"),
+                ("SELECT 1+rank() OVER w AS r FROM Sales WINDOW w AS (ORDER BY sum(Qty))", "sum() only in a window function", "Add GROUP BY"),
+                ("SELECT Code FROM Sales WHERE Qty IN (SELECT max(count(*)) OVER () FROM People)", "count() only in a window function", "Add GROUP BY"),
+                ("SELECT Qty FROM Sales ORDER BY rank() OVER (ORDER BY sum(Qty))", "sum() only in ORDER BY", "Add GROUP BY"),
+                ("SELECT printf('%,.2f',Total) FROM Sales", "printf() with %,.2f", "another format"),
+                ("SELECT printf('%d %,g',Qty,Total) FROM Sales", "printf() with %,g", "another format"),
                 ("SELECT Name FROM Sales NATURAL JOIN People", "NATURAL JOIN", "JOIN ... USING"),
                 ("SELECT sqlite_version()", "sqlite_version()", "depends on the program"),
                 ("SELECT json_valid(Doc,1) FROM Sales", "json_valid() with two arguments", "json_valid(x)"),
@@ -91,6 +98,8 @@ class PortableSqlTests(unittest.TestCase):
                     "SELECT Name FROM People p WHERE EXISTS (SELECT 1 FROM Sales WHERE Code=p.Code) AND NOT EXISTS (SELECT 1 FROM Orders)",
                     "SELECT CASE Region WHEN 'a' THEN 1 END, Qty NOT BETWEEN 1 AND 2, Region NOT LIKE '%a!_' ESCAPE '!', Qty ISNULL FROM Sales",
                     "SELECT Qty IS TRUE, x'00' IS NULL, 0x1F, .5e-3, -Qty, ~Qty, Qty||'', Qty<<1 FROM Sales",
+                    "SELECT Code, sum(count(*)) OVER () FROM Sales GROUP BY Code", "SELECT count(*), rank() OVER (ORDER BY max(Qty)) FROM Sales",
+                    "SELECT count(*) FROM Sales ORDER BY rank() OVER (ORDER BY max(Qty))", "SELECT printf('%,d %-,12i',Qty,Qty) FROM Sales",
                     "SELECT [Qty], `Region`, \"Code\" FROM Sales; -- the end"):
             with self.subTest(sql=sql):
                 define(sql)
@@ -124,11 +133,20 @@ class PortableSqlTests(unittest.TestCase):
         catalog = {**CATALOG, "totals": saved_views.view_entry(dict(inner, name="Totals"))}
         for sql in ("SELECT Code FROM Sales GROUP BY Code HAVING sum(Total)>0", "SELECT Code, avg(Total) AS a FROM Sales GROUP BY Code ORDER BY a",
                     "SELECT Code, avg(Total) FROM Sales GROUP BY Code ORDER BY 2", "SELECT Code FROM Totals WHERE T>5",
-                    "SELECT p.Code FROM People p JOIN Totals t ON t.T=p.Goal", "SELECT count(*) FROM Totals GROUP BY round(T,2)"):
+                    "SELECT p.Code FROM People p JOIN Totals t ON t.T=p.Goal", "SELECT count(*) FROM Totals GROUP BY round(T,2)",
+                    "SELECT Code, sum(Total)>0 AS pos FROM Sales GROUP BY Code", "SELECT Code, CASE WHEN sum(Total)=100 THEN 1 END FROM Sales GROUP BY Code",
+                    "SELECT Code, CASE sum(Total) WHEN 100 THEN 1 END FROM Sales GROUP BY Code", "SELECT CASE WHEN T THEN 1 END FROM Totals",
+                    "SELECT Code, rank() OVER (ORDER BY sum(Total)) FROM Sales GROUP BY Code", "SELECT count(*) OVER (PARTITION BY T) FROM Totals",
+                    "SELECT rank() OVER w FROM Totals WINDOW w AS (ORDER BY T DESC)", "SELECT DISTINCT sum(Total) FROM Sales GROUP BY Code",
+                    "SELECT T FROM Totals UNION SELECT Goal FROM People", "SELECT Goal FROM People EXCEPT SELECT T FROM Totals", "SELECT count(DISTINCT T) FROM Totals",
+                    "SELECT max(CASE WHEN T>1 THEN Code END) FROM Totals", "SELECT nullif(T,0) FROM Totals", "SELECT Code FROM Totals WHERE T",
+                    "SELECT a.Code FROM Totals a JOIN (SELECT Goal AS T FROM People) b USING (T)", "SELECT Goal IN (SELECT T FROM Totals) FROM People"):
             with self.subTest(sql=sql):
                 self.assertIn("total of decimal numbers", " ".join(define(sql, catalog)[1]))
         for sql in ("SELECT Code, sum(Total) FROM Sales GROUP BY Code", "SELECT Code FROM Orders GROUP BY Code HAVING sum(Qty)>0",
-                    "SELECT Code FROM Sales GROUP BY Code HAVING count(*)>1"):
+                    "SELECT Code FROM Sales GROUP BY Code HAVING count(*)>1", "SELECT Code, T, T+1, coalesce(T,0) FROM Totals ORDER BY Code",
+                    "SELECT T FROM Totals UNION ALL SELECT Goal FROM People", "SELECT T IS NULL, CASE WHEN Code='a' THEN T END FROM Totals",
+                    "SELECT Code, sum(T) OVER (ORDER BY Code) FROM Totals", "SELECT DISTINCT Code, sum(Qty)>1 FROM Orders GROUP BY Code"):
             with self.subTest(sql=sql):
                 self.assertEqual(define(sql, catalog)[1], [])
 
@@ -181,6 +199,30 @@ class MeaningTests(unittest.TestCase):
             define("SELECT s.Code, p.Code FROM Sales s, People p")
         self.assertEqual(caught.exception.body["code"], "DUPLICATE_COLUMN")
 
+    def test_a_star_never_loses_a_column_that_a_subquery_repeats(self):
+        for sql in ("SELECT * FROM (SELECT s.Qty, o.Qty FROM Sales s JOIN Orders o ON o.Code=s.Code) x",
+                    "WITH x AS (SELECT s.Qty, o.qty FROM Sales s JOIN Orders o USING (Code)) SELECT x.*, 1 AS one FROM x",
+                    "SELECT count(*) AS n FROM (SELECT * FROM (SELECT Code, Region AS code FROM Sales))"):
+            with self.subTest(sql=sql), self.assertRaises(EngineError) as caught:
+                define(sql)
+            self.assertEqual(caught.exception.body["code"], "DUPLICATE_COLUMN")
+            self.assertRegex(str(caught.exception), "(?i)two columns named (qty|code)")
+            self.assertEqual(sql[caught.exception.body["position"]:][0], "x" if "x.*" in sql else "*")
+        # The second column of a star inside gets a number, so nothing is repeated any more.
+        for sql, count in (("SELECT * FROM (SELECT * FROM Sales JOIN People USING (Code)) x", 12), ("SELECT * FROM (SELECT * FROM Sales, Orders)", 12),
+                           ("WITH a AS (SELECT * FROM People), b AS (SELECT * FROM a x JOIN a y USING (Code)) SELECT * FROM b, Orders", 13)):
+            with self.subTest(sql=sql):
+                view = define(sql)[0]
+                self.assertEqual(len(view["columns"]), count)
+                with closing(saved_views.Shape(NEVER)) as shape:
+                    for item in CATALOG.values():
+                        shape.table(item["name"], [(column["name"], column["type"]) for column in item["columns"]])
+                    self.assertEqual(len(shape.compile(sql)[1]), count)
+        doubled = ["c0 AS (SELECT 1 AS a, 2 AS b)", *(f"c{i} AS (SELECT * FROM c{i - 1} x JOIN c{i - 1} y)" for i in range(1, 40))]
+        with self.assertRaises(EngineError) as caught:
+            define("WITH " + ",".join(doubled) + " SELECT * FROM c39")
+        self.assertEqual(caught.exception.body["code"], "VIEW_LIMIT")
+
     def renamed(self, sql, columns, names=None):
         """Rename in every place, let SQLite compile both, and return the new SQL."""
         view = define(sql)[0]
@@ -214,6 +256,8 @@ class MeaningTests(unittest.TestCase):
                     self.assertEqual(self.renamed(sql, columns), expected)
         self.assertEqual(self.renamed("SELECT Sales.Qty, Name FROM Sales, People p", {}, {"Sales": "Deals", "People": "Staff"}),
                          "SELECT Sales.Qty, Name FROM Deals AS Sales, Staff p")
+        self.assertEqual(self.renamed("SELECT Sales.Qty, Name FROM Sales, People p", {}, {"Sales": "Order", "People": "group"}),
+                         'SELECT Sales.Qty, Name FROM "Order" AS Sales, "group" p')
 
     def test_random_statements_agree_with_sqlite(self, seed=18, count=1500):
         """Compare the parser with SQLite: the columns a statement uses, and every rename, on random statements."""

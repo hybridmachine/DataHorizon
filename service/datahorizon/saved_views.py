@@ -250,6 +250,12 @@ def define(name, sql, catalog, check, identity=None, written=True):
                     for index, column in enumerate(read[relation]["columns"])])
             return shape.compile(expanded)
     program, labels = compiled(False)
+    if expanded != sql:
+        with closing(Shape(check)) as shape:
+            for relation in used:
+                shape.table(read[relation]["name"], [(column["name"], column.get("type")) for column in read[relation]["columns"]])
+            require(len(shape.compile(sql)[1]) == len(labels), "INVALID_SQL",
+                    "DataHorizon could not find out which columns * stands for. Name the columns", 409)
     # SQLite is the judge of what the view uses: without the other columns it must compile to the same program.
     if compiled(True) != (program, labels):
         raise EngineError("INVALID_SQL", "DataHorizon could not find out which columns this SQL uses. Name the table of every column", 409)

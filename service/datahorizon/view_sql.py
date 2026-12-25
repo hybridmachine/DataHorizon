@@ -16,6 +16,7 @@ import re
 from .engine import EngineError, require
 
 MAX_DEPTH = 40
+MAX_COLUMNS = 2000  # Result columns of one SELECT, as in SQLite
 MAX_READS = 256  # Tables a view may read, counting those inside the views and WITH queries it uses each time
 
 _TOKEN = re.compile(r"""
@@ -135,11 +136,11 @@ def tokenize(sql):
 
 class Node:
     """An expression. ``first`` and ``last`` are the positions of its tokens."""
-    __slots__ = ("kind", "first", "last", "kids", "name", "query", "column", "extra", "window")
+    __slots__ = ("kind", "first", "last", "kids", "name", "query", "column", "extra", "window", "distinct")
 
     def __init__(self, kind, first, last, kids=(), name=None, query=None, extra=None):
         self.kind, self.first, self.last, self.kids, self.name, self.query = kind, first, last, list(kids), name, query
-        self.column, self.extra, self.window = None, extra, False
+        self.column, self.extra, self.window, self.distinct = None, extra, False, False
 
 
 class Result:
@@ -441,7 +442,8 @@ class Parser:
                     raise unportable("IS DISTINCT FROM" if word == "IS NOT" else "IS NOT DISTINCT FROM", self.tokens[start], "3.39",
                                      f"Use {word}")
                 right = self.comparison()
-                node = Node("compare", node.first, right.last, (node, right))
+                missing = right.kind == "literal" and self.tokens[right.first].key == "NULL"
+                node = Node("op" if missing else "compare", node.first, right.last, (node, right))
                 continue
             if key in ("ISNULL", "NOTNULL"):
                 self.at += 1
@@ -585,7 +587,7 @@ class Parser:
         token = self.token
         name = fold(token.name())
         self.at += 2
-        self.take("DISTINCT")
+        distinct = self.take("DISTINCT")
         if self.take("*"):
             args = []
         else:
@@ -606,7 +608,7 @@ class Parser:
             else:
                 self.identifier("A window name")
         node = Node("call", first, self.at - 1, args + extra, name=name, extra=len(args))
-        node.window = window
+        node.window, node.distinct = window, distinct
         self.check_call(token, node, args)
         return node
 
@@ -672,7 +674,7 @@ class Parser:
             self.check_dates(token, name, args)
         elif name == "printf" and args and (text := self.literal(args[0])) is not None:
             for found in re.finditer(r"%([-+ 0#,]*)(?:[0-9]+|\*)?(?:\.(?:[0-9]+|\*))?(.|\Z)", text, re.DOTALL):
-                if not found[2] or found[2] not in "%diufeEgGxXocsqQw":
+                if not found[2] or found[2] not in ("diu" if "," in found[1] else "%diufeEgGxXocsqQw"):
                     raise unportable(f"printf() with {found[0]}", token, why="versions of SQLite read it differently",
                                      instead="Use another format")
         elif name in ("json", "json_extract", "json_type", "json_array_length") and (text := self.literal(args[0])) is not None:
@@ -730,13 +732,14 @@ class Column:
 
 class Binding:
     """A table, view or subquery in a FROM clause. ``relation`` is its catalog entry, or None for a subquery."""
-    __slots__ = ("label", "at", "relation", "columns", "hidden", "item")
+    __slots__ = ("label", "at", "relation", "columns", "hidden", "item", "every", "repeated")
 
     def __init__(self, label, at, relation, columns, item):
         self.label, self.at, self.relation, self.columns, self.item = label, at, relation, {}, item
-        self.hidden = set()
+        self.hidden, self.every, self.repeated = set(), columns, None  # A name that a subquery gives to two columns
         for column in columns:
-            self.columns.setdefault(column.key, column)
+            if self.columns.setdefault(column.key, column) is not column:
+                self.repeated = column.name
 
 
 class Scope:
@@ -765,6 +768,11 @@ def _total(node):
     if node.kind == "call" and not node.window and (node.name in _TOTALS or node.name in ("max", "min") and node.extra == 1):
         return node
     return next(filter(None, map(_total, node.kids)), None)
+
+
+def _grouped(node):
+    """Whether an expression has an aggregate function outside window functions and subqueries, which makes one group."""
+    return _total(node) is not None and (_total(node) is node or not node.window and any(map(_grouped, node.kids)))
 
 
 def _simple(node):
@@ -825,6 +833,8 @@ class Analysis:
                 require(len(found) == len(columns), "INVALID_SQL", "Every SELECT of a combined query needs the same number of columns", 409)
                 for first, other in zip(columns, found):
                     first.json, first.decimal_total = first.json or other.json, first.decimal_total or other.decimal_total
+                    if first.decimal_total and any(op != "UNION ALL" for op in query.ops):
+                        self._sensitive_warning("compares rows")
             self._limit(reads)
         self._order(query, scope, columns)
         for node in query.limits:
@@ -876,6 +886,8 @@ class Analysis:
                     raise invalid(f"{self._name(at)} is not a column of both sides of the join", self.tokens[at])
                 for side in (left, binding):
                     self.refs.append(Ref(at, scope, "joined", side, side.columns[key], join=item))
+                    if side.columns[key].decimal_total:
+                        self._sensitive_warning("joins")
                 binding.hidden.add(key)
             scope.bindings.append(binding)
         columns = []
@@ -893,25 +905,38 @@ class Analysis:
             if result.alias is not None:
                 scope.results.setdefault(fold(name), (index, result))
             columns.append(Column(name, None, self._json(result.expr), self._decimal(result.expr), self._exact(result.expr)))
+            self._sensitive(result.expr, "compares")
+        require(len(columns) <= MAX_COLUMNS, "VIEW_LIMIT", f"A SELECT has at most {MAX_COLUMNS:,} columns", 409)
+        if core.distinct and any(column.decimal_total for column in columns):
+            self._sensitive_warning("compares rows")
         scope.aliases = True
         for item in core.items:
             if item.on is not None:
                 reads += self._expression(item.on, scope, "joined")
-                self._sensitive(item.on, "joins")
+                self._sensitive(item.on, "joins", True)
         if core.where is not None:
             reads += self._expression(core.where, scope, "filtered")
-            self._sensitive(core.where, "filters")
+            self._sensitive(core.where, "filters", True)
         for node in core.group:
             self.ordinals |= self._is_number(node)
             reads += self._expression(node, scope, "grouped")
             self._sensitive(node, "groups", True)
         if core.having is not None:
             reads += self._expression(core.having, scope, "filtered")
-            self._sensitive(core.having, "filters")
+            self._sensitive(core.having, "filters", True)
         for node in core.windows:
             reads += self._expression(node, scope, "calculated")
+            self._sensitive(node, "sorts", True)
         self._limit(reads)
+        self._one_group(core, [*(result.expr for result in core.results if result.expr is not None), *core.windows], "a window function")
         return columns, reads, scope
+
+    def _one_group(self, core, nodes, place):
+        """Refuse a total that SQLite 3.31 does not accept: without GROUP BY, the results need one outside window functions."""
+        total = next(filter(None, map(_total, nodes)), None)
+        if total is not None and not core.group and not any(result.expr is not None and _grouped(result.expr) for result in core.results):
+            raise unportable(f"{total.name}() only in {place}", self.tokens[total.first],
+                             why="SQLite 3.31 accepts it only in a SELECT that groups rows or shows a total", instead="Add GROUP BY")
 
     def _is_number(self, node):
         return _simple(node).kind == "literal" and self.tokens[_simple(node).first].kind == "number"
@@ -947,13 +972,12 @@ class Analysis:
         """Return the ``(binding, column)`` pairs that a star stands for."""
         if not result.star:
             require(bool(scope.bindings), "INVALID_SQL", "SELECT * needs a FROM clause", 409)
-            return [(binding, column) for binding in scope.bindings for key, column in binding.columns.items()
-                    if key not in binding.hidden]
+            return [(binding, column) for binding in scope.bindings for column in binding.every if column.key not in binding.hidden]
         label = fold(self._name(result.star[0]))
         binding = next((binding for binding in scope.bindings if binding.label == label), None)
         if binding is None:
             raise invalid(f"There is no table {self._name(result.star[0])} in this SELECT", self.tokens[result.star[0]])
-        return [(binding, column) for column in binding.columns.values()]
+        return [(binding, column) for column in binding.every]
 
     def _order(self, query, scope, columns):
         if not query.order:
@@ -964,10 +988,7 @@ class Analysis:
         core = query.cores[0]
         for node in query.order:
             simple = _simple(node)
-            total = _total(node)
-            if total is not None and not core.group and not any(result.expr is not None and _total(result.expr) for result in core.results):
-                raise unportable(f"{total.name}() only in ORDER BY", self.tokens[total.first],
-                                 why="SQLite 3.31 accepts it only in a SELECT that groups rows or shows a total", instead="Add GROUP BY")
+            self._one_group(core, [node], "ORDER BY")
             if self._is_number(node):
                 self.ordinals, text = True, self.tokens[simple.first].text
                 if text.isdigit() and 1 <= int(text) <= len(columns) and columns[int(text) - 1].decimal_total:
@@ -1062,7 +1083,7 @@ class Analysis:
             return node.column.decimal_total if node.column is not None else (
                 (expr := self._alias(node)) is not None and self._decimal(expr))
         if node.kind == "call" and node.name in _DECIMAL:
-            return not (node.name == "sum" and self._exact(node.kids[0]))
+            return node.name == "avg" or not self._exact(node.kids[0])
         if node.kind == "call" and node.name == "count":
             return False
         return any(map(self._decimal, node.kids)) or node.kind == "query" and node.extra[0].decimal_total
@@ -1077,8 +1098,10 @@ class Analysis:
 
     def _sensitive(self, node, verb, itself=False):
         """Warn when an expression compares a decimal total, or, with ``itself``, is one."""
-        if itself and self._decimal(node) or node.kind == "compare" and (
-                any(map(self._decimal, node.kids)) or node.query is not None and node.extra[0].decimal_total):
+        tested = node.kids if node.kind == "compare" or node.name == "nullif" or node.distinct else \
+            node.kids[:node.extra] if node.kind == "case" else node.kids[node.extra:] if node.window else ()
+        if itself and self._decimal(node) or any(map(self._decimal, tested)) \
+                or node.kind == "compare" and node.query is not None and node.extra[0].decimal_total:
             self._sensitive_warning(verb)
             return
         for kid in node.kids:
@@ -1086,7 +1109,7 @@ class Analysis:
 
     def _sensitive_warning(self, verb):
         self.warn(f"The view {verb} by a total of decimal numbers. Another SQLite version can round its last digits differently, "
-                  "so it can return other rows. Exact totals need whole numbers, such as cents")
+                  "so it can return other rows or values. Exact totals need whole numbers, such as cents")
 
     def warn(self, text):
         if text not in self.warnings:
@@ -1148,12 +1171,26 @@ def expand(sql, catalog):
     Return the SQL and its analysis.
     """
     analysis = analyse(sql, catalog)
-    if not analysis.stars:
-        return sql, analysis
+    while analysis.stars:
+        # Two columns of a subquery can have one name. When a star in that subquery repeats it, the subquery goes first, which
+        # gives the second one a number.
+        edits = _expand(analysis)
+        if not edits:
+            result, found = analysis.stars[0][1:]
+            name = next(binding.repeated for binding, _ in found if binding.repeated is not None)
+            raise EngineError("DUPLICATE_COLUMN", f"* stands for two columns named {name}. Give one another name with AS", 409,
+                              position=analysis.tokens[result.first].start)
+        sql = _apply(sql, edits)
+        analysis = analyse(sql, catalog)
+    return sql, analysis
+
+
+def _expand(analysis):
+    """Return the edits for the stars of every SELECT that reads no subquery with a repeated name."""
     edits = []
     for core in analysis.scopes:
         stars = [(result, found) for owner, result, found in analysis.stars if owner is core]
-        if not stars:
+        if not stars or any(binding.repeated is not None for _, found in stars for binding, _ in found):
             continue
         # Names that the SELECT gives itself come first; a column that a star repeats gets a number, as in a sheet table.
         used = {fold(analysis.tokens[result.alias].name()) if result.alias is not None else
@@ -1172,8 +1209,7 @@ def expand(sql, catalog):
                 fields.append(field if name == column.name else f"{field} AS {quote(name)}")
             tokens = analysis.tokens
             edits.append((tokens[result.first].start, tokens[result.last].end, ", ".join(fields)))
-    sql = _apply(sql, edits)
-    return sql, analyse(sql, catalog)
+    return edits
 
 
 def rename(analysis, columns, names):
@@ -1239,6 +1275,7 @@ def rename(analysis, columns, names):
     for item, relation in analysis.tables:
         name = names.get(relation["id"])
         if name is not None:
+            name = quote(name) if name.upper() in _KEYWORDS else name
             qualified = any(ref.qualifier is not None and ref.binding.item is item for ref in analysis.refs if ref.binding is not None)
             text = f"{name} AS {tokens[item.name].text}" if item.alias is None and (
                 qualified or any(f"{tokens[item.name].text}." in edit[2] for edit in edits.values())) else name
