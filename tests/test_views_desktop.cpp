@@ -26,6 +26,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -102,9 +103,36 @@ struct Bench {
 
     ~Bench(){window.reset();if(service.state()!=QProcess::NotRunning){service.kill();service.waitForFinished(Wait);}}
     /// Runs the service with room for very little in the Undo history. An ordinary edit cannot reach the real limit.
-    bool smallHistory() {
-        service.start(DATAHORIZON_PYTHON,{"-B","-X","utf8","-c",QString("import sys\nsys.path.insert(0,r'%1')\nimport datahorizon.engine as engine\nengine.MAX_HISTORY_BYTES=120\n"
-            "import datahorizon.service as service\nsys.argv=['service']\nservice.main()").arg(DATAHORIZON_SERVICE_DIR)});
+    bool smallHistory(){return changed("engine.MAX_HISTORY_BYTES=120\n");}
+    /// Runs a service that keeps its answers about views back while hold() is on, and that cannot read the catalog as often as
+    /// failReads() says. It makes no other difference.
+    bool slow() {
+        return changed(QString("import time\nimport datahorizon.service as service\nfrom datahorizon import relational\nHOLD, FAIL = r'%1', r'%2'\n"
+            "def text(path):\n    try:\n        with open(path) as file: return file.read()\n    except OSError: return ''\n"
+            "def holds(answer):\n    what = text(HOLD)\n    return bool(what) and (what == '*' or what in repr(answer))\n"
+            "def held(handler):\n    respond = handler.respond\n    def late(self, status, result, *more, **options):\n"
+            "        while '/views/' in self.path and holds(result): time.sleep(.02)\n        return respond(self, status, result, *more, **options)\n"
+            "    handler.respond = late\n"
+            "for item in list(vars(service).values()):\n    if isinstance(item, type) and 'respond' in vars(item): held(item)\n"
+            "catalog = relational.catalog\ndef failing(book, request):\n    left = int(text(FAIL) or 0)\n"
+            "    if left:\n        with open(FAIL, 'w') as file: file.write(str(left - 1))\n        raise engine.EngineError('TIMEOUT', 'The catalog was busy')\n    return catalog(book, request)\n"
+            "relational.catalog = failing\n").arg(temp.filePath("hold"),temp.filePath("fail")));
+    }
+    /// Keeps back the answers that contain @p text, or all.
+    void hold(const QString &text="*") {
+        QFile file(temp.filePath("hold"));if(!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8())<0)failure="not held";
+        answers=std::make_unique<QSignalSpy>(client()->findChild<QNetworkAccessManager *>(),&QNetworkAccessManager::finished);
+    }
+    /// Lets the answers go, and waits until the window has @p count more of them.
+    bool release(int count=1){letGo();return QTest::qWaitFor([&]{return answers->count()>=count;},Wait);}
+    void letGo(){QFile file(temp.filePath("hold"));if(!file.open(QIODevice::WriteOnly))failure="still held";}  // An empty file holds nothing.
+    void failReads(int count){QFile file(temp.filePath("fail"));if(!file.open(QIODevice::WriteOnly) || file.write(QByteArray::number(count))<0)failure="reads do not fail";}
+    int failuresLeft(){QFile file(temp.filePath("fail"));return file.open(QIODevice::ReadOnly)?file.readAll().toInt():-1;}
+    std::unique_ptr<QSignalSpy> answers;
+    /// Runs the service after some Python that changes the module `engine` or others.
+    bool changed(const QString &code) {
+        service.start(DATAHORIZON_PYTHON,{"-B","-X","utf8","-c",QString("import sys\nsys.path.insert(0,r'%1')\nimport datahorizon.engine as engine\n%2"
+            "import datahorizon.service as service\nsys.argv=['service']\nservice.main()").arg(DATAHORIZON_SERVICE_DIR,code)});
         QByteArray line;if(!QTest::qWaitFor([&]{line+=service.readAllStandardOutput();return line.contains('\n') || service.state()==QProcess::NotRunning;},Wait) || !line.contains('\n')){failure="the service did not start: "+service.readAllStandardError();return false;}
         const auto ready=QJsonDocument::fromJson(line.left(line.indexOf('\n'))).object();url=ready["url"].toString();token=ready["token"].toString();return true;
     }
@@ -144,9 +172,12 @@ struct Bench {
     }
     /// Waits until the names and the SQL catalog of the present state have arrived.
     bool settle() {
-        const bool done=QTest::qWaitFor([&]{return !busy() && window->sqlCatalog()["state"].toString()==window->model()->state();},Wait);
-        if(!done)failure="the window stayed busy: "+status();
-        return done;
+        const auto listed=[&]{return window->sqlCatalog()["state"].toString()==window->model()->state();};
+        // On a busy computer a read of the catalog can fail. The window repeats it, which takes longer than one read.
+        if(QTest::qWaitFor([&]{return !busy() && listed();},2*Wait))return true;
+        failure=busy()?"the window stayed busy: "+status():QString("the window never read the views of its present state %1. It has those of %2, and the service is at %3")
+            .arg(window->model()->state(),window->sqlCatalog()["state"].toString(),info()["state"].toString());
+        return false;
     }
     bool busy() const{return !window->findChild<QTabBar *>("sheets")->isEnabled();}
     QString status() const{return !window?QString():window->findChild<QLabel *>("storageStatus")->text();}
@@ -154,9 +185,14 @@ struct Bench {
     RestClient *client() const{return window->findChild<RestClient *>();}
     QString base() const{return "/v1/workbooks/"+window->model()->workbook();}
     QJsonObject request(const QString &path,const QJsonObject &body={},bool post=true) {
-        struct Reply{bool done=false;QJsonObject body;};auto reply=std::make_shared<Reply>();
-        client()->request(base()+path,body,[reply](QJsonObject result,QString){reply->body=result;reply->done=true;},post,Wait);
-        QTest::qWaitFor([reply]{return reply->done;},Wait);return reply->body;
+        for(int attempt=0;;++attempt) {
+            struct Reply{bool done=false;QJsonObject body;};auto reply=std::make_shared<Reply>();
+            client()->request(base()+path,body,[reply](QJsonObject result,QString){reply->body=result;reply->done=true;},post,Wait);
+            QTest::qWaitFor([reply]{return reply->done;},Wait);
+            // A read that took too long says nothing about views. An operation is never repeated.
+            if(path=="/operations" || attempt==3 || reply->body["code"]!="TIMEOUT")return reply->body;
+            qWarning("Reading %s again: %s",qPrintable(path),qPrintable(reply->body["message"].toString()));
+        }
     }
     QJsonObject info(){return request({}, {},false);}
     QJsonObject catalog(){return request("/tables",{{"expected_state",info()["state"]}});}
@@ -497,6 +533,31 @@ private slots:
         QCOMPARE(bench.source(1,2),QString("Qty"));QCOMPARE(bench.sql("ByRegion"),ByRegion);QCOMPARE(bench.sql("Mixed"),mixed);QCOMPARE(readBy(path,"Lines"),lines);QCOMPARE(readBy(path,"Mixed"),QString("[('c1', 30), ('c2', 15)]"));
         QCOMPARE(readBy(path,"ByRegion"),QString("[('East', 15), ('West', 30)]"));undoesInOneStep(bench,before);
     }
+    void anotherTableInTheSamePlaceIsNotFollowed() {
+        Bench bench;OK(bench.start());const auto path=bench.temp.filePath("views.dhwb");
+        const QString mixed="SELECT s.Code, b.Total FROM Sales s JOIN ByRegion b ON b.Region = s.Region WHERE s.Qty > 2";OK(bench.view("Mixed",mixed));const auto before=bench.everything();
+        const Rows other{{"Id","Place","Age","Floor","Hint"},{"7","Ann","41","2",""},{"8","Bo","35","3",""},{"9","Cy","50","1",""}};
+        bench.paste(other);auto *dialog=bench.prompt();OK(dialog);
+        QCOMPARE(dialog->findChild<QLabel *>("viewReviewSummary")->accessibleName(),QString("Sales loses Code, Note, Qty, Region, Total; Sales gets Id, Place, Age, Floor, Hint."));
+        QCOMPARE(bench.listed(dialog)["ByRegion"],QString("Needs a fix | Groups by Region and calculates with Total and shows Region."));
+        QCOMPARE(dialog->findChild<QLabel *>("viewReviewRenamedHint")->accessibleName(),QString("Did you only rename the columns? Then choose Follow new names, and the views go on with the same columns: "
+            "Code becomes Id, Region becomes Place, Qty becomes Age, Total becomes Floor. Do not choose it when this is another table."));
+        auto *all=dialog->findChild<QPushButton *>("followAllRenames");QVERIFY(all->isVisible());QCOMPARE(all->text(),QString("Follow new names in all 3"));
+        QVERIFY(!dialog->findChild<QWidget *>("viewReviewMatch")->isVisible());QVERIFY(!bench.button(dialog,"ByRegion","quickFixView"));
+        // Only the user knows the answer, so the keyboard is not on the quick one.
+        QCOMPARE(qobject_cast<QPushButton *>(dialog->focusWidget())->accessibleName().left(10),QString("Edit view "));
+        OK(bench.cancelled(dialog));QCOMPARE(bench.everything(),before);
+
+        // The same columns with new names: one view, then all of them, also the one that waits for another.
+        const Rows renamed{{"Id","Place","Pieces","Sum","Hint"}};bench.paste(renamed);dialog=bench.prompt();OK(dialog);
+        OK(bench.fix(dialog,"Lines","followRenames"));QCOMPARE(bench.listed(dialog)["Lines"],QString("Fixed | The view uses the new names of its columns."));
+        QVERIFY(!bench.button(dialog,"Lines","followRenames"));all=dialog->findChild<QPushButton *>("followAllRenames");QCOMPARE(all->text(),QString("Follow new names in all 2"));
+        all->click();QVERIFY(QTest::qWaitFor([=]{return !Bench::checking(dialog);},Wait));
+        for(const auto &state:bench.listed(dialog))QVERIFY2(state.startsWith("Fixed"),qPrintable(state));
+        OK(bench.saved(dialog));QCOMPARE(bench.notice(),QString("4 views fixed."));QCOMPARE(bench.sql("Lines"),QString("SELECT \"Id\" AS \"Code\", \"Place\" AS \"Region\", \"Pieces\" AS \"Qty\" FROM Sales"));
+        QCOMPARE(readBy(path,"Lines"),QString("[('c1', 'West', 2), ('c1', 'West', 4), ('c2', 'East', 3)]"));QCOMPARE(readBy(path,"ByRegion"),QString("[('East', 15.0), ('West', 30.0)]"));
+        QCOMPARE(readBy(path,"Mixed"),QString("[('c1', 30.0), ('c2', 15.0)]"));undoesInOneStep(bench,before);
+    }
     void aColumnThatTheNewExportLostIsNotFollowed() {
         Bench bench;OK(bench.start());const auto before=bench.everything();
         // Discount has the place of Code. No view may show discounts as codes.
@@ -701,6 +762,120 @@ private slots:
         Bench bench;OK(bench.start());bench.columns(2,1);bench.trigger("deleteColumnsAction",{yes()});auto *dialog=bench.prompt();OK(dialog);
         auto *service=bench.window->findChild<QProcess *>();if(!service)QSKIP("The service process cannot be reached from here");
         service->kill();QTRY_COMPARE_WITH_TIMEOUT(bench.window->findChildren<ViewReviewDialog *>().size(),0,Wait);QVERIFY(bench.status().startsWith("Service stopped"));
+    }
+    void whatTheUserTypedSurvivesAStoppedService() {
+        Bench bench;OK(bench.start());const auto before=bench.everything();
+        // Every view needs a fix. One is chosen, one is written, and one is only half written.
+        bench.type(1,1,"Region");auto *dialog=bench.prompt();OK(dialog);const QString mine="SELECT Region2, Qty FROM Sales",half="SELECT Name, 0 AS Qty FROM Peop";
+        OK(bench.fix(dialog,"ByRegion"));OK(bench.rewrite(dialog,"Lines",mine));
+        bench.button(dialog,"Joined","editAffectedView")->click();auto *editor=dialog->findChild<ViewSqlDialog *>();QVERIFY(editor);editor->findChild<QPlainTextEdit *>("viewSqlText")->setPlainText(half);
+        bench.window->findChild<QProcess *>()->kill();QTRY_COMPARE_WITH_TIMEOUT(bench.window->findChildren<ViewReviewDialog *>().size(),0,Wait);QTRY_VERIFY_WITH_TIMEOUT(bench.status().startsWith("Service stopped"),Wait);
+        QVERIFY(bench.issues().contains("The service stopped before you answered. Nothing was saved."));
+        const auto count=bench.ready->count();bench.trigger("restartServiceAction");OK(bench.committed(count));QCOMPARE(bench.everything(),before);
+        auto *line=bench.window->findChild<QLineEdit *>("source");QCOMPARE(line->text(),QString("Region"));QVERIFY(line->isModified());QVERIFY(bench.status().startsWith("Recovered draft"));
+        QCOMPARE(bench.notice(),QString("Your fixes for the views were not saved, and nothing has changed. Make the edit again: the fixes will be filled in."));
+        // The same edit again
+        {Steps steps({yes()});line->setFocus();QTest::keyClick(line,Qt::Key_Return);if(!steps.finished())QTest::qWait(200);}
+        dialog=bench.prompt();OK(dialog);QTRY_VERIFY_WITH_TIMEOUT(bench.listed(dialog)["Lines"].startsWith("Fixed"),Wait);QVERIFY(bench.listed(dialog)["ByRegion"].startsWith("Fixed"));
+        QCOMPARE(dialog->findChild<QLabel *>("viewReviewNotice")->accessibleName(),QString("The fixes from your last attempt are filled in. Look at them before you save. The SQL that you typed is still there. Choose Edit view to go on with it."));
+        bench.button(dialog,"Joined","editAffectedView")->click();editor=dialog->findChild<ViewSqlDialog *>();QVERIFY(editor);QCOMPARE(editor->sql(),half);editor->reject();
+        OK(bench.rewrite(dialog,"Joined",half+"le"));OK(bench.saved(dialog));QCOMPARE(bench.sql("Lines"),mine);QCOMPARE(bench.source(1,1),QString("Region"));QCOMPARE(bench.notice(),QString("3 views fixed."));
+    }
+
+    // ---- Answers that come late, or not at all ----
+    void aLateAnswerOnlyReachesAnOwnerThatStillExists() {
+        // The dialogs ask this way. The tests below close them, but reading freed memory does not always show.
+        Bench bench;OK(bench.slow());OK(bench.start(false));QStringList reached;auto *gone=new QObject;QObject stays;
+        bench.hold();for(auto *owner:{gone,&stays})bench.client()->requestFor(owner,bench.base()+"/views/read",{{"view","None"},{"expected_state","x"}},[&,owner](QJsonObject result,QString){reached.append((owner==&stays?"stays ":"gone ")+result["code"].toString());});
+        QTest::qWait(100);QVERIFY(reached.isEmpty());delete gone;OK(bench.release(2));QTRY_COMPARE_WITH_TIMEOUT(reached,QStringList("stays STALE_STATE"),Wait);
+    }
+    void aCheckCanBeAnsweredAfterThePromptIsGone() {
+        Bench bench;OK(bench.slow());OK(bench.start());const auto before=bench.everything();
+        const auto ask=[&]{bench.columns(2,1);bench.trigger("deleteColumnsAction",{yes()});return bench.prompt();};
+        // A quick fix
+        auto *dialog=ask();OK(dialog);bench.hold();bench.button(dialog,"Lines","quickFixView")->click();QVERIFY(bench.checking(dialog));QPointer<ViewReviewDialog> open(dialog);
+        OK(bench.cancelled(dialog));QTRY_VERIFY_WITH_TIMEOUT(!open,Wait);OK(bench.release());QTest::qWait(50);QCOMPARE(bench.everything(),before);
+        // SQL that was just written. Cancel while its editor is open, and right after it was closed.
+        for(const bool close:{false,true}) {
+            dialog=ask();OK(dialog);open=dialog;bench.button(dialog,"Lines","editAffectedView")->click();auto *editor=dialog->findChild<ViewSqlDialog *>();QVERIFY(editor);
+            editor->findChild<QPlainTextEdit *>("viewSqlText")->setPlainText("SELECT Code FROM Sales");bench.hold();editor->findChild<QPushButton *>("useViewSql")->click();QVERIFY(bench.checking(dialog));
+            if(close)editor->reject();
+            const auto finished=bench.finished->count();dialog->reject();QTRY_VERIFY_WITH_TIMEOUT(bench.finished->count()>finished && !open,Wait);
+            OK(bench.release());QTest::qWait(50);OK(bench.settle());QCOMPARE(bench.everything(),before);
+        }
+        // The SQL of a view that was too long for the review
+        dialog=new ViewReviewDialog(bench.client(),bench.base(),{{"action","edit"},{"expected_state",bench.info()["state"]}},{},bench.window.get());open=dialog;
+        dialog->setReview({{"digest",QString(64,'0')},{"views",QJsonArray{QJsonObject{{"view",bench.id("views","Lines")},{"name","Lines"},{"status","needs_fix"},{"problem","Too long"},{"sql",QJsonValue::Null},{"fixes",QJsonArray{"edit"}}}}}});
+        dialog->open();bench.hold();bench.button(dialog,"Lines","editAffectedView")->click();dialog->close();delete dialog;OK(bench.release());QTest::qWait(50);
+        // One that is only hidden must not open an editor either, for example while its fixes are being saved.
+        dialog=new ViewReviewDialog(bench.client(),bench.base(),{{"action","edit"},{"expected_state",bench.info()["state"]}},{},bench.window.get());
+        dialog->setReview({{"digest",QString(64,'0')},{"views",QJsonArray{QJsonObject{{"view",bench.id("views","Lines")},{"name","Lines"},{"status","needs_fix"},{"problem","Too long"},{"sql",QJsonValue::Null},{"fixes",QJsonArray{"edit"}}}}}});
+        dialog->open();bench.hold();bench.button(dialog,"Lines","editAffectedView")->click();dialog->accept();OK(bench.release());QTest::qWait(50);QVERIFY(!dialog->findChild<ViewSqlDialog *>());delete dialog;
+        QCOMPARE(bench.everything(),before);
+    }
+    void closingTheEditorDuringItsCheckDoesNotUseTheSql() {
+        Bench bench;OK(bench.slow());OK(bench.start());bench.columns(2,1);bench.trigger("deleteColumnsAction",{yes()});auto *dialog=bench.prompt();OK(dialog);
+        const QString mine="SELECT Code FROM Sales";
+        const auto writeAndClose=[&]{
+            bench.button(dialog,"Lines","editAffectedView")->click();auto *editor=dialog->findChild<ViewSqlDialog *>();if(!editor)return false;
+            editor->findChild<QPlainTextEdit *>("viewSqlText")->setPlainText(mine);editor->findChild<QPushButton *>("useViewSql")->click();
+            if(!bench.checking(dialog))return false;
+            QTest::keyClick(editor,Qt::Key_Escape);return QTest::qWaitFor([&]{return !dialog->findChild<ViewSqlDialog *>();},Wait);};
+        bench.hold();QVERIFY(writeAndClose());QVERIFY(!bench.checking(dialog));QCOMPARE(qobject_cast<QPushButton *>(dialog->focusWidget())->accessibleName(),QString("Edit view Lines"));
+        OK(bench.release());QTest::qWait(50);QVERIFY(bench.listed(dialog)["Lines"].startsWith("Needs a fix"));QVERIFY(dialog->answer()["fixes"].toArray().isEmpty());
+        // The text is still there. A fix that was chosen before, and whose check the SQL replaced, still counts.
+        bench.button(dialog,"Lines","editAffectedView")->click();QCOMPARE(dialog->findChild<ViewSqlDialog *>()->sql(),mine);dialog->findChild<ViewSqlDialog *>()->reject();QTRY_VERIFY_WITH_TIMEOUT(!dialog->findChild<ViewSqlDialog *>(),Wait);
+        bench.hold();bench.button(dialog,"Lines","quickFixView")->click();QVERIFY(writeAndClose());QVERIFY(bench.checking(dialog));
+        OK(bench.release(3));QTRY_COMPARE_WITH_TIMEOUT(bench.listed(dialog)["Lines"],QString("Fixed | The view no longer shows Region."),Wait);
+        QCOMPARE(dialog->answer()["fixes"].toArray().size(),1);OK(bench.cancelled(dialog));
+    }
+    void aCheckCanBeAnsweredAfterSaveViewIsGone() {
+        Bench bench;OK(bench.slow());OK(bench.start());OK(bench.sqlPage());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");auto *save=bench.window->findChild<QPushButton *>("saveAsView");
+        const auto count=bench.catalog()["views"].toArray().size();
+        sql->setPlainText("SELECT Code, 'first' AS Which FROM Sales");bench.hold("first");
+        {Steps steps({[](QWidget *modal){auto *text=modal->findChild<QLabel *>("saveViewResult");if(!text || !text->accessibleName().startsWith("Checking"))return false;static_cast<QDialog *>(modal)->reject();return true;}});
+            save->click();QVERIFY(steps.finished());}
+        // The next dialog has the same place in memory. The old answer must not become its own.
+        sql->setPlainText("SELECT Name FROM People");QString shown;bool released=false;
+        {Steps steps({[&](QWidget *modal){auto *text=modal->findChild<QPlainTextEdit *>("savedViewSql");
+            if(auto *result=modal->findChild<QLabel *>("saveViewResult"))shown=result->accessibleName();
+            if(!text || text->toPlainText().isEmpty())return false;
+            if(!released){released=true;const auto before=bench.answers->count();bench.letGo();QTest::qWaitFor([&]{return bench.answers->count()>before;},Wait);QTest::qWait(50);}
+            shown=text->toPlainText();static_cast<QDialog *>(modal)->reject();return true;}});
+            save->click();QVERIFY2(steps.finished(),qPrintable(shown));}
+        QCOMPARE(shown,QString("SELECT Name FROM People"));QCOMPARE(bench.catalog()["views"].toArray().size(),count);
+    }
+    void aCheckCanBeAnsweredAfterTheJobPromptIsGone() {
+        Bench bench;OK(bench.slow());OK(bench.start());const auto before=bench.everything();
+        QFile csv(bench.temp.filePath("export.csv"));QVERIFY(csv.open(QIODevice::WriteOnly));for(const auto &line:Reordered)csv.write(line.join(',').toUtf8()+'\n');csv.close();
+        int phase=0;QString question;QElapsedTimer since;since.start();
+        QTimer steps;steps.setInterval(20);connect(&steps,&QTimer::timeout,this,[&]{
+            auto *dialog=bench.window->findChild<QDialog *>("operationJobsDialog");if(!dialog || !dialog->isVisible())return;
+            if(since.elapsed()>3*Wait){for(auto *open:bench.window->findChildren<QDialog *>())if(open->isVisible())open->reject();return;}
+            auto *start=dialog->findChild<QPushButton *>("startOperationJob");auto *prompt=dialog->findChild<ViewReviewDialog *>();auto *box=QApplication::activeModalWidget();
+            if(phase==0){phase=1;dialog->findChild<QLineEdit *>("operationJobSource")->setText(csv.fileName());dialog->findChild<QPushButton *>("prepareOperationJob")->click();}
+            else if(phase==1 && dialog->findChild<QPlainTextEdit *>("operationJobReport")->toPlainText().contains("\"prepared\"")){phase=2;QTimer::singleShot(0,start,&QPushButton::click);}
+            else if(phase==2 && box && box->objectName()=="operationJobExecutionReview"){phase=3;qobject_cast<QMessageBox *>(box)->button(QMessageBox::Yes)->click();}
+            else if(phase==3 && prompt && prompt->isVisible() && !Bench::checking(prompt)) {
+                bench.hold();prompt->findChild<QPushButton *>("matchAllByName")->click();if(Bench::checking(prompt)){phase=4;prompt->findChild<QPushButton *>("cancelViewReview")->click();}}
+            else if(phase==4 && !prompt){phase=5;bench.letGo();}
+            else if(phase==5 && bench.answers->count()>0){phase=6;QTimer::singleShot(50,dialog,[&,dialog]{question=dialog->findChild<QLabel *>("operationJobQuestion")->text();phase=7;dialog->reject();});}
+        });
+        steps.start();bench.trigger("operationJobsAction");steps.stop();
+        QCOMPARE(phase,7);QVERIFY2(question.startsWith("The job stopped at a batch that saved views cannot follow."),qPrintable(question));OK(bench.settle());QCOMPARE(bench.everything(),before);
+    }
+    void aFailedReadOfTheViewsIsRepeated() {
+        Bench bench;OK(bench.slow());OK(bench.start());OK(bench.sqlPage());
+        // Both lists fail twice: that of the window and that of the SQL page.
+        bench.failReads(4);OK(bench.view("Late","SELECT Code FROM Sales"));QCOMPARE(bench.failuresLeft(),0);
+        QCOMPARE(bench.window->sqlCatalog()["views"].toArray().size(),5);OK(bench.listed());QVERIFY(bench.item("Late"));QCOMPARE(bench.issues(),QString());
+        OK(bench.sheets());QString text;bench.rows(3,1);
+        bench.trigger("deleteRowsAction",{[&](QWidget *modal){auto *box=qobject_cast<QMessageBox *>(modal);if(!box)return false;text=box->text();box->button(QMessageBox::Cancel)->click();return true;}});
+        QVERIFY2(text.contains("You can undo it."),qPrintable(text));
+        // One that keeps failing is given up, and the user hears of it.
+        bench.failReads(1000);const auto count=bench.ready->count();QVERIFY(!bench.window->submit(Bench::saveView("Later","SELECT Code FROM Sales")).isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(bench.ready->count()>count,Wait);QTRY_VERIFY_WITH_TIMEOUT(bench.issues().contains("The catalog was busy"),Wait);bench.failReads(0);
+        OK(bench.view("Last","SELECT Code FROM Sales"));QCOMPARE(bench.window->sqlCatalog()["views"].toArray().size(),7);
     }
 
     // ---- Keyboard and accessibility ----
@@ -935,6 +1110,9 @@ private slots:
             OK(bench.fix(dialog,"Lines"));shoot(dialog,"match-one");OK(bench.matchAll(dialog));shoot(dialog,"match-complete");dialog->refused("The review has no such view");shoot(dialog,"match-refused");OK(bench.cancelled(dialog));
             auto lost=Reordered;for(int i=0;i<lost.size();++i)lost[i][0]=i?QString::number(i*5):QString("Discount");
             bench.paste(lost);dialog=bench.prompt();OK(dialog);shoot(dialog,"match-lost");OK(bench.cancelled(dialog));
+            // Every column has a new name
+            bench.paste({{"Id","Place","Pieces","Sum","Hint"}});dialog=bench.prompt();OK(dialog);shoot(dialog,"follow-open");dialog->resize(dialog->minimumSize());shoot(dialog,"follow-narrow");dialog->resize(880,480);
+            OK(bench.fix(dialog,"Lines","followRenames"));shoot(dialog,"follow-one");OK(bench.cancelled(dialog));
             // The same question from a job
             QFile csv(bench.temp.filePath("export.csv"));QVERIFY(csv.open(QIODevice::WriteOnly));for(const auto &line:std::as_const(Reordered))csv.write(line.join(',').toUtf8()+'\n');csv.close();
             bool asked=false,stopped=false;QTimer job;job.setInterval(100);connect(&job,&QTimer::timeout,this,[&]{

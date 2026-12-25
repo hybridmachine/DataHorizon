@@ -72,11 +72,13 @@ public:
     ViewReviewDialog(RestClient *client,const QString &base,const QJsonObject &operation,const QJsonObject &catalog,QWidget *parent=nullptr);
     /// Shows a review. Fixes that were already chosen stay, and are checked against it.
     void setReview(const QJsonObject &review);
-    /// Fills in fixes from an earlier attempt, for the views and sources that are still in the review.
-    void suggest(const QJsonArray &fixes);
+    /// Fills in the work() of an earlier attempt, for the views and sources that are still in the review.
+    void suggest(const QJsonObject &work);
     /// Shows why the service refused the fixes when they were submitted. Nothing was saved, and the user can go on.
     void refused(const QString &reason);
     QJsonArray fixes() const;
+    /// What the user has done so far: the `fixes`, and in `drafts` the SQL by view that was typed and not used. Empty if nothing.
+    QJsonObject work() const;
     /// The `view_review` field for the edit: the digest and the fixes.
     QJsonObject answer() const{return {{"digest",m_digest},{"fixes",fixes()}};}
 signals:
@@ -86,16 +88,24 @@ private:
     struct Row {
         QLabel *name,*status,*problem;
         QWidget *buttons;
-        QPushButton *edit,*remove,*undo;
+        QPushButton *edit,*follow,*remove,*undo;
         QWidget *line;
+    };
+    /// A fix that several views can have at once, with the line above the list that explains it.
+    struct Bulk {
+        const char *action;
+        QWidget *line;
+        QLabel *hint;
+        QPushButton *all;
     };
     void check(std::function<void(const QJsonObject &item,const QString &error)> done={},const QString &id={},const QJsonObject &fix={});
     void present(const QJsonObject &review);
     void showRow(const QString &id,const QJsonObject &item,bool source);
     Row &row(const QString &id);
     void choose(const QString &id,const QJsonObject &fix);
-    QStringList matchable() const;
-    bool matchAll();
+    QStringList fixable(const QString &action) const;
+    bool fixAll();
+    QString renames() const;
     void edit(const QString &id);
     void openEditor(const QString &id,const QString &sql);
     QJsonArray shapes(const QString &except) const;
@@ -105,6 +115,7 @@ private:
     QString m_base,m_digest,m_error;
     QJsonObject m_operation,m_catalog,m_review;
     QMap<QString,QJsonObject> m_items,m_fixes;
+    QMap<QString,QJsonObject> m_answered;   ///< The fixes that the shown review is about.
     QHash<QString,QJsonObject> m_asked;     ///< The item as it was when it needed a fix: its problem and what it offered.
     QHash<QString,QString> m_drafts;        ///< SQL that was typed and not used.
     QHash<QString,Row> m_rows;
@@ -112,12 +123,12 @@ private:
     QPointer<ViewSqlDialog> m_editor;
     quint64 m_serial=0;
     bool m_checking=false,m_expired=false;
-    bool m_matching=false;                  ///< Match all by name also takes the views whose turn comes only after a check.
-    QLabel *m_headline,*m_summary,*m_notice,*m_followed,*m_status,*m_matchHint;
-    QWidget *m_matchLine;
+    QString m_fixing;                       ///< The fix for all views. It also takes those whose turn comes only after a check.
+    QLabel *m_headline,*m_summary,*m_notice,*m_followed,*m_status;
+    QList<Bulk> m_bulk;
     QScrollArea *m_scroll;
     QGridLayout *m_grid;
-    QPushButton *m_save,*m_cancel,*m_retry,*m_matchAll;
+    QPushButton *m_save,*m_cancel,*m_retry;
 };
 
 /// What @ref SaveViewDialog saves. An empty `view` creates one. `rename` leaves the SQL alone.

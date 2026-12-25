@@ -5232,8 +5232,10 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
         m_chartSourcesPendingState.clear();
         if (m_ruleBanner) m_ruleBanner->clearBanner();
         if (m_refreshBanner) m_refreshBanner->clearBanner();
-        m_sqlCatalog={};m_keptFixes={};m_attentionSeen.clear();m_viewToOpen.clear();
+        m_sqlCatalog={};m_attentionSeen.clear();m_viewToOpen.clear();
         m_viewBanner->clearBanner();m_attentionBanner->clearBanner();
+        // The same workbook gets another handle after a restart of the service.
+        if(info.value("workbook_id")==m_info.value("workbook_id"))showKeptFixes();else m_keptFixes={};
     }
     if(m_info.value("id")!=info.value("id") && m_relationalActive)showRelational(false);
     m_info = info;
@@ -5803,7 +5805,8 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
             if (m_auditActive) m_auditTimer->start();
             if (largeStructure && result["code"]=="STALE_STATE")
                 issue(tr("The workbook changed after review. Run the structural command again to review the current workbook."));
-            if (result["code"] == "STALE_STATE" || outdated || restoreDraft) refresh();
+            // Without a service, the restart reads the workbook and restores the draft.
+            if (result["code"]!="SERVICE_STOPPED" && (result["code"] == "STALE_STATE" || outdated || restoreDraft)) refresh();
         } else {
             m_unknown = true; stopCalculationStatusPolling(false); setBusy(true, "Outcome unknown • Reconcile before editing");
             preserveUnknownOperation();
@@ -5917,12 +5920,14 @@ void MainWindow::readChartSources() {
             && m_info.value("id").toString() == workbook
             && m_info.value("state") == state;
     };
-    m_client->request(base() + "/tables", {{"expected_state", state}},
+    m_client->readFor(this, base() + "/tables", {{"expected_state", state}}, current,
         [this, current, sheets, state, stateKey, give](QJsonObject result, QString error) {
             if (m_chartSourcesPendingState == stateKey) {
                 m_chartSourcesPendingState.clear();
             }
             if (!current() || !error.isEmpty() || result.value("state") != state) {
+                if (current() && result["code"].isString() && result["code"]!="STALE_STATE")
+                    issue(tr("The list of tables, sources and views could not be read. It is read again when the workbook changes or is refreshed. %1").arg(error));
                 return;
             }
             m_chartSourcesLoadedState = stateKey;
@@ -6043,6 +6048,7 @@ void MainWindow::reconcile() {
         clearRecoveryRecord(); m_pendingId.clear(); m_unknown = false;
         issue(result["outcome"]=="committed" ? "Reconciled committed operation without repeating Python handlers." : "Reconciled rollback without repeating Python handlers: "+result["message"].toString());
         closeViewReview();
+        if (result["outcome"]!="committed") { m_keptFixes=std::exchange(m_chosenFixes,{}); showKeptFixes(); }
         reportReferenceWarnings(result);
         if (result["outcome"]=="committed") showViewNotice(result);
         validationReceipt(result);
@@ -6977,14 +6983,14 @@ void MainWindow::operationJobs() {
             if(asks())QTimer::singleShot(0,&dialog,[&]{if(asks())ask();});else if(prompt)prompt->reject();
         }
     };
-    auto inspectJob=[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/status",{{"offset",offset}},show);};
+    auto inspectJob=[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->requestFor(&dialog,resource+"/"+identifier.text()+"/status",{{"offset",offset}},show);};
     connect(&timer,&QTimer::timeout,&dialog,inspectJob);connect(&inspect,&QPushButton::clicked,&dialog,inspectJob);
-    connect(&prepare,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;auto request=QJsonObject{{"job_id",identifier.text()},{"expected_state",m_info["state"]},{"sheet",m_model->sheet()}};if(mode.currentData()=="csv"){if(m_info["readonly"].toBool())return;request["action"]="edit";request["mode"]="batches";request["source_path"]=source.text();}else{request["action"]=mode.currentData().toString();request["r2"]=rows.value();request["c2"]=1;if(mode.currentData()=="find")request["needle"]=source.text();else request["sort"]=QJsonArray{QJsonObject{{"col",1}}};}requesting=true;m_client->request(resource,request,show);});
+    connect(&prepare,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;auto request=QJsonObject{{"job_id",identifier.text()},{"expected_state",m_info["state"]},{"sheet",m_model->sheet()}};if(mode.currentData()=="csv"){if(m_info["readonly"].toBool())return;request["action"]="edit";request["mode"]="batches";request["source_path"]=source.text();}else{request["action"]=mode.currentData().toString();request["r2"]=rows.value();request["c2"]=1;if(mode.currentData()=="find")request["needle"]=source.text();else request["sort"]=QJsonArray{QJsonObject{{"col",1}}};}requesting=true;m_client->requestFor(&dialog,resource,request,show);});
     const auto execute=[&,guard,show](const QJsonObject &answer){
         if(requesting || plan["plan_digest"].toString().isEmpty() || plan["job_id"].toString()!=identifier.text())return;
         const auto reviewed=plan;const auto job=identifier.text();requesting=true;timer.stop();
         const auto stop=[&]{if(prompt && prompt->isVisible())prompt->reject();};  // It waits for a review that will not come.
-        m_client->request(base(),{},[&,guard,show,reviewed,job,answer,stop](QJsonObject current,QString error){
+        m_client->requestFor(&dialog,base(),{},[&,guard,show,reviewed,job,answer,stop](QJsonObject current,QString error){
             if(!guard || session!=m_client->generation() || m_info["id"].toString()!=workbook)return;
             requesting=false;
             if(!error.isEmpty()){show({},error);return;}
@@ -7007,7 +7013,7 @@ void MainWindow::operationJobs() {
             if(reviewed.contains("execution_id"))request["execution_id"]=reviewed["execution_id"];
             for(auto it=answer.begin();it!=answer.end();++it)request[it.key()]=it.value();
             m_activeOperationJob=job;m_activeJobStatus=reviewed;setBusy(true,tr("Job running • keep ID %1").arg(job));requesting=true;
-            m_client->request(resource+"/"+job+(resume?"/resume":"/start"),request,show);
+            m_client->requestFor(&dialog,resource+"/"+job+(resume?"/resume":"/start"),request,show);
         },false);
     };
     connect(&start,&QPushButton::clicked,&dialog,[&]{if(asks())ask();else execute({});});
@@ -7025,19 +7031,20 @@ void MainWindow::operationJobs() {
         if(prompt && prompt->isVisible()){prompt->setReview(failure["review"].toObject());return;}
         prompt=new ViewReviewDialog(m_client,base(),{{"action","operation_job"},{"expected_state",failure["expected_state"]}},m_sqlCatalog,&dialog);
         prompt->setAttribute(Qt::WA_DeleteOnClose);prompt->setWindowModality(Qt::WindowModal);
-        connect(m_client,&RestClient::configured,prompt,&QDialog::reject);
+        connect(m_client,&RestClient::configured,prompt,[&]{m_keptFixes=prompt->work();prompt->reject();});  // The service stopped.
         connect(prompt,&ViewReviewDialog::reviewExpired,&dialog,[&]{
             // The old review without fixes only asks again.
             auto again=answers;again["view_review"]=QJsonObject{{"digest",prompt->answer()["digest"]},{"fixes",QJsonArray()}};execute(again);
         });
         connect(prompt,&QDialog::accepted,&dialog,[&]{answers["view_review"]=prompt->answer();execute(answers);});
         prompt->setReview(failure["review"].toObject());
-        if(const auto fixes=answers["view_review"].toObject()["fixes"].toArray();!fixes.isEmpty())prompt->suggest(fixes);
+        if(const auto fixes=answers["view_review"].toObject()["fixes"].toArray();!fixes.isEmpty())prompt->suggest({{"fixes",fixes}});
+        else if(const auto kept=std::exchange(m_keptFixes,{});!kept.isEmpty())prompt->suggest(kept);
         prompt->open();prompt->activateWindow();
     };
-    connect(&cancel,&QPushButton::clicked,&dialog,[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/cancel",{},show);});
+    connect(&cancel,&QPushButton::clicked,&dialog,[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->requestFor(&dialog,resource+"/"+identifier.text()+"/cancel",{},show);});
     connect(&next,&QPushButton::clicked,&dialog,[&]{if(!requesting){offset+=100;inspectJob();}});
-    connect(&release,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/release",{},show);});
+    connect(&release,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;requesting=true;m_client->requestFor(&dialog,resource+"/"+identifier.text()+"/release",{},show);});
     connect(&identifier,&QLineEdit::textChanged,&dialog,[&]{offset=0;plan={};});
     connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);
     if(!m_activeOperationJob.isEmpty())QTimer::singleShot(0,&dialog,inspectJob);

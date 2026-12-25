@@ -342,6 +342,8 @@ private:
     void closeViewReview();
     /// Ends the pending operation after its prompt was cancelled. The cell editor shows the stored input again.
     void finishDeclined(const QString &message, bool quiet = false);
+    /// Says that the fixes of an answer that was not saved will be filled in, if there are any.
+    void showKeptFixes();
     /// Keeps the chosen fixes when the workbook changed before they were saved. Returns true if it said so.
     bool keepViewFixes(const QJsonObject &failure);
     static bool runsInBackground(const QString &action);
@@ -599,7 +601,8 @@ private:
     QJsonObject m_operation;
     QPointer<ViewReviewDialog> m_viewReview;
     bool m_viewReviewOpen = false;
-    QJsonArray m_chosenFixes, m_keptFixes, m_changedViews;
+    QJsonObject m_chosenFixes, m_keptFixes;  // ViewReviewDialog::work() of an answer that was not saved.
+    QJsonArray m_changedViews;
     QJsonObject m_sqlCatalog;  // The last reply of POST /tables.
     QStringList m_attentionSeen;
     QString m_viewToOpen, m_rangeOperation;

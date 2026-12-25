@@ -115,7 +115,7 @@ void QueryWorkbench::loadView(const QString &id,bool save) {
         review.setObjectName("discardSqlOnOpen");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setDefaultButton(QMessageBox::Cancel);if(review.exec()!=QMessageBox::Yes)return;
     }
     const auto info=m_info;const auto revision=m_editorRevision;
-    m_client->request("/v1/workbooks/"+info["id"].toString()+"/views/read",{{"view",id},{"expected_state",info["state"]}},[this,info,revision,save](QJsonObject result,QString error){
+    m_client->requestFor(this,"/v1/workbooks/"+info["id"].toString()+"/views/read",{{"view",id},{"expected_state",info["state"]}},[this,info,revision,save](QJsonObject result,QString error){
         if(info["id"]!=m_info.value("id") || info["state"]!=m_info.value("state") || revision!=m_editorRevision)return;
         if(!error.isEmpty()){m_status->setText(error);emit issue(error);return;}
         const auto view=result["view"].toObject();
@@ -145,7 +145,7 @@ void QueryWorkbench::refreshView() {
         m_status->setText(tr("View %1 no longer exists. Its SQL stays here and is not saved.").arg(m_view.value("name").toString()));m_view={};buttons();return;
     }
     const auto info=m_info;
-    m_client->request("/v1/workbooks/"+info["id"].toString()+"/views/read",{{"view",id},{"expected_state",info["state"]}},[this,info,id](QJsonObject result,QString error){
+    m_client->requestFor(this,"/v1/workbooks/"+info["id"].toString()+"/views/read",{{"view",id},{"expected_state",info["state"]}},[this,info,id](QJsonObject result,QString error){
         if(!error.isEmpty() || info["id"]!=m_info.value("id") || info["state"]!=m_info.value("state") || m_view.value("id").toString()!=id)return;
         const auto view=result["view"].toObject();const auto before=m_view.value("sql").toString();const bool edited=m_sql->toPlainText()!=before;
         m_view={{"id",id},{"name",view["name"]},{"sql",view["sql"]}};

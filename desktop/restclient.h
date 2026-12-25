@@ -42,6 +42,20 @@ public:
      *                  apply) pass a longer value than the 15-second default.
      */
     QPointer<QNetworkReply> request(const QString &path, const QJsonObject &body, Callback callback, bool post = true, int timeoutMs = 15000);
+    /**
+     * @brief Like request(), but drops the reply when @p owner no longer exists.
+     *
+     * request() runs its callback for as long as this client lives. A dialog can be closed before the
+     * reply arrives, so whatever a callback captures by pointer or reference must live as long as @p owner.
+     */
+    QPointer<QNetworkReply> requestFor(QObject *owner, const QString &path, const QJsonObject &body, Callback callback, bool post = true, int timeoutMs = 15000);
+    /**
+     * @brief Like requestFor(), for something that the window keeps showing until it is read again.
+     *
+     * A read that fails because the service or the file is busy is repeated a few times, with longer pauses, while
+     * @p wanted returns true. The callback gets the answer or the last error.
+     */
+    void readFor(QObject *owner, const QString &path, const QJsonObject &body, std::function<bool()> wanted, Callback callback, int pauseMs = 250);
     /// Resolve a UI wait once, reporting SERVICE_CHANGED if configure() invalidates the reply.
     /// Durable mutations still require operation ID reconciliation.
     void requestInSession(const QString &path, const QJsonObject &body, Callback callback, bool post = true);

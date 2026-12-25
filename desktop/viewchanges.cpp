@@ -18,6 +18,7 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
 
 bool MainWindow::runsInBackground(const QString &action) {
@@ -70,20 +71,32 @@ bool MainWindow::reviewViews(const QJsonObject &operation,const QJsonObject &fai
 
 void MainWindow::closeViewReview() {
     if(!m_viewReview)return;
-    auto *dialog=m_viewReview.data();m_viewReview=nullptr;m_viewReviewOpen=false;m_chosenFixes=dialog->fixes();
+    auto *dialog=m_viewReview.data();m_viewReview=nullptr;m_viewReviewOpen=false;m_chosenFixes=dialog->work();
     dialog->disconnect(this);dialog->hide();dialog->deleteLater();
 }
 
 void MainWindow::finishDeclined(const QString &message,bool quiet) {
+    // Without a service nobody can answer. That closes the prompt too, but the user turned nothing down.
+    if(m_client->url().isEmpty() || (m_options.url.isEmpty() && m_service.state()==QProcess::NotRunning)) {
+        const auto stopped=tr("The service stopped before you answered. Nothing was saved.");
+        finishOperation(m_operation.value("action").toString(),{{"operation_id",m_pendingId},{"outcome","rejected"},{"code","SERVICE_STOPPED"},{"message",stopped}},stopped);return;
+    }
     // The user turned the edit down, so its text is not a draft to correct.
     if(m_draftSubmissionId==m_pendingId)clearRecoveredDraft();
     finishOperation(m_operation.value("action").toString(),{{"operation_id",m_pendingId},{"outcome","rejected"},{"code","CANCELLED"},{"message",message},{"declined",quiet}},message);
 }
 
+void MainWindow::showKeptFixes() {
+    if(!m_keptFixes.isEmpty())m_viewBanner->showBanner(InlineBanner::Tone::Warning,QStringLiteral("recalc"),
+        tr("Your fixes for the views were not saved, and nothing has changed. Make the edit again: the fixes will be filled in."),
+        {{QStringLiteral("dismiss"),tr("Dismiss"),QStringLiteral("dismissViewBannerButton")}});
+}
+
 bool MainWindow::keepViewFixes(const QJsonObject &failure) {
     const auto code=failure["code"].toString();const auto fixes=std::exchange(m_chosenFixes,{});
-    if(fixes.isEmpty() || (code!="STALE_STATE" && code!="STALE_REVIEW"))return false;
+    if(fixes.isEmpty() || (code!="SERVICE_STOPPED" && code!="STALE_STATE" && code!="STALE_REVIEW"))return false;
     m_keptFixes=fixes;
+    if(code=="SERVICE_STOPPED")return false;  // The notice comes when the workbook is open again.
     m_viewBanner->showBanner(InlineBanner::Tone::Warning,QStringLiteral("recalc"),
         code=="STALE_REVIEW"?tr("This edit no longer needs the fixes that you chose. Nothing was saved. Make the edit again.")
             :tr("The workbook changed while you were fixing the views. Nothing was saved. Make the edit again: your fixes will be filled in."),
@@ -115,12 +128,20 @@ void MainWindow::setupViewBanners(QWidget *host,QVBoxLayout *layout) {
     });
     connect(m_attentionBanner,&InlineBanner::buttonClicked,this,[this](const QString &id){
         const auto wanted=m_attentionSeen;m_attentionBanner->clearBanner();
-        if(id=="show" && !wanted.isEmpty())showSqlObject(wanted.first());
+        if(id!="show" || wanted.isEmpty())return;
+        // A view can need attention only because of another one that it reads. The user has to start with that one.
+        QSet<QString> waiting;
+        for(const auto &value:m_sqlCatalog.value("views").toArray())for(const auto &used:value.toObject()["reads"].toArray())
+            if(wanted.contains(used.toObject()["id"].toString()))waiting.insert(value.toObject()["id"].toString());
+        const auto first=std::find_if(wanted.begin(),wanted.end(),[&](const QString &entry){return !waiting.contains(entry);});
+        showSqlObject(first==wanted.end()?wanted.first():*first);
     });
 }
 
 void MainWindow::showViewNotice(const QJsonObject &receipt) {
-    m_keptFixes={};m_chosenFixes={};
+    // Window state that is saved in the background is no attempt to make the edit again.
+    if(m_operation.value("action")!="sheet_properties_set")m_keptFixes={};
+    m_chosenFixes={};
     QStringList notes;bool warning=false;
     if(const auto notice=receipt["view_notice"].toString();!notice.isEmpty())notes.append(notice);
     if(m_operation.value("action")=="source_save" && m_operation.contains("source") && m_operation.contains("reference"))

@@ -274,7 +274,7 @@ void RelationalWorkbench::refreshCatalog() {
     const auto generation=++m_generation;const auto state=m_info.value("state");
     m_catalogLoading=true;
     m_status->setText(tr("Loading table catalog…"));
-    m_client->request(base()+"/tables",{{"expected_state",state}},[this,generation,state](QJsonObject result,QString error){
+    m_client->readFor(this,base()+"/tables",{{"expected_state",state}},[this,generation]{return generation==m_generation;},[this,generation,state](QJsonObject result,QString error){
         if(generation!=m_generation)return;
         m_catalogLoading=false;
         if(!error.isEmpty()){m_openRelationshipsPending=false;m_status->setText(error);emit issue(error);return;}
