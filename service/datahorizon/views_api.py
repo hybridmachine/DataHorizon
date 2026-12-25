@@ -51,19 +51,22 @@ def install(schemas, actions, common):
     warnings = {**texts, "description": "What another SQLite version can calculate differently"}
     fix = {"oneOf": [
         record({"view": view, "action": {"type": "string", "enum": ["edit"]}, "sql": sql}, additionalProperties=False),
-        record({"view": view, "action": {"type": "string", "enum": ["remove_column", "match_names", "delete"], "description":
-                "match_names keeps the names in the SQL: the view then reads the columns that have these names after the edit"}}, additionalProperties=False),
+        record({"view": view, "action": {"type": "string", "enum": ["remove_column", "match_names", "follow_renames", "delete"], "description":
+                "match_names keeps the names in the SQL: the view then reads the columns that have these names after the edit. follow_renames "
+                "says that the columns of a source were only renamed: the view reads the columns in the same places, under their new names"}}, additionalProperties=False),
         record({"source": {**text, "description": "Source name or ID"}, "action": {"type": "string", "enum": ["leave_out"]}}, additionalProperties=False)]}
     digest = {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "From the review. It covers the change and every view, not the fixes"}
     fixes = {"digest": digest, "fixes": {"type": "array", "items": fix, "description": "One fix for each view, and leave_out for a source whose new column names do not fit"}}
     schemas["ViewReviewRequest"] = record(fixes, additionalProperties=False, example={
         "digest": "0" * 64, "fixes": [{"view": "SalesByRegion", "action": "remove_column"}]})
-    offered = {"type": "array", "items": {"type": "string", "enum": ["edit", "remove_column", "match_names", "delete", "leave_out"]}}
+    offered = {"type": "array", "items": {"type": "string", "enum": ["edit", "remove_column", "match_names", "follow_renames", "delete", "leave_out"]}}
     change = record({
         "id": uuid, "name": text, "kind": kind, "new_name": maybe, "unavailable": {**maybe, "description": "Why nothing can read it after the edit"},
         "removed": texts, "added": texts,
         "moved": {**texts, "description": "Names that another column has now, for example after a table was pasted with its columns in another order"},
         "renamed": {"type": "array", "items": record({"before": text, "after": text})},
+        "replaced": {"type": "array", "items": record({"before": text, "after": text}), "description":
+                     "When no column of a source kept its name: the old and the new name in each place. removed and added list them too"},
         "columns": {**texts, "description": "The columns after the edit"}})
     item = record({
         "view": uuid, "name": text,

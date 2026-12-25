@@ -108,11 +108,11 @@ def table_entry(table):
                          *(dict(id=column["id"], name=column["name"], type=column["type"]) for column in table["columns"])])
 
 
-def source_entry(source, moved=()):
-    """``moved`` holds the IDs of columns whose name now belongs to another place, so that their views have to be asked."""
+def source_entry(source, marks=None):
+    """``marks`` says for the columns whose views have to be asked why: they are ``moved`` or ``replaced``."""
     names = [live_sources.ROW, live_sources.ERRORS]
     row, errors = (dict(id=name, name=name) for name in names)
-    columns = [dict(id=column["id"], name=column["name"], **(dict(moved=True) if column["id"] in moved else {}))
+    columns = [dict(id=column["id"], name=column["name"], **({marks[column["id"]]: True} if marks and column["id"] in marks else {}))
                for column in live_sources.included(source)]
     return dict(id=source["id"], name=source["name"], kind="source", problem=source["problem"], columns=[row, *columns, errors])
 
@@ -122,10 +122,10 @@ def view_entry(view):
                 columns=[dict(column, id=view_sql.fold(column["name"])) for column in view["columns"]])
 
 
-def entries(tables, sources, moved=None):
-    """Describe tables and sources by ID. ``moved`` maps a source to its columns that are in another place now."""
+def entries(tables, sources, marks=None):
+    """Describe tables and sources by ID. ``marks`` maps a source to the marks of its columns."""
     return {item["id"]: item for item in (*map(table_entry, tables),
-                                          *(source_entry(source, (moved or {}).get(source["id"], ())) for source in sources))}
+                                          *(source_entry(source, (marks or {}).get(source["id"])) for source in sources))}
 
 
 def by_name(items):
@@ -302,6 +302,8 @@ class Change:
         self.removed = {key: column["name"] for key, column in before.items() if key not in after}
         self.added = [column["name"] for key, column in after.items() if key not in before]
         self.moved = {key: column["name"] for key, column in after.items() if column.get("moved")}
+        # The old names of columns that all got a new one at once. Until the user says that they were renamed, they are gone.
+        self.replaced = {key: before[key]["name"] for key in self.renamed if after[key].get("replaced")}
         self.retyped = {key: after[key]["name"] for key in before.keys() & after.keys()
                         if any(before[key].get(trait) != after[key].get(trait) for trait in ("type", "json", "decimal_total"))}
         self.name = new["name"] if new is not None and new["name"] != old["name"] else None
@@ -311,10 +313,13 @@ class Change:
 
     def summary(self):
         names = {column["id"]: column["name"] for column in self.old["columns"]}
+        pairs = {asked: [dict(before=names[key], after=name) for key, name in self.renamed.items() if (key in self.replaced) == asked]
+                 for asked in (False, True)}
         return dict(id=self.old["id"], name=self.old["name"], kind=self.old["kind"], new_name=self.name,
                     unavailable=f"{self.old['name']} {self.gone}" if self.gone else None,
-                    removed=[] if self.gone else sorted(self.removed.values()), added=self.added,
-                    moved=sorted(self.moved.values()), renamed=[dict(before=names[key], after=name) for key, name in self.renamed.items()],
+                    removed=[] if self.gone else sorted((self.removed | self.replaced).values()),
+                    added=[*(pair["after"] for pair in pairs[True]), *self.added],
+                    moved=sorted(self.moved.values()), renamed=pairs[False], replaced=pairs[True],
                     columns=[column["name"] for column in self.new["columns"]] if self.new is not None and not self.gone else [])
 
 
@@ -470,8 +475,12 @@ def _names(view, relations):
 
 def _moved(view, changes):
     """Return the names of the columns a view uses that are in another place now."""
-    return sorted(change.moved[column] for used in view["dependencies"] if (change := changes.get(used["relation"])) is not None
-                  for column in change.moved.keys() & set(used["columns"]))
+    return _used(view, changes, "moved")
+
+
+def _used(view, changes, kind):
+    return sorted(getattr(change, kind)[column] for used in view["dependencies"] if (change := changes.get(used["relation"])) is not None
+                  for column in getattr(change, kind).keys() & set(used["columns"]))
 
 
 def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shapes, check, outside):
@@ -480,7 +489,7 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
     touched = {relation: changes[relation] for relation in uses if relation in changes and changes[relation]}
     item = dict(view=key, name=before["name"], status="unchanged")
     reached = bool(uses.keys() & affected)
-    moved = _moved(before, changes)
+    moved, replaced = _moved(before, changes), _used(before, changes, "replaced")
     if before["problem"] is not None and fix is None:
         if moved:
             before = dict(before, names=[])
@@ -509,8 +518,13 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
         return dict(_problem(item, before, uses, touched, old, catalog, shapes, check, None), error=error), before
     if fix is not None:
         try:
-            if fix["action"] == "match_names":
-                require(moved, "INVALID_FIX", "This view uses no column whose name another column has now")
+            if fix["action"] in ("match_names", "follow_renames"):
+                if fix["action"] == "match_names":
+                    require(moved and not replaced, "INVALID_FIX", "Matching by name is not enough for this view. Edit it" if moved else
+                            "This view uses no column whose name another column has now")
+                else:
+                    require(replaced and not moved, "INVALID_FIX", "Following the new names is not enough for this view. Edit it" if replaced
+                            else "This view uses no column of a source whose names are all new")
                 view = _follow(before, touched, uses, old, catalog, shapes, check)
                 return dict(item, status="fixed", sql=view["sql"], columns=[column["name"] for column in view["columns"]], warnings=[]), view
             sql = fix.get("sql")
@@ -530,7 +544,7 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
             require(_same_use(define(before["name"], before["sql"], catalog, check, key, written=False)[0], before), "INVALID_SQL",
                     "Its stored definition does not match its SQL")
             return item, before
-        require(not gone and not moved, "INVALID_SQL", "")
+        require(not gone and not moved and not replaced, "INVALID_SQL", "")
         after = _follow(before, touched, uses, old, catalog, shapes, check)
         return (item, after) if after["sql"] == before["sql"] else (dict(item, status="updated", sql=after["sql"]), after)
     except EngineError as error:
@@ -590,7 +604,7 @@ def _came_back(healed, before, catalog):
 
 def _without(analysis, touched, uses, shapes):
     """Return the SQL of a view without the removed columns it only shows, with every other change applied, or None."""
-    gone = {relation: change.removed.keys() & uses[relation] for relation, change in touched.items()}
+    gone = {relation: (change.removed.keys() | change.replaced.keys()) & uses[relation] for relation, change in touched.items()}
     if analysis is None or not any(gone.values()) or any(change.gone for change in touched.values()):
         return None
     try:
@@ -617,14 +631,16 @@ def _renames(touched, uses):
 
 def _problem(item, before, uses, touched, old, catalog, shapes, check, error):
     """Describe in plain words why a view needs a fix, and which fixes it can have."""
-    reasons, lost, elsewhere = [], [], []
+    reasons, lost, elsewhere, replaced = [], [], [], False
     for relation, change in touched.items():
-        removed, moved = change.removed.keys() & uses[relation], change.moved.keys() & uses[relation]
+        missing = change.removed | change.replaced
+        removed, moved = missing.keys() & uses[relation], change.moved.keys() & uses[relation]
+        replaced = replaced or bool(change.replaced.keys() & uses[relation])
         if change.gone:
             reasons.append(f"reads {change.old['name']}, which {change.gone}")
         elif (removed or moved) and old is not None:
             reasons.append(old.uses(relation, removed | moved))
-            lost += sorted(change.removed[column] for column in removed)
+            lost += sorted(missing[column] for column in removed)
             elsewhere += sorted(change.moved[column] for column in moved)
         elif retyped := change.retyped.keys() & uses[relation]:
             reasons.append(f"depends on the type of {', '.join(sorted(change.retyped[column] for column in retyped))}")
@@ -644,10 +660,10 @@ def _problem(item, before, uses, touched, old, catalog, shapes, check, error):
     if elsewhere:
         text += f". {_elsewhere(elsewhere)}" + (f". {_gone(lost)}" if lost else "")
     fixes = ["edit"]
-    if elsewhere:
+    if bool(elsewhere) != replaced:  # A view with both kinds of columns needs new SQL.
         try:
             _follow(before, touched, uses, old, catalog, shapes, check)
-            fixes.append("match_names")
+            fixes.append("follow_renames" if replaced else "match_names")
         except EngineError as failure:
             if failure.body["code"] in ("TIMEOUT", "CANCELLED"):
                 raise
@@ -723,9 +739,10 @@ def parse_fixes(names, request):
     for fix in request.get("fixes", []):
         valid = isinstance(fix, dict) and (
             set(fix) == {"source", "action"} and fix["action"] == "leave_out" or
-            set(fix) == {"view", "action"} and fix["action"] in ("remove_column", "match_names", "delete") or
+            set(fix) == {"view", "action"} and fix["action"] in ("remove_column", "match_names", "follow_renames", "delete") or
             set(fix) == {"view", "action", "sql"} and fix["action"] == "edit" and isinstance(fix["sql"], str))
-        require(valid, "INVALID_ARGUMENT", "A fix is edit with sql, remove_column, match_names or delete for a view, or leave_out for a source")
+        require(valid, "INVALID_ARGUMENT", "A fix is edit with sql, remove_column, match_names, follow_renames or delete for a view, or "
+                "leave_out for a source")
         key = fix.get("view", fix.get("source"))
         require(isinstance(key, str), "INVALID_ARGUMENT", "A fix names its view or source")
         key = names.get(key.lower(), key)
@@ -829,10 +846,10 @@ def inspect(book, check):
         return book.outside_changes
     stored = live_sources.sources(book.db)
     described = [live_sources._describe(book, source) for source in stored]
-    found, moved = [entry[:2] for entry in described], {source["id"]: entry[3] for source, entry in zip(stored, described)}
+    found, marks = [entry[:2] for entry in described], {source["id"]: entry[3] for source, entry in zip(stored, described)}
     tables = _tables(book)
     current = stored_views(book)
-    outcome = resolve(entries(tables, stored), entries(tables, [source for source, _ in found], moved), current, check,
+    outcome = resolve(entries(tables, stored), entries(tables, [source for source, _ in found], marks), current, check,
                       outside=True)
     book.outside_changes = stored, found, outcome
     return book.outside_changes

@@ -232,7 +232,8 @@ class RandomViewTests(SourceCase):
             if not open_views:
                 break
             for view in open_views:
-                action = "match_names" if "match_names" in view["fixes"] and self.rnd.random() < .7 else self.rnd.choice(view["fixes"])
+                action = next((action for action in ("match_names", "follow_renames") if action in view["fixes"] and self.rnd.random() < .7),
+                              None) or self.rnd.choice(view["fixes"])
                 self.done[action] += 1
                 fix = dict(view=view["view"], action=action)
                 if action == "edit":
@@ -245,6 +246,7 @@ class RandomViewTests(SourceCase):
         chosen = {fix["view"]: fix["action"] for fix in fixes}
 
         def fixed():
+            # With follow_renames, a view goes on with the columns that hold the same, so its plan stays.
             return {view: plans.get(view) or (self.by_name(plan, old, before, blank, request["action"]) if chosen.get(view) in ("match_names", "remove_column") else plan)
                     for view, plan in self.plans.items() if chosen.get(view) != "delete"}
         return self.commit(places, fixed, **request, view_review=dict(digest=review["digest"], fixes=fixes))
@@ -257,18 +259,26 @@ class RandomViewTests(SourceCase):
         if action not in ("edit", "sheet_table_save", "name_save"):  # Whole columns moved, whatever their names are.
             return Plan(plan.kind, plan.base, *(key for key in plan.columns if key in self.places))
         names, blank, texts = self.labels()
+        replaced = action != "name_save" and self.replaced(old, before, was_blank)
         now, had = {name.lower(): col for col, name in names.items() if col not in blank}, {name.lower() for name in old.values()}
         holds, found = {col: key for key, col in self.places.items()}, []
         moved = {key for key, name in old.items() if now.get(name.lower()) not in (None, before[key])}
         for key in plan.columns:
             col, place = now.get(old[key].lower()), before[key]
             if col is None and action != "name_save" and (place in blank or not moved) and (
-                    place in was_blank if place in blank else names[place].lower() not in had and (
+                    place in was_blank if place in blank else not replaced and names[place].lower() not in had and (
                         texts[place].lower() not in had or re.fullmatch(re.escape(texts[place]) + "[0-9]+", old[key], re.IGNORECASE))):
                 col = place  # It only got a new name, or never had one.
             if col is not None:
                 found.append(holds[col])
         return Plan(plan.kind, plan.base, *found)
+
+    def replaced(self, old, before, was_blank):
+        """Whether several columns have a new name now and none kept its own. A blank header has no name."""
+        names, blank, _ = self.labels()
+        now, had = {name.lower() for col, name in names.items() if col not in blank}, {old[key].lower() for key, col in before.items() if col not in was_blank}
+        changed = sum(names[col].lower() != old[key].lower() and not (col in blank and col in was_blank) for key, col in before.items() if col in names)
+        return changed > 1 and not now & had
 
     def step(self):
         rnd, source = self.rnd, self.definition()
@@ -278,8 +288,8 @@ class RandomViewTests(SourceCase):
         sheet = self.outside(f"SELECT name FROM sheets WHERE id='{source['sheet_id']}'")[0][0]
         self.serial += 1
         action = rnd.choice(["value"] * 4 + ["rename"] * 4 + ["rows_insert", "rows_delete", "columns_insert", "columns_delete", "columns_delete",
-                             "move", "sheet_rename", "clear_header"] + ["reorder"] * 3 + ["retarget"] * 2 + ["view_save"] * 4 + ["view_change", "view_delete", "view_rename",
-                             "goals_row", "goals_schema"] + ["undo"] * 4 + ["redo"] + ["reopen", "outside", "outside_reorder"])
+                             "move", "sheet_rename", "clear_header"] + ["reorder"] * 3 + ["rename_all"] * 2 + ["retarget"] * 2 + ["view_save"] * 4 + ["view_change", "view_delete", "view_rename",
+                             "goals_row", "goals_schema"] + ["undo"] * 4 + ["redo"] + ["reopen", "outside", "outside_reorder", "outside_names"])
         if self.last in ("undo", "redo") and rnd.random() < .6:
             action = rnd.choice(["undo", "redo", "redo"])
         self.last = action
@@ -336,6 +346,17 @@ class RandomViewTests(SourceCase):
             names = [dict(column) for column in grid["columns"]]
             rnd.choice(names)["name"] = rnd.choice(NAMES)
             self.submit(action="sheet_table_save", sheet=sheet, table_id=identity, name="Grid", columns=names)
+        elif action == "rename_all" and self.table:
+            with self.book.lock:
+                _, identity, grid = sheet_tables.tables(self.book.db)[0]
+            self.submit(action="sheet_table_save", sheet=sheet, table_id=identity, name="Grid", columns=[
+                dict(column, name=name) for column, name in zip(grid["columns"], self.fresh_names(rnd, len(grid["columns"])))])
+        elif action == "rename_all":
+            self.submit(action="edit", sheet=sheet, cells=[dict(row=top, col=col, **(dict(source=name, kind="auto") if name else dict(clear_input=True)))
+                                                           for (_, col), name in zip(columns.values(), self.fresh_names(rnd, len(columns), blank=True))])
+        elif action == "outside_names" and not self.table:
+            self.write_outside([(name, source["sheet_id"], top, col) for (_, col), name in zip(columns.values(), self.fresh_names(rnd, len(columns)))],
+                               self.places)
         elif action == "rename":
             self.submit(action="edit", sheet=sheet, cells=[dict(row=top, col=rnd.choice(list(columns.values()))[1], source=rnd.choice(NAMES), kind="auto")])
         elif action == "clear_header":
@@ -429,6 +450,15 @@ class RandomViewTests(SourceCase):
         changed = {key or (lost if renamed and columns[lost][1] == col else self.fresh()): col for col, key in zip(places, order)}
         return cells, {**{key: col for key, col in self.places.items() if col in blank}, **changed}
 
+    def fresh_names(self, rnd, count, blank=False):
+        """Return a name for every column. Most are new, but a view can have used one of them, and one can be the old one."""
+        names = [f"Fresh{self.serial}x{index}" for index in range(count)]
+        for name in rnd.sample(NAMES, rnd.choice([0, 0, 1, 2])):
+            names[rnd.randrange(count)] = name
+        if blank and rnd.random() < .2:
+            names[rnd.randrange(count)] = ""
+        return names
+
     def fresh(self):
         key = f"new{len(self.kinds)}"
         self.kinds[key] = "word"
@@ -473,6 +503,8 @@ class RandomViewTests(SourceCase):
         now = {name.lower(): col for col, name in self.labels()[0].items()}
         moved = {column for column, name in old.items() if now.get(name) not in (None, before[column])}
         unclear = {key for key, plan in self.plans.items() if any(column in moved or moved and old[column] not in now for column in plan.columns)}
+        if self.replaced(old, before, blank):
+            unclear |= {key for key, plan in self.plans.items() if any(before[column] not in blank for column in plan.columns)}
         attention = {key for key, view in self.views().items() if view["problem"] is not None}
         self.assertLessEqual(unclear, attention)
         for key in sorted(attention, key=lambda key: self.plans[key].kind == "count"):
@@ -518,7 +550,8 @@ class RandomViewTests(SourceCase):
                 self.run_steps(seed, steps=30)
                 for action, count in self.done.items():
                     total[action] += count
-        for action in ("rename", "reorder", "retarget", "columns_delete", "view_save", "undo", "redo", "failed", "asked"):
+        for action in ("rename", "reorder", "rename_all", "retarget", "columns_delete", "view_save", "undo", "redo", "failed", "asked",
+                       "follow_renames"):
             self.assertGreater(total[action], 0, dict(total))
 
 

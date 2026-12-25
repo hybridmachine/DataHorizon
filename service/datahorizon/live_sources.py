@@ -181,22 +181,24 @@ def cleared(identity):
     return str(uuid.uuid5(uuid.UUID(identity), "cleared"))
 
 
-def _describe(book, source, *, exclude=None, strict=False):
+def _describe(book, source, *, exclude=None, strict=False, start=None):
     """Return the source with its current rectangle and columns, notices about columns left out, renamed columns that no
-    longer fit, and the IDs of the columns that are in another place now.
+    longer fit, and what makes their views ask, by column ID: ``moved`` when the name is in another place now, and
+    ``replaced`` when no column of the source kept its name.
 
     ``source["columns"]`` holds the columns known so far. A header that one of them already had means that column. Any other
     header is a new name for the column at that place, but only while every known column stays at its place. As soon as one
-    of them is in another place, nobody can tell a rename from another column, and it counts as a new column. When the
-    source gets another range, only names count.
+    of them is in another place, nobody can tell a rename from another column, and it counts as a new column. The same goes
+    for an edit that leaves no name of a source with several columns, because it can be another table in the same place.
+    When the source gets another range, only names count.
     ``adjust_structure`` and ``adjust_move`` have already moved the columns that an edit of whole rows or columns, or a
     cut, moved. A column stays left out like the column it was or, for a new one, like the column at its place.
 
     ``exclude`` lists the columns to leave out and replaces the earlier choice. ``strict`` refuses a source over a limit
-    instead of leaving columns out.
+    instead of leaving columns out. ``start`` is the source as the operation found it, if that is known.
     """
     def attention(problem, **changes):
-        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), [], [], set()
+        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), [], [], {}
     found = _target(book, source["target"])
     if isinstance(found, str):
         # Keep the last known columns: they tell which column is which when the source gets a new range.
@@ -227,6 +229,8 @@ def _describe(book, source, *, exclude=None, strict=False):
     # The columns whose name is in another place now.
     moved = {named[label.lower()]["id"] for col, label, text in labels
              if stays and text and label.lower() in named and named[label.lower()] is not at.get(col)}
+    replaced = stays and not moved and _replaced(at, labels, named, start or source)
+    marks = dict.fromkeys(moved, "moved")
     for col, label, text in labels:
         # The number in a made-up name such as Column3 only counts places, so it says nothing while the range stays.
         before, here = named.get(label.lower()) if text or not stays else None, at.get(col)
@@ -242,6 +246,8 @@ def _describe(book, source, *, exclude=None, strict=False):
         # A column whose name was cleared is another column to SQL: a view must not follow it to a made-up name.
         same = before is not None and (text or before["name"].lower() == label.lower() or _MADE_UP.fullmatch(before["name"]) is not None)
         known = identity(col, label) if before is None else before["id"] if same else cleared(before["id"])
+        if replaced and before is not None and same and before["name"] != label:
+            marks[known] = "replaced"  # It keeps its ID, so that the user can say that the columns were renamed.
         columns.append((turn, dict(id=known, name=label, col=col, included=keep)))
     room, left = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
     for turn, column in sorted(columns, key=lambda entry: entry[0]):
@@ -265,7 +271,22 @@ def _describe(book, source, *, exclude=None, strict=False):
     if not any(column["included"] for column in columns):
         require(not strict, "SOURCE_LIMIT", "A source needs at least one column")
         return attention("every column it included was deleted", **placed)
-    return dict(source, problem=None, **placed), notices, crowded, moved
+    return dict(source, problem=None, **placed), notices, crowded, marks
+
+
+def _replaced(at, labels, named, start):
+    """Whether an edit gave several columns a new name and left none of the names that the source had."""
+    names, renamed = {column["name"].lower() for column in start["columns"]}, 0
+    for col, label, text in labels:
+        here = at.get(col)
+        if here is None:
+            continue
+        if text and (label.lower() in named or text.lower() in names and re.fullmatch(
+                re.escape(text) + "[0-9]+", here["name"], re.IGNORECASE)):  # Only the number of a repeated name changed.
+            return False
+        # A blank header has only a made-up name, which counts places. It says nothing about the other columns.
+        renamed += bool(text) or _MADE_UP.fullmatch(here["name"]) is None
+    return renamed > 1
 
 
 # --- Edits that move a source's columns ---------------------------------------------------------------------------
@@ -539,12 +560,12 @@ def finalize(book, restored=False):
     if not (items or views or started[KIND] or started[saved_views.KIND]):
         return {}
     from .engine import _NON_CELL_CHANGE_KEYS
-    notices, reasons, current, crowded, moved = [], {}, [], [], {}
+    notices, reasons, current, crowded, marks = [], {}, [], [], {}
     before = {item["id"]: item for item in items} if restored else started[KIND]
     changed = [(key, pair[1]) for key, pair in book.changes.items() if key[0] not in _NON_CELL_CHANGE_KEYS]
     for index, item in enumerate(items):
         book.check_operation()
-        source, notes, full, moved[source["id"]] = _describe(book, item)
+        source, notes, full, marks[item["id"]] = _describe(book, item, start=started[KIND].get(item["id"]))
         notices += notes
         crowded += full
         if source != item:
@@ -556,7 +577,7 @@ def finalize(book, restored=False):
     report = {}
     if views or crowded or started[saved_views.KIND]:
         report, views = saved_views.apply_shapes(
-            book, saved_views.entries(book.relational_before.values(), before.values()), saved_views.entries(tables(book.db), items, moved),
+            book, saved_views.entries(book.relational_before.values(), before.values()), saved_views.entries(tables(book.db), items, marks),
             {item["id"]: item for item in views}, started[saved_views.KIND], crowded, restored)
     # Fixes that nothing needs any more must not get lost without a word.
     require(not book.view_work.get("asked"), "STALE_REVIEW", "This edit no longer needs that review. Submit it again without view_review", 409)
