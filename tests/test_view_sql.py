@@ -6,6 +6,7 @@ import random
 import sqlite3
 import time
 import unittest
+from unittest import mock
 
 from datahorizon import saved_views, view_sql
 from datahorizon.engine import EngineError
@@ -259,9 +260,24 @@ class MeaningTests(unittest.TestCase):
         self.assertEqual(self.renamed("SELECT Sales.Qty, Name FROM Sales, People p", {}, {"Sales": "Order", "People": "group"}),
                          'SELECT Sales.Qty, Name FROM "Order" AS Sales, "group" p')
 
-    def test_random_statements_agree_with_sqlite(self, seed=18, count=1500):
-        """Compare the parser with SQLite: the columns a statement uses, and every rename, on random statements."""
+    def test_random_statements_agree_with_sqlite_in_python_3_11(self):
+        """There DataHorizon cannot tell SQLite that an unknown name in double quotes is an error."""
+        class Older(sqlite3.Connection):
+            def __getattribute__(self, name):
+                if name == "setconfig":
+                    raise AttributeError(name)
+                return super().__getattribute__(name)
+        connect = sqlite3.connect
+        with mock.patch.object(sqlite3, "connect", lambda *args, **options: connect(*args, factory=Older, **options)):
+            self.test_random_statements_agree_with_sqlite(strict=False)
+
+    def test_random_statements_agree_with_sqlite(self, seed=18, count=1500, strict=hasattr(sqlite3.Connection, "setconfig")):
+        """Compare the parser with SQLite: the columns a statement uses, and every rename, on random statements.
+
+        Without ``strict``, SQLite takes an unknown name in double quotes for text. The parser refuses it anyway.
+        """
         rnd, compiled, followed = random.Random(seed), 0, 0
+        refused = "result columns are named|is ambiguous" + ("" if strict else "|There is no column")
         for _ in range(count):
             sql = Statement(rnd).select()
             try:
@@ -275,7 +291,9 @@ class MeaningTests(unittest.TestCase):
                     except EngineError:
                         continue
                 self.assertIn(error.body["code"], ("DUPLICATE_COLUMN", "INVALID_SQL"), sql)
-                self.assertRegex(str(error), "result columns are named|is ambiguous", sql)
+                self.assertRegex(str(error), refused, sql)
+                if "There is no column" in str(error):
+                    self.assertRegex(str(error), 'There is no column "')  # The name was in double quotes.
                 continue
             compiled += 1
             used = [column for item in view["dependencies"] for column in item["columns"] if not column.partition(".")[2].startswith("_")]

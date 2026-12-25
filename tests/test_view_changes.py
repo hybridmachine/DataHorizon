@@ -243,7 +243,8 @@ class EditTests(ViewRestCase):
     def test_a_name_past_the_limit_asks_to_leave_the_column_out(self):
         self.edit([[f"{col:03}" + "\u3042" * 84 for col in range(250)]], 50, 1)
         self.book.save_source("Wide", "Sheet1!A50:IP51")
-        self.book.save_view("Two", f'SELECT "000{"\u3042" * 84}" AS a, "001{"\u3042" * 84}" AS b FROM Wide')
+        wide = "\u3042" * 84
+        self.book.save_view("Two", f'SELECT "000{wide}" AS a, "001{wide}" AS b FROM Wide')
         self.edit([["0" + "\u3042" * 254]], 50, 1)
         # The first long names use the room that was left. The others do not fit any more, and a view uses one of them.
         longer = dict(cells=self.cells([[str(col) + "\u3042" * 254 for col in range(1, 9)]], 50, 2))
