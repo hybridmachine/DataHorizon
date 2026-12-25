@@ -9,8 +9,14 @@
 #include "restclient.h"
 #include "sheettables.h"
 #include "viewdialogs.h"
+#include "viewtab.h"
 #include <QAccessible>
 #include <QAction>
+#include <QHeaderView>
+#include <QShortcut>
+#include <QStackedWidget>
+#include <QToolBar>
+#include <QToolButton>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -111,7 +117,7 @@ struct Bench {
             "def text(path):\n    try:\n        with open(path) as file: return file.read()\n    except OSError: return ''\n"
             "def holds(answer):\n    what = text(HOLD)\n    return bool(what) and (what == '*' or what in repr(answer))\n"
             "def held(handler):\n    respond = handler.respond\n    def late(self, status, result, *more, **options):\n"
-            "        while '/views/' in self.path and holds(result): time.sleep(.02)\n        return respond(self, status, result, *more, **options)\n"
+            "        while ('/views/' in self.path or '/queries/' in self.path) and holds(result): time.sleep(.02)\n        return respond(self, status, result, *more, **options)\n"
             "    handler.respond = late\n"
             "for item in list(vars(service).values()):\n    if isinstance(item, type) and 'respond' in vars(item): held(item)\n"
             "catalog = relational.catalog\ndef failing(book, request):\n    left = int(text(FAIL) or 0)\n"
@@ -308,6 +314,43 @@ struct Bench {
         const auto before=finished->count();dialog->findChild<QPushButton *>("cancelViewReview")->click();
         return QTest::qWaitFor([&]{return finished->count()>before;},Wait) && !finished->last().at(0).toBool() && settle();
     }
+    // ---- The tabs of open views ----
+    /// Opens a view with a double-click or Enter in the workbook dock, and waits for its rows.
+    ViewTab *openTab(const QString &name) {
+        auto *tree=window->findChild<QTreeWidget *>("workbookNavigatorTree");QTreeWidgetItem *found=nullptr;
+        QTest::qWaitFor([&]{for(auto *item:tree->findItems(name,Qt::MatchStartsWith|Qt::MatchRecursive))if(item->parent() && item->parent()->text(0).startsWith("Views"))found=item;return found!=nullptr;},Wait);
+        if(!found){failure="the dock has no view "+name;return nullptr;}
+        tree->setCurrentItem(found);QTest::keyClick(tree,Qt::Key_Return);
+        auto *tab=shown();if(!tab || tab->name()!=name){failure="the tab did not open";return nullptr;}
+        return rows(tab)?tab:nullptr;
+    }
+    ViewTab *shown() const {
+        for(auto *tab:window->findChildren<ViewTab *>())if(tab->isVisible())return tab;
+        return nullptr;
+    }
+    void toSheet(){auto *tabs=window->findChild<QTabBar *>("sheets");QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());}
+    static QTableView *grid(ViewTab *tab){return tab->findChild<QTableView *>("viewGrid");}
+    static InlineBanner *old(ViewTab *tab){return tab->findChild<InlineBanner *>("viewOutOfDateBanner");}
+    static QString says(ViewTab *tab){return tab->findChild<QLabel *>("viewStatus")->text();}
+    /// Waits until the present rows are there. Nothing is being read then.
+    bool rows(ViewTab *tab) {
+        const auto ready=[&]{auto *model=static_cast<ViewRows *>(grid(tab)->model());return grid(tab)->isVisible() && !tab->job().isEmpty() && !says(tab).startsWith("Reading") && !says(tab).contains("Checking")
+            && (!model->rowCount() || model->loaded(qMax(0,grid(tab)->rowAt(0))));};
+        if(QTest::qWaitFor(ready,Wait))return true;
+        failure="the rows did not come: "+says(tab)+tab->findChild<QLabel *>("viewMessageHeading")->text()+tab->findChild<QLabel *>("viewMessageReason")->text();return false;
+    }
+    static Rows cells(ViewTab *tab) {
+        Rows result;const auto *model=grid(tab)->model();
+        for(int r=0;r<qMin(model->rowCount(),40);++r){QStringList line;for(int c=0;c<model->columnCount();++c)line.append(model->index(r,c).data().toString());result.append(line);}
+        return result;
+    }
+    /// Makes an edit as another client. The window does not hear of it.
+    bool elsewhere(QJsonObject operation) {
+        operation["operation_id"]=QUuid::createUuid().toString(QUuid::WithoutBraces);operation["expected_state"]=info()["state"];if(!operation.contains("sheet"))operation["sheet"]=window->model()->sheet();
+        const auto receipt=request("/operations",operation);if(receipt["outcome"]=="committed")return true;
+        failure="not committed elsewhere: "+receipt["message"].toString();return false;
+    }
+
     InlineBanner *banner(const char *name="viewNoticeBanner") const{return window->findChild<InlineBanner *>(name);}
     QString notice() const{return banner()->isHidden()?QString():banner()->message();}
 
@@ -400,11 +443,9 @@ private slots:
         QStringList names;for(auto *action:menu->actions())names.append(action->text());names.sort();QCOMPARE(names,QStringList({"ByRegion","Lines"}));
         for(auto *action:menu->actions())if(action->text()=="Lines")action->trigger();
         menu->close();
-        auto *text=bench.window->findChild<QPlainTextEdit *>("querySql");
-        QTRY_VERIFY_WITH_TIMEOUT(text->isVisible() && text->toPlainText().contains("\"Area\" AS \"Region\""),Wait);
-        QCOMPARE(bench.window->findChild<QLabel *>("savedQueryName")->text(),QString("View: Lines"));
+        QTRY_VERIFY(bench.shown());QCOMPARE(bench.shown()->name(),QString("Lines"));OK(bench.rows(bench.shown()));
         // The notice stays readable here, and Undo takes it and the change back.
-        QVERIFY(bench.banner()->isVisible());bench.sheets();OK(bench.undo());
+        QVERIFY(bench.banner()->isVisible());bench.toSheet();OK(bench.undo());
         QCOMPARE(bench.everything(),before);QCOMPARE(bench.notice(),QString());
     }
     void oneChangedViewOpensDirectly() {
@@ -412,7 +453,7 @@ private slots:
         // The button works at once, also while the workbook is read again.
         QTRY_VERIFY_WITH_TIMEOUT(!bench.notice().isEmpty(),Wait);QCOMPARE(bench.notice(),QString("Renamed Code to Id. 1 view updated."));
         auto *open=bench.banner()->findChild<QPushButton *>("showChangedViewsButton");QCOMPARE(open->text(),QString("Open view"));open->click();OK(bench.committed(count));
-        QTRY_VERIFY_WITH_TIMEOUT(bench.window->findChild<QPlainTextEdit *>("querySql")->toPlainText().contains("People.\"Id\""),Wait);
+        QTRY_VERIFY_WITH_TIMEOUT(bench.shown() && bench.shown()->name()=="Joined",Wait);OK(bench.rows(bench.shown()));QVERIFY(bench.sql("Joined").contains("People.\"Id\""));
         bench.banner()->findChild<QPushButton *>("dismissViewBannerButton")->click();QCOMPARE(bench.notice(),QString());
     }
 
@@ -984,7 +1025,7 @@ private slots:
         QCOMPARE(outside(path,"UPDATE cells SET source='',kind='auto' WHERE row=1 AND col=9"),QString());bench.open("views.dhwb");OK(bench.failure.isEmpty());
         auto *banner=bench.banner("viewAttentionBanner");QTRY_VERIFY_WITH_TIMEOUT(banner->isVisible(),Wait);OK(bench.sqlPage());
         QCOMPARE(bench.item("Joined")->text(0),QString("Joined (view, needs attention)"));QCOMPARE(bench.item("Lines")->text(0),QString("Lines (view)"));
-        bench.command("Joined","openViewAction");auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");QTRY_VERIFY_WITH_TIMEOUT(sql->toPlainText().startsWith("SELECT Name"),Wait);
+        bench.command("Joined","editViewSqlAction");auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");QTRY_VERIFY_WITH_TIMEOUT(sql->toPlainText().startsWith("SELECT Name"),Wait);
         QVERIFY(bench.window->findChild<QLabel *>("queryStatus")->text().startsWith("View Joined needs attention:"));
         sql->setPlainText("SELECT Column2 AS Name, sum(Qty) AS Qty FROM Sales JOIN People USING (Code) GROUP BY 1");const auto count=bench.ready->count();
         {Steps steps({press("saveViewDialog","confirmSaveView")});bench.window->findChild<QPushButton *>("saveView")->click();}
@@ -1076,7 +1117,273 @@ private slots:
         OK(bench.failure.isEmpty());OK(bench.committed(count));OK(bench.listed());QTRY_VERIFY_WITH_TIMEOUT(bench.item("Sales") && bench.item("Sales")->text(0)=="Sales (sheet)",Wait);QVERIFY(bench.banner("viewAttentionBanner")->isHidden());
     }
 
+    // ---- The tab of a view ----
+    void aViewOpensAsAReadOnlyTabBesideTheSheets() {
+        Bench bench;OK(bench.start());auto *window=bench.window.get();auto *tabs=window->findChild<QTabBar *>("viewTabs");QVERIFY(!tabs->isVisible());
+        OK(bench.edit(cellsEdit({{"#N/A"}},4,3)));bench.select(30,4,31,5);window->findChild<QTableView *>("grid")->scrollTo(bench.window->model()->index(29,3));auto *tab=bench.openTab("Lines");OK(tab);
+        QVERIFY(tabs->isVisible());QCOMPARE(tabs->tabText(0),QString("Lines"));QVERIFY(window->findChild<QTabBar *>("sheets")->isVisible());QVERIFY(!window->findChild<QTableView *>("grid")->isVisible());
+        QCOMPARE(bench.cells(tab),(Rows{{"c1","West","2"},{"c2","East","3"},{"c1","West",""}}));QCOMPARE(bench.grid(tab)->model()->headerData(1,Qt::Horizontal).toString(),QString("Region"));
+        QCOMPARE(bench.says(tab),QString("3 rows. Cells with errors read as empty: Sales: 1. Read-only."));QVERIFY(bench.old(tab)->isHidden());
+        QCOMPARE(bench.grid(tab)->accessibleName(),QString("Rows of the view Lines, read-only"));QTRY_VERIFY(bench.grid(tab)->hasFocus());
+        // Sort with a click on the column name, with the menu, and back to the order of the view.
+        const auto click=[&](int column){auto *header=bench.grid(tab)->horizontalHeader();QTest::mouseClick(header->viewport(),Qt::LeftButton,{},QPoint(header->sectionViewportPosition(column)+20,header->height()/2));return bench.rows(tab);};
+        OK(click(2));QCOMPARE(bench.cells(tab)[0],(QStringList{"c1","West",""}));OK(click(2));QCOMPARE(bench.cells(tab)[0],(QStringList{"c2","East","3"}));QCOMPARE(bench.grid(tab)->model()->headerData(2,Qt::Horizontal).toString(),QString("Qty ↓"));
+        OK(click(2));QCOMPARE(bench.cells(tab)[0],(QStringList{"c1","West","2"}));QCOMPARE(bench.grid(tab)->model()->headerData(2,Qt::Horizontal).toString(),QString("Qty"));
+        bench.grid(tab)->setCurrentIndex(bench.grid(tab)->model()->index(0,1));tab->findChild<QAction *>("sortViewAscendingAction")->trigger();OK(bench.rows(tab));QCOMPARE(bench.cells(tab)[0],(QStringList{"c2","East","3"}));
+        // Copy gives text, and pastes into a sheet as the same values.
+        auto *model=bench.grid(tab)->model();bench.grid(tab)->selectionModel()->select(QItemSelection(model->index(0,1),model->index(1,2)),QItemSelectionModel::ClearAndSelect);
+        QApplication::clipboard()->clear();QTest::keyClick(bench.grid(tab),Qt::Key_C,Qt::ControlModifier);QTRY_COMPARE_WITH_TIMEOUT(QApplication::clipboard()->text(),QString("East\t3\nWest\t2"),Wait);QVERIFY(bench.says(tab).endsWith("Copied 2 rows."));
+        // Another view gets its own tab. The sheet is one click away, also when it is the only one.
+        auto *second=bench.openTab("ByRegion");OK(second);QCOMPARE(tabs->count(),2);QCOMPARE(tabs->currentIndex(),1);QCOMPARE(bench.cells(second),(Rows{{"East","15"},{"West","10"}}));
+        // The sheet still has its selection.
+        bench.toSheet();auto *sheet=window->findChild<QTableView *>("grid");QTRY_VERIFY(sheet->isVisible());QVERIFY(!bench.shown());QCOMPARE(sheet->currentIndex(),bench.window->model()->index(29,3));QCOMPARE(sheet->selectionModel()->selection().indexes().size(),4);QVERIFY(sheet->rowAt(sheet->viewport()->height()-1)>28);
+        QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(1).center());QTRY_COMPARE(bench.shown(),second);QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());QTRY_COMPARE(bench.shown(),tab);
+        const QPointer<ViewTab> gone(tab);tab->findChild<QAction *>("closeViewTabAction")->trigger();QTRY_VERIFY(!gone);QCOMPARE(tabs->count(),1);QVERIFY(window->findChild<QTableView *>("grid")->isVisible());
+        QCOMPARE(bench.info()["views"].toArray().size(),4);
+    }
+    void aLargeViewLoadsOnlyWhatIsShown() {
+        Bench bench;OK(bench.start(false));Rows numbers{{"n","Text"}};for(int i=1;i<=3000;++i)numbers.append({QString::number(i),i==2999?QString("=1+1 \"quoted\"").prepend('\''):QString("Row %1").arg(i)});
+        OK(bench.prepare({cellsEdit(numbers),{{"action","source_save"},{"name","Numbers"},{"reference","Sheet1!A1:B3001"}},bench.saveView("All","SELECT n, Text FROM Numbers")}));
+        auto *tab=bench.openTab("All");OK(tab);auto *grid=bench.grid(tab);auto *model=static_cast<ViewRows *>(grid->model());QCOMPARE(model->rowCount(),3000);QVERIFY(!model->loaded(2900));QCOMPARE(model->index(2998,0).data().toString(),QString(QChar(0x2026)));
+        grid->setFocus();QTest::keyClick(grid,Qt::Key_End,Qt::ControlModifier);QTRY_COMPARE_WITH_TIMEOUT(model->index(2999,0).data().toString(),QString("3000"),Wait);QVERIFY(!model->loaded(1500));
+        // Copy reads what was never shown, and text that looks like a formula stays text on a sheet.
+        grid->selectionModel()->select(QItemSelection(model->index(0,0),model->index(2999,1)),QItemSelectionModel::ClearAndSelect);QApplication::clipboard()->clear();tab->copy();
+        QTRY_VERIFY_WITH_TIMEOUT(QApplication::clipboard()->text().count('\n')==2999,Wait);QVERIFY(QApplication::clipboard()->text().startsWith("1\tRow 1\n2\tRow 2\n"));
+        grid->selectionModel()->select(QItemSelection(model->index(2998,1),model->index(2998,1)),QItemSelectionModel::ClearAndSelect);QApplication::clipboard()->clear();tab->copy();QTRY_VERIFY_WITH_TIMEOUT(!QApplication::clipboard()->text().isEmpty(),Wait);
+        QCOMPARE(QApplication::clipboard()->text(),QString("\"=1+1 \"\"quoted\"\"\""));
+        tab->findChild<QAction *>("closeViewTabAction")->trigger();bench.select(1,5,1,5);const auto count=bench.ready->count();bench.trigger("pasteAction");OK(bench.committed(count));
+        const auto cell=bench.request("/range",{{"sheet",bench.window->model()->sheet()},{"r1",1},{"r2",1},{"c1",5},{"c2",5}})["cells"].toArray().first().toObject();QCOMPARE(cell["display"].toString(),QString("=1+1 \"quoted\""));QCOMPARE(cell["kind"].toString(),QString("text"));
+    }
+    void noCommandReachesTheSheetBehindAView() {
+        Bench bench;OK(bench.start());OK(bench.edit(cellsEdit({{"undo me"}},9,9)));bench.select(2,1,3,3);bench.trigger("copyAction");
+        auto *window=bench.window.get();const auto before=bench.everything();const auto state=bench.info()["state"].toString();auto *tab=bench.openTab("Lines");OK(tab);const auto sent=bench.receipts->count();
+        // Every shortcut of the window and every key that edits a sheet. None of them may reach the hidden cells.
+        QList<QKeySequence> keys{QKeySequence::Paste,QKeySequence::Cut,QKeySequence::Undo,QKeySequence::Redo,QKeySequence::Delete,QKeySequence("Backspace"),QKeySequence("F2"),QKeySequence("Return"),QKeySequence("Ctrl+Return"),QKeySequence("Ctrl+Shift+Return"),QKeySequence("x"),QKeySequence("="),QKeySequence("Space"),QKeySequence("Shift+Space"),QKeySequence("Ctrl+;")};
+        const QStringList harmless{"refreshStoredDataAction","commandPaletteAction","appSettingsAction","functionHelperAction","toggleCommandBandDensityAction","saveAction"};
+        for(auto *action:window->findChildren<QAction *>()) {
+            const auto text=action->text();if(action->shortcut().isEmpty() || harmless.contains(action->objectName()) || action->parent()==tab || text=="&New workbook" || text=="&Open…" || text=="Save a &copy…" || text=="&Close")continue;
+            keys.append(action->shortcut());
+        }
+        QVERIFY2(keys.size()>25,qPrintable(QString::number(keys.size())));bench.grid(tab)->setFocus();QTRY_VERIFY(bench.grid(tab)->hasFocus());
+        for(const auto &key:keys) {
+            QTest::keySequence(bench.grid(tab),key);QCoreApplication::processEvents();
+            QVERIFY2(!QApplication::activeModalWidget() && !QApplication::activePopupWidget(),qPrintable(key.toString()+" opened something"));
+            QVERIFY2(bench.receipts->count()==sent && !bench.busy(),qPrintable(key.toString()+" changed the workbook"));QVERIFY2(bench.shown()==tab,qPrintable(key.toString()+" left the view"));
+        }
+        QTest::keyClicks(bench.grid(tab),"typed");QVERIFY2(bench.says(tab).contains("A view is read-only."),qPrintable(bench.says(tab)));
+        // The menus, bars and fields of the sheet are off.
+        for(const auto &title:{"&Edit","&Insert","F&ormat","&Sheet","&Data"}){QMenu *found=nullptr;for(auto *menu:window->findChildren<QMenu *>())if(menu->title()==title)found=menu;QVERIFY2(found && !found->isEnabled() && !found->menuAction()->isEnabled(),title);}
+        QVERIFY(!window->findChild<QLineEdit *>("source")->isVisible());QVERIFY(!window->findChild<QToolBar *>("workbookToolbar")->isEnabled());QVERIFY(!window->findChild<QAction *>("importAction")->isEnabled());QVERIFY(!window->findChild<QToolButton *>("addSheetTabButton")->isEnabled());
+        for(auto *button:window->findChildren<QToolButton *>())if(button->isVisible() && button->isEnabled())for(const auto *key:{"undoAction","redoAction","pasteAction","cutAction","clearContentsAction","insertChartAction","boldAction","fillDownAction","mergeCenterAction"})
+            QVERIFY2(!button->actions().contains(window->findChild<QAction *>(key)),qPrintable(QString(key)+" is offered by "+button->objectName()));
+        // Commands that something else could still send are refused before they reach the service.
+        for(const auto *action:{"edit","paste","fill","undo","redo","rows_insert","rows_delete","sheet_delete","sheet_rename","merge_cells","chart_create","comment_add","validation_set","metadata_set","list_edit","replace_all","sheet_properties_set"})
+            QVERIFY2(window->submit({{"action",action},{"cells",QJsonArray{QJsonObject{{"row",1},{"col",1},{"source","x"}}}}}).isEmpty(),action);
+        QCOMPARE(bench.receipts->count(),sent);QCOMPARE(bench.info()["state"].toString(),state);QCOMPARE(bench.everything(),before);
+        // Back on the sheet everything works again.
+        tab->findChild<QAction *>("closeViewTabAction")->trigger();QVERIFY(window->findChild<QMenu *>("insertMenu")->isEnabled());QVERIFY(window->findChild<QLineEdit *>("source")->isVisible());OK(bench.undo());
+    }
+    void rowsThatAreOutOfDateSaySo() {
+        Bench bench;OK(bench.start());OK(bench.edit({{"action","table_create"},{"name","Goals"},{"columns",QJsonArray{QJsonObject{{"name","Goal"},{"type","integer"}}}}}));bench.sheets();
+        auto *tab=bench.openTab("Lines");OK(tab);auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");
+        // Another client changes something that the view does not read, and then something that it reads.
+        OK(bench.elsewhere(cellsEdit({{"9"}},20,20)));QTest::qWait(2600);QVERIFY(bench.old(tab)->isHidden());QCOMPARE(tabs->tabText(0),QString("Lines"));
+        OK(bench.elsewhere(cellsEdit({{"7"}},2,3)));QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);QCOMPARE(bench.old(tab)->message(),QString("Out of date. Sales changed."));QCOMPARE(tabs->tabText(0),QString("Lines (out of date)"));
+        QCOMPARE(bench.cells(tab)[0],(QStringList{"c1","West","2"}));bench.old(tab)->findChild<QPushButton *>("refreshViewButton")->click();QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isHidden(),Wait);OK(bench.rows(tab));
+        QCOMPARE(bench.cells(tab)[0],(QStringList{"c1","West","7"}));QCOMPARE(tabs->tabText(0),QString("Lines"));
+        // An edit of this window, made on the sheet. Coming back shows the note, and opening the view reads it again.
+        bench.toSheet();const auto before=bench.ready->count();
+        bench.trigger("refreshStoredDataAction");OK(bench.committed(before));OK(bench.edit(cellsEdit({{"8"}},2,3)));
+        QTRY_COMPARE_WITH_TIMEOUT(tabs->tabText(0),QString("Lines (out of date)"),Wait);  // Also while the sheet is shown
+        QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);QCOMPARE(bench.cells(tab)[0],(QStringList{"c1","West","7"}));
+        QVERIFY(bench.openTab("Lines")==tab);QTRY_COMPARE_WITH_TIMEOUT(bench.cells(tab)[0],(QStringList{"c1","West","8"}),Wait);QVERIFY(bench.old(tab)->isHidden());
+        // A scroll that brings in rows also brings the news.
+        QTest::keyClick(bench.grid(tab),Qt::Key_F5);OK(bench.rows(tab));
+    }
+    void aTabFollowsItsView() {
+        Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");auto *heading=tab->findChild<QLabel *>("viewMessageHeading");
+        const auto id=tab->id();
+        OK(bench.edit({{"action","view_save"},{"view",id},{"name","Details"}}));QTRY_COMPARE(tabs->tabText(0),QString("Details"));OK(bench.rows(tab));QVERIFY(bench.old(tab)->isHidden());
+        // Sorted by a column that a new definition does not have
+        bench.grid(tab)->setCurrentIndex(bench.grid(tab)->model()->index(0,1));tab->findChild<QAction *>("sortViewDescendingAction")->trigger();OK(bench.rows(tab));
+        OK(bench.edit({{"action","view_save"},{"view",id},{"sql","SELECT Code, Qty FROM Sales"}}));QTRY_COMPARE_WITH_TIMEOUT(bench.old(tab)->message(),QString("Out of date. The view was changed."),Wait);
+        QTest::keyClick(bench.grid(tab),Qt::Key_F5);QTRY_COMPARE_WITH_TIMEOUT(bench.grid(tab)->model()->columnCount(),2,Wait);OK(bench.rows(tab));QCOMPARE(bench.cells(tab)[1],(QStringList{"c2","3"}));
+        // Deleting the range deletes the view with it. Undo brings both back.
+        tab->findChild<QAction *>("closeViewTabAction")->trigger();OK(bench.edit({{"action","view_delete"},{"view","Best"}}));tab=bench.openTab("Details");OK(tab);heading=tab->findChild<QLabel *>("viewMessageHeading");
+        bench.toSheet();
+        bench.columns(1,5);bench.trigger("deleteColumnsAction",{yes()});auto *dialog=bench.prompt();OK(dialog);for(const auto &view:{"Details","ByRegion","Joined"})OK(bench.fix(dialog,view));OK(bench.saved(dialog));
+        QTRY_COMPARE(tabs->tabText(0),QString("Details (deleted)"));QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());QTRY_VERIFY(heading->isVisible());QCOMPARE(heading->text(),QString("The view Details was deleted"));QVERIFY(!tab->findChild<QPushButton *>("editViewSqlButton")->isVisible());
+        bench.toSheet();OK(bench.undo());
+        QTRY_COMPARE(tabs->tabText(0),QString("Details"));QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());OK(bench.rows(tab));QCOMPARE(bench.cells(tab).size(),3);
+    }
+    void aViewThatNeedsAttentionExplainsTheWayToRepairIt() {
+        Bench bench;OK(bench.start());const auto path=bench.temp.filePath("views.dhwb");bench.window.reset();
+        QCOMPARE(outside(path,"UPDATE cells SET source=CASE col WHEN 3 THEN 'Region' ELSE 'Qty' END WHERE row=1 AND col IN (2,3)"),QString());bench.open("views.dhwb");OK(bench.failure.isEmpty());
+        // Best reads ByRegion. That is what has to be repaired.
+        auto *tree=bench.window->findChild<QTreeWidget *>("workbookNavigatorTree");tree->setCurrentItem(tree->findItems("Best",Qt::MatchStartsWith|Qt::MatchRecursive).value(0));QTest::keyClick(tree,Qt::Key_Return);auto *tab=bench.shown();QVERIFY(tab);
+        QVERIFY(!bench.grid(tab)->isVisible());QCOMPARE(tab->findChild<QLabel *>("viewMessageHeading")->text(),QString("The view Best needs attention"));QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().contains("View ByRegion needs attention"));
+        QCOMPARE(bench.window->findChild<QTabBar *>("viewTabs")->tabText(0),QString("Best (needs attention)"));
+        auto *repair=tab->findChild<QPushButton *>("repairViewButton");QVERIFY(repair->isVisible());repair->click();OK(bench.listed());QTRY_VERIFY_WITH_TIMEOUT(bench.schema()->currentItem() && bench.schema()->currentItem()->text(0).startsWith("ByRegion"),Wait);
+        const auto count=bench.ready->count();{Steps steps({press("saveViewDialog","confirmSaveView")});bench.window->findChild<QPushButton *>("repairView")->click();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}OK(bench.committed(count));
+        // Back beside the sheets, the tab shows the rows by itself.
+        bench.window->findChild<QPushButton *>("returnToSheets")->click();QCOMPARE(bench.shown(),tab);OK(bench.rows(tab));QCOMPARE(bench.cells(tab).size(),1);QCOMPARE(bench.window->findChild<QTabBar *>("viewTabs")->tabText(0),QString("Best"));
+    }
+    void anotherWorkbookClosesTheTabsAndARestartKeepsThem() {
+        Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");const auto job=tab->job();
+        // The service of this window ends and starts again.
+        QSignalSpy ready(bench.window.get(),&MainWindow::serviceReady);auto *service=bench.window->findChild<QProcess *>();QVERIFY(service);service->kill();QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible() || ready.count()>0,Wait);
+        if(!ready.count()){QTRY_VERIFY_WITH_TIMEOUT(service->state()==QProcess::NotRunning,Wait);bench.window->findChild<QAction *>("restartServiceAction")->trigger();}
+        QTRY_VERIFY_WITH_TIMEOUT(ready.count()>0,2*Wait);QTRY_VERIFY_WITH_TIMEOUT(bench.shown()==tab && !tab->job().isEmpty() && tab->job()!=job,2*Wait);OK(bench.rows(tab));QVERIFY(bench.old(tab)->isHidden());QCOMPARE(bench.cells(tab).size(),3);
+        // Read-only: the rows and the export, but no chart.
+        const auto file=bench.temp.filePath("views.dhwb");bench.ready->clear();bench.window->openBook(file,false,true);QTRY_VERIFY_WITH_TIMEOUT(bench.ready->count()>0,Wait);OK(bench.settle());QCOMPARE(tabs->count(),1);OK(bench.rows(tab));
+        QVERIFY(!tab->findChild<QAction *>("chartViewAction")->isEnabled());QVERIFY(tab->findChild<QAction *>("exportViewAction")->isEnabled());QVERIFY(!bench.window->findChild<QToolButton *>("workbookNavigatorNewViewButton")->isEnabled());
+        const QPointer<ViewTab> gone(tab);bench.ready->clear();bench.window->openBook(bench.temp.filePath("other.dhwb"),true);QTRY_VERIFY_WITH_TIMEOUT(bench.ready->count()>0,Wait);
+        QCOMPARE(tabs->count(),0);QVERIFY(!gone);QVERIFY(bench.window->findChild<QTableView *>("grid")->isVisible());QVERIFY(bench.window->findChild<QMenu *>("insertMenu")->isEnabled());
+        // Open tabs are not remembered.
+        bench.ready->clear();bench.window->openBook(file);QTRY_VERIFY_WITH_TIMEOUT(bench.ready->count()>0,Wait);QCOMPARE(tabs->count(),0);
+    }
+    void aTabCanCloseDuringASlowRead() {
+        Bench bench;OK(bench.slow());OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);
+        for(const auto &held:{QString("'status': 'running'"),QString("'status': 'completed'"),QString("'next_offset'")}) {
+            bench.hold(held);QTest::keyClick(bench.grid(tab),Qt::Key_F5);QTest::qWait(300);
+            const QPointer<ViewTab> gone(tab);tab->findChild<QAction *>("closeViewTabAction")->trigger();QTRY_VERIFY(!gone);OK(bench.release());QTest::qWait(300);
+            QVERIFY(bench.window->findChild<QTableView *>("grid")->isVisible());tab=bench.openTab("Lines");OK(tab);QCOMPARE(bench.cells(tab).size(),3);
+        }
+    }
+    void aLateAnswerNeverReplacesNewerRows() {
+        Bench bench;OK(bench.slow());OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);
+        // The first read is held back while the view is sorted, which reads it again.
+        bench.hold("'sort': []");QTest::keyClick(bench.grid(tab),Qt::Key_F5);QTest::qWait(200);bench.grid(tab)->setCurrentIndex(bench.grid(tab)->model()->index(0,2));tab->findChild<QAction *>("sortViewDescendingAction")->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(bench.cells(tab)[0],(QStringList{"c1","West","4"}),Wait);OK(bench.release());QTest::qWait(500);QCOMPARE(bench.cells(tab)[0],(QStringList{"c1","West","4"}));QVERIFY(bench.old(tab)->isHidden());
+    }
+    void aFailedRefreshKeepsTheNoteThatTheRowsAreOld() {
+        Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);
+        // Without its columns in the sheet, the view cannot be read any more. Another program does that while the tab is open.
+        QCOMPARE(outside(bench.temp.filePath("views.dhwb"),"UPDATE cells SET source='77' WHERE row=2 AND col=3"),QString());QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);QCOMPARE(bench.old(tab)->message(),QString("Out of date. Another program changed the workbook."));
+        QCOMPARE(outside(bench.temp.filePath("views.dhwb"),"DROP VIEW Lines"),QString());QTest::keyClick(bench.grid(tab),Qt::Key_F5);auto *heading=tab->findChild<QLabel *>("viewMessageHeading");QTRY_COMPARE_WITH_TIMEOUT(heading->text(),QString("The view Lines cannot be shown"),Wait);
+        QVERIFY(!bench.grid(tab)->isVisible());QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().contains("changed or deleted its SQLite view"));QVERIFY(tab->findChild<QPushButton *>("repairViewButton")->isVisible() && tab->findChild<QPushButton *>("readViewAgainButton")->isVisible());
+    }
+    void aViewIsChartedAndExportedFromItsTab() {
+        Bench bench;OK(bench.start());OK(bench.edit({{"action","sheet_add"},{"name","Charts"}}));auto *tab=bench.openTab("ByRegion");OK(tab);
+        // The dialog says when the view has no numbers, and creates the chart on the chosen sheet.
+        const auto before=bench.ready->count();{Steps steps({[&](QWidget *modal){if(modal->objectName()!="viewChartDialog")return false;auto *sheet=modal->findChild<QComboBox *>("viewChartSheet");sheet->setCurrentIndex(sheet->findText("Charts"));
+            modal->findChild<QComboBox *>("viewChartType")->setCurrentIndex(1);modal->findChild<QPushButton *>("createViewChart")->click();return true;}});tab->findChild<QAction *>("chartViewAction")->trigger();QVERIFY(steps.finished());}
+        OK(bench.committed(before));QVERIFY(!bench.shown());auto *sheets=bench.window->findChild<QTabBar *>("sheets");QCOMPARE(sheets->tabText(sheets->currentIndex()),QString("Charts"));
+        const auto chart=bench.request("/charts",{{"expected_state",bench.info()["state"]}})["charts"].toArray().first().toObject();QCOMPARE(chart["sheet_id"].toString(),bench.window->model()->sheet());const auto spec=chart["spec"].toObject();QCOMPARE(spec["type"].toString(),QString("bar"));
+        const auto values=spec["series"].toArray().first().toObject()["values"].toObject()["source"].toObject();QCOMPARE(values["view"].toString(),QString("ByRegion"));QCOMPARE(values["column"].toString(),QString("Total"));
+        // The chart panel shows the view and offers its columns.
+        auto *kind=bench.window->findChild<QComboBox *>("series1ValuesKind");QTRY_VERIFY_WITH_TIMEOUT(kind && kind->isVisible() && kind->currentData().toString()=="view",Wait);QCOMPARE(bench.window->findChild<QComboBox *>("series1ValuesView")->currentText(),QString("ByRegion"));
+        auto *column=bench.window->findChild<QComboBox *>("series1ValuesViewColumn");QTRY_COMPARE_WITH_TIMEOUT(column->count(),2,Wait);QCOMPARE(column->currentText(),QString("Total"));
+        // The question before a view is deleted names the chart.
+        OK(bench.sqlPage());QString question;{Steps steps({choose("deleteViewAction"),[&](QWidget *modal){if(modal->objectName()!="deleteViewReview")return false;question=static_cast<QMessageBox *>(modal)->text();static_cast<QDialog *>(modal)->reject();return true;}});
+            bench.schema()->setCurrentItem(bench.item("ByRegion"));bench.window->findChild<QPushButton *>("schemaActions")->click();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}
+        QVERIFY2(question.contains("Charts that show it stay, but have no data: Chart 1 on Charts."),qPrintable(question));bench.window->findChild<QPushButton *>("returnToSheets")->click();
+        // All rows, in every format. Rows that are out of date are read again first.
+        tab=bench.openTab("ByRegion");OK(tab);auto more=cellsEdit({{"100"}},3,3);more["sheet"]=sheets->tabData(0).toString();OK(bench.elsewhere(more));QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);
+        for(const auto &format:{"csv","xlsx","ods"}) {
+            const auto path=bench.temp.filePath(QString("rows.")+format);QString report;{Steps steps({[&](QWidget *modal){auto *box=qobject_cast<QMessageBox *>(modal);if(!box || box->objectName()!="relationalExportReview")return false;report=box->informativeText();box->button(QMessageBox::Yes)->click();return true;}});
+                tab->exportTo(path,format);QTRY_VERIFY_WITH_TIMEOUT(steps.finished() && QFile::exists(path),Wait);}
+            QVERIFY(report.contains("The definition of the view ByRegion is not in this file"));QTRY_VERIFY_WITH_TIMEOUT(bench.says(tab).contains("exported"),Wait);
+        }
+        QFile csv(bench.temp.filePath("rows.csv"));QVERIFY(csv.open(QIODevice::ReadOnly));QCOMPARE(QString::fromUtf8(csv.readAll()).remove('\r').trimmed(),QString("Region,Total\nEast,500\nWest,30"));
+        // File > Export saves the view that is shown, not the sheet behind it.
+        QVERIFY(bench.window->findChild<QAction *>("exportAction")->isEnabled());
+    }
+    void aChartWithoutNumbersIsExplained() {
+        Bench bench;OK(bench.start());OK(bench.view("Words","SELECT Region, Code FROM Sales"));auto *tab=bench.openTab("Words");OK(tab);QString text;const auto sent=bench.receipts->count();
+        {Steps steps({[&](QWidget *modal){if(modal->objectName()!="viewChartDialog")return false;auto *create=modal->findChild<QPushButton *>("createViewChart");auto *problem=modal->findChild<QLabel *>("viewChartProblem");
+            if(problem->isHidden()){if(create->isEnabled())create->click();return false;}text=problem->text();static_cast<QDialog *>(modal)->reject();return true;}});tab->findChild<QAction *>("chartViewAction")->trigger();}
+        QCOMPARE(text,QString("The view holds no numeric data column"));QCOMPARE(bench.receipts->count(),sent);QCOMPARE(bench.shown(),tab);
+    }
+    void newViewsStartFromEveryPlaceWherePeopleLook() {
+        Bench bench;OK(bench.start());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");auto *status=bench.window->findChild<QLabel *>("queryStatus");
+        const auto started=[&]{const bool done=QTest::qWaitFor([&]{return sql->isVisible() && status->text().startsWith("Write the SELECT of the new view");},Wait);bench.window->findChild<QPushButton *>("returnToSheets")->click();status->clear();return done;};
+        bench.trigger("newViewAction");QVERIFY(started());
+        bench.window->findChild<QToolButton *>("workbookNavigatorNewViewButton")->click();QVERIFY(started());
+        // The command palette lists both, with every view.
+        {Steps steps({[&](QWidget *modal){auto *input=modal->findChild<QLineEdit *>();if(!input)return false;input->setText("New view");auto *list=modal->findChild<QAbstractItemView *>();if(!list || !list->model()->rowCount())return false;QTest::keyClick(input,Qt::Key_Return);return true;}});bench.window->findChild<QAction *>("commandPaletteAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}QVERIFY(started());
+        // From an open view as well, whose tab stays open.
+        auto *tab=bench.openTab("Lines");OK(tab);bench.window->findChild<QToolButton *>("workbookNavigatorNewViewButton")->click();QTRY_VERIFY(sql->isVisible());bench.window->findChild<QPushButton *>("returnToSheets")->click();QCOMPARE(bench.shown(),tab);
+        tab->findChild<QAction *>("editViewAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(sql->toPlainText().startsWith("SELECT Code, Region, Qty"),Wait);bench.window->findChild<QPushButton *>("openView")->click();QTRY_COMPARE_WITH_TIMEOUT(bench.shown(),tab,Wait);
+        tab->findChild<QAction *>("closeViewTabAction")->trigger();bench.queries()->discardDefinition();
+        // The context menus of a cell and of a sheet tab
+        {Steps steps({[&](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);if(!menu || menu->objectName()!="cellContextMenu" || !menu->actions().contains(bench.window->findChild<QAction *>("querySelectionAction")))return false;menu->close();return true;}});
+            auto *viewport=bench.window->findChild<QTableView *>("grid")->viewport();emit viewport->customContextMenuRequested(QPoint(150,80));QVERIFY(steps.finished());}
+        {Steps steps({[&](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);auto *action=bench.window->findChild<QAction *>("newViewAction");if(!menu || menu->objectName()!="sheetTabContextMenu" || !menu->actions().contains(action))return false;menu->close();action->trigger();return true;}});
+            emit bench.window->findChild<QTabBar *>("sheets")->customContextMenuRequested(QPoint(10,10));QVERIFY(steps.finished());}
+        QVERIFY(started());
+        // Query this range uses the name that the range already has, and makes one for another range.
+        bench.select(1,1,4,5);const auto sources=bench.info()["sources"].toArray().size();bench.trigger("querySelectionAction");QTRY_VERIFY_WITH_TIMEOUT(sql->isVisible() && sql->toPlainText().contains("FROM \"Sales\""),Wait);QCOMPARE(bench.info()["sources"].toArray().size(),sources);
+        bench.queries()->discardDefinition();bench.sheets();bench.select(1,1,3,2);const auto count=bench.ready->count();
+        bench.trigger("querySelectionAction",{[](QWidget *modal){if(modal->objectName()!="querySelectionOptions")return false;modal->findChild<QLineEdit *>("sourceName")->setText("Part");static_cast<QDialog *>(modal)->accept();return true;}});OK(bench.committed(count));
+        QTRY_VERIFY_WITH_TIMEOUT(sql->isVisible() && sql->toPlainText().contains("FROM \"Part\""),Wait);QCOMPARE(bench.info()["sources"].toArray().size(),sources+1);
+    }
+    void theTabWorksWithTheKeyboardAlone() {
+        Bench bench;OK(bench.start());auto *window=bench.window.get();auto *tab=bench.openTab("Lines");OK(tab);window->activateWindow();
+        // From the grid with Tab through the commands to the tab bars and back. Every stop has a name.
+        QSet<QString> reached;QTRY_VERIFY(QApplication::focusWidget());
+        for(int i=0;i<60;++i) {
+            QTest::keyClick(QApplication::focusWidget(),Qt::Key_Tab);auto *focus=QApplication::focusWidget();if(!focus)break;
+            if(!tab->isAncestorOf(focus) && focus->objectName()!="sheets" && focus->objectName()!="viewTabs")continue;
+            auto *accessible=QAccessible::queryAccessibleInterface(focus);QVERIFY2(accessible && !accessible->text(QAccessible::Name).isEmpty(),qPrintable(focus->objectName()+focus->metaObject()->className()));
+            reached.insert(focus->objectName().isEmpty()?accessible->text(QAccessible::Name):focus->objectName());
+        }
+        for(const auto &wanted:{"sheets","viewTabs","viewGrid","sortViewButton","Refresh","Export…","Create chart…","Close view"})QVERIFY2(reached.contains(wanted),qPrintable(QString(wanted)+" is not reached. Reached: "+QStringList(reached.values()).join(", ")));
+        auto *sheets=window->findChild<QTabBar *>("sheets"),*views=window->findChild<QTabBar *>("viewTabs");
+        sheets->setFocus();QTest::keyClick(sheets,Qt::Key_Return);QTRY_VERIFY(window->findChild<QTableView *>("grid")->hasFocus());views->setFocus();QTest::keyClick(views,Qt::Key_Return);QTRY_VERIFY(bench.grid(tab)->hasFocus());
+        // The menu of the grid has every command.
+        {Steps steps({[&](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);if(!menu || menu->objectName()!="viewContextMenu")return false;QStringList names;for(auto *action:menu->actions())names.append(action->objectName());menu->close();
+            for(const auto *name:{"copyViewAction","sortViewAscendingAction","refreshViewAction","chartViewAction","exportViewAction","editViewAction","closeViewTabAction"})if(!names.contains(name))return false;return true;}});
+            QContextMenuEvent event(QContextMenuEvent::Keyboard,QPoint(),QPoint());QApplication::sendEvent(bench.grid(tab),&event);QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}
+        // The keys that close the window still do that, so the tab has a button instead.
+        for(auto *button:tab->findChildren<QToolButton *>())if(button->text()=="Close view"){button->setFocus();QTest::keyClick(button,Qt::Key_Space);break;}
+        QTRY_VERIFY(!bench.shown());QTRY_VERIFY(window->findChild<QTableView *>("grid")->hasFocus());
+    }
+
     // ---- Pictures for a person to look at ----
+    static QPalette darkColors() {
+        QPalette colors(QColor("#2b2b2b"));for(auto role:{QPalette::Window,QPalette::Button})colors.setColor(role,QColor("#2b2b2b"));
+        colors.setColor(QPalette::Base,QColor("#1e1e1e"));colors.setColor(QPalette::AlternateBase,QColor("#252525"));
+        for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})colors.setColor(role,QColor("#f0f0f0"));
+        for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})colors.setColor(QPalette::Disabled,role,QColor("#8a8a8a"));
+        colors.setColor(QPalette::Mid,QColor("#555555"));return colors;
+    }
+    void picturesOfTheViewTab() {
+        const auto directory=qEnvironmentVariable("DATAHORIZON_VIEW_SCREENSHOTS");
+        if(directory.isEmpty())QSKIP("Set DATAHORIZON_VIEW_SCREENSHOTS to a directory to save pictures.");
+        QVERIFY(QDir().mkpath(directory));
+#ifdef Q_OS_WIN
+        QApplication::setFont(QFont("Segoe UI",9));
+#endif
+        const auto light=QApplication::palette();const auto restore=qScopeGuard([&]{QApplication::setPalette(light);});
+        for(const bool dark:{false,true}) {
+            if(dark)QApplication::setPalette(darkColors());
+            const auto shoot=[&](QWidget *widget,const QString &name){QTest::qWait(200);QVERIFY(widget->grab().save(QDir(directory).filePath("tab-"+name+(dark?"-dark.png":"-light.png"))));};
+            Bench bench;OK(bench.start());auto *window=bench.window.get();
+            // A chart needs a second sheet, and a value with an error shows the note about it.
+            OK(bench.edit(cellsEdit({{"#N/A"}},4,3)));OK(bench.view("With_a_long_name_that_somebody_gave_it_for_the_monthly_report","SELECT Code, Region, Qty, Total, Note, 'A rather long text in a column of its own' AS Remark FROM Sales"));
+            shoot(window,"sheet");auto *tab=bench.openTab("Lines");OK(tab);shoot(window,"open");
+            bench.grid(tab)->setCurrentIndex(bench.grid(tab)->model()->index(1,2));tab->findChild<QAction *>("sortViewDescendingAction")->trigger();OK(bench.rows(tab));
+            OK(bench.openTab("With_a_long_name_that_somebody_gave_it_for_the_monthly_report"));bench.window->findChild<QTabBar *>("viewTabs")->setCurrentIndex(0);
+            OK(bench.elsewhere(cellsEdit({{"12"}},2,3)));QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);shoot(window,"old");
+            window->resize(640,480);shoot(window,"narrow");window->resize(1280,860);
+            {Steps steps({[&](QWidget *popup){if(popup->objectName()!="viewContextMenu")return false;shoot(popup,"menu");popup->close();return true;}});QContextMenuEvent event(QContextMenuEvent::Keyboard,QPoint(),QPoint());QApplication::sendEvent(bench.grid(tab),&event);QVERIFY(steps.finished());}
+            // The window has not heard of the change yet, so the first attempt reads the workbook again.
+            {Steps steps({[&](QWidget *modal){if(modal->objectName()!="viewChartDialog")return false;modal->findChild<QPushButton *>("createViewChart")->click();return true;},[&](QWidget *modal){
+                auto *create=modal->findChild<QPushButton *>("createViewChart");if(!create->isEnabled() || bench.busy())return false;shoot(modal,"chart");create->click();return true;}});
+                tab->findChild<QAction *>("chartViewAction")->trigger();QVERIFY(steps.finished());QTRY_VERIFY_WITH_TIMEOUT(!bench.shown() && !bench.busy(),Wait);}
+            QTest::qWait(1500);shoot(window,"charted");
+            // The dialogs that name the chart
+            OK(bench.sqlPage());bench.queries()->loadView(bench.id("views","Lines"));QTRY_COMPARE_WITH_TIMEOUT(window->findChild<QLabel *>("savedQueryName")->text(),QString("View: Lines"),Wait);window->findChild<QPlainTextEdit *>("querySql")->setPlainText("SELECT Code, Region FROM Sales");
+            {Steps steps({[&](QWidget *modal){if(modal->objectName()!="saveViewDialog" || !modal->findChild<QPushButton *>("confirmSaveView")->isEnabled())return false;shoot(modal,"save");static_cast<QDialog *>(modal)->reject();return true;}});window->findChild<QPushButton *>("saveView")->click();}
+            {Steps steps({[&](QWidget *modal){if(modal->objectName()!="deleteViewReview")return false;shoot(modal,"delete");static_cast<QDialog *>(modal)->reject();return true;}});window->findChild<QPushButton *>("deleteView")->click();}
+            shoot(window,"editor");bench.queries()->discardDefinition();
+            // Needs attention, and a view that is gone
+            const auto path=bench.temp.filePath("views.dhwb");bench.window.reset();QCOMPARE(outside(path,"UPDATE cells SET source=CASE col WHEN 3 THEN 'Region' ELSE 'Qty' END WHERE row=1 AND col IN (2,3)"),QString());bench.open("views.dhwb");OK(bench.failure.isEmpty());
+            auto *tree=bench.window->findChild<QTreeWidget *>("workbookNavigatorTree");tree->setCurrentItem(tree->findItems("Best",Qt::MatchStartsWith|Qt::MatchRecursive).value(0));QTest::keyClick(tree,Qt::Key_Return);shoot(bench.window.get(),"attention");
+            bench.window->resize(640,480);shoot(bench.window.get(),"attention-narrow");
+        }
+    }
     void picturesOfTheDialogs() {
         const auto directory=qEnvironmentVariable("DATAHORIZON_VIEW_SCREENSHOTS");
         if(directory.isEmpty())QSKIP("Set DATAHORIZON_VIEW_SCREENSHOTS to a directory to save pictures.");
@@ -1086,13 +1393,7 @@ private slots:
 #endif
         const auto light=QApplication::palette();const auto restore=qScopeGuard([&]{QApplication::setPalette(light);});
         for(const bool dark:{false,true}) {
-            if(dark) {
-                QPalette colors(QColor("#2b2b2b"));for(auto role:{QPalette::Window,QPalette::Button})colors.setColor(role,QColor("#2b2b2b"));
-                colors.setColor(QPalette::Base,QColor("#1e1e1e"));colors.setColor(QPalette::AlternateBase,QColor("#252525"));
-                for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})colors.setColor(role,QColor("#f0f0f0"));
-                for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})colors.setColor(QPalette::Disabled,role,QColor("#8a8a8a"));
-                colors.setColor(QPalette::Mid,QColor("#555555"));QApplication::setPalette(colors);
-            }
+            if(dark)QApplication::setPalette(darkColors());
             const auto shoot=[&](QWidget *widget,const QString &name){
                 QTest::qWait(150);QVERIFY(widget->grab().save(QDir(directory).filePath(name+(dark?"-dark.png":"-light.png"))));};
             Bench bench;OK(bench.start());

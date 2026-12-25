@@ -137,6 +137,7 @@ WorkbookNavigator::WorkbookNavigator(QWidget *parent)
         "  background: transparent;"
         "}"
         "QToolButton#workbookNavigatorAddSheetButton,"
+        "QToolButton#workbookNavigatorNewViewButton,"
         "QToolButton#workbookNavigatorNewQueryButton {"
         "  background-color: transparent;"
         "  border: 1px solid transparent;"
@@ -144,12 +145,14 @@ WorkbookNavigator::WorkbookNavigator(QWidget *parent)
         "  padding: 2px;"
         "}"
         "QToolButton#workbookNavigatorAddSheetButton:hover,"
+        "QToolButton#workbookNavigatorNewViewButton:hover,"
         "QToolButton#workbookNavigatorNewQueryButton:hover {"
         "  background-color: #E2E8F0;"
         "  border-color: #CBD5E1;"
         "}"
         "QToolButton#workbookNavigatorAddSheetButton:focus,"
         "QToolButton#workbookNavigatorNewQueryButton:focus,"
+        "QToolButton#workbookNavigatorNewViewButton:focus,"
         "QToolButton#workbookNavigatorCollapseButton:focus {"
         "  border: 1.5px solid #0D9488;"
         "}"));
@@ -189,6 +192,19 @@ WorkbookNavigator::WorkbookNavigator(QWidget *parent)
     connect(m_newQueryButton, &QToolButton::clicked, this, &WorkbookNavigator::newQueryRequested);
     headerLayout->addWidget(m_newQueryButton, 0, Qt::AlignVCenter);
 
+    m_newViewButton = new QToolButton(m_header);
+    m_newViewButton->setObjectName(QStringLiteral("workbookNavigatorNewViewButton"));
+    m_newViewButton->setIcon(UiIcons::icon(QStringLiteral("eye")));
+    m_newViewButton->setIconSize(QSize(14, 14));
+    m_newViewButton->setFixedSize(24, 24);
+    m_newViewButton->setAutoRaise(true);
+    m_newViewButton->setCursor(Qt::PointingHandCursor);
+    m_newViewButton->setFocusPolicy(Qt::StrongFocus);
+    m_newViewButton->setToolTip(tr("New view: a live table made from sheets, tables and other views"));
+    m_newViewButton->setAccessibleName(tr("New view"));
+    connect(m_newViewButton, &QToolButton::clicked, this, &WorkbookNavigator::newViewRequested);
+    headerLayout->addWidget(m_newViewButton, 0, Qt::AlignVCenter);
+
     m_collapseButton = new QToolButton(m_header);
     m_collapseButton->setObjectName(QStringLiteral("workbookNavigatorCollapseButton"));
     m_collapseButton->setText(QString(QChar(0x00AB)));
@@ -208,7 +224,7 @@ WorkbookNavigator::WorkbookNavigator(QWidget *parent)
     m_tree->setObjectName(QStringLiteral("workbookNavigatorTree"));
     m_tree->setAccessibleName(tr("Workbook objects"));
     m_tree->setAccessibleDescription(
-        tr("Navigate sheets, SQLite tables, saved queries, and Python modules"));
+        tr("Navigate sheets, SQLite tables, saved queries, views, and Python modules"));
     m_tree->setColumnCount(1);
     m_tree->setHeaderHidden(true);
     m_tree->setFrameShape(QFrame::NoFrame);
@@ -492,6 +508,9 @@ void WorkbookNavigator::setSnapshot(const Snapshot &snapshot)
             item->setData(0, Qt::AccessibleTextRole, attention.isEmpty()
                 ? tr("View %1").arg(name) : tr("View %1, needs attention").arg(name));
             viewsSection->addChild(item);
+            if (targetKind == QLatin1String("view") && id == targetId) {
+                activeItem = item;
+            }
         }
     }
     for (int i = 0; i < tablesSection->childCount(); ++i) {
@@ -621,8 +640,12 @@ void WorkbookNavigator::clear()
     m_tree->clear();
 }
 
-void WorkbookNavigator::setQuickActionsEnabled(bool addSheetEnabled, bool newQueryEnabled)
+void WorkbookNavigator::setQuickActionsEnabled(bool addSheetEnabled, bool newQueryEnabled, bool newViewEnabled)
 {
+    m_newViewEnabled = newViewEnabled;
+    if (m_newViewButton) {
+        m_newViewButton->setEnabled(newViewEnabled);
+    }
     m_addSheetEnabled = addSheetEnabled;
     m_newQueryEnabled = newQueryEnabled;
     if (m_addSheetButton) {
@@ -789,6 +812,10 @@ void WorkbookNavigator::showContextMenu(const QPoint &pos)
         connect(openAction, &QAction::triggered, this, [this, kind, id]() {
             emitActivation(kind, id);
         });
+        if (kind == QLatin1String("view")) {
+            QAction *editAction = menu.addAction(tr("Edit SQL…"));
+            connect(editAction, &QAction::triggered, this, [this, id]() { emit viewEditRequested(id); });
+        }
         menu.addSeparator();
     }
 
@@ -810,6 +837,15 @@ void WorkbookNavigator::showContextMenu(const QPoint &pos)
         newQueryAction->setEnabled(m_newQueryEnabled);
         connect(newQueryAction, &QAction::triggered,
                 this, &WorkbookNavigator::newQueryRequested);
+    }
+
+    if (item == nullptr
+        || kind == QLatin1String("view")
+        || (kind == QLatin1String("section") && id == QLatin1String("views"))) {
+        QAction *newViewAction = menu.addAction(UiIcons::icon(QStringLiteral("eye")), tr("New view…"));
+        newViewAction->setEnabled(m_newViewEnabled);
+        connect(newViewAction, &QAction::triggered,
+                this, &WorkbookNavigator::newViewRequested);
     }
 
     if (!menu.isEmpty()) {

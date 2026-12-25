@@ -27,20 +27,25 @@ QJsonValue convertHolder(const QJsonValue &value) {
 }
 }
 
-bool hasBrokenSource(const QJsonObject &chart) {
+static QList<QJsonObject> sourcesOf(const QJsonObject &chart) {
     const auto spec=chart["spec"].toObject();
     QList<QJsonObject> sources;
     sources.append(spec["categories"].toObject()["source"].toObject());
     for(const auto &value:spec["series"].toArray())
         for(const auto &part:QStringList{"name","values","x"})sources.append(value.toObject()[part].toObject()["source"].toObject());
-    for(const auto &source:sources)if(source["broken"].toBool())return true;
+    return sources;
+}
+
+bool hasBrokenSource(const QJsonObject &chart) {
+    for(const auto &source:sourcesOf(chart))if(source["broken"].toBool())return true;
     return false;
 }
 
 QString stateReason(const QJsonObject &chart) {
     if(chart["issue"].isString())return tr("This chart cannot be read (%1)").arg(chart["issue"].toString());
     if(chart["over_limit"].isString())return tr("This chart's sources are over a size limit (%1)").arg(chart["over_limit"].toString());
-    if(hasBrokenSource(chart))return tr("A source of this chart no longer exists");
+    for(const auto &source:sourcesOf(chart))if(source["broken"].toBool())
+        return source["view"].isString()?tr("View %1 has no column %2 any more").arg(source["view"].toString(),source["column"].toString()):tr("A source of this chart no longer exists");
     return {};
 }
 
@@ -128,13 +133,14 @@ QJsonObject sourceToInput(const QJsonObject &s) {
     if(kind=="range")return {{"kind","range"},{"sheet",s["sheet_id"]},{"ref",s["ref"]}};
     if(kind=="table")return {{"kind","table"},{"table",s["table_id"]},{"column",s["column_id"]}};
     if(kind=="query")return {{"kind","query"},{"query",s["query_id"]},{"column",s["column"]}};
+    if(kind=="view")return {{"kind","view"},{"view",s["view_id"]},{"column",s["column"]}};
     return s;
 }
 
 QString sourceText(const QJsonObject &s,const QHash<QString,QString> &sheetNames) {
     const auto kind=s["kind"].toString();
     if(kind=="table")return s["table"].toString()+"."+s["column"].toString();
-    if(kind=="query")return s["query"].toString()+"."+s["column"].toString();
+    if(kind=="query" || kind=="view")return s[kind].toString()+"."+s["column"].toString();
     if(kind!="range")return {};
     auto ref=s["ref"].toString();
     if(ref.isEmpty()) {

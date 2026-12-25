@@ -20,6 +20,10 @@
 #include <QVBoxLayout>
 
 namespace ViewText {
+QString charts(const QJsonArray &charts) {
+    QStringList names;for(const auto &value:charts)names.append(QObject::tr("%1 on %2").arg(value.toObject()["name"].toString(),value.toObject()["sheet"].toString()));
+    return list(names,5);
+}
 QString breakable(const QString &text) {
     QString result;int run=0;
     for(const QChar c:text) {
@@ -366,6 +370,7 @@ void ViewReviewDialog::showRow(const QString &id,const QJsonObject &item,bool so
         text.append(sentence(item["problem"].toString()));
         if(item.contains("error"))text.append(tr("The chosen fix does not work: %1").arg(sentence(item["error"].toObject()["message"].toString())));
     }
+    if(const auto charts=ViewText::charts(item["charts"].toArray());!charts.isEmpty())text.append(tr("Charts that lose what they show: %1.").arg(charts));
     setText(entry.problem,text.join('\n'));
     // A view that waits offers nothing. Its fix comes after the one it reads.
     const auto offered=asked["fixes"].toArray();const bool done=status=="fixed" || status=="deleted";
@@ -486,7 +491,7 @@ SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QStr
     auto *form=new QFormLayout;layout->addLayout(form);
     m_name=new QLineEdit(draft.name);m_name->setObjectName("viewName");m_name->setMaxLength(64);m_name->selectAll();form->addRow(tr("Name in SQL"),m_name);
     m_convert=new QCheckBox(tr("Replace the saved query “%1”").arg(QString(draft.queryName).replace('&',"&&")));m_convert->setObjectName("convertSavedQuery");
-    m_convert->setToolTip(tr("Delete the saved query once the view is saved. It stays if a chart reads it."));m_convert->setVisible(!draft.query.isEmpty());layout->addWidget(m_convert);
+    m_convert->setToolTip(tr("Delete the saved query once the view is saved. Charts that read it then read the view."));m_convert->setVisible(!draft.query.isEmpty());layout->addWidget(m_convert);
     m_result=plainLabel("saveViewResult");m_result->setAlignment(Qt::AlignTop|Qt::AlignLeft);
     auto *scroll=new QScrollArea;scroll->setObjectName("saveViewDetails");scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setFocusPolicy(Qt::NoFocus);
     scroll->viewport()->setAutoFillBackground(false);scroll->setWidget(m_result);m_result->setAutoFillBackground(false);layout->addWidget(scroll,2);
@@ -549,6 +554,7 @@ void SaveViewDialog::check() {
         }
         if(!followed.isEmpty())text.append(tr("Views that read this one are updated too: %1.").arg(ViewText::list(followed)));
         if(!open.isEmpty())text.append(tr("Views that read this one need a fix: %1. You choose the fixes next.").arg(ViewText::list(open)));
+        if(const auto charts=ViewText::charts(result["charts"].toArray());!charts.isEmpty())text.append(tr("Charts show a column that this view would no longer have: %1.").arg(charts));
         if(text.isEmpty())text.append(tr("No other view reads this one."));
         setText(m_result,text.join('\n'));m_sql->setPlainText(result["sql"].toString());m_save->setEnabled(true);
     });

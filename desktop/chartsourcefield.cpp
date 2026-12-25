@@ -10,7 +10,8 @@
 #include <QToolButton>
 
 namespace {
-int pageOf(const QString &kind) { return kind=="table"?1:kind=="query"?2:0; }
+int pageOf(const QString &kind) { return kind=="table"?1:kind=="query"?2:kind=="view"?3:0; }
+const QStringList Lists{"table","query","view"};
 }
 
 ChartSourceField::ChartSourceField(const QString &name,const QString &label,bool seriesName,QWidget *parent) : QWidget(parent) {
@@ -18,7 +19,7 @@ ChartSourceField::ChartSourceField(const QString &name,const QString &label,bool
     auto *row=new QHBoxLayout(this);row->setContentsMargins(0,0,0,0);
     m_kind=new QComboBox;m_kind->setObjectName(name+"Kind");m_kind->setAccessibleName(tr("%1 kind").arg(label));
     if(seriesName){m_kind->addItem(tr("Text"),"text");m_kind->addItem(tr("Cell"),"cell");}
-    else{m_kind->addItem(tr("Range"),"range");m_kind->addItem(tr("Table column"),"table");m_kind->addItem(tr("Query column"),"query");}
+    else{m_kind->addItem(tr("Range"),"range");m_kind->addItem(tr("Table column"),"table");m_kind->addItem(tr("Query column"),"query");m_kind->addItem(tr("View column"),"view");}
     row->addWidget(m_kind);
     m_pages=new QStackedWidget;row->addWidget(m_pages,1);
     auto *text=new QWidget;auto *textRow=new QHBoxLayout(text);textRow->setContentsMargins(0,0,0,0);
@@ -36,6 +37,7 @@ ChartSourceField::ChartSourceField(const QString &name,const QString &label,bool
     };
     lists(m_table,m_tableColumn,"Table",tr("table"));
     lists(m_query,m_queryColumn,"Query",tr("query"));
+    lists(m_view,m_viewColumn,"View",tr("view"));
     setFocusProxy(m_kind);
     showKind(m_kind->itemData(0).toString());
 
@@ -48,12 +50,11 @@ ChartSourceField::ChartSourceField(const QString &name,const QString &label,bool
         if(m_pages->property("kind").toString()==kind)return;
         showKind(kind);
         m_edit->clear();
-        for(auto *combo:{m_table,m_query})combo->setCurrentIndex(-1);
-        for(auto *combo:{m_tableColumn,m_queryColumn})combo->clear();
+        for(const auto &list:Lists){objects(list)->setCurrentIndex(-1);columns(list)->clear();}
         m_kindChanged=true;
         emit kindChosen();
     });
-    for(const auto &kind:{QString("table"),QString("query")}) {
+    for(const auto &kind:Lists) {
         connect(objects(kind),&QComboBox::activated,this,[this,kind]{
             fillColumns(kind);columns(kind)->setCurrentIndex(-1);
             if(kind=="query" && !queryColumnsKnown(m_query->currentData().toString()))emit queryColumnsWanted(m_query->currentData().toString());
@@ -128,10 +129,10 @@ QString ChartSourceField::text() const { return m_edit->text(); }
 bool ChartSourceField::textModified() const { return m_edit->isModified(); }
 QString ChartSourceField::chosenId() const { return objects(kind())?objects(kind())->currentData().toString():QString(); }
 QString ChartSourceField::chosenColumn() const { return columns(kind())?columns(kind())->currentData().toString():QString(); }
-QList<QWidget *> ChartSourceField::inputs() const { return {m_kind,m_edit,m_pick,m_table,m_tableColumn,m_query,m_queryColumn}; }
+QList<QWidget *> ChartSourceField::inputs() const { return {m_kind,m_edit,m_pick,m_table,m_tableColumn,m_query,m_queryColumn,m_view,m_viewColumn}; }
 
-QComboBox *ChartSourceField::objects(const QString &kind) const { return kind=="table"?m_table:kind=="query"?m_query:nullptr; }
-QComboBox *ChartSourceField::columns(const QString &kind) const { return kind=="table"?m_tableColumn:kind=="query"?m_queryColumn:nullptr; }
+QComboBox *ChartSourceField::objects(const QString &kind) const { return kind=="table"?m_table:kind=="query"?m_query:kind=="view"?m_view:nullptr; }
+QComboBox *ChartSourceField::columns(const QString &kind) const { return kind=="table"?m_tableColumn:kind=="query"?m_queryColumn:kind=="view"?m_viewColumn:nullptr; }
 
 void ChartSourceField::showKind(const QString &kind) {
     m_kind->setCurrentIndex(m_kind->findData(kind));
@@ -158,9 +159,9 @@ void ChartSourceField::showChoice(const QString &kind,const QString &id,const QS
     columns(kind)->setCurrentIndex(columns(kind)->findData(column));
 }
 
-void ChartSourceField::setCatalog(const QJsonArray &tables,const QJsonArray &queries) {
-    m_tables=tables;m_queries=queries;
-    for(const auto &kind:{QString("table"),QString("query")}) {
+void ChartSourceField::setCatalog(const QJsonArray &tables,const QJsonArray &queries,const QJsonArray &views) {
+    m_tables=tables;m_queries=queries;m_views=views;
+    for(const auto &kind:Lists) {
         const auto id=objects(kind)->currentData().toString(),column=columns(kind)->currentData().toString();
         const bool chosen=objects(kind)->currentIndex()>=0,columnChosen=columns(kind)->currentIndex()>=0;
         fillObjects(kind);
@@ -174,7 +175,7 @@ void ChartSourceField::fillObjects(const QString &kind) {
     auto *combo=objects(kind);
     combo->clear();
     bool shown=false;
-    for(const auto &value:kind=="table"?m_tables:m_queries) {
+    for(const auto &value:items(kind)) {
         const auto item=value.toObject();
         combo->addItem(item["name"].toString(),item["id"].toString());
         shown=shown || item["id"].toString()==m_shownId;
@@ -190,7 +191,7 @@ void ChartSourceField::fillColumns(const QString &kind) {
     const auto id=objects(kind)->currentData().toString();
     if(objects(kind)->currentIndex()<0)return;
     bool shown=false;
-    for(const auto &value:kind=="table"?m_tables:m_queries) {
+    for(const auto &value:items(kind)) {
         const auto item=value.toObject();
         if(item["id"].toString()!=id)continue;
         if(kind=="table") {
@@ -207,5 +208,5 @@ void ChartSourceField::fillColumns(const QString &kind) {
     }
     if(m_shownKind==kind && m_shownId==id && !shown)combo->addItem(m_shownColumnName,m_shownColumn);
     // A query's columns are read when wanted; until then only its stored column, if any.
-    combo->setEnabled(kind=="table" || combo->count()>0);
+    combo->setEnabled(kind!="query" || combo->count()>0);
 }

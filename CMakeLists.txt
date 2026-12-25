@@ -49,7 +49,7 @@ add_library(datahorizon_desktop STATIC
     desktop/cellpaint.cpp desktop/cellpaint.h
     desktop/datavalidation.cpp desktop/datavalidation.h
     desktop/conditionalformats.cpp
-    desktop/viewdialogs.cpp desktop/viewdialogs.h desktop/viewchanges.cpp desktop/sqlhighlighter.h
+    desktop/viewdialogs.cpp desktop/viewdialogs.h desktop/viewchanges.cpp desktop/viewtabs.cpp desktop/viewtab.cpp desktop/viewtab.h desktop/sqlhighlighter.h
     desktop/cellattachments.cpp desktop/cellattachments.h
     desktop/mainwindow.cpp desktop/mainwindow.h desktop/frozentoprow.h desktop/conversionreportview.h desktop/englishplurals.h)
 target_sources(datahorizon_desktop PRIVATE desktop/relationalworkbench.cpp desktop/relationalworkbench.h)
@@ -295,7 +295,7 @@ if(BUILD_TESTING)
     target_compile_definitions(views_desktop_tests PRIVATE
         DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
         DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
-    add_large_qt_suite(views_desktop views-desktop views-desktop 600 2)
+    add_large_qt_suite(views_desktop views-desktop views-desktop 900 3)
     if(WIN32)
         # Qt's offscreen plugin has no Windows font database. Without a
         # font directory it measures labels using the placeholder glyphs.

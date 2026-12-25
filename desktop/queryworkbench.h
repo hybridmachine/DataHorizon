@@ -24,7 +24,6 @@ public:
     void setDefinition(const QJsonObject &definition);
     QString completedJob()const{return m_result.isEmpty()?QString{}:m_job;}
     void loadSavedQuery(const QString &id);
-    /// Opens a saved view for editing. Its SQL replaces the text in the editor.
     /// Opens a view in the editor, and with @p save the dialog that saves it.
     void loadView(const QString &id,bool save=false);
     /// Selects a table, source or view in the schema list, when the list has been read.
@@ -35,6 +34,8 @@ public:
     QJsonObject recoveryDraft()const;
     bool hasUnsavedDefinition()const;
     void discardDefinition();
+    /// Starts the SQL of a new view in an empty editor.
+    void startView();
     /// Opens a starter query for a source, unless the editor holds unsaved SQL.
     bool startWithSource(const QString &name);
     void exportTo(const QString &path,const QString &format);
@@ -47,6 +48,8 @@ public:
 signals:
     /// The user wants to give a source another range. The main window has the sheet and its selection.
     void sourceRangeRequested(QString source);
+    /// The user wants to see the rows of a view in its tab.
+    void viewOpenRequested(QString view);
     void issue(QString message);
     void submitRequested(QJsonObject operation);
     void busyRequested(bool busy);
@@ -107,7 +110,7 @@ private:
     QJsonObject m_saved,m_saveDraft;
     QJsonObject m_view;  ///< The view in the editor: id, name and stored SQL. A saved query and a view are never open together.
     QJsonObject m_viewRequest;QString m_viewOperation,m_showId;bool m_awaitingView=false;
-    QLabel *m_details;QPushButton *m_repair,*m_objectActions,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView;
+    QLabel *m_details;QPushButton *m_repair,*m_objectActions,*m_openView,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView;
     QString m_savedDigest,m_definitionOperation;
     QString m_starter;  ///< The SQL that startWithSource() wrote. Until it is edited, it is not a draft worth keeping.
     bool m_awaitingDefinition=false;

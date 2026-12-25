@@ -55,7 +55,7 @@ void QueryWorkbench::addNotes(QTreeWidgetItem *node,const QString &id) {
     }
     for(const auto &value:m_catalog.value("used_by").toObject()[id].toArray()) {
         const auto view=value.toObject();auto *child=new QTreeWidgetItem(node,{tr("Used by %1").arg(view["name"].toString())});
-        child->setIcon(0,UiIcons::icon(QStringLiteral("eye")));child->setToolTip(0,tr("Double-click to open this view"));child->setData(0,ReaderRole,view["id"]);
+        child->setIcon(0,UiIcons::icon(QStringLiteral("eye")));child->setToolTip(0,tr("Double-click to open the SQL of this view"));child->setData(0,ReaderRole,view["id"]);
     }
 }
 void QueryWorkbench::showObject(const QString &id) {
@@ -83,7 +83,7 @@ void QueryWorkbench::objectActions(QMenu &menu,const QString &id) {
     QString kind;const auto entry=object(id,&kind);if(entry.isEmpty())return;
     const auto name=entry["name"].toString();const bool allowed=writable(),source=kind=="sources",view=kind=="views";
     const auto add=[&](const QString &text,const char *key,bool enabled,auto run){auto *action=menu.addAction(text);action->setObjectName(key);action->setEnabled(enabled);connect(action,&QAction::triggered,this,run);};
-    if(view)add(tr("Open view %1").arg(name),"openViewAction",!m_locked,[this,id]{loadView(id);});
+    if(view){add(tr("Open view %1").arg(name),"openViewAction",!m_locked,[this,id]{emit viewOpenRequested(id);});add(tr("Edit SQL of %1").arg(name),"editViewSqlAction",!m_locked,[this,id]{loadView(id);});}
     if(canRepair(entry))add(tr("Check and save view…"),"repairViewAction",allowed,[this,id]{repairView(id);});
     auto sql=quotedName(name);if(auto *item=m_schema->currentItem();item && item->parent() && !item->data(0,Qt::UserRole).toString().isEmpty())sql=item->data(0,Qt::UserRole).toString();
     add(tr("Insert %1 in the SQL").arg(sql.size()>40?sql.left(39)+QChar(0x2026):sql).replace('&',"&&"),"insertNameAction",true,[this,sql]{m_sql->insertPlainText(sql);m_sql->setFocus();});
@@ -120,7 +120,7 @@ void QueryWorkbench::loadView(const QString &id,bool save) {
         if(!error.isEmpty()){m_status->setText(error);emit issue(error);return;}
         const auto view=result["view"].toObject();
         discardDefinition();m_view={{"id",view["id"]},{"name",view["name"]},{"sql",view["sql"]}};setDefinition({{"sql",view["sql"]}});showObject(view["id"].toString());
-        m_status->setText(view["attention"].isString()?view["attention"].toString():tr("View %1 is open. Run shows its rows. Save view stores your changes to its SQL.").arg(view["name"].toString()));
+        m_status->setText(view["attention"].isString()?view["attention"].toString():tr("This is the SQL of view %1. Run shows its rows here, and Open view shows them in a tab. Save view stores your changes.").arg(view["name"].toString()));
         buttons();m_sql->setFocus(Qt::OtherFocusReason);
         if(save)QTimer::singleShot(0,this,[this,id=view["id"].toString()]{if(m_view.value("id").toString()==id)saveView(false);});
     });
@@ -197,6 +197,7 @@ void QueryWorkbench::deleteView(const QString &id) {
     const auto view=object(id);if(!writable() || view.isEmpty())return;const auto name=view["name"].toString();
     auto text=tr("Delete the view %1? The data it reads stays.").arg(name);
     if(const auto names=readers(id);!names.isEmpty())text+=' '+tr("Views that read it: %1. You choose their fixes next.").arg(ViewText::list(names,5));
+    if(const auto charts=ViewText::charts(view["charts"].toArray());!charts.isEmpty())text+=' '+tr("Charts that show it stay, but have no data: %1.").arg(charts);
     if(const auto note=historyNote(tr("This clears Undo history."));!note.isEmpty())text+="\n\n"+note;
     QMessageBox review(QMessageBox::Question,tr("Delete view?"),text,QMessageBox::Cancel,this);review.setObjectName("deleteViewReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setTextFormat(Qt::PlainText);
     auto *confirm=review.addButton(tr("Delete view"),QMessageBox::DestructiveRole);confirm->setObjectName("confirmDeleteView");review.setDefaultButton(QMessageBox::Cancel);
@@ -223,7 +224,7 @@ bool QueryWorkbench::viewReceipt(const QJsonObject &receipt) {
         if(shown){m_saved={};m_savedDigest.clear();m_saveDraft={};m_view={{"id",id},{"name",name},{"sql",m_sql->toPlainText()}};m_showId=id;}
         QStringList text{shown?tr("Saved view %1.").arg(name):tr("The view is now called %1.").arg(name)};
         if(receipt.contains("query_converted"))text.append(tr("It replaces the saved query."));
-        if(receipt["query_kept"].isString())text.append(receipt["query_kept"].toString()+'.');
+        if(const int charts=int(receipt["charts_converted"].toArray().size()))text.append(charts==1?tr("The chart that read the query reads the view now."):tr("The %1 charts that read the query read the view now.").arg(charts));
         m_status->setText(text.join(' '));
     }else if(action=="view_delete") {
         const bool open=m_view.value("id").toString()==id;if(open)m_view={};

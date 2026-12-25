@@ -315,7 +315,7 @@ void ChartPanel::connectSource(ChartSourceField *source) {
         m_queriesWanted.insert(id);
         emit queryColumnsWanted(id);
     });
-    source->setCatalog(m_tables,queriesWithColumns());
+    source->setCatalog(m_tables,queriesWithColumns(),m_views);
     if(auto *pick=source->findChild<QToolButton *>(field+QStringLiteral("Pick"))) {
         pick->setIcon(UiIcons::icon(QStringLiteral("pick")));
         pick->setIconSize(QSize(14,14));
@@ -624,7 +624,12 @@ QString holderKind(const QJsonObject &holder,bool name) {
 }
 }
 
-void ChartPanel::setCatalog(const QJsonArray &sheets,const QJsonArray &tables,const QJsonArray &queries) {
+void ChartPanel::setCatalog(const QJsonArray &sheets,const QJsonArray &tables,const QJsonArray &queries,const QJsonArray &views) {
+    m_views={};
+    for(const auto &value:views) {
+        const auto view=value.toObject();QJsonArray shape;for(const auto &column:view["columns"].toArray())shape.append(QJsonObject{{"name",column}});
+        m_views.append(QJsonObject{{"id",view["id"]},{"name",view["name"]},{"shape",shape}});
+    }
     m_sheetNames.clear();m_sheetIds.clear();
     for(const auto &value:sheets) {
         const auto sheet=value.toObject();
@@ -644,7 +649,7 @@ void ChartPanel::setCatalog(const QJsonArray &sheets,const QJsonArray &tables,co
     QList<ChartSourceField *> fields{m_categories};
     for(const auto &box:std::as_const(m_series))fields<<box.name<<box.values<<box.x;
     for(auto *source:fields) {
-        source->setCatalog(tables,withColumns);
+        source->setCatalog(tables,withColumns,m_views);
         // A range shows the sheet's name as it is now, unless the person is
         // typing in it or chose another kind there.
         int row;QString part;dataSlot(source->objectName(),&row,&part);
@@ -658,8 +663,8 @@ void ChartPanel::setQueryColumns(const QString &queryId,const QStringList &colum
     if(!m_querySummaries.contains(queryId))return;
     m_queryColumns.insert(queryId,columns);
     const auto withColumns=queriesWithColumns();
-    m_categories->setCatalog(m_tables,withColumns);
-    for(const auto &box:std::as_const(m_series))for(auto *source:{box.name,box.values,box.x})source->setCatalog(m_tables,withColumns);
+    m_categories->setCatalog(m_tables,withColumns,m_views);
+    for(const auto &box:std::as_const(m_series))for(auto *source:{box.name,box.values,box.x})source->setCatalog(m_tables,withColumns,m_views);
 }
 
 // The workbook changed: a saved query may now give other columns under the
@@ -671,8 +676,8 @@ void ChartPanel::queryColumnsObsolete() {
     if(m_queryColumns.isEmpty())return;
     m_queryColumns.clear();
     const auto withColumns=queriesWithColumns();
-    m_categories->setCatalog(m_tables,withColumns);
-    for(const auto &box:std::as_const(m_series))for(auto *source:{box.name,box.values,box.x})source->setCatalog(m_tables,withColumns);
+    m_categories->setCatalog(m_tables,withColumns,m_views);
+    for(const auto &box:std::as_const(m_series))for(auto *source:{box.name,box.values,box.x})source->setCatalog(m_tables,withColumns,m_views);
 }
 
 void ChartPanel::queryColumnsFailed(const QString &queryId) {
@@ -763,6 +768,7 @@ void ChartPanel::loadData() {
             if(source["table"].isString())m_storedNames.insert("table:"+source["table_id"].toString(),source["table"].toString());
             if(source["column"].isString())m_storedNames.insert("column:"+source["table_id"].toString()+"/"+source["column_id"].toString(),source["column"].toString());
         } else if(kind=="query" && source["query"].isString())m_storedNames.insert("query:"+source["query_id"].toString(),source["query"].toString());
+        else if(kind=="view" && source["view"].isString())m_storedNames.insert("view:"+source["view_id"].toString(),source["view"].toString());
     }
     showData();
 }
@@ -804,10 +810,10 @@ void ChartPanel::showSource(const QString &field) {
         auto name=nameIn(m_tables,table);if(name.isEmpty())name=m_storedNames.value("table:"+table);
         auto columnName=columnIn(m_tables,table,column);if(columnName.isEmpty())columnName=m_storedNames.value("column:"+table+"/"+column);
         source->showChoice(kind,table,name,column,columnName);
-    } else if(kind=="query") {
-        const auto query=stored[stored.contains("query_id")?"query_id":"query"].toString();
-        auto name=nameIn(m_queries,query);if(name.isEmpty())name=m_storedNames.value("query:"+query);
-        source->showChoice(kind,query,name,stored["column"].toString(),stored["column"].toString());
+    } else if(kind=="query" || kind=="view") {
+        const auto id=stored[stored.contains(kind+"_id")?kind+"_id":kind].toString();
+        auto name=nameIn(kind=="view"?m_views:m_queries,id);if(name.isEmpty())name=m_storedNames.value(kind+':'+id);
+        source->showChoice(kind,id,name,stored["column"].toString(),stored["column"].toString());
     } else source->showText(kind,stored.isEmpty()?QString():ChartSpec::rangeText(stored,m_sheetNames,own));
 }
 

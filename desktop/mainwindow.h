@@ -48,6 +48,9 @@ class AppSettingsDialog;
 class CommentsPanel;
 class ViewReviewDialog;
 class QVBoxLayout;
+class QHBoxLayout;
+class QKeyEvent;
+class ViewTab;
 
 /**
  * @brief Destination outside the formula bar for cell/range references picked in the grid.
@@ -266,6 +269,16 @@ private:
     QList<QMenu *> m_editingMenus;
     QList<QAction *> m_sheetFileActions;
     bool m_relationalActive=false;
+    ViewTab *m_viewTab=nullptr;  // The view that is shown, or none
+    QTabBar *m_viewTabs=nullptr;
+    QStackedWidget *m_sheetStack=nullptr;
+    QString m_viewTabsWorkbook;
+    struct {
+        QString sheet;
+        QPoint current{-1,-1};
+        QRect selection;
+        QPoint scroll;
+    } m_coverPlace;  // Where the grid was when a view or the table workbench covered it.
     bool m_refreshFailed=false;
     bool m_queryClosing=false;
     bool m_skipQueryCleanup=false;
@@ -350,8 +363,31 @@ private:
     void setupViewBanners(QWidget *host, QVBoxLayout *layout);
     void showViewNotice(const QJsonObject &receipt);
     void updateViewAttention();
+    void editView(const QString &id);
+    /// Shows in the SQL editor what has to be repaired first for these sources and views.
+    void showAttention(const QStringList &wanted);
+    // Tabs of open views; implemented in viewtabs.cpp.
+    void setupViewTabs(QWidget *strip, QHBoxLayout *layout);
+    ViewTab *viewTabAt(int index) const;
+    /// Shows an open view in place of the sheet, or the sheet with a null pointer.
+    void showViewTab(ViewTab *tab, bool refresh = false);
+    void closeViewTab(ViewTab *tab);
+    void closeViewTabs();
+    void markViewTabs();
+    void bindViewTabs();
+    bool viewTabKey(QObject *object, const QKeyEvent *event);
+    /// Opens the tab of a view, or reads it again when it is open and out of date.
     void openView(const QString &id);
-    void showSqlObject(const QString &id);
+    /// Every command that makes a new view.
+    void newView();
+    void chartFromView(ViewTab *tab);
+    bool showSqlEditor();
+    /// Returns from the table workbench or a view to the sheets, and to the sheet @p id if one is given.
+    bool showSheet(const QString &id = {});
+    /// Whether the table workbench or a view hides the sheet. Then no command may act on its cells.
+    bool sheetCovered() const { return m_relationalActive || m_viewTab; }
+    /// Turns the commands and bars of the sheet off or on after sheetCovered() changed from @p before.
+    void coverChanged(bool before);
     /// Gives a source another range. @p draft holds the text and the problem of an attempt that was refused.
     void chooseSourceRange(const QString &id = {}, const QJsonObject &draft = {});
     /// The source that reads this name or sheet table, or an empty object.
@@ -677,7 +713,7 @@ private:
     int m_chartSourcesGeneration = 0;
     QJsonArray m_chartTables, m_chartQueries;
     // What the panel's lists were last given.
-    QJsonArray m_chartGivenSheets, m_chartGivenTables, m_chartGivenQueries;
+    QJsonArray m_chartGivenSheets, m_chartGivenTables, m_chartGivenQueries, m_chartGivenViews;
     QString m_chartSourcesWorkbook, m_chartSourcesLoadedState, m_chartSourcesPendingState;
     // A suggest request is outstanding; a second Insert waits for it.
     bool m_chartSuggesting = false;
