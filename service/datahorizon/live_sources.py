@@ -186,8 +186,9 @@ def _describe(book, source, *, exclude=None, strict=False):
     longer fit, and the IDs of the columns that are in another place now.
 
     ``source["columns"]`` holds the columns known so far. A header that one of them already had means that column. Any other
-    header is a new name for the column at that place, unless another column has taken its name: then nobody can tell a
-    rename from an exchange, and it counts as a new column. When the source gets another range, only names count.
+    header is a new name for the column at that place, but only while every known column stays at its place. As soon as one
+    of them is in another place, nobody can tell a rename from another column, and it counts as a new column. When the
+    source gets another range, only names count.
     ``adjust_structure`` and ``adjust_move`` have already moved the columns that an edit of whole rows or columns, or a
     cut, moved. A column stays left out like the column it was or, for a new one, like the column at its place.
 
@@ -213,7 +214,7 @@ def _describe(book, source, *, exclude=None, strict=False):
     def identity(col, label):
         # The same edit, submitted again with an answer to its review, gives a new column the same ID.
         return str(uuid.uuid5(uuid.UUID(source["id"]), f"{revision}/{col}/{label}"))
-    used, labels, columns, notices, crowded, moved = {ROW, ERRORS}, [], [], [], [], set()
+    used, labels, columns, notices, crowded = {ROW, ERRORS}, [], [], [], []
     for offset, col in enumerate(range(c1, c2 + 1)):
         text = names[offset] if names else _header(book, sheet, r1, col)
         label = text or f"Column{offset + 1}"
@@ -223,14 +224,17 @@ def _describe(book, source, *, exclude=None, strict=False):
         used.add(label.lower())
         labels.append((col, label, text))
     taken = {label.lower() for _, label, text in labels if text}
+    # The columns whose name is in another place now.
+    moved = {named[label.lower()]["id"] for col, label, text in labels
+             if stays and text and label.lower() in named and named[label.lower()] is not at.get(col)}
     for col, label, text in labels:
         # The number in a made-up name such as Column3 only counts places, so it says nothing while the range stays.
         before, here = named.get(label.lower()) if text or not stays else None, at.get(col)
         if before is None and stays and here is not None and here["name"].lower() not in taken and (
                 text.lower() not in named or re.fullmatch(re.escape(text) + "[0-9]+", here["name"], re.IGNORECASE)):
-            before = here  # With the header of another column, it is no new name either, although a number makes it another one.
-        elif before is not None and stays and before is not here:
-            moved.add(before["id"])
+            # With the header of another column, it is no new name either, although a number makes it another one.
+            if not moved or here["name"].lower() == label.lower():
+                before = here
         choice = before or here
         keep = choice["included"] if choice and exclude is None else label.lower() not in wanted
         # When the source is full, a column it already had goes before a renamed one, and that before a new one.

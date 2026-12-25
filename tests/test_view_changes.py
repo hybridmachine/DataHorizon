@@ -520,7 +520,7 @@ class OrderTests(ViewRestCase):
         """The same table pasted again, with its columns in another order."""
         pasted = dict(cells=self.cells([[row[index] for index in (0, 3, 1, 2, 4)] for row in self.NARROW]))
         review = self.asks("edit", **pasted)
-        self.assertEqual(review["summary"], "Qty, Region of Sales now name other columns. This affects 4 views")
+        self.assertEqual(review["summary"], "Qty, Region are now the names of other columns in Sales. This affects 4 views")
         change, = review["changes"]
         self.assertEqual((change["moved"], change["renamed"], change["removed"], change["added"]), (["Qty", "Region"], [], [], []))
         self.assertEqual(self.problems(review), {
@@ -553,15 +553,52 @@ class OrderTests(ViewRestCase):
         self.assertEqual(self.outside("SELECT * FROM Lines"), self.LINES)
         self.assertEqual(sorted(self.outside("SELECT * FROM Joined")), [("Ann", 6), ("Bo", 3)])
 
-    def test_matching_by_name_still_follows_a_column_that_only_got_a_new_name(self):
-        self.book.save_view("All", "SELECT * FROM Sales")
-        rows = [["Code", "Area", *line[2:]] if index == 0 else line for index, line in enumerate(self.NARROW)]
-        review = self.asks("edit", cells=self.cells(rows))
-        self.assertEqual(review["changes"][0]["renamed"], [dict(before="Region", after="Area")])
-        self.fixed(self.matched(review), review, "edit", cells=self.cells(rows))
-        self.assertIn('"Area" AS "Region"', self.sql("All"))
-        self.assertEqual(self.outside("SELECT Region, Qty, Total FROM \"All\""), [("West", 2, 10), ("East", 3, 15), ("West", 4, 20)])
+    def test_a_lost_column_is_no_rename_when_another_column_changed_places(self):
+        """Discount has the place of Code, which the new export does not have. No view may read discounts as codes."""
+        self.edit([["Discount"]], 40, 1)
+        header = [dict(source=name, kind="text", style={}) for name in ("Discount", "Qty", "Region", "Total", "Note")]
+        rows = [["Discount", "Qty", "Region", "Total", "Note"], ["5", "2", "West", "10", "x"], ["6", "3", "East", "15", "y"], ["7", "4", "West", "20", ""]]
+        for action, arguments in (("paste", dict(row=1, col=1, rows=[header])), ("edit", dict(cells=self.cells(rows)))):
+            with self.subTest(action=action):
+                review = self.asks(action, **arguments)
+                change, = review["changes"]
+                self.assertEqual((change["removed"], change["added"], change["renamed"], change["moved"]), (["Code"], ["Discount"], [], ["Qty", "Region"]))
+                self.assertEqual({name: (problem, fixes) for name, (_, problem, fixes) in self.problems(review).items() if name in ("Lines", "ByRegion")}, {
+                    "Lines": ("Shows Code, Region, Qty. Qty, Region are now the names of other columns. Code is no longer there",
+                              ["edit", "remove_column"]),
+                    "ByRegion": ("Groups by Region and shows Region. Region is now the name of another column", ["edit", "match_names"])})
+        fixes = {view["name"]: dict(view=view["view"], action="match_names" if "match_names" in view["fixes"] else "remove_column") for view in review["views"]}
+        del fixes["Best"]
+        fixes["Joined"].update(action="edit", sql="SELECT Name, 0 AS Qty FROM People")
+        self.fixed(list(fixes.values()), review, "edit", cells=self.cells(rows))
+        self.assertEqual(self.outside("SELECT * FROM Lines"), [("West", 2), ("East", 3), ("West", 4)])
+        self.assertEqual(self.sql("ByRegion"), BY_REGION)
+
+    def test_a_lost_column_of_a_sheet_table_is_no_rename_either(self):
+        self.book.save_sheet_table("Grid", sheet="Sheet1", r1=1, c1=1, r2=4, c2=5)
+        self.book.save_source(source="Sales", sheet_table="Grid")
+        grid = self.book.sheet_tables()["tables"][0]
+        change = lambda **names: dict(table_id=grid["id"], name="Grid", columns=[  # noqa: E731
+            dict(column, name=names.get(column["name"], column["name"])) for column in grid["columns"]])
+        review = self.asks("sheet_table_save", **change(Code="Discount", Region="Note", Note="Region"))
+        self.assertEqual((review["changes"][0]["removed"], review["changes"][0]["renamed"]), (["Code"], []))
+        receipt = self.book.apply("sheet_table_save", "Sheet1", **change(Code="Discount", Region="Area"))
+        self.assertEqual(receipt["view_notice"], "Renamed Code to Discount, Region to Area. 3 views updated.")
+
+    def test_several_new_names_in_one_edit_are_followed(self):
+        receipt = self.goes_through("edit", cells=self.cells([["Id", "Area", "Pieces", "Sum", "Remark"]]))
+        self.assertEqual(sorted(view["name"] for view in receipt["view_changes"]), ["ByRegion", "Joined", "Lines"])
         self.assertEqual(self.outside("SELECT * FROM Lines"), self.LINES)
+        self.assertEqual(sorted(self.outside("SELECT * FROM Joined")), [("Ann", 6), ("Bo", 3)])
+
+    def test_matching_by_name_still_follows_a_new_name_in_another_source(self):
+        cells = [*self.cells(self.NARROW), *self.cells([["Person"]], 1, 9)]
+        review = self.asks("edit", cells=cells)
+        self.assertEqual({change["name"]: (change["moved"], change["renamed"]) for change in review["changes"]},
+                         {"Sales": (["Qty", "Total"], []), "People": ([], [dict(before="Name", after="Person")])})
+        self.fixed(self.matched(review), review, "edit", cells=cells)
+        self.assertIn('"Person" AS "Name"', self.sql("Joined"))
+        self.assertEqual(sorted(self.outside("SELECT * FROM Joined")), [("Ann", 6), ("Bo", 3)])
 
     def test_a_header_that_takes_the_name_of_another_column_asks(self):
         review = self.asks("edit", cells=self.cells([["Region"]], 1, 1))  # Region becomes Region2.

@@ -298,7 +298,7 @@ class Change:
             self.gone = f"would no longer work: {new['problem'].partition('needs attention: ')[2]}"
         before = {column["id"]: column for column in old["columns"]}
         after = {column["id"]: column for column in new["columns"]} if new is not None else {}
-        self.renamed = {key: after[key]["name"] for key in before.keys() & after.keys() if before[key]["name"] != after[key]["name"]}
+        self.renamed = {key: after[key]["name"] for key in before if key in after and before[key]["name"] != after[key]["name"]}
         self.removed = {key: column["name"] for key, column in before.items() if key not in after}
         self.added = [column["name"] for key, column in after.items() if key not in before]
         self.moved = {key: column["name"] for key, column in after.items() if column.get("moved")}
@@ -314,7 +314,7 @@ class Change:
         return dict(id=self.old["id"], name=self.old["name"], kind=self.old["kind"], new_name=self.name,
                     unavailable=f"{self.old['name']} {self.gone}" if self.gone else None,
                     removed=[] if self.gone else sorted(self.removed.values()), added=self.added,
-                    moved=sorted(self.moved.values()), renamed=[dict(before=names[key], after=name) for key, name in sorted(self.renamed.items())],
+                    moved=sorted(self.moved.values()), renamed=[dict(before=names[key], after=name) for key, name in self.renamed.items()],
                     columns=[column["name"] for column in self.new["columns"]] if self.new is not None and not self.gone else [])
 
 
@@ -539,8 +539,8 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
         shown = _problem(item, before, uses, touched, old, catalog, shapes, check, error)
         if outside:
             why, lost = shown["problem"][0].lower() + shown["problem"][1:], shown["lost_columns"]
-            if lost:  # What the view does with a column does not say that the column is missing.
-                why = f"{', '.join(lost)} {'is' if len(lost) == 1 else 'are'} no longer there. The view {why}"
+            if lost and not moved:  # What the view does with a column does not say that the column is missing.
+                why = f"{_gone(lost)}. The view {why}"
             broken, item = _broken(before, why + (". Check the view and save it again" if moved else ""), by_id(old_catalog), moved)
             return item, broken
         return shown, before
@@ -642,7 +642,7 @@ def _problem(item, before, uses, touched, old, catalog, shapes, check, error):
             reasons.append(f"cannot stay as it is. {message}".rstrip())
     text = " and ".join(reasons)
     if elsewhere:
-        text += f". {_listed(elsewhere)} {'is now the name of another column' if len(elsewhere) == 1 else 'are now the names of other columns'}"
+        text += f". {_elsewhere(elsewhere)}" + (f". {_gone(lost)}" if lost else "")
     fixes = ["edit"]
     if elsewhere:
         try:
@@ -656,6 +656,14 @@ def _problem(item, before, uses, touched, old, catalog, shapes, check, error):
     if any(change.gone for change in touched.values()):
         fixes.append("delete")
     return dict(item, status="needs_fix", problem=text[0].upper() + text[1:], lost_columns=lost, fixes=fixes, sql=before["sql"])
+
+
+def _elsewhere(names):
+    return f"{_listed(names)} {'is now the name of another column' if len(names) == 1 else 'are now the names of other columns'}"
+
+
+def _gone(names):
+    return f"{_listed(names)} {'is' if len(names) == 1 else 'are'} no longer there"
 
 
 def _listed(names):
@@ -699,7 +707,7 @@ class Review:
                 if change[key]:
                     said.append(f"{change['name']} {verb} {_listed(change[key])}")
             if change["moved"]:
-                said.append(f"{_listed(change['moved'])} of {change['name']} now name{'s another column' if len(change['moved']) == 1 else ' other columns'}")
+                said.append(f"{_elsewhere(change['moved'])} in {change['name']}")
             said += [f"{change['name']}.{_listed([item['before']])} becomes {_listed([item['after']])}" for item in change["renamed"][:5]]
             if change["new_name"]:
                 said.append(f"{change['name']} becomes {change['new_name']}")

@@ -436,6 +436,25 @@ class OutsideChangeTests(ViewCase):
         self.assertEqual(self.outside("SELECT * FROM ByRegion"), [("East", 15), ("West", 30)])
         self.assertEqual(self.outside("SELECT * FROM Best"), [("West",)])
 
+    def test_a_column_that_another_program_replaced_while_others_moved_is_no_rename(self):
+        self.view("Marks", "SELECT Total FROM Sales")
+        self.settled()
+        sheet, sql = self.outside("SELECT id FROM sheets")[0][0], self.stored("Codes")["sql"]
+        header = f"UPDATE cells SET source='{{}}' WHERE sheet_id='{sheet}' AND row=1 AND col={{}}"
+        self.direct(*(header.format(name, col) for col, name in enumerate(("Discount", "Qty", "Region"), 1)))
+        for _ in range(2):  # Before and after DataHorizon accepts the change.
+            self.assertIn("View Codes needs attention: Code is no longer there. The view shows Code", self.attention("Codes"))
+            self.assertIn("Region is now the name of another column. Check the view and save it again", self.attention("ByRegion"))
+            self.assertIsNone(self.attention("Marks"))
+            self.edit([["1"]], 9, 9)
+        self.assertEqual(self.stored("Codes")["sql"], sql)
+        # Only the user can say that this column has the codes again.
+        self.edit([["Code"]], 1, 1)
+        self.assertIsNotNone(self.attention("Codes"))
+        mutate(self.book, action="view_save", view="Codes", sql=sql)
+        self.settled()
+        self.assertEqual(self.outside("SELECT * FROM Codes"), [("c1",), ("c2",), ("c1",)])
+
     def test_a_view_recovers_only_when_every_name_means_its_old_column(self):
         sheet = self.outside("SELECT id FROM sheets")[0][0]
         self.edit([["Id", "Name"], ["c1", "Ann"]], 1, 11)
@@ -453,7 +472,7 @@ class OutsideChangeTests(ViewCase):
                 self.edit([[text]], row, col)
             receipt = self.edit([["Region"]], 1, 2)
             self.assertNotIn("Both", [view["name"] for view in receipt.get("view_changes", ())])
-            self.assertIn("View Both needs attention: filters by Region", self.attention("Both"))
+            self.assertIn("View Both needs attention: Region is no longer there. The view filters by Region", self.attention("Both"))
             for (row, col), text in steps["back"]:
                 receipt = self.edit([[text]], row, col)
             self.assertEqual(receipt["view_notice"].split(". ")[-1], "1 view can be read again.")

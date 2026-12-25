@@ -259,9 +259,10 @@ class RandomViewTests(SourceCase):
         names, blank, texts = self.labels()
         now, had = {name.lower(): col for col, name in names.items() if col not in blank}, {name.lower() for name in old.values()}
         holds, found = {col: key for key, col in self.places.items()}, []
+        moved = {key for key, name in old.items() if now.get(name.lower()) not in (None, before[key])}
         for key in plan.columns:
             col, place = now.get(old[key].lower()), before[key]
-            if col is None and action != "name_save" and (
+            if col is None and action != "name_save" and (place in blank or not moved) and (
                     place in was_blank if place in blank else names[place].lower() not in had and (
                         texts[place].lower() not in had or re.fullmatch(re.escape(texts[place]) + "[0-9]+", old[key], re.IGNORECASE))):
                 col = place  # It only got a new name, or never had one.
@@ -321,6 +322,8 @@ class RandomViewTests(SourceCase):
             names = [dict(column) for column in grid["columns"]]
             for column, name in zip(names, rnd.sample([column["name"] for column in names], len(names))):
                 column["name"] = name
+            if rnd.random() < .4:  # One name is lost, and a new one comes in.
+                rnd.choice(names)["name"] = f"Extra{self.serial}"
             self.submit(action="sheet_table_save", sheet=sheet, table_id=identity, name="Grid", columns=names)
         elif action == "reorder" and bottom > top and len(self.labels()[1]) < len(columns):
             cells, places = self.reordered(rnd, source, columns)
@@ -405,9 +408,10 @@ class RandomViewTests(SourceCase):
         named = [key for key, (_, col) in columns.items() if col not in blank]
         places, order, cells = sorted(columns[key][1] for key in named), rnd.sample(named, len(named)), []
         lost = None
-        if rnd.random() < .4 and len(order) > 1:
-            index = rnd.randrange(len(order))
-            lost, order[index] = order[index], None
+        if rnd.random() < .5 and len(order) > 1:
+            lost = rnd.choice(order)
+            order.remove(lost)  # The new column often has the place of the lost one, where it is easy to take for it.
+            order.insert(places.index(columns[lost][1]) if rnd.random() < .7 else rnd.randint(0, len(order)), None)
         with self.book.lock:
             header = rnd.choice(["Discount", "Note", "Area"])
             for col, key in zip(places, order):
@@ -417,8 +421,11 @@ class RandomViewTests(SourceCase):
                     if key and row == top:
                         raw = dict(source=columns[key][0], kind="auto")  # Two equal headers could change places without a trace.
                     cells.append(dict(row=row, col=col, source=raw["source"], kind=raw["kind"]) if raw and raw["source"] else dict(row=row, col=col, clear_input=True))
-        # A new column in the place of the lost one looks like the same column, with a new name or not. The rule is to follow that.
-        renamed = lost is not None and header.lower() not in {name.lower() for key, (name, _) in columns.items() if key != lost}
+        # A new column in the place of the lost one looks like the same column. The rule is to follow that while no other column
+        # moves. With the same name, it is the same column to everyone.
+        moved = any(key and columns[key][1] != col for col, key in zip(places, order))
+        renamed = lost is not None and header.lower() not in {name.lower() for key, (name, _) in columns.items() if key != lost} and (
+            not moved or header.lower() == columns[lost][0].lower())
         changed = {key or (lost if renamed and columns[lost][1] == col else self.fresh()): col for col, key in zip(places, order)}
         return cells, {**{key: col for key, col in self.places.items() if col in blank}, **changed}
 
@@ -464,9 +471,10 @@ class RandomViewTests(SourceCase):
         mutate(self.book, action="sheet_add", name=f"Extra{self.serial}")  # The first edit accepts the change.
         self.places = self.settle_places(places)
         now = {name.lower(): col for col, name in self.labels()[0].items()}
-        moved = {key for key, plan in self.plans.items() if any(now.get(old[column]) not in (None, before[column]) for column in plan.columns)}
+        moved = {column for column, name in old.items() if now.get(name) not in (None, before[column])}
+        unclear = {key for key, plan in self.plans.items() if any(column in moved or moved and old[column] not in now for column in plan.columns)}
         attention = {key for key, view in self.views().items() if view["problem"] is not None}
-        self.assertLessEqual(moved, attention)
+        self.assertLessEqual(unclear, attention)
         for key in sorted(attention, key=lambda key: self.plans[key].kind == "count"):
             self.done["attention"] += 1
             plan = self.by_name(self.plans[key], old, before, blank, "edit")
