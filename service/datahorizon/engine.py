@@ -3,6 +3,7 @@
 
 import copy
 import csv
+from collections import OrderedDict
 from contextlib import closing, contextmanager
 import hashlib
 import io
@@ -54,7 +55,8 @@ MAX_NATIVE_FORMAT = 18
 # What a workbook remembers about its committed data. An operation can load or replace these from data it has not
 # committed yet, so a rollback puts them back. Code that may run before a commit must replace them, not change them.
 COMMITTED_CACHES = ("_spill_candidates", "_spill_candidates_loaded", "_source_formulas", "_names_cache", "_tables_cache",
-                    "_fixed_arrays", "_hidden_rows_cache", "_total_formulas", "_stored_counts", "_stored_counts_gen")
+                    "_fixed_arrays", "_hidden_rows_cache", "_total_formulas", "_stored_counts", "_stored_counts_gen",
+                    "outside_checked", "outside_changes", "altered_views", "view_issues")
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -141,7 +143,9 @@ def _is_static_1d_range(node) -> bool:
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
 # Only numbers, operators and cell addresses. Such a formula never spills: it has no call, array, name or table.
 _PLAIN_FORMULA_RE = re.compile(r"=[^A-Za-z_\\({#\[]*(?:[A-Za-z]{1,2}\$?[1-9][0-9]{0,5}(?![A-Za-z_0-9.\\])[^A-Za-z_\\({#\[]*)*\Z")
-_NON_CELL_CHANGE_KEYS = ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment")
+_NON_CELL_CHANGE_KEYS = ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment", "row")
+# How the caller answers a refusal. The operation itself never sees these fields.
+ANSWERS = ("view_review", "confirm_large_structure")
 
 
 class _LiteralError:
@@ -935,6 +939,10 @@ class Workbook(CellReader):
         self._hidden_rows_cache: dict[str, tuple] = {}
         self._hidden_rows_changed: bool = False
         self._source_formulas = {}  # See live_sources._exposed
+        # What other programs changed in sources and views since DataHorizon last committed. See saved_views.
+        self.outside_checked, self.outside_changes = False, None
+        self.altered_views, self.view_issues = frozenset(), None
+        self.view_reviews, self.view_work = OrderedDict(), {}
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -1363,7 +1371,8 @@ class Workbook(CellReader):
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
-                registered=relational.validate_schema(db,signature,BASE_SCHEMA18 if meta[0][0]>=18 else SCHEMA+METADATA_SCHEMA)
+                registered,altered=relational.validate_schema(db,signature,BASE_SCHEMA18 if meta[0][0]>=18 else SCHEMA+METADATA_SCHEMA)
+                if db is self.db:self.altered_views=altered
                 self.relational_issues=relational.validate_data(db,registered,deadline,repair=self.repair)
             else:
                 require(signature == (EXPECTED_SCHEMA3 if meta[0][0]==3 else EXPECTED_SCHEMA),"FORMAT_VERSION","Native schema/version mismatch",409)
@@ -1617,6 +1626,7 @@ class Workbook(CellReader):
             self._spill_candidates_loaded = False
             self._hidden_rows_cache = {}
             self._source_formulas = {}
+            self.outside_checked, self.outside_changes, self.view_issues = False, None, None
             self._names_cache = None
             self._tables_cache = None
             self.version, self.epoch = current, str(uuid.uuid4())
@@ -1695,10 +1705,10 @@ class Workbook(CellReader):
             from . import geometry
             from .relational import tables
             from .query_views import summaries
-            from .live_sources import overview
+            from . import live_sources, saved_views
             props = geometry.all_sheet_properties(self.db)
             return {"id": self.id, "path": str(self.path), "state": self.state(), "readonly": self.readonly,
-                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),"sources":overview(self.db),
+                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),"sources":live_sources.overview(self),"views":saved_views.overview(self),
                     "repair":self.repair,"relational_issues":self.relational_issues,
                     "sheets": [{"id": s, "name": n,
                                 "hidden": props.get(s, {}).get("hidden", False),
@@ -3459,7 +3469,7 @@ class Workbook(CellReader):
             present.add("attachment")
         if present:
             labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes","source":"sheet sources",
-                    "name":"names","module":"Python modules","binding":"event bindings","chart":"charts",
+                    "view":"saved views","name":"names","module":"Python modules","binding":"event bindings","chart":"charts",
                     "merges":"merged cells","sheet_table":"sheet tables","auto_filter":"auto-filters",
                     "attachment":"cell attachments","data_validation":"data validation rules",
                     "conditional_formatting":"conditional formatting","presentation":"sheet layout settings",
@@ -3884,7 +3894,18 @@ class Workbook(CellReader):
             raise error
         return receipt
 
-    def mutate(self, request, *, cancel_event=None, on_commit=None, large_structure_progress=None):
+    def mutate(self, request, **options):
+        """Run one managed operation. See _mutate for the options."""
+        try:
+            return self._mutate(request, **options)
+        except EngineError as error:
+            review = error.body.get("review") or {}
+            if not review.get("stale") or review["digest"] != request["view_review"].get("digest"):
+                raise
+        # The answer is right, but the service that asked has ended. Now this one knows the review too.
+        return self._mutate(request, **options)
+
+    def _mutate(self, request, *, cancel_event=None, on_commit=None, large_structure_progress=None):
         """on_commit is a service notification after a fresh commit, including when cache maintenance fails.
         It never runs for a receipt replay. Transactional workbook hooks run before commit.
         large_structure_progress is reserved for the service's confirmed structural worker."""
@@ -3901,8 +3922,14 @@ class Workbook(CellReader):
         if large:
             from . import large_structure
             require(request.get("action") in large_structure.ACTIONS, "INVALID_ARGUMENT", "Unsupported large structural action")
+        from . import saved_views, structure_history
+        # SQL that is new to this service compiles here, because SQLite can take long and must not hold the workbook.
+        view_work = saved_views.prepare(self, request) if request.get("action") in saved_views.ACTIONS or "view_review" in request else {}
+        answers = {key: request[key] for key in ANSWERS if key in request}
+        request = {key: value for key, value in request.items() if key not in answers}
         with self.lock:
             self.cancel_event=cancel_event
+            self.view_work = view_work
             try:
                 self.verify_file()
                 receipt = self.recorded_operation(operation, fingerprint)
@@ -3918,7 +3945,7 @@ class Workbook(CellReader):
                     # Release cursors on the worker's read connection before
                     # this operation needs SQLite's exclusive commit lock.
                     self.worker.wake()
-                first_source = request.get("action") == "source_save" and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 18
+                first_source = request.get("action") in ("source_save", "view_save") and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 18
                 self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged
                                                     else SOURCE_UPGRADE_SECONDS if first_source else OPERATION_SECONDS)
                 self.bulk_loaded = 0
@@ -3986,6 +4013,8 @@ class Workbook(CellReader):
                 require("label" not in request or isinstance(request["label"],str),"INVALID_ARGUMENT","Operation label must be text")
                 kind = request.get("action")
                 require(isinstance(kind,str),'INVALID_ARGUMENT','Operation action must be Text')
+                if "error" in view_work:
+                    raise view_work["error"]
                 self.operation_action=kind
                 require(not self.repair or kind=='table_repair','REPAIR_SCOPE','Repair handles admit only reviewed orphan repairs',409)
                 require(not self.relational_issues or kind=='table_repair' and self.repair,'DATA_REPAIR_REQUIRED','Use the explicit restricted repair interface before ordinary mutations',409)
@@ -3997,11 +4026,17 @@ class Workbook(CellReader):
                 table_structural = isinstance(kind, str) and kind in (
                     "sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear",
                 )
-                structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete","source_save","source_delete")
+                structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete","source_save","source_delete",*saved_views.ACTIONS)
+                # Undo of an edit that moved a source puts back more than cells, so it counts as a structural edit itself.
+                history = (self.undo if kind == "undo" else self.redo)[-1:] if kind in ("undo","redo") else ()
+                restoring = bool(history) and structure_history.is_structural(history[0][1])
+                structural = structural or restoring
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
                 from . import records
-                record_context=records.capture(self)
+                outside_notices = saved_views.adopt(self)
+                record_context={} if restoring else records.capture(self)  # The history entry holds the records too.
+                recording = structure_history.Capture(self) if structural and not large and structure_history.affects_source(self, request) else None
                 self.relational_before={item['id']:item for item in relational.tables(self.db)}
                 import_plan=self.plan_import(request) if kind=="workbook_import" else None
                 event_arguments=self.import_arguments(import_plan) if import_plan else None
@@ -4009,7 +4044,7 @@ class Workbook(CellReader):
                     large_structure_progress("planning")
                     structure_plan = large_structure.plan(self, request)
                     self.check_operation()
-                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if (sheet_structural or table_structural) else None
+                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if (sheet_structural or table_structural or restoring) else None
                 # Cells edited so far (by a before-structure handler) are not structural content when moved.
                 self.structure_touched=set(self.changes)
                 reference_report = {}
@@ -4035,6 +4070,8 @@ class Workbook(CellReader):
                 elif kind in ("source_save","source_delete"):
                     from .live_sources import mutate as mutate_source
                     reference_report=mutate_source(self,request)
+                elif kind in saved_views.ACTIONS:
+                    reference_report=saved_views.mutate(self,request)
                 elif kind in ("chart_create","chart_update","chart_delete"):
                     from .charts import mutate as mutate_chart
                     reference_report=mutate_chart(self,request)
@@ -4363,6 +4400,9 @@ class Workbook(CellReader):
                     stack = self.undo if kind == "undo" else self.redo
                     require(bool(stack), "NO_HISTORY", f"Nothing to {kind}")
                     entries=list(stack[-1][1].items())
+                    rows = [(key, *(reversed(pair) if kind == "undo" else pair)) for key, pair in entries if key[0] == "row"]
+                    entries = [entry for entry in entries if entry[0][0] != "row"]
+                    structure_history.restore_sheets(self, rows)
                     att_touched_sheets=set()
                     name_rewrites = []
                     check_tables = False
@@ -4412,9 +4452,9 @@ class Workbook(CellReader):
                             if rkind == "name" and current is not None and wanted is not None:
                                 name_rewrites.append((current, wanted))
                                 continue
-                            if rkind == "source":  # Creating or removing one clears the history.
-                                from .live_sources import store as store_source
-                                store_source(self, wanted)
+                            if rkind in ("source", "view"):
+                                from .live_sources import store as store_definition
+                                store_definition(self, wanted, rkind, ident)
                                 continue
                             if wanted is None:
                                 self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
@@ -4429,7 +4469,11 @@ class Workbook(CellReader):
                                 att_touched_sheets.add(sid)
                         else:
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
-                            self.put(*key, wanted, maintain_arrays=True)
+                            if restoring:self.structural_put(key, wanted)
+                            else:self.put(*key, wanted, maintain_arrays=True)
+                    if restoring:
+                        structure_history.restore_rows(self, rows)
+                        structure_history.restore_sheets(self, rows, removed=True)
                     if name_rewrites:
                         from .names import apply_rewrites
                         apply_rewrites(self, name_rewrites)
@@ -4482,7 +4526,7 @@ class Workbook(CellReader):
                     self.check_operation()
                     self.structure_before_image = structural_edit.before_image
                 try:
-                    if sheet_structural or table_structural:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
+                    if sheet_structural or table_structural or restoring:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
                 finally:
                     self.structure_before_image = None
                 if large:self.check_operation()
@@ -4516,7 +4560,7 @@ class Workbook(CellReader):
                     self.upgrade_calculation()
                 upgraded = self._upgraded_calc
                 # No formula can read a source. A name created for one can change results; live_sources then marks the catalog.
-                resets_results = structural and kind not in ("source_save", "source_delete")
+                resets_results = structural and kind not in ("source_save", "source_delete", *saved_views.ACTIONS)
                 commit_spill_names, commit_has_tables = _spill_catalog(self.db)
                 if self._rehash and self.store is not None:
                     if resets_results or self.table_record_keys or self._catalog_changed:
@@ -4574,9 +4618,22 @@ class Workbook(CellReader):
                             for key in cell_changes:
                                 self.store.delete_formula(key)
                 from . import live_sources
-                source_notices = live_sources.finalize(self)
-                if source_notices:
-                    reference_report["source_notices"] = [*reference_report.get("source_notices", ()), *source_notices]
+                live_report = live_sources.finalize(self, restored=kind in ("undo", "redo"))
+                for field in ("source_notices", "view_warnings"):
+                    notes = [*(outside_notices if field == "source_notices" else ()), *reference_report.get(field, ()), *live_report.get(field, ())]
+                    if notes:
+                        live_report[field] = notes
+                reference_report.update(live_report)
+                history = self.history_entry(kind, request, recording, structural and not restoring, reference_report)
+                if history is not None and history[2] > MAX_HISTORY_BYTES and (
+                        recording is not None or any(key[:2] in (("dh_relational", "source"), ("dh_relational", "view")) for key in history[1])):
+                    if not answers.get("confirm_large_structure", False):
+                        raise EngineError("LARGE_STRUCTURE_CONFIRMATION_REQUIRED", "This edit is too large for Undo and clears Undo and Redo. "
+                                          "Confirm the reviewed edit to continue.", 409, expected_state=request["expected_state"], clears_history=True)
+                    history = None
+                    clears_history = True
+                else:
+                    clears_history = structural and recording is None and not restoring
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":len({(key[1],key[2]) for key in self.changes if key[0] in ('table','table_step')}),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
@@ -4679,24 +4736,18 @@ class Workbook(CellReader):
                         self.mark(cell_roots)
                 if self.worker is not None and not attachment_only and not validation_only:
                     self.worker.wake()
-                if structural:
+                if clears_history:
                     self.undo.clear()
                     self.redo.clear()
                 elif kind == "undo":
-                    label, _, _ = self.undo.pop()
-                    reversed_changes = {key: [pair[1], pair[0]] for key, pair in reversed(list(self.changes.items()))}
-                    self.redo.append((label, reversed_changes, self.history_cost(label,reversed_changes)))
+                    self.undo.pop()
+                    self.redo.append(history)
                 elif kind == "redo":
-                    label, _, _ = self.redo.pop()
-                    self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
-                elif self.changes:
+                    self.redo.pop()
+                    self.undo.append(history)
+                elif history is not None:
                     self.redo.clear()
-                    sql_default_label = None
-                    if kind == "sql_execute":
-                        net_rows = (reference_report.get("sql_summary") or {}).get("net_rows", 0)
-                        sql_default_label = f"SQL change ({net_rows} row)" if net_rows == 1 else (f"SQL change ({net_rows} rows)" if net_rows > 1 else "SQL change")
-                    label = request.get("label", sql_default_label if sql_default_label is not None else {'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**attachments.UNDO_LABELS,**validations.UNDO_LABELS}.get(kind,kind.title()))
-                    self.undo.append((label, self.changes, self.history_cost(label,self.changes)))
+                    self.undo.append(history)
                     self.undo = self.undo[-100:]
                 while sum(entry[2] for entry in self.undo + self.redo) > MAX_HISTORY_BYTES:
                     (self.undo if self.undo else self.redo).pop(0)
@@ -4751,6 +4802,11 @@ class Workbook(CellReader):
                         changed.body.update(outcome="unknown",operation_id=operation)
                         raise changed
                     raise EngineError("OUTCOME_UNKNOWN","Native file identity could not be confirmed; retain the original file and reconcile its operation ID",409,"unknown",operation_id=operation) from changed
+                if isinstance(error, EngineError) and error.body["code"] in ("VIEW_REVIEW_REQUIRED", "LARGE_STRUCTURE_CONFIRMATION_REQUIRED"):
+                    # A question, not a result. The answer is the same edit, so the operation ID stays free.
+                    self.db.execute("ROLLBACK")
+                    error.body.update(outcome="rejected", operation_id=operation, expected_state=request["expected_state"])
+                    raise error
                 if isinstance(error, EngineError):
                     error.body.update(outcome="rolled_back", operation_id=operation)
                     failure=error
@@ -4785,6 +4841,26 @@ class Workbook(CellReader):
                     try: import_plan["stage"].close()
                     except (OSError, sqlite3.Error):
                         logging.getLogger(__name__).exception("Could not close import stage for %s", operation)
+
+    def history_entry(self, kind, request, recording, structural, report):
+        """Return the ``(label, changes, cost)`` that Undo or Redo of this operation needs, or None without one."""
+        if kind == "undo":
+            label = self.undo[-1][0]
+            changes = {key: [pair[1], pair[0]] for key, pair in reversed(list(self.changes.items()))}
+        elif kind == "redo":
+            label, changes = self.redo[-1][0], self.changes
+        elif structural and recording is None:
+            return None
+        else:
+            from . import attachments, structure_history, validations
+            changes = self.changes if recording is None else recording.finish(self.changes)
+            if not changes:
+                return None
+            sql_default_label = "SQL change"
+            if kind == "sql_execute" and (net_rows := (report.get("sql_summary") or {}).get("net_rows", 0)):
+                sql_default_label = f"SQL change ({net_rows} row{'' if net_rows == 1 else 's'})"
+            label = request.get("label", sql_default_label if kind == "sql_execute" else {'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**structure_history.LABELS,**attachments.UNDO_LABELS,**validations.UNDO_LABELS}.get(kind,kind.title()))
+        return label, changes, self.history_cost(label, changes)
 
     @staticmethod
     def history_cost(label,changes):

@@ -75,6 +75,17 @@ class SourceCase(unittest.TestCase):
             mutate(self.book, **request)
         self.assertEqual(caught.exception.body["code"], code)
 
+    def review(self, **request):
+        """Submit an edit that must ask for fixes, and return its review."""
+        with self.assertRaises(EngineError) as caught:
+            mutate(self.book, **request)
+        self.assertEqual(caught.exception.body["code"], "VIEW_REVIEW_REQUIRED", str(caught.exception))
+        return caught.exception.body["review"]
+
+    def answer(self, fixes, **request):
+        """Submit an edit again with a fix for everything its review asks for."""
+        return mutate(self.book, **request, view_review=dict(digest=self.review(**request)["digest"], fixes=fixes))
+
     def reopen(self):
         self.book.close()
         self.start()
@@ -103,6 +114,17 @@ class SourceTests(SourceCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("DROP VIEW Sales")
             db.execute("CREATE VIEW Sales AS SELECT 1 AS Total")
+        self.start()
+        source, = self.book.info()["sources"]
+        self.assertFalse(source["external_ready"])
+        self.assertIn("another program changed or deleted its SQLite view", source["attention"])
+        mutate(self.book, action="view_restore", source="Sales")
+        self.assertIsNone(self.settled())
+        self.assertIsNone(self.book.info()["sources"][0]["attention"])
+        self.assertEqual(self.outside("SELECT sum(Total) FROM Sales"), [(165.0,)])
+        self.book.close()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("CREATE VIEW Other AS SELECT 1 AS Total")
         with self.assertRaises(EngineError) as caught:
             Workbook(self.path)
         self.assertEqual(caught.exception.body["code"], "SCHEMA_CHANGED")
@@ -368,7 +390,8 @@ class SourceTests(SourceCase):
         result = mutate(self.book, action="columns_insert", sheet="Sheet1", start=3, count=1)
         self.assertIn("left out", " ".join(result["source_notices"]))
         self.assertEqual(len(self.outside("SELECT * FROM Wide")[0]), 256)
-        self.edit([["\u3042" * 90] * 250], 1, 1)
+        long = dict(action="edit", sheet="Sheet1", cells=[dict(row=1, col=col, source="\u3042" * 90, kind="auto") for col in range(1, 251)])
+        self.answer([dict(source=self.definition("Wide")["id"], action="leave_out")], **long)
         self.assertLessEqual(sum(len(row[1].encode()) for row in self.outside("PRAGMA table_info(Wide)")), 65536)
         self.reopen()
 

@@ -175,7 +175,7 @@ class ShapeTests(SourceCase):
                     self.structure(action, at)
                     if left < at <= right:
                         self.edit([[f"m{next(mark)}"]], self.definition()["row1"], at)
-                        self.structure("rows_insert", 100)  # Clears the history, so that Undo cannot remove the mark.
+                        mutate(self.book, action="sheet_add", name=f"S{next(mark)}")  # Clears the history, so that Undo keeps the mark.
                 elif right > left:
                     self.structure(action, rnd.randint(1, right))
             except EngineError as error:
@@ -261,8 +261,8 @@ class ShapeTests(SourceCase):
         self.settled()
         finalize = live_sources.finalize
 
-        def late(book):
-            finalize(book)
+        def late(book, **options):
+            finalize(book, **options)
             raise EngineError("TIMEOUT", "Operation exceeded its time budget")
         with mock.patch.object(live_sources, "finalize", late):
             self.refuses("TIMEOUT", action="edit", sheet="Sheet1", cells=[dict(row=2, col=2, source="1")])
@@ -408,9 +408,12 @@ class ShapeTests(SourceCase):
         self.edit([[f"{col:03}" + "\u3042" * 84 for col in range(254)], ["1"] * 254])  # 64,770 of 65,536 bytes.
         self.source("Wide", "Sheet1!A1:IT2")
         longer = "\u3042" * 255
-        for col in (1, 2):
-            notices = self.edit([[str(col) + longer[:-1]]], 1, col).get("source_notices", [])
-        self.assertEqual(len(notices), 1)
+        self.assertNotIn("source_notices", self.edit([["1" + longer[:-1]]], 1, 1))
+        second = dict(action="edit", sheet="Sheet1", cells=[dict(row=1, col=2, source="2" + longer[:-1], kind="auto")])
+        asked, = self.review(**second)["sources"]
+        self.assertEqual((asked["name"], asked["fixes"], asked["status"]), ("Wide", ["leave_out"], "needs_fix"))
+        self.assertIn("Shorten it, or leave the column out", asked["problem"])
+        self.assertEqual(len(self.answer([dict(source=asked["source"], action="leave_out")], **second)["source_notices"]), 1)
         self.assertEqual([name[0] for name, _, kept in self.columns("Wide") if not kept], ["2"])
         mutate(self.book, action="undo")
         self.assertEqual([kept for _, _, kept in self.columns("Wide")], [True] * 254)

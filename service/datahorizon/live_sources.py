@@ -4,9 +4,9 @@
 A source points at a defined name or an Excel-style sheet table. Its definition is stored in ``dh_relational`` with the
 kind ``source``. Each source has one SQLite view of the same name that turns cells into rows and columns.
 
-``finalize`` runs at the end of every managed commit. It follows the target's current rectangle and header row, rebuilds
-a view whose definition changed, and marks sources not ready when the edit could have changed a formula result or a
-spilled array they show. ``settle`` runs when background calculation is idle and marks them ready again. A view reads
+``finalize`` runs at the end of every managed commit. It follows the target's current rectangle and header row, lets
+``saved_views`` check the views that read a changed source, rebuilds a view whose definition changed, and marks sources not
+ready when the edit could have changed a formula result or a spilled array they show. ``settle`` runs when background calculation is idle and marks them ready again. A view reads
 that state before any cell and fails while the source is not ready, so an outside reader never gets a partial total.
 
 Definition changes are part of an edit's history, so Undo restores a source together with the cells it reads.
@@ -14,6 +14,7 @@ Definition changes are part of an edit's history, so Undo restores a source toge
 
 from collections import defaultdict
 from contextlib import closing
+import json
 import re
 import sqlite3
 import time
@@ -41,7 +42,7 @@ MAX_OVERLAY = 200_000
 # further ones as if they could, because an operation may take 5 seconds.
 MAX_EFFORT = 50_000
 # Structural operations that neither move cells nor change names or sheet tables, so they cannot create an array.
-QUIET = frozenset({"sheet_add", "sheet_reorder", "source_save", "source_delete"})
+QUIET = frozenset({"sheet_add", "sheet_reorder", "source_save", "source_delete", "view_save", "view_delete", "view_restore"})
 FORMULA = "({0}.kind='formula' OR ({0}.kind='auto' AND {0}.source GLOB '=*'))"
 
 
@@ -175,7 +176,8 @@ def _header(book, sheet, row, col):
 
 
 def _describe(book, source, *, exclude=None, strict=False, by_name=False):
-    """Return the source with its current rectangle and columns, and notices about columns left out.
+    """Return the source with its current rectangle and columns, notices about columns left out, and renamed columns that
+    no longer fit.
 
     ``source["columns"]`` holds the columns known so far. A column keeps its identity, and whether it is included, by its
     sheet position. After the source lost its range, or with ``by_name``, the column name decides. ``exclude`` lists the
@@ -183,7 +185,7 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
     columns out.
     """
     def attention(problem, **changes):
-        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), []
+        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), [], []
     found = _target(book, source["target"])
     if isinstance(found, str):
         # Keep the last known columns: they tell which column is which when the source gets a new range.
@@ -195,7 +197,7 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
     at = {column["col"]: column for column in source["columns"]} if source["sheet_id"] == sheet and not by_name else {}
     named = {column["name"].lower(): column for column in source["columns"] if not (column["col"] in at and c1 <= column["col"] <= c2)}
     wanted = {name.lower() for name in exclude or ()}
-    used, columns, notices = {ROW, ERRORS}, [], []
+    used, columns, notices, crowded = {ROW, ERRORS}, [], [], []
     for offset, col in enumerate(range(c1, c2 + 1)):
         label = (names[offset] if names else _header(book, sheet, r1, col)) or f"Column{offset + 1}"
         base, suffix = label, 2
@@ -208,7 +210,7 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
         turn = 2 if before is None or not before["included"] else int(before["name"] != label)
         columns.append((turn, dict(id=before["id"] if before else str(uuid.uuid4()), name=label, col=col, included=keep)))
     room, labels = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
-    for _, column in sorted(columns, key=lambda entry: entry[0]):
+    for turn, column in sorted(columns, key=lambda entry: entry[0]):
         size = len(column["name"].encode())
         if column["included"] and (room == 0 or size > labels):
             require(not strict, "SOURCE_LIMIT",
@@ -216,6 +218,10 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
                     "leave columns out or shorten names")
             column["included"] = False
             notices.append(f"{source['name']}: column {column['name']} was left out because the source is full")
+            if turn == 1:
+                crowded.append(dict(source=source["id"], name=source["name"], column=column["name"], problem=(
+                    f"The new name {column['name'][:60]} is too long: a source holds at most {MAX_LABEL_BYTES:,} bytes of column "
+                    "names. Shorten it, or leave the column out")))
         if column["included"]:
             room, labels = room - 1, labels - size
     columns = [column for _, column in columns]
@@ -225,20 +231,40 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
     if not any(column["included"] for column in columns):
         require(not strict, "SOURCE_LIMIT", "A source needs at least one column")
         return attention("every column it included was deleted", **placed)
-    return dict(source, problem=None, **placed), notices
+    return dict(source, problem=None, **placed), notices, crowded
 
 
 # --- Edits that move a source's columns ---------------------------------------------------------------------------
 
-def store(book, item):
-    """Write a definition and remember the earlier one, so that Undo restores it with the cells."""
+def store(book, item, kind=KIND, identity=None):
+    """Write or, with None, delete a definition. Remember the earlier one, so that Undo restores it with the cells."""
     from . import relational
-    key = ("dh_relational", KIND, item["id"])
-    before = book.changes[key][0] if key in book.changes else relational.stored(book.db, KIND, item["id"])
+    identity = item["id"] if item is not None else identity
+    key = ("dh_relational", kind, identity)
+    before = book.changes[key][0] if key in book.changes else relational.stored(book.db, kind, identity)
     book.changes[key] = [before, item]
     if before == item:
         del book.changes[key]
-    relational.store(book, KIND, item)
+    if item is None:
+        book.db.execute("DELETE FROM main.dh_relational WHERE kind=? AND id=?", (kind, identity))
+    else:
+        relational.store(book, kind, item)
+
+
+def at_start(book, kind, items):
+    """Return the definitions that the current operation started with, by ID. ``items`` holds the present ones."""
+    found = {item["id"]: item for item in items}
+    for key, (before, _) in book.changes.items():
+        if key[:2] == ("dh_relational", kind):
+            identity = key[2]
+        elif key[:3] == ("row", "dh_relational", kind):  # Undo of a structural edit
+            identity, before = key[3], json.loads(before[2]) if before is not None else None
+        else:
+            continue
+        found.pop(identity, None)
+        if before is not None:
+            found[identity] = before
+    return found
 
 
 def adjust_structure(book, sheet_id, axis, start, count, delete):
@@ -447,39 +473,55 @@ def _write_reasons(db, wanted):
                    [item for item in wanted.items() if item[0] not in current or current[item[0]] != item[1]])
 
 
-def finalize(book):
-    """Bring every source up to date with this commit, inside its transaction. Return notices for the receipt."""
-    items = sources(book.db)
-    if not items:
-        return []
+def finalize(book, restored=False):
+    """Bring every source and view up to date with this commit, inside its transaction. Return fields for the receipt.
+
+    ``restored`` tells that Undo or Redo put back definitions that belong together. An edit that a view cannot follow
+    raises VIEW_REVIEW_REQUIRED.
+    """
+    from . import saved_views
+    from .relational import tables
+    items, views = sources(book.db), saved_views.views(book.db)
+    started = {kind: at_start(book, kind, found) for kind, found in ((KIND, items), (saved_views.KIND, views))}
+    if not (items or views or started[KIND] or started[saved_views.KIND]):
+        return {}
     from .engine import _NON_CELL_CHANGE_KEYS
-    notices, reasons, current = [], {}, []
-    views = dict(book.db.execute("SELECT name,sql FROM main.sqlite_schema WHERE type='view'"))
+    notices, reasons, current, crowded = [], {}, [], []
+    before = {item["id"]: item for item in items} if restored else started[KIND]
     changed = [(key, pair[1]) for key, pair in book.changes.items() if key[0] not in _NON_CELL_CHANGE_KEYS]
-    for before in items:
+    for index, item in enumerate(items):
         book.check_operation()
-        source, notes = _describe(book, before)
+        source, notes, full = _describe(book, item)
         notices += notes
-        if source != before:
+        crowded += full
+        if source != item:
             store(book, source)
-        sql = view_sql(source)
-        if views.get(source["name"]) != sql:
-            if source["name"] in views:
-                book.db.execute(f"DROP VIEW {_identifier(source['name'])}")
-            book.db.execute(sql)
+            items[index] = source
         reasons[source["id"]] = source["problem"]
         if source["problem"] is None:
             current.append(source)
-    if book.bulk_loaded:  # An import does not list its cells.
-        book._source_formulas = {}
-    # Whole-sheet edits and imports do not list their cells, and names decide which formulas can spill.
-    whole = book._catalog_changed or book.bulk_loaded or book._tx_structural and book.operation_action not in QUIET
-    exposed = _exposed(book, current, changed, listed=not whole)
-    for source in current:
-        if source["id"] in exposed:
-            reasons[source["id"]] = f"DataHorizon is recalculating {source['name']}; retry"
+    if views or crowded or started[saved_views.KIND]:
+        report = saved_views.apply_shapes(book, saved_views.entries(book.relational_before.values(), before.values()),
+                                          saved_views.entries(tables(book.db), items), crowded, restored)
+        views = saved_views.views(book.db)
+    else:
+        report = {}
+    put_back = saved_views.sync(
+        book, {item["name"]: saved_views.ddl(item) for item in (*items, *views)},
+        {item["name"]: saved_views.ddl(item) for found in started.values() for item in found.values()}, book.view_work.get("restore", ()))
+    notices += [f"Another program had changed the SQLite view of {name}. This edit changed its definition, so DataHorizon "
+                "wrote the view again" for name in put_back]
+    if items:
+        if book.bulk_loaded:  # An import does not list its cells.
+            book._source_formulas = {}
+        # Whole-sheet edits and imports do not list their cells, and names decide which formulas can spill.
+        whole = book._catalog_changed or book.bulk_loaded or book._tx_structural and book.operation_action not in QUIET
+        exposed = _exposed(book, current, changed, listed=not whole)
+        for source in current:
+            if source["id"] in exposed:
+                reasons[source["id"]] = f"DataHorizon is recalculating {source['name']}; retry"
     _write_reasons(book.db, reasons)
-    return notices
+    return dict(report, source_notices=notices) if notices else report
 
 
 def _beyond_limit(book):
@@ -544,28 +586,35 @@ def settle(book):
 
 # --- Queries inside DataHorizon -----------------------------------------------------------------------------------
 
-def used_sources(db, sql):
-    """Prepare to find the sources that a statement reads. Call this while the workbook is locked.
+def used_sources(book, sql):
+    """Prepare to find the sources and saved views that a statement reads. Call this while the workbook is locked.
 
     Return a function that finds them. It needs no lock and should run without one: SQLite can take very long to compile a
     statement whose CTEs join each other. It takes a function that raises an error when the search should stop.
     """
+    from . import saved_views
     from .query_sql import authorize
     from .relational import tables
     from .sql_mutations import _cte_names, _tokens
-    items = sources(db)
-    tokens = _tokens(sql) if items and isinstance(sql, str) else []
+    items, views = sources(book.db), saved_views.stored_views(book)
+    tokens = _tokens(sql) if (items or views) and isinstance(sql, str) else []
     words = {text.lower() for kind, text in tokens if kind in ("word", "identifier", "string")}
-    named = [source for source in items if source["name"].lower() in words]
+    by_id = {item["id"]: item for item in (*items, *views.values())}
+    named, waiting = [], [item for item in by_id.values() if item["name"].lower() in words]
+    while waiting:
+        item = waiting.pop()
+        if item not in named:
+            named.append(item)
+            waiting += [by_id[used["relation"]] for used in item.get("dependencies", ()) if used["relation"] in by_id]
     if not named:
         return lambda check: []
-    registered = tables(db)
-    schema = [text for kind, view, text in db.execute(
-        "SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type")
-        if kind == "table" or view.lower() in words]
+    registered = tables(book.db)
+    # The definitions, not the file: another program can have changed the SQLite view of a source, which can read anything.
+    schema = [text for (text,) in book.db.execute(
+        "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")] + list(map(saved_views.ddl, named))
 
     def find(check):
-        """Return the sources, refusing a CTE that takes the name of a source beside one that the statement reads.
+        """Return what the statement reads, refusing a CTE that takes the name of a source beside one that it reads.
 
         SQLite reports a read inside such a CTE as if the source's view had made it, which would open internal tables. A
         statement that needs no source gets no such rights, so there a CTE may have any name.
@@ -575,7 +624,7 @@ def used_sources(db, sql):
                 empty.execute(text)
 
             def reads(granted):
-                """Return the IDs that the statement reads with rights to these sources, or None when SQLite refuses it."""
+                """Return the IDs that the statement reads with rights to these, or None when SQLite refuses it."""
                 dependencies, _ = authorize(empty, registered, granted, check)
                 try:
                     empty.execute("EXPLAIN " + sql, defaultdict(lambda: None)).close()  # Compiles it and runs nothing.
@@ -585,29 +634,31 @@ def used_sources(db, sql):
                     return None
             if reads(()) is not None:
                 return []
-            require(not _cte_names(tokens) & {source["name"].lower() for source in items}, "SQL_DENIED",
-                    "A WITH query that reads a source cannot use the name of a source", 403)
+            require(not _cte_names(tokens) & {item["name"].lower() for item in by_id.values()}, "SQL_DENIED",
+                    "A WITH query that reads a source cannot use the name of a source or view", 403)
             used = reads(named)
         # A refused statement fails again when it runs, and that error is the one to show.
-        return named if used is None else [source for source in named if source["id"] in used]
+        return named if used is None else [item for item in named if item["id"] in used]
     return find
 
 
 def prepare_query(book, sql, cancel_event, state, deadline):
-    """Wait until every formula and array behind the sources in ``sql`` is calculated. Return those sources."""
+    """Wait until every formula and array behind the sources in ``sql`` is calculated. Return the sources and views it reads."""
     from .query_jobs import owned
+    from .saved_views import issues
     until = min(deadline, time.monotonic() + CALCULATION_SECONDS)
 
     def check():
         require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
         require(time.monotonic() <= until, "TIMEOUT", "Query exceeded its time budget", 409)
     with owned(book, cancel_event, until):
-        find = used_sources(book.db, sql)
-    used = find(check)
-    for source in used:
-        require(source["problem"] is None, "SOURCE_BROKEN", source["problem"] or "", 409)
+        find, attention = used_sources(book, sql), issues(book)
+    found = find(check)
+    for item in sorted(found, key=lambda item: "sql" in item):  # A source explains more than the views that read it.
+        require(item["id"] not in attention, "VIEW_BROKEN" if "sql" in item else "SOURCE_BROKEN", attention.get(item["id"], ""), 409)
+    used = [item for item in found if "target" in item]
     if not used or book.worker is None:
-        return used
+        return found
     runs, asked = [run for source in used for run in _runs(source)], False
 
     def calculated():
@@ -637,12 +688,12 @@ def prepare_query(book, sql, cancel_event, state, deadline):
             book.lock.release()
     book.worker.wait_until(calculated, until, cancel_event=cancel_event)
     require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
-    return used
+    return found
 
 
 def overlay(book, used):
     """Collect the results and spilled cells that only this session knows, for the state being copied."""
-    results, spilled = [], {}
+    results, spilled, used = [], {}, [item for item in used if "target" in item]
 
     def complete(done, source):
         if not done and _beyond_limit(book) and book.worker is not None and book.worker.is_idle_for((book.state(), book.version)):
@@ -701,7 +752,7 @@ def error_counts(db, used, dependencies):
     """Count the cells that read as NULL because they hold an error, in the columns a query used."""
     counts = []
     formula = FORMULA.format("c")
-    for source in used:
+    for source in (item for item in used if "target" in item):
         cols = [column["col"] for column in included(source) if column["id"] in dependencies.get(source["id"], ())]
         if not cols:
             continue
@@ -717,12 +768,12 @@ def error_counts(db, used, dependencies):
 # --- Operations ---------------------------------------------------------------------------------------------------
 
 def check_name(book, value, *, besides=None):
-    """Require a SQL name that no table, index or other source uses."""
+    """Require a SQL name that no table, index, view or other source uses."""
     from .relational import name, objects
     name(value)
-    require(not any(kind in ("table", "index", KIND) and item["id"] != besides and item["name"].lower() == value.lower()
+    require(not any(kind in ("table", "index", KIND, "view") and item["id"] != besides and item["name"].lower() == value.lower()
                     for kind, item in objects(book.db)),
-            "SOURCE_EXISTS", "A table, index or source with that SQL name already exists", 409)
+            "SOURCE_EXISTS", "A table, index, view or source with that SQL name already exists", 409)
 
 
 def _new_target(book, request, before):
@@ -780,9 +831,7 @@ def mutate(book, request):
     catalog = tables(book.db)
     structure_hook(book, request, "before", catalog)
     if action == "source_delete":
-        book.db.execute(f"DROP VIEW IF EXISTS main.{_identifier(before['name'])}")
-        book.db.execute("DELETE FROM main.dh_relational WHERE kind=? AND id=?", (KIND, before["id"]))
-        book.db.execute("DELETE FROM main.dh_source_state WHERE source_id=?", (before["id"],))
+        store(book, None, identity=before["id"])
         structure_hook(book, request, "after", catalog)
         return dict(source_id=before["id"])
     title = request.get("name", before["name"] if before else None)
@@ -806,34 +855,42 @@ def mutate(book, request):
         if before and item["target"] == before["target"] and _target(book, item["target"]) != was:
             result["source_notices"] = [f"{other['name']} reads the new range too, because it uses the same defined name"
                                         for other in sources(book.db) if other["target"] == item["target"] and other["id"] != item["id"]]
-    source, _ = _describe(book, item, exclude=exclude, strict=True, by_name=retarget)
+    source, *_ = _describe(book, item, exclude=exclude, strict=True, by_name=retarget)
     require(source["problem"] is None, "SOURCE_TARGET", source["problem"] or "", 409)
-    if before:
-        book.db.execute(f"DROP VIEW IF EXISTS main.{_identifier(before['name'])}")
     store(book, source)
     structure_hook(book, request, "after", catalog)
     return dict(result, source_id=source["id"], name=source["name"],
                 columns=[dict(id=column["id"], name=column["name"], included=column["included"]) for column in source["columns"]])
 
 
-def overview(db):
+def _states(book):
+    """Return the sources, why each needs attention, and why other programs cannot read it now."""
+    from .saved_views import issues
+    items = sources(book.db)
+    if not items:
+        return items, {}, {}
+    attention, reasons = issues(book), _reasons(book.db)
+    return items, attention, {source["id"]: attention.get(source["id"]) or reasons.get(source["id"], "It has no state") for source in items}
+
+
+def overview(book):
     """List sources briefly for the workbook information, which clients read after every edit."""
-    items = sources(db)
-    reasons = _reasons(db) if items else {}
-    return [dict(id=source["id"], name=source["name"], external_ready=reasons.get(source["id"], "") is None) for source in items]
+    items, attention, reasons = _states(book)
+    return [dict(id=source["id"], name=source["name"], external_ready=reasons[source["id"]] is None,
+                 attention=attention.get(source["id"])) for source in items]
 
 
-def summaries(db):
+def summaries(book):
     """Describe sources with their columns for the SQL schema tree."""
-    items = sources(db)
-    reasons = _reasons(db) if items else {}
+    items, attention, reasons = _states(book)
     return [dict(id=source["id"], name=source["name"], sheet_id=source["sheet_id"], target=source["target"],
                  columns=[dict(id=column["id"], name=column["name"]) for column in included(source)],
                  excluded=[column["name"] for column in source["columns"] if not column["included"]],
-                 external_ready=reasons.get(source["id"], "") is None, external_reason=reasons.get(source["id"]))
+                 external_ready=reasons[source["id"]] is None, external_reason=reasons[source["id"]],
+                 attention=attention.get(source["id"]), altered=source["name"] in book.altered_views)
             for source in items]
 
 
 def store_limit(kind, version):
-    """Return the largest stored definition in bytes: sources repeat up to 64 KiB of column names."""
-    return 1024 * 1024 if kind == KIND and version >= FORMAT_VERSION else 256 * 1024
+    """Return the largest stored definition in bytes: sources and views repeat up to 64 KiB of column names."""
+    return 1024 * 1024 if kind in (KIND, "view") and version >= FORMAT_VERSION else 256 * 1024

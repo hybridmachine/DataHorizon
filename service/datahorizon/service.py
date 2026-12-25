@@ -28,7 +28,7 @@ from urllib.parse import unquote, urlsplit
 import uuid
 
 from .engine import EngineError, MAX_CELLS, MAX_NATIVE_FORMAT, STAGE_PATH, Workbook, boolean, encoded, operation_fingerprint, require, sql_deadline
-from . import fixed_arrays
+from . import fixed_arrays, views_api
 from .explorer import EXPLORER
 from .large_structure import ACTIONS as LARGE_STRUCTURE_ACTIONS, needs_large
 from .formula import MAX_COLS, MAX_ROWS, SUPPORTED_FUNCTIONS
@@ -75,6 +75,8 @@ CAPABILITIES['operations'].extend(['module_save','module_delete','macro_run'])
 CAPABILITIES['operations'].extend(['name_save','name_delete'])
 CAPABILITIES['operations'].extend(['source_save','source_delete'])
 CAPABILITIES.update(live_sources=True,max_live_sources=64)
+CAPABILITIES['operations'].extend(['view_save','view_delete','view_restore'])
+CAPABILITIES.update(saved_views=True,max_saved_views=64)
 CAPABILITIES.update(names=True,max_names=1024,error_literal_cells=True,formula_defined_names=True,sheet_scoped_names=True,expression_names=True)
 CAPABILITIES['operations'].extend(['sheet_table_save','sheet_table_delete','auto_filter_set','auto_filter_clear'])
 CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=True,max_sheet_tables=256)
@@ -148,6 +150,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/queries/preview":("post","Review authorization, dependencies and shape without evaluating data rows"),
     "/v1/workbooks/{workbook}/sql/preview":("post","Preview a managed SQL DML statement inside a rolled-back savepoint without executing hooks"),
     "/v1/workbooks/{workbook}/queries/read":("post","Read a saved definition without executing it"),
+    **views_api.ROUTES,
     **{f"/v1/workbooks/{{workbook}}/tables/export/{format}":('post','Export a complete bounded table/filter values snapshot') for format in ('csv','xlsx','ods')},
     **{f"/v1/workbooks/{{workbook}}/queries/jobs/{{job}}/export/{format}":('post','Export the complete completed query result within interchange limits') for format in ('csv','xlsx','ods')},
     "/v1/workbooks/{workbook}/tables/schema-preview":("post","Review atomic schema conversion, constraints and explicit column loss"),
@@ -368,6 +371,7 @@ def openapi():
     install_names_schemas(schemas,actions)
     from .sources_api import install as install_source_schemas
     install_source_schemas(schemas,actions)
+    views_api.install(schemas,actions,common)
     from .bindings_api import install as install_binding_schemas
     install_binding_schemas(schemas,actions)
     from .charts_api import install as install_chart_schemas
@@ -463,7 +467,7 @@ def openapi():
         schemas[schema_name] = {"type":"object","required":["operation_id","expected_state","action",*required],
             "properties":{**common,"action":{"type":"string","enum":[action]},**properties},
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
-        if action in ("module_save","module_delete","macro_run","name_save","name_delete","source_save","source_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
+        if action in ("module_save","module_delete","macro_run","name_save","name_delete","source_save","source_delete","view_save","view_delete","view_restore","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
     install_attachments_constraints(schemas)
     for operation in ("FixedArraySetOperation", "FixedArrayDeleteOperation", "SqlExecuteOperation"):
         schemas[operation]["additionalProperties"] = False
@@ -857,7 +861,7 @@ def openapi():
                                    "431":{"description":"HTTP parser rejected oversized headers before dispatch; no operation receipt is implied"}},
                      "security": [{"localToken": []}]}
         if method == "post":
-            name = "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "InspectionRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
+            name = views_api.REQUESTS[path[path.rindex("/views/"):]] if "/views/" in path else "JobAction" if path.startswith(("/v1/uploads/","/v1/exports/")) else "XlsxExportJobRequest" if path.endswith("/export/xlsx/jobs") else "OdsExportJobRequest" if path.endswith("/export/ods/jobs") else ("QueryRunRequest" if path.endswith('/queries/jobs') else "QueryPageRequest" if path.endswith('/page') else "JobAction") if '/queries/jobs' in path else "TableCatalogRequest" if path.endswith('/tables') else job_request_schema(path) if "/operation-jobs" in path else "ConversionRequest" if path=="/v1/convert/value" else "FormatPreviewRequest" if path=="/v1/format/preview" else "RecordRequest" if "/records/" in path else "MetadataRequest" if path.endswith(("/metadata/read","/records/read")) else ("CalculationRequest" if path.endswith("/calculation/jobs") else "JobAction") if "/calculation/jobs" in path else ("ChartJobRequest" if path.endswith("/charts/jobs") else "JobAction") if "/charts/jobs" in path else "ChartSuggestRequest" if path.endswith("/charts/suggest") else "ValidationChoicesRequest" if path.endswith("/validations/choices") else "ValidationAuditRequest" if path.endswith("/validations/audit") else "ListExportRequest" if "/list/export/" in path else "ListValuesRequest" if path.endswith("/list/values") else "InspectionRequest" if path == "/v1/recovery/inspect" else "XlsxPreparationRequest" if path=="/v1/import/xlsx/jobs" else "OdsPreparationRequest" if path=="/v1/import/ods/jobs" else "SpreadsheetExport" if path.endswith(("/export/xlsx","/export/ods")) else "PreparationRequest" if path == "/v1/import/csv/jobs" else "JobAction" if path.startswith("/v1/jobs/") else "OpenRequest" if path == "/v1/open" else "CsvPreviewRequest" if path == "/v1/import/csv/preview" else "RangeRequest" if path.endswith("/range") else "ClipboardRequest" if path.endswith("/clipboard") else "OperationRequest" if path.endswith("/operations") else {
                 "target":"ImportTargetRequest",
                 "code":"CodeReadRequest","names":"NamesReadRequest","merges":"MergesReadRequest","sheet-styles":"SheetStylesReadRequest","sheet-tables":"SheetTablesReadRequest","attachments":"AttachmentsReadRequest","conditional-formats":"ConditionalFormatsRequest","validations":"ValidationsReadRequest","charts":"ChartsReadRequest","inspect":"TableCatalogRequest","repair-preview":"RelationshipRepairRequest","cancel":"JobAction","edit-preview":"TableEditPreviewRequest","schema-preview":"TableSchemaPreviewRequest","read":"TableReadRequest","preview":"TablePreviewRequest","styles":"StylesRequest","navigate":"NavigationRequest","summary":"SummaryRequest","list":"ListRequest","find":"FindRequest","trace":"TraceRequest","snapshot":"SnapshotRequest","close":"CloseRequest","csv":"CsvExportRequest","wait":"CalculationWaitRequest"}[path.rsplit("/",1)[-1]]
             schema = {"$ref":"#/components/schemas/"+name}
@@ -872,6 +876,8 @@ def openapi():
             operation["responses"][status]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}
         if path.endswith("/code"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/CodeCatalog"}}}
+        elif any(path.endswith(end) for end in views_api.RESPONSES):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/"+views_api.RESPONSES[path[path.rindex("/views/"):]]}}}
         elif path.endswith("/names"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/NameCatalog"}}}
         elif path.endswith("/merges"):
@@ -920,6 +926,10 @@ def openapi():
                 "An oversized unconfirmed structural edit returns LARGE_STRUCTURE_CONFIRMATION_REQUIRED before hooks or a durable receipt. "
                 "Confirm the same command, operation_id and expected_state by adding confirm_large_structure: true. "
                 "Callers may also supply explicit confirmation on their first submission with a reviewed expected_state. "
+                "An edit that a saved view cannot follow returns VIEW_REVIEW_REQUIRED with a review that lists the views, their problems and the "
+                "fixes. It leaves no receipt. Submit the same edit with view_review: the digest of the review and a fix for each view. "
+                "/views/review checks fixes first. An edit of rows, columns, a sheet or a name that a source reads can be undone in one step. "
+                "If it is too large for that, it asks for the same confirmation as a large structural edit. "
                 "A stale state requires a fresh review and operation ID. Poll status for the accepted job, use the cancellation route to request "
                 "cancellation, and reconcile any lost acknowledgement with the original operation ID. Identical retries return an active status "
                 "or the original durable result. Changing the command or expected state under an admitted ID is rejected.")
@@ -1843,6 +1853,10 @@ class Service(ThreadingHTTPServer):
                 # answers the retry below; without one, the identical command is admitted again.
                 del self._structure_results[book, operation]
                 previous = None
+            if previous is not None and (previous["view"].get("error") or {}).get("code") == "VIEW_REVIEW_REQUIRED":
+                # That was a question. The answer is the same edit with fixes, under the same ID.
+                del self._structure_results[book, operation]
+                previous = None
         with book.lock:
             try:
                 book.verify_file()
@@ -1979,6 +1993,11 @@ class Service(ThreadingHTTPServer):
         if method=='POST' and suffix==['queries','preview']:
             from .query_views import preview
             return preview(book,body)
+        if method=='POST' and len(suffix)==2 and suffix[0]=='views':
+            from . import saved_views
+            action={'preview':saved_views.preview,'read':saved_views.read,'review':saved_views.check_fixes}.get(suffix[1])
+            require(action is not None,'NOT_FOUND','Unknown view request',404)
+            return action(book,body)
         if method=='POST' and suffix==['sql','preview']:
             from .sql_mutations import preview
             return preview(book,body)
@@ -2124,7 +2143,6 @@ class Service(ThreadingHTTPServer):
                 action = body.get("action")
                 structural = isinstance(action, str) and action in LARGE_STRUCTURE_ACTIONS
                 if "confirm_large_structure" in body:
-                    require(structural, "INVALID_ARGUMENT", "Only row, column, sheet duplication and sheet deletion operations accept large edit confirmation")
                     boolean(body["confirm_large_structure"], "confirm_large_structure")
                 operation.encode("utf-8")
                 if staged:

@@ -156,7 +156,7 @@ def validate_schema(db,signature,base_schema):
     sheet_ids={row[0] for row in db.execute('SELECT id FROM sheets')}
     seen_defined_names=set();defined_name_count=0
     for kind,item in catalog:
-        require(kind in ('table','index','relationship','query') or kind=='module' and version>=5 or kind in ('name','binding') and version>=6 or kind=='source' and version>=18,'INVALID_FORMAT','Unsupported relational object kind',409)
+        require(kind in ('table','index','relationship','query') or kind=='module' and version>=5 or kind in ('name','binding') and version>=6 or kind in ('source','view') and version>=18,'INVALID_FORMAT','Unsupported relational object kind',409)
         if kind=='name':
             from .names import definition as name_definition, MAX_NAMES, MAX_NAMES_V6
             name_definition(item,format_version=version,sheet_ids=sheet_ids)
@@ -182,20 +182,25 @@ def validate_schema(db,signature,base_schema):
     for item in registered_indexes:
         validate(item,registered,registered_relationships);require(item['name'].lower() not in names,'INVALID_FORMAT','Duplicate SQL names');names.add(item['name'].lower())
     for rel in registered_relationships:require(sum(index['owner']==rel['id'] for index in registered_indexes)==1,'INVALID_FORMAT','Relationship supporting index is missing')
-    from . import attachments, calculation_store, live_sources
+    from . import attachments, calculation_store, live_sources, saved_views
     registered_sources=[live_sources.validate(db,item,names) for kind,item in catalog if kind==live_sources.KIND]
     require(len(registered_sources)<=live_sources.MAX_SOURCES,'LIMIT','Too many sources')
+    registered_views=[saved_views.validate(item,names) for kind,item in catalog if kind==saved_views.KIND]
+    require(len(registered_views)<=saved_views.MAX_VIEWS,'LIMIT','Too many views')
+    saved_views.measure({item['id']:item for item in registered_views})
     calc_schema=calculation_store.SCHEMA.format(schema='main') if version>=9 else ''
     att_schema=attachments.SCHEMA if version>=14 else ''
-    expected=expected_schema(base_schema+SCHEMA+calc_schema+att_schema+';'.join([*(table_sql(item,registered_relationships,registered) for item in registered),*(sql(item,validate(item,registered,registered_relationships)) for item in registered_indexes),*(live_sources.view_sql(item) for item in registered_sources)])+';')
-    require(signature==expected,'SCHEMA_CHANGED','Relational schema does not match its supported catalog; preserve the file for recovery',409)
+    expected=expected_schema(base_schema+SCHEMA+calc_schema+att_schema+';'.join([*(table_sql(item,registered_relationships,registered) for item in registered),*(sql(item,validate(item,registered,registered_relationships)) for item in registered_indexes)])+';')
+    require([row for row in signature if row[0]!='view']==expected,'SCHEMA_CHANGED','Relational schema does not match its supported catalog; preserve the file for recovery',409)
+    # A changed view of a known source or view can be put back, so it does not keep the workbook closed.
+    altered=saved_views.altered([*registered_sources,*registered_views],signature)
     from .workbook_code import modules
     modules(db)
     from .bindings import validate as validate_bindings
     validate_bindings(db)
     from .query_views import validate as validate_queries
     validate_queries(db,registered,time.monotonic()+2)
-    return registered
+    return registered,altered
 
 
 def validate_data(db,registered,deadline,*,repair=False):
@@ -229,26 +234,30 @@ def catalog(book,args):
                 result=dict(state=book.state(),tables=tables(book.db),indexes=indexes(book.db),relationships=relationships(book.db),queries=summaries(book.db))
                 require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Relational catalog exceeds 4 MiB')
                 # The limits on sources bound this part, so many wide sources cannot make the tables unreadable.
-                result['sources']=source_summaries(book.db)
+                result['sources']=source_summaries(book)
+                from . import saved_views
+                result['views']=saved_views.summaries(book);result['used_by']=saved_views.used_by(saved_views.stored_views(book))
                 return result
         finally:book.db.execute('ROLLBACK')
 
 
 def no_source(db,sql_name):
-    """Tables and indexes share one SQL namespace with the views of live sources."""
+    """Tables and indexes share one SQL namespace with sheet sources and saved views."""
     from .live_sources import sources
+    from .saved_views import views
     require(not any(item['name'].lower()==sql_name.lower() for item in sources(db)),'SOURCE_EXISTS','A source with that SQL name already exists',409)
+    require(not any(item['name'].lower()==sql_name.lower() for item in views(db)),'VIEW_EXISTS','A view with that SQL name already exists',409)
 
 
 def structure_hook(book,request,phase,before):
     if not book.handler:return
     require(supports_event(book.handler,'on_table_structure'),'UNSUPPORTED_HOOK_SCOPE','Required handler must explicitly define on_table_structure(context,event)')
-    kind='query' if request['action'].startswith('query_') else 'source' if request['action'].startswith('source_') else 'relationship' if request['action'].startswith('relationship_') else 'index' if request['action'].startswith('index_') else 'table'
+    kind='query' if request['action'].startswith('query_') else 'view' if request['action'].startswith('view_') else 'source' if request['action'].startswith('source_') else 'relationship' if request['action'].startswith('relationship_') else 'index' if request['action'].startswith('index_') else 'table'
     identifier=request.get(kind,request.get('name'))
     current=next((item for key,item in objects(book.db,kind) if identifier in (item['id'],item.get('name'))),None)
     if phase=='before':book.relational_event_before=current
     event=dict(phase=phase,action=request['action'],origin='managed',operation_id=request['operation_id'],
-               arguments={key:request[key] for key in ('table','name','columns','sheet','r1','c1','r2','c2','header','conversion_policy','drop_columns','allow_data_loss','query','sql','parameters','defaults','parent_table','parent_column','child_table','child_column','on_delete','on_update','relationship','index','unique','definition_digest','source','reference','defined_name','sheet_table','exclude') if key in request},
+               arguments={key:request[key] for key in ('table','name','columns','sheet','r1','c1','r2','c2','header','conversion_policy','drop_columns','allow_data_loss','query','sql','parameters','defaults','parent_table','parent_column','child_table','child_column','on_delete','on_update','relationship','index','unique','definition_digest','source','reference','defined_name','sheet_table','exclude','view') if key in request},
                object_before=getattr(book,'relational_event_before',None),object_after=current if phase=='after' else None,
                before=before,after=tables(book.db) if phase=='after' else None)
     invoke(book.handler,event,request['operation_id'],book.hook_dispatch,book.deadline,event='on_table_structure')
