@@ -13,6 +13,7 @@ Definition changes are part of an edit's history, so Undo restores a source toge
 """
 
 from collections import defaultdict
+from contextlib import closing
 import re
 import sqlite3
 import time
@@ -535,74 +536,97 @@ def settle(book):
 # --- Queries inside DataHorizon -----------------------------------------------------------------------------------
 
 def used_sources(db, sql):
-    """Return the sources that a statement reads, refusing a CTE that takes the name of a source beside one that does.
+    """Prepare to find the sources that a statement reads. Call this while the workbook is locked.
 
-    SQLite reports a read inside such a CTE as if the source's view had made it, which would open internal tables. A
-    statement that needs no source gets no such rights, so there a CTE may have any name.
+    Return a function that finds them. It needs no lock and should run without one: SQLite can take very long to compile a
+    statement whose CTEs join each other. It takes a function that raises an error when the search should stop.
     """
-    items = sources(db)
-    if not items or not isinstance(sql, str):
-        return []
     from .query_sql import authorize
     from .relational import tables
     from .sql_mutations import _cte_names, _tokens
-    tokens = _tokens(sql)
+    items = sources(db)
+    tokens = _tokens(sql) if items and isinstance(sql, str) else []
     words = {text.lower() for kind, text in tokens if kind in ("word", "identifier", "string")}
     named = [source for source in items if source["name"].lower() in words]
     if not named:
-        return []
+        return lambda check: []
     registered = tables(db)
+    schema = [text for kind, view, text in db.execute(
+        "SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type")
+        if kind == "table" or view.lower() in words]
 
-    def reads(granted):
-        """Return the IDs that the statement reads with rights to these sources, or None when SQLite refuses it."""
-        dependencies, _ = authorize(db, registered, granted)
-        try:
-            db.execute("EXPLAIN " + sql, defaultdict(lambda: None)).close()  # Compiles the statement without running it.
-            return dependencies
-        except (sqlite3.Error, sqlite3.Warning):
-            return None
-        finally:
-            db.set_authorizer(None)
-    if reads(()) is not None:
-        return []
-    require(not _cte_names(tokens) & {source["name"].lower() for source in items}, "SQL_DENIED",
-            "A WITH query that reads a source cannot use the name of a source", 403)
-    used = reads(named)
-    # A refused statement fails again when it runs, and that error is the one to show.
-    return named if used is None else [source for source in named if source["id"] in used]
+    def find(check):
+        """Return the sources, refusing a CTE that takes the name of a source beside one that the statement reads.
+
+        SQLite reports a read inside such a CTE as if the source's view had made it, which would open internal tables. A
+        statement that needs no source gets no such rights, so there a CTE may have any name.
+        """
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as empty:
+            for text in schema:
+                empty.execute(text)
+
+            def reads(granted):
+                """Return the IDs that the statement reads with rights to these sources, or None when SQLite refuses it."""
+                dependencies, _ = authorize(empty, registered, granted, check)
+                try:
+                    empty.execute("EXPLAIN " + sql, defaultdict(lambda: None)).close()  # Compiles it and runs nothing.
+                    return dependencies
+                except (sqlite3.Error, sqlite3.Warning):
+                    check()
+                    return None
+            if reads(()) is not None:
+                return []
+            require(not _cte_names(tokens) & {source["name"].lower() for source in items}, "SQL_DENIED",
+                    "A WITH query that reads a source cannot use the name of a source", 403)
+            used = reads(named)
+        # A refused statement fails again when it runs, and that error is the one to show.
+        return named if used is None else [source for source in named if source["id"] in used]
+    return find
 
 
 def prepare_query(book, sql, cancel_event, state, deadline):
     """Wait until every formula and array behind the sources in ``sql`` is calculated. Return those sources."""
     from .query_jobs import owned
     until = min(deadline, time.monotonic() + CALCULATION_SECONDS)
+
+    def check():
+        require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
+        require(time.monotonic() <= until, "TIMEOUT", "Query exceeded its time budget", 409)
     with owned(book, cancel_event, until):
-        used = used_sources(book.db, sql)
-        for source in used:
-            require(source["problem"] is None, "SOURCE_BROKEN", source["problem"] or "", 409)
-        if not used:
-            return used
-        runs = [run for source in used for run in _runs(source)]
-        if book.worker is not None and book.state() == state and not book._rects_resolved_locked(runs):
-            if _beyond_limit(book) and book.worker.is_idle_for((state, book.version)):
-                # All results that fit in the file are there, and memory holds a fixed number of the others.
-                rest = sum(1 for key in _unstored(book, runs) if book.session.result_with_kind(key)[2] in (None, "overflow"))
-                if rest > OVERFLOW_CACHE_LIMIT:
-                    raise _too_many(used[0])
-            book._prioritize_target_rects_locked(runs)
+        find = used_sources(book.db, sql)
+    used = find(check)
+    for source in used:
+        require(source["problem"] is None, "SOURCE_BROKEN", source["problem"] or "", 409)
+    if not used or book.worker is None:
+        return used
+    runs, asked = [run for source in used for run in _runs(source)], False
 
     def calculated():
+        nonlocal asked
         # Do not queue for the lock here: whoever holds it may be waiting for this query to stop.
         if not book.lock.acquire(timeout=.05):
             return False
         try:
             book.refresh(deadline=time.monotonic() + 2)
             require(book.state() == state, "STALE_STATE", "Workbook changed while waiting on calculation", 409)
-            return book._rects_resolved_locked(runs) or book.worker.is_idle_for((state, book.version))
+            idle = book.worker.is_idle_for((state, book.version))
+            if not idle and not book._spill_candidates_loaded:
+                return False  # Calculation first looks for arrays, without the lock. In a large workbook that takes seconds.
+            if book._rects_resolved_locked(runs):
+                return True
+            if asked:
+                return idle
+            if idle and _beyond_limit(book):
+                # All results that fit in the file are there, and memory holds a fixed number of the others.
+                rest = sum(1 for key in _unstored(book, runs) if book.session.result_with_kind(key)[2] in (None, "overflow"))
+                if rest > OVERFLOW_CACHE_LIMIT:
+                    raise _too_many(used[0])
+            asked = True
+            book._prioritize_target_rects_locked(runs)
+            return False
         finally:
             book.lock.release()
-    if book.worker is not None:
-        book.worker.wait_until(calculated, until, cancel_event=cancel_event)
+    book.worker.wait_until(calculated, until, cancel_event=cancel_event)
     require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
     return used
 

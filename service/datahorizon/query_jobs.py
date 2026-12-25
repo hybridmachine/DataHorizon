@@ -95,7 +95,7 @@ class QueryJobs:
             directory=create();entry=dict(state=state,cancel=stop,directory=directory,sql=request['sql'],values=values,saved=saved,deadline=bound)
             snapshot,registered,_=self._snapshot(entry);deadline=min(time.monotonic()+seconds,bound);rows=[];size=0;max_rows=min(max_rows,self.max_rows)
             with closing(sqlite3.connect(snapshot,isolation_level=None)) as db:
-                configure(db);dependencies,denied=authorize(db,registered)
+                configure(db);dependencies,denied=authorize(db,registered,(),lambda:self._checkpoint(entry,deadline))
                 with self._executing(entry,db,deadline,denied),closing(self._results(entry,db,deadline,dependencies)) as results:
                     columns=[col['name'] for col in next(results)]
                     for row in results:
@@ -140,7 +140,7 @@ class QueryJobs:
         with sql_deadline(db,deadline,cancel_event=entry['cancel']):
             try:yield
             except sqlite3.Error as error:
-                if getattr(error,'sqlite_errorcode',0)&255==sqlite3.SQLITE_INTERRUPT:self._checkpoint(entry,deadline)
+                self._checkpoint(entry,deadline)
                 if denied:raise EngineError('SQL_DENIED','SQL attempted a forbidden operation, object or function',403) from error
                 code=getattr(error,'sqlite_errorcode',0)&255
                 raise EngineError('QUERY_LIMIT' if code in (sqlite3.SQLITE_FULL,sqlite3.SQLITE_TOOBIG,sqlite3.SQLITE_NOMEM) else 'QUERY_FAILED',str(error)[:512],409) from error
@@ -170,7 +170,7 @@ class QueryJobs:
         execution_started=time.monotonic();deadline=execution_started+self.seconds;spool=Path(entry['directory'].name)/'result.sqlite'
         try:
             with closing(sqlite3.connect(snapshot,isolation_level=None)) as db,closing(sqlite3.connect(spool)) as output:
-                configure(db);dependencies,denied=authorize(db,registered,sources)
+                configure(db);dependencies,denied=authorize(db,registered,sources,lambda:self._checkpoint(entry,deadline))
                 output.execute('PRAGMA page_size=4096');output.execute('PRAGMA cache_size=-2048');output.execute('PRAGMA max_page_count='+str(self.max_bytes//4096));output.execute('CREATE TABLE result(row_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
                 count=size=0;columns=[]
                 with self.lock:entry['phase']='Executing read-only SQL'

@@ -213,7 +213,7 @@ class QueryJobTests(unittest.TestCase):
         for sql in ('SELECT * FROM dh_meta','SELECT load_extension(\'anything\')','SELECT * FROM sqlite_schema'):
             with self.subTest(sql=sql):self.assertEqual(self.code(lambda:self.save(sql)),('SQL_DENIED',409))
         item=self.save('SELECT Name FROM Customers');calls=[]
-        def nothing_registered(db,registered):calls.append(registered);return authorize(db,[])
+        def nothing_registered(db,registered,*rest):calls.append(registered);return authorize(db,[],*rest)
         with patch('datahorizon.query_jobs.authorize',side_effect=nothing_registered):self.assertEqual(self.code(lambda:self.once(item['id'])),('SQL_DENIED',403))
         self.assertEqual(len(calls),1);self.assertIn('Customers',[table['name'] for table in calls[0]])
     def test_existing_query_job_results_are_unchanged(self):

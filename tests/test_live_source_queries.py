@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from datahorizon import calculation_index, calculation_session, engine, live_sources, query_views
+from datahorizon import calculation_index, calculation_session, engine, live_sources, query_sql, query_views
 from datahorizon.engine import EngineError
 from datahorizon.query_jobs import QueryJobs
 from test_format_v9 import mutate
@@ -223,6 +223,82 @@ class SourceQueryTests(SourceCase):
             with self.assertRaises(EngineError) as caught:
                 save("Reads it", sql)
             self.assertEqual(caught.exception.body["code"], "SOURCE_NOT_SAVABLE", sql)
+
+    def compiles(self, stop, job=True):
+        """Compile a statement that takes SQLite very long. Call ``stop`` with the number of times it asked for permission.
+
+        The compile must never hold the workbook. Return how often SQLite asked, and the error.
+        """
+        joined = ["c0 AS (SELECT Qty FROM Sales)", *(f"c{i} AS (SELECT a.Qty FROM c{i - 1} a JOIN c{i - 1} b)" for i in range(1, 11))]
+        sql = "WITH " + ",".join(joined) + " SELECT count(*) FROM c10"
+        real, asked, locked = query_sql.authorize, [0], []
+
+        def counted(db, registered, sources=(), check=None):
+            if job:
+                locked.append(self.book.lock._is_owned())
+            seen = real(db, registered, sources, check)
+
+            def step():
+                asked[0] += 1
+                stop(asked[0])
+                check()
+            return seen if check is None else real(db, registered, sources, step)
+        with mock.patch.object(query_sql, "authorize", counted), mock.patch.object(query_views, "authorize", counted), \
+                mock.patch("datahorizon.query_jobs.authorize", counted):
+            if job:
+                self.jobs.start(dict(job_id="slow", sql=sql, expected_state=self.book.state()))
+                deadline = time.monotonic() + 60
+                while (view := self.jobs.access("slow"))["status"] == "running":
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.01)
+                self.jobs.access("slow", "release")
+                self.assertEqual(set(locked), {False})
+                return asked[0], view["error"]["code"]
+            with self.assertRaises(EngineError) as caught:
+                query_views.preview(self.book, dict(name="Slow", sql=sql, parameters=[], expected_state=self.book.state()))
+            return asked[0], caught.exception.body["code"]
+
+    def test_a_statement_that_compiles_slowly_can_be_cancelled_and_does_not_hold_the_workbook(self):
+        self.edit(SALES)
+        self.source()
+        self.settled()
+
+        def cancel(count, at):
+            if count == at:
+                self.jobs.entries["slow"]["cancel"].set()
+        for sources, at in ((True, 60), (False, 60)):  # While it looks for the sources, and in the private copy.
+            with self.subTest(sources=sources), \
+                    mock.patch.object(live_sources, "used_sources", live_sources.used_sources if sources else lambda db, sql: lambda check: live_sources.sources(self.book.db)):
+                asked, code = self.compiles(lambda count: cancel(count, at))
+                self.assertEqual(code, "CANCELLED")
+                self.assertLess(asked, at + 20)
+        # Reviewing a saved query holds the workbook, so its time limit has to work.
+        clock = time.monotonic
+        with mock.patch.object(query_views.time, "monotonic", lambda: clock() + late[0]):
+            late = [0]
+
+            def expire(count):
+                if count == 60:
+                    late[0] = 3
+            asked, code = self.compiles(expire, job=False)
+        self.assertEqual(code, "TIMEOUT")
+        self.assertLess(asked, 80)
+
+    def test_a_query_after_a_new_name_waits_without_scanning_the_workbook(self):
+        """After such an edit calculation looks for arrays in every formula. A query must not do that with the lock held."""
+        self.edit(SALES)
+        self.source()
+        scanned = []
+        real = engine.scan_spill_candidates
+
+        def scan(db):
+            scanned.append(self.book.lock._is_owned())
+            return real(db)
+        with mock.patch.object(engine, "scan_spill_candidates", scan):
+            for number in range(5):
+                mutate(self.book, action="name_save", name=f"N{number}x", reference="Sheet1!A1:B2")
+                self.assertEqual(self.query("SELECT sum(Total) FROM Sales"), [(165,)])
+        self.assertEqual(set(scanned), {False})
 
     def test_wrong_sql_that_names_a_source_gives_the_sql_error(self):
         self.edit(SALES)
