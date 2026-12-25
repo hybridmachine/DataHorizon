@@ -14,8 +14,11 @@ implemented, which completes the stage.
   together, and one Undo takes both back, except for structured tables, whose changes still clear
   Undo. Cancel leaves the data and the views unchanged, and the
   cell shows its stored input again. This covers typing, paste, fill, clear, cut, Undo and Redo, edits
-  of rows, columns, sheets, names, Excel tables, structured tables, sources and views, and large
-  edits that run in the background.
+  of rows, columns, sheets, names, Excel tables, structured tables, sources and views, large
+  edits that run in the background, and operation jobs, which stop and go on after the answer.
+- **Match by name.** After a new export with another column order is pasted, a view can keep its
+  SQL and read the columns that have its names now. One button does this for all views where it is
+  possible. A view that another program broke this way is saved again with **Check and save…**.
 - **The notice.** Views that follow a renamed column are named in a notice that opens them.
 - **Undo.** Any edit that is too large for the Undo history asks before it clears Undo. The
   questions before structural edits say whether the edit can be undone.
@@ -29,7 +32,9 @@ Every command can be reached with the keyboard, and every state is said in words
 
 **Limits.** Views open in the SQL editor. The view grid and the wizard are stages 3 and 4. The desktop
 has no command that renames a column of an Excel table. Typing over its header cell changes only the
-cell. An operation job that would break a view stops with the message instead of opening the prompt.
+cell. If an edit moves columns and also gives one a new name, the views that use the old name need new
+SQL: there is no fix that says "this column was renamed". Views that another program broke are saved
+again one by one.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. A new suite of 24 tests drives the
 window against a real service. It makes the edits of section 5.2 of the design, with Cancel, Save and one
@@ -43,6 +48,11 @@ these tests pass alone. One of them, which jumps to the edge of data, fails now 
 this change. The same 13 chart tests, twice, took 219 s, and 248 s with the version before. On Windows the largest suite now runs in six parts.
 The new dialogs were looked at in a light and a dark theme, with long names and with 14 affected views.
 macOS was not tested.
+
+The suite has 28 tests with the later work on columns that change places. They paste a reordered export with
+**Match by name** for one view and for all, with Cancel and one Undo, and an export that lost a column. They
+save views again after another program moved their columns, and answer a job that stops. Only the tests that
+this work affects ran on the computer. The full suites run in CI.
 
 ## December 25, 2026 saved views and shape changes, service part
 
@@ -62,8 +72,9 @@ view that another program changed can be restored.
 A randomized test mixes edits, renames, structural edits, view changes, fixes, Undo,
 Redo, reopening, changes by another program and commits that fail. After every step a
 second connection reads every view. The expected rows come from the grid. A
-longer run of 4,800 steps found no difference. The test follows by itself what each column
-holds, also when columns change places or the source gets another range. Another test compares the results of views in SQLite 3.31.1 and
+longer run of 4,800 steps found no difference, and neither did 4,500 steps with the later rule for
+renames. The test follows by itself what each column holds, also when columns change places, one is
+lost in the same edit, or the source gets another range. Another test compares the results of views in SQLite 3.31.1 and
 3.50.4.
 
 **Limits.** Saved queries, charts, SQL changes and Python's `ctx.sql` cannot read a view.
@@ -95,6 +106,8 @@ the comparison, set `DATAHORIZON_SQLITE_331` to a Python of version 3.6 or later
 **Review.** An independent review found that a view followed the place of a column when
 columns changed places or a source got another range, and ten smaller points. They are
 fixed, and the design describes the [rule for renames](live-views-design.md#52-what-each-edit-does).
+Later the rule became stricter: a new column name counts as a rename only if no other column of the
+source changes places in the same edit.
 
 ## December 23, 2026 sheet sources for SQL
 

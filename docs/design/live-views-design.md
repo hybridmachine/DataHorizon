@@ -305,6 +305,7 @@ it. Expansion can make the SQL much longer; section 7.2 sets the limits.
 | Rename a column a view uses | Views are fixed automatically and checked. A notice names them. Prompt if a check fails. |
 | Clear the header of a column a view uses | Prompt |
 | Give a header the name that another column of the source had, and a view uses either column | Prompt |
+| Give a header a new name while another column of the source changes places | Prompt for the views that use the lost name |
 | Give the source another range | Columns are matched by name. Prompt if a used name is missing or a check fails. |
 | Rename a header past the name limit in section 3 | Prompt |
 | Delete a column a view uses | Prompt |
@@ -334,18 +335,23 @@ reports. It accepted harmless additions and renames.
 A mismatch leads to a prompt, so a false alarm costs a question, not a wrong
 result.
 
-**What counts as a rename.** A column is renamed when it stays in its place and gets a
-name that no other column of the source had before the edit. DataHorizon follows it.
-When a header takes a name that another column just had, nobody can tell a rename
-from columns that changed places. This happens when two columns are exchanged, or when
-a new export with another column order or a new column inside is pasted over the old
-one. Following the place would then put quantities under `Region`. So:
+**What counts as a rename.** A header gets a new name, that is, one that no column of
+the source had before the edit. All other columns stay in their places. Then the column
+is renamed, and DataHorizon follows it. Several headers can get new names in one edit.
+
+As soon as the name of one column is in another place, nobody can tell a rename from
+columns that changed places. This happens when two columns are exchanged, or when a new
+export with another column order or a new column inside is pasted over the old one.
+Following the place would then put quantities under `Region`. A new name in the same edit
+is no rename either. An export can drop `Code`, have `Discount` in its place and move the
+other columns. Views must not show discounts as codes. So:
 
 1. The name decides which column is which. A column keeps its ID, and stays left out
-   of the source, under its name. A column whose name another one took counts as new.
-   It stays left out if the column at its place was.
-2. Every view that uses such a name asks. The usual answer is `match_names`
-   (section 5.6). It keeps the SQL, so nobody has to write it again.
+   of the source, under its name. A column whose name another one took counts as new, and
+   so does every column with a new name. It stays left out if the column at its place was.
+2. Every view that uses a name that moved or is gone asks. The usual answer for a name
+   that moved is `match_names` (section 5.6). It keeps the SQL, so nobody has to write it
+   again. A name that is gone needs another fix, also when the user did rename the column.
 3. When a source gets another range, only names count, for every source on that name or
    sheet table, however the range changed. This does not ask, because no column stayed
    in place.
@@ -353,6 +359,8 @@ one. Following the place would then put quantities under `Region`. So:
    themselves. DataHorizon knows which is which, so this neither asks nor matches names.
 5. If another program made such a change, the view needs attention until the user saves
    it again. DataHorizon does not guess here either.
+6. Each edit counts by itself. A new name in one edit and an exchange in the next one are
+   a rename and a question.
 
 The header text counts, not the number that a repeated name gets: a column whose header
 becomes `Region` is not renamed to `Region2`. A repeated header can also cause a question
@@ -407,7 +415,8 @@ and Python callers do not resubmit; the receipt lists the updated views.
 
 - **Edit view** opens the wizard or SQL editor against the new shape.
 - **Match by name** is offered when a name that the view uses now belongs to another
-  column. The view keeps its SQL and reads the columns that have its names now.
+  column. The view keeps its SQL and reads the columns that have its names now. **Match all
+  by name** does this for every view where it is offered.
 - **Remove column** is offered when the column is only displayed, not used in a
   join, filter, grouping or calculation.
 - **Delete view** is offered when the whole source is going away.
@@ -548,8 +557,9 @@ possible when `complete` is true. A fix is one of:
 
 `match_names` is offered when a name that the view uses now belongs to another column
 (section 5.2). The view keeps its SQL and reads the columns that have these names now.
-Columns that only got a new name are followed as usual. A dialog can call it "Match by
-name". `edit` with the present `sql` does the same unless another used column was renamed.
+A column of another source that only got a new name is followed as usual. A dialog can
+call it "Match by name". `edit` with the present `sql` does the same unless another
+used column was renamed.
 
 A view with a fix that works has the status `fixed`, its new `sql`, `columns` and
 `warnings`. One that does not work stays `needs_fix` and has an `error` with `code`,
@@ -1055,11 +1065,17 @@ Each stage is useful on its own.
 - *One place in the desktop.* Every edit leaves the main window through one function, and
   large edits report through another. Both show the prompt, the notice and the question about
   Undo. No command has its own handling. Operation jobs, which run a prepared plan in
-  batches, are the exception: a batch that needs an answer stops the job with the message.
+  batches, show the same prompt when a batch needs an answer, and then go on with it. After
+  Cancel the job stays where it stopped. **Answer and resume…** asks again.
 - *The prompt.* It has a status for each view and checks every choice at once. A chosen fix can
   be undone before saving. "Delete view" is offered when anything that the view reads goes
   away. Views that follow without a question are named below the list. "Edit view" opens a SQL
-  editor that lists the columns after the change.
+  editor that lists the columns after the change, and marks names that mean another column now.
+- *Match by name.* "Match all by name" also takes views whose turn comes only when the view they
+  read is fixed. It leaves fixes alone that the user chose before.
+- *A view that another program broke by moving columns.* **Check and save…** below the schema list
+  opens the view and the dialog that saves it, with its columns. The SQL can stay the same. It is
+  not offered for a view that only reads another one with a problem.
 - *Cancel after typing.* The cell shows the stored input again. Other refused edits still bring
   the typed text back for correction.
 - *A workbook that changed meanwhile.* Nothing is saved, and the user makes the edit again. The

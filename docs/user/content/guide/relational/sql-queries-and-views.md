@@ -260,6 +260,7 @@ DataHorizon checks every view that reads a table, source or view whose columns c
 When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed yet. The dialog lists each view with its problem.
 
 1. Choose a fix for each view:
+   - **Match by name** keeps the SQL of the view. The view then reads the columns that have its names now. Use it after you [paste a newer export](#columns-that-change-places). **Match all by name** does this for every view that can use it.
    - **Edit view…** opens the SQL of the view next to the columns that will be left. Change it and choose **Use this SQL**.
    - **Remove column** takes the column out of the view. It is there when the view only shows the column.
    - **Delete view** is there when the table, source or view behind it goes away.
@@ -268,6 +269,8 @@ When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed 
 3. When every view is fixed, choose **Save changes**. Your edit and the fixes are saved together.
 
 **Undo fix** takes a fix back. **Cancel** leaves the data and the views as they were. If someone else changes the workbook meanwhile, nothing is saved. Make the edit again, and your fixes are filled in.
+
+An operation job opens the same dialog when it stops at a batch that views can't follow, and goes on with your answer. After **Cancel**, choose **Answer and resume…** in the job window when you are ready. Batches that were saved before stay saved.
 
 **In the SDK, the CLI and REST**, "asks" means that the edit fails with `VIEW_REVIEW_REQUIRED` and changes nothing. The error holds a `review`: each view with its problem in words, and the fixes it can have.
 
@@ -285,9 +288,12 @@ One Undo restores the data and the views. This includes inserting or deleting ro
 
 #### Columns That Change Places
 
-A renamed column stays in its place and gets a new name. Views follow it without a question. If a header gets a name that **another column just had**, DataHorizon can't know whether you renamed the column or moved it. This happens when you paste a new export over the old one and its columns have another order, or there is a new column inside.
+If a header gets a new name and all other columns stay in their places, you renamed the column. Views follow it without a question, also when you rename several columns at once.
 
-DataHorizon then asks for every view that uses such a name. Choose `match_names` if the view should go on reading `Region` from the column that is now called `Region`. That is almost always right after pasting. Otherwise, edit the view.
+If the name of a column is **in another place** after the edit, DataHorizon can't know what you renamed and what you moved. This happens when you paste a new export over the old one and its columns have another order, or there is a new column inside. DataHorizon then asks:
+
+- **For views that use a name that moved.** Choose **Match by name**, or `match_names` in the SDK, the CLI and REST. The view goes on reading `Region` from the column that is now called `Region`. After pasting, this is almost always what you want.
+- **For views that use a name that is gone.** If the new export has `Discount` where `Code` was, DataHorizon doesn't show discounts as codes. Edit the view, or remove the column from it. If you really renamed the column, use its new name in the SQL. To avoid the question, rename the column in one edit and paste in the next.
 
 You don't get this question when you insert or delete whole columns, or cut and move the whole range.
 
@@ -336,8 +342,8 @@ The desktop shows a notice. Choose **Show…** to go to the name in the schema l
 
 | Reason | What to do |
 | --- | --- |
-| A column that the view used is gone | Open the view, change its SQL and choose **Save view…**, or put the column name back. |
-| Another program put the columns in another order | Check that the names in the view mean the right columns, and save the view again. Its SQL can stay the same. |
+| A column that the view used is gone | Open the view, change its SQL and choose **Save view…**. You can also put the column name back. If the view still needs attention then, save it again. |
+| Another program put the columns in another order | Select the view and choose **Check and save…** below the list. Check that the names mean the right columns, and choose **Save view**. The SQL can stay the same. In the CLI, use `views save VIEW --sql '…'` with the same SQL. |
 | Another program changed or deleted the SQLite view | Select it, choose **Actions for selected name…**, and then the command that restores it. In the CLI, use `views restore NAME`, or `views restore --source NAME` for a source. |
 | A source lost its range | [Give the source another range](#querying-sheet-data). The views that read it then work again if the columns they use are there. |
 
