@@ -62,7 +62,8 @@ view that another program changed can be restored.
 A randomized test mixes edits, renames, structural edits, view changes, fixes, Undo,
 Redo, reopening, changes by another program and commits that fail. After every step a
 second connection reads every view. The expected rows come from the grid. A
-longer run of 4,800 steps found no difference. Another test compares the results of views in SQLite 3.31.1 and
+longer run of 4,800 steps found no difference. The test follows by itself what each column
+holds, also when columns change places or the source gets another range. Another test compares the results of views in SQLite 3.31.1 and
 3.50.4.
 
 **Limits.** Saved queries, charts, SQL changes and Python's `ctx.sql` cannot read a view.
@@ -82,6 +83,18 @@ pass. The other reached its limit of 20 minutes without a failure, and its last 
 passes alone. The OpenAPI schema checks were skipped because their validators are not
 installed there. The SQLite 3.31.1 used for the comparison has no JSON functions, so
 views that use them were not compared.
+
+**Comparison with SQLite 3.31.** No CI job runs it. CI uses Python 3.11 and 3.13, which
+have newer versions, and it would have to download an old one. Without SQLite 3.31,
+`tests/test_view_portability.py` checks the views only with the present version. To run
+the comparison, set `DATAHORIZON_SQLITE_331` to a Python of version 3.6 or later whose
+`sqlite3.sqlite_version` is 3.31, such as Python 3.7 from Visual Studio 2019. Then run
+`python -m unittest discover -s tests -p test_view_portability.py` with
+`PYTHONPATH=service`. Do this after every change to `view_sql.py` and before a release.
+
+**Review.** An independent review found that a view followed the place of a column when
+columns changed places or a source got another range, and ten smaller points. They are
+fixed, and the design describes the [rule for renames](live-views-design.md#52-what-each-edit-does).
 
 ## December 23, 2026 sheet sources for SQL
 

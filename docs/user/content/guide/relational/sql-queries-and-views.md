@@ -39,7 +39,7 @@ The desktop shows a notice when a source needs attention, with a **Show…** but
 2. Type the range, or choose **Use selection**. The first row holds the column names.
 3. Choose **Change range**. If DataHorizon refuses the range, the dialog comes back with the reason.
 
-You can also point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. If the source has a defined name, you can also give that name another range under **Data → Name manager…**. This works after you deleted the row with the column names too: the first row of the new range then holds them. Columns that have the same names stay the same columns, and the ones you left out stay left out.
+You can also point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. If the source has a defined name, you can also give that name another range under **Data → Name manager…**. This works after you deleted the row with the column names too: the first row of the new range then holds them. Columns that have the same names stay the same columns, and the ones you left out stay left out. The order of the columns doesn't matter.
 
 A source on a plain range creates a defined name, normally with the same name as the source. `Q1` and `TRUE` can't be defined names, so there it adds `_`. If you move the source to another range, this name moves too, and formulas and other sources that use it follow. This also works after you rename the source. The name keeps its own name.
 
@@ -248,6 +248,8 @@ DataHorizon checks every view that reads a table, source or view whose columns c
 | --- | --- |
 | Change values; insert, delete or move rows; move the range; rename the sheet | The view shows the new data. |
 | Rename a column, table, source or view | The views that use it are updated. The receipt names them. The columns of the view itself keep their names. |
+| Give a source another range | Columns are matched by name, in any order. DataHorizon asks if a column that a view uses is missing. |
+| Give a column the name that another column just had, for example by pasting the table again with its columns in another order | DataHorizon asks. See [Columns That Change Places](#columns-that-change-places). |
 | Insert, delete or rename a column that no view uses | Nothing, unless a name in a view would become ambiguous or mean something else. Then DataHorizon asks. |
 | Clear the name of a column that a view uses, or delete the column | DataHorizon asks. |
 | Delete the range, name, sheet table, sheet, structured table, source or view that a view reads | DataHorizon asks. |
@@ -273,12 +275,21 @@ When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed 
 | --- | --- |
 | `edit` with new `sql` | Always. |
 | `remove_column` | The view only shows the column. |
+| `match_names` | A name that the view uses now belongs to another column. The view keeps its SQL and reads the columns that have these names now. |
 | `delete` | Something the view reads goes away altogether. |
 | `leave_out` (for a source) | A new column name doesn't fit. |
 
-Send the same edit again with `view_review`: the `digest` of the review and one fix for each view. The edit and the fixes are saved together or not at all. `review_views()` tries fixes without changing anything. Repeat it until `complete` is true. A view with the status `waiting` reads another one that needs a fix first. In the CLI, put `view_review` into the JSON of the `apply` command.
+Send the same edit again with `view_review`: the `digest` of the review and one fix for each view. The edit and the fixes are saved together or not at all. `review_views()` tries fixes without changing anything. Repeat it until `complete` is true. A view with the status `waiting` reads another one that needs a fix first. In the CLI, put `view_review` into the JSON of the `apply` command. If an [operation job](@root/guide/interop/rest-api-guide.html#background-job-endpoints) stops with this error, `resume` it with `view_review`.
 
 One Undo restores the data and the views. This includes inserting or deleting rows and columns, and renaming or deleting a sheet, on a sheet that a source reads. An edit that is too large for the Undo history asks you first, because it clears Undo. Changes to structured tables always clear Undo.
+
+#### Columns That Change Places
+
+A renamed column stays in its place and gets a new name. Views follow it without a question. If a header gets a name that **another column just had**, DataHorizon can't know whether you renamed the column or moved it. This happens when you paste a new export over the old one and its columns have another order, or there is a new column inside.
+
+DataHorizon then asks for every view that uses such a name. Choose `match_names` if the view should go on reading `Region` from the column that is now called `Region`. That is almost always right after pasting. Otherwise, edit the view.
+
+You don't get this question when you insert or delete whole columns, or cut and move the whole range.
 
 ### What a View Can Contain
 
@@ -298,6 +309,9 @@ A view is one `SELECT` or `WITH … SELECT`. It must run in every SQLite version
 | `->`, `unhex()`, `timediff()`, `ORDER BY` inside an aggregate | A saved query |
 | Newer codes such as `strftime('%F', …)`, and dates that don't exist, such as `date('2023-02-29')` | `'%Y-%m-%d'`, and a real date |
 | Joins in parentheses, `main.` before a name | Plain names, or a subquery with a name |
+| A total only in `ORDER BY` or inside a window function, such as `rank() OVER (ORDER BY SUM(Qty))` | Add `GROUP BY` |
+| `printf('%,.2f', …)` | `printf('%.2f', …)`. The comma works for whole numbers: `%,d` |
+| `SELECT *` from a subquery with two columns of the same name | Give one another name with `AS` |
 
 A workbook holds at most 64 views, nested at most 8 deep. Counting everything inside it, a view reads at most 256 tables. You can write 64 KiB of SQL, and it can grow to 256 KiB when `*` is replaced. A view has at most 256 columns.
 
@@ -307,7 +321,7 @@ Every view runs in every supported version. The same file also gives the same va
 
 These can differ in the last digits, or in more:
 
-- **Totals and averages of decimal numbers.** If a view compares, joins, groups or sorts by such a total, saving shows a warning, because other rows can appear. Rounding doesn't help. For exact totals, use whole numbers, such as cents.
+- **Totals and averages of decimal numbers.** If a view compares, joins, groups or sorts by such a total, also in `CASE`, `DISTINCT`, `UNION` or a ranking, saving shows a warning, because other rows or values can appear. Rounding doesn't help. For exact totals, use whole numbers, such as cents.
 - **Times finer than a millisecond** in date functions. Comparing the stored values is exact.
 - Decimal numbers converted to text, and `round()`.
 - Format codes, date changes and dates that come from a cell or an expression.
@@ -323,6 +337,7 @@ The desktop shows a notice. Choose **Show…** to go to the name in the schema l
 | Reason | What to do |
 | --- | --- |
 | A column that the view used is gone | Open the view, change its SQL and choose **Save view…**, or put the column name back. |
+| Another program put the columns in another order | Check that the names in the view mean the right columns, and save the view again. Its SQL can stay the same. |
 | Another program changed or deleted the SQLite view | Select it, choose **Actions for selected name…**, and then the command that restores it. In the CLI, use `views restore NAME`, or `views restore --source NAME` for a source. |
 | A source lost its range | [Give the source another range](#querying-sheet-data). The views that read it then work again if the columns they use are there. |
 

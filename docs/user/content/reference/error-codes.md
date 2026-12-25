@@ -106,7 +106,8 @@ Errors from `ctx` calls inside a macro or rule don't reach the caller under thei
 | `SOURCE_BROKEN`, `VIEW_BROKEN` | 409 | rejected | A sheet source or saved view needs attention. The message says why. | Repair it as described in [Views That Need Attention](@root/guide/relational/sql-queries-and-views.html#views-that-need-attention). |
 | `VIEW_NOT_PORTABLE` | 409 | rejected | The SQL of a view uses something that SQLite 3.31 doesn't have or reads differently. `item` and `position` say what and where. | Use the replacement in the message, or a saved query. |
 | `VIEW_REVIEW_REQUIRED` | 409 | rejected | The edit would break saved views, or a new column name doesn't fit in a source. Nothing changed, and there is no receipt. `review` lists the views, their problems and the fixes. | Submit the same edit with `view_review`. See [When You Change the Data](@root/guide/relational/sql-queries-and-views.html#when-you-change-the-data). |
-| `STALE_REVIEW` | 409 | rejected or rolled_back | The review you answered no longer matches. | Submit the edit again without `view_review`, and answer the new review if there is one. |
+| `STALE_REVIEW` | 409 | rejected | The review you answered no longer matches. Nothing changed. | Submit the edit again without `view_review`, and answer the new review if there is one. You can use the same `operation_id`. |
+| `INVALID_FIX` | 409 | rejected | A fix names a view that the review doesn't have, or the fix isn't possible for that view. Nothing changed. | Choose one of the `fixes` that the review lists. You can use the same `operation_id`. |
 | `VIEW_LIMIT` | 409 | rejected | A view exceeds a limit on SQL size, columns, nesting, or tables read. | Select fewer columns or read fewer views. |
 | `VIEW_CYCLE` | 409 | rejected | A view would read itself. | Read the tables or sources instead. |
 | `EXPORT_LIMIT` | 409 | rejected | A table or query export exceeds 10,000 values. | Narrow the export. |

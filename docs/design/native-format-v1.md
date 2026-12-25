@@ -834,7 +834,10 @@ the view reads only structured tables. New files still start at v9.
   `dependencies` lists each table, source and view that the SQL reads directly:
   its ID (`relation`), the IDs of the columns used, and how many `times` it is
   read. The ID of a view's column is its name in lower case. `problem` says why
-  the view needs attention, or is `null`.
+  the view needs attention, or is `null`. `names` is `null` too unless there is a
+  problem. Then it lists the columns that the names in the SQL meant before, each as
+  `[relation, column ID, name]`, with the name in lower case. The view recovers only
+  when they mean the same again. An empty list means that only the user can repair it.
 - Each source and each saved view has one SQLite view of the same name.
   `saved_views.ddl` generates its text. A saved view names its result columns in
   `CREATE VIEW name(columns)`, so they do not depend on the reader. A view with a
