@@ -1,7 +1,7 @@
 DataHorizon applies sheet, row, and column changes as single operations that either complete or leave the workbook unchanged. Formula references, chart ranges, and Workbook Names are updated to match, and very large changes run in the background so the desktop stays responsive.
 
 > [!IMPORTANT]
-> Every change on this page except hiding sheets and changing tab colors **clears Undo and Redo** for the workbook, whatever its size. See [Undo & Redo](editing-and-types.html#undo-redo).
+> Every change on this page except hiding sheets and changing tab colors **clears Undo and Redo** for the workbook, whatever its size. The exception is a sheet that a [SQL source](../relational/sql-queries-and-views.html#querying-sheet-data) reads: there you can undo inserting and deleting rows and columns, and renaming and deleting the sheet, unless the edit is a large one. See [Undo & Redo](editing-and-types.html#undo-redo).
 
 ## Working with Sheets
 

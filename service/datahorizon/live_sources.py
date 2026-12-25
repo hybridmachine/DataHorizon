@@ -43,6 +43,7 @@ MAX_OVERLAY = 200_000
 MAX_EFFORT = 50_000
 # Structural operations that neither move cells nor change names or sheet tables, so they cannot create an array.
 QUIET = frozenset({"sheet_add", "sheet_reorder", "source_save", "source_delete", "view_save", "view_delete", "view_restore"})
+_MADE_UP = re.compile(r"column[0-9]+", re.IGNORECASE)  # The name of a column without a header
 FORMULA = "({0}.kind='formula' OR ({0}.kind='auto' AND {0}.source GLOB '=*'))"
 
 
@@ -197,9 +198,15 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
     at = {column["col"]: column for column in source["columns"]} if source["sheet_id"] == sheet and not by_name else {}
     named = {column["name"].lower(): column for column in source["columns"] if not (column["col"] in at and c1 <= column["col"] <= c2)}
     wanted = {name.lower() for name in exclude or ()}
+    revision = book.db.execute("SELECT revision FROM main.dh_meta").fetchone()[0]
+
+    def identity(col, label):
+        # The same edit, submitted again with an answer to its review, gives a new column the same ID.
+        return str(uuid.uuid5(uuid.UUID(source["id"]), f"{revision}/{col}/{label}"))
     used, columns, notices, crowded = {ROW, ERRORS}, [], [], []
     for offset, col in enumerate(range(c1, c2 + 1)):
-        label = (names[offset] if names else _header(book, sheet, r1, col)) or f"Column{offset + 1}"
+        text = names[offset] if names else _header(book, sheet, r1, col)
+        label = text or f"Column{offset + 1}"
         base, suffix = label, 2
         while label.lower() in used:
             label, suffix = f"{base}{suffix}", suffix + 1
@@ -208,7 +215,9 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
         keep = before["included"] if before and exclude is None else label.lower() not in wanted
         # When the source is full, a column it already had goes before a renamed one, and that before a new one.
         turn = 2 if before is None or not before["included"] else int(before["name"] != label)
-        columns.append((turn, dict(id=before["id"] if before else str(uuid.uuid4()), name=label, col=col, included=keep)))
+        # A column whose name was cleared is another column to SQL: a view must not follow it to a made-up name.
+        same = before is not None and (bool(text) or before["name"].lower() == label.lower() or _MADE_UP.fullmatch(before["name"]) is not None)
+        columns.append((turn, dict(id=before["id"] if same else identity(col, label), name=label, col=col, included=keep)))
     room, labels = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
     for turn, column in sorted(columns, key=lambda entry: entry[0]):
         size = len(column["name"].encode())
@@ -236,8 +245,11 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
 
 # --- Edits that move a source's columns ---------------------------------------------------------------------------
 
-def store(book, item, kind=KIND, identity=None):
-    """Write or, with None, delete a definition. Remember the earlier one, so that Undo restores it with the cells."""
+def store(book, item, kind=KIND, identity=None, last=True):
+    """Write or, with None, delete a definition. Remember the earlier one, so that Undo restores it with the cells.
+
+    Of several in a row, only the last needs to check the whole catalog.
+    """
     from . import relational
     identity = item["id"] if item is not None else identity
     key = ("dh_relational", kind, identity)
@@ -248,7 +260,7 @@ def store(book, item, kind=KIND, identity=None):
     if item is None:
         book.db.execute("DELETE FROM main.dh_relational WHERE kind=? AND id=?", (kind, identity))
     else:
-        relational.store(book, kind, item)
+        relational.store(book, kind, item, last=last)
 
 
 def at_start(book, kind, items):
@@ -500,15 +512,15 @@ def finalize(book, restored=False):
         reasons[source["id"]] = source["problem"]
         if source["problem"] is None:
             current.append(source)
+    report = {}
     if views or crowded or started[saved_views.KIND]:
-        report = saved_views.apply_shapes(book, saved_views.entries(book.relational_before.values(), before.values()),
-                                          saved_views.entries(tables(book.db), items), crowded, restored)
-        views = saved_views.views(book.db)
-    else:
-        report = {}
-    put_back = saved_views.sync(
-        book, {item["name"]: saved_views.ddl(item) for item in (*items, *views)},
-        {item["name"]: saved_views.ddl(item) for found in started.values() for item in found.values()}, book.view_work.get("restore", ()))
+        report, views = saved_views.apply_shapes(
+            book, saved_views.entries(book.relational_before.values(), before.values()), saved_views.entries(tables(book.db), items),
+            {item["id"]: item for item in views}, started[saved_views.KIND], crowded, restored)
+    # Fixes that nothing needs any more must not get lost without a word.
+    require(not book.view_work.get("asked"), "STALE_REVIEW", "This edit no longer needs that review. Submit it again without view_review", 409)
+    put_back = saved_views.sync(book, [*items, *views], [item for found in started.values() for item in found.values()],
+                                book.view_work.get("restore", ()))
     notices += [f"Another program had changed the SQLite view of {name}. This edit changed its definition, so DataHorizon "
                 "wrote the view again" for name in put_back]
     if items:

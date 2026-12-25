@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from datahorizon import live_sources, saved_views, table_schema
+from datahorizon import live_sources, saved_views, sheet_tables, table_schema
 from datahorizon.engine import EngineError
 from datahorizon.relational import table, tables
 from test_format_v9 import mutate
@@ -24,7 +24,7 @@ WORDS = ["", "West", "East", "North", "#REF!", '="We"&"st"']
 CODES = ["c1", "c2", "c3", ""]
 NAMES = ["Region", "Qty", "Total", "Area", "Goal", "Code", "Name", "Note", "a", "select", 'x "y"', "Größe"]
 EXPECTED = {"NO_HISTORY", "REFERENCE_TRANSFORM_UNAVAILABLE", "VIEW_LIMIT", "DUPLICATE_COLUMN", "INVALID_SQL", "VIEW_EXISTS",
-            "SOURCE_BROKEN", "COLUMN_ID_REQUIRED", "INVALID_SCHEMA", "VIEW_NOT_FOUND"}
+            "SOURCE_BROKEN", "COLUMN_ID_REQUIRED", "INVALID_SCHEMA", "VIEW_NOT_FOUND", "TABLE_HEADER_CHANGE", "INVALID_ARGUMENT", "DUPLICATE_TABLE_COLUMN"}
 
 
 def flat(rows):
@@ -44,7 +44,12 @@ class RandomViewTests(SourceCase):
         self.rnd, self.plans, self.kinds, self.serial, self.done, self.last = random.Random(seed), {}, {}, 0, defaultdict(int), ''
         self.edit([["Code", "Region", "Qty", "Total"], *([self.rnd.choice(CODES), self.rnd.choice(WORDS), self.rnd.choice(NUMBERS),
                                                           self.rnd.choice(NUMBERS)] for _ in range(5))], 2, 2)
-        self.source(reference="Sheet1!B2:E7")
+        self.table = seed % 3 == 2  # Every third run follows an Excel-style table instead of a named range.
+        if self.table:
+            mutate(self.book, action="sheet_table_save", sheet="Sheet1", name="Grid", r1=2, c1=2, r2=7, c2=5)
+            mutate(self.book, action="source_save", name="Sales", sheet_table="Grid")
+        else:
+            self.source(reference="Sheet1!B2:E7")
         for column, kind in zip(self.definition()["columns"], ("code", "word", "number", "number")):
             self.kinds[column["id"]] = kind
         mutate(self.book, action="table_create", name="Goals", columns=[{"name": "Code"}, {"name": "Goal", "type": "integer"}])
@@ -235,6 +240,7 @@ class RandomViewTests(SourceCase):
             self.done[action] += 1
         except EngineError as error:
             self.assertIn(error.body["code"], EXPECTED, (action, str(error)))
+            self.done[f"refused with {error.body['code']}"] += 1
         return action
 
     def perform(self, action, rnd, source, columns, left, right, top, bottom, sheet):
@@ -243,6 +249,12 @@ class RandomViewTests(SourceCase):
             kind = self.kinds.get(key, "word")
             values = NUMBERS if kind == "number" else CODES if kind == "code" else WORDS
             self.submit(action="edit", sheet=sheet, cells=[dict(row=rnd.randint(top + 1, bottom), col=columns[key][1], source=rnd.choice(values), kind="auto")])
+        elif action in ("rename", "clear_header") and self.table:
+            with self.book.lock:
+                _, identity, grid = sheet_tables.tables(self.book.db)[0]
+            names = [dict(column) for column in grid["columns"]]
+            rnd.choice(names)["name"] = rnd.choice(NAMES)
+            self.submit(action="sheet_table_save", sheet=sheet, table_id=identity, name="Grid", columns=names)
         elif action == "rename":
             self.submit(action="edit", sheet=sheet, cells=[dict(row=top, col=rnd.choice(list(columns.values()))[1], source=rnd.choice(NAMES), kind="auto")])
         elif action == "clear_header":
@@ -298,7 +310,7 @@ class RandomViewTests(SourceCase):
         elif action == "outside":
             key = next(key for key, (_, col) in columns.items() if col == right)
             value = "3" if self.kinds.get(key) == "number" else "c1"
-            row = rnd.choice([bottom, bottom, top])
+            row = bottom if self.table else rnd.choice([bottom, bottom, top])
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("UPDATE cells SET source=?,kind='auto' WHERE sheet_id=? AND row=? AND col=?",
                            (rnd.choice(NAMES) if row == top else value, source["sheet_id"], row, right))

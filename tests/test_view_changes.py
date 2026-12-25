@@ -172,6 +172,16 @@ class EditTests(ViewRestCase):
                    review, "sheet_table_save", **wider)
         self.assertEqual(self.outside("SELECT * FROM Reached"), [("West", 7), ("West", 7)])
 
+    def test_renaming_a_column_of_a_sheet_table(self):
+        self.book.save_sheet_table("Grid", sheet="Sheet1", r1=1, c1=1, r2=4, c2=5)
+        self.book.save_source(source="Sales", sheet_table="Grid")
+        self.outside("SELECT * FROM ByRegion")
+        self.book.refresh()
+        grid = self.book.sheet_tables()["tables"][0]
+        columns = [dict(column, name="Area") if column["name"] == "Region" else column for column in grid["columns"]]
+        receipt = self.goes_through("sheet_table_save", table_id=grid["id"], name="Grid", columns=columns)
+        self.assertEqual(receipt["view_notice"], "Renamed Region to Area. 2 views updated.")
+
     def test_a_column_that_no_view_uses(self):
         self.goes_through("edit", cells=self.cells([["Remark"]], 1, 5))
         review = self.asks("edit", cells=self.cells([["Name"]], 1, 5))
@@ -309,6 +319,12 @@ class EditTests(ViewRestCase):
         self.assertTrue(fresh["stale"])
         self.assertNotEqual(fresh["digest"], review["digest"])
         self.assertEqual(len(fresh["views"]), 2)
+        for name in ("ByRegion", "Lines"):
+            self.book.save_view(view=name, sql="SELECT Code, Code AS Region, Total FROM Sales")
+        with self.assertRaises(APIError) as caught:  # The user's fixes must not get lost without a word.
+            self.book.apply("columns_delete", start=2, view_review=dict(digest=fresh["digest"], fixes=[dict(view=lines, action="remove_column")]))
+        self.assertEqual(caught.exception.body["code"], "STALE_REVIEW")
+        self.book.apply("columns_delete", start=2)
 
     def test_an_answer_works_in_a_service_that_did_not_ask(self):
         review = self.asks("columns_delete", start=2)

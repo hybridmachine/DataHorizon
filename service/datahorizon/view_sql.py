@@ -72,9 +72,12 @@ _USES = dict(shown="shows", calculated="calculates with", filtered="filters by",
              sorted="sorts by", used="uses")
 
 
+_LOWER = {ord(letter): letter.lower() for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
+
+
 def fold(name):
     """Return a name as SQLite compares it: only A to Z lose their case."""
-    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
+    return name.lower() if name.isascii() else name.translate(_LOWER)
 
 
 def quote(name):
@@ -1122,8 +1125,13 @@ def _label(analysis, binding):
 
 
 def expand(sql, catalog):
-    """Replace every ``*`` by the columns it stands for, so that a column added later cannot change the view."""
+    """Replace every ``*`` by the columns it stands for, so that a column added later cannot change the view.
+
+    Return the SQL and its analysis.
+    """
     analysis = analyse(sql, catalog)
+    if not analysis.stars:
+        return sql, analysis
     edits = []
     for core in analysis.scopes:
         stars = [(result, found) for owner, result, found in analysis.stars if owner is core]
@@ -1146,17 +1154,17 @@ def expand(sql, catalog):
                 fields.append(field if name == column.name else f"{field} AS {quote(name)}")
             tokens = analysis.tokens
             edits.append((tokens[result.first].start, tokens[result.last].end, ", ".join(fields)))
-    return _apply(sql, edits)
+    sql = _apply(sql, edits)
+    return sql, analyse(sql, catalog)
 
 
-def rename(sql, catalog, columns, names):
+def rename(analysis, columns, names):
     """Return the SQL after columns, tables, sources or views got new names, with the same result.
 
-    ``catalog`` describes the old names. ``columns`` maps the ID of a table, source or view to the new name of each renamed
+    ``analysis`` knows the old names. ``columns`` maps the ID of a table, source or view to the new name of each renamed
     column by its ID, and ``names`` maps IDs to new names. Result columns keep their names, so everything that reads the view keeps
     working. The caller compares the compiled programs: this is not a proof.
     """
-    analysis = analyse(sql, catalog)
     tokens, edits, touched = analysis.tokens, {}, set()
 
     def new_name(binding, column):
@@ -1230,15 +1238,14 @@ def rename(sql, catalog, columns, names):
                     edits[last[0]] = last[0], end, last[2] + alias
                 else:
                     edits[end] = end, end, alias
-    return _apply(sql, edits.values())
+    return _apply(analysis.sql, edits.values())
 
 
-def remove_columns(sql, catalog, gone):
+def remove_columns(analysis, gone):
     """Return the SQL without the result columns that only show these columns, or None when they are used in another way.
 
     ``gone`` maps the ID of a table, source or view to the IDs of its removed columns.
     """
-    analysis = analyse(sql, catalog)
     if len(analysis.query.cores) != 1 or analysis.ordinals:
         return None
     core, tokens = analysis.query.cores[0], analysis.tokens
@@ -1270,7 +1277,7 @@ def remove_columns(sql, catalog, gone):
     last = max(index for index in range(len(core.results)) if index not in removed)
     if last + 1 < len(core.results):
         edits.append((ends[last], ends[-1], ""))
-    return _apply(sql, edits)
+    return _apply(analysis.sql, edits)
 
 
 def full_join(sql, identity):

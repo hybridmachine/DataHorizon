@@ -139,14 +139,15 @@ def stored(db,kind,identity):
     return None if row is None else json.loads(row[0])
 
 
-def store(book,kind,item):
+def store(book,kind,item,*,last=True):
+    """Write one object. Of several in a row, only the last needs to check the whole catalog."""
     ensure(book)
     payload=encoded(item)
     from .live_sources import store_limit
     limit=store_limit(kind,book.db.execute('SELECT format_version FROM dh_meta').fetchone()[0])
     require(len(payload.encode())<=limit,'LIMIT',f'Relational object exceeds {limit//1024} KiB')
     book.db.execute('INSERT INTO dh_relational VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload',(kind,item['id'],payload))
-    objects(book.db)
+    if last:objects(book.db)
 
 
 def validate_schema(db,signature,base_schema):

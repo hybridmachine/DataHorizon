@@ -601,8 +601,9 @@ The v4 catalog's `query` kind stores ID/name, original SQL, typed parameter
 declarations, explicit defaults, stable table/column dependencies and ordinal
 result labels. Names may contain spaces. The catalog retains its 256-KiB object /
 8-MiB aggregate bounds and a 64-query cap; catalog/info responses contain query
-summaries, with definitions read separately. A saved view is a named read-only
-result definition, not native SQLite VIEW DDL or a materialized table.
+summaries, with definitions read separately. A saved query is a named read-only
+result definition, not native SQLite VIEW DDL or a materialized table. A
+[saved view](#typed-cell-values-format-v18) of format v18 is a SQLite view.
 
 Definition review/open validation prepares authorized SQL with zero output rows;
 outer LIMIT replacement preserves duplicate labels. No data rows or Python code
@@ -809,7 +810,8 @@ transaction after names and table references have been rewritten.
 ## Typed cell values (format v18)
 
 Format 18 prepares a workbook for [live views over sheet data](live-views-design.md).
-Creating the first source upgrades a workbook to it. New files still start at v9.
+Creating the first source or the first saved view upgrades a workbook to it, also when
+the view reads only structured tables. New files still start at v9.
 
 - `cells` gains `value`, a stored generated column with the number or boolean of
   a literal cell. It is `NULL` for text, dates, times, formulas, errors and
@@ -825,9 +827,24 @@ Creating the first source upgrades a workbook to it. New files still start at v9
   gets another range. `header_lost` is `true`
   after the row with the column names was deleted. A source that lost its range
   has no sheet and keeps its last known columns.
-- Each source has one SQLite view of the same name. `live_sources.view_sql`
-  generates its text, which is part of the schema check. A changed or missing
-  view makes the file fail to open with `SCHEMA_CHANGED`.
+- `dh_relational` also gains the kind `view` for saved views, at most 1 MiB per
+  object. `sql` holds the query with every `*` replaced, at most 256 KiB.
+  `columns` holds the name of each result column, and whether it can be marked as
+  JSON (`json`) or depends on a total of decimal numbers (`decimal_total`).
+  `dependencies` lists each table, source and view that the SQL reads directly:
+  its ID (`relation`), the IDs of the columns used, and how many `times` it is
+  read. The ID of a view's column is its name in lower case. `problem` says why
+  the view needs attention, or is `null`.
+- Each source and each saved view has one SQLite view of the same name.
+  `saved_views.ddl` generates its text. A saved view names its result columns in
+  `CREATE VIEW name(columns)`, so they do not depend on the reader. A view with a
+  problem always fails with it.
+- A view in the file that belongs to no definition makes the file fail to open with
+  `SCHEMA_CHANGED`. A known view that is missing or has other text does not. It
+  needs attention until the user restores it or its definition changes.
+
+At most 64 views and 64 sources are stored. Views cannot read themselves. Builds
+from before saved views reject a file that contains one with `INVALID_FORMAT`.
 
 Every managed commit updates definitions, views and state in the same
 transaction. Results that calculation stores later change the state without a

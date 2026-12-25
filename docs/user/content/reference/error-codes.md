@@ -59,7 +59,7 @@ Any error from a submitted write, including validation failures such as `STALE_S
 | `STALE_STATE` | 409 | rolled_back (writes); rejected (jobs) | The workbook changed after the state your request was based on (`expected_state`), for example because another client wrote to it. | Read the workbook again and resubmit. |
 | `OUTCOME_UNKNOWN` | 404, 409, or 500 | unknown | No receipt exists for the `operation_id`, or the commit or rollback could not be confirmed. | Do not assume a rollback. Inspect the data before retrying with a new `operation_id`. |
 | `OPERATION_ID_REUSED` | 409 | rejected | The `operation_id` was already used for a different request. | Generate a new UUID for each new write. |
-| `LARGE_STRUCTURE_CONFIRMATION_REQUIRED` | 409 | rejected | A row, column, or sheet change is large enough to run in the background, and it clears Undo and Redo. | Resubmit with `confirm_large_structure` (CLI `--confirm-large-structure`) if that is acceptable. |
+| `LARGE_STRUCTURE_CONFIRMATION_REQUIRED` | 409 | rejected | A row, column, or sheet change is large enough to run in the background, or an edit of a source is too large for Undo. Either clears Undo and Redo. | Resubmit with `confirm_large_structure` (CLI `--confirm-large-structure`) if that is acceptable. |
 | `MERGE_DISCARD_REQUIRED` | 409 | rolled_back | Merging would discard data in cells other than the top-left cell. `samples` lists them. | Move the data, or resubmit with `confirm_discard` (CLI `--confirm-discard`). |
 | `LAST_VISIBLE_SHEET` | 400 | rolled_back | The change would hide or delete the last visible sheet. | Keep at least one sheet visible. |
 | `NO_HISTORY` | 400 | rolled_back | There is nothing to undo or redo. | — |
@@ -103,6 +103,12 @@ Errors from `ctx` calls inside a macro or rule don't reach the caller under thei
 | `QUERY_FAILED` | 409 | rejected | SQLite reported an error while running the query, for example a missing table or column. The CLI reports it inside `"status": "failed"` with exit code `0`. | Correct the query. |
 | `QUERY_VALUE` | 409 | rejected | A result contains a BLOB or a non-finite number. | Convert the value in SQL, for example with `hex()`. |
 | `QUERY_LIMIT` | 409 | rejected | The result exceeds the row, value, or size limit. | Narrow the query. |
+| `SOURCE_BROKEN`, `VIEW_BROKEN` | 409 | rejected | A sheet source or saved view needs attention. The message says why. | Repair it as described in [Views That Need Attention](@root/guide/relational/sql-queries-and-views.html#views-that-need-attention). |
+| `VIEW_NOT_PORTABLE` | 409 | rejected | The SQL of a view uses something that SQLite 3.31 doesn't have or reads differently. `item` and `position` say what and where. | Use the replacement in the message, or a saved query. |
+| `VIEW_REVIEW_REQUIRED` | 409 | rejected | The edit would break saved views, or a new column name doesn't fit in a source. Nothing changed, and there is no receipt. `review` lists the views, their problems and the fixes. | Submit the same edit with `view_review`. See [When You Change the Data](@root/guide/relational/sql-queries-and-views.html#when-you-change-the-data). |
+| `STALE_REVIEW` | 409 | rejected or rolled_back | The review you answered no longer matches. | Submit the edit again without `view_review`, and answer the new review if there is one. |
+| `VIEW_LIMIT` | 409 | rejected | A view exceeds a limit on SQL size, columns, nesting, or tables read. | Select fewer columns or read fewer views. |
+| `VIEW_CYCLE` | 409 | rejected | A view would read itself. | Read the tables or sources instead. |
 | `EXPORT_LIMIT` | 409 | rejected | A table or query export exceeds 10,000 values. | Narrow the export. |
 
 ## Import

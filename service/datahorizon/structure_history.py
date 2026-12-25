@@ -89,11 +89,6 @@ def _others():
     return _NON_CELL_CHANGE_KEYS
 
 
-def is_structural(entry):
-    """Whether a history entry came from an edit that these rows describe."""
-    return any(key[0] == "row" for key in entry)
-
-
 def restore_sheets(book, rows, removed=False):
     """Put back sheets before their cells, or, with ``removed``, delete added sheets after them."""
     _restore(book, [entry for entry in rows if entry[0][1] == "sheets" and (entry[2] is None) == removed])

@@ -4029,7 +4029,7 @@ class Workbook(CellReader):
                 structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete","source_save","source_delete",*saved_views.ACTIONS)
                 # Undo of an edit that moved a source puts back more than cells, so it counts as a structural edit itself.
                 history = (self.undo if kind == "undo" else self.redo)[-1:] if kind in ("undo","redo") else ()
-                restoring = bool(history) and structure_history.is_structural(history[0][1])
+                restoring = bool(history) and history[0][3]
                 structural = structural or restoring
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
@@ -4044,7 +4044,7 @@ class Workbook(CellReader):
                     large_structure_progress("planning")
                     structure_plan = large_structure.plan(self, request)
                     self.check_operation()
-                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if (sheet_structural or table_structural or restoring) else None
+                before_catalog=self.structure_hook(operation,request,'before',None,event_arguments) if (sheet_structural or table_structural) else None
                 # Cells edited so far (by a before-structure handler) are not structural content when moved.
                 self.structure_touched=set(self.changes)
                 reference_report = {}
@@ -4405,7 +4405,7 @@ class Workbook(CellReader):
                     structure_history.restore_sheets(self, rows)
                     att_touched_sheets=set()
                     name_rewrites = []
-                    check_tables = False
+                    check_tables = check_catalog = False
                     for key, (before, after) in (reversed(entries) if kind=='undo' else entries):
                         wanted, current = (before, after) if kind == "undo" else (after, before)
                         if key[0]=='table':
@@ -4454,7 +4454,8 @@ class Workbook(CellReader):
                                 continue
                             if rkind in ("source", "view"):
                                 from .live_sources import store as store_definition
-                                store_definition(self, wanted, rkind, ident)
+                                store_definition(self, wanted, rkind, ident, last=False)
+                                check_catalog = True
                                 continue
                             if wanted is None:
                                 self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
@@ -4471,6 +4472,8 @@ class Workbook(CellReader):
                             require(self.raw(*key) == current, "HISTORY_CONFLICT", "Undo target changed", 409)
                             if restoring:self.structural_put(key, wanted)
                             else:self.put(*key, wanted, maintain_arrays=True)
+                    if check_catalog:
+                        relational.objects(self.db)
                     if restoring:
                         structure_history.restore_rows(self, rows)
                         structure_history.restore_sheets(self, rows, removed=True)
@@ -4526,6 +4529,7 @@ class Workbook(CellReader):
                     self.check_operation()
                     self.structure_before_image = structural_edit.before_image
                 try:
+                    # Undo and Redo raise only the event after the change: an edit made before it could be in their way.
                     if sheet_structural or table_structural or restoring:self.structure_hook(operation,request,'after',before_catalog,event_arguments)
                 finally:
                     self.structure_before_image = None
@@ -4843,12 +4847,13 @@ class Workbook(CellReader):
                         logging.getLogger(__name__).exception("Could not close import stage for %s", operation)
 
     def history_entry(self, kind, request, recording, structural, report):
-        """Return the ``(label, changes, cost)`` that Undo or Redo of this operation needs, or None without one."""
+        """Return the ``(label, changes, cost, structural)`` that Undo or Redo of this operation needs, or None without one."""
+        whole = recording is not None
         if kind == "undo":
-            label = self.undo[-1][0]
+            label, _, _, whole = self.undo[-1]
             changes = {key: [pair[1], pair[0]] for key, pair in reversed(list(self.changes.items()))}
         elif kind == "redo":
-            label, changes = self.redo[-1][0], self.changes
+            (label, _, _, whole), changes = self.redo[-1], self.changes
         elif structural and recording is None:
             return None
         else:
@@ -4860,7 +4865,7 @@ class Workbook(CellReader):
             if kind == "sql_execute" and (net_rows := (report.get("sql_summary") or {}).get("net_rows", 0)):
                 sql_default_label = f"SQL change ({net_rows} row{'' if net_rows == 1 else 's'})"
             label = request.get("label", sql_default_label if kind == "sql_execute" else {'table_insert':'Insert records','table_update':'Edit records','table_delete':'Delete records','chart_create':'Create chart','chart_update':'Edit chart','chart_delete':'Delete chart','merge_cells':'Merge cells','unmerge_cells':'Unmerge cells','sheet_properties_set':'Update sheet properties','sheet_styles_set':'Format rows or columns','metadata_set':'Update view settings','metadata_delete':'Reset view settings',**structure_history.LABELS,**attachments.UNDO_LABELS,**validations.UNDO_LABELS}.get(kind,kind.title()))
-        return label, changes, self.history_cost(label, changes)
+        return label, changes, self.history_cost(label, changes), whole
 
     @staticmethod
     def history_cost(label,changes):
