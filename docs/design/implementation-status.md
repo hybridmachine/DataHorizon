@@ -4,6 +4,35 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 25, 2026 view grid, charts and export of views
+
+Stage 3 of [live views over sheet data](live-views-design.md) is implemented.
+
+- **The tab of a view.** A view opens as a read-only grid beside the sheets. Rows load as they come into sight.
+  It can be sorted, copied, exported and charted, and shows how many cells with errors were left empty.
+- **Out of date.** The service gives each table and source a new mark when an edit can have changed its values,
+  also through a formula. The tab says when its rows are no longer current, names what changed, and has
+  **Refresh**. Edits that cannot reach the view do not cause the note.
+- **The sheet behind the tab** is safe: its menus, bars, fields and shortcuts are off, and the window sends no
+  operation on cells, also no Undo.
+- **Charts** can read a column of a view. They follow a column that only got another name. A chart whose view or
+  column is gone says so, and the dialogs name such charts before an edit. A converted saved query passes its charts on to the view.
+- **Export.** The rows of a view can be saved as CSV, XLSX and ODS from the tab, REST, the SDK and the CLI, within the
+  limits of every relational export. The export of a workbook names the views and charts that it leaves out.
+- **Ways to a view.** **Data > New view**, **Data > Query this range**, the context menus of cells and of sheet tabs, the workbook
+  dock and the command palette.
+
+**Limits.** An export has at most 10,000 values. A view with more than 100,000 rows cannot be shown. Sorting reads the
+view again. Open tabs are not remembered when the workbook closes. New view opens the SQL editor. The wizard is stage 4.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. New service tests cover pages, sorting, the note,
+charts and exports. The random test of views now also keeps rows that it read earlier: without a note they must be what the
+view returns after the next step, in the same order. It compares the values of charts in the same way. The desktop
+suite has 14 more tests against a real service. One sends every shortcut of the window and the keys that edit a sheet to an open
+view, and checks that the workbook stays the same. Others close the tab during a slow read, hold an answer back until newer
+rows are there, restart the service, and use the keyboard alone. The tab and its dialogs were looked at in a light and a dark
+theme and in a narrow window. macOS was not tested. The full suites run in CI.
+
 ## December 25, 2026 saved views and shape changes in the desktop
 
 The desktop part of stage 2 of [live views over sheet data](live-views-design.md) is
@@ -32,7 +61,7 @@ implemented, which completes the stage.
 
 Every command can be reached with the keyboard, and every state is said in words.
 
-**Limits.** Views open in the SQL editor. The view grid and the wizard are stages 3 and 4. The desktop
+**Limits.** The view grid and the wizard are stages 3 and 4. The desktop
 has no command that renames a column of an Excel table. Typing over its header cell changes only the
 cell. If an edit moves columns and also gives one a new name, the views that use the old name need new
 SQL: there is no fix that says "this column was renamed". Views that another program broke are saved

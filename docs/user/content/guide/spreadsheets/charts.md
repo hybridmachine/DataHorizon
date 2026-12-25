@@ -1,4 +1,4 @@
-DataHorizon charts are workbook objects drawn as SVG by the DataHorizon service. A chart can plot **sheet cell ranges**, **structured table columns**, or **saved query columns**, and charts based on sheet ranges are kept when you save to Excel (`.xlsx`) or OpenDocument (`.ods`).
+DataHorizon charts are workbook objects drawn as SVG by the DataHorizon service. A chart can plot **sheet cell ranges**, **structured table columns**, **saved query columns**, or **columns of a saved view**, and charts based on sheet ranges are kept when you save to Excel (`.xlsx`) or OpenDocument (`.ods`).
 
 ## Insert a Chart, Then Adjust It
 
@@ -12,6 +12,15 @@ DataHorizon charts are workbook objects drawn as SVG by the DataHorizon service.
 
 > [!TIP]
 > Creating, moving, resizing, editing, reordering, or deleting a chart is one step that you can undo with <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd>.
+
+## Charts of a View
+
+A [saved view](@root/guide/relational/sql-queries-and-views.html#saved-views) can join and group data from sheets and tables. To chart one:
+
+1. Open the view from the **Workbook** dock and choose **Create chart…** in its tab.
+2. Choose the type and the sheet for the chart, and choose **Create chart**.
+
+DataHorizon uses the columns with numbers as series and the first other column as categories. You can choose other columns in the **Chart** panel. The chart always shows the present rows, in the order of the view. Sorting its tab doesn't change the chart.
 
 ## Chart Types & Groupings
 
@@ -52,13 +61,18 @@ Categories, series values, and scatter X values can each come from:
 1. **Range:** Type an A1 range (for example `Supplies!B2:B4`) or click **Pick** and drag across cells on any sheet. Press <kbd>Enter</kbd> to apply the pick or <kbd>Esc</kbd> to cancel it.
 2. **Table column:** A column of a structured table, read in stored row order.
 3. **Query column:** A result column of a saved query whose parameters all have saved defaults. The query runs once each time the chart's data is resolved or drawn.
+4. **View column:** A column of a saved view. The view is read once each time the chart's data is resolved or drawn.
 
 > [!IMPORTANT]
-> **Keep categories and values aligned:** Take a chart's categories and values from the **same** range orientation, the **same** table, or the **same** saved query. Values from different source kinds are matched by row position only.
+> **Keep categories and values aligned:** Take a chart's categories and values from the **same** range orientation, the **same** table, the **same** saved query, or the **same** view. Values from different source kinds are matched by row position only.
 
 ### Broken Sources
 
-If a table, column, saved query, or sheet that a chart uses is deleted, the chart does not switch to a different object. The source is marked **broken** (`SOURCE_BROKEN`), the chart shows the reason in place of the plot, and the Chart panel lets you fix all broken fields in one update.
+If a table, column, saved query, view, or sheet that a chart uses is deleted, the chart does not switch to a different object. The source is marked **broken** (`SOURCE_BROKEN`), the chart shows the reason in place of the plot, and the Chart panel lets you fix all broken fields in one update.
+
+A chart follows a view and its columns when they only get another name. If you change what a column of the view calculates and also its name, the chart doesn't guess. It shows that the column is gone. The dialog that saves the view names such charts before you save. When the view has a column with that name again, for example after Undo, the chart works again.
+
+If the view needs attention, the chart shows the reason.
 
 ## Charts from the Python SDK & CLI
 
@@ -105,4 +119,4 @@ On Windows, see [Build & Launch](@root/quick-start/installation.html) for runnin
 - **Import:** Supported chart types in XLSX and ODS files become DataHorizon charts. A chart can have up to 64 series, and a pie chart up to 1,000 slices. Styling that DataHorizon does not keep (custom colors, data labels, gridlines) is listed in the Conversion Report.
 - **Chart limit:** A workbook holds at most **64 charts** in total. This limit applies to the whole workbook, including charts you already have when you import a file.
 - **Export:** Charts based on sheet ranges are written as Excel and ODS charts with their type, grouping, title, axes, legend, position, size, and stacking order.
-- **Table and query charts:** XLSX and ODS charts must read sheet cell ranges, so charts based on structured tables or saved queries are left out of the exported file. Each one is listed in the Conversion Report as `chart.skipped` (`table_source` or `query_source`); the rest of the export continues.
+- **Table, query and view charts:** XLSX and ODS charts must read sheet cell ranges, so charts based on structured tables, saved queries or views are left out of the exported file. Each one is listed in the Conversion Report as `chart.skipped` (`table_source`, `query_source` or `view_source`); the rest of the export continues.

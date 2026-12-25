@@ -433,6 +433,7 @@ owner's table and query ruling:
 | --- | --- |
 | `table_source` | A source is a table column |
 | `query_source` | A source is a saved-query column |
+| `view_source` | A source is a column of a saved view ([live views](live-views-design.md), stage 3) |
 | `broken_source` | A source is broken |
 | `source` | A range source the format cannot express as one reference, or one on a sheet that is not in the export; in a selection export, an anchor or a source outside the selection |
 | `unsupported` | A stored specification this service cannot read: an unsupported specification version or an invalid specification inside a valid stored record; the export does not fail. A stored chart record that is itself malformed (not JSON, not an object, or a bad envelope) is refused when the workbook is opened or refreshed, before any export runs, as it was before chart export |

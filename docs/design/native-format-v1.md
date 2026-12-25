@@ -189,6 +189,8 @@ name source; a `table` or `query` name source is `INVALID_SPEC`. The managed
 service breaks these sources, and never repoints them: dropping a table breaks
 every source on it, a table schema change that removes a column breaks the
 sources on that column, and deleting a saved query breaks every source on it.
+A source `{"kind": "view", "view_id": text, "column": text}` names a column of a saved view (format v18). Deleting
+the view, or the column, does not change the stored source. Such a source is broken while the view or the column is missing.
 A new table or saved query of the same name does not repair a broken source.
 Renaming a table, a column or a saved query, retyping a column and saving a
 saved query again change no stored source. A saved query saved again without

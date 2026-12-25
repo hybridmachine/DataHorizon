@@ -69,13 +69,14 @@ The menu bar and the Command Palette stay available in every density.
 
 The **Workbook** dock on the left is the workbook navigator. It lists every object in the open workbook. Show or hide it with **View → Workbook** or the **Workbook** button on the **View** tab.
 
-- **Header buttons:** **Add sheet**, **New saved query**, and a button that collapses the dock.
+- **Header buttons:** **Add sheet**, **New saved query**, **New view**, and a button that collapses the dock.
 - **Sheets (n):** click a sheet to open it. Hidden sheets are listed with `(hidden)` after the name.
 - **SQLite Tables (n):** structured tables. Expand a table to see its columns.
 - **Saved Queries (n):** saved query definitions. Opening one shows its SQL without running it.
+- **Views (n):** [saved views](@root/guide/relational/sql-queries-and-views.html#saved-views), once the workbook has one. Opening one shows its rows in a tab beside the sheets.
 - **Python Modules (n):** workbook Python modules, each marked **Approved** or **Unapproved**. Expand a module to see its event rules and macros.
 
-Right-click an item for **Open**, **Add sheet**, and **New saved query**. To rename, duplicate, move, or delete a sheet, use the **Sheet** menu. To change a sheet's tab color or hide and unhide sheets, right-click its tab at the bottom of the grid (**Tab color…**, **Clear tab color**, **Hide sheet**, **Unhide sheet…**). See [Sheets, Rows & Columns](../guide/spreadsheets/sheets-and-structure.html).
+Right-click an item for **Open**, **Add sheet**, **New saved query**, and **New view…**. To rename, duplicate, move, or delete a sheet, use the **Sheet** menu. To change a sheet's tab color or hide and unhide sheets, right-click its tab at the bottom of the grid (**Tab color…**, **Clear tab color**, **Hide sheet**, **Unhide sheet…**). See [Sheets, Rows & Columns](../guide/spreadsheets/sheets-and-structure.html).
 
 ## 4. Formula Bar and Function Helper
 
@@ -90,7 +91,7 @@ The formula bar sits directly above the grid:
 
 ## 5. Command Palette and Banners
 
-Press <kbd>⌘K</kbd> (macOS) or <kbd>Ctrl+K</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
+Press <kbd>⌘K</kbd> (macOS) or <kbd>Ctrl+K</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, views, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
 
 ![Command Palette and an active list filter banner](@root/assets/img/command-palette-filter.png)
 
