@@ -56,7 +56,7 @@ Choose **Data → Name manager…** (also on the **Insert**, **Formulas**, and *
 - **Formula and `LAMBDA` names** store constants (`=0.0825`), formulas with relative references, or functions such as `DOUBLE` defined as `=LAMBDA(x, x*2)` and called as `=DOUBLE(B2)`.
 - **Comments and hidden names:** Each name can have a comment and can be hidden. Names are kept in XLSX and ODS files.
 
-Saving or deleting a name clears Undo and Redo.
+Saving or deleting a name clears Undo and Redo, unless a [SQL source](../relational/sql-queries-and-views.html#querying-sheet-data) reads the name. Then you can undo it.
 
 When you **Cut** and **Paste** a whole named range on its sheet, the name
 follows it. Undo restores the cells and the name together. A formula name

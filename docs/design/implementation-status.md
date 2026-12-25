@@ -4,11 +4,50 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 25, 2026 saved views and shape changes in the desktop
+
+The desktop part of stage 2 of [live views over sheet data](live-views-design.md) is
+implemented, which completes the stage.
+
+- **The prompt.** An edit that a saved view cannot follow opens a dialog with each view, its
+  problem and its fixes. Every choice is checked at once. Saving stores the edit and the fixes
+  together, and one Undo takes both back, except for structured tables, whose changes still clear
+  Undo. Cancel leaves the data and the views unchanged, and the
+  cell shows its stored input again. This covers typing, paste, fill, clear, cut, Undo and Redo, edits
+  of rows, columns, sheets, names, Excel tables, structured tables, sources and views, and large
+  edits that run in the background.
+- **The notice.** Views that follow a renamed column are named in a notice that opens them.
+- **Undo.** Any edit that is too large for the Undo history asks before it clears Undo. The
+  questions before structural edits say whether the edit can be undone.
+- **Views in the SQL editor.** A query can be saved as a view, with its columns, warnings and stored
+  SQL shown first. A saved query can become a view. Views can be opened, changed, renamed, deleted
+  and restored. The schema list and the workbook dock show them, which views use a name, and what
+  needs attention.
+- **Sources.** A source can be given another range from the Data menu or the schema list.
+
+Every command can be reached with the keyboard, and every state is said in words.
+
+**Limits.** Views open in the SQL editor. The view grid and the wizard are stages 3 and 4. The desktop
+has no command that renames a column of an Excel table. Typing over its header cell changes only the
+cell. An operation job that would break a view stops with the message instead of opening the prompt.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. A new suite of 24 tests drives the
+window against a real service. It makes the edits of section 5.2 of the design, with Cancel, Save and one
+Undo. It also covers dependent views, an outdated review, a workbook that changed meanwhile, a service that
+stops, and the keyboard alone. Its test of a full history uses a service with a smaller limit, because
+an ordinary edit cannot reach 16 MiB.
+All 24 desktop suites ran while other programs kept the processors busy, which made them five to ten
+times slower. 21 passed. In the other three, one or two tests per run exceeded a time limit, different
+ones in each run, and the second part of the chart suite reached its limit of 10 minutes twice. All of
+these tests pass alone. One of them, which jumps to the edge of data, fails now and then, also before
+this change. The same 13 chart tests, twice, took 219 s, and 248 s with the version before. On Windows the largest suite now runs in six parts.
+The new dialogs were looked at in a light and a dark theme, with long names and with 14 affected views.
+macOS was not tested.
+
 ## December 25, 2026 saved views and shape changes, service part
 
 The service part of stage 2 of [live views over sheet data](live-views-design.md) is
-implemented, with REST, the SDK, the CLI and the user guide. The desktop does not
-show it yet.
+implemented, with REST, the SDK, the CLI and the user guide.
 
 A query over sources, structured tables and other views can be saved as a real
 SQLite view, also from a saved query. It accepts only SQL that SQLite 3.31 runs. Every
@@ -26,8 +65,7 @@ second connection reads every view. The expected rows come from the grid. A
 longer run of 4,800 steps found no difference. Another test compares the results of views in SQLite 3.31.1 and
 3.50.4.
 
-**Limits.** The prompt, managing views and choosing a new range in the desktop are the
-next part. Saved queries, charts, SQL changes and Python's `ctx.sql` cannot read a view.
+**Limits.** Saved queries, charts, SQL changes and Python's `ctx.sql` cannot read a view.
 The [design](live-views-design.md#9-delivery-stages) lists the differences from the plan,
 the [interface for clients](live-views-design.md#56-interface-for-clients) and the
 [measurements](live-views-design.md#8-measurements).

@@ -2,10 +2,10 @@
 
 Draft 1.0, December 24, 2026. Stage 1 is implemented: sheet ranges and sheet
 tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
-SQLite programs. The service part of stage 2 is implemented: saved views, the
-check of shape changes, and Undo for structural edits. Its desktop part, with the
-prompt in section 5.3, is not. [Section 9](#9-delivery-stages) lists what differs
-from the design. Stages 3 and 4 are not started.
+SQLite programs. Stage 2 is implemented: saved views, the check of shape changes,
+the prompt in section 5.3, and Undo for structural edits.
+[Section 9](#9-delivery-stages) lists what differs from the design. Stages 3 and 4
+are not started.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -1007,11 +1007,22 @@ Each stage is useful on its own.
 - A query on formulas past the 140,000-formula limit can use 16,384 more results
   from memory. Beyond that it fails with `QUERY_LIMIT`.
 
-**Stage 2 as built.** The service part is done. These points add to the sections
-above or differ from them:
+**Stage 2 as built.** These points add to the sections above or differ from them:
 
-- *Desktop.* The prompt, managing views, "needs attention" and choosing a new range
-  need the desktop part. Section 5.6 describes the interface.
+- *One place in the desktop.* Every edit leaves the main window through one function, and
+  large edits report through another. Both show the prompt, the notice and the question about
+  Undo. No command has its own handling. Operation jobs, which run a prepared plan in
+  batches, are the exception: a batch that needs an answer stops the job with the message.
+- *The prompt.* It has a status for each view and checks every choice at once. A chosen fix can
+  be undone before saving. "Delete view" is offered when anything that the view reads goes
+  away. Views that follow without a question are named below the list. "Edit view" opens a SQL
+  editor that lists the columns after the change.
+- *Cancel after typing.* The cell shows the stored input again. Other refused edits still bring
+  the typed text back for correction.
+- *A workbook that changed meanwhile.* Nothing is saved, and the user makes the edit again. The
+  fixes are filled in and checked again, because the same edit can now mean other cells.
+- *Where a name is used.* The schema list, the workbook dock, the Name manager and the options of
+  an Excel table show it.
 - *Column names in the file.* A view is stored as `CREATE VIEW name(columns) AS ...`, so
   its column names do not depend on the reader.
 - *Star.* `SELECT *` over a source includes `_row` and `_errors`. When a star repeats a

@@ -85,13 +85,15 @@ Use **Edit → Undo** (<kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd>) and **Edit → Redo*
 
 **Undoable steps** include cell edits, paste, fill, clear, Replace all, cell formatting (including whole-row and whole-column styles), merges, sheet tab colors and hiding, charts, Excel sheet tables and AutoFilter, structured table record edits, and the data edits made by an approved atomic Python macro (one step per macro run).
 
-**Every structural change clears Undo and Redo**, whatever its size:
+**Structural changes clear Undo and Redo**, whatever their size:
 
 - inserting or deleting rows or columns;
 - adding, renaming, moving, duplicating, or deleting a sheet, and importing a whole workbook;
 - saving or deleting a Workbook Name;
 - creating, changing, or dropping structured tables, indexes, and relationships, repairing orphans, and saving, renaming, or deleting saved queries;
 - saving or deleting a Python module or event binding.
+
+The exception is a sheet or name that a [SQL source](../relational/sql-queries-and-views.html#querying-sheet-data) reads. There you can undo changes of rows, columns, the sheet name, the sheet itself, and the name.
 
 How history is kept:
 
