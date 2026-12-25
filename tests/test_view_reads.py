@@ -2,6 +2,7 @@
 """Rows read from a view: paging, sorting, export, and the note that they are out of date."""
 
 from contextlib import closing
+from datetime import datetime
 import sqlite3
 import time
 import unittest
@@ -50,6 +51,17 @@ class ReadCase(ViewCase):
             call(*args, **options)
         self.assertEqual(caught.exception.body["code"], code, str(caught.exception))
         return str(caught.exception)
+
+    def idle(self):
+        """Wait until calculation has nothing left to do."""
+        def finished():
+            with self.book.lock:
+                return self.book.worker.is_idle_for((self.book.state(), self.book.version))
+        self.assertTrue(self.book.worker.wait_until(finished, time.monotonic() + 30))
+
+    def open_idle(self, view):
+        self.idle()
+        return self.open(view)
 
     def ready(self):
         """Data without formulas, so that only an edit of its own cells can reach the views."""
@@ -142,16 +154,159 @@ class ReadTests(ReadCase):
         self.assertEqual(self.old(totals), "Sales changed")
         self.assertEqual(self.rows(self.open("Totals"))[0], ("c1", 15))
 
-    def test_an_array_that_can_grow_into_the_source_counts(self):
+    def test_an_array_that_grows_into_the_source_counts(self):
         self.edit([["Code", "Qty"], ["c1", "1"], ["c2", ""]], 1, 3)
         self.edit([["1"], ["=SEQUENCE(1,A1)"]], 1, 1)
         self.source(reference="Sheet1!C1:D3")
         self.view("Lines", "SELECT Code, Qty FROM Sales")
-        self.settled()
-        lines = self.open("Lines")
-        self.settled()
-        self.edit([["2"]], 1, 1)  # Still outside the source, but nobody can tell from the edit.
+        lines = self.open_idle("Lines")
+        self.edit([["2"]], 1, 1)  # Still outside the source
+        self.assertIn(self.old(lines), (None, view_reads.UNKNOWN))
+        self.idle()
+        self.assertIsNone(self.old(lines))
+        self.edit([[""]], 2, 3)
+        lines = self.open_idle("Lines")
+        self.edit([["3"]], 1, 1)
         self.assertIsNotNone(self.old(lines))
+        self.idle()
+        self.assertEqual(self.old(lines), "Sales changed")
+        self.assertEqual(self.rows(self.open("Lines"))[0], (3, 1))
+
+    def grows(self, edit, *cells, reader="=Data!E5", calculate=None):
+        """Check that rows with a formula that reads the place of an array get a note when the array fills it."""
+        mutate(self.book, action="sheet_add", name="Data")
+        for row, col, text in ((1, 1, "1"), *cells):
+            self.edit([[text]], row, col, "Data")
+        self.edit([["Code", "Value"], ["c1", reader]])
+        self.source(reference="Sheet1!A1:B2")
+        self.view("Lines", "SELECT Value FROM Sales")
+        lines = self.open_idle("Lines")
+        self.assertEqual(self.reason(), None)  # The result is in the file, so nothing but the array can change it.
+        before = self.rows(lines)
+        edit()
+        self.assertIsNotNone(self.old(lines))
+        early = self.open("Lines")  # A read waits until the arrays have their size.
+        self.idle()
+        self.assertEqual(self.old(lines), "Sales changed")
+        self.assertIsNone(self.old(early))
+        self.fails("STALE_RESULT", export_query, self.jobs, lines, "csv", {})
+        self.assertNotEqual(self.rows(early), before)
+        self.assertEqual(self.rows(self.open("Lines")), self.rows(early))
+        return self.rows(early)[0][0]
+
+    def size(self, text="9"):
+        self.edit([[text]], 1, 1, "Data")
+
+    def test_an_array_that_fills_a_cell_that_a_formula_reads_counts(self):
+        self.assertEqual(self.grows(self.size, (1, 5, "=SEQUENCE(A1)")), 5)
+
+    def test_an_array_that_fills_a_part_of_a_range_counts(self):
+        self.assertEqual(self.grows(self.size, (1, 5, "=IF(A1>1,SEQUENCE(9),0)"), reader="=SUM(Data!E3:E30)"), 42)
+
+    def test_an_array_behind_stored_results_counts(self):
+        self.assertEqual(self.grows(self.size, (1, 2, "=A1"), (1, 5, "=SEQUENCE(B1)"), (1, 7, "=E5+1"), reader="=Data!G1*2"), 12)
+
+    def test_an_array_whose_size_another_array_decides_counts(self):
+        self.assertEqual(self.grows(self.size, (1, 5, "=SEQUENCE(A1)"), (1, 7, "=SEQUENCE(1+SUM(E2:E9))"), reader="=Data!G20"), 20)
+
+    def test_an_array_that_grows_with_redo_counts(self):
+        def again():
+            self.size()
+            mutate(self.book, action="undo")
+            self.idle()
+            lines = self.open("Lines")
+            mutate(self.book, action="redo")
+            self.assertIsNotNone(self.old(lines))
+            self.idle()
+            self.assertEqual(self.old(lines), "Sales changed")
+        self.assertEqual(self.grows(again, (1, 5, "=SEQUENCE(A1)")), 5)
+
+    def test_an_array_that_grows_without_an_edit_counts(self):
+        def later():
+            self.book._clock_source = self.book.session._clock_source = lambda: datetime(2026, 1, 1, 8, 30)
+            self.book.recalculate()
+        self.book._clock_source = self.book.session._clock_source = lambda: datetime(2026, 1, 1, 0, 30)
+        self.assertEqual(self.grows(later, (1, 5, "=SEQUENCE(1+HOUR(NOW()))")), 5)
+
+    def test_an_array_elsewhere_does_not_make_every_edit_count(self):
+        mutate(self.book, action="sheet_add", name="Data")
+        self.edit([["3", "=SEQUENCE(A1)"]], sheet="Data")
+        self.edit([["1", "Code", "Value"], ["", "c1", "=A1*2"]])
+        self.edit([["=SEQUENCE(4)"]], 1, 6)
+        self.source(reference="Sheet1!B1:C2")
+        self.view("Lines", "SELECT Value FROM Sales")
+        lines = self.open_idle("Lines")
+        for edit in ([["5"]], 1, 1, "Data"), ([["x"]], 20, 20), ([["x"]], 3, 6):
+            self.edit(*edit)
+            self.idle()
+            self.assertIsNone(self.old(lines))
+        self.book.recalculate()
+        self.idle()
+        self.assertIsNone(self.old(lines))
+
+    def test_an_edit_that_does_not_list_its_cells_counts(self):
+        mutate(self.book, action="sheet_add", name="Data")
+        self.edit([["1"], ["2"], ["4"]], sheet="Data")
+        self.edit([["Code", "Value", "Gone"], ["c1", "=SUM(Data!A1:A9)", '=IFERROR(New!A1+1,"none")']])
+        self.source(reference="Sheet1!A1:C2")
+        self.view("Lines", "SELECT Value, Gone FROM Sales")
+
+        def delete_row():
+            self.book.mutate(dict(action="rows_delete", sheet="Data", start=2, operation_id="large", expected_state=self.book.state(),
+                                  confirm_large_structure=True), large_structure_progress=lambda _: None)
+
+        def add_sheets():
+            mutate(self.book, action="workbook_import", target="add_sheets", sheets=[dict(name="New", cells=[dict(row=1, col=1, source="4", kind="auto")])])
+        for edit, expected in ((delete_row, (5, "none")), (add_sheets, (5, 5))):
+            lines = self.open_idle("Lines")
+            edit()
+            self.assertEqual(self.old(lines), "Sales changed")
+            self.assertEqual(self.rows(self.open("Lines")), [expected])
+
+    def test_the_cells_of_a_source_in_an_edit_that_does_not_list_them_count(self):
+        self.ready()
+        lines = self.open("Lines")
+        self.book.mutate(dict(action="rows_delete", sheet="Sheet1", start=2, operation_id="large", expected_state=self.book.state(),
+                              confirm_large_structure=True), large_structure_progress=lambda _: None)
+        self.assertEqual(self.old(lines), "Sales changed")
+        self.assertEqual([row[0] for row in self.rows(self.open("Lines"))], ["c3", "c2"])
+
+    def test_each_batch_of_a_job_counts(self):
+        self.edit([["Code", "Value", "Third"], ["c1", "=SUM(H1:H30)", "=J3"]])
+        self.edit([["=SEQUENCE(MAX(1,H30))"]], 1, 10)
+        self.source(reference="Sheet1!A1:C2")
+        self.view("Lines", "SELECT Value, Third FROM Sales")
+        lines = self.open_idle("Lines")
+        self.assertEqual(self.rows(lines), [(0, None)])
+        jobs = self.book.operation_jobs()
+        jobs.create(dict(job_id="batches", expected_state=self.book.state(), mode="batches", batch_size=10))
+        jobs.append("batches", [dict(row=row, col=8, source="3") for row in range(1, 31)])
+        plan, notes, original = jobs.seal("batches"), [], self.book.mutate
+
+        def noted(*args, **options):
+            receipt = original(*args, **options)
+            with self.book.lock:
+                notes.append(self.old(lines))
+            return receipt
+        with mock.patch.object(self.book, "mutate", noted):
+            jobs.start("batches", dict(plan_digest=plan["plan_digest"], expected_state=self.book.state()))
+            deadline = time.monotonic() + 60
+            while jobs.view("batches")["status"] == "running":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.01)
+        self.assertEqual((jobs.view("batches")["status"], notes), ("completed", ["Sales changed"] * 3))
+        self.assertEqual(self.rows(self.open("Lines")), [(90, 3)])
+
+    def test_rows_that_are_hidden_count_for_the_formulas_that_skip_them(self):
+        self.edit([["Code", "Value"], ["c1", "=SUBTOTAL(109,H1:H3)"]])
+        self.edit([["1"], ["2"], ["4"]], 1, 8)
+        self.source(reference="Sheet1!A1:B2")
+        self.view("Lines", "SELECT Value FROM Sales")
+        for hidden, expected in (([1], 5), ([], 7)):
+            lines = self.open_idle("Lines")
+            mutate(self.book, action="metadata_set", sheet="Sheet1", namespace="presentation", id="view", payload=dict(hidden_rows=hidden))
+            self.assertEqual(self.old(lines), "Sales changed")
+            self.assertEqual(self.rows(self.open("Lines")), [(expected,)])
 
     def test_a_result_that_is_not_stored_changes_with_every_edit_and_every_recalculation(self):
         self.edit([["Code", "When"], ["c1", "=RAND()"]])

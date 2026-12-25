@@ -22,9 +22,11 @@ import uuid
 from datahorizon import charts, live_sources, names, saved_views, sheet_tables, table_schema, view_reads
 from datahorizon.engine import EngineError
 from datahorizon.formula import address
+from datahorizon.query_jobs import QueryJobs
 from datahorizon.relational import table, tables
 from test_format_v9 import mutate
 from test_live_sources import SourceCase
+from test_view_reads import ReadCase
 
 NUMBERS = ["", "1", "2", "7", "#N/A", "=1+1", "=3*2", "=1/0", "4", *["=$J$40+1", "=$J$40*2"] * 2]
 WORDS = ["", "West", "East", "North", "#REF!", '="We"&"st"']
@@ -630,6 +632,120 @@ class RandomViewTests(SourceCase):
         for action in ("rename", "reorder", "rename_all", "retarget", "columns_delete", "view_save", "undo", "redo", "failed", "asked",
                        "follow_renames", "current", "out of date", "chart whole", "chart broken", "chart followed"):
             self.assertGreater(total[action], 0, dict(total))
+
+
+class RandomArrayTests(ReadCase):
+    """Rows of a view whose formulas read cells that arrays in other places fill, leave, or cannot fill.
+
+    No formula of the source names an array, and only calculation knows what an array fills. Every read is compared with
+    one after calculation has finished. At no moment may the rows differ without a note.
+    """
+    READERS = ["=Arrays!C5", "=SUM(Arrays!C3:C9)", "=COUNT(Arrays!C:C)", "=Arrays!H1", "=Chain!B1", "=SUM(Chain!D2:D9)", "=Pick", "=SUM(Area)",
+               "=IFERROR(VLOOKUP(4,Arrays!C1:D9,1,FALSE),0)", "=XLOOKUP(5,Arrays!C1:C9,Arrays!D1:D9,0)", "=Arrays!E4", "=J23", "=K23+1", "=Arrays!A1*2", "7",
+               "=INDEX(Arrays!C1:C9,3)", "=SUBTOTAL(109,Arrays!C4:C9)", "=Fixed!E3", "=SUM(Fixed!E1:F9)", ""]
+    ARRAYS = ["=SEQUENCE(A1)", "=SEQUENCE(A1,2)", "=IF(A2>2,SEQUENCE(A2),1)", "=FILTER(A1:A6,A1:A6>B1,0)", "=UNIQUE(A1:A6)", "=SEQUENCE(B2)", "=SORT(A1:A4)", "4", ""]
+
+    def begin(self, seed):
+        self.rnd, self.done = random.Random(seed), defaultdict(int)
+        for name in ("Arrays", "Chain", "Fixed"):
+            mutate(self.book, action="sheet_add", name=name)
+        self.edit([["1", "2"], ["1", "=A1"], ["2"], ["3"], ["2"], ["5"]], sheet="Arrays")
+        self.edit([["=C5+1"], ["=H1*2"]], 1, 8, "Arrays")  # Stored results between an array and the source
+        self.edit([["=SEQUENCE(A1)"]], 1, 3, "Arrays")
+        self.edit([["=SUM(Arrays!C4:C9)", "=A1+1", "", "=SEQUENCE(A1+1)"]], sheet="Chain")  # Another array decides the size of this one.
+        mutate(self.book, action="fixed_array_set", sheet="Fixed", r1=1, c1=5, r2=4, c2=6, formula="=Arrays!C1:D4")
+        mutate(self.book, action="name_save", name="Pick", reference="Arrays!C6")
+        mutate(self.book, action="name_save", name="Area", formula="=Arrays!C4:C8")
+        self.edit([["=SEQUENCE(1,Arrays!A1)"]], 23, 7)  # On the sheet of the source, below it
+        # Each view reads one formula, because one result that is not stored already marks a source with every edit.
+        for number in range(4):
+            self.edit([["V"], [self.rnd.choice(self.READERS)]], 2 * number + 1, 1)
+            self.source(f"S{number}", f"Sheet1!A{2 * number + 1}:A{2 * number + 2}")
+            self.view(f"V{number}", f"SELECT V FROM S{number}")
+        self.edit([["V"], ["2"]], 1, 12)
+        self.source("Plain", "Sheet1!L1:L2")
+        self.view("Still", "SELECT V FROM Plain")  # No formula and no array reaches it.
+        self.jobs.max_views = 100
+
+    def cell(self, sheet, row, col, text):
+        mutate(self.book, action="edit", sheet=sheet, cells=[
+            dict(row=row, col=col, source=text, kind="auto") if text else dict(row=row, col=col, clear_input=True)])
+
+    def perform(self, volatile):
+        rnd = self.rnd
+        action = rnd.choice(["size"] * 8 + ["array", "array", "reader", "block", "block", "chain", "undo", "undo", "redo", "hide", "recalculate", "elsewhere", "elsewhere"])
+        if action == "size":
+            self.cell("Arrays", rnd.randint(1, 3), rnd.choice([1, 1, 2]), str(rnd.randint(1, 9)))
+        elif action == "array":
+            self.cell("Arrays", *rnd.choice([(1, 3), (4, 3), (1, 5), (4, 5)]), rnd.choice(self.ARRAYS + ["=SEQUENCE(RANDBETWEEN(1,9))"] * 3 * volatile))
+        elif action == "reader":
+            self.cell("Sheet1", 2 * rnd.randint(1, 4), 1, rnd.choice(self.READERS))
+        elif action == "block":
+            self.cell(rnd.choice(["Arrays", "Arrays", "Chain"]), rnd.randint(2, 8), rnd.choice([3, 4]), rnd.choice(["", "", "x"]))
+        elif action == "chain":
+            self.cell("Chain", 1, 1, rnd.choice(["=SUM(Arrays!C4:C9)", "=Arrays!C5", "=Arrays!H2"]))
+        elif action == "hide":
+            mutate(self.book, action="metadata_set", sheet="Arrays", namespace="presentation", id="view",
+                   payload=dict(hidden_rows=sorted(rnd.sample(range(2, 9), rnd.randint(0, 3)))))
+        elif action == "recalculate":
+            self.book.recalculate()
+        elif action == "elsewhere":
+            self.cell("Arrays", rnd.randint(20, 30), 20, "x")
+        else:
+            mutate(self.book, action=action)
+        return action
+
+    def take(self):
+        """Read every view. Return each with its rows and its note after the read."""
+        return [(view, job, self.rows(job), self.old(job)) for view in ("V0", "V1", "V2", "V3") for job in [self.open(view)]]
+
+    def run_steps(self, seed, steps, volatile=False):
+        self.begin(seed)
+        self.idle()
+        before, still = self.take(), self.open("Still")
+        for step in range(steps):
+            try:
+                action = self.perform(volatile)
+            except EngineError as error:
+                self.assertIn(error.body["code"], ("NO_HISTORY", "FIXED_ARRAY_CONFLICT"), str(error))
+                continue
+            where = f"seed {seed}, step {step}: {action}"
+            at_once = [self.old(job) for _, job, _, _ in before]
+            early = self.take() if self.rnd.random() < .3 else []
+            self.idle()
+            fresh = self.take()
+            now = {view: rows for view, _, rows, _ in fresh}
+            for (view, job, rows, _), note in zip(before, at_once):
+                late = self.old(job)
+                self.done["current" if late is None else "out of date"] += 1
+                if late is None or note is None:
+                    self.assertEqual(rows, now[view], (where, view, "was not marked", note, late))
+            self.assertIsNone(self.old(still), where)
+            for view, _, rows, note in early:
+                self.assertTrue(note is not None or rows == now[view], (where, view, "read before calculation finished", rows, now[view]))
+            for view, _, rows, note in fresh:
+                self.assertIsNone(note, (where, view))
+            shown = {cell["row"]: None if cell.get("error") or not cell.get("source") else cell.get("value") for cell in
+                     self.book.read(self.book.sheet("Sheet1"), dict(r1=1, r2=8, c1=1, c2=1))["cells"]}
+            for number in range(4):
+                self.assertEqual(now[f"V{number}"], [(shown.get(2 * number + 2),)] if 2 * number + 2 in shown else [], where)
+            before = fresh
+
+    def test_rows_without_a_note_are_current_when_arrays_change_their_size(self):
+        total = defaultdict(int)
+        for number, seed in enumerate((17, 18, 101)):  # Without the marks that follow an array, the first two fail.
+            with self.subTest(seed=seed):
+                if number:
+                    self.jobs.close()
+                    self.book.close()
+                    self.path.unlink()
+                    self.start(create=True)
+                    self.jobs = QueryJobs(self.book)
+                self.run_steps(seed, 7, volatile=seed == 101)
+                for key, count in self.done.items():
+                    total[key] += count
+        for key in ("current", "out of date"):
+            self.assertGreater(total[key], 0, dict(total))
 
 
 def fold(name):

@@ -749,7 +749,7 @@ def prepare_query(book, sql, cancel_event, state, deadline):
             idle = book.worker.is_idle_for((state, book.version))
             if not idle and not book._spill_candidates_loaded:
                 return False  # Calculation first looks for arrays, without the lock. In a large workbook that takes seconds.
-            if book._rects_resolved_locked(runs):
+            if book._rects_resolved_locked(runs) and book.arrays_calculated():  # An array elsewhere can still change these results.
                 return True
             if asked:
                 return idle

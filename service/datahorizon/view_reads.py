@@ -6,15 +6,22 @@ that can have changed the values of a table or source gives it a new mark (``mar
 leaves its rows current, and ``outdated`` answers without reading any rows. When it is not cheap to know what an edit
 changed, the mark is new. A view may be called out of date without need, but never current when it is not.
 
+An array fills cells that no formula names, and its size is only known when it has been calculated. ``filled`` marks what it
+reaches then. Until that, ``outdated`` says of rows with formula results that nobody knows.
+
 The marks are in memory. Another program's change, and opening the workbook again, give the workbook another epoch, which
 is part of the description.
 """
+
+from bisect import bisect_left
+from collections import defaultdict
 
 from . import live_sources, saved_views
 from .engine import _NON_CELL_CHANGE_KEYS, EngineError, input_signature, require
 
 FIELDS = {"view", "sort", "job_id", "expected_state"}
 MAX_SORT = 8
+UNKNOWN = "Arrays are still being calculated and could change it"
 
 
 # --- Marks ----------------------------------------------------------------------------------------------------------
@@ -28,42 +35,72 @@ def mark(book, sources=(), exposed=(), reasons=None, whole=False):
     found = {key[1] for key in book.table_record_keys}
     changed = [(key, pair[1]) for key, pair in book.changes.items()
                if key[0] not in _NON_CELL_CHANGE_KEYS and input_signature(pair[0]) != input_signature(pair[1])]
-    unlisted = book.bulk_loaded or book.large_edit  # These do not list the cells they change.
+    if book.bulk_loaded or book.large_edit:  # These do not list the cells they change.
+        found |= {source["id"] for source in sources}
+    else:
+        found |= _reading(sources, [key for key, _ in changed])
     settled = []
     for source in sources:
-        place = live_sources._place(source)
-        if unlisted or any(live_sources._reads(place, key) for key, _ in changed):
-            found.add(source["id"])
-        elif source["id"] in exposed:
+        if source["id"] in exposed and source["id"] not in found:
             if (reasons or {}).get(source["id"], "") is None:
                 settled.append(source)
             else:  # Results that are not stored, such as NOW() or an array, can change with every operation.
                 found.add(source["id"])
     if settled and (changed or whole or book._hidden_rows_changed or book.table_record_keys):
-        found |= _recalculated(book, settled, changed, whole)
+        found |= _recalculated(book, settled, whole)
     if found:  # Replaced, never changed in place: a failed commit puts the earlier marks back.
         revision = book.db.execute("SELECT revision FROM main.dh_meta").fetchone()[0]
         book.data_marks = {**book.data_marks, **dict.fromkeys(found, revision)}
 
 
-def _recalculated(book, sources, changed, whole):
+def _reading(sources, cells):
+    """Return the IDs of the sources that read one of these cells. Both can be many, so the cells are sorted only once."""
+    rows, found = defaultdict(list), set()
+    wanted = {source["sheet_id"] for source in sources}
+    for sheet, row, col in cells:
+        if sheet in wanted:
+            rows[sheet, col].append(row)
+    for column in rows.values():
+        column.sort()
+    for source in sources if rows else ():
+        sheet, first, last, columns = live_sources._place(source)
+        for col in columns:
+            column = rows.get((sheet, col))
+            if column and (place := bisect_left(column, first)) < len(column) and column[place] <= last:
+                found.add(source["id"])
+                break
+    return found
+
+
+def _recalculated(book, sources, whole):
     """Return the IDs of the sources in which a stored formula result can change. All their results were stored before."""
     roots = book.commit_roots
-    if whole or book._hidden_rows_changed or book.table_record_keys or roots is None or book.index is None or not book._spill_candidates_loaded:
+    if whole or book._hidden_rows_changed or book.table_record_keys or roots is None or book.index is None:
         return {source["id"] for source in sources}
-    found = live_sources._in_reach(book, sources, changed, True)
-    # Calculation uses the same index to find the results that it has to calculate again.
-    cells = book.index.affected(roots) if len(found) < len(sources) else ()
+    # Calculation uses the same index to find the results that it has to calculate again. What an array changes comes later.
+    return _reading(sources, book.index.affected(roots))
+
+
+def filled(book, areas, cells):
+    """Give a new mark to the sources that an array reaches with its new size.
+
+    ``areas`` are the rectangles that arrays fill now, and ``cells`` the formulas that have to be calculated again because
+    of them.
+    """
+    sources = [source for source in live_sources.sources(book.db) if source["problem"] is None]
+    found = _reading(sources, cells)
     for source in sources:
-        if source["id"] not in found:
-            place = live_sources._place(source)
-            if any(live_sources._reads(place, key) for key in cells):
-                found.add(source["id"])
-    return found
+        sheet, first, last, columns = live_sources._place(source)
+        if any(area[0] == sheet and area[1] <= last and first <= area[3] and any(area[2] <= col <= area[4] for col in columns)
+               for area in areas):
+            found.add(source["id"])
+    if found:
+        book.data_marks = {**book.data_marks, **{key: object() for key in found}}
 
 
 def recalculated(book):
     """Give a new mark to the sources with results such as NOW(), which a recalculation without an edit changes."""
+    book.arrays_known = None
     reasons = live_sources._reasons(book.db) if live_sources.sources(book.db) else {}
     book.data_marks = {**book.data_marks, **{key: object() for key, reason in reasons.items() if reason is not None}}
 
@@ -102,7 +139,13 @@ def outdated(book, reads):
     changed = [name for key, (name, *before) in reads["parts"].items() if key != view and (key not in now or list(now[key][1:]) != before)]
     if changed:
         return saved_views._listed(changed) + " changed"
-    return "The view was changed" if now[view][1] != reads["parts"][view][1] else None
+    if now[view][1] != reads["parts"][view][1]:
+        return "The view was changed"
+    if book.arrays_calculated():
+        return None
+    # No formula result and no array can change some sources. See live_sources._exposed.
+    known = [book._source_formulas.get(source["id"], (None, True)) for source in live_sources.sources(book.db) if source["id"] in now]
+    return UNKNOWN if any(any(entry[1:]) for entry in known) else None
 
 
 # --- Reading --------------------------------------------------------------------------------------------------------

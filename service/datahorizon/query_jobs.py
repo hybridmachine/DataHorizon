@@ -143,6 +143,10 @@ class QueryJobs:
                     source.execute('BEGIN');source.execute('SELECT revision FROM dh_meta').fetchone()
                     self.book.refresh(deadline=deadline);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed while pinning snapshot',409)
                     registered=tables(self.book.db);overlay=live_sources.overlay(self.book,used);self.book.verify_file()
+                    if entry.get('reads'):
+                        # The wait for calculation can have marked sources. The copy has what they hold now.
+                        from .view_reads import read_state
+                        entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
             with closing(sqlite3.connect(destination)) as target:
                 def progress(*_):self._checkpoint(entry,deadline)
                 source.backup(target,pages=256,progress=progress,sleep=.001);progress();self.book.verify_file()
@@ -256,9 +260,9 @@ class QueryJobs:
     def _outdated(self,entry):
         """Say why the rows of a view are no longer current, or return None. The caller holds the workbook lock."""
         from .view_reads import outdated
-        now=self.book.state(),self.book.data_marks
-        if entry.get('checked',(None,))[0]!=now[0] or entry['checked'][1] is not now[1]:entry['checked']=(*now,outdated(self.book,entry['reads']))
-        return entry['checked'][2]
+        now=self.book.state(),self.book.data_marks,self.book.arrays_calculated()
+        if entry.get('checked',(None,))[0]!=now[0] or entry['checked'][1] is not now[1] or entry['checked'][2]!=now[2]:entry['checked']=(*now,outdated(self.book,entry['reads']))
+        return entry['checked'][3]
 
     def access(self,job_id,action=None):
         if action in ('cancel','release'):

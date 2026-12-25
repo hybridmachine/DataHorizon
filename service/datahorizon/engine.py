@@ -946,6 +946,7 @@ class Workbook(CellReader):
         self.altered_views, self.view_issues = frozenset(), None
         self.view_reviews, self.view_work = OrderedDict(), {}
         self.data_marks, self.commit_roots, self.large_edit = {}, None, False  # See view_reads.mark
+        self.arrays_known = None  # The state for which every array has its size
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -1802,12 +1803,18 @@ class Workbook(CellReader):
             return False, set()
         session_batch = list(session_batch)
         published_keys = {key for key, *_ in session_batch}
+        known = {origin: self.session.spill_rect(origin) for origin in spills or ()}
         changed, invalidated = self.session.publish(
             session_batch,
             spills=spills,
             spilled_cells=spilled_cells,
             failed_spills=failed_spills,
         )
+        grown = [(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2) for origin, rect in (spills or {}).items()
+                 if self.session.spill_rect(origin) is not known[origin]]
+        if grown:
+            from . import view_reads
+            view_reads.filled(self, grown, invalidated | (self.index.affected(grown) if self.index is not None else set()))
         spill_rects = []
         spill_origins = set()
         if spills:
@@ -1957,6 +1964,25 @@ class Workbook(CellReader):
             for r, c in cursor:
                 if not self.session.result((sid, r, c))[0]:
                     return False
+        return True
+
+    def arrays_calculated(self) -> bool:
+        """Whether every array has the size that belongs to the present state. Until then it could still fill cells that
+        other formulas read. The caller holds the lock."""
+        state = self.state(), self.version
+        if self.worker is None or self.arrays_known == state:
+            return True
+        if not self.worker.is_idle_for(state):
+            # Calculation first looks for the arrays. With very many of them, asking for each costs more than waiting.
+            if not self._spill_candidates_loaded or sum(map(len, self._spill_candidates.values())) > 1000 or self.store is None:
+                return False
+            if self._needs_mark or (self.store.roots() and self.index is None):
+                self.ready(settle=False)
+            for sheet, cells in self._spill_candidates.items():
+                for key in ((sheet, *cell) for cell in cells):
+                    if key in self.unserved or not (self.session.result(key)[0] or self.store.result(key)[0]):
+                        return False
+        self.arrays_known = state
         return True
 
     def _prioritize_target_rects_locked(self, target_rects: list[tuple]) -> None:
