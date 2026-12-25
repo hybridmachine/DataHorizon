@@ -52,7 +52,7 @@ def install(schemas, actions, common):
     fix = {"oneOf": [
         record({"view": view, "action": {"type": "string", "enum": ["edit"]}, "sql": sql}, additionalProperties=False),
         record({"view": view, "action": {"type": "string", "enum": ["remove_column", "delete"]}}, additionalProperties=False),
-        record({"source": uuid, "action": {"type": "string", "enum": ["leave_out"]}}, additionalProperties=False)]}
+        record({"source": {**text, "description": "Source name or ID"}, "action": {"type": "string", "enum": ["leave_out"]}}, additionalProperties=False)]}
     digest = {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "From the review. It covers the change and every view, not the fixes"}
     fixes = {"digest": digest, "fixes": {"type": "array", "items": fix, "description": "One fix for each view, and leave_out for a source whose new column names do not fit"}}
     schemas["ViewReviewRequest"] = record(fixes, additionalProperties=False, example={

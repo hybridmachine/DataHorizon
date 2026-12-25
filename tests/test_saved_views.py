@@ -327,7 +327,7 @@ class TableTests(ViewCase):
         for request, problem in (
                 (self.table_change("Deals", [code], drop_columns=[amount["id"]]), "Calculates with Amount"),
                 (self.table_change("Deals", [code, dict(amount, type="text")], conversion_policy="invariant"), "Depends on the type of Amount"),
-                (dict(action="table_drop", table="Deals", allow_data_loss=True), "Reads Deals. Deals is being deleted")):
+                (dict(action="table_drop", table="Deals", allow_data_loss=True), "Reads Deals, which is being deleted")):
             with self.subTest(problem=problem):
                 review = self.review(**request)
                 self.assertEqual(next(view["problem"] for view in review["views"] if view["name"] == "Sums"), problem)

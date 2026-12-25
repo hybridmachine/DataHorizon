@@ -273,8 +273,11 @@ class Change:
 
     def __init__(self, old, new):
         self.old, self.new = old, new
-        self.gone = None if new is not None and (new["problem"] is None or old["problem"] is not None) else (
-            new["problem"] if new is not None else f"{old['name']} is being deleted")
+        self.gone = None  # Why nothing can read it any more, in words that follow its name
+        if new is None:
+            self.gone = "is being deleted"
+        elif new["problem"] is not None and old["problem"] is None:
+            self.gone = f"would no longer work: {new['problem'].partition('needs attention: ')[2]}"
         before = {column["id"]: column for column in old["columns"]}
         after = {column["id"]: column for column in new["columns"]} if new is not None else {}
         self.renamed = {key: after[key]["name"] for key in before.keys() & after.keys() if before[key]["name"] != after[key]["name"]}
@@ -289,7 +292,8 @@ class Change:
 
     def summary(self):
         names = {column["id"]: column["name"] for column in self.old["columns"]}
-        return dict(id=self.old["id"], name=self.old["name"], kind=self.old["kind"], new_name=self.name, unavailable=self.gone,
+        return dict(id=self.old["id"], name=self.old["name"], kind=self.old["kind"], new_name=self.name,
+                    unavailable=f"{self.old['name']} {self.gone}" if self.gone else None,
                     removed=[] if self.gone else sorted(self.removed.values()), added=self.added,
                     renamed=[dict(before=names[key], after=name) for key, name in sorted(self.renamed.items())],
                     columns=[column["name"] for column in self.new["columns"]] if self.new is not None and not self.gone else [])
@@ -547,7 +551,7 @@ def _problem(item, before, uses, touched, old, shapes, error):
     for relation, change in touched.items():
         removed = change.removed.keys() & uses[relation]
         if change.gone:
-            reasons.append(f"reads {change.old['name']}. {change.gone[0].upper()}{change.gone[1:]}")
+            reasons.append(f"reads {change.old['name']}, which {change.gone}")
         elif removed and old is not None:
             reasons.append(old.uses(relation, removed))
             lost += sorted(change.removed[column] for column in removed)
@@ -564,7 +568,7 @@ def _problem(item, before, uses, touched, old, shapes, error):
         elif fresh:
             reasons.append(f"would mean something else with a column named {', '.join(fresh)}")
         else:
-            reasons.append(f"cannot be read any more. {message}".rstrip())
+            reasons.append(f"cannot stay as it is. {message}".rstrip())
     text = " and ".join(reasons)
     fixes = ["edit"]
     if lost and _without(old, touched, uses, shapes) is not None:
@@ -616,8 +620,8 @@ class Review:
         return f"{'; '.join(said)}" + (f". This affects {count} view{'s' if count != 1 else ''}" if count else "")
 
 
-def parse_fixes(book_views, request):
-    """Return the chosen fixes by view or source ID."""
+def parse_fixes(names, request):
+    """Return the chosen fixes by view or source ID. ``names`` maps lower-case names to IDs."""
     require(isinstance(request, dict) and set(request) <= {"digest", "fixes"} and isinstance(request.get("digest"), str)
             and isinstance(request.get("fixes", []), list), "INVALID_ARGUMENT", "view_review needs the digest of a review and a list of fixes")
     found = {}
@@ -629,7 +633,7 @@ def parse_fixes(book_views, request):
         require(valid, "INVALID_ARGUMENT", "A fix is edit with sql, remove_column or delete for a view, or leave_out for a source")
         key = fix.get("view", fix.get("source"))
         require(isinstance(key, str), "INVALID_ARGUMENT", "A fix names its view or source")
-        key = next((view["id"] for view in book_views if key.lower() == view["name"].lower()), key)
+        key = names.get(key.lower(), key)
         require(key not in found, "INVALID_ARGUMENT", "Give each view one fix")
         found[key] = fix
     return found
@@ -646,7 +650,9 @@ def _reviewed(book, request, check):
     """Resolve the fixes in a request against the review they answer. Return ``(review, fixes, outcome)`` or None."""
     with book.lock:
         review = book.view_reviews.get(request.get("digest") if isinstance(request, dict) else None)
-    fixes = parse_fixes(review.definitions.values() if review is not None else (), request)
+    names = {} if review is None else {view["name"].lower(): view["id"] for view in review.definitions.values()}
+    names.update((entry["name"].lower(), entry["source"]) for entry in (review.crowded if review is not None else ()))
+    fixes = parse_fixes(names, request)
     if review is None:
         return None
     known = {*review.definitions, *(entry["source"] for entry in review.crowded)}
@@ -679,8 +685,9 @@ def apply_shapes(book, old, new, current, started, crowded, restored):
     """
     before = current if restored else started
     edited = {key: current.get(key) for key in before.keys() | current.keys() if before.get(key) != current.get(key)}
-    if not crowded and (not before or old == new and not edited):
+    if not crowded and not edited and (not before or old == new):
         return {}, list(current.values())
+    require(old == new or not any(edited.values()), "HOOK_CHANGED_SCHEMA_SOURCE", "A required hook changed what the view reads. Save it again", 409)
     review = Review(old, new, before, edited, crowded)
     work = book.view_work or {}
     chosen = work.get("fixes")

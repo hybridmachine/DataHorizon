@@ -54,6 +54,8 @@ class PortableSqlTests(unittest.TestCase):
                 ("WITH a AS MATERIALIZED (SELECT Qty FROM Sales) SELECT * FROM a", "MATERIALIZED", "Leave out the hint"),
                 ("WITH a AS NOT MATERIALIZED (SELECT Qty FROM Sales) SELECT * FROM a", "MATERIALIZED", "Leave out the hint"),
                 ("SELECT group_concat(Region ORDER BY Qty) FROM Sales", "ORDER BY inside a function", "saved query"),
+                ("SELECT max(Qty) AS m FROM Sales HAVING max(Qty)>1", "HAVING without GROUP BY", "outer SELECT"),
+                ("SELECT Qty FROM Sales ORDER BY count(Code)", "count() only in ORDER BY", "Add GROUP BY"),
                 ("SELECT Name FROM Sales NATURAL JOIN People", "NATURAL JOIN", "JOIN ... USING"),
                 ("SELECT sqlite_version()", "sqlite_version()", "depends on the program"),
                 ("SELECT json_valid(Doc,1) FROM Sales", "json_valid() with two arguments", "json_valid(x)"),

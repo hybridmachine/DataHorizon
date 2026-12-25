@@ -345,7 +345,7 @@ class EditTests(ViewRestCase):
         problems = self.problems(review)
         self.assertEqual({name: status for name, (status, _, _) in problems.items()},
                          {"ByRegion": "needs_fix", "Lines": "needs_fix", "Joined": "needs_fix", "Best": "waiting"})
-        self.assertIn("Reads Sales.", problems["Lines"][1])
+        self.assertIn("Reads Sales, which ", problems["Lines"][1])
         self.assertEqual(problems["Lines"][2], ["edit", "delete"])
         self.assertIsNotNone(review["changes"][0]["unavailable"])
         ids = {view["name"]: view["view"] for view in review["views"]}

@@ -64,6 +64,7 @@ _PASSING = frozenset(("coalesce", "ifnull", "nullif", "max", "min", "likely", "u
                       "first_value", "last_value", "nth_value"))
 _DATES = frozenset(("date", "time", "datetime", "julianday", "strftime"))
 _DECIMAL = frozenset(("sum", "total", "avg"))
+_TOTALS = _DECIMAL | {"count", "group_concat", "json_group_array", "json_group_object"}
 _MODIFIER = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?\s+(?:day|hour|minute|second|month|year)s?|[+-][0-9]{2}:[0-9]{2}(?::[0-9]{2}"
                        r"(?:\.[0-9]+)?)?|start of (?:month|year|day)|weekday [0-6]|unixepoch|localtime|utc", re.ASCII)
 _DATE = re.compile(r"(?:([0-9]{4})-([0-9]{2})-([0-9]{2}))?(?:(?:(?<=.)[ T]\s*|^)([0-9]{2}):([0-9]{2})(?::([0-9]{2})(\.[0-9]+)?)?"
@@ -134,11 +135,11 @@ def tokenize(sql):
 
 class Node:
     """An expression. ``first`` and ``last`` are the positions of its tokens."""
-    __slots__ = ("kind", "first", "last", "kids", "name", "query", "column", "extra")
+    __slots__ = ("kind", "first", "last", "kids", "name", "query", "column", "extra", "window")
 
     def __init__(self, kind, first, last, kids=(), name=None, query=None, extra=None):
         self.kind, self.first, self.last, self.kids, self.name, self.query = kind, first, last, list(kids), name, query
-        self.column, self.extra = None, extra
+        self.column, self.extra, self.window = None, extra, False
 
 
 class Result:
@@ -311,7 +312,10 @@ class Parser:
         if self.take("GROUP"):
             self.expect("BY")
             core.group = self.expressions()
-        if self.take("HAVING"):
+        if self.key() == "HAVING":
+            if not core.group:
+                raise unportable("HAVING without GROUP BY", self.token, "3.39", "Test the total in an outer SELECT with WHERE")
+            self.at += 1
             core.having = self.expression()
         if self.take("WINDOW"):
             while True:
@@ -581,7 +585,7 @@ class Parser:
         token = self.token
         name = fold(token.name())
         self.at += 2
-        distinct = self.take("DISTINCT")
+        self.take("DISTINCT")
         if self.take("*"):
             args = []
         else:
@@ -595,13 +599,15 @@ class Parser:
             self.expect("WHERE")
             extra.append(self.expression())
             self.expect(")")
-        if self.take("OVER"):
+        window = self.take("OVER")
+        if window:
             if self.key() == "(":
                 extra += self.window()
             else:
                 self.identifier("A window name")
         node = Node("call", first, self.at - 1, args + extra, name=name, extra=len(args))
-        self.check_call(token, node, args, distinct)
+        node.window = window
+        self.check_call(token, node, args)
         return node
 
     def window(self):
@@ -647,7 +653,7 @@ class Parser:
             node = node.kids[0]
         return self.tokens[node.first].name() if node.kind == "literal" and self.tokens[node.first].kind == "string" else None
 
-    def check_call(self, token, node, args, distinct):
+    def check_call(self, token, node, args):
         name = node.name
         if name in NEWER:
             needs, instead = NEWER[name]
@@ -752,6 +758,13 @@ class Ref:
 
 class _With:
     __slots__ = ("query", "names", "env", "columns", "reads", "busy", "name", "references")
+
+
+def _total(node):
+    """Return the first aggregate function in an expression, outside its subqueries, or None."""
+    if node.kind == "call" and not node.window and (node.name in _TOTALS or node.name in ("max", "min") and node.extra == 1):
+        return node
+    return next(filter(None, map(_total, node.kids)), None)
 
 
 def _simple(node):
@@ -948,8 +961,13 @@ class Analysis:
         names = {column.key for column in columns}
         for core in query.cores[1:]:
             names |= set(core.scope.results)
+        core = query.cores[0]
         for node in query.order:
             simple = _simple(node)
+            total = _total(node)
+            if total is not None and not core.group and not any(result.expr is not None and _total(result.expr) for result in core.results):
+                raise unportable(f"{total.name}() only in ORDER BY", self.tokens[total.first],
+                                 why="SQLite 3.31 accepts it only in a SELECT that groups rows or shows a total", instead="Add GROUP BY")
             if self._is_number(node):
                 self.ordinals, text = True, self.tokens[simple.first].text
                 if text.isdigit() and 1 <= int(text) <= len(columns) and columns[int(text) - 1].decimal_total:
@@ -1298,11 +1316,8 @@ def full_join(sql, identity):
     except EngineError:
         return None
 
-    def totals(node):
-        return node.kind == "call" and node.name in ("sum", "total", "avg", "count", "min", "max", "group_concat", "json_group_array",
-                                                     "json_group_object") or any(map(totals, node.kids))
     if len(core.items) != 2 or any(item.name is None for item in core.items) or core.items[1].on is None \
-            or any(result.star is not None or totals(result.expr) for result in core.results):
+            or any(result.star is not None or _total(result.expr) for result in core.results):
         return None
     key = identity(parser.tokens[core.items[0].name].name())
     if key is None:

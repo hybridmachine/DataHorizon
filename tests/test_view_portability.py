@@ -5,20 +5,27 @@ Set DATAHORIZON_SQLITE_331 to a Python (3.6 or later) whose sqlite3 module has S
 skipped and the views are only checked here. That Python runs as a separate program and reads the workbook file.
 """
 
+from contextlib import closing
 import json
 import os
+import random
 import sqlite3
 import subprocess
 import unittest
 
+from datahorizon import saved_views
+from datahorizon.engine import EngineError
 from test_format_v9 import mutate
 from test_saved_views import ViewCase
+from test_view_sql import CATALOG, Statement, define
 
 OLD = os.environ.get("DATAHORIZON_SQLITE_331")
 READER = r"""
 import json, sqlite3, sys
 request = json.loads(sys.stdin.read())
 db = sqlite3.connect(request["path"])
+for sql in request.get("setup", ()):
+    db.execute(sql)
 functions = True
 try:
     db.execute("SELECT json_array(1)")
@@ -102,7 +109,7 @@ class PortabilityTests(ViewCase):
             self.assertEqual({name: here[name] for name in DIFFERENT}, {name: rows for name, (_, _, rows) in DIFFERENT.items()})
         if not OLD:
             self.skipTest("Set DATAHORIZON_SQLITE_331 to a Python with SQLite 3.31 to compare the results")
-        old = self.old(queries)
+        old = self.old(queries=queries)
         self.assertTrue(old["version"].startswith("3.31."), old["version"])
         for name in (*SAME, *(JSON if old["json"] else ())):
             with self.subTest(name=name, version=old["version"]):
@@ -113,12 +120,38 @@ class PortabilityTests(ViewCase):
         self.direct(f"UPDATE cells SET source='' WHERE sheet_id='{sheet}' AND row=1 AND col=2")
         self.edit([["x"]], 1, 20)
         self.settled()
-        broken = self.old({name: f"SELECT count(*) FROM {name}" for name in ("Stored", "Nested", "People")})["found"]
+        broken = self.old(queries={name: f"SELECT count(*) FROM {name}" for name in ("Stored", "Nested", "People")})["found"]
         self.assertEqual((type(broken["Stored"]), type(broken["Nested"]), broken["People"]), (str, str, [[3]]))
 
-    def old(self, queries):
+    @unittest.skipUnless(OLD, "Set DATAHORIZON_SQLITE_331 to a Python with SQLite 3.31 to compare the results")
+    def test_random_accepted_statements_return_the_same_rows(self):
+        rnd, setup = random.Random(331), []
+        values = dict(text=["'a'", "'b'"], number=["1.5", "2.0", "3.25"], integer=["1", "2", "3"])
+        for item in CATALOG.values():
+            setup.append(f"CREATE TABLE {item['name']}(" + ",".join(
+                f'"{column["name"]}"' + {"text": " TEXT", "number": " REAL", "integer": " INTEGER"}.get(column["type"], "") for column in item["columns"]) + ")")
+            setup += [f"INSERT INTO {item['name']} VALUES(" + ",".join(
+                str(row) if column["name"].startswith("_") else rnd.choice(values.get(column["type"], ["NULL", "'a'", "'b'", "'A'", "1", "2", "-4"]))
+                for column in item["columns"]) + ")" for row in range(2, 9)]
+        queries = {}
+        for number in range(1500):
+            try:
+                view = define(Statement(rnd).select())[0]
+            except EngineError:
+                continue
+            setup.append(saved_views.create_sql(dict(view, name=f"V{number}")))
+            queries[view["sql"]] = f"SELECT * FROM V{number}"
+        self.assertGreater(len(queries), 400)
+        found = self.old(path=":memory:", setup=setup, queries=queries)["found"]
+        with closing(sqlite3.connect(":memory:")) as db:
+            for sql in setup:
+                db.execute(sql)
+            for sql, query in queries.items():
+                self.assertEqual(sorted(found[sql], key=repr), sorted(map(list, db.execute(query)), key=repr), sql)
+
+    def old(self, **request):
         """Run queries in the program with SQLite 3.31."""
-        done = subprocess.run([OLD, "-c", READER], input=json.dumps(dict(path=str(self.path), queries=queries)), capture_output=True, text=True, encoding="utf-8",
+        done = subprocess.run([OLD, "-c", READER], input=json.dumps(dict(dict(path=str(self.path)), **request)), capture_output=True, text=True, encoding="utf-8",
                               env={**{key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}, "PYTHONIOENCODING": "utf-8"}, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
