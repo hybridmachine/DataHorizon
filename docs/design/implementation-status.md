@@ -19,6 +19,8 @@ implemented, which completes the stage.
 - **Match by name.** After a new export with another column order is pasted, a view can keep its
   SQL and read the columns that have its names now. One button does this for all views where it is
   possible. A view that another program broke this way is saved again with **Check and save…**.
+- **Follow new names.** If an edit gives every column of a source a new name, it can be another table in
+  the same place. The views ask, and one button says that the columns were only renamed.
 - **The notice.** Views that follow a renamed column are named in a notice that opens them.
 - **Undo.** Any edit that is too large for the Undo history asks before it clears Undo. The
   questions before structural edits say whether the edit can be undone.
@@ -54,6 +56,12 @@ The suite has 28 tests with the later work on columns that change places. They p
 save views again after another program moved their columns, and answer a job that stops. Only the tests that
 this work affects ran on the computer. The full suites run in CI.
 
+Eight more tests came with the review of this stage. In them the service keeps its answers back until the prompt,
+its SQL editor, the dialog that saves a view or the prompt of a job is closed, stops while the user
+chooses fixes, or fails to read the list of views several times. They also paste a table with other names over a source.
+The use of a closed dialog does not always show in such a test, so one of them checks directly that a late
+answer is dropped.
+
 ## December 25, 2026 saved views and shape changes, service part
 
 The service part of stage 2 of [live views over sheet data](live-views-design.md) is
@@ -73,7 +81,7 @@ A randomized test mixes edits, renames, structural edits, view changes, fixes, U
 Redo, reopening, changes by another program and commits that fail. After every step a
 second connection reads every view. The expected rows come from the grid. A
 longer run of 4,800 steps found no difference, and neither did 4,500 steps with the later rule for
-renames. The test follows by itself what each column holds, also when columns change places, one is
+renames, and 3,600 steps with new names for all columns at once. The test follows by itself what each column holds, also when columns change places, one is
 lost in the same edit, or the source gets another range. Another test compares the results of views in SQLite 3.31.1 and
 3.50.4.
 

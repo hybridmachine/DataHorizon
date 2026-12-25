@@ -306,6 +306,7 @@ it. Expansion can make the SQL much longer; section 7.2 sets the limits.
 | Clear the header of a column a view uses | Prompt |
 | Give a header the name that another column of the source had, and a view uses either column | Prompt |
 | Give a header a new name while another column of the source changes places | Prompt for the views that use the lost name |
+| Give new names to all columns of a source with two or more columns in one edit | Prompt |
 | Give the source another range | Columns are matched by name. Prompt if a used name is missing or a check fails. |
 | Rename a header past the name limit in section 3 | Prompt |
 | Delete a column a view uses | Prompt |
@@ -337,7 +338,8 @@ result.
 
 **What counts as a rename.** A header gets a new name, that is, one that no column of
 the source had before the edit. All other columns stay in their places. Then the column
-is renamed, and DataHorizon follows it. Several headers can get new names in one edit.
+is renamed, and DataHorizon follows it. Several headers can get new names in one edit, as
+long as at least one column of the source keeps its name.
 
 As soon as the name of one column is in another place, nobody can tell a rename from
 columns that changed places. This happens when two columns are exchanged, or when a new
@@ -361,6 +363,21 @@ other columns. Views must not show discounts as codes. So:
    it again. DataHorizon does not guess here either.
 6. Each edit counts by itself. A new name in one edit and an exchange in the next one are
    a rename and a question.
+
+**When no name is left.** If an edit leaves none of the names that a source had, it can be
+another table in the same place, and views would show ages as quantities. Nobody can tell this
+from new names for the same columns. So a source with two or more columns is not followed then.
+Every view that uses one of the columns asks, and `follow_renames` (section 5.6) is one of its
+answers: the user says that the columns were only renamed, and the view goes on with the columns
+in the same places. The rule in detail:
+
+- All columns in the range count, also those that are left out of the source.
+- The name `Column3` of a blank header is no name that could be kept. A new name for one column
+  beside blank headers is a rename.
+- A column that only loses the number of a repeated name keeps its name.
+- With one column there is nothing else that could stay, so its new name is followed.
+- It applies wherever new names are followed: to every command, Python, imports, sheet tables and
+  jobs. If another program did it, the views need attention, as in rule 5.
 
 The header text counts, not the number that a repeated name gets: a column whose header
 becomes `Region` is not renamed to `Region2`. A repeated header can also cause a question
@@ -417,6 +434,9 @@ and Python callers do not resubmit; the receipt lists the updated views.
 - **Match by name** is offered when a name that the view uses now belongs to another
   column. The view keeps its SQL and reads the columns that have its names now. **Match all
   by name** does this for every view where it is offered.
+- **Follow new names** is offered when every column of a source has a new name. The view goes on with
+  the columns in the same places, and its SQL gets the new names. The prompt says which name takes
+  the place of which. **Follow new names in all** does this for every view where it is offered.
 - **Remove column** is offered when the column is only displayed, not used in a
   join, filter, grouping or calculation.
 - **Delete view** is offered when the whole source is going away.
@@ -520,7 +540,7 @@ operation ID stays free:
   "digest": "77974b80...", "complete": false, "stale": false,
   "summary": "Sales loses Region. This affects 3 views",
   "changes": [{"id": "...", "name": "Sales", "kind": "source", "new_name": null,
-   "unavailable": null, "removed": ["Region"], "added": [], "moved": [], "renamed": [],
+   "unavailable": null, "removed": ["Region"], "added": [], "moved": [], "renamed": [], "replaced": [],
    "columns": ["_row", "Code", "Qty", "Total", "_errors"]}],
   "sources": [],
   "views": [
@@ -536,7 +556,8 @@ operation ID stays free:
 
 - `changes` tells the editor the new shape: `columns` holds the names after the edit.
   When the whole source goes away, `unavailable` says why. `moved` lists names that
-  another column has now.
+  another column has now. When every column has a new name, `removed` has the old names, `added`
+  the new ones, and `replaced` lists `before` and `after` for each place.
 - `views` come in the order of their fixes. `status` is `needs_fix`, `waiting`,
   `fixed`, `deleted`, `updated` (followed without a question) or `healed`.
 - `sources` lists columns whose new name does not fit: `source`, `name`, `column`,
@@ -551,6 +572,7 @@ possible when `complete` is true. A fix is one of:
 {"view": "<id>", "action": "edit", "sql": "SELECT Code FROM Sales"}
 {"view": "<id>", "action": "remove_column"}
 {"view": "<id>", "action": "match_names"}
+{"view": "<id>", "action": "follow_renames"}
 {"view": "<id>", "action": "delete"}
 {"source": "<id>", "action": "leave_out"}
 ```
@@ -560,6 +582,11 @@ possible when `complete` is true. A fix is one of:
 A column of another source that only got a new name is followed as usual. A dialog can
 call it "Match by name". `edit` with the present `sql` does the same unless another
 used column was renamed.
+
+`follow_renames` is offered when no column of a source kept its name (section 5.2), and the view
+means the same with the new names. It changes the SQL as for a rename. A dialog can call it "Follow
+new names", and show `replaced` with it. A view that also uses a name that moved in another source
+gets neither of the two fixes, because each answers only one of the questions.
 
 A view with a fix that works has the status `fixed`, its new `sql`, `columns` and
 `warnings`. One that does not work stays `needs_fix` and has an `error` with `code`,
@@ -1073,6 +1100,20 @@ Each stage is useful on its own.
   editor that lists the columns after the change, and marks names that mean another column now.
 - *Match by name.* "Match all by name" also takes views whose turn comes only when the view they
   read is fixed. It leaves fixes alone that the user chose before.
+- *Follow new names.* The prompt names each old name with the new one in its place, because the user
+  has to compare them. The keyboard starts on **Edit view**, not on this fix: the wrong answer would
+  show other data under an old name. In the definition of the source, the columns keep their IDs by
+  place. Until the user answers, the views treat them as columns that are gone. If the old names
+  come back after another program replaced them, the views work again.
+- *When the service stops during the prompt.* Text that was typed into a cell comes back after the
+  restart as a recovered draft. The chosen fixes, and SQL that was typed and not used, are filled in
+  when the user makes the edit again. A notice says so. The question about Undo keeps the text too.
+- *Answers that come late.* A dialog can be closed while the service checks something for it. Its answer
+  is dropped then, and closing the SQL editor during its check does not use the SQL.
+- *Reading the list of views.* A read that fails because the service is busy is repeated a few times.
+  After that, Issues says that the list is out of date.
+- *Show, in the notice about attention,* starts with a view that can be repaired, not with one that only
+  reads it.
 - *A view that another program broke by moving columns.* **Check and save…** below the schema list
   opens the view and the dialog that saves it, with its columns. The SQL can stay the same. It is
   not offered for a view that only reads another one with a problem.

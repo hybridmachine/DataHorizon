@@ -250,6 +250,7 @@ DataHorizon checks every view that reads a table, source or view whose columns c
 | Rename a column, table, source or view | The views that use it are updated. The receipt names them. The columns of the view itself keep their names. |
 | Give a source another range | Columns are matched by name, in any order. DataHorizon asks if a column that a view uses is missing. |
 | Give a column the name that another column just had, for example by pasting the table again with its columns in another order | DataHorizon asks. See [Columns That Change Places](#columns-that-change-places). |
+| Give every column of a source a new name in one edit, for example by pasting another table over it | DataHorizon asks. See [Columns That All Get New Names](#columns-that-all-get-new-names). |
 | Insert, delete or rename a column that no view uses | Nothing, unless a name in a view would become ambiguous or mean something else. Then DataHorizon asks. |
 | Clear the name of a column that a view uses, or delete the column | DataHorizon asks. |
 | Delete the range, name, sheet table, sheet, structured table, source or view that a view reads | DataHorizon asks. |
@@ -261,6 +262,7 @@ When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed 
 
 1. Choose a fix for each view:
    - **Match by name** keeps the SQL of the view. The view then reads the columns that have its names now. Use it after you [paste a newer export](#columns-that-change-places). **Match all by name** does this for every view that can use it.
+   - **Follow new names** puts the new column names in the SQL of the view. Use it if you [only renamed the columns](#columns-that-all-get-new-names). **Follow new names in all** does this for every view that can use it.
    - **Edit view…** opens the SQL of the view next to the columns that will be left. Change it and choose **Use this SQL**.
    - **Remove column** takes the column out of the view. It is there when the view only shows the column.
    - **Delete view** is there when the table, source or view behind it goes away.
@@ -268,7 +270,7 @@ When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed 
 2. A view that says **Waiting** reads another view in the list. Fix that one first.
 3. When every view is fixed, choose **Save changes**. Your edit and the fixes are saved together.
 
-**Undo fix** takes a fix back. **Cancel** leaves the data and the views as they were. If someone else changes the workbook meanwhile, nothing is saved. Make the edit again, and your fixes are filled in.
+**Undo fix** takes a fix back. **Cancel** leaves the data and the views as they were. If someone else changes the workbook meanwhile, nothing is saved. Make the edit again, and your fixes are filled in. The same happens if the service stops while the dialog is open: restart it, and what you typed into the cell and your fixes come back.
 
 An operation job opens the same dialog when it stops at a batch that views can't follow, and goes on with your answer. After **Cancel**, choose **Answer and resume…** in the job window when you are ready. Batches that were saved before stay saved.
 
@@ -279,6 +281,7 @@ An operation job opens the same dialog when it stops at a batch that views can't
 | `edit` with new `sql` | Always. |
 | `remove_column` | The view only shows the column. |
 | `match_names` | A name that the view uses now belongs to another column. The view keeps its SQL and reads the columns that have these names now. |
+| `follow_renames` | Every column of a source has a new name. The view goes on with the columns in the same places, under their new names. The review lists the old and new names in `replaced`. |
 | `delete` | Something the view reads goes away altogether. |
 | `leave_out` (for a source) | A new column name doesn't fit. |
 
@@ -288,7 +291,7 @@ One Undo restores the data and the views. This includes inserting or deleting ro
 
 #### Columns That Change Places
 
-If a header gets a new name and all other columns stay in their places, you renamed the column. Views follow it without a question, also when you rename several columns at once.
+If a header gets a new name and all other columns stay in their places, you renamed the column. Views follow it without a question, also when you rename several columns at once. At least one column must keep its name.
 
 If the name of a column is **in another place** after the edit, DataHorizon can't know what you renamed and what you moved. This happens when you paste a new export over the old one and its columns have another order, or there is a new column inside. DataHorizon then asks:
 
@@ -296,6 +299,15 @@ If the name of a column is **in another place** after the edit, DataHorizon can'
 - **For views that use a name that is gone.** If the new export has `Discount` where `Code` was, DataHorizon doesn't show discounts as codes. Edit the view, or remove the column from it. If you really renamed the column, use its new name in the SQL. To avoid the question, rename the column in one edit and paste in the next.
 
 You don't get this question when you insert or delete whole columns, or cut and move the whole range.
+
+#### Columns That All Get New Names
+
+If no column of a source keeps its name, you may have renamed all columns, or pasted another table in the same place. DataHorizon can't tell which, so it asks:
+
+- **You only renamed the columns.** Check in the dialog that each new name belongs to the old one. Then choose **Follow new names**, or `follow_renames` in the SDK, the CLI and REST. The views show the same data as before.
+- **It is another table.** Edit the views, or choose **Cancel** and paste the table somewhere else. If you chose **Follow new names**, a view would show the new table's data under its old column names.
+
+Columns that you left out of the source count too. If one of them keeps its name, views follow the others without a question. A source with a single column is always followed.
 
 ### What a View Can Contain
 
