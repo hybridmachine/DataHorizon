@@ -551,13 +551,15 @@ def finalize(book, restored=False):
     ``restored`` tells that Undo or Redo put back definitions that belong together. An edit that a view cannot follow
     raises VIEW_REVIEW_REQUIRED.
     """
-    from . import saved_views
+    from . import saved_views, view_reads
     from .relational import tables
     if book.db.execute("SELECT format_version FROM main.dh_meta").fetchone()[0] < FORMAT_VERSION:
         return {}
+    exposed, whole = set(), False
     items, views = sources(book.db), saved_views.views(book.db)
     started = {kind: at_start(book, kind, found) for kind, found in ((KIND, items), (saved_views.KIND, views))}
     if not (items or views or started[KIND] or started[saved_views.KIND]):
+        view_reads.mark(book)  # Undo can bring the views back.
         return {}
     from .engine import _NON_CELL_CHANGE_KEYS
     notices, reasons, current, crowded, marks = [], {}, [], [], {}
@@ -594,6 +596,7 @@ def finalize(book, restored=False):
         for source in current:
             if source["id"] in exposed:
                 reasons[source["id"]] = f"DataHorizon is recalculating {source['name']}; retry"
+    view_reads.mark(book, current, exposed, _reasons(book.db), whole)
     _write_reasons(book.db, reasons)
     return dict(report, source_notices=notices) if notices else report
 
