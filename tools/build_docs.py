@@ -1181,7 +1181,7 @@ def _cli_group(name: str) -> str:
     if name in ("validations", "validation-choices", "validation-audit",
                 "validation-set", "validation-delete"):
         return "Data Validation"
-    if name.startswith("table") or name in ("tables", "relationship", "query", "sources", "view", "sql", "exec"):
+    if name.startswith("table") or name in ("tables", "relationship", "query", "sources", "view", "views", "sql", "exec"):
         return "Tables & SQL"
     if name in ("code", "names", "bindings", "macro"):
         return "Python & Names"
@@ -1200,6 +1200,7 @@ CLI_EXAMPLES: dict[str, str] = {
     "info": f"{_DH} demo.dhwb info",
     "code": f"{_DH} demo.dhwb code read",
     "sources": f"{_DH} demo.dhwb sources save --name Sales --reference 'Sheet1!A1:D10'\n{_DH} demo.dhwb sources read",
+    "views": f"{_DH} demo.dhwb views save --name ByRegion --sql 'SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region'\n{_DH} demo.dhwb views list",
     "names": f"{_DH} demo.dhwb names save --name TaxRate --reference 'Sheet1!$B$1'\n{_DH} demo.dhwb names read",
     "sheet-tables": f"{_DH} demo.dhwb sheet-tables --sheet Sheet1",
     "sheet-table-save": f"{_DH} demo.dhwb sheet-table-save --sheet Sheet1 --name Sales --range A1:D10",

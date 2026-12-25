@@ -4,6 +4,36 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 25, 2026 saved views and shape changes, service part
+
+The service part of stage 2 of [live views over sheet data](live-views-design.md) is
+implemented, with REST, the SDK, the CLI and the user guide. The desktop does not
+show it yet.
+
+A query over sources, structured tables and other views can be saved as a real
+SQLite view, also from a saved query. It accepts only SQL that SQLite 3.31 runs. Every
+edit that changes a name or column compiles the affected views before and after the
+change. A renamed column, table, source or view is followed. Any other change that a
+view cannot follow is refused with a review: each view, its problem and the fixes it
+can have. The edit commits together with the fixes. One Undo restores the data and the
+views, now also for edits of rows, columns, sheets and names that a source reads. A view that another
+program broke needs attention, and the rest of the workbook keeps working. An SQLite
+view that another program changed can be restored.
+
+A randomized test mixes edits, renames, structural edits, view changes, fixes, Undo,
+Redo, reopening, changes by another program and commits that fail. After every step a
+second connection reads every view. The expected rows come from the grid. A
+longer run of 4,800 steps found no difference. Another test compares the results of views in SQLite 3.31.1 and
+3.50.4.
+
+**Limits.** The prompt, managing views and choosing a new range in the desktop are the
+next part. Saved queries, charts, SQL changes and Python's `ctx.sql` cannot read a view.
+The [design](live-views-design.md#9-delivery-stages) lists the differences from the plan,
+the [interface for clients](live-views-design.md#56-interface-for-clients) and the
+[measurements](live-views-design.md#8-measurements).
+
+**Verification**, on Windows 11 with Python 3.14.10. @@VERIFY@@
+
 ## December 23, 2026 sheet sources for SQL
 
 Stage 1 of [live views over sheet data](live-views-design.md) is implemented. A
@@ -35,8 +65,7 @@ another range repairs a source whose header row was deleted.
 **Limits.** Saved queries, charts and SQL changes cannot read a source. Creating,
 changing or removing a source clears Undo. The [design](live-views-design.md#9-delivery-stages) lists the
 differences from the plan and the
-[measurements](live-views-design.md#8-measurements). Saved views, the prompt for
-breaking edits and the wizard are later stages.
+[measurements](live-views-design.md#8-measurements). The wizard is a later stage.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 251 Python
 test files ran after the fixes of the second review, 3,428 tests with 73 skipped,

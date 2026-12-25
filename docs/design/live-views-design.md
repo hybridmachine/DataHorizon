@@ -914,6 +914,46 @@ looked at every formula in the workbook. An edit that takes 5 s is refused.
   a structural edit, against 22 s with two sources. Each source checks its own
   formulas.
 
+**Stage 2 result.** Every view reads all columns of the same source, which is the
+worst case. Times are for one operation.
+
+| Operation | No view | 8 views, 8 columns | 64 views, 8 columns | 64 views, 254 columns |
+| --- | --- | --- | --- | --- |
+| Save the last view | | 0.02 s | 0.04 s | 0.45 s |
+| One-cell edit | 0.01 to 0.05 s | 0.02 s | 0.02 s | 0.05 s |
+| Insert a row, or undo it | 0.02 s | 0.01 s | 0.02 s | 0.05 s |
+| Rename a used column | | 0.03 s | 0.08 s | 1.4 s |
+| Undo the rename | | 0.02 s | 0.04 s | 0.31 s |
+| Ask before deleting a used column | | 0.02 s | 0.06 s | 0.95 s |
+| Check every view after opening | | 0.04 s | 0.08 s | 1.0 s |
+
+Reading from another program, with 100,000 rows of eight columns:
+
+| Query | Time |
+| --- | --- |
+| Total of a source | 1.8 s |
+| The same total through a view that shows every column | 1.9 s |
+| Totals by region, from the source | 5.7 s |
+| The same from a view, and from a view on that view | 2.8 s, 2.5 s |
+
+[Evidence](evidence/saved-views.json) comes from `tests/saved_view_benchmark.py`.
+What it shows:
+
+- Views do not make ordinary edits measurably slower, except very many very wide ones.
+- A view costs no more to read than its SQL. The spread between runs is larger than
+  the difference.
+- The first limits hold. The slowest check takes 1.4 s of the 5 s that an edit may
+  take. On a busy computer the same check took up to 2.9 s.
+- An outside change is accepted by the next edit, which checks every view once more.
+  If that takes too long, a view that reads what changed needs attention instead of
+  returning something nobody checked.
+- Inserting a row above 8,000 cells of a source took 0.5 s with its history entry. An
+  ordinary structural edit has at most 10,000 cells, and larger ones ask first.
+
+SQLite 3.31.1 and 3.50.4 returned the same rows for 8,590 random statements that a view
+accepts. The only differences were in statements with `LIMIT` whose `ORDER BY` did not
+decide the order. A committed test repeats this with fewer statements.
+
 ## 9. Delivery stages
 
 Each stage is useful on its own.
@@ -933,15 +973,14 @@ Each stage is useful on its own.
   can leave the column out.
 - DataHorizon shows the number of errors after each query, counted in the columns
   that the query used. It does not show a count beside each source.
-- A header that would exceed the limit on names is left out with a notice. The
-  prompt in section 5.3 is part of stage 2, as is the check when an edit removes
-  a source's range. Until then such a source needs attention and its queries say
-  why.
+- A new column that does not fit is left out with a notice. If an edit removes the
+  range of a source that no view reads, the edit succeeds. The source needs
+  attention and its queries say why.
 - Creating a source from a range does not suggest a sheet table.
 - Saved queries, chart sources and SQL changes cannot read a source.
 - Creating, changing or removing a source clears Undo. Other edits that can be
   undone record the source definition with the cells, so Undo and Redo restore
-  column IDs and which columns are left out. Structural edits still clear Undo.
+  column IDs and which columns are left out.
 - Deleting the header row of a plain range makes the source need attention.
   Otherwise the first data row would become the column names, and totals would
   silently lose it. The user chooses the range again, or gives the defined name

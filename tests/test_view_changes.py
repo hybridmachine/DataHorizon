@@ -294,6 +294,10 @@ class EditTests(ViewRestCase):
         self.assertEqual({view["change"] for view in receipt["view_changes"]}, {"fixed"})
         self.assertEqual(self.outside("SELECT * FROM Best"), [("c1",)])
 
+    def test_deleting_a_using_key(self):
+        review = self.asks("columns_delete", start=8)
+        self.assertEqual(self.problems(review), {"Joined": ("needs_fix", "Joins on Code", ["edit"])})
+
     def test_a_fix_that_does_not_work_says_why(self):
         review = self.asks("columns_delete", start=2)
         ids = {view["name"]: view["view"] for view in review["views"]}
