@@ -12,7 +12,7 @@ def install(schemas, actions):
         "source": {**source, "description": "Present to change an existing source instead of creating one"},
         "reference": {"type": "string", "minLength": 1, "description":
                       "Range whose first row holds the column names, such as Sheet1!A1:E100. It gets a defined name equal to the source name, with _ added if that cannot be a defined name. "
-                      "For an existing source, the defined name it created moves to the new range"},
+                      "For an existing source, the defined name it created moves to the new range. A name that someone else made is never changed"},
         "defined_name": {"type": "string", "minLength": 1, "description": "Existing range name; its first row holds the column names"},
         "sheet_table": {"type": "string", "minLength": 1, "description": "Name or ID of an Excel-style sheet table"},
         "exclude": {"type": "array", "items": {"type": "string"}, "description":
@@ -41,5 +41,5 @@ def install(schemas, actions):
     }
     schemas["Receipt"]["properties"].update(
         source_id={"type": "string", "format": "uuid", "description": "Source created, changed or deleted by this operation"},
-        source_notices={"type": "array", "items": {"type": "string"}, "description": "Columns that this edit left out of a full source"},
+        source_notices={"type": "array", "items": {"type": "string"}, "description": "What this edit changed in sources beyond the request, such as a column left out of a full source"},
     )

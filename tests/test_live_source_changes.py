@@ -316,7 +316,11 @@ class ShapeTests(SourceCase):
             self.source(reference="Sheet1!A1:E3")
         self.structure("rows_delete", 1, 4)
         self.edit([["Total"], ["7"]])
-        self.assertEqual(self.source(reference="Sheet1!A1:A2")["name_id"], name)
+        with self.assertRaisesRegex(EngineError, "Sales has lost its range. Give it a range, delete it or choose another"):
+            self.source(reference="Sheet1!A1:A2")
+        mutate(self.book, action="name_delete", name_id=name)
+        self.source(reference="Sheet1!A1:A2")
+        self.assertEqual(self.outside("SELECT Total FROM Sales"), [(7,)])
 
     def test_a_name_that_someone_else_made_is_not_moved(self):
         self.edit(SALES)
@@ -325,6 +329,71 @@ class ShapeTests(SourceCase):
         moved = mutate(self.book, action="source_save", source="Sales", reference="Sheet1!A1:E3")
         self.assertNotEqual(moved["name_id"], figures)
         self.assertEqual({item["name"]: item["row2"] for item in self.names()}, {"Figures": 4, "Sales": 3})
+
+    def test_a_name_that_someone_else_made_is_not_moved_when_it_has_the_sql_name(self):
+        """Whether the source was given that name or found it on the same range."""
+        for choice in (dict(defined_name="Sales"), dict(reference="Sheet1!A1:A3")):
+            with self.subTest(**choice):
+                self.fresh()
+                self.edit([["Total"], ["10"], ["20"], ["99"]])
+                self.edit([["=SUM(Sales)"]], 1, 8)
+                mutate(self.book, action="name_save", name="Sales", reference="Sheet1!A1:A3")
+                before = self.names()
+                mutate(self.book, action="source_save", name="Sales", **choice)
+                self.refuses("NAME_DUPLICATE", action="source_save", source="Sales", reference="Sheet1!A1:A4")
+                self.reopen()
+                self.refuses("NAME_DUPLICATE", action="source_save", source="Sales", reference="Sheet1!A1:A4")
+                self.assertEqual(self.names(), before)
+                self.assertEqual(self.outside("SELECT sum(Total) FROM Sales"), [(30,)])
+                # What the message suggests works: another SQL name, or a new range for the name.
+                mutate(self.book, action="source_save", source="Sales", name="Parts", reference="Sheet1!A1:A4")
+                self.assertEqual({item["name"]: item["row2"] for item in self.names()}, {"Sales": 3, "Parts": 4})
+                self.assertEqual(self.outside("SELECT sum(Total) FROM Parts"), [(129,)])
+
+    def test_the_name_a_source_created_moves_after_the_source_or_the_name_was_renamed(self):
+        self.edit(SALES)
+        name = self.source()["name_id"]
+        mutate(self.book, action="source_save", source="Sales", name="Parts")
+        mutate(self.book, action="source_save", source="Parts", reference="Sheet1!A1:E3")
+        self.assertEqual([(item["id"], item["name"], item["row2"]) for item in self.names()], [(name, "Sales", 3)])
+        mutate(self.book, action="name_save", name_id=name, name="Figures")
+        mutate(self.book, action="name_save", name="Parts", reference="Sheet1!A1:B2")
+        mutate(self.book, action="source_save", source="Parts", reference="Sheet1!A1:E4")
+        self.assertEqual({item["name"]: item["row2"] for item in self.names()}, {"Figures": 4, "Parts": 2})
+        self.assertEqual(self.settled("Parts"), None)
+        # A name that the source did not create stays, also when the source once created another one.
+        mutate(self.book, action="source_save", source="Parts", defined_name="Parts")
+        self.refuses("NAME_DUPLICATE", action="source_save", source="Parts", reference="Sheet1!A1:E3")
+        self.assertEqual({item["name"]: item["row2"] for item in self.names()}, {"Figures": 4, "Parts": 2})
+
+    def test_another_source_on_a_moved_name_is_reported(self):
+        self.edit([["Total", "Cost"], ["10", "1"], ["20", "2"]])
+        self.source(reference="Sheet1!A1:A3")
+        mutate(self.book, action="source_save", name="Copy", defined_name="Sales")
+        same = mutate(self.book, action="source_save", source="Sales", reference="Sheet1!A1:A3")
+        self.assertNotIn("source_notices", same)
+        moved = mutate(self.book, action="source_save", source="Sales", reference="Sheet1!B1:B3")
+        self.assertEqual(moved["source_notices"], ["Copy reads the new range too, because it uses the same defined name"])
+        self.assertEqual(self.outside("SELECT sum(Cost) FROM Copy"), [(3,)])
+
+    def test_a_new_range_for_the_name_repairs_a_source_without_its_header_row(self):
+        self.edit([["Item", "Total"], ["a", "10"], ["b", "20"]])
+        name = self.source(reference="Sheet1!A1:B3", exclude=["Item"])["name_id"]
+        before = self.columns()
+        self.structure("rows_delete", 1)
+        self.assertIn("give its defined name another range", self.reason())
+        self.structure("rows_insert", 1)
+        self.edit([["Item", "Total"]])
+        # Only a new range says that its first row holds the column names.
+        for request in (dict(name="Figures"), dict(name="Figures", reference="Sheet1!A2:B3"), dict(name="Figures", comment="Checked")):
+            mutate(self.book, action="name_save", name_id=name, **request)
+            self.assertIn("was deleted", self.reason())
+        self.reopen()
+        mutate(self.book, action="name_save", name_id=name, name="Figures", reference="Sheet1!A1:B3")
+        self.assertIsNone(self.reason())
+        self.assertEqual(self.columns(), before)
+        self.assertEqual(self.outside("SELECT sum(Total) FROM Sales"), [(30,)])
+        self.reopen()
 
     # --- Names and limits ---
 

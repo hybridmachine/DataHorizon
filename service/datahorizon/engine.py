@@ -4576,7 +4576,7 @@ class Workbook(CellReader):
                 from . import live_sources
                 source_notices = live_sources.finalize(self)
                 if source_notices:
-                    reference_report["source_notices"] = source_notices
+                    reference_report["source_notices"] = [*reference_report.get("source_notices", ()), *source_notices]
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":len({(key[1],key[2]) for key in self.changes if key[0] in ('table','table_step')}),"changed_charts":sum(key[0]=='chart' for key in self.changes)}

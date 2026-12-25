@@ -32,7 +32,7 @@ MAX_COLUMNS = 254
 MAX_LABEL_BYTES = 65536
 MAX_COLUMN_CHARS = 255
 ROW, ERRORS = "_row", "_errors"
-FIELDS = {"id", "name", "target", "sheet_id", "row1", "row2", "columns", "header_lost", "problem"}
+FIELDS = {"id", "name", "target", "sheet_id", "row1", "row2", "columns", "owns_name", "header_lost", "problem"}
 COLUMN_FIELDS = {"id", "name", "col", "included"}
 INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
 CALCULATION_SECONDS = 30
@@ -128,6 +128,7 @@ def validate(db, item, taken):
                  and len({column["id"] for column in columns}) == len({column["col"] for column in columns}) == len(columns)
                  and len(included(item)) <= MAX_COLUMNS
                  and type(item["row1"]) is int and type(item["row2"]) is int and type(item["header_lost"]) is bool
+                 and type(item["owns_name"]) is bool and (target["kind"] == "name" or not item["owns_name"])
                  and (isinstance(item["problem"], str) and (item["sheet_id"] is None or valid_uuid(item["sheet_id"]))
                       or item["problem"] is None and valid_uuid(item["sheet_id"]) and bool(included(item))))
         labels = [ROW, ERRORS, *(column["name"].lower() for column in included(item))]
@@ -188,7 +189,8 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
         # Keep the last known columns: they tell which column is which when the source gets a new range.
         return attention(found, sheet_id=None)
     if source["header_lost"]:
-        return attention("the row with its column names was deleted. Choose its range again", sheet_id=None)
+        return attention("the row with its column names was deleted. Choose its range again, or give its defined name "
+                         "another range. The first row must hold the column names", sheet_id=None)
     sheet, r1, c1, r2, c2, names, first, last = found
     at = {column["col"]: column for column in source["columns"]} if source["sheet_id"] == sheet and not by_name else {}
     named = {column["name"].lower(): column for column in source["columns"] if not (column["col"] in at and c1 <= column["col"] <= c2)}
@@ -269,6 +271,13 @@ def adjust_move(book, sheet_id):
         shift = 0 if isinstance(found, str) else found[2] - min(column["col"] for column in source["columns"])
         if shift:
             store(book, dict(source, columns=[dict(column, col=column["col"] + shift) for column in source["columns"]]))
+
+
+def adjust_name(book, name_id):
+    """Accept the first row of a range that someone gave a name as the header, after the earlier header row was deleted."""
+    for source in sources(book.db):
+        if source["header_lost"] and source["target"]["id"] == name_id:
+            store(book, dict(source, header_lost=False))
 
 
 # --- Readiness ----------------------------------------------------------------------------------------------------
@@ -717,7 +726,8 @@ def check_name(book, value, *, besides=None):
 
 
 def _new_target(book, request, before):
-    """Return the target that a request names, and the ID of the defined name it uses for a plain reference."""
+    """Return the target that a request names, the ID of the defined name it uses for a plain reference, and whether the
+    source created that name. A source moves only a name that it created itself."""
     given = [key for key in ("reference", "defined_name", "sheet_table") if key in request]
     require(len(given) == 1, "INVALID_ARGUMENT", "Choose one of reference, defined_name or sheet_table")
     value = request[given[0]]
@@ -726,36 +736,36 @@ def _new_target(book, request, before):
         found = next((identity for _, identity, table in tables(book.db)
                       if isinstance(value, str) and (identity == value or table["name"].lower() == value.lower())), None)
         require(found is not None, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
-        return dict(kind="sheet_table", id=found), None
+        return dict(kind="sheet_table", id=found), None, False
     from . import names as names_module
+    owned = before["target"]["id"] if before is not None and before["owns_name"] else None
     if given[0] == "defined_name":
         item = names_module.find(book.db, value)
         require(item is not None, "NAME_NOT_FOUND", "Name does not exist", 404)
-        return dict(kind="name", id=item["id"]), None
+        return dict(kind="name", id=item["id"]), None, item["id"] == owned
     # Any other range first gets a defined name, so it follows row and column edits like every named range.
-    def name_for(title):
-        """Return the SQL name, or with "_" added when it cannot be a defined name, such as Q1 or TRUE."""
-        return title if names_module.valid_name(title) and not names_module.R1C1.match(title) else title + "_"
-    items = {item["name"].lower(): item for item in names_module.names(book.db) if item.get("scope_sheet_id") is None}
-    item = items.get(name_for(request["name"]).lower())
-    if before is not None:
-        # The name that this source created moves with it, also when the source gets another SQL name.
-        own = items.get(name_for(before["name"]).lower())
-        item = own if own is not None and before["target"] == dict(kind="name", id=own["id"]) else item
+    title = request["name"]
+    if not names_module.valid_name(title) or names_module.R1C1.match(title):
+        title += "_"  # Q1 and TRUE, for example, cannot be defined names.
+    items = names_module.names(book.db)
     span = names_module.parse_reference(book, value)
-    if item is not None:
-        ranged = item.get("kind", "range") == "range"
-        if ranged and all(item[key] == span[key] for key in span):
-            return dict(kind="name", id=item["id"]), item["id"]
+    own = next((item for item in items if item["id"] == owned and item.get("kind", "range") == "range"), None)
+    # The name that this source created moves with it, whatever that name and the source are called now.
+    item = own or next((item for item in items if item.get("scope_sheet_id") is None and item["name"].lower() == title.lower()), None)
+    if item is not None and all(item.get(key) == span[key] for key in span):
+        return dict(kind="name", id=item["id"]), item["id"], own is not None
+    if own is None and item is not None:
         described = names_module.describe(book.db, item)
-        require(ranged and (item["row1"] is None or before is not None and before["target"]["id"] == item["id"]), "NAME_DUPLICATE",
-                f"The defined name {item['name']} already refers to {described['reference'] or described['formula']}. "
-                "Choose another SQL name, change or delete that defined name, or use it with defined_name", 409)
-    saved = names_module.mutate(book, dict(
-        dict(name_id=item["id"]) if item else {}, action="name_save", operation_id=request["operation_id"],
-        name=item["name"] if item else name_for(request["name"]), reference=value))
+        meaning = described["reference"] or described["formula"]
+        require(False, "NAME_DUPLICATE", (
+            f"The defined name {item['name']} already refers to {meaning}. Choose another SQL name, change or delete that "
+            "defined name, or use it with defined_name" if meaning else
+            f"The defined name {item['name']} has lost its range. Give it a range, delete it or choose another SQL name"), 409)
+    identity = names_module.mutate(book, dict(
+        dict(name_id=own["id"]) if own else {}, action="name_save", operation_id=request["operation_id"],
+        name=own["name"] if own else title, reference=value))["name_id"]
     book._catalog_changed = True  # Formulas that use the name must be calculated again.
-    return dict(kind="name", id=saved["name_id"]), saved["name_id"]
+    return dict(kind="name", id=identity), identity, True
 
 
 def mutate(book, request):
@@ -782,16 +792,20 @@ def mutate(book, request):
     require("exclude" not in request or isinstance(exclude, list) and all(isinstance(name, str) for name in exclude),
             "INVALID_ARGUMENT", "exclude must list column names")
     book.ensure_v18()
-    result = {}
+    result, was = {}, _target(book, before["target"]) if before else None
     retarget = before is None or any(key in request for key in ("reference", "defined_name", "sheet_table"))
     # A new range matches the known columns by name, so a column keeps its identity and stays left out.
-    item = dict(before) if before else dict(id=str(uuid.uuid4()), sheet_id=None, row1=0, row2=0, columns=[], problem=None)
+    item = dict(before) if before else dict(id=str(uuid.uuid4()), sheet_id=None, row1=0, row2=0, columns=[], problem=None,
+                                             owns_name=False, header_lost=False)
     item["name"] = title
     if retarget:
-        item["target"], name_id = _new_target(book, dict(request, name=title), before)
+        item["target"], name_id, item["owns_name"] = _new_target(book, dict(request, name=title), before)
         item["header_lost"] = False
         if name_id:
             result["name_id"] = name_id
+        if before and item["target"] == before["target"] and _target(book, item["target"]) != was:
+            result["source_notices"] = [f"{other['name']} reads the new range too, because it uses the same defined name"
+                                        for other in sources(book.db) if other["target"] == item["target"] and other["id"] != item["id"]]
     source, _ = _describe(book, item, exclude=exclude, strict=True, by_name=retarget)
     require(source["problem"] is None, "SOURCE_TARGET", source["problem"] or "", 409)
     if before:
