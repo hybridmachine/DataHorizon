@@ -19,6 +19,7 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
@@ -94,6 +95,7 @@ std::function<bool(QWidget *)> choose(const QString &action) {
 struct Bench {
     QTemporaryDir temp;
     QProcess service;QString url,token;  ///< Only for a service with other limits.
+    QString handler;                     ///< Python file with required handlers.
     std::unique_ptr<MainWindow> window;
     std::unique_ptr<QSignalSpy> ready,finished,receipts;
     QString failure;
@@ -130,7 +132,7 @@ struct Bench {
     }
     void open(const QString &name,bool create=false) {
         ready.reset();window.reset();
-        StartupOptions options;options.automaticWorkbook=false;options.viewStatePath=temp.filePath("views.ini");options.recoveryDirectory=temp.filePath("recovery");options.url=url;options.token=token;
+        StartupOptions options;options.automaticWorkbook=false;options.viewStatePath=temp.filePath("views.ini");options.recoveryDirectory=temp.filePath("recovery");options.url=url;options.token=token;options.handler=handler;
         window=std::make_unique<MainWindow>(options);window->resize(1280,860);window->show();
         QSignalSpy connected(window.get(),&MainWindow::serviceReady);
         if(!QTest::qWaitFor([&]{return connected.count()>0;},Wait)){failure="the service did not start";return;}
@@ -517,6 +519,41 @@ private slots:
         auto *drop=bench.window->findChild<QPushButton *>("dropTable");QTRY_VERIFY_WITH_TIMEOUT(drop->isEnabled() && objects->topLevelItemCount()==3,Wait);
         {Steps steps({yes()});drop->click();}
         dialog=bench.prompt();OK(dialog);QCOMPARE(dialog->findChild<QLabel *>("viewReviewHeadline")->text(),QString("Dropping the table affects 1 view"));OK(bench.cancelled(dialog));QCOMPARE(bench.catalog()["tables"].toArray().size(),1);
+    }
+
+    void undoAndRedoAskToo() {
+        // Undo restores data and views together, so only a handler can make it break a view. This one writes a name that is in both sources.
+        Bench bench;OK(bench.start());bench.window.reset();bench.handler=bench.temp.filePath("handler.py");
+        QFile code(bench.handler);QVERIFY(code.open(QIODevice::WriteOnly));code.write("def on_change(context, changes):\n    for change in changes:\n"
+            "        if change.get('action') in ('undo', 'redo') and (change.get('row'), change.get('col')) == (10, 1):\n            context.set(change['sheet'], 1, 5, 'Name')\n\n\n"
+            "def on_table_structure(context, event):\n    pass\n\n\ndef on_structure(context, event):\n    pass\n");code.close();
+        bench.open("views.dhwb");OK(bench.failure.isEmpty());bool made=false;
+        for(int attempt=0;attempt<6 && !made;++attempt){const auto finished=bench.finished->count(),count=bench.ready->count();QVERIFY(!bench.window->submit(cellsEdit({{"7"}},10,1)).isEmpty());
+            QTRY_VERIFY_WITH_TIMEOUT(bench.finished->count()>finished,Wait);made=bench.finished->last().at(0).toBool();if(made)OK(bench.committed(count));else OK(bench.settle());}
+        OK(made);const auto before=bench.everything();const QString fix="SELECT People.Name, sum(Qty) AS Qty FROM Sales JOIN People USING (Code) GROUP BY People.Name";
+        // A handler starts a process and has a few seconds. On a busy computer that can fail, and then the edit is simply made again.
+        const auto ask=[&](const char *action)->ViewReviewDialog * {
+            for(int attempt=0;attempt<6;++attempt) {
+                const auto finished=bench.finished->count();bench.trigger(action);
+                QTest::qWaitFor([&]{return bench.window->findChild<ViewReviewDialog *>() || bench.finished->count()>finished;},Wait);
+                if(bench.finished->count()==finished)return bench.prompt();
+                bench.settle();if(!bench.issues().contains("timed out"))return nullptr;
+            }
+            return nullptr;};
+        const auto fixed=[&](const char *action) {
+            for(int attempt=0;attempt<6;++attempt) {
+                auto *dialog=ask(action);if(!dialog || !bench.rewrite(dialog,"Joined",fix))return false;
+                const auto finished=bench.finished->count(),count=bench.ready->count();bench.save(dialog)->click();
+                QTest::qWaitFor([&]{return bench.finished->count()>finished;},Wait);if(bench.finished->last().at(0).toBool())return bench.committed(count);
+                bench.settle();if(!bench.issues().contains("timed out"))return false;
+            }
+            return false;};
+        auto *dialog=ask("undoAction");OK(dialog);QCOMPARE(dialog->findChild<QLabel *>("viewReviewHeadline")->text(),QString("Undo affects 1 view"));
+        OK(bench.cancelled(dialog));QCOMPARE(bench.everything(),before);QVERIFY(bench.window->findChild<QAction *>("undoAction")->isEnabled());
+        OK(fixed("undoAction"));QCOMPARE(bench.source(10,1),QString());QCOMPARE(bench.source(1,5),QString("Name"));QCOMPARE(bench.sql("Joined"),fix);
+        // Redo puts the old SQL of the view back, and the handler writes the name again.
+        dialog=ask("redoAction");OK(dialog);QCOMPARE(dialog->findChild<QLabel *>("viewReviewHeadline")->text(),QString("Redo affects 1 view"));OK(bench.cancelled(dialog));
+        OK(fixed("redoAction"));QCOMPARE(bench.source(10,1),QString("7"));QCOMPARE(bench.sql("Joined"),fix);
     }
 
     // ---- Large edits, stale answers, other programs ----
