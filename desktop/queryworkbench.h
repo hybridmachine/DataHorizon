@@ -25,7 +25,8 @@ public:
     QString completedJob()const{return m_result.isEmpty()?QString{}:m_job;}
     void loadSavedQuery(const QString &id);
     /// Opens a saved view for editing. Its SQL replaces the text in the editor.
-    void loadView(const QString &id);
+    /// Opens a view in the editor, and with @p save the dialog that saves it.
+    void loadView(const QString &id,bool save=false);
     /// Selects a table, source or view in the schema list, when the list has been read.
     void showObject(const QString &id);
     void operationAdmitted(const QString &id);
@@ -69,6 +70,9 @@ private:
     void updateDetails();
     void refreshView();
     void saveView(bool copy);
+    /// Whether saving the view again can repair it: it has a problem of its own, not one of something it reads.
+    bool canRepair(const QJsonObject &view)const;
+    void repairView(const QString &id);
     void saveViewDraft(struct ViewDraft draft);
     void renameView(const QString &id);
     void deleteView(const QString &id);
@@ -103,7 +107,7 @@ private:
     QJsonObject m_saved,m_saveDraft;
     QJsonObject m_view;  ///< The view in the editor: id, name and stored SQL. A saved query and a view are never open together.
     QJsonObject m_viewRequest;QString m_viewOperation,m_showId;bool m_awaitingView=false;
-    QLabel *m_details;QPushButton *m_objectActions,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView;
+    QLabel *m_details;QPushButton *m_repair,*m_objectActions,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView;
     QString m_savedDigest,m_definitionOperation;
     QString m_starter;  ///< The SQL that startWithSource() wrote. Until it is edited, it is not a draft worth keeping.
     bool m_awaitingDefinition=false;

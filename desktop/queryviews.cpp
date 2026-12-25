@@ -71,6 +71,7 @@ void QueryWorkbench::updateDetails() {
     m_details->setText(ViewText::breakable(text.join('\n')));m_details->setAccessibleName(text.join(' '));m_details->setVisible(!text.isEmpty());
     // The text takes room from the list, which can hide the selected line.
     if(item)QTimer::singleShot(0,m_schema,[this]{if(m_schema->currentItem())m_schema->scrollToItem(m_schema->currentItem());});
+    m_repair->setVisible(writable() && canRepair(entry));m_repair->setAccessibleName(tr("Check and save view %1").arg(entry["name"].toString()));
     m_objectActions->setEnabled(!entry.isEmpty());
 }
 void QueryWorkbench::objectMenu(const QPoint &position) {
@@ -83,6 +84,7 @@ void QueryWorkbench::objectActions(QMenu &menu,const QString &id) {
     const auto name=entry["name"].toString();const bool allowed=writable(),source=kind=="sources",view=kind=="views";
     const auto add=[&](const QString &text,const char *key,bool enabled,auto run){auto *action=menu.addAction(text);action->setObjectName(key);action->setEnabled(enabled);connect(action,&QAction::triggered,this,run);};
     if(view)add(tr("Open view %1").arg(name),"openViewAction",!m_locked,[this,id]{loadView(id);});
+    if(canRepair(entry))add(tr("Check and save view…"),"repairViewAction",allowed,[this,id]{repairView(id);});
     auto sql=quotedName(name);if(auto *item=m_schema->currentItem();item && item->parent() && !item->data(0,Qt::UserRole).toString().isEmpty())sql=item->data(0,Qt::UserRole).toString();
     add(tr("Insert %1 in the SQL").arg(sql.size()>40?sql.left(39)+QChar(0x2026):sql).replace('&',"&&"),"insertNameAction",true,[this,sql]{m_sql->insertPlainText(sql);m_sql->setFocus();});
     if(entry["altered"].toBool())add(tr("Restore %1…").arg(name),"restoreViewAction",allowed,[this,id,name,view]{
@@ -106,21 +108,33 @@ void QueryWorkbench::objectActions(QMenu &menu,const QString &id) {
 
 // ---- The view in the editor ---------------------------------------------------------------------
 
-void QueryWorkbench::loadView(const QString &id) {
+void QueryWorkbench::loadView(const QString &id,bool save) {
     if(m_locked || m_info.isEmpty() || id.isEmpty())return;
     if(hasUnsavedDefinition()) {
         QMessageBox review(QMessageBox::Question,tr("Discard SQL draft?"),tr("The SQL in the editor is not saved. Discard it and open the view?"),QMessageBox::Yes|QMessageBox::Cancel,this);
         review.setObjectName("discardSqlOnOpen");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setDefaultButton(QMessageBox::Cancel);if(review.exec()!=QMessageBox::Yes)return;
     }
     const auto info=m_info;const auto revision=m_editorRevision;
-    m_client->request("/v1/workbooks/"+info["id"].toString()+"/views/read",{{"view",id},{"expected_state",info["state"]}},[this,info,revision](QJsonObject result,QString error){
+    m_client->request("/v1/workbooks/"+info["id"].toString()+"/views/read",{{"view",id},{"expected_state",info["state"]}},[this,info,revision,save](QJsonObject result,QString error){
         if(info["id"]!=m_info.value("id") || info["state"]!=m_info.value("state") || revision!=m_editorRevision)return;
         if(!error.isEmpty()){m_status->setText(error);emit issue(error);return;}
         const auto view=result["view"].toObject();
         discardDefinition();m_view={{"id",view["id"]},{"name",view["name"]},{"sql",view["sql"]}};setDefinition({{"sql",view["sql"]}});showObject(view["id"].toString());
         m_status->setText(view["attention"].isString()?view["attention"].toString():tr("View %1 is open. Run shows its rows. Save view stores your changes to its SQL.").arg(view["name"].toString()));
         buttons();m_sql->setFocus(Qt::OtherFocusReason);
+        if(save)QTimer::singleShot(0,this,[this,id=view["id"].toString()]{if(m_view.value("id").toString()==id)saveView(false);});
     });
+}
+
+// Another program put columns in another order, so only the user can say that the names in the SQL are right. Saving the
+// view says so, also with the same SQL.
+bool QueryWorkbench::canRepair(const QJsonObject &view)const {
+    if(!view["attention"].isString() || view["altered"].toBool() || !view.contains("reads"))return false;
+    for(const auto &value:view["reads"].toArray())if(object(value.toObject()["id"].toString())["attention"].isString())return false;
+    return true;
+}
+void QueryWorkbench::repairView(const QString &id) {
+    if(m_view.value("id").toString()==id)saveView(false);else loadView(id,true);
 }
 
 // An edit elsewhere can rename or delete the open view, or change its SQL, for example after a renamed column.
@@ -155,7 +169,8 @@ void QueryWorkbench::saveView(bool copy) {
         if(name.isEmpty() || !name.at(0).isLetter())name="View"+name;
         draft.name=name.left(60);for(int i=1;taken.contains(draft.name.toLower()) || draft.name=="View";++i)draft.name=name.left(60)+QString::number(i);
     }
-    QStringList notes;if(const auto note=historyNote(tr("Saving a view clears Undo history."));!note.isEmpty())notes.append(note);
+    QStringList notes;if(canRepair(object(draft.view)))notes.append(tr("This view needs attention. Check that the names in its SQL mean the right columns. Then save it to use it again."));
+    if(const auto note=historyNote(tr("Saving a view clears Undo history."));!note.isEmpty())notes.append(note);
     if(m_info.value("format_version").toInt(18)<18)notes.append(tr("The first view changes the format of the workbook. Earlier versions of DataHorizon cannot open it afterwards."));
     draft.note=notes.join(' ');saveViewDraft(draft);
 }

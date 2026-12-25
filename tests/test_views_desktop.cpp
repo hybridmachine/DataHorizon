@@ -289,6 +289,15 @@ struct Bench {
         for(const auto &value:lists["sources"].toArray()){const auto entry=value.toObject();sources.append(QJsonArray{entry["id"],entry["name"],entry["columns"],entry["excluded"],entry["target"]});}
         result["sheets"]=sheets;result["views"]=views;result["sources"]=sources;return result;
     }
+    /// Pastes text as it comes from another program.
+    void paste(const Rows &rows,int row=1,int col=1) {
+        QStringList lines;for(const auto &line:rows)lines.append(line.join('\t'));
+        QApplication::clipboard()->setText(lines.join('\n'));select(row,col,row,col);trigger("pasteAction");
+    }
+    bool matchAll(ViewReviewDialog *dialog) {
+        auto *all=dialog->findChild<QPushButton *>("matchAllByName");if(!all->isVisible() || !all->isEnabled()){failure="Match all is not offered";return false;}
+        all->click();return QTest::qWaitFor([=]{return !checking(dialog);},Wait);
+    }
     bool undo(){const auto before=ready->count();trigger("undoAction");return failure.isEmpty() && committed(before);}
     bool redo(){const auto before=ready->count();trigger("redoAction");return failure.isEmpty() && committed(before);}
 };
@@ -299,6 +308,15 @@ QString outside(const QString &path,const QString &statement) {
     if(!python.waitForFinished(Wait))return "timed out";
     return python.exitCode()?QString::fromUtf8(python.readAllStandardError()):QString();
 }
+// The sorted rows of a view as another program reads them, once every result is stored.
+QString readBy(const QString &path,const QString &view) {
+    QProcess python;python.start(DATAHORIZON_PYTHON,{"-c","import sqlite3,sys,time\nfor i in range(300):\n    try:\n        d=sqlite3.connect(sys.argv[1],timeout=20)\n"
+        "        print(sorted(d.execute('SELECT * FROM '+sys.argv[2]).fetchall()),end='')\n        break\n    except sqlite3.Error as e:\n        if i==299 or 'attention' in str(e): raise\n        time.sleep(.1)",path,view});
+    if(!python.waitForFinished(2*Wait))return "timed out";
+    return QString::fromUtf8(python.exitCode()?python.readAllStandardError():python.readAllStandardOutput());
+}
+/// The same data in a new export: Qty stands before Region.
+const Rows Reordered{{"Code","Qty","Region","Total","Note"},{"c1","2","West","10","x"},{"c2","3","East","15","y"},{"c1","4","West","20",""}};
 }
 
 #define OK(condition) QVERIFY2((condition),qPrintable((bench.failure.isEmpty()?bench.status():bench.failure)+"\nIssues: "+bench.issues()))
@@ -438,6 +456,59 @@ private slots:
         QApplication::clipboard()->clear();bench.select(9,1,9,1);bench.trigger("cutAction");QTRY_VERIFY_WITH_TIMEOUT(QApplication::clipboard()->text().trimmed()=="Name",Wait);
         bench.select(1,5,1,5);bench.trigger("pasteAction");dialog=bench.prompt();OK(dialog);QCOMPARE(dialog->findChild<QLabel *>("viewReviewHeadline")->text(),QString("Moving the cells affects 1 view"));
         OK(bench.cancelled(dialog));QCOMPARE(bench.everything(),before);
+    }
+    void aPastedExportWithItsColumnsInAnotherOrderIsMatchedByName() {
+        Bench bench;OK(bench.start());const auto path=bench.temp.filePath("views.dhwb");
+        // Mixed waits for ByRegion, and then needs the same answer itself.
+        const QString mixed="SELECT s.Code, b.Total FROM Sales s JOIN ByRegion b ON b.Region = s.Region WHERE s.Qty > 2";OK(bench.view("Mixed",mixed));
+        const auto before=bench.everything();const auto lines=readBy(path,"Lines");QCOMPARE(lines,QString("[('c1', 'West', 2), ('c1', 'West', 4), ('c2', 'East', 3)]"));
+        bench.paste(Reordered);auto *dialog=bench.prompt();OK(dialog);
+        QCOMPARE(dialog->findChild<QLabel *>("viewReviewHeadline")->text(),QString("Pasting the cells affects 5 views"));
+        QCOMPARE(dialog->findChild<QLabel *>("viewReviewSummary")->accessibleName(),QString("Qty, Region are now the names of other columns in Sales."));
+        QCOMPARE(bench.listed(dialog),(QMap<QString,QString>{{"ByRegion","Needs a fix | Groups by Region and shows Region. Region is now the name of another column."},
+            {"Lines","Needs a fix | Shows Region, Qty. Qty, Region are now the names of other columns."},{"Joined","Needs a fix | Calculates with Qty. Qty is now the name of another column."},
+            {"Best","Waiting | It reads a view that must be fixed first."},{"Mixed","Waiting | It reads a view that must be fixed first."}}));
+        auto *all=dialog->findChild<QPushButton *>("matchAllByName");QVERIFY(all->isVisible());QCOMPARE(all->text(),QString("Match all 3 by name"));
+        QVERIFY(dialog->findChild<QLabel *>("viewReviewMatchHint")->accessibleName().startsWith("Match by name keeps the SQL of a view."));
+        // The usual answer has the keyboard. The SQL editor marks the columns that a name means now.
+        auto *match=bench.button(dialog,"ByRegion","quickFixView");QVERIFY(match);QCOMPARE(match->text(),QString("Match by name"));QCOMPARE(match->accessibleName(),QString("Match by name in view ByRegion"));
+        QCOMPARE(qobject_cast<QPushButton *>(dialog->focusWidget())->text(),QString("Match by name"));
+        bench.button(dialog,"Lines","editAffectedView")->click();auto *editor=dialog->findChild<ViewSqlDialog *>();QVERIFY(editor);QStringList names;
+        auto *sales=editor->findChild<QTreeWidget *>("viewSqlColumns")->topLevelItem(0);for(int i=0;i<sales->childCount();++i)names.append(sales->child(i)->text(0));
+        QCOMPARE(names,QStringList({"_row","Code","Qty (another column now)","Region (another column now)","Total","Note","_errors"}));editor->reject();
+        OK(bench.cancelled(dialog));QCOMPARE(bench.everything(),before);
+
+        // One view
+        bench.paste(Reordered);dialog=bench.prompt();OK(dialog);OK(bench.fix(dialog,"Lines"));
+        QCOMPARE(bench.listed(dialog)["Lines"],QString("Fixed | Matched by name. Its SQL stays the same."));
+        QVERIFY(!bench.save(dialog)->isEnabled());QCOMPARE(dialog->findChild<QPushButton *>("matchAllByName")->text(),QString("Match all 2 by name"));
+        OK(bench.fix(dialog,"Lines","undoViewFix"));QVERIFY(bench.listed(dialog)["Lines"].startsWith("Needs a fix"));
+        // A different fix that was chosen first stays.
+        const QString other="SELECT Code, Region, 1 AS Qty FROM Sales";OK(bench.rewrite(dialog,"Lines",other));OK(bench.matchAll(dialog));
+        for(const auto &state:bench.listed(dialog))QVERIFY2(state.startsWith("Fixed"),qPrintable(state));
+        QVERIFY(bench.save(dialog)->isEnabled());QCOMPARE(dialog->focusWidget(),bench.save(dialog));QVERIFY(!dialog->findChild<QPushButton *>("matchAllByName")->isVisible());
+        // The service can still refuse the answer. The prompt stays, and nothing has to be chosen again.
+        dialog->refused("Not this time");QVERIFY(!bench.save(dialog)->isEnabled());QCOMPARE(dialog->findChild<QLabel *>("viewReviewStatus")->accessibleName(),QString("The fixes could not be used: Not this time. Nothing has changed."));
+        dialog->findChild<QPushButton *>("checkViewsAgain")->click();QTRY_VERIFY_WITH_TIMEOUT(bench.save(dialog)->isEnabled(),Wait);
+        OK(bench.cancelled(dialog));QCOMPARE(bench.everything(),before);
+
+        // All of them. The views keep their SQL and show the same rows, and one Undo takes everything back.
+        bench.paste(Reordered);dialog=bench.prompt();OK(dialog);OK(bench.matchAll(dialog));OK(bench.saved(dialog));QCOMPARE(bench.notice(),QString("4 views fixed."));
+        QCOMPARE(bench.source(1,2),QString("Qty"));QCOMPARE(bench.sql("ByRegion"),ByRegion);QCOMPARE(bench.sql("Mixed"),mixed);QCOMPARE(readBy(path,"Lines"),lines);QCOMPARE(readBy(path,"Mixed"),QString("[('c1', 30), ('c2', 15)]"));
+        QCOMPARE(readBy(path,"ByRegion"),QString("[('East', 15), ('West', 30)]"));undoesInOneStep(bench,before);
+    }
+    void aColumnThatTheNewExportLostIsNotFollowed() {
+        Bench bench;OK(bench.start());const auto before=bench.everything();
+        // Discount has the place of Code. No view may show discounts as codes.
+        auto rows=Reordered;for(int i=0;i<rows.size();++i)rows[i][0]=i?QString::number(i*5):QString("Discount");
+        bench.paste(rows);auto *dialog=bench.prompt();OK(dialog);
+        QCOMPARE(dialog->findChild<QLabel *>("viewReviewSummary")->accessibleName(),QString("Sales loses Code; Sales gets Discount; Qty, Region are now the names of other columns in Sales."));
+        QCOMPARE(bench.button(dialog,"ByRegion","quickFixView")->text(),QString("Match by name"));QCOMPARE(bench.button(dialog,"Lines","quickFixView")->text(),QString("Remove column"));
+        QVERIFY(!bench.button(dialog,"Joined","quickFixView"));QVERIFY(!dialog->findChild<QPushButton *>("matchAllByName")->isVisible());
+        OK(bench.fix(dialog,"ByRegion"));OK(bench.fix(dialog,"Lines"));OK(bench.rewrite(dialog,"Joined","SELECT Name, 0 AS Qty FROM People"));OK(bench.saved(dialog));
+        QCOMPARE(readBy(bench.temp.filePath("views.dhwb"),"Lines"),QString("[('East', 3), ('West', 2), ('West', 4)]"));undoesInOneStep(bench,before);OK(bench.undo());
+        // While every column stays in its place, new names are followed, also several at once.
+        const auto count=bench.ready->count();bench.paste({{"Id","Area"}});OK(bench.committed(count));QCOMPARE(bench.notice(),QString("Renamed Code to Id, Region to Area. 3 views updated."));
     }
     void deletingTheRangeTheSheetOrTheNameOffersToDeleteViews() {
         Bench bench;OK(bench.start());OK(bench.edit({{"action","sheet_add"},{"name","Rest"}}));const auto before=bench.everything();
@@ -744,6 +815,60 @@ private slots:
         {Steps steps({press("saveViewDialog","confirmSaveView")});bench.window->findChild<QPushButton *>("saveView")->click();}
         OK(bench.committed(count));OK(bench.listed());QTRY_VERIFY_WITH_TIMEOUT(bench.item("Joined") && bench.item("Joined")->text(0)=="Joined (view)",Wait);QVERIFY(banner->isHidden());
     }
+    void aViewWhoseColumnsAnotherProgramMovedIsSavedAgain() {
+        Bench bench;OK(bench.start());const auto path=bench.temp.filePath("views.dhwb");bench.window.reset();
+        QCOMPARE(outside(path,"UPDATE cells SET source=CASE col WHEN 3 THEN 'Region' ELSE 'Qty' END WHERE row=1 AND col IN (2,3)"),QString());bench.open("views.dhwb");OK(bench.failure.isEmpty());
+        auto *banner=bench.banner("viewAttentionBanner");QTRY_VERIFY_WITH_TIMEOUT(banner->isVisible(),Wait);
+        QVERIFY2(banner->message().startsWith("4 sources and views need attention: ") && banner->message().contains("Check the view and save it again."),qPrintable(banner->message()));
+        auto *repair=bench.window->findChild<QPushButton *>("repairView");OK(bench.sqlPage());const auto sql=bench.sql("Lines");
+        // Best only reads a view that needs attention, so there is nothing to save in it.
+        bench.schema()->setCurrentItem(bench.item("Best"));QVERIFY(!repair->isVisible());bench.schema()->setCurrentItem(bench.item("Sales"));QVERIFY(!repair->isVisible());
+        // From the notice: Show selects a view, and the button below the list does the rest.
+        for(int left=3;left;--left) {
+            QTRY_VERIFY_WITH_TIMEOUT(banner->isVisible(),Wait);banner->findChild<QPushButton *>("showAttentionButton")->click();
+            QTRY_VERIFY_WITH_TIMEOUT(repair->isVisible() && repair->isEnabled(),Wait);QCOMPARE(repair->accessibleName(),QString("Check and save view ")+bench.schema()->currentItem()->data(0,Qt::UserRole).toString().remove('"'));
+            QString note;const auto count=bench.ready->count();
+            {Steps steps({[&](QWidget *modal){auto *save=modal->findChild<QPushButton *>("confirmSaveView");if(modal->objectName()!="saveViewDialog" || !save->isEnabled())return false;
+                note=modal->findChild<QLabel *>("saveViewNote")->text();save->click();return true;}});
+            repair->click();OK(bench.committed(count));}
+            QVERIFY2(note.startsWith("This view needs attention. Check that the names in its SQL"),qPrintable(note));OK(bench.listed());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(banner->isHidden(),Wait);QVERIFY(!repair->isVisible());QCOMPARE(bench.sql("Lines"),sql);
+        QCOMPARE(readBy(path,"Lines"),QString("[('c1', 2, 'West'), ('c1', 4, 'West'), ('c2', 3, 'East')]"));
+    }
+    void aJobThatViewsCannotFollowAsksAndGoesOn() {
+        Bench bench;OK(bench.smallHistory());OK(bench.start());const auto path=bench.temp.filePath("views.dhwb");
+        QFile csv(bench.temp.filePath("export.csv"));QVERIFY(csv.open(QIODevice::WriteOnly));
+        for(int i=0;i<Reordered.size();++i)csv.write(Reordered[i].join(',').toUtf8()+'\n');
+        for(int i=0;i<300;++i)csv.write("c9,1,North,1,\n");
+        csv.close();const auto before=bench.everything();
+        // What each step sees, so that a failure outside of it can say so.
+        QString summary,question,report,problem;int phase=0;bool cancelled=false;QElapsedTimer since;since.start();
+        QTimer steps;steps.setInterval(20);connect(&steps,&QTimer::timeout,this,[&]{
+            auto *dialog=bench.window->findChild<QDialog *>("operationJobsDialog");if(!dialog || !dialog->isVisible())return;
+            auto *start=dialog->findChild<QPushButton *>("startOperationJob");report=dialog->findChild<QPlainTextEdit *>("operationJobReport")->toPlainText();const auto job=QJsonDocument::fromJson(report.toUtf8()).object();
+            if(since.elapsed()>4*Wait){problem=QString("stopped in phase %1: ").arg(phase)+report;for(auto *open:bench.window->findChildren<QDialog *>())if(open->isVisible())open->reject();return;}
+            auto *prompt=dialog->findChild<ViewReviewDialog *>();auto *box=QApplication::activeModalWidget();
+            if(phase==0){phase=1;dialog->findChild<QLineEdit *>("operationJobSource")->setText(csv.fileName());dialog->findChild<QPushButton *>("prepareOperationJob")->click();}
+            else if(phase==1 && job["status"]=="prepared"){phase=2;QTimer::singleShot(0,start,&QPushButton::click);}
+            else if(phase==2 && box && box->objectName()=="operationJobExecutionReview"){phase=3;qobject_cast<QMessageBox *>(box)->button(QMessageBox::Yes)->click();}
+            else if(phase==3 && prompt && prompt->isVisible() && !Bench::checking(prompt)) {
+                // Cancel leaves the job where it stopped, and the button brings the question back.
+                summary=prompt->findChild<QLabel *>("viewReviewHeadline")->text();phase=4;prompt->findChild<QPushButton *>("cancelViewReview")->click();}
+            else if(phase==4 && !prompt){auto *label=dialog->findChild<QLabel *>("operationJobQuestion");question=label->isVisible()?start->text()+": "+label->text():QString();
+                cancelled=job["status"]=="failed" && job["next"].toInt()==0;phase=5;start->click();}
+            else if(phase==5 && prompt && prompt->isVisible() && !Bench::checking(prompt)){phase=6;prompt->findChild<QPushButton *>("matchAllByName")->click();}
+            else if(phase==6 && prompt && Bench::save(prompt)->isEnabled()){phase=7;Bench::save(prompt)->click();}
+            // This service has no room for the Undo entry either. The fixes are not asked for twice.
+            else if(phase==7 && box && box->objectName()=="operationJobWithoutUndo"){phase=8;box->findChild<QPushButton *>("confirmJobWithoutUndo")->click();}
+            else if(phase==8 && job["status"]=="completed" && !bench.busy()){phase=9;dialog->findChild<QPushButton *>("closeOperationJob")->click();}
+        });
+        steps.start();bench.trigger("operationJobsAction");steps.stop();
+        QVERIFY2(problem.isEmpty() && phase==9,qPrintable(QString::number(phase)+' '+problem));QCOMPARE(summary,QString("The next batch of the job affects 4 views"));QVERIFY(cancelled);
+        QCOMPARE(question,QString("Answer and resume…: The job stopped at a batch that saved views cannot follow. Nothing is saved yet. Choose “Answer and resume…” to go on."));
+        QVERIFY(bench.settle());QVERIFY(bench.everything()!=before);QCOMPARE(bench.source(304,3),QString("North"));QCOMPARE(bench.sql("ByRegion"),ByRegion);
+        QCOMPARE(readBy(path,"Lines"),QString("[('c1', 'West', '2'), ('c1', 'West', '4'), ('c2', 'East', '3')]"));
+    }
     void aSourceGetsANewRange() {
         Bench bench;OK(bench.start());OK(bench.edit(cellsEdit({{"Code","Region","Qty","Total","Note"},{"c9","North","1","100",""}},20,1)));
         // From the Data menu with the selection.
@@ -804,6 +929,24 @@ private slots:
             OK(bench.fix(dialog,"Lines"));OK(bench.rewrite(dialog,"ByRegion","SELECT Code, sum(Total) AS Region FROM Sales GROUP BY 1 HAVING sum(Total)>3"));shoot(dialog,"prompt-partly");
             OK(bench.rewrite(dialog,"Best","SELECT Region FROM ByRegion"));shoot(dialog,"prompt-complete");OK(bench.cancelled(dialog));
             bench.columns(1,5);bench.trigger("deleteColumnsAction",{yes()});dialog=bench.prompt();OK(dialog);OK(bench.fix(dialog,"Lines"));shoot(dialog,"prompt-delete");OK(bench.cancelled(dialog));
+            // A new export with another column order, and one that lost a column
+            bench.paste(Reordered);dialog=bench.prompt();OK(dialog);shoot(dialog,"match-open");dialog->resize(dialog->minimumSize());shoot(dialog,"match-narrow");dialog->resize(880,480);
+            bench.button(dialog,"Lines","editAffectedView")->click();editor=dialog->findChild<ViewSqlDialog *>();shoot(editor,"match-sql");editor->reject();
+            OK(bench.fix(dialog,"Lines"));shoot(dialog,"match-one");OK(bench.matchAll(dialog));shoot(dialog,"match-complete");dialog->refused("The review has no such view");shoot(dialog,"match-refused");OK(bench.cancelled(dialog));
+            auto lost=Reordered;for(int i=0;i<lost.size();++i)lost[i][0]=i?QString::number(i*5):QString("Discount");
+            bench.paste(lost);dialog=bench.prompt();OK(dialog);shoot(dialog,"match-lost");OK(bench.cancelled(dialog));
+            // The same question from a job
+            QFile csv(bench.temp.filePath("export.csv"));QVERIFY(csv.open(QIODevice::WriteOnly));for(const auto &line:std::as_const(Reordered))csv.write(line.join(',').toUtf8()+'\n');csv.close();
+            bool asked=false,stopped=false;QTimer job;job.setInterval(100);connect(&job,&QTimer::timeout,this,[&]{
+                auto *jobs=bench.window->findChild<QDialog *>("operationJobsDialog");if(!jobs || !jobs->isVisible())return;auto *start=jobs->findChild<QPushButton *>("startOperationJob");
+                auto *review=jobs->findChild<ViewReviewDialog *>();auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());auto *source=jobs->findChild<QLineEdit *>("operationJobSource");
+                if(source->text().isEmpty()){source->setText(csv.fileName());jobs->findChild<QPushButton *>("prepareOperationJob")->click();}
+                else if(box && box->objectName()=="operationJobExecutionReview")box->button(QMessageBox::Yes)->click();
+                else if(review && review->isVisible()){if(!Bench::checking(review) && !asked){asked=true;shoot(review,"job-prompt");review->reject();}}
+                else if(asked && !stopped){stopped=true;shoot(jobs,"job-stopped");jobs->reject();}
+                else if(!asked && start->isEnabled() && !box)QTimer::singleShot(0,start,&QPushButton::click);
+            });
+            job.start();bench.trigger("operationJobsAction");job.stop();QVERIFY(stopped);OK(bench.settle());
             // The SQL editor
             OK(bench.sqlPage());bench.queries()->loadView(bench.id("views","ByRegion"));QTRY_COMPARE_WITH_TIMEOUT(bench.window->findChild<QLabel *>("savedQueryName")->text(),QString("View: ByRegion"),Wait);
             bench.item("ByRegion")->setExpanded(true);shoot(bench.window.get(),"editor-view");
@@ -828,6 +971,12 @@ private slots:
             // Needs attention
             const auto path=bench.temp.filePath("views.dhwb");bench.window.reset();QCOMPARE(outside(path,"DROP VIEW Lines"),QString());QCOMPARE(outside(path,"UPDATE cells SET source='',kind='auto' WHERE row=1 AND col=9"),QString());
             bench.open("views.dhwb");OK(bench.failure.isEmpty());OK(bench.sqlPage());bench.schema()->setCurrentItem(bench.item("Joined"));shoot(bench.window.get(),"needs-attention");
+            // Columns that another program moved
+            Bench moved;{Bench &bench=moved;OK(bench.start());const auto file=bench.temp.filePath("views.dhwb");bench.window.reset();
+                QCOMPARE(outside(file,"UPDATE cells SET source=CASE col WHEN 3 THEN 'Region' ELSE 'Qty' END WHERE row=1 AND col IN (2,3)"),QString());bench.open("views.dhwb");OK(bench.failure.isEmpty());OK(bench.sqlPage());
+                bench.banner("viewAttentionBanner")->findChild<QPushButton *>("showAttentionButton")->click();bench.schema()->setCurrentItem(bench.item("ByRegion"));shoot(bench.window.get(),"moved-list");
+                Steps steps({picture("saveViewDialog","moved-save","saveViewResult","Checking")});bench.window->findChild<QPushButton *>("repairView")->click();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);
+                QTRY_VERIFY_WITH_TIMEOUT(bench.window->findChild<QLabel *>("savedQueryName")->text()=="View: ByRegion",Wait);shoot(bench.window.get(),"moved-open");}
         }
     }
 };

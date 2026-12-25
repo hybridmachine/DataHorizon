@@ -54,7 +54,7 @@ QString editPhrase(const QJsonObject &operation) {
         {"view_restore",QT_TRANSLATE_NOOP("QObject","Restoring the definition")},{"undo",QT_TRANSLATE_NOOP("QObject","Undo")},
         {"redo",QT_TRANSLATE_NOOP("QObject","Redo")},{"paste",QT_TRANSLATE_NOOP("QObject","Pasting the cells")},{"move",QT_TRANSLATE_NOOP("QObject","Moving the cells")},
         {"fill",QT_TRANSLATE_NOOP("QObject","Filling the cells")},{"replace_all",QT_TRANSLATE_NOOP("QObject","Replacing the text")},
-        {"macro_run",QT_TRANSLATE_NOOP("QObject","Running the macro")}};
+        {"macro_run",QT_TRANSLATE_NOOP("QObject","Running the macro")},{"operation_job",QT_TRANSLATE_NOOP("QObject","The next batch of the job")}};
     if(const auto found=phrases.constFind(action);found!=phrases.cend())return QObject::tr(found.value());
     return QObject::tr("This edit");
 }
@@ -103,8 +103,9 @@ ViewSqlDialog::ViewSqlDialog(const QString &view,const QString &problem,const QS
         const auto shape=value.toObject();const auto name=shape["name"].toString(),note=shape["note"].toString();
         auto *node=new QTreeWidgetItem(m_shapes,{note.isEmpty()?name:tr("%1 (%2)").arg(name,note)});node->setToolTip(0,node->text(0));
         if(!shape["gone"].toBool())node->setData(0,Qt::UserRole,quoted(name));
+        const auto moved=texts(shape["moved"].toArray());
         for(const auto &column:texts(shape["columns"].toArray())) {
-            auto *child=new QTreeWidgetItem(node,{column});child->setData(0,Qt::UserRole,quoted(column));child->setToolTip(0,column);
+            auto *child=new QTreeWidgetItem(node,{moved.contains(column)?tr("%1 (another column now)").arg(column):column});child->setData(0,Qt::UserRole,quoted(column));child->setToolTip(0,child->text(0));
         }
         node->setExpanded(shape["changed"].toBool());
     }
@@ -149,6 +150,10 @@ ViewReviewDialog::ViewReviewDialog(RestClient *client,const QString &base,const 
     m_headline=plainLabel("viewReviewHeadline");auto strong=m_headline->font();strong.setBold(true);strong.setPointSizeF(strong.pointSizeF()*1.15);m_headline->setFont(strong);layout->addWidget(m_headline);
     m_summary=plainLabel("viewReviewSummary");layout->addWidget(m_summary);
     m_notice=plainLabel("viewReviewNotice");auto heavy=font();heavy.setBold(true);m_notice->setFont(heavy);m_notice->hide();layout->addWidget(m_notice);
+    m_matchLine=new QWidget;m_matchLine->setObjectName("viewReviewMatch");auto *match=new QHBoxLayout(m_matchLine);match->setContentsMargins(0,0,0,0);match->setSpacing(12);
+    m_matchHint=plainLabel("viewReviewMatchHint");match->addWidget(m_matchHint,1);
+    m_matchAll=new QPushButton;m_matchAll->setObjectName("matchAllByName");m_matchAll->setAutoDefault(true);match->addWidget(m_matchAll,0,Qt::AlignTop);
+    connect(m_matchAll,&QPushButton::clicked,this,[this]{m_matching=true;matchAll();});m_matchLine->hide();layout->addWidget(m_matchLine);
     m_scroll=new QScrollArea;m_scroll->setObjectName("viewReviewList");m_scroll->setWidgetResizable(true);m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scroll->setAccessibleName(tr("Affected views, in the order in which they are fixed"));m_scroll->setFocusPolicy(Qt::NoFocus);
     auto *content=new QWidget;content->setObjectName("viewReviewContent");content->setBackgroundRole(QPalette::Base);content->setAutoFillBackground(true);
@@ -171,7 +176,7 @@ QJsonArray ViewReviewDialog::fixes() const {
 }
 
 void ViewReviewDialog::setReview(const QJsonObject &review) {
-    m_digest=review["digest"].toString();++m_serial;m_checking=false;m_error.clear();
+    m_digest=review["digest"].toString();++m_serial;m_checking=m_matching=false;m_error.clear();
     if(m_editor)m_editor->failed({},tr("The views changed. Check the SQL again"));
     const bool again=review["stale"].toBool() || m_expired;m_expired=false;
     m_notice->setVisible(again);
@@ -191,6 +196,23 @@ void ViewReviewDialog::suggest(const QJsonArray &fixes) {
     m_notice->show();setText(m_notice,tr("The fixes from your last attempt are filled in. Look at them before you save."));check();
 }
 
+void ViewReviewDialog::refused(const QString &reason) {
+    ++m_serial;m_checking=m_matching=false;m_error=reason;updateState();(m_retry->isHidden()?m_cancel:m_retry)->setFocus(Qt::OtherFocusReason);
+}
+
+// The open views that can keep their SQL. One that was matched and still has a problem needs another fix.
+QStringList ViewReviewDialog::matchable() const {
+    QStringList result;
+    for(const auto &id:m_order)if(m_items[id]["status"]=="needs_fix" && m_items[id]["fixes"].toArray().contains("match_names") && m_fixes.value(id)["action"]!="match_names")result.append(id);
+    return result;
+}
+bool ViewReviewDialog::matchAll() {
+    const auto views=matchable();m_matching=m_matching && !views.isEmpty();
+    if(!m_matching)return false;
+    for(const auto &id:views)m_fixes[id]={{"view",id},{"action","match_names"}};
+    check();return true;
+}
+
 void ViewReviewDialog::check(std::function<void(const QJsonObject &,const QString &)> done,const QString &id,const QJsonObject &fix) {
     auto wanted=m_fixes;if(!id.isEmpty())wanted[id]=fix;
     QJsonArray list;for(const auto &entry:wanted)list.append(entry);
@@ -204,14 +226,14 @@ void ViewReviewDialog::check(std::function<void(const QJsonObject &,const QStrin
                 m_expired=true;if(!id.isEmpty())m_drafts[id]=wanted[id]["sql"].toString();
                 updateState();emit reviewExpired();return;
             }
-            m_error=error;updateState();if(done)done(result,error);return;
+            m_matching=false;m_error=error;updateState();if(done)done(result,error);return;
         }
         m_expired=false;
         QJsonObject item;for(const auto &entry:result["views"].toArray())if(entry.toObject()["view"].toString()==id)item=entry.toObject();
         // SQL that does not work stays in its editor. It is not a chosen fix.
         if(done && item.contains("error")){updateState();done(item["error"].toObject(),item["error"].toObject()["message"].toString());return;}
         m_fixes=wanted;present(result);if(done)done(item,{});
-        focusNext();
+        if(!matchAll())focusNext();
     });
 }
 
@@ -267,7 +289,11 @@ void ViewReviewDialog::present(const QJsonObject &review) {
         for(QWidget *widget:{static_cast<QWidget *>(it->name),static_cast<QWidget *>(it->status),static_cast<QWidget *>(it->problem),it->buttons,it->line}){m_grid->removeWidget(widget);widget->hide();widget->deleteLater();}
         it=m_rows.erase(it);
     }
-    int line=1;QWidget *previous=nullptr;
+    const auto matching=matchable();m_matchLine->setVisible(!matching.isEmpty());m_matchAll->setVisible(matching.size()>1);
+    m_matchAll->setText(tr("Match all %1 by name").arg(matching.size()));
+    setText(m_matchHint,tr("Match by name keeps the SQL of a view. The view then reads the columns that have its names now. After you paste a newer export, this is usually what you want."));
+    m_matchAll->setAccessibleDescription(m_matchHint->accessibleName());
+    int line=1;QWidget *previous=m_matchAll;
     for(const auto &id:std::as_const(m_order)) {
         showRow(id,m_items[id],m_items[id].contains("source"));
         auto &entry=m_rows[id];
@@ -297,7 +323,8 @@ void ViewReviewDialog::showRow(const QString &id,const QJsonObject &item,bool so
         if(status=="fixed")text.append(tr("Left out of %1: %2. The cells stay in the sheet.").arg(name,ViewText::list(texts(item["columns"].toArray()),3)));
         else {for(const auto &problem:problems.mid(0,3))text.append(sentence(problem));if(problems.size()>3)text.append(tr("The same applies to %1 more columns.").arg(problems.size()-3));}
     }else if(status=="fixed") {
-        text.append(fix=="remove_column"?tr("The view no longer shows %1.").arg(ViewText::list(lost,5)):tr("The view uses your new SQL."));
+        text.append(fix=="remove_column"?tr("The view no longer shows %1.").arg(ViewText::list(lost,5))
+            :fix=="match_names"?item["sql"]==asked["sql"]?tr("Matched by name. Its SQL stays the same."):tr("Matched by name."):tr("The view uses your new SQL."));
         for(const auto &warning:texts(item["warnings"].toArray()))text.append(tr("Warning: %1").arg(sentence(warning)));
     }else if(status=="deleted")text.append(tr("The view is deleted together with your change."));
     else {
@@ -308,13 +335,14 @@ void ViewReviewDialog::showRow(const QString &id,const QJsonObject &item,bool so
     // A view that waits offers nothing. Its fix comes after the one it reads.
     const auto offered=asked["fixes"].toArray();const bool done=status=="fixed" || status=="deleted";
     entry.edit->setVisible(!source && status!="waiting" && status!="deleted" && offered.contains("edit"));
-    const auto quick=source?QStringLiteral("leave_out"):offered.contains("remove_column")?QStringLiteral("remove_column"):offered.contains("delete")?QStringLiteral("delete"):QString();
+    const auto quick=source?QStringLiteral("leave_out"):offered.contains("match_names")?QStringLiteral("match_names"):offered.contains("remove_column")?QStringLiteral("remove_column"):offered.contains("delete")?QStringLiteral("delete"):QString();
     entry.remove->setProperty("fix",quick);entry.remove->setVisible(!quick.isEmpty() && !done && status!="waiting");
-    entry.remove->setText(quick=="leave_out"?(item["columns"].toArray().size()==1?tr("Leave out column"):tr("Leave out columns")):quick=="delete"?tr("Delete view"):columnWord(int(lost.size())));
+    entry.remove->setText(quick=="match_names"?tr("Match by name"):quick=="leave_out"?(item["columns"].toArray().size()==1?tr("Leave out column"):tr("Leave out columns")):quick=="delete"?tr("Delete view"):columnWord(int(lost.size())));
     entry.undo->setVisible(!fix.isEmpty());
     entry.edit->setAccessibleName(tr("Edit view %1").arg(name));
-    entry.remove->setAccessibleName(quick=="delete"?tr("Delete view %1").arg(name):quick=="leave_out"?tr("Leave the column out of %1").arg(name):tr("Remove %1 from view %2").arg(ViewText::list(lost,5),name));
-    if(quick=="remove_column")entry.remove->setToolTip(tr("Take %1 out of the view. The rest of the view stays.").arg(ViewText::list(lost,5)));
+    entry.remove->setAccessibleName(quick=="match_names"?tr("Match by name in view %1").arg(name):quick=="delete"?tr("Delete view %1").arg(name):quick=="leave_out"?tr("Leave the column out of %1").arg(name):tr("Remove %1 from view %2").arg(ViewText::list(lost,5),name));
+    entry.remove->setToolTip(quick=="remove_column"?tr("Take %1 out of the view. The rest of the view stays.").arg(ViewText::list(lost,5))
+        :quick=="match_names"?tr("Keep the SQL. The view reads the columns that have its names now."):QString());
     entry.undo->setAccessibleName(tr("Undo the fix for %1").arg(name));
     for(auto *button:{entry.edit,entry.remove,entry.undo})button->setAccessibleDescription(entry.status->text()+". "+text.join(' '));
 }
@@ -322,7 +350,7 @@ void ViewReviewDialog::showRow(const QString &id,const QJsonObject &item,bool so
 void ViewReviewDialog::updateState() {
     int open=0;for(const auto &item:std::as_const(m_items)){const auto status=item["status"].toString();open+=status!="fixed" && status!="deleted";}
     const bool complete=m_review["complete"].toBool() && !m_checking && m_error.isEmpty() && !m_expired;
-    setText(m_status,!m_error.isEmpty()?tr("The fixes could not be checked: %1 Nothing has changed.").arg(sentence(m_error))
+    setText(m_status,!m_error.isEmpty()?tr("The fixes could not be used: %1 Nothing has changed.").arg(sentence(m_error))
         :m_checking || m_expired?tr("Checking the fixes…")
         :complete?tr("Every view is fixed. Save changes saves your edit and the fixes together.")
         :open==1?tr("1 of %1 still needs a fix. Nothing is saved until every one is fixed.").arg(m_items.size())
@@ -337,7 +365,8 @@ void ViewReviewDialog::updateState() {
 void ViewReviewDialog::focusNext() {
     if(m_editor)return;
     for(const auto &id:std::as_const(m_order))if(m_items[id]["status"]=="needs_fix") {
-        const auto &entry=m_rows[id];auto *button=!entry.edit->isHidden()?entry.edit:entry.remove;
+        // Matching by name is almost always the answer when it is offered.
+        const auto &entry=m_rows[id];auto *button=entry.edit->isHidden() || (!entry.remove->isHidden() && entry.remove->property("fix")=="match_names")?entry.remove:entry.edit;
         button->setFocus(Qt::OtherFocusReason);
         QTimer::singleShot(0,button,[this,widget=entry.buttons]{m_scroll->ensureWidgetVisible(widget,0,24);});return;
     }
@@ -349,7 +378,7 @@ QJsonArray ViewReviewDialog::shapes(const QString &except) const {
     for(const auto &value:m_review["changes"].toArray()) {
         const auto change=value.toObject();changed[change["id"].toString()]=change;
         const auto gone=change["unavailable"].toString();
-        first.append(QJsonObject{{"name",change["new_name"].isString()?change["new_name"]:change["name"]},{"columns",gone.isEmpty()?change["columns"].toArray():QJsonArray()},
+        first.append(QJsonObject{{"name",change["new_name"].isString()?change["new_name"]:change["name"]},{"columns",gone.isEmpty()?change["columns"].toArray():QJsonArray()},{"moved",change["moved"]},
             {"note",gone.isEmpty()?QString():tr("no longer available")},{"gone",!gone.isEmpty()},{"changed",true}});
     }
     for(const char *kind:{"tables","sources","views"})for(const auto &value:m_catalog[QLatin1String(kind)].toArray()) {

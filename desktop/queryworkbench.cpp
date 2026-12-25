@@ -112,6 +112,7 @@ QWidget#queryWorkbench QPushButton#saveAsView,
 QWidget#queryWorkbench QPushButton#renameView,
 QWidget#queryWorkbench QPushButton#deleteView,
 QWidget#queryWorkbench QPushButton#schemaActions,
+QWidget#queryWorkbench QPushButton#repairView,
 QWidget#queryWorkbench QPushButton#addQueryParameter,
 QWidget#queryWorkbench QPushButton#removeQueryParameter,
 QWidget#queryWorkbench QPushButton#cancelQuery,
@@ -134,6 +135,7 @@ QWidget#queryWorkbench QPushButton#saveView:hover,
 QWidget#queryWorkbench QPushButton#saveAsView:hover,
 QWidget#queryWorkbench QPushButton#renameView:hover,
 QWidget#queryWorkbench QPushButton#schemaActions:hover,
+QWidget#queryWorkbench QPushButton#repairView:hover,
 QWidget#queryWorkbench QPushButton#addQueryParameter:hover,
 QWidget#queryWorkbench QPushButton#queryChooseColumns:hover,
 QWidget#queryWorkbench QPushButton#copyQueryValues:hover,
@@ -161,6 +163,7 @@ QWidget#queryWorkbench QPushButton#saveAsView:disabled,
 QWidget#queryWorkbench QPushButton#renameView:disabled,
 QWidget#queryWorkbench QPushButton#deleteView:disabled,
 QWidget#queryWorkbench QPushButton#schemaActions:disabled,
+QWidget#queryWorkbench QPushButton#repairView:disabled,
 QWidget#queryWorkbench QPushButton#addQueryParameter:disabled,
 QWidget#queryWorkbench QPushButton#removeQueryParameter:disabled,
 QWidget#queryWorkbench QPushButton#cancelQuery:disabled,
@@ -248,7 +251,9 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     auto *splitter=new QSplitter;layout->addWidget(splitter,1);m_schema=new QTreeWidget;m_schema->setHeaderLabel(tr("SQL schema — double-click to insert"));m_schema->setObjectName("querySchema");m_schema->setAccessibleName(tr("Registered SQL tables and columns"));
     auto *side=new QWidget;auto *list=new QVBoxLayout(side);list->setContentsMargins(0,0,0,0);list->setSpacing(6);list->addWidget(m_schema,1);
     m_details=new QLabel;m_details->setObjectName("schemaDetails");m_details->setTextFormat(Qt::PlainText);m_details->setWordWrap(true);m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);m_details->hide();list->addWidget(m_details);
-    m_objectActions=new QPushButton(tr("Actions for selected name…"));m_objectActions->setObjectName("schemaActions");list->addWidget(m_objectActions);
+    m_repair=new QPushButton(tr("Check and save…"));m_repair->setObjectName("repairView");m_repair->setToolTip(tr("Open the view, look at its columns and save it again. Its SQL can stay the same."));m_repair->hide();auto *commands=new QHBoxLayout;commands->setSpacing(6);commands->addWidget(m_repair);
+    connect(m_repair,&QPushButton::clicked,this,[this]{if(auto *item=objectItem())repairView(item->data(0,Qt::UserRole+1).toString());});
+    m_objectActions=new QPushButton(tr("Actions for selected name…"));m_objectActions->setObjectName("schemaActions");commands->addWidget(m_objectActions,1);list->addLayout(commands);
     connect(m_objectActions,&QPushButton::clicked,this,[this]{if(!objectItem())return;QMenu menu(this);menu.setObjectName("sourceMenu");objectActions(menu,objectItem()->data(0,Qt::UserRole+1).toString());menu.exec(m_objectActions->mapToGlobal(QPoint(0,m_objectActions->height())));});
     connect(m_schema,&QTreeWidget::currentItemChanged,this,&QueryWorkbench::updateDetails);splitter->addWidget(side);
     auto *editor=new QWidget;auto *form=new QVBoxLayout(editor);form->setContentsMargins(6,0,0,0);form->setSpacing(6);

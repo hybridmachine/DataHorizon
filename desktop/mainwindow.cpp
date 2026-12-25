@@ -6954,30 +6954,42 @@ void MainWindow::operationJobs() {
     QLineEdit identifier(m_activeOperationJob.isEmpty()?QUuid::createUuid().toString(QUuid::WithoutBraces):m_activeOperationJob,&dialog),source(&dialog);identifier.setObjectName("operationJobId");source.setObjectName("operationJobSource");identifier.setMaxLength(64);
     QSpinBox rows(&dialog);rows.setObjectName("operationJobRows");rows.setRange(1,100000);rows.setValue(10000);layout.addRow(tr("Preparation"),&mode);layout.addRow(tr("Job ID (keep for recovery)"),&identifier);layout.addRow(tr("CSV path or find Text"),&source);layout.addRow(tr("Read rows from A1 (one column)"),&rows);
     QPlainTextEdit result(&dialog);result.setObjectName("operationJobReport");result.setReadOnly(true);result.setAccessibleName(tr("Job plan, progress and durable receipts"));layout.addRow(&result);
+    QLabel question(&dialog);question.setObjectName("operationJobQuestion");question.setTextFormat(Qt::PlainText);question.setWordWrap(true);question.hide();layout.addRow(&question);
     QWidget controls(&dialog);QHBoxLayout buttons(&controls);QPushButton prepare(tr("Prepare"),&controls),inspect(tr("Inspect / retry status"),&controls),start(tr("Execute / resume…"),&controls),cancel(tr("Cancel job"),&controls),release(tr("Release journal"),&controls),next(tr("Next page"),&controls),close(tr("Close review"),&controls);prepare.setObjectName("prepareOperationJob");inspect.setObjectName("inspectOperationJob");start.setObjectName("startOperationJob");cancel.setObjectName("cancelOperationJob");close.setObjectName("closeOperationJob");for(auto *button:{&prepare,&inspect,&start,&cancel,&release,&next,&close})buttons.addWidget(button);layout.addRow(&controls);
     QJsonObject plan;QTimer timer(&dialog);timer.setInterval(150);QPointer<QDialog> guard(&dialog);bool requesting=false;int offset=0;
+    // A batch can ask like every other edit. The answers go with the resumed job, and only to that batch.
+    QJsonObject answers;int answered=-1;QPointer<ViewReviewDialog> prompt;std::function<void()> ask;
+    const auto asks=[&]{const auto code=plan["error"].toObject()["code"].toString();return plan["status"]=="failed" && (code=="VIEW_REVIEW_REQUIRED" || code=="LARGE_STRUCTURE_CONFIRMATION_REQUIRED");};
     auto show=[&,guard](QJsonObject value,QString error){
         if(!guard || session!=m_client->generation() || m_info["id"].toString()!=workbook)return;requesting=false;
-        if(!error.isEmpty()){result.setPlainText(tr("Status unavailable. Keep job ID %1 and inspect again. A lost reply does not prove rollback.\n%2").arg(identifier.text(),error));timer.stop();start.setEnabled(false);return;}
+        if(!error.isEmpty()){if(prompt)prompt->reject();result.setPlainText(tr("Status unavailable. Keep job ID %1 and inspect again. A lost reply does not prove rollback.\n%2").arg(identifier.text(),error));timer.stop();start.setEnabled(false);return;}
         plan=value;if(m_activeOperationJob==identifier.text())m_activeJobStatus=value;
         result.setPlainText(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));const auto status=value["status"].toString();const bool active=status=="running" || status=="staging";
         identifier.setEnabled(!active && m_activeOperationJob.isEmpty());next.setEnabled(value["has_more"].toBool());
         prepare.setEnabled(!active && m_activeOperationJob.isEmpty());start.setEnabled(!active && !value["plan_digest"].toString().isEmpty() && status!="completed");
         if(active)timer.start();else timer.stop();
-        if(!active && status!="unknown" && status!="interrupted" && m_activeOperationJob==identifier.text()){m_activeOperationJob.clear();refresh();}
+        const int saved=value["committed_batches"].toInt();
+        question.setVisible(asks());start.setText(asks()?tr("Answer and resume…"):tr("Execute / resume…"));
+        question.setText((value["error"].toObject()["code"]=="VIEW_REVIEW_REQUIRED"?tr("The job stopped at a batch that saved views cannot follow."):tr("The job stopped at a batch that is too large for the Undo history."))
+            +' '+(!saved?tr("Nothing is saved yet."):saved==1?tr("1 earlier batch is saved and stays."):tr("%1 earlier batches are saved and stay.").arg(saved))+' '+tr("Choose “Answer and resume…” to go on."));
+        if(!active && status!="unknown" && status!="interrupted" && m_activeOperationJob==identifier.text()) {
+            m_activeOperationJob.clear();refresh();
+            if(asks())QTimer::singleShot(0,&dialog,[&]{if(asks())ask();});else if(prompt)prompt->reject();
+        }
     };
     auto inspectJob=[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/status",{{"offset",offset}},show);};
     connect(&timer,&QTimer::timeout,&dialog,inspectJob);connect(&inspect,&QPushButton::clicked,&dialog,inspectJob);
     connect(&prepare,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;auto request=QJsonObject{{"job_id",identifier.text()},{"expected_state",m_info["state"]},{"sheet",m_model->sheet()}};if(mode.currentData()=="csv"){if(m_info["readonly"].toBool())return;request["action"]="edit";request["mode"]="batches";request["source_path"]=source.text();}else{request["action"]=mode.currentData().toString();request["r2"]=rows.value();request["c2"]=1;if(mode.currentData()=="find")request["needle"]=source.text();else request["sort"]=QJsonArray{QJsonObject{{"col",1}}};}requesting=true;m_client->request(resource,request,show);});
-    connect(&start,&QPushButton::clicked,&dialog,[&,guard,show]{
+    const auto execute=[&,guard,show](const QJsonObject &answer){
         if(requesting || plan["plan_digest"].toString().isEmpty() || plan["job_id"].toString()!=identifier.text())return;
         const auto reviewed=plan;const auto job=identifier.text();requesting=true;timer.stop();
-        m_client->request(base(),{},[&,guard,show,reviewed,job](QJsonObject current,QString error){
+        const auto stop=[&]{if(prompt && prompt->isVisible())prompt->reject();};  // It waits for a review that will not come.
+        m_client->request(base(),{},[&,guard,show,reviewed,job,answer,stop](QJsonObject current,QString error){
             if(!guard || session!=m_client->generation() || m_info["id"].toString()!=workbook)return;
             requesting=false;
             if(!error.isEmpty()){show({},error);return;}
-            if(current["id"].toString()!=workbook || current["workbook_id"]!=m_info["workbook_id"] || !current["state"].isString() || job!=identifier.text() || plan!=reviewed){issue("Job review context changed; inspect again.");return;}
-            if(current["readonly"].toBool() && reviewed["action"]=="edit"){issue("Open the native file writable before executing an edit job.");return;}
+            if(current["id"].toString()!=workbook || current["workbook_id"]!=m_info["workbook_id"] || !current["state"].isString() || job!=identifier.text() || plan!=reviewed){stop();issue("Job review context changed; inspect again.");return;}
+            if(current["readonly"].toBool() && reviewed["action"]=="edit"){stop();issue("Open the native file writable before executing an edit job.");return;}
             const bool resume=reviewed["status"]!="prepared" || reviewed["expected_state"]!=current["state"];
             const auto localState=m_info["state"];
             QMessageBox review(QMessageBox::Question,resume?tr("Resume against current inputs?"):tr("Execute reviewed job?"),
@@ -6987,14 +6999,42 @@ void MainWindow::operationJobs() {
                 QMessageBox::Yes|QMessageBox::Cancel,&dialog);
             review.setObjectName("operationJobExecutionReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setTextFormat(Qt::PlainText);review.setDefaultButton(QMessageBox::Cancel);
             review.setDetailedText(QString::fromUtf8(QJsonDocument(reviewed).toJson(QJsonDocument::Indented)));
-            const auto choice=review.exec();
-            if(choice!=QMessageBox::Yes || !guard || session!=m_client->generation() || m_info["id"].toString()!=workbook || m_info["state"]!=localState || job!=identifier.text() || plan!=reviewed)return;
+            // An answer to the job is the confirmation, unless somebody else edited the workbook since the job asked.
+            const auto choice=answer.isEmpty() || reviewed["expected_state"]!=current["state"]?review.exec():int(QMessageBox::Yes);
+            if(!guard)return;
+            if(choice!=QMessageBox::Yes || session!=m_client->generation() || m_info["id"].toString()!=workbook || m_info["state"]!=localState || job!=identifier.text() || plan!=reviewed){stop();return;}
             QJsonObject request{{"expected_state",current["state"]},{"plan_digest",reviewed["plan_digest"]}};
             if(reviewed.contains("execution_id"))request["execution_id"]=reviewed["execution_id"];
+            for(auto it=answer.begin();it!=answer.end();++it)request[it.key()]=it.value();
             m_activeOperationJob=job;m_activeJobStatus=reviewed;setBusy(true,tr("Job running • keep ID %1").arg(job));requesting=true;
             m_client->request(resource+"/"+job+(resume?"/resume":"/start"),request,show);
         },false);
-    });
+    };
+    connect(&start,&QPushButton::clicked,&dialog,[&]{if(asks())ask();else execute({});});
+    ask=[&]{
+        const auto failure=plan["error"].toObject();const int batch=plan["next"].toInt();
+        if(answered!=batch){answers={};answered=batch;}  // Another batch asks something else.
+        if(failure["code"]!="VIEW_REVIEW_REQUIRED") {
+            if(prompt)prompt->reject();
+            QMessageBox box(QMessageBox::Warning,tr("Save without Undo?"),tr("The next batch of the job is too large for the Undo history. If you save it, Undo and Redo are cleared and you cannot undo this change."),QMessageBox::Cancel,&dialog);
+            box.setObjectName("operationJobWithoutUndo");box.setOption(QMessageBox::Option::DontUseNativeDialog);box.setTextFormat(Qt::PlainText);box.setDefaultButton(QMessageBox::Cancel);
+            auto *save=box.addButton(tr("Save without Undo"),QMessageBox::AcceptRole);save->setObjectName("confirmJobWithoutUndo");box.exec();
+            if(box.clickedButton()==save && guard){answers["confirm_large_structure"]=true;execute(answers);}
+            return;
+        }
+        if(prompt && prompt->isVisible()){prompt->setReview(failure["review"].toObject());return;}
+        prompt=new ViewReviewDialog(m_client,base(),{{"action","operation_job"},{"expected_state",failure["expected_state"]}},m_sqlCatalog,&dialog);
+        prompt->setAttribute(Qt::WA_DeleteOnClose);prompt->setWindowModality(Qt::WindowModal);
+        connect(m_client,&RestClient::configured,prompt,&QDialog::reject);
+        connect(prompt,&ViewReviewDialog::reviewExpired,&dialog,[&]{
+            // The old review without fixes only asks again.
+            auto again=answers;again["view_review"]=QJsonObject{{"digest",prompt->answer()["digest"]},{"fixes",QJsonArray()}};execute(again);
+        });
+        connect(prompt,&QDialog::accepted,&dialog,[&]{answers["view_review"]=prompt->answer();execute(answers);});
+        prompt->setReview(failure["review"].toObject());
+        if(const auto fixes=answers["view_review"].toObject()["fixes"].toArray();!fixes.isEmpty())prompt->suggest(fixes);
+        prompt->open();prompt->activateWindow();
+    };
     connect(&cancel,&QPushButton::clicked,&dialog,[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/cancel",{},show);});
     connect(&next,&QPushButton::clicked,&dialog,[&]{if(!requesting){offset+=100;inspectJob();}});
     connect(&release,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/release",{},show);});
@@ -7002,7 +7042,7 @@ void MainWindow::operationJobs() {
     connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);
     if(!m_activeOperationJob.isEmpty())QTimer::singleShot(0,&dialog,inspectJob);
     connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
-    dialog.exec();timer.stop();
+    dialog.exec();timer.stop();delete prompt;
 }
 
 void MainWindow::calculateSelection() {

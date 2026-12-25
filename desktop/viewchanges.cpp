@@ -28,6 +28,13 @@ bool MainWindow::runsInBackground(const QString &action) {
 // ---- The prompt ---------------------------------------------------------------------------------
 
 bool MainWindow::reviewViews(const QJsonObject &operation,const QJsonObject &failure) {
+    // A fix that the service refuses changes nothing, and the operation ID stays free. So the prompt can go on.
+    if(failure["code"]=="INVALID_FIX" && m_viewReview && operation["operation_id"].toString()==m_pendingId) {
+        m_largeStructurePending=false;m_cancelStructure->hide();m_viewReviewOpen=true;
+        m_viewReview->refused(failure["message"].toString());
+        setBusy(true,tr("Waiting for your answer about the affected views • Nothing is saved yet"));
+        m_viewReview->open();m_viewReview->raise();m_viewReview->activateWindow();return true;
+    }
     const auto review=failure["review"].toObject();
     if(failure["code"]!="VIEW_REVIEW_REQUIRED" || review.isEmpty() || operation["operation_id"].toString()!=m_pendingId)return false;
     // Nothing runs while the user decides. The answer starts a background edit again.
@@ -78,7 +85,8 @@ bool MainWindow::keepViewFixes(const QJsonObject &failure) {
     if(fixes.isEmpty() || (code!="STALE_STATE" && code!="STALE_REVIEW"))return false;
     m_keptFixes=fixes;
     m_viewBanner->showBanner(InlineBanner::Tone::Warning,QStringLiteral("recalc"),
-        tr("The workbook changed while you were fixing the views. Nothing was saved. Make the edit again: your fixes will be filled in."),
+        code=="STALE_REVIEW"?tr("This edit no longer needs the fixes that you chose. Nothing was saved. Make the edit again.")
+            :tr("The workbook changed while you were fixing the views. Nothing was saved. Make the edit again: your fixes will be filled in."),
         {{QStringLiteral("dismiss"),tr("Dismiss"),QStringLiteral("dismissViewBannerButton")}});
     return true;
 }

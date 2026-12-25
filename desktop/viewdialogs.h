@@ -74,6 +74,8 @@ public:
     void setReview(const QJsonObject &review);
     /// Fills in fixes from an earlier attempt, for the views and sources that are still in the review.
     void suggest(const QJsonArray &fixes);
+    /// Shows why the service refused the fixes when they were submitted. Nothing was saved, and the user can go on.
+    void refused(const QString &reason);
     QJsonArray fixes() const;
     /// The `view_review` field for the edit: the digest and the fixes.
     QJsonObject answer() const{return {{"digest",m_digest},{"fixes",fixes()}};}
@@ -92,6 +94,8 @@ private:
     void showRow(const QString &id,const QJsonObject &item,bool source);
     Row &row(const QString &id);
     void choose(const QString &id,const QJsonObject &fix);
+    QStringList matchable() const;
+    bool matchAll();
     void edit(const QString &id);
     void openEditor(const QString &id,const QString &sql);
     QJsonArray shapes(const QString &except) const;
@@ -108,10 +112,12 @@ private:
     QPointer<ViewSqlDialog> m_editor;
     quint64 m_serial=0;
     bool m_checking=false,m_expired=false;
-    QLabel *m_headline,*m_summary,*m_notice,*m_followed,*m_status;
+    bool m_matching=false;                  ///< Match all by name also takes the views whose turn comes only after a check.
+    QLabel *m_headline,*m_summary,*m_notice,*m_followed,*m_status,*m_matchHint;
+    QWidget *m_matchLine;
     QScrollArea *m_scroll;
     QGridLayout *m_grid;
-    QPushButton *m_save,*m_cancel,*m_retry;
+    QPushButton *m_save,*m_cancel,*m_retry,*m_matchAll;
 };
 
 /// What @ref SaveViewDialog saves. An empty `view` creates one. `rename` leaves the SQL alone.
