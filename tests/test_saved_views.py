@@ -445,6 +445,33 @@ class OutsideChangeTests(ViewCase):
         self.assertEqual(caught.exception.body["code"], "SCHEMA_CHANGED")
         self.direct("DROP VIEW Stranger")
 
+    def test_a_name_that_came_later_does_not_disturb_a_view(self):
+        """A WITH query keeps its meaning when a table or source gets its name."""
+        self.view("Inner", "WITH Later AS (SELECT Code FROM Sales) SELECT count(*) AS n FROM Later")
+        mutate(self.book, action="table_create", name="Later", columns=[{"name": "Code"}])
+        self.reopen()
+        self.assertIsNone(self.attention("Inner"))
+        self.edit([["Id"]], 1, 1)
+        self.settled()
+        self.assertEqual(self.outside("SELECT * FROM Inner"), [(3,)])
+        self.assertIn('"Id" AS "Code"', self.stored("Inner")["sql"])
+
+    def test_another_sqlite_can_name_expressions_differently(self):
+        """The file holds the names of result columns, so a new SQLite version does not make a view need attention."""
+        self.view("Unnamed", "SELECT upper(Region), count(*) FROM Sales GROUP BY 1")
+        real = saved_views.Shape.compile
+
+        def renamed(shape, sql):
+            program, labels = real(shape, sql)
+            return program, [f"column {number}" for number, _ in enumerate(labels)]
+        with mock.patch.object(saved_views.Shape, "compile", renamed):
+            self.reopen()
+            self.assertIsNone(self.attention("Unnamed"))
+            self.edit([["Area"]], 1, 2)
+        self.assertEqual([column["name"] for column in self.stored("Unnamed")["columns"]], ["upper(Region)", "count(*)"])
+        self.settled()
+        self.assertEqual(sorted(self.outside('SELECT "upper(Region)" FROM Unnamed')), [("EAST",), ("WEST",)])
+
     def test_a_missing_column_is_never_read_as_text(self):
         """SQLite reads a name in double quotes that it does not know as text, which would be a wrong result."""
         self.view("Quoted", 'SELECT "Region" FROM Sales')

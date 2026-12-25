@@ -235,6 +235,9 @@ def define(name, sql, catalog, check, identity=None, written=True):
             if replacement:
                 error.body["replacement"] = replacement
         raise
+    if written and analysis.shadowed is not None:
+        raise EngineError("SQL_DENIED", f"A WITH query cannot use the name of the table, source or view {analysis.shadowed.name()}", 409,
+                          position=analysis.shadowed.start)
     used, read = analysis.dependencies(), {entry["id"]: entry for entry in catalog.values()}
     for entry in (read[relation] for relation in used) if written else ():
         require(entry["problem"] is None, "VIEW_BROKEN" if entry["kind"] == KIND else "SOURCE_BROKEN", entry["problem"] or "", 409)
@@ -449,7 +452,7 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
             try:  # The columns may be back.
                 healed, _ = define(before["name"], before["sql"], catalog, check, key, written=False)
                 if _came_back(healed, before):
-                    return dict(item, status="healed"), healed
+                    return dict(item, status="healed"), _named_as(before, healed)
             except EngineError as error:
                 if error.body["code"] in ("TIMEOUT", "CANCELLED"):
                     raise
@@ -501,6 +504,7 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
         if any(change.retyped for change in touched.values()):
             after, _ = define(before["name"], sql, catalog, check, key, written=False)
             require(_same_use(after, before), "INVALID_SQL", "")
+            after = _named_as(before, after)
         return (item, after) if sql == before["sql"] else (dict(item, status="updated", sql=sql), after)
     except EngineError as error:
         if error.body["code"] in ("TIMEOUT", "CANCELLED"):
@@ -513,9 +517,13 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
 
 
 def _same_use(one, other):
-    """Whether two definitions read the same columns and give their result columns the same names."""
-    return one["dependencies"] == other["dependencies"] and [column["name"] for column in one["columns"]] == [
-        column["name"] for column in other["columns"]]
+    """Whether two definitions read the same columns and return as many."""
+    return one["dependencies"] == other["dependencies"] and len(one["columns"]) == len(other["columns"])
+
+
+def _named_as(before, view):
+    """Keep the result names of the earlier definition. Another SQLite can name an expression without AS differently."""
+    return dict(view, columns=[dict(column, name=old["name"]) for old, column in zip(before["columns"], view["columns"])])
 
 
 def _came_back(healed, before):
@@ -759,6 +767,9 @@ def _tables(book):
 def adopt(book):
     """Accept what other programs changed, at the start of the first operation after it. Return notices."""
     if book.outside_checked:
+        return []
+    if not (live_sources.sources(book.db) or views(book.db)):
+        book.outside_checked = True
         return []
     stored, found, outcome = inspect(book, deadline_check(book.deadline, book.cancel_event))
     book.outside_checked, book.outside_changes = True, None  # A failed commit puts the earlier values back.

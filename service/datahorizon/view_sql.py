@@ -786,6 +786,7 @@ class Analysis:
         self.query = self.parser.statement()
         self.refs, self.tables, self.warnings, self.ordinals = [], [], [], False
         self.times, self.scopes, self.stars = {}, [], []
+        self.shadowed = None  # A WITH query with the name of something in the catalog, which can also have come later
         self.columns, self.reads = self._query(self.query, None, {}, 0)
 
     # --- Queries ---
@@ -803,8 +804,7 @@ class Analysis:
                 require(not any(entry.name == key for entry in entries), "INVALID_SQL",
                         f"Two WITH queries are named {self._name(name)}", 409)
                 if key in self.catalog:
-                    raise EngineError("SQL_DENIED", f"A WITH query cannot use the name of the table, source or view "
-                                      f"{self.catalog[key]['name']}", 409, position=self.tokens[name].start)
+                    self.shadowed = self.tokens[name]
                 entry = _With()
                 entry.query, entry.names, entry.env, entry.name = inner, columns, env, key
                 entry.columns, entry.reads, entry.busy, entry.references = None, 0, False, 0

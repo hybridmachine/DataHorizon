@@ -525,7 +525,8 @@ no longer known and the answer is `STALE_REVIEW`. Submit the edit again then.
 `"view_review": {"digest": ..., "fixes": [...]}`. Every action accepts it. If the
 answer belongs to another review, the edit fails again with the present review and
 `"stale": true`, or with `STALE_REVIEW` if it needs no fixes any more. Cancel needs
-no request.
+no request. A large structural edit runs in the background. Its review is in the `error` of
+`GET /operations/{operation}/status`.
 
 **Undo.** An edit too large for the history fails with
 `LARGE_STRUCTURE_CONFIRMATION_REQUIRED`, `clears_history` and no receipt. Any action

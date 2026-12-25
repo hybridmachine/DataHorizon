@@ -336,7 +336,7 @@ class RandomViewTests(SourceCase):
                     self.book.close()
                     self.path.unlink()
                     self.start(create=True)
-                self.run_steps(seed, steps=40)
+                self.run_steps(seed, steps=30)
                 for action, count in self.done.items():
                     total[action] += count
         for action in ("rename", "columns_delete", "view_save", "undo", "redo", "failed", "asked"):

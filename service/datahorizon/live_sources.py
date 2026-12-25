@@ -499,6 +499,8 @@ def finalize(book, restored=False):
     """
     from . import saved_views
     from .relational import tables
+    if book.db.execute("SELECT format_version FROM main.dh_meta").fetchone()[0] < FORMAT_VERSION:
+        return {}
     items, views = sources(book.db), saved_views.views(book.db)
     started = {kind: at_start(book, kind, found) for kind, found in ((KIND, items), (saved_views.KIND, views))}
     if not (items or views or started[KIND] or started[saved_views.KIND]):
