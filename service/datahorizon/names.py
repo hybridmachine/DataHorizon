@@ -618,6 +618,9 @@ def mutate(book, request):
     else:
         book.db.execute("DELETE FROM dh_relational WHERE kind='name' AND id=?", (before["id"],))
     names(book.db)
+    if before and after and any(before.get(key) != after.get(key) for key in ("sheet_id", *SPAN)):
+        from .live_sources import adjust_name
+        adjust_name(book, after["id"])
     event("after")
     result = dict(name_id=(after or before)["id"])
     if after is None:

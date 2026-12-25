@@ -1,6 +1,9 @@
 # Live views over sheet data
 
-Draft 0.8, December 23, 2026. Proposed design; nothing here is implemented.
+Draft 1.0, December 23, 2026. Stage 1 is implemented: sheet ranges and sheet
+tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
+SQLite programs. [Section 9](#9-delivery-stages) lists what differs from the
+design. Stages 2 to 4 are not started.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -93,13 +96,19 @@ slow (section 8).
 Add a stored generated column to `cells`:
 
 ```sql
-value GENERATED ALWAYS AS (<typed value of source and kind>) STORED
+value GENERATED ALWAYS AS (<number or boolean, otherwise NULL>) STORED
 ```
+
+The column holds only numbers and booleans. Recognizing a number is the slow
+part, and storing text a second time would make files much larger. The source
+view reads text, dates and times from the input itself.
 
 SQLite computes it on every write, including writes from outside tools. It uses
 only built-in SQL functions, which keeps the rule in the
 [data model](data-model.md) that storage must not depend on Python callbacks.
 It cannot disagree with the input it is derived from.
+
+The source view combines the column and the input:
 
 | Cell | Value in SQL |
 | --- | --- |
@@ -112,6 +121,11 @@ It cannot disagree with the input it is derived from.
 
 The expression must agree with `typed()` in `engine.py`. A test compares the two
 over every kind and over the number, sign, exponent and error edge cases.
+
+Two differences are accepted. SQLite and Python can round the last digit of a
+decimal number differently; in the test this did not happen for everyday numbers
+with up to six decimal places. The grid also reads digits from other scripts,
+such as Arabic-Indic digits, as numbers. SQL sees them as text.
 
 ### 4.2 Source view
 
@@ -134,8 +148,8 @@ HAVING count(CASE WHEN NOT (c.kind = 'auto' AND c.source = '')
                   THEN 1 END) > 0
 ```
 
-`<value>` is `c.value`, or the stored formula result when the cell holds a
-formula. Section 4.3 defines that and the state check.
+`<value>` is the typed value from section 4.1, or the stored formula result when
+the cell holds a formula. Section 4.3 defines that and the state check.
 
 The view scans only the source's own columns. An excluded column, here column 3,
 cannot add a row or an error.
@@ -212,7 +226,10 @@ source was not ready.
    source contains a formula, or when an array formula could spill into it. That
    is any array formula on the same sheet that starts at or above the source's
    last row and at or left of its last column. The edit may be on another sheet,
-   because it can change the size of the array.
+   because it can change the size of the array. A formula that cannot spill may
+   count as an array formula. That costs a needless recalculation, never a wrong
+   total. An edit stops looking after a fixed number of formulas and treats the
+   rest as arrays, because it holds the workbook and may take 5 s.
 2. The service then calculates the source's formulas and the extent of those
    arrays.
 3. It marks the source ready only when no invalidation is pending, every formula
@@ -220,7 +237,8 @@ source was not ready.
    and rows.
 
 A crash or an unfinished calculation leaves the source not ready. A source with
-no formulas and no array in reach stays ready through every edit.
+no formulas and no array in reach stays ready through every edit, unless very
+many formulas are in reach.
 
 As a second check, a formula cell without a stored result also raises an error.
 
@@ -234,7 +252,8 @@ As a second check, a formula cell without a stored result also raises an error.
 **Values that are never stored.** Outside tools cannot read:
 
 - results of `NOW()`, `TODAY()`, `RAND()`, `INDIRECT()`, `OFFSET()` and formulas
-  past the engine's 140,000-formula limit
+  past the engine's 140,000-formula limit. The message names that limit and does
+  not ask the reader to retry.
 - cells filled by a spilled or fixed array, wherever its formula is
 
 When a source is created, DataHorizon lists such columns and leaves them out
@@ -627,6 +646,19 @@ The service must therefore reject a CTE whose name matches a source, view or
 table before it applies the authorizer. Stage 1 includes tests for this and for
 aliases, nested views and quoted names.
 
+This applies only to a statement that reads a source. The service first compiles
+a statement without access to any source. If that succeeds, the statement reads
+only structured tables, and a CTE, an alias or a text may have the name of a
+source. Otherwise creating a source named `Sales` would break saved queries that
+use `Sales` for something else.
+
+SQLite can take very long to compile a statement whose CTEs join each other. One
+with 11 such CTEs, in 470 characters, took 13 s. The service therefore looks for
+sources in an empty copy of the tables and views, without holding the workbook.
+SQLite asks the authorizer about every table and column while it compiles. After
+Cancel or the time limit, the authorizer refuses, which ends the compile.
+Reviewing a saved query holds the workbook, so its limit is 2 s.
+
 ### 7.4 Rebuilding structured tables
 
 Changing a structured table's columns drops the table and renames a rebuilt copy
@@ -675,13 +707,102 @@ the checks and the row rule raised query time by about 30% (0.41 s to 0.54 s,
 median of three). The state check itself runs once per query. Finding the arrays
 that could reach a source adds work to managed edits and was not measured.
 
-The slower load is the main cost. The likely cause is working out the type of
-`auto` cells in SQL. Stage 1 tests whether storing an explicit kind at entry
-reduces it.
+**Stage 1 result for the typed column.** The slow load came from the first
+version of the expression. It now recognizes plain digits, plain decimals and
+words first, and stores only numbers and booleans. Median of three imports of a
+generated XLSX file with 100,000 cells, on the same computer:
 
-The stage 1 benchmark measures the first-source upgrade and later imports
-separately. Both formats use identical inputs and the same number of processes.
-The results set the slowdown budget.
+| Operation | Cells | Default format | Format v18 | Change |
+| --- | --- | --- | --- | --- |
+| Apply an import | 100,000 | 1.69 s | 1.87 s | +11% |
+| Apply an import | 500,000 | 12.4 s | 14.9 s | +21% |
+| File size | 500,000 | 138.1 MB | 141.2 MB | +2.3% |
+
+Only applying writes the column. Preparing takes most of an import, 91 s for
+500,000 cells, and does not depend on the format. Over a whole import the cost is
+about 2%. Preparing the same file varied by up to 25% between runs, more than
+the cost itself. The larger size has two samples per format.
+
+Evidence: [100,000 cells](evidence/live-views-typed-column.json) and
+[500,000 cells](evidence/live-views-typed-column-500k.json), from
+`tests/live_view_benchmark.py`. Only a workbook with a source pays this cost.
+
+**Stage 1 result for sources.** Rows have eight columns. Queries are medians of
+three runs, except the ones in DataHorizon, which ran once. Everything with
+formulas ran once too. Other programs kept all processors busy, so expect
+better numbers on an idle computer.
+
+| Operation | 10,000 rows, one formula column | 100,000 rows, no formulas | 200,000 rows, no formulas |
+| --- | --- | --- | --- |
+| Create the first source, with the upgrade | 0.43 s | 3.1 s | 10.4 s |
+| Create a second, small source | 0.54 s | 0.34 s | 1.8 s |
+| One-cell edit before any source | 0.04 s | 0.01 s | 0.01 s |
+| One-cell edit with two sources | 0.03 s | 0.02 s | 0.02 s |
+| From another program: total of one column | 0.51 s | 1.9 s | 5.3 s |
+| From another program: filter on one column | 0.50 s | 2.0 s | 7.9 s |
+| From another program: join to 1,000 rows, grouped total | 0.59 s | 2.0 s | 8.1 s |
+| In DataHorizon: total of one column | 1.1 s | 3.8 s | Timed out |
+| In DataHorizon: filter on one column | 1.9 s | 9.3 s | 14.4 s |
+| In DataHorizon: join to 1,000 rows, grouped total | 1.6 s | 8.0 s | 11.2 s |
+
+Structural edits look for formulas and arrays that they do not list. This table
+has 100,000 rows without formulas. All sources but one read the same 800,000
+cells, which is the worst case.
+
+| Operation | No source | 2 sources | 8 sources | 64 sources |
+| --- | --- | --- | --- | --- |
+| Create the last source | | 0.34 s | 0.45 s | 0.29 s |
+| Add a sheet | 0.01 s | 0.04 s | 0.02 s | 0.04 s |
+| Rename a sheet | 0.22 s | 0.76 s | 0.43 s | 0.47 s |
+| Save a name | 0.02 s | 0.37 s | 0.31 s | 0.21 s |
+| Insert a row in another sheet | 0.27 s | 0.63 s | 0.61 s | 0.41 s |
+| Insert a row in the sources | 25 s | 28 s | 20 s | 25 s |
+| One-cell edit | 0.01 s | 0.02 s | 0.02 s | 0.08 s |
+
+The next table has a source of three rows in a workbook with 200,000 formulas such
+as `=ROUND(A1*1.2,2)`. "Before" is the same measurement when every such edit
+looked at every formula in the workbook. An edit that takes 5 s is refused.
+
+| Edit, by the place of the formulas | No source | With the source | Before |
+| --- | --- | --- | --- |
+| On another sheet: save a name | 0.02 s | 0.02 s | Refused |
+| On another sheet: save a sheet table, or undo it | 0.02 s | 0.02 s | 4.4 to 4.9 s |
+| On another sheet: set a filter | 0.01 s | 0.02 s | 4.6 s |
+| Right of the source: the same edits | 0.02 s | 0.02 s | 4.6 to 4.9 s |
+| Above and left of the source: the same edits | 0.02 s | 0.12 to 0.18 s | Refused |
+| The same place, with formulas such as `=A1*2` | 0.02 s | 0.34 to 0.42 s | 2.8 to 3.4 s |
+| Any place: one-cell edit | 0.03 s | 0.03 s | 0.02 s |
+
+[Evidence](evidence/live-sources.json) comes from
+`tests/live_source_benchmark.py`. What it shows:
+
+- Query time grows in step with the rows, about 2 to 4 s per 100,000 rows of
+  eight columns. The size of the result does not matter, because the view reads
+  every included column. Leaving out unused columns makes every query faster.
+- DataHorizon copies the workbook first, which about doubles the time. The
+  copy may take 5 s. One of the three queries on 1,600,000 cells timed out, most
+  likely on that limit. Such a workbook is at the edge on a busy computer.
+- One-cell edits did not get measurably slower with two sources.
+- An edit of names, filters, sheet tables or whole rows and columns reads the
+  sheets of the sources at most twice: once for the formulas in sources that
+  moved, and once for formulas that start above and left of a source. This does not
+  depend on the number of sources, nor on formulas elsewhere.
+- Such an edit judges at most 50,000 simple formulas, or 2,000 that it has to
+  parse. If more are in reach, other programs wait for the calculation, even when
+  no array exists.
+- After such an edit, calculation finds the arrays of the whole workbook without
+  holding it. Edits do not wait for that. A query on a source does.
+- Inserting a row into a large range takes the confirmed path for large edits,
+  which may take 300 s. Its time varied more between runs than with the number of
+  sources.
+- The first source copies every cell. An operation may normally take 5 s, so
+  this one may take 120 s.
+- A source on a plain range creates a name, and a new name makes DataHorizon
+  calculate every formula again. With 10,000 formulas other programs waited 24 s.
+  A source on an existing name or sheet table keeps the stored results.
+- With 64 sources over the same 10,000 formulas, other programs waited 49 s after
+  a structural edit, against 22 s with two sources. Each source checks its own
+  formulas.
 
 ## 9. Delivery stages
 
@@ -693,6 +814,48 @@ Each stage is useful on its own.
 | 2. Views and shape changes | Saved SQLite views, dependency tracking, the prompt, structural Undo for sources, structured errors for other clients, "needs attention" state | Every edit in section 5.2 has a test through GUI and REST; deleting a used column, repairing its views and undoing restores everything in one step; an edit over the history budget asks first; a rename that would change a view's meaning prompts; adding a shared column name never changes a saved join; `USING` keys count as used; adding an unrelated column to a structured table works with nested views, and a failure while recreating them restores everything; a broken view does not block other tables; the first view upgrades a workbook with no sources, directly and by converting a saved query, with rollback and reopen; a SQLite 3.31 build runs representative views and returns the same values for every operation in the matching list; the version examples in section 7.2 behave as described, including `12:34:56.1235` and `12:34:56.9999`; a full-width `SELECT *` view saves and reopens on a new connection, which reads it with a short `SELECT *` and still refuses oversized user SQL, and one over a size limit is refused without changing the existing definition; `json_valid(x, 1)`, `strftime('%F', d)` and other SQL outside the portable set are refused |
 | 3. View grid | Read-only view tab, charts and export from views, new entry points | A view opens, refreshes, exports and charts without the SQL editor |
 | 4. Wizard | Steps, join suggestions, repeat warnings, round trip with SQL | Wizard output reopens in the wizard unchanged; SQL that does not fit is never altered |
+
+**Stage 1 as built.** These points differ from the sections above:
+
+- Section 4.3 says that creating a source lists columns that outside tools can
+  never read and leaves them out. The source includes them. Outside reads then
+  fail with a message that names the column and the formula's cell, and the user
+  can leave the column out.
+- DataHorizon shows the number of errors after each query, counted in the columns
+  that the query used. It does not show a count beside each source.
+- A header that would exceed the limit on names is left out with a notice. The
+  prompt in section 5.3 is part of stage 2, as is the check when an edit removes
+  a source's range. Until then such a source needs attention and its queries say
+  why.
+- Creating a source from a range does not suggest a sheet table.
+- Saved queries, chart sources and SQL changes cannot read a source.
+- Creating, changing or removing a source clears Undo. Other edits that can be
+  undone record the source definition with the cells, so Undo and Redo restore
+  column IDs and which columns are left out. Structural edits still clear Undo.
+- Deleting the header row of a plain range makes the source need attention.
+  Otherwise the first data row would become the column names, and totals would
+  silently lose it. The user chooses the range again, or gives the defined name
+  another range. Both accept the first row as the header. Saving the name with the
+  same range does not. A sheet table already refuses this edit.
+- Deleting every column that a source includes makes it need attention too. The
+  columns that were left out are not brought back.
+- A line break or tab in a header becomes a space, and a header is cut after 255
+  characters. A header that is a formula gives the formula's text, because a
+  column name must not change with a calculation. Sheet tables follow their own
+  rule, which names such a column `Column3`.
+- When a source is full, the columns it already has keep their place. A renamed
+  header comes next, and a new column last.
+- A source keeps its last known columns after it loses its range. A new range
+  matches them by name, so a column keeps its ID and stays left out.
+- A source on a plain range owns the defined name it created, and its definition
+  records this. Choosing another range for the source moves that name, also after
+  the source or the name was renamed. Renaming a source does not rename the name.
+  Other sources on the name follow it, and the receipt says so. A source never
+  changes a name it did not create, even one that has the SQL name of the source;
+  the user gets an error that says what the name refers to. When a source is
+  removed, its name stays and has no owner. A name such as `Q1` cannot be a defined name, so `_` is added.
+- A query on formulas past the 140,000-formula limit can use 16,384 more results
+  from memory. Beyond that it fails with `QUERY_LIMIT`.
 
 XLSX and ODS cannot hold these views. Export writes the view's values if the
 user asks for them and reports the lost definition.
@@ -708,5 +871,7 @@ user asks for them and reports the lost definition.
 
 ## 11. Open question
 
-**Import slowdown budget.** Set this from the stage 1 benchmark. If the cost
-cannot be reduced, the typed column could be dropped in favor of slower reads.
+**Import slowdown budget.** Stage 1 measured 11 to 21% on applying an import and
+about 2% on the whole import, only in workbooks that have a source. The owner
+still has to accept this or set a lower limit. The typed column could be dropped
+in favor of slower reads.

@@ -38,12 +38,13 @@ def objects(db,kind=None):
     if version<4:return []
     max_objects=2048 if version>=13 else 512
     max_bytes=16*1024*1024 if version>=13 else 8*1024*1024
-    rows=db.execute('SELECT kind,id,substr(payload,1,262145) FROM dh_relational'+(' WHERE kind=?' if kind else '')+' ORDER BY kind,id',
+    from .live_sources import store_limit
+    rows=db.execute('SELECT kind,id,substr(payload,1,1048577) FROM dh_relational'+(' WHERE kind=?' if kind else '')+' ORDER BY kind,id',
                     (kind,) if kind else ())
     result=[];size=0
     for key,identity,payload in rows:
         require(isinstance(payload,str),'INVALID_FORMAT','Relational metadata must be Text')
-        require(len(payload.encode())<=256*1024,'LIMIT','Relational object exceeds 256 KiB')
+        limit=store_limit(key,version);require(len(payload.encode())<=limit,'LIMIT',f'Relational object exceeds {limit//1024} KiB')
         size+=len(payload.encode())
         require(len(result)<max_objects and size<=max_bytes,'LIMIT',f'Relational catalog exceeds {max_objects} objects/{max_bytes//(1024*1024)} MiB')
         try:value=json.loads(payload)
@@ -141,7 +142,9 @@ def stored(db,kind,identity):
 def store(book,kind,item):
     ensure(book)
     payload=encoded(item)
-    require(len(payload.encode())<=256*1024,'LIMIT','Relational object exceeds 256 KiB')
+    from .live_sources import store_limit
+    limit=store_limit(kind,book.db.execute('SELECT format_version FROM dh_meta').fetchone()[0])
+    require(len(payload.encode())<=limit,'LIMIT',f'Relational object exceeds {limit//1024} KiB')
     book.db.execute('INSERT INTO dh_relational VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload',(kind,item['id'],payload))
     objects(book.db)
 
@@ -153,7 +156,7 @@ def validate_schema(db,signature,base_schema):
     sheet_ids={row[0] for row in db.execute('SELECT id FROM sheets')}
     seen_defined_names=set();defined_name_count=0
     for kind,item in catalog:
-        require(kind in ('table','index','relationship','query') or kind=='module' and version>=5 or kind in ('name','binding') and version>=6,'INVALID_FORMAT','Unsupported relational object kind',409)
+        require(kind in ('table','index','relationship','query') or kind=='module' and version>=5 or kind in ('name','binding') and version>=6 or kind=='source' and version>=18,'INVALID_FORMAT','Unsupported relational object kind',409)
         if kind=='name':
             from .names import definition as name_definition, MAX_NAMES, MAX_NAMES_V6
             name_definition(item,format_version=version,sheet_ids=sheet_ids)
@@ -179,10 +182,12 @@ def validate_schema(db,signature,base_schema):
     for item in registered_indexes:
         validate(item,registered,registered_relationships);require(item['name'].lower() not in names,'INVALID_FORMAT','Duplicate SQL names');names.add(item['name'].lower())
     for rel in registered_relationships:require(sum(index['owner']==rel['id'] for index in registered_indexes)==1,'INVALID_FORMAT','Relationship supporting index is missing')
-    from . import attachments, calculation_store
+    from . import attachments, calculation_store, live_sources
+    registered_sources=[live_sources.validate(db,item,names) for kind,item in catalog if kind==live_sources.KIND]
+    require(len(registered_sources)<=live_sources.MAX_SOURCES,'LIMIT','Too many sources')
     calc_schema=calculation_store.SCHEMA.format(schema='main') if version>=9 else ''
     att_schema=attachments.SCHEMA if version>=14 else ''
-    expected=expected_schema(base_schema+SCHEMA+calc_schema+att_schema+';'.join([*(table_sql(item,registered_relationships,registered) for item in registered),*(sql(item,validate(item,registered,registered_relationships)) for item in registered_indexes)])+';')
+    expected=expected_schema(base_schema+SCHEMA+calc_schema+att_schema+';'.join([*(table_sql(item,registered_relationships,registered) for item in registered),*(sql(item,validate(item,registered,registered_relationships)) for item in registered_indexes),*(live_sources.view_sql(item) for item in registered_sources)])+';')
     require(signature==expected,'SCHEMA_CHANGED','Relational schema does not match its supported catalog; preserve the file for recovery',409)
     from .workbook_code import modules
     modules(db)
@@ -220,21 +225,30 @@ def catalog(book,args):
                 from .table_indexes import indexes
                 from .relationships import relationships
                 from .query_views import summaries
+                from .live_sources import summaries as source_summaries
                 result=dict(state=book.state(),tables=tables(book.db),indexes=indexes(book.db),relationships=relationships(book.db),queries=summaries(book.db))
                 require(len(encoded(result).encode())<=4*1024*1024,'READ_LIMIT','Relational catalog exceeds 4 MiB')
+                # The limits on sources bound this part, so many wide sources cannot make the tables unreadable.
+                result['sources']=source_summaries(book.db)
                 return result
         finally:book.db.execute('ROLLBACK')
+
+
+def no_source(db,sql_name):
+    """Tables and indexes share one SQL namespace with the views of live sources."""
+    from .live_sources import sources
+    require(not any(item['name'].lower()==sql_name.lower() for item in sources(db)),'SOURCE_EXISTS','A source with that SQL name already exists',409)
 
 
 def structure_hook(book,request,phase,before):
     if not book.handler:return
     require(supports_event(book.handler,'on_table_structure'),'UNSUPPORTED_HOOK_SCOPE','Required handler must explicitly define on_table_structure(context,event)')
-    kind='query' if request['action'].startswith('query_') else 'relationship' if request['action'].startswith('relationship_') else 'index' if request['action'].startswith('index_') else 'table'
+    kind='query' if request['action'].startswith('query_') else 'source' if request['action'].startswith('source_') else 'relationship' if request['action'].startswith('relationship_') else 'index' if request['action'].startswith('index_') else 'table'
     identifier=request.get(kind,request.get('name'))
     current=next((item for key,item in objects(book.db,kind) if identifier in (item['id'],item.get('name'))),None)
     if phase=='before':book.relational_event_before=current
     event=dict(phase=phase,action=request['action'],origin='managed',operation_id=request['operation_id'],
-               arguments={key:request[key] for key in ('table','name','columns','sheet','r1','c1','r2','c2','header','conversion_policy','drop_columns','allow_data_loss','query','sql','parameters','defaults','parent_table','parent_column','child_table','child_column','on_delete','on_update','relationship','index','unique','definition_digest') if key in request},
+               arguments={key:request[key] for key in ('table','name','columns','sheet','r1','c1','r2','c2','header','conversion_policy','drop_columns','allow_data_loss','query','sql','parameters','defaults','parent_table','parent_column','child_table','child_column','on_delete','on_update','relationship','index','unique','definition_digest','source','reference','defined_name','sheet_table','exclude') if key in request},
                object_before=getattr(book,'relational_event_before',None),object_after=current if phase=='after' else None,
                before=before,after=tables(book.db) if phase=='after' else None)
     invoke(book.handler,event,request['operation_id'],book.hook_dispatch,book.deadline,event='on_table_structure')
@@ -270,6 +284,7 @@ def mutate(book,request):
         require(len(before)<64,'LIMIT','At most 64 structured tables')
         item=dict(id=str(uuid.uuid4()),name=name(request.get('name')),columns=columns(request.get('columns')))
         require(not any(t['name'].lower()==item['name'].lower() for t in before),'TABLE_EXISTS','A table with that SQL name already exists',409)
+        no_source(book.db,item['name'])
         ensure(book);book.db.execute(table_sql(item));store(book,'table',item)
         result=dict(table=item)
         if prepared is not None:

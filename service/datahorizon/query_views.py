@@ -16,6 +16,8 @@ ACTIONS={'query_save','query_rename','query_delete'}
 
 def queries(db):return [item for _,item in objects(db,'query')]
 
+def in_time(deadline):return lambda:require(time.monotonic()<=deadline,'TIMEOUT','Operation exceeded its time budget')
+
 def definition_digest(item):return hashlib.sha256(encoded(item).encode()).hexdigest()
 
 
@@ -61,10 +63,10 @@ def prepare(db,sql,parameters,registered,deadline):
     dummy={p.get('name'):defaults.get(p.get('type','text')) for p in parameters if isinstance(p.get('name'),str)}
     declarations,values=bindings(sql,parameters,dummy);clean=statement(sql)
     limits=((sqlite3.SQLITE_LIMIT_SQL_LENGTH,65792),(sqlite3.SQLITE_LIMIT_LENGTH,4*1024*1024),(sqlite3.SQLITE_LIMIT_COLUMN,512),(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,100),(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER,64),(sqlite3.SQLITE_LIMIT_VDBE_OP,250000))
-    previous=[];denied=[]
+    previous=[];denied=[];check=in_time(deadline)
     try:
         for category,limit in limits:previous.append((category,db.setlimit(category,limit)))
-        dependencies,denied=authorize(db,registered)
+        dependencies,denied=authorize(db,registered,(),check)
         with sql_deadline(db,deadline):
             cursor=db.execute(zero_rows(clean),values)
             shape=[dict(id=str(i),name=c[0]) for i,c in enumerate(cursor.description)]
@@ -72,7 +74,7 @@ def prepare(db,sql,parameters,registered,deadline):
             require(cursor.fetchone() is None,'INTERNAL_ERROR','Definition review cannot evaluate result rows')
             return declarations,[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],shape
     except sqlite3.Error as error:
-        raise EngineError('SQL_DENIED' if denied else 'INVALID_SQL',str(error)[:512],409) from error
+        check();raise EngineError('SQL_DENIED' if denied else 'INVALID_SQL',str(error)[:512],409) from error
     finally:
         db.set_authorizer(None)
         for category,limit in previous:db.setlimit(category,limit)
@@ -115,7 +117,10 @@ def build(book,args,deadline):
     existing=next((item for item in queries(book.db) if item['id']==identity),None)
     require(existing is not None or len(queries(book.db))<64,'LIMIT','At most 64 saved queries')
     name=query_name(args.get('name'));require(not any(item['id']!=identity and item['name'].casefold()==name.casefold() for item in queries(book.db)),'QUERY_EXISTS','A query with this name already exists',409)
-    sql=args.get('sql');parameters,deps,shape=prepare(book.db,sql,args.get('parameters',[]),tables(book.db),deadline)
+    sql=args.get('sql')
+    from .live_sources import used_sources
+    require(not used_sources(book.db,sql)(in_time(deadline)),'SOURCE_NOT_SAVABLE','Saved queries cannot read sheet sources yet. Run the query without saving it',409)
+    parameters,deps,shape=prepare(book.db,sql,args.get('parameters',[]),tables(book.db),deadline)
     defaults=args.get('defaults',{});require(isinstance(defaults,dict),'INVALID_PARAMETERS','Saved defaults must be an explicit object');known={p['name']:p for p in parameters};normalized={}
     for key,value in defaults.items():
         require(key in known,'INVALID_PARAMETERS','Default has no matching parameter declaration');p=known[key];normalized[key]=convert(dict(name=key,type=p['type'],required=not p['nullable']),value,'invariant')

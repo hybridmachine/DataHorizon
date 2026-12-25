@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "queryworkbench.h"
+#include "pythonworkspace.h"
 #include "recordinputdialog.h"
 #include "relationalexport.h"
 #include "uiicons.h"
@@ -20,6 +21,7 @@
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QMenu>
 #include <QRegularExpression>
 #include <QSize>
 #include <QSplitter>
@@ -362,6 +364,7 @@ QWidget#queryWorkbench QLabel#queryStatus {
 
 } // namespace
 
+static constexpr int SourceRole=Qt::UserRole+2;
 static QString sqlName(QString name){name.replace('"',"\"\"");return '"'+name+'"';}
 static QString resultText(const QJsonValue &value){return value.isObject() && value.toObject()["type"]=="integer"?value.toObject()["value"].toString():tableValueText(value);}
 
@@ -413,7 +416,13 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     connect(m_schema,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *node){
         if(node->parent())return;for(int i=0;i<m_schema->topLevelItemCount();++i){auto *other=m_schema->topLevelItem(i);if(other!=node){other->setExpanded(false);qDeleteAll(other->takeChildren());}}
         if(node->childCount())return;for(const auto &entry:m_catalog.value("tables").toArray()){const auto table=entry.toObject();if(table["id"]!=node->data(0,Qt::UserRole+1).toJsonValue())continue;auto *identity=new QTreeWidgetItem(node,{"_dh_row_id (identity)"});identity->setData(0,Qt::UserRole,sqlName(table["name"].toString())+".\"_dh_row_id\"");for(const auto &column:table["columns"].toArray()){const auto col=column.toObject();auto *child=new QTreeWidgetItem(node,{col["name"].toString()+" ("+col["type"].toString()+")"});child->setData(0,Qt::UserRole,sqlName(table["name"].toString())+"."+sqlName(col["name"].toString()));}}
+        const auto source=node->data(0,SourceRole).toString();if(source.isEmpty())return;
+        const auto column=[node,&source](const QString &name,const QString &label){auto *child=new QTreeWidgetItem(node,{label});child->setData(0,Qt::UserRole,sqlName(source)+"."+sqlName(name));};
+        for(const auto &entry:m_catalog.value("sources").toArray())if(entry.toObject()["id"]==node->data(0,Qt::UserRole+1).toJsonValue())
+            for(const auto &value:entry.toObject()["columns"].toArray()){const auto name=value.toObject()["name"].toString();column(name,name);}
+        column("_row",tr("_row (sheet row)"));column("_errors",tr("_errors (error cells in the row)"));
     });
+    m_schema->setContextMenuPolicy(Qt::CustomContextMenu);connect(m_schema,&QTreeWidget::customContextMenuRequested,this,&QueryWorkbench::sourceMenu);
     connect(m_schema,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item){m_sql->insertPlainText(item->data(0,Qt::UserRole).toString());m_sql->setFocus();});
     connect(m_sql,&QPlainTextEdit::textChanged,this,&QueryWorkbench::draftChanged);connect(m_parameters,&QTableWidget::itemChanged,this,&QueryWorkbench::draftChanged);connect(m_parameters->model(),&QAbstractItemModel::rowsRemoved,this,&QueryWorkbench::draftChanged);connect(m_parameters->model(),&QAbstractItemModel::rowsInserted,this,&QueryWorkbench::draftChanged);
     connect(m_client,&RestClient::configured,this,[this]{++m_generation;++m_pageGeneration;m_job.clear();m_running=false;m_startPending=false;m_result={};m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();suspendView();m_info={};setLocked(true);});buttons();
@@ -431,6 +440,32 @@ void QueryWorkbench::setCatalog(const QJsonObject &catalog){
     m_catalog=catalog;m_schema->clear();
     const QIcon tableIcon=UiIcons::icon(QStringLiteral("table"));
     for(const auto &entry:catalog["tables"].toArray()){const auto table=entry.toObject();auto *node=new QTreeWidgetItem(m_schema,{table["name"].toString()});node->setIcon(0,tableIcon);node->setData(0,Qt::UserRole,sqlName(table["name"].toString()));node->setData(0,Qt::UserRole+1,table["id"]);node->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);}
+    const QIcon sheetIcon=UiIcons::icon(QStringLiteral("sheet"));
+    for(const auto &entry:catalog["sources"].toArray()) {
+        const auto source=entry.toObject();const auto name=source["name"].toString();
+        auto *node=new QTreeWidgetItem(m_schema,{tr("%1 (sheet)").arg(name)});node->setIcon(0,sheetIcon);
+        node->setToolTip(0,tr("Live data from a sheet. Edits in the sheet show up the next time you run a query."));
+        node->setData(0,Qt::UserRole,sqlName(name));node->setData(0,Qt::UserRole+1,source["id"]);node->setData(0,SourceRole,name);
+        node->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+    }
+}
+
+bool QueryWorkbench::startWithSource(const QString &name){
+    if(hasUnsavedDefinition()){m_status->setText(tr("%1 is ready. Double-click it in the schema list to use it in your query.").arg(name));return false;}
+    discardDefinition();m_starter=QStringLiteral("SELECT *\nFROM %1\nLIMIT 100").arg(sqlName(name));m_sql->setPlainText(m_starter);m_sql->setFocus(Qt::OtherFocusReason);
+    m_status->setText(tr("%1 is ready to query. Run shows its first 100 rows.").arg(name));return true;
+}
+
+void QueryWorkbench::sourceMenu(const QPoint &position){
+    const auto *item=m_schema->itemAt(position);const auto name=item?item->data(0,SourceRole).toString():QString{};if(name.isEmpty())return;
+    const auto id=item->data(0,Qt::UserRole+1);QMenu menu(this);menu.setObjectName("sourceMenu");
+    auto *remove=menu.addAction(tr("Stop querying %1").arg(name));remove->setObjectName("removeSourceAction");
+    remove->setEnabled(!m_locked && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool());
+    connect(remove,&QAction::triggered,this,[this,id]{
+        if(!PythonWorkspace::confirmHistoryClear(this,m_info,tr("Removing this name clears Undo history for this workbook. The sheet data stays. Continue?"),QStringLiteral("sourceHistory")))return;
+        emit submitRequested({{"action","source_delete"},{"source",id.toJsonValue()}});
+    });
+    menu.exec(m_schema->viewport()->mapToGlobal(position));
 }
 
 void QueryWorkbench::setLocked(bool locked){m_locked=locked;buttons();}
@@ -482,10 +517,14 @@ void QueryWorkbench::poll(){
         if(result["status"]=="running"){QTimer::singleShot(80,this,&QueryWorkbench::poll);return;}terminal(result);
     },false);
 }
+static QString skippedErrors(const QJsonArray &sources){
+    QStringList parts;for(const auto &entry:sources){const auto source=entry.toObject();if(source["count"].toInt()>0)parts.append(QStringLiteral("%1: %L2").arg(source["name"].toString()).arg(source["count"].toInt()));}
+    return parts.isEmpty()?QString{}:QLatin1Char(' ')+QueryWorkbench::tr("Cells with errors read as empty: %1.").arg(parts.join(QStringLiteral(", ")));
+}
 void QueryWorkbench::terminal(const QJsonObject &status){
     if(status["status"]=="completed" && (status["state"]!=m_info.value("state") || m_runRevision!=m_editorRevision)){auto stale=status;stale["status"]="stale";stale.remove("result");terminal(stale);return;}
     m_running=false;m_result=status["status"]=="completed"?status["result"].toObject():QJsonObject{};
-    if(!m_result.isEmpty()){m_result["state"]=status["state"];m_result["generation"]=status["generation"];m_status->setText(tr("Complete: %1 rows, %2 values. SQL results are read-only; column aliases do not imply types.").arg(m_result.value("row_count").toInt()).arg(m_result.value("value_count").toInt()));if(isVisible() && !m_closing)page();}
+    if(!m_result.isEmpty()){m_result["state"]=status["state"];m_result["generation"]=status["generation"];m_status->setText(tr("Complete: %1 rows, %2 values. SQL results are read-only; column aliases do not imply types.").arg(m_result.value("row_count").toInt()).arg(m_result.value("value_count").toInt())+skippedErrors(m_result.value("source_errors").toArray()));if(isVisible() && !m_closing)page();}
     else{m_status->setText(status["status"].toString()+": "+status["error"].toObject()["message"].toString());suspendView();}
     buttons();if(m_closing)releaseForClose();
 }

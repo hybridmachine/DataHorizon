@@ -1,0 +1,495 @@
+{
+  "host": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.10",
+    "sqlite": "3.50.4"
+  },
+  "samples": 3,
+  "note": "The run with formulas took one sample of each operation. The runs with 10,000 and 200,000 rows are older than the others. They were made while other programs kept all processors busy, and before edits stopped looking at formulas outside the reach of a source.",
+  "runs": [
+    {
+      "rows": 10000,
+      "cells": 80000,
+      "formulas": true,
+      "edit_before": 0.041,
+      "create Orders": 0.431,
+      "create Customers": 0.535,
+      "ready_after_create": 23.602,
+      "edit_after": 0.027,
+      "ready_after_edit": 0.6,
+      "edit_inside": 0.016,
+      "ready_after_edit_inside": 0.636,
+      "outside": {
+        "total": 0.506,
+        "filter": 0.497,
+        "join and group": 0.59
+      },
+      "managed": {
+        "total": 1.056,
+        "filter": 1.862,
+        "join and group": 1.606
+      },
+      "structural edits by number of sources": {
+        "0": {
+          "add a sheet": 0.05,
+          "rename a sheet": 0.671,
+          "insert a row in another sheet": 3.491,
+          "save a name": 0.038,
+          "insert a row in the sources": 4.3
+        },
+        "2": {
+          "add a sheet": 0.02,
+          "rename a sheet": 0.966,
+          "insert a row in another sheet": 1.354,
+          "save a name": 0.263,
+          "insert a row in the sources": 4.592,
+          "edit one cell": 0.015,
+          "ready again": 22.47
+        },
+        "8": {
+          "create the last source": 0.035,
+          "add a sheet": 0.031,
+          "rename a sheet": 1.008,
+          "insert a row in another sheet": 1.551,
+          "save a name": 0.215,
+          "insert a row in the sources": 3.902,
+          "edit one cell": 0.014,
+          "ready again": 20.617
+        },
+        "64": {
+          "create the last source": 0.053,
+          "add a sheet": 0.037,
+          "rename a sheet": 1.927,
+          "insert a row in another sheet": 1.816,
+          "save a name": 0.264,
+          "insert a row in the sources": 4.428,
+          "edit one cell": 0.086,
+          "ready again": 48.909
+        }
+      },
+      "file_bytes": 11386880
+    },
+    {
+      "rows": 100000,
+      "cells": 800000,
+      "formulas": false,
+      "edit_before": 0.011,
+      "create Orders": 3.107,
+      "create Customers": 0.335,
+      "ready_after_create": 2.91,
+      "edit_after": 0.017,
+      "ready_after_edit": 1.884,
+      "edit_inside": 0.013,
+      "ready_after_edit_inside": 1.989,
+      "outside": {
+        "total": 1.853,
+        "filter": 1.957,
+        "join and group": 2.034
+      },
+      "managed": {
+        "total": 3.821,
+        "filter": 9.31,
+        "join and group": 8.032
+      },
+      "structural edits by number of sources": {
+        "0": {
+          "add a sheet": 0.014,
+          "rename a sheet": 0.217,
+          "insert a row in another sheet": 0.269,
+          "save a name": 0.016,
+          "insert a row in the sources": 25.427
+        },
+        "2": {
+          "add a sheet": 0.037,
+          "rename a sheet": 0.76,
+          "insert a row in another sheet": 0.628,
+          "save a name": 0.369,
+          "insert a row in the sources": 27.898,
+          "edit one cell": 0.017,
+          "ready again": 3.226
+        },
+        "8": {
+          "create the last source": 0.446,
+          "add a sheet": 0.017,
+          "rename a sheet": 0.428,
+          "insert a row in another sheet": 0.607,
+          "save a name": 0.312,
+          "insert a row in the sources": 20.415,
+          "edit one cell": 0.021,
+          "ready again": 2.291
+        },
+        "64": {
+          "create the last source": 0.291,
+          "add a sheet": 0.042,
+          "rename a sheet": 0.471,
+          "insert a row in another sheet": 0.405,
+          "save a name": 0.21,
+          "insert a row in the sources": 25.235,
+          "edit one cell": 0.075,
+          "ready again": 2.267
+        }
+      },
+      "file_bytes": 107511808
+    },
+    {
+      "rows": 200000,
+      "cells": 1600000,
+      "formulas": false,
+      "edit_before": 0.014,
+      "create Orders": 10.449,
+      "create Customers": 1.84,
+      "ready_after_create": 9.358,
+      "edit_after": 0.018,
+      "ready_after_edit": 10.26,
+      "edit_inside": 0.018,
+      "ready_after_edit_inside": 7.76,
+      "outside": {
+        "total": 5.281,
+        "filter": 7.869,
+        "join and group": 8.096
+      },
+      "managed": {
+        "total": "TIMEOUT",
+        "filter": 14.377,
+        "join and group": 11.156
+      },
+      "structural edits by number of sources": {
+        "0": {
+          "add a sheet": 0.018,
+          "rename a sheet": 0.624,
+          "insert a row in another sheet": 0.85,
+          "save a name": 0.021,
+          "insert a row in the sources": 77.891
+        },
+        "2": {
+          "add a sheet": 0.027,
+          "rename a sheet": 1.654,
+          "insert a row in another sheet": 2.421,
+          "save a name": 1.603,
+          "insert a row in the sources": 63.477,
+          "edit one cell": 0.011,
+          "ready again": 4.344
+        },
+        "8": {
+          "create the last source": 0.642,
+          "add a sheet": 0.018,
+          "rename a sheet": 1.516,
+          "insert a row in another sheet": 1.84,
+          "save a name": 0.889,
+          "insert a row in the sources": 46.099,
+          "edit one cell": 0.017,
+          "ready again": 5.579
+        },
+        "64": {
+          "create the last source": 0.695,
+          "add a sheet": 0.069,
+          "rename a sheet": 1.308,
+          "insert a row in another sheet": 1.161,
+          "save a name": 0.631,
+          "insert a row in the sources": 37.751,
+          "edit one cell": 0.05,
+          "ready again": 4.983
+        }
+      },
+      "file_bytes": 220913664
+    }
+  ],
+  "beside a small source": [
+    {
+      "formulas": 200000,
+      "=ROUND(A1*1.2,2)": {
+        "on another sheet": {
+          "save a name": {
+            "without": 0.017,
+            "with": 0.016
+          },
+          "save a sheet table": {
+            "without": 0.017,
+            "with": 0.015
+          },
+          "undo it": {
+            "without": 0.013,
+            "with": 0.016
+          },
+          "set a filter": {
+            "without": 0.013,
+            "with": 0.016
+          },
+          "edit one cell": {
+            "without": 0.026,
+            "with": 0.023
+          },
+          "create the source": 2.031
+        },
+        "right of the source": {
+          "save a name": {
+            "without": 0.016,
+            "with": 0.017
+          },
+          "save a sheet table": {
+            "without": 0.014,
+            "with": 0.017
+          },
+          "undo it": {
+            "without": 0.013,
+            "with": 0.015
+          },
+          "set a filter": {
+            "without": 0.013,
+            "with": 0.015
+          },
+          "edit one cell": {
+            "without": 0.026,
+            "with": 0.025
+          },
+          "create the source": 2.128
+        },
+        "above the source": {
+          "save a name": {
+            "without": 0.016,
+            "with": 0.122
+          },
+          "save a sheet table": {
+            "without": 0.016,
+            "with": 0.159
+          },
+          "undo it": {
+            "without": 0.013,
+            "with": 0.174
+          },
+          "set a filter": {
+            "without": 0.015,
+            "with": 0.183
+          },
+          "edit one cell": {
+            "without": 0.023,
+            "with": 0.027
+          },
+          "create the source": 1.99
+        }
+      },
+      "=A1*2": {
+        "on another sheet": {
+          "save a name": {
+            "without": 0.014,
+            "with": 0.016
+          },
+          "save a sheet table": {
+            "without": 0.013,
+            "with": 0.017
+          },
+          "undo it": {
+            "without": 0.016,
+            "with": 0.015
+          },
+          "set a filter": {
+            "without": 0.014,
+            "with": 0.018
+          },
+          "edit one cell": {
+            "without": 0.023,
+            "with": 0.028
+          },
+          "create the source": 1.946
+        },
+        "right of the source": {
+          "save a name": {
+            "without": 0.014,
+            "with": 0.016
+          },
+          "save a sheet table": {
+            "without": 0.016,
+            "with": 0.017
+          },
+          "undo it": {
+            "without": 0.012,
+            "with": 0.015
+          },
+          "set a filter": {
+            "without": 0.015,
+            "with": 0.014
+          },
+          "edit one cell": {
+            "without": 0.024,
+            "with": 0.026
+          },
+          "create the source": 2.707
+        },
+        "above the source": {
+          "save a name": {
+            "without": 0.016,
+            "with": 0.341
+          },
+          "save a sheet table": {
+            "without": 0.015,
+            "with": 0.419
+          },
+          "undo it": {
+            "without": 0.016,
+            "with": 0.36
+          },
+          "set a filter": {
+            "without": 0.015,
+            "with": 0.417
+          },
+          "edit one cell": {
+            "without": 0.03,
+            "with": 0.027
+          },
+          "create the source": 1.929
+        }
+      }
+    }
+  ],
+  "beside a small source, before the fix": {
+    "samples": 1,
+    "note": "The same measurement when such an edit looked at every formula in the workbook. NO_HISTORY follows from the edit before it, which failed.",
+    "runs": [
+      {
+        "formulas": 200000,
+        "=ROUND(A1*1.2,2)": {
+          "on another sheet": {
+            "save a name": {
+              "without": 0.046,
+              "with": "TIMEOUT"
+            },
+            "save a sheet table": {
+              "without": 0.04,
+              "with": 4.439
+            },
+            "undo it": {
+              "without": 0.015,
+              "with": 4.936
+            },
+            "set a filter": {
+              "without": 0.013,
+              "with": 4.59
+            },
+            "edit one cell": {
+              "without": 0.024,
+              "with": 0.016
+            },
+            "create the source": 5.145
+          },
+          "right of the source": {
+            "save a name": {
+              "without": 0.05,
+              "with": 4.912
+            },
+            "save a sheet table": {
+              "without": 0.014,
+              "with": 4.578
+            },
+            "undo it": {
+              "without": 0.011,
+              "with": 4.696
+            },
+            "set a filter": {
+              "without": 0.014,
+              "with": 4.918
+            },
+            "edit one cell": {
+              "without": 0.018,
+              "with": 0.012
+            },
+            "create the source": 5.487
+          },
+          "above the source": {
+            "save a name": {
+              "without": 0.043,
+              "with": "TIMEOUT"
+            },
+            "save a sheet table": {
+              "without": 0.017,
+              "with": "TIMEOUT"
+            },
+            "undo it": {
+              "without": 0.016,
+              "with": "NO_HISTORY"
+            },
+            "set a filter": {
+              "without": 0.013,
+              "with": "TIMEOUT"
+            },
+            "edit one cell": {
+              "without": 0.019,
+              "with": 0.014
+            },
+            "create the source": 6.861
+          }
+        },
+        "=A1*2": {
+          "on another sheet": {
+            "save a name": {
+              "without": 0.053,
+              "with": 3.103
+            },
+            "save a sheet table": {
+              "without": 0.015,
+              "with": 2.824
+            },
+            "undo it": {
+              "without": 0.011,
+              "with": 3.339
+            },
+            "set a filter": {
+              "without": 0.015,
+              "with": 3.18
+            },
+            "edit one cell": {
+              "without": 0.028,
+              "with": 0.015
+            },
+            "create the source": 3.431
+          },
+          "right of the source": {
+            "save a name": {
+              "without": 0.049,
+              "with": 2.762
+            },
+            "save a sheet table": {
+              "without": 0.015,
+              "with": 2.683
+            },
+            "undo it": {
+              "without": 0.011,
+              "with": 3.289
+            },
+            "set a filter": {
+              "without": 0.012,
+              "with": 2.631
+            },
+            "edit one cell": {
+              "without": 0.022,
+              "with": 0.011
+            },
+            "create the source": 4.563
+          },
+          "above the source": {
+            "save a name": {
+              "without": 0.051,
+              "with": 3.264
+            },
+            "save a sheet table": {
+              "without": 0.015,
+              "with": 2.78
+            },
+            "undo it": {
+              "without": 0.015,
+              "with": 3.403
+            },
+            "set a filter": {
+              "without": 0.013,
+              "with": 3.408
+            },
+            "edit one cell": {
+              "without": 0.024,
+              "with": 0.013
+            },
+            "create the source": 4.603
+          }
+        }
+      }
+    ]
+  }
+}

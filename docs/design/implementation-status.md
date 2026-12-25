@@ -4,6 +4,50 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 23, 2026 sheet sources for SQL
+
+Stage 1 of [live views over sheet data](live-views-design.md) is implemented. A
+range, a defined name or a sheet table can be given a SQL name. The SQL editor,
+REST, the SDK and the CLI query it, and the file holds it as a read-only SQLite
+view for other programs. The first source upgrades the workbook to
+[native format v18](native-format-v1.md#typed-cell-values-format-v18).
+
+A read either gets complete values or fails with the reason, including after bulk
+edits, Undo and a process that ends before recalculation. A randomized test edits
+values, formulas and arrays while a second connection reads, and compares every
+successful read with the grid. Another randomized test inserts, deletes and moves
+rows and columns, uses Undo and Redo and reopens the file. It checks that every
+column keeps its identity, its values and whether it is left out.
+
+A review found that a failed commit could leave outdated information in memory, so
+that other programs read old totals. It also found that deleting all columns of a
+source made the workbook impossible to open. Both are fixed, with the smaller
+findings of that review.
+
+A second review found that one small source made edits of names, filters and sheet
+tables look at every formula in the workbook. With 200,000 formulas such an edit
+took 5 s and was refused. It now looks only at formulas that start above and left of
+a source, and takes less than half a second. The same review led to three more
+changes. A query that compiles slowly no longer holds the workbook and can be
+cancelled. A source moves only the defined name that it created. Giving a name
+another range repairs a source whose header row was deleted.
+
+**Limits.** Saved queries, charts and SQL changes cannot read a source. Creating,
+changing or removing a source clears Undo. The [design](live-views-design.md#9-delivery-stages) lists the
+differences from the plan and the
+[measurements](live-views-design.md#8-measurements). Saved views, the prompt for
+breaking edits and the wizard are later stages.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 251 Python
+test files ran after the fixes of the second review, 3,428 tests with 73 skipped,
+three files at a time. Other programs kept all processors busy. 55 files had
+failures. One was a test helper that did not accept a new argument, which is
+fixed. The others missed a time limit or could not start a process in time. Every
+one of those tests passes when run alone, some only on a second or third try.
+The 19 desktop suites passed before the review fixes,
+which do not change the desktop code. The OpenAPI
+schema checks were skipped because their validators are not installed there.
+
 ## December 23, 2026 hosted Linux run
 
 [Run 51402359886](https://github.com/hybridmachine/DataHorizon/actions/runs/51402359886)
@@ -2284,7 +2328,7 @@ and limits.
 
 | Increment | Evidence and scope | Remaining before full milestone closure |
 | --- | --- | --- |
-| M0 | [Initial contracts](initial-contracts.md), [compatibility](compatibility-v0.md), keyboard and state rules, numeric budgets and [native formats v1–v17](native-format-v1.md). New files start at v9. Managed writes upgrade older files as needed. Undo keeps the newer format. | Resolve deferred cases at their named milestones. Historical PDFs describe the original plan. |
+| M0 | [Initial contracts](initial-contracts.md), [compatibility](compatibility-v0.md), keyboard and state rules, numeric budgets and [native formats v1–v18](native-format-v1.md). New files start at v9. Managed writes upgrade older files as needed. Undo keeps the newer format. | Resolve deferred cases at their named milestones. Historical PDFs describe the original plan. |
 | M1 | Qt Widgets/C++17, service and worker experiments, [SQLite capture comparison](sqlite-capture-experiment.md), [capacity](macos-capacity-qualification.md), [opening](native-opening-performance.md) and [grid measurements](grid-frozen-row-experiment.md). The service uses standard-library TEMP triggers for managed SQL writes. APSW remains an experiment. | Production runtime and capture decisions, OS-cold measurements and platform performance acceptance. |
 | M2 | GUI, CLI and SDK share authenticated REST operations, OpenAPI examples, transaction receipts, stale-state and read-only checks, restart and unknown-outcome recovery. Direct SQLite changes refresh without replaying skipped handlers. | Broader failure injection, service lifecycle hardening and clean-machine packaging. |
 | M3 | Typed entries, 495 catalog functions, [stored results and background calculation](calculation-stage-5-plan.md), transactional hook reads, [range, expression and LAMBDA names](excel-fidelity-increment-8a-plan.md), structured references, [dynamic spills and fixed arrays](excel-fidelity-increment-8b-plan.md). | Broader Excel function, coercion, reference and array coverage, native usability and platform acceptance. |

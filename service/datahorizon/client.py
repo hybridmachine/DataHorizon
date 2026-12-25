@@ -106,6 +106,7 @@ REQUEST_SECONDS = 15
 TRANSFER_SECONDS = 330
 APPLY_SECONDS = 330
 JOB_WAIT_SECONDS = 330
+SOURCE_SECONDS = 150
 DOWNLOAD_CHUNK = 64 * 1024
 
 
@@ -565,6 +566,19 @@ class WorkbookClient:
 
     def delete_name(self,name_id,*,operation_id=None):
         return self.apply('name_delete',name_id=name_id,operation_id=operation_id)
+
+    def sources(self):
+        """List the sheet ranges that SQL can read by name, with their columns."""
+        return self.tables()['sources']
+
+    def save_source(self,name=None,reference=None,*,defined_name=None,sheet_table=None,exclude=None,source=None,operation_id=None):
+        """Let SQL read a range, a defined name or a sheet table by name. Pass source to change an existing one."""
+        given=dict(name=name,reference=reference,defined_name=defined_name,sheet_table=sheet_table,exclude=exclude,source=source)
+        return self.apply('source_save',operation_id=operation_id,request_timeout=SOURCE_SECONDS,**{key:value for key,value in given.items() if value is not None})
+
+    def delete_source(self,source,*,operation_id=None):
+        """Remove a source. The sheet data and its defined name stay."""
+        return self.apply('source_delete',source=source,operation_id=operation_id)
 
     def sheet_tables(self,sheet=None,*,table_id=None,name=None):
         self._ensure_open()

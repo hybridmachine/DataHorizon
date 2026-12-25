@@ -27,6 +27,8 @@ def prepare(book,args,*,deadline):
     target=dict(original,name=name(args.get('name',original['name'])),columns=definition)
     require(not any(item['id']!=original['id'] and item['name'].lower()==target['name'].lower() for item in tables(book.db)),
             'TABLE_EXISTS','The table name already exists',409)
+    from .relational import no_source
+    no_source(book.db,target['name'])
     policy=args.get('conversion_policy','strict');require(policy in ('strict','invariant'),'INVALID_ARGUMENT','Choose strict or invariant conversion')
     keys=set(by_id)|new_ids;limit=10000//len(keys);rows=[];issues=[];size=0
     with sql_deadline(book.db,deadline):

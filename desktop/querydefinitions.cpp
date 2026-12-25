@@ -13,7 +13,7 @@
 #include <QVBoxLayout>
 
 bool QueryWorkbench::hasUnsavedDefinition()const{
-    const auto draft=definition();return !draft["sql"].toString().isEmpty() && (m_saved.isEmpty() || draft["sql"]!=m_saved.value("sql") || draft["parameters"]!=m_saved.value("parameters"));
+    const auto draft=definition();return !draft["sql"].toString().isEmpty() && draft["sql"]!=m_starter && (m_saved.isEmpty() || draft["sql"]!=m_saved.value("sql") || draft["parameters"]!=m_saved.value("parameters"));
 }
 QJsonObject QueryWorkbench::recoveryDraft()const{return {{"definition",definition()},{"values",m_values},{"save_draft",m_saveDraft},{"operation_id",m_definitionOperation},{"query_job",m_job},{"path",m_info.value("path")},{"workbook_id",m_info.value("workbook_id")}};}
 void QueryWorkbench::discardDefinition(){m_saved={};m_savedDigest.clear();m_saveDraft={};m_values={};setDefinition({});buttons();}

@@ -1,0 +1,839 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Sheet ranges that SQL can read through generated SQLite views (native format 18).
+
+A source points at a defined name or an Excel-style sheet table. Its definition is stored in ``dh_relational`` with the
+kind ``source``. Each source has one SQLite view of the same name that turns cells into rows and columns.
+
+``finalize`` runs at the end of every managed commit. It follows the target's current rectangle and header row, rebuilds
+a view whose definition changed, and marks sources not ready when the edit could have changed a formula result or a
+spilled array they show. ``settle`` runs when background calculation is idle and marks them ready again. A view reads
+that state before any cell and fails while the source is not ready, so an outside reader never gets a partial total.
+
+Definition changes are part of an edit's history, so Undo restores a source together with the cells it reads.
+"""
+
+from collections import defaultdict
+from contextlib import closing
+import re
+import sqlite3
+import time
+import uuid
+
+from . import calculation_index, cell_values
+from .calculation_session import OVERFLOW_CACHE_LIMIT
+from .engine import EngineError, require, valid_uuid
+
+FORMAT_VERSION = 18
+ACTIONS = ("source_save", "source_delete")
+KIND = "source"
+MAX_SOURCES = 64
+# With _row and _errors a full source has the 256 columns and 64 KiB of labels that a managed query result allows.
+MAX_COLUMNS = 254
+MAX_LABEL_BYTES = 65536
+MAX_COLUMN_CHARS = 255
+ROW, ERRORS = "_row", "_errors"
+FIELDS = {"id", "name", "target", "sheet_id", "row1", "row2", "columns", "owns_name", "header_lost", "problem"}
+COLUMN_FIELDS = {"id", "name", "col", "included"}
+INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
+CALCULATION_SECONDS = 30
+MAX_OVERLAY = 200_000
+# How many formulas an edit looks at to tell whether they can spill. One that has to be parsed counts as 25. It treats any
+# further ones as if they could, because an operation may take 5 seconds.
+MAX_EFFORT = 50_000
+# Structural operations that neither move cells nor change names or sheet tables, so they cannot create an array.
+QUIET = frozenset({"sheet_add", "sheet_reorder", "source_save", "source_delete"})
+FORMULA = "({0}.kind='formula' OR ({0}.kind='auto' AND {0}.source GLOB '=*'))"
+
+
+def _text(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _identifier(value):
+    return '"' + value.replace('"', '""') + '"'
+
+
+def included(source):
+    return [column for column in source["columns"] if column["included"]]
+
+
+def sources(db):
+    """Return every stored source definition, ordered by identity."""
+    from .relational import objects
+    if db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < FORMAT_VERSION:
+        return []
+    return [item for _, item in objects(db, KIND)]
+
+
+def find(db, key):
+    """Return the source with this identity or SQL name."""
+    require(isinstance(key, str), "INVALID_ARGUMENT", "A source name or ID is required")
+    items = sources(db)
+    found = next((item for item in items if item["id"] == key), None) or next(
+        (item for item in items if item["name"].lower() == key.lower()), None)
+    require(found is not None, "SOURCE_NOT_FOUND", "Source does not exist", 404)
+    return found
+
+
+# --- The generated view -------------------------------------------------------------------------------------------
+
+def view_sql(source):
+    """Return the CREATE VIEW statement for a source. The text is part of the native schema check."""
+    columns = included(source)
+    identity = _text(source["id"])
+    missing = _text(f"Source {source['name']} has no state; open the workbook in DataHorizon")
+    ready = (f"(SELECT CASE WHEN count(*)=1 AND max(reason) IS NULL THEN 1"
+             f" ELSE json_extract('{{}}',coalesce(max(reason),{missing})) END AS ok"
+             f" FROM dh_source_state WHERE source_id={identity}) g")
+    if source["problem"] is not None:
+        # The state holds the problem, so the view always fails with it. Its columns stay visible to schema readers.
+        names = [ROW, *(column["name"] for column in columns), ERRORS]
+        fields = ",\n ".join(f"NULL AS {_identifier(name)}" for name in names)
+        return f"CREATE VIEW {_identifier(source['name'])} AS SELECT {fields}\nFROM {ready} WHERE g.ok=1"
+    formula = FORMULA.format("c")
+    result = ("(SELECT {0} FROM dh_calc_results r WHERE r.sheet=(SELECT number FROM dh_calc_sheets"
+              f" WHERE sheet_id={_text(source['sheet_id'])}) AND r.row=c.row AND r.col=c.col)")
+    stored = result.format("CASE r.kind WHEN 8 THEN NULL WHEN 2 THEN CAST(r.value AS NUMERIC) ELSE r.value END")
+    absent = _text(f"Source {source['name']} has a formula without a stored result; open the workbook in DataHorizon")
+    value = (f"CASE WHEN {formula} THEN CASE WHEN {result.format('1')} THEN {stored}"
+             f" ELSE json_extract('{{}}',{absent}) END ELSE {cell_values.cell_sql('c')} END")
+    error = (f"CASE WHEN {formula} THEN coalesce({result.format('r.kind=8')},0)"
+             f" ELSE {cell_values.error_sql('c')} END")
+    fields = ",\n ".join([
+        f"v.row AS {_identifier(ROW)}",
+        *(f"max(CASE WHEN v.col={column['col']} THEN v.value END) AS {_identifier(column['name'])}" for column in columns),
+        f"sum(v.error) AS {_identifier(ERRORS)}"])
+    # A formatted blank has the kind auto and no source. Everything else a person entered makes the row exist.
+    return (f"CREATE VIEW {_identifier(source['name'])} AS SELECT {fields}\n"
+            f"FROM (SELECT c.row AS row,c.col AS col,{value} AS value,{error} AS error"
+            f"\n FROM {ready} CROSS JOIN cells c WHERE g.ok=1 AND c.sheet_id={_text(source['sheet_id'])}"
+            f" AND c.row BETWEEN {source['row1']} AND {source['row2']}"
+            f" AND c.col IN ({','.join(str(column['col']) for column in columns)})"
+            f" AND NOT (c.kind='auto' AND c.source='')) v\nGROUP BY v.row")
+
+
+# --- Definitions --------------------------------------------------------------------------------------------------
+
+def validate(db, item, taken):
+    """Check one stored definition; ``taken`` holds the lower-case SQL names used so far."""
+    from .relational import name
+    broken = EngineError("INVALID_FORMAT", "Invalid stored source definition", 409)
+    try:
+        target, columns = item["target"], item["columns"]
+        valid = (set(item) == FIELDS and set(target) == {"kind", "id"} and target["kind"] in ("name", "sheet_table")
+                 and valid_uuid(target["id"]) and isinstance(columns, list) and columns
+                 and all(set(column) == COLUMN_FIELDS and valid_uuid(column["id"]) and type(column["included"]) is bool
+                         and type(column["col"]) is int and 1 <= column["col"] <= 16384
+                         and isinstance(column["name"], str) for column in columns)
+                 and len({column["id"] for column in columns}) == len({column["col"] for column in columns}) == len(columns)
+                 and len(included(item)) <= MAX_COLUMNS
+                 and type(item["row1"]) is int and type(item["row2"]) is int and type(item["header_lost"]) is bool
+                 and type(item["owns_name"]) is bool and (target["kind"] == "name" or not item["owns_name"])
+                 and (isinstance(item["problem"], str) and (item["sheet_id"] is None or valid_uuid(item["sheet_id"]))
+                      or item["problem"] is None and valid_uuid(item["sheet_id"]) and bool(included(item))))
+        labels = [ROW, ERRORS, *(column["name"].lower() for column in included(item))]
+        valid = valid and len(set(labels)) == len(labels) and _label_bytes(included(item)) <= MAX_LABEL_BYTES
+    except (KeyError, TypeError, AttributeError) as error:
+        raise broken from error
+    if not valid:
+        raise broken
+    name(item["name"])
+    require(item["name"].lower() not in taken, "INVALID_FORMAT", "Duplicate SQL names", 409)
+    taken.add(item["name"].lower())
+    return item
+
+
+def _label_bytes(columns):
+    return sum(len(label.encode()) for label in (ROW, ERRORS, *(column["name"] for column in columns)))
+
+
+def _target(book, target):
+    """Return ``(sheet_id, r1, c1, r2, c2, header names or None, first data row, last data row)``, or a problem text."""
+    if target["kind"] == "name":
+        from .names import names
+        item = next((item for item in names(book.db) if item["id"] == target["id"]), None)
+        if item is None:
+            return "its defined name was deleted"
+        if item.get("kind", "range") != "range" or item["row1"] is None:
+            return f"the name {item['name']} no longer refers to a range"
+        return (item["sheet_id"], item["row1"], item["col1"], item["row2"], item["col2"], None, item["row1"] + 1, item["row2"])
+    from .sheet_tables import tables
+    found = next(((sheet, payload) for sheet, identity, payload in tables(book.db) if identity == target["id"]), None)
+    if found is None:
+        return "its table was deleted"
+    sheet, table = found
+    return (sheet, table["r1"], table["c1"], table["r2"], table["c2"], [column["name"] for column in table["columns"]],
+            table["r1"] + int(table["header_row"]), table["r2"] - int(table["totals_row"]))
+
+
+def _header(book, sheet, row, col):
+    """Return the text of a header cell. A line break or tab becomes a space, and a formula gives its own text."""
+    raw = book.raw(sheet, row, col)
+    text = raw["source"].strip() if raw is not None else ""
+    text = text[1:] if text.startswith("'") else text
+    return re.sub(r" *[\x00-\x1f\x7f][\x00-\x20\x7f]*", " ", text).strip()[:MAX_COLUMN_CHARS].rstrip()
+
+
+def _describe(book, source, *, exclude=None, strict=False, by_name=False):
+    """Return the source with its current rectangle and columns, and notices about columns left out.
+
+    ``source["columns"]`` holds the columns known so far. A column keeps its identity, and whether it is included, by its
+    sheet position. After the source lost its range, or with ``by_name``, the column name decides. ``exclude`` lists the
+    columns to leave out and replaces the earlier choice. ``strict`` refuses a source over a limit instead of leaving
+    columns out.
+    """
+    def attention(problem, **changes):
+        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), []
+    found = _target(book, source["target"])
+    if isinstance(found, str):
+        # Keep the last known columns: they tell which column is which when the source gets a new range.
+        return attention(found, sheet_id=None)
+    if source["header_lost"]:
+        return attention("the row with its column names was deleted. Choose its range again, or give its defined name "
+                         "another range. The first row must hold the column names", sheet_id=None)
+    sheet, r1, c1, r2, c2, names, first, last = found
+    at = {column["col"]: column for column in source["columns"]} if source["sheet_id"] == sheet and not by_name else {}
+    named = {column["name"].lower(): column for column in source["columns"] if not (column["col"] in at and c1 <= column["col"] <= c2)}
+    wanted = {name.lower() for name in exclude or ()}
+    used, columns, notices = {ROW, ERRORS}, [], []
+    for offset, col in enumerate(range(c1, c2 + 1)):
+        label = (names[offset] if names else _header(book, sheet, r1, col)) or f"Column{offset + 1}"
+        base, suffix = label, 2
+        while label.lower() in used:
+            label, suffix = f"{base}{suffix}", suffix + 1
+        used.add(label.lower())
+        before = at.get(col) or named.pop(label.lower(), None)
+        keep = before["included"] if before and exclude is None else label.lower() not in wanted
+        # When the source is full, a column it already had goes before a renamed one, and that before a new one.
+        turn = 2 if before is None or not before["included"] else int(before["name"] != label)
+        columns.append((turn, dict(id=before["id"] if before else str(uuid.uuid4()), name=label, col=col, included=keep)))
+    room, labels = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
+    for _, column in sorted(columns, key=lambda entry: entry[0]):
+        size = len(column["name"].encode())
+        if column["included"] and (room == 0 or size > labels):
+            require(not strict, "SOURCE_LIMIT",
+                    f"A source holds at most {MAX_COLUMNS} columns and {MAX_LABEL_BYTES:,} bytes of column names; "
+                    "leave columns out or shorten names")
+            column["included"] = False
+            notices.append(f"{source['name']}: column {column['name']} was left out because the source is full")
+        if column["included"]:
+            room, labels = room - 1, labels - size
+    columns = [column for _, column in columns]
+    missing = wanted - {column["name"].lower() for column in columns}
+    require(not strict or not missing, "INVALID_ARGUMENT", "A column to leave out does not exist: " + ", ".join(sorted(missing)))
+    placed = dict(sheet_id=sheet, row1=first, row2=last, columns=columns)
+    if not any(column["included"] for column in columns):
+        require(not strict, "SOURCE_LIMIT", "A source needs at least one column")
+        return attention("every column it included was deleted", **placed)
+    return dict(source, problem=None, **placed), notices
+
+
+# --- Edits that move a source's columns ---------------------------------------------------------------------------
+
+def store(book, item):
+    """Write a definition and remember the earlier one, so that Undo restores it with the cells."""
+    from . import relational
+    key = ("dh_relational", KIND, item["id"])
+    before = book.changes[key][0] if key in book.changes else relational.stored(book.db, KIND, item["id"])
+    book.changes[key] = [before, item]
+    if before == item:
+        del book.changes[key]
+    relational.store(book, KIND, item)
+
+
+def adjust_structure(book, sheet_id, axis, start, count, delete):
+    """Keep column identities at their new positions after whole rows or columns are inserted or deleted."""
+    # The edit moves cells without listing them.
+    book._source_formulas = {key: known for key, known in book._source_formulas.items() if known[0][0] != sheet_id}
+    end = start + count - 1
+    for source in sources(book.db):
+        if source["sheet_id"] != sheet_id:
+            continue
+        if axis == "row":
+            # Another row would silently become the column names. A sheet table refuses this edit itself.
+            if delete and source["target"]["kind"] == "name" and start <= source["row1"] - 1 <= end < source["row2"]:
+                store(book, dict(source, header_lost=True))
+            continue
+        columns = []
+        for column in source["columns"]:
+            col = column["col"]
+            if delete and start <= col <= end:
+                continue
+            columns.append(dict(column, col=col - count if delete and col > end else col + count if not delete and col >= start else col))
+        if columns:  # Otherwise the whole range is gone, and _describe keeps the last known columns.
+            store(book, dict(source, columns=columns))
+
+
+def adjust_move(book, sheet_id):
+    """Keep column identities after a cut moved a source's name or sheet table sideways."""
+    for source in sources(book.db):
+        found = _target(book, source["target"]) if source["sheet_id"] == sheet_id else ""
+        shift = 0 if isinstance(found, str) else found[2] - min(column["col"] for column in source["columns"])
+        if shift:
+            store(book, dict(source, columns=[dict(column, col=column["col"] + shift) for column in source["columns"]]))
+
+
+def adjust_name(book, name_id):
+    """Accept the first row of a range that someone gave a name as the header, after the earlier header row was deleted."""
+    for source in sources(book.db):
+        if source["header_lost"] and source["target"]["id"] == name_id:
+            store(book, dict(source, header_lost=False))
+
+
+# --- Readiness ----------------------------------------------------------------------------------------------------
+
+def _runs(source):
+    """Yield ``(sheet, r1, c1, r2, c2)`` for each run of neighbouring included columns."""
+    if source["row2"] < source["row1"]:
+        return
+    run = None
+    for col in sorted(column["col"] for column in included(source)):
+        if run and col == run[1] + 1:
+            run[1] = col
+            continue
+        if run:
+            yield source["sheet_id"], source["row1"], run[0], source["row2"], run[1]
+        run = [col, col]
+    yield source["sheet_id"], source["row1"], run[0], source["row2"], run[1]
+
+
+def _unstored(book, runs):
+    """Yield the key of every formula in these cells whose current result is not in the file."""
+    # A read-only or distrusted workbook keeps its verified results in a temporary store, and the file's may be stale.
+    missing = (" AND NOT EXISTS (SELECT 1 FROM main.dh_calc_results r WHERE r.sheet=(SELECT number FROM main.dh_calc_sheets"
+               " WHERE sheet_id=c.sheet_id) AND r.row=c.row AND r.col=c.col)") if book.store.schema == "main" else ""
+    for sheet, r1, c1, r2, c2 in runs:
+        for row, col in book.db.execute(
+                "SELECT row,col FROM main.cells c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? AND "
+                + FORMULA.format("c") + missing, (sheet, r1, r2, c1, c2)):
+            yield sheet, row, col
+
+
+def _place(source):
+    """Return the cells a source reads, as a value that can be compared: its sheet, rows and set of columns."""
+    return source["sheet_id"], source["row1"], source["row2"], frozenset(column["col"] for column in included(source))
+
+
+def _reads(place, key):
+    return key[0] == place[0] and place[1] <= key[1] <= place[2] and key[2] in place[3]
+
+
+def _holding(book, sheet, boxes, matters=None):
+    """Return the keys of the boxes that hold a formula. ``boxes`` maps a key to its first row, last row and columns.
+
+    ``matters`` can reject a formula by its text. All boxes share one pass over the sheet, however many they are. It ends
+    as soon as every box is known to hold a formula.
+    """
+    boxes, found, row, col = dict(boxes), set(), 0, 0
+    while boxes:
+        areas = [value for first, last, columns in boxes.values() for value in (first, last, min(columns), max(columns))]
+        cells = book.db.execute(
+            "SELECT row,col,source FROM main.cells c WHERE sheet_id=? AND (row,col)>(?,?) AND row BETWEEN ? AND ? AND "
+            + FORMULA.format("c") + " AND (" + " OR ".join(["row BETWEEN ? AND ? AND col BETWEEN ? AND ?"] * len(boxes))
+            + ") ORDER BY row,col", (sheet, row, col, min(areas[::4]), max(areas[1::4]), *areas))
+        for row, col, text in cells:
+            if matters is not None and not matters(text):
+                continue
+            holding = [key for key, (first, last, columns) in boxes.items() if first <= row <= last and col in columns]
+            if holding:  # Continue behind this formula without these boxes.
+                found.update(holding)
+                boxes = {key: box for key, box in boxes.items() if key not in found}
+                break
+        else:
+            break
+    return found
+
+
+def _with_formulas(book, items, changed):
+    """Return the IDs of the sources that contain a formula.
+
+    Only cells that a source did not read before need a scan, so a table that grows by a row stays cheap. A source that
+    lost its last formula may still be listed, which costs a recalculation notice, never a wrong total.
+    """
+    holding, waiting = set(), defaultdict(dict)
+    for source in items:
+        place = _place(source)
+        before = book._source_formulas.get(source["id"])
+        old, found, _ = before or (place, False, None)
+        if before and old[1] == place[1] and old[2] <= place[2] and (old[0], old[3]) == (place[0], place[3]):
+            found = found or any(
+                _reads(place, key) and after is not None and after["kind"] in ("auto", "formula") and after["source"].startswith("=")
+                for key, after in changed)
+            first = old[2] + 1
+        else:
+            found, first = False, place[1]
+        if found:
+            holding.add(source["id"])
+        elif first <= place[2]:
+            waiting[source["sheet_id"]][source["id"]] = first, place[2], place[3]
+    for sheet, boxes in waiting.items():
+        holding |= _holding(book, sheet, boxes)
+    return holding
+
+
+def _spill_test(db):
+    """Return a function that tells from a formula's text whether it could spill, or True after ``MAX_EFFORT``."""
+    from .engine import _PLAIN_FORMULA_RE, _source_may_spill, _spill_catalog
+    names, has_tables = _spill_catalog(db)
+    effort = 0
+
+    def test(text):
+        nonlocal effort
+        plain = _PLAIN_FORMULA_RE.match(text) is not None
+        effort += 1 if plain else 25
+        return effort > MAX_EFFORT or not plain and _source_may_spill(text, spill_names=names, has_tables=has_tables)
+    return test
+
+
+def _in_reach(book, items, changed, listed):
+    """Return the IDs of the sources that an array could spill into.
+
+    An array spills down and to the right, so only one that starts at or above a source's last row and at or left of its
+    last column can reach it. After an edit that does not list what it did, this reads the formulas that start in reach,
+    and no others: a workbook can have very many. Otherwise it uses the arrays that the workbook knows. Until calculation
+    has found them again, the answer from the edit before is used. A formula that cannot spill may count as an array.
+    That costs a recalculation notice, never a wrong total.
+    """
+    from . import fixed_arrays
+    if not items:
+        return set()
+    found, test, boxes, unseen = set(), _spill_test(book.db), defaultdict(dict), defaultdict(dict)
+    for source in items:
+        key, sheet, last = source["id"], source["sheet_id"], source["row2"]
+        columns = range(1, max(column["col"] for column in included(source)) + 1)
+        boxes[sheet][key] = 1, last, columns
+        place, _, reached = book._source_formulas.get(key, (None, None, None))
+        if listed and book._spill_candidates_loaded:
+            reached = any(row <= last and col in columns for row, col in book._spill_candidates.get(sheet, ()))
+        elif not listed or reached is None or place != _place(source):
+            reached = any(area.sheet == sheet and area.r1 <= last and area.c1 in columns for area in fixed_arrays.catalog(book.db))
+            if not reached:
+                unseen[sheet][key] = boxes[sheet][key]
+        if reached:
+            found.add(key)
+    for sheet, waiting in unseen.items():
+        found |= _holding(book, sheet, waiting, test)
+    for (sheet, row, col), after in changed if listed else ():
+        if sheet in boxes and after is not None and after["kind"] in ("auto", "formula") and after["source"].startswith("="):
+            places = [key for key, (_, last, columns) in boxes[sheet].items() if key not in found and row <= last and col in columns]
+            if places and test(after["source"]):
+                found.update(places)
+    return found
+
+
+def _exposed(book, items, changed=(), listed=True):
+    """Return the IDs of the sources that a formula result or a spilled array can change, as this uncommitted edit leaves
+    them, and remember what decided it for the next edit.
+
+    ``listed`` tells that ``changed`` holds every cell the edit changed, and that the edit left names and sheet tables
+    alone, which decide what a formula can do.
+    """
+    holding = _with_formulas(book, items, changed)
+    reached = _in_reach(book, [source for source in items if source["id"] not in holding], changed, listed)
+    # Replaced, never changed in place: a failed commit puts the earlier value back.
+    book._source_formulas = {source["id"]: (_place(source), source["id"] in holding,
+                                            None if source["id"] in holding else source["id"] in reached) for source in items}
+    return holding | reached
+
+
+def _reasons(db):
+    return dict(db.execute("SELECT source_id,reason FROM main.dh_source_state"))
+
+
+def _write_reasons(db, wanted):
+    current = _reasons(db)
+    db.executemany("DELETE FROM main.dh_source_state WHERE source_id=?", [(key,) for key in current if key not in wanted])
+    db.executemany("INSERT INTO main.dh_source_state VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET reason=excluded.reason",
+                   [item for item in wanted.items() if item[0] not in current or current[item[0]] != item[1]])
+
+
+def finalize(book):
+    """Bring every source up to date with this commit, inside its transaction. Return notices for the receipt."""
+    items = sources(book.db)
+    if not items:
+        return []
+    from .engine import _NON_CELL_CHANGE_KEYS
+    notices, reasons, current = [], {}, []
+    views = dict(book.db.execute("SELECT name,sql FROM main.sqlite_schema WHERE type='view'"))
+    changed = [(key, pair[1]) for key, pair in book.changes.items() if key[0] not in _NON_CELL_CHANGE_KEYS]
+    for before in items:
+        book.check_operation()
+        source, notes = _describe(book, before)
+        notices += notes
+        if source != before:
+            store(book, source)
+        sql = view_sql(source)
+        if views.get(source["name"]) != sql:
+            if source["name"] in views:
+                book.db.execute(f"DROP VIEW {_identifier(source['name'])}")
+            book.db.execute(sql)
+        reasons[source["id"]] = source["problem"]
+        if source["problem"] is None:
+            current.append(source)
+    if book.bulk_loaded:  # An import does not list its cells.
+        book._source_formulas = {}
+    # Whole-sheet edits and imports do not list their cells, and names decide which formulas can spill.
+    whole = book._catalog_changed or book.bulk_loaded or book._tx_structural and book.operation_action not in QUIET
+    exposed = _exposed(book, current, changed, listed=not whole)
+    for source in current:
+        if source["id"] in exposed:
+            reasons[source["id"]] = f"DataHorizon is recalculating {source['name']}; retry"
+    _write_reasons(book.db, reasons)
+    return notices
+
+
+def _beyond_limit(book):
+    """Whether the workbook has more formulas than DataHorizon stores results for."""
+    return (book.worker is not None and book.worker.cap_skipped()
+            or book.index is not None and len(book.index) >= calculation_index.STORED_FORMULA_LIMIT)
+
+
+def _too_many(source):
+    return EngineError("QUERY_LIMIT", f"{source['name']} needs more formula results than DataHorizon can keep: "
+                       f"{calculation_index.STORED_FORMULA_LIMIT:,} in the file and {OVERFLOW_CACHE_LIMIT:,} in memory for "
+                       "the whole workbook", 409)
+
+
+def _state(book, source):
+    """Return why outside readers cannot use a source once calculation is idle, or None when they can.
+
+    Nothing more is calculated until the next edit, so every reason given here lasts. Only ``finalize`` says "retry".
+    """
+    from .formula import address
+    names = {column["col"]: column["name"] for column in included(source)}
+    runs = list(_runs(source))
+    for run in runs:
+        filled = book.session.spilled_in(*run)
+        if filled:
+            (_, _, col), (origin, _) = min(filled.items(), key=lambda entry: entry[0])
+            return (f"{source['name']}.{names[col]} includes cells filled by the formula in {address(origin[1], origin[2])}, "
+                    "which only DataHorizon can show")
+    unstored = next(_unstored(book, runs), None)
+    if unstored and book.session.result_with_kind(unstored)[2] not in (None, "overflow"):
+        return (f"{source['name']}.{names[unstored[2]]} uses the formula in {address(*unstored[1:])}, whose result is not "
+                "stored in the file")
+    if unstored is None and book._rects_resolved_locked(runs):
+        return None
+    if _beyond_limit(book):
+        return (f"{source['name']} needs formula results that are not stored in the file. DataHorizon stores the results of "
+                f"at most {calculation_index.STORED_FORMULA_LIMIT:,} formulas in a workbook")
+    where = f" in {address(*unstored[1:])}" if unstored else " that could fill its cells"
+    return f"{source['name']} has a formula{where} that DataHorizon could not calculate"
+
+
+def settle(book):
+    """Record the state of every source after calculation. The caller holds the workbook lock.
+
+    Return False when the state could not be written and the caller must try again.
+    """
+    if book.readonly or book.store is None or book.distrusted or book.store.schema != "main":
+        return True
+    items = sources(book.db)
+    if not items:
+        return True
+    wanted = {source["id"]: source["problem"] for source in items}
+    current = [source for source in items if source["problem"] is None]
+    exposed = _exposed(book, current)
+    for source in current:
+        if source["id"] in exposed:  # Nothing else can keep a source closed.
+            wanted[source["id"]] = _state(book, source)
+    if wanted == _reasons(book.db):
+        return True
+    return bool(book.store_write(lambda: _write_reasons(book.db, wanted)))
+
+
+# --- Queries inside DataHorizon -----------------------------------------------------------------------------------
+
+def used_sources(db, sql):
+    """Prepare to find the sources that a statement reads. Call this while the workbook is locked.
+
+    Return a function that finds them. It needs no lock and should run without one: SQLite can take very long to compile a
+    statement whose CTEs join each other. It takes a function that raises an error when the search should stop.
+    """
+    from .query_sql import authorize
+    from .relational import tables
+    from .sql_mutations import _cte_names, _tokens
+    items = sources(db)
+    tokens = _tokens(sql) if items and isinstance(sql, str) else []
+    words = {text.lower() for kind, text in tokens if kind in ("word", "identifier", "string")}
+    named = [source for source in items if source["name"].lower() in words]
+    if not named:
+        return lambda check: []
+    registered = tables(db)
+    schema = [text for kind, view, text in db.execute(
+        "SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type")
+        if kind == "table" or view.lower() in words]
+
+    def find(check):
+        """Return the sources, refusing a CTE that takes the name of a source beside one that the statement reads.
+
+        SQLite reports a read inside such a CTE as if the source's view had made it, which would open internal tables. A
+        statement that needs no source gets no such rights, so there a CTE may have any name.
+        """
+        with closing(sqlite3.connect(":memory:", isolation_level=None)) as empty:
+            for text in schema:
+                empty.execute(text)
+
+            def reads(granted):
+                """Return the IDs that the statement reads with rights to these sources, or None when SQLite refuses it."""
+                dependencies, _ = authorize(empty, registered, granted, check)
+                try:
+                    empty.execute("EXPLAIN " + sql, defaultdict(lambda: None)).close()  # Compiles it and runs nothing.
+                    return dependencies
+                except (sqlite3.Error, sqlite3.Warning):
+                    check()
+                    return None
+            if reads(()) is not None:
+                return []
+            require(not _cte_names(tokens) & {source["name"].lower() for source in items}, "SQL_DENIED",
+                    "A WITH query that reads a source cannot use the name of a source", 403)
+            used = reads(named)
+        # A refused statement fails again when it runs, and that error is the one to show.
+        return named if used is None else [source for source in named if source["id"] in used]
+    return find
+
+
+def prepare_query(book, sql, cancel_event, state, deadline):
+    """Wait until every formula and array behind the sources in ``sql`` is calculated. Return those sources."""
+    from .query_jobs import owned
+    until = min(deadline, time.monotonic() + CALCULATION_SECONDS)
+
+    def check():
+        require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
+        require(time.monotonic() <= until, "TIMEOUT", "Query exceeded its time budget", 409)
+    with owned(book, cancel_event, until):
+        find = used_sources(book.db, sql)
+    used = find(check)
+    for source in used:
+        require(source["problem"] is None, "SOURCE_BROKEN", source["problem"] or "", 409)
+    if not used or book.worker is None:
+        return used
+    runs, asked = [run for source in used for run in _runs(source)], False
+
+    def calculated():
+        nonlocal asked
+        # Do not queue for the lock here: whoever holds it may be waiting for this query to stop.
+        if not book.lock.acquire(timeout=.05):
+            return False
+        try:
+            book.refresh(deadline=time.monotonic() + 2)
+            require(book.state() == state, "STALE_STATE", "Workbook changed while waiting on calculation", 409)
+            idle = book.worker.is_idle_for((state, book.version))
+            if not idle and not book._spill_candidates_loaded:
+                return False  # Calculation first looks for arrays, without the lock. In a large workbook that takes seconds.
+            if book._rects_resolved_locked(runs):
+                return True
+            if asked:
+                return idle
+            if idle and _beyond_limit(book):
+                # All results that fit in the file are there, and memory holds a fixed number of the others.
+                rest = sum(1 for key in _unstored(book, runs) if book.session.result_with_kind(key)[2] in (None, "overflow"))
+                if rest > OVERFLOW_CACHE_LIMIT:
+                    raise _too_many(used[0])
+            asked = True
+            book._prioritize_target_rects_locked(runs)
+            return False
+        finally:
+            book.lock.release()
+    book.worker.wait_until(calculated, until, cancel_event=cancel_event)
+    require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
+    return used
+
+
+def overlay(book, used):
+    """Collect the results and spilled cells that only this session knows, for the state being copied."""
+    results, spilled = [], {}
+
+    def complete(done, source):
+        if not done and _beyond_limit(book) and book.worker is not None and book.worker.is_idle_for((book.state(), book.version)):
+            raise _too_many(source)
+        require(done, "CALCULATION_PENDING", f"{source['name']} is still being calculated. Run the query again", 409)
+    for source in used:
+        runs = list(_runs(source))
+        complete(book._rects_resolved_locked(runs), source)
+        for run in runs:
+            spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*run).items())
+            for key in _unstored(book, [run]):
+                found, value = book.store.result(key)
+                if not found:
+                    found, value = book.session.result(key)
+                complete(found, source)
+                results.append((key, value))
+                require(len(results) + len(spilled) <= MAX_OVERLAY, "QUERY_LIMIT",
+                        f"Sources use more than {MAX_OVERLAY:,} results that are not stored in the file", 409)
+    return dict(results=results, spilled=spilled, sources=[source["id"] for source in used])
+
+
+def _input(value):
+    """Return the ``(source, kind)`` that stores a calculated value as a literal cell, or None for a blank."""
+    from .formula import FormulaError
+    from .temporal import Temporal
+    if value is None:
+        return None
+    if isinstance(value, FormulaError):
+        return value.code, "error"
+    if isinstance(value, bool):
+        return ("TRUE" if value else "FALSE"), "boolean"
+    if isinstance(value, (int, float)):
+        return repr(value), "number"
+    if isinstance(value, Temporal):
+        return str(value), value.kind
+    return value, "text"
+
+
+def complete_snapshot(db, values):
+    """Write session-only values into a private copy, so its source views show everything the grid does."""
+    from .calculation_store import _encode_result
+    numbers = dict(db.execute("SELECT sheet_id,number FROM dh_calc_sheets"))
+    for sheet in {key[0] for key, _ in values["results"]} - set(numbers):
+        numbers[sheet] = max(numbers.values(), default=0) + 1
+        db.execute("INSERT INTO dh_calc_sheets(number,sheet_id) VALUES(?,?)", (numbers[sheet], sheet))
+    db.executemany("INSERT OR REPLACE INTO dh_calc_results(sheet,row,col,kind,value,message) VALUES(?,?,?,?,?,?)",
+                   ((numbers[key[0]], key[1], key[2], *_encode_result(value)) for key, value in values["results"]))
+    db.executemany("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,?,?)"
+                   " ON CONFLICT(sheet_id,row,col) DO UPDATE SET source=excluded.source,kind=excluded.kind",
+                   ((*key, *_input(value)) for key, value in values["spilled"].items() if value is not None))
+    db.executemany("UPDATE dh_source_state SET reason=NULL WHERE source_id=?", [(key,) for key in values["sources"]])
+    db.commit()
+
+
+def error_counts(db, used, dependencies):
+    """Count the cells that read as NULL because they hold an error, in the columns a query used."""
+    counts = []
+    formula = FORMULA.format("c")
+    for source in used:
+        cols = [column["col"] for column in included(source) if column["id"] in dependencies.get(source["id"], ())]
+        if not cols:
+            continue
+        count = db.execute(
+            f"SELECT count(*) FROM cells c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col IN ({','.join(map(str, cols))})"
+            f" AND CASE WHEN {formula} THEN EXISTS(SELECT 1 FROM dh_calc_results r WHERE r.sheet=(SELECT number FROM dh_calc_sheets"
+            f" WHERE sheet_id=c.sheet_id) AND r.row=c.row AND r.col=c.col AND r.kind=8) ELSE {cell_values.error_sql('c')} END",
+            (source["sheet_id"], source["row1"], source["row2"])).fetchone()[0]
+        counts.append(dict(source=source["id"], name=source["name"], count=count))
+    return counts
+
+
+# --- Operations ---------------------------------------------------------------------------------------------------
+
+def check_name(book, value, *, besides=None):
+    """Require a SQL name that no table, index or other source uses."""
+    from .relational import name, objects
+    name(value)
+    require(not any(kind in ("table", "index", KIND) and item["id"] != besides and item["name"].lower() == value.lower()
+                    for kind, item in objects(book.db)),
+            "SOURCE_EXISTS", "A table, index or source with that SQL name already exists", 409)
+
+
+def _new_target(book, request, before):
+    """Return the target that a request names, the ID of the defined name it uses for a plain reference, and whether the
+    source created that name. A source moves only a name that it created itself."""
+    given = [key for key in ("reference", "defined_name", "sheet_table") if key in request]
+    require(len(given) == 1, "INVALID_ARGUMENT", "Choose one of reference, defined_name or sheet_table")
+    value = request[given[0]]
+    if given[0] == "sheet_table":
+        from .sheet_tables import tables
+        found = next((identity for _, identity, table in tables(book.db)
+                      if isinstance(value, str) and (identity == value or table["name"].lower() == value.lower())), None)
+        require(found is not None, "TABLE_NOT_FOUND", "Sheet table does not exist", 404)
+        return dict(kind="sheet_table", id=found), None, False
+    from . import names as names_module
+    owned = before["target"]["id"] if before is not None and before["owns_name"] else None
+    if given[0] == "defined_name":
+        item = names_module.find(book.db, value)
+        require(item is not None, "NAME_NOT_FOUND", "Name does not exist", 404)
+        return dict(kind="name", id=item["id"]), None, item["id"] == owned
+    # Any other range first gets a defined name, so it follows row and column edits like every named range.
+    title = request["name"]
+    if not names_module.valid_name(title) or names_module.R1C1.match(title):
+        title += "_"  # Q1 and TRUE, for example, cannot be defined names.
+    items = names_module.names(book.db)
+    span = names_module.parse_reference(book, value)
+    own = next((item for item in items if item["id"] == owned and item.get("kind", "range") == "range"), None)
+    # The name that this source created moves with it, whatever that name and the source are called now.
+    item = own or next((item for item in items if item.get("scope_sheet_id") is None and item["name"].lower() == title.lower()), None)
+    if item is not None and all(item.get(key) == span[key] for key in span):
+        return dict(kind="name", id=item["id"]), item["id"], own is not None
+    if own is None and item is not None:
+        described = names_module.describe(book.db, item)
+        meaning = described["reference"] or described["formula"]
+        require(False, "NAME_DUPLICATE", (
+            f"The defined name {item['name']} already refers to {meaning}. Choose another SQL name, change or delete that "
+            "defined name, or use it with defined_name" if meaning else
+            f"The defined name {item['name']} has lost its range. Give it a range, delete it or choose another SQL name"), 409)
+    identity = names_module.mutate(book, dict(
+        dict(name_id=own["id"]) if own else {}, action="name_save", operation_id=request["operation_id"],
+        name=own["name"] if own else title, reference=value))["name_id"]
+    book._catalog_changed = True  # Formulas that use the name must be calculated again.
+    return dict(kind="name", id=identity), identity, True
+
+
+def mutate(book, request):
+    """Create, change or remove a source inside the caller's transaction."""
+    from .relational import structure_hook, tables
+    action = request["action"]
+    common = {"action", "sheet", "operation_id", "expected_state", "label", "source"}
+    allowed = common | ({"name", "reference", "defined_name", "sheet_table", "exclude"} if action == "source_save" else set())
+    require(not set(request) - allowed, "INVALID_ARGUMENT", "Unsupported source operation field")
+    before = find(book.db, request["source"]) if "source" in request else None
+    require(before is not None or action == "source_save", "INVALID_ARGUMENT", "Choose the source to remove")
+    catalog = tables(book.db)
+    structure_hook(book, request, "before", catalog)
+    if action == "source_delete":
+        book.db.execute(f"DROP VIEW IF EXISTS main.{_identifier(before['name'])}")
+        book.db.execute("DELETE FROM main.dh_relational WHERE kind=? AND id=?", (KIND, before["id"]))
+        book.db.execute("DELETE FROM main.dh_source_state WHERE source_id=?", (before["id"],))
+        structure_hook(book, request, "after", catalog)
+        return dict(source_id=before["id"])
+    title = request.get("name", before["name"] if before else None)
+    check_name(book, title, besides=before["id"] if before else None)
+    require(before is not None or len(sources(book.db)) < MAX_SOURCES, "SOURCE_LIMIT", f"A workbook holds at most {MAX_SOURCES} sources", 409)
+    exclude = request.get("exclude")
+    require("exclude" not in request or isinstance(exclude, list) and all(isinstance(name, str) for name in exclude),
+            "INVALID_ARGUMENT", "exclude must list column names")
+    book.ensure_v18()
+    result, was = {}, _target(book, before["target"]) if before else None
+    retarget = before is None or any(key in request for key in ("reference", "defined_name", "sheet_table"))
+    # A new range matches the known columns by name, so a column keeps its identity and stays left out.
+    item = dict(before) if before else dict(id=str(uuid.uuid4()), sheet_id=None, row1=0, row2=0, columns=[], problem=None,
+                                             owns_name=False, header_lost=False)
+    item["name"] = title
+    if retarget:
+        item["target"], name_id, item["owns_name"] = _new_target(book, dict(request, name=title), before)
+        item["header_lost"] = False
+        if name_id:
+            result["name_id"] = name_id
+        if before and item["target"] == before["target"] and _target(book, item["target"]) != was:
+            result["source_notices"] = [f"{other['name']} reads the new range too, because it uses the same defined name"
+                                        for other in sources(book.db) if other["target"] == item["target"] and other["id"] != item["id"]]
+    source, _ = _describe(book, item, exclude=exclude, strict=True, by_name=retarget)
+    require(source["problem"] is None, "SOURCE_TARGET", source["problem"] or "", 409)
+    if before:
+        book.db.execute(f"DROP VIEW IF EXISTS main.{_identifier(before['name'])}")
+    store(book, source)
+    structure_hook(book, request, "after", catalog)
+    return dict(result, source_id=source["id"], name=source["name"],
+                columns=[dict(id=column["id"], name=column["name"], included=column["included"]) for column in source["columns"]])
+
+
+def overview(db):
+    """List sources briefly for the workbook information, which clients read after every edit."""
+    items = sources(db)
+    reasons = _reasons(db) if items else {}
+    return [dict(id=source["id"], name=source["name"], external_ready=reasons.get(source["id"], "") is None) for source in items]
+
+
+def summaries(db):
+    """Describe sources with their columns for the SQL schema tree."""
+    items = sources(db)
+    reasons = _reasons(db) if items else {}
+    return [dict(id=source["id"], name=source["name"], sheet_id=source["sheet_id"], target=source["target"],
+                 columns=[dict(id=column["id"], name=column["name"]) for column in included(source)],
+                 excluded=[column["name"] for column in source["columns"] if not column["included"]],
+                 external_ready=reasons.get(source["id"], "") is None, external_reason=reasons.get(source["id"]))
+            for source in items]
+
+
+def store_limit(kind, version):
+    """Return the largest stored definition in bytes: sources repeat up to 64 KiB of column names."""
+    return 1024 * 1024 if kind == KIND and version >= FORMAT_VERSION else 256 * 1024

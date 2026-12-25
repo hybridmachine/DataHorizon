@@ -63,7 +63,61 @@ with closing(sqlite3.connect("file:store.dhwb?mode=ro", uri=True)) as db:
     print(db.execute("SELECT Name, Region FROM Customers ORDER BY Name").fetchall())
 ```
 
-Besides your structured tables, the file contains DataHorizon's own tables (`cells`, `sheets`, `operations`, and tables whose names start with `dh_`). Read them freely, but see the warning [below](#refreshing-after-external-sqlite-edits) before changing them.
+Besides your structured tables and [sources](#reading-sheet-data-by-name), the file contains DataHorizon's own tables (`cells`, `sheets`, `operations`, and tables whose names start with `dh_`). Read them freely, but see the warning [below](#refreshing-after-external-sqlite-edits) before changing them.
+
+## Reading Sheet Data by Name
+
+A [source](../relational/sql-queries-and-views.html#querying-sheet-data) is a read-only SQLite view, so other programs can query sheet data by name. Its columns are the sheet's columns, plus `_row` and `_errors`. The program needs SQLite 3.31 or later with JSON support.
+
+DataHorizon stores formula results in the file after it calculates them. Until then the view fails instead of returning an old or partial total. The error text says why:
+
+| Message contains | What to do |
+| --- | --- |
+| `DataHorizon is recalculating Sales; retry` | Wait a moment and retry. This can take minutes if the workbook has very many formulas. If the workbook was closed before it finished, open it in DataHorizon first. |
+| `includes cells filled by the formula in …` | An array formula outside the source fills some of its cells. Only DataHorizon can show these. Use a query in DataHorizon. |
+| `whose result is not stored in the file` | The source has a formula such as `NOW()` that changes all the time. Leave that column out, or query in DataHorizon. |
+| `needs formula results that are not stored in the file` | The workbook has more than 140,000 formulas, and DataHorizon stores no more results than that. Use fewer formulas, or query in DataHorizon. |
+| `that DataHorizon could not calculate` | Open the workbook in DataHorizon and check the formula. |
+| `needs attention` | The range, name, sheet table, or row with the column names behind the source is gone. |
+
+Only the first message goes away by waiting.
+
+SQLite puts `bad JSON path` before the message. Ignore that part: the view uses a JSON function to raise the error.
+
+> [!IMPORTANT]
+> **Pause between retries**, for example 50 milliseconds. A program that retries without a pause keeps the file locked, which delays the result it is waiting for by seconds.
+
+<!-- doc-test: group=direct-source -->
+```python
+import sqlite3
+import time
+from contextlib import closing
+from datahorizon.client import LocalService
+
+rows = [["Item", "Qty", "Price", "Total"], ["Bolts", "10", "2.5", "=B2*C2"], ["Gears", "4", "30", "=B3*C3"]]
+cells = [{"row": r, "col": c, "source": source, "kind": "auto"}
+         for r, row in enumerate(rows, 1) for c, source in enumerate(row, 1)]
+
+def read(path, sql, seconds=30):
+    """Run a query on a workbook, waiting while DataHorizon recalculates."""
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+                return db.execute(sql).fetchall()
+        except sqlite3.OperationalError as error:
+            waiting = "recalculating" in str(error) or "locked" in str(error)
+            if not waiting or time.monotonic() > until:
+                raise
+            time.sleep(0.05)
+
+with LocalService() as client, client.open("sales.dhwb", create=True) as book:
+    book.apply("edit", "Sheet1", cells=cells)
+    book.save_source("Sales", "Sheet1!A1:D3")
+    print(read("sales.dhwb", "SELECT SUM(Total), SUM(_errors) FROM Sales"))
+```
+
+Changes made to cells by another program don't recalculate formulas. Open or refresh the workbook in DataHorizon to update them.
 
 ## The `direct-sql` CLI Subcommand
 

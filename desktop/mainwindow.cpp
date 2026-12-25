@@ -853,6 +853,34 @@ void MainWindow::createTableFromSelection() {
     });
 }
 
+void MainWindow::querySelection() {
+    if(m_busy || m_unknown || m_info.isEmpty() || m_info.value("readonly").toBool() || m_relationalActive)return;
+    if(m_model->projected()){issue(tr("Clear the list view before querying a selection."));return;}
+    const auto range=selectedRange();if(range.isEmpty())return;
+    const int r1=range["r1"].toInt(),c1=range["c1"].toInt(),r2=range["r2"].toInt(),c2=range["c2"].toInt();
+    // A selection inside a sheet table means the table, which grows with its rows.
+    const auto table=m_model->sheetTablesIndex().tableAt(r1,c1);
+    const bool inTable=table.isValid() && r2<=table.r2 && c2<=table.c2;
+    if(!inTable && r1==r2){issue(tr("Select the column names and the rows below them, then try again."));return;}
+    const auto target=targetContext(range);captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target))return;
+    QDialog options(this);options.setObjectName("querySelectionOptions");options.setWindowTitle(tr("Query selection with SQL"));QFormLayout form(&options);
+    auto sheet=m_tabs->tabText(m_tabs->currentIndex());
+    QString suggested=inTable?table.name:sheet;suggested.remove(QRegularExpression("[^A-Za-z0-9_]"));if(suggested.isEmpty() || !suggested.at(0).isLetter())suggested.prepend("Data");
+    QLineEdit name(suggested.left(64));name.setObjectName("sourceName");name.setMaxLength(64);name.selectAll();
+    QLabel about(inTable?tr("SQL will read the table %1 by this name.").arg(table.name)
+                        :tr("SQL will read %1 by this name. The first row holds the column names.").arg(qualifiedReference(r1,c1,r2,c2)));
+    about.setTextFormat(Qt::PlainText);about.setWordWrap(true);
+    QLabel live(tr("Queries always read the current sheet. Other programs that open this file can read the name as a SQLite view.")
+                +(m_info["undo"].isString() || m_info["redo"].isString()?QStringLiteral("\n\n")+tr("Creating the name clears Undo history."):QString{}));live.setWordWrap(true);
+    form.addRow(&about);form.addRow(tr("Name in SQL"),&name);form.addRow(&live);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);form.addRow(&buttons);
+    connect(&buttons,&QDialogButtonBox::accepted,&options,&QDialog::accept);connect(&buttons,&QDialogButtonBox::rejected,&options,&QDialog::reject);
+    if(options.exec()!=QDialog::Accepted || !matchesTarget(target))return;
+    QJsonObject operation{{"action","source_save"},{"name",name.text().trimmed()}};
+    if(inTable)operation["sheet_table"]=table.id;else operation["reference"]=qualifiedReference(r1,c1,r2,c2);
+    submit(operation);
+}
+
 void MainWindow::buildUi() {
     auto *file = menuBar()->addMenu(tr("&File"));
     auto *edit = menuBar()->addMenu(tr("&Edit"));
@@ -890,6 +918,8 @@ void MainWindow::buildUi() {
     m_sheetMenus={edit,insertMenu,formatMenu,sheetMenu,dataMenu,view};m_editingMenus={edit,insertMenu,formatMenu,sheetMenu,dataMenu};
     auto *tables=dataMenu->addAction(tr("Tables and queries…"));tables->setObjectName("relationalWorkbenchAction");tables->setIcon(UiIcons::icon(QStringLiteral("sql")));
     connect(tables,&QAction::triggered,this,[this]{showRelational(true);});
+    auto *querySelected=dataMenu->addAction(tr("Query selection with SQL…"));querySelected->setObjectName("querySelectionAction");querySelected->setIcon(UiIcons::icon(QStringLiteral("sql")));
+    connect(querySelected,&QAction::triggered,this,&MainWindow::querySelection);
     auto *promote=dataMenu->addAction(tr("Create table from selection…"));promote->setObjectName("tableFromSelectionAction");promote->setIcon(UiIcons::icon(QStringLiteral("table")));
     connect(promote,&QAction::triggered,this,&MainWindow::createTableFromSelection);
     auto *nameManager=dataMenu->addAction(tr("Name manager…"));nameManager->setObjectName("nameManagerAction");nameManager->setIcon(UiIcons::icon(QStringLiteral("names")));
@@ -2791,6 +2821,7 @@ void MainWindow::showCommandPalette() {
     };
     static const QSet<QString> kReadOnlyBlockedOtherActions{
         QStringLiteral("tableFromSelectionAction"),
+        QStringLiteral("querySelectionAction"),
         QStringLiteral("savePortableViewAction"),
         QStringLiteral("enterLocalizedAction"),
         QStringLiteral("declareRecordsAction"),
@@ -5231,6 +5262,11 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     if(!m_relationalAfterWrite.isEmpty()) {
         const bool open=m_relationalAfterWrite==info["id"].toString();m_relationalAfterWrite.clear();
         if(open && !m_relationalActive)showRelational(true);
+        const auto source=std::exchange(m_sourceAfterWrite,{});
+        if(open && m_relationalActive && !source.isEmpty()) {
+            if(auto *pages=m_relational->findChild<QTabWidget *>("relationalPages"))pages->setCurrentIndex(1);
+            if(auto *query=m_relational->findChild<QueryWorkbench *>())query->startWithSource(source);
+        }
     }
     startCalculationStatusPolling(info.value("calculation_status").toObject(), false);
     if (!m_listSpec.isEmpty()) applyList(); else { applyEnterNavigation(); emit workbookReady(); }
@@ -5255,7 +5291,7 @@ QString MainWindow::submit(QJsonObject operation) {
     m_deferredStyleAction = {};
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return {};
     const auto action=operation["action"].toString();
-    if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action=="sql_execute" || action=="undo" || action=="redo")) {
+    if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action.startsWith("source_") || action=="sql_execute" || action=="undo" || action=="redo")) {
         issue(tr("Return to sheets before applying a sheet operation."));return {};
     }
     if (action == "undo" || action == "redo") {
@@ -5291,7 +5327,8 @@ void MainWindow::sendOperation(const QJsonObject &operation) {
     const auto action=operation["action"].toString();
     // A whole-workbook import can take minutes; its answer is awaited longer.
     // A lost answer is still reconciled through the operation ID below.
-    const int timeout=action=="workbook_import"?330000:15000;
+    // The first source of a large workbook copies all of its cells.
+    const int timeout=action=="workbook_import"?330000:action=="source_save"?150000:15000;
     m_client->request(base()+"/operations", operation, [this,operation,operationId,action](QJsonObject result, QString error) {
         if (m_pendingId!=operationId) return;
         static const QSet<QString> structuralActions{
@@ -5746,6 +5783,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
         m_relational->selectTable(result["table"].toObject()["id"].toString());m_relationalAfterWrite=m_info["id"].toString();
         if(action=="table_promote")m_tablePromotionDraft={};
     }
+    if(action=="source_save"){m_relationalAfterWrite=m_info["id"].toString();m_sourceAfterWrite=result["name"].toString();}
     reportReferenceWarnings(result);
     validationReceipt(result);
     QString returnSheet;

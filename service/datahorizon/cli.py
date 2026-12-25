@@ -520,6 +520,14 @@ def main():
     code.add_argument('code_action',choices=['read','save','delete'],help='read shows workbook code (or one module); save creates or updates a module from stdin JSON; delete removes a module')
     code.add_argument('module',nargs='?',help='Module ID: limits read to one module, makes save update that module, and is required for delete')
     code.add_argument('--fingerprint',help='Current workbook code fingerprint from code read; required for delete')
+    sources=commands.add_parser('sources',help='List/manage sheet ranges that SQL reads by name')
+    sources.add_argument('sources_action',choices=['read','save','delete'],help='read lists sources with their columns; save creates or changes one; delete removes one and keeps the sheet data')
+    sources.add_argument('source',nargs='?',help='Source name or ID: makes save change that source; required for delete')
+    sources.add_argument('--name',help='SQL name of the source; required to create one')
+    sources.add_argument('--reference',help='Range whose first row holds the column names, such as Sheet1!A1:E100')
+    sources.add_argument('--defined-name',help='Existing range name to read')
+    sources.add_argument('--sheet-table',help='Excel-style sheet table to read')
+    sources.add_argument('--exclude',action='append',metavar='COLUMN',help='Column to leave out; repeat for more')
     names=commands.add_parser('names',help='Inspect/manage defined names (workbook/sheet-scoped, range/expression); save accepts flags or JSON from stdin; delete takes name_id')
     names.add_argument('names_action',choices=['read','save','delete'],help='read lists names; save creates or updates one from flags (or from a JSON object on stdin when no flags are given); delete removes one')
     names.add_argument('name_id',nargs='?',help='Name ID: makes save update that name; required for delete')
@@ -1108,6 +1116,13 @@ def main():
                         else:
                             if not args.module or not args.fingerprint:raise ValueError('code delete requires module and --fingerprint')
                             result=book.delete_module(args.module,fingerprint=args.fingerprint)
+                    elif args.command=='sources':
+                        if args.sources_action=='read':result=dict(state=book.state,sources=book.sources())
+                        elif args.sources_action=='save':
+                            result=book.save_source(args.name,args.reference,defined_name=args.defined_name,sheet_table=args.sheet_table,exclude=args.exclude,source=args.source)
+                        else:
+                            if not args.source:raise ValueError('sources delete requires the source name or ID')
+                            result=book.delete_source(args.source)
                     elif args.command=='names':
                         if args.names_action=='read':
                             read_kw={'include_hidden':not args.exclude_hidden}

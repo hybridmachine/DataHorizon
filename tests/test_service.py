@@ -442,7 +442,7 @@ class ServiceTests(unittest.TestCase):
                           "hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_resolve","comment_delete","rich_text_set","rich_text_clear",
                           "validation_set","validation_delete",
                           "conditional_format_set","conditional_format_delete","conditional_format_reorder",
-                          "fixed_array_set","fixed_array_delete","sql_execute")
+                          "fixed_array_set","fixed_array_delete","sql_execute","source_save","source_delete")
                 # Approved code examples execute in test_automation_clients;
                 # this service deliberately has no operator code activation.
                 # Name examples execute in test_names_clients (delete needs a live name id).

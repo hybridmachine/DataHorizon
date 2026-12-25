@@ -1,4 +1,4 @@
-# Development native formats v1 through v17
+# Development native formats v1 through v18
 
 ## Sheet geometry format v10
 
@@ -805,3 +805,35 @@ sheet geometry digest and lists the bounds in the review summary.
 Prepare older stages again. The destination validates imported ownership
 before structure events, and verifies the installed catalog in the
 transaction after names and table references have been rewritten.
+
+## Typed cell values (format v18)
+
+Format 18 prepares a workbook for [live views over sheet data](live-views-design.md).
+Creating the first source upgrades a workbook to it. New files still start at v9.
+
+- `cells` gains `value`, a stored generated column with the number or boolean of
+  a literal cell. It is `NULL` for text, dates, times, formulas, errors and
+  blanks. SQLite computes it on every write, including writes by outside tools.
+  Writers must not supply it: use an explicit column list in `INSERT`.
+- `dh_source_state(source_id, reason)` records whether outside readers can use a
+  source. A `NULL` reason means they can. Otherwise it holds the message that
+  the view raises.
+- `dh_relational` gains the kind `source`, at most 1 MiB per object. It holds the
+  SQL name, the defined name or sheet table it follows, the current sheet, rows
+  and columns, and why it needs attention, if it does. `owns_name` is `true` if
+  the source created its defined name. Only such a name moves when the source
+  gets another range. `header_lost` is `true`
+  after the row with the column names was deleted. A source that lost its range
+  has no sheet and keeps its last known columns.
+- Each source has one SQLite view of the same name. `live_sources.view_sql`
+  generates its text, which is part of the schema check. A changed or missing
+  view makes the file fail to open with `SCHEMA_CHANGED`.
+
+Every managed commit updates definitions, views and state in the same
+transaction. Results that calculation stores later change the state without a
+new revision.
+
+SQLite cannot add a stored generated column to an existing table, so the upgrade
+rebuilds `cells` in one transaction. The definition in `cell_values.py` is part
+of the schema check, and a test pins its text. Changing it needs a new format
+version. Files need SQLite 3.31 or later. Older DataHorizon versions reject v18.

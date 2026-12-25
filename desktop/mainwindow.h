@@ -267,8 +267,10 @@ private:
     bool m_skipQueryCleanup=false;
     bool discardQueryDraft();
     QString m_relationalAfterWrite;
+    QString m_sourceAfterWrite;
     QJsonObject m_tablePromotionDraft;
     void createTableFromSelection();
+    void querySelection();
     quint64 m_calculationGeneration=0;
     QString m_activeOperationJob;
     bool m_jobClosing=false,m_allowJobClose=false;

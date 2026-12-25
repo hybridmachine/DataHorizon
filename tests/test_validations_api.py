@@ -40,8 +40,8 @@ VALIDATION_ACTIONS = ("validation_set", "validation_delete")
 
 class ValidationsOpenAPITests(unittest.TestCase):
     def test_capabilities_advertise_v15_data_validation(self):
-        self.assertEqual(CAPABILITIES["format_version"], 17)
-        self.assertEqual(CAPABILITIES["supported_format_versions"], list(range(1, 18)))
+        self.assertEqual(CAPABILITIES["format_version"], 18)
+        self.assertEqual(CAPABILITIES["supported_format_versions"], list(range(1, 19)))
         self.assertIs(CAPABILITIES["data_validation"], True)
         self.assertEqual(CAPABILITIES["max_validations_per_sheet"], 1_024)
         self.assertEqual(CAPABILITIES["max_validations_per_workbook"], 8_192)
@@ -410,8 +410,8 @@ class ValidationsRestSdkCliTests(unittest.TestCase):
     def test_rest_sdk_crud_filters_choices_audit_enforcement_and_errors(self):
         with LocalService() as client:
             caps = client.capabilities()
-            self.assertEqual(caps["format_version"], 17)
-            self.assertEqual(caps["supported_format_versions"], list(range(1, 18)))
+            self.assertEqual(caps["format_version"], 18)
+            self.assertEqual(caps["supported_format_versions"], list(range(1, 19)))
             self.assertIs(caps["data_validation"], True)
             self.assertEqual(caps["max_validations_per_sheet"], 1_024)
             self.assertEqual(caps["max_validations_per_workbook"], 8_192)

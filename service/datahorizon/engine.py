@@ -44,12 +44,17 @@ from .calculation_index import DependentsIndex, STORED_FORMULA_LIMIT
 from .calculation_results import StoreCalculator, TransactionalStoreCalculator, UnstorableCells
 from .calculation_session import SessionCalculationStore
 from .native_paths import companion_base, companion_paths, native_path
+from . import cell_values
 
 STORE_WRITE_SECONDS = 0.1  # fixed by stage 3 W1/W2: 4,096-formula flush takes ~26 ms; 100k-cell digest fill (~152 ms) defers
 DELETE_SLICE = 2_000  # fixed by stage 3 E1: 100k-affected-formula edit acks in ~76.5 ms (<= 100 ms budget)
 
 MAX_CELLS = 10_000
-MAX_NATIVE_FORMAT = 17
+MAX_NATIVE_FORMAT = 18
+# What a workbook remembers about its committed data. An operation can load or replace these from data it has not
+# committed yet, so a rollback puts them back. Code that may run before a commit must replace them, not change them.
+COMMITTED_CACHES = ("_spill_candidates", "_spill_candidates_loaded", "_source_formulas", "_names_cache", "_tables_cache",
+                    "_fixed_arrays", "_hidden_rows_cache", "_total_formulas", "_stored_counts", "_stored_counts_gen")
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -64,6 +69,7 @@ STAGE_PATH = "_stage_path"
 # One ordinary managed operation, its Python handlers included.
 OPERATION_SECONDS = 5
 STAGE_SECONDS = 300
+SOURCE_UPGRADE_SECONDS = 120  # The first live source copies every cell into the format 18 table.
 STAGE_BATCH = 10_000
 NUMBER_SOURCE = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PERCENT_SOURCE = re.compile(r"([+-]?)(?:([0-9]+)(?:\.([0-9]*))?|\.([0-9]+))(?:[eE]([+-]?[0-9]+))?%\Z")
@@ -133,6 +139,8 @@ def _is_static_1d_range(node) -> bool:
 
 
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
+# Only numbers, operators and cell addresses. Such a formula never spills: it has no call, array, name or table.
+_PLAIN_FORMULA_RE = re.compile(r"=[^A-Za-z_\\({#\[]*(?:[A-Za-z]{1,2}\$?[1-9][0-9]{0,5}(?![A-Za-z_0-9.\\])[^A-Za-z_\\({#\[]*)*\Z")
 _NON_CELL_CHANGE_KEYS = ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment")
 
 
@@ -215,7 +223,7 @@ def _source_may_spill(
     spill_names: frozenset[str] | None = None,
     has_tables: bool = False,
 ) -> bool:
-    if not isinstance(source, str) or not source.startswith("="):
+    if not isinstance(source, str) or not source.startswith("=") or _PLAIN_FORMULA_RE.match(source):
         return False
     if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
         return True
@@ -694,6 +702,8 @@ def expected_schema(source=SCHEMA):
 
 EXPECTED_SCHEMA = expected_schema()
 EXPECTED_SCHEMA3 = expected_schema(SCHEMA+METADATA_SCHEMA)
+BASE_SCHEMA18 = cell_values.base_schema(SCHEMA+METADATA_SCHEMA)
+EXPECTED_SCHEMA18 = expected_schema(BASE_SCHEMA18)
 
 
 class WorkbookStream:
@@ -924,6 +934,7 @@ class Workbook(CellReader):
         self._in_mutation: bool = False
         self._hidden_rows_cache: dict[str, tuple] = {}
         self._hidden_rows_changed: bool = False
+        self._source_formulas = {}  # See live_sources._exposed
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -1169,6 +1180,14 @@ class Workbook(CellReader):
         self.ensure_v16()
         self.db.execute("UPDATE dh_meta SET format_version=17 WHERE format_version<17")
 
+    def ensure_v18(self):
+        """Transactionally upgrade a writable workbook to native format 18 (typed cell values for live views)."""
+        self.ensure_v17()
+        if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 18:
+            with sql_deadline(self.db, self.deadline, cancel_event=self.cancel_event):
+                cell_values.upgrade(self.db)
+            self.db.execute("UPDATE dh_meta SET format_version=18")
+
     def touched_blocks(self):
         """Set of (sheet_id, block) pairs touched by cell edits in the current mutation."""
         return {
@@ -1336,15 +1355,15 @@ class Workbook(CellReader):
         deadline = getattr(self,"_opening_deadline",time.monotonic()+5) if deadline is None else deadline
         with sql_deadline(db,deadline,cancel_event=self._read_cancel_event):
             signature=schema_signature(db)
-            reserved=[row for row in signature if row[1] in {entry[1] for entry in EXPECTED_SCHEMA3}]
-            require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved==EXPECTED_SCHEMA3,
+            reserved=[row for row in signature if row[1] in {entry[1] for entry in EXPECTED_SCHEMA18}]
+            require(signature in (EXPECTED_SCHEMA,EXPECTED_SCHEMA3) or reserved in (EXPECTED_SCHEMA3,EXPECTED_SCHEMA18),
                     "SCHEMA_CHANGED", "Unsupported schema. Reopen a compatible native workbook; no repair was attempted", 409)
             meta = db.execute("SELECT format_version,revision,workbook_id FROM dh_meta WHERE singleton=1").fetchall()
             require(len(meta) == 1 and meta[0][0] in range(1, MAX_NATIVE_FORMAT + 1) and type(meta[0][1]) is int and meta[0][1] >= 0,
                     "FORMAT_VERSION", "Unsupported or invalid native format", 409)
             if meta[0][0]>=4:
                 from . import relational
-                registered=relational.validate_schema(db,signature,SCHEMA+METADATA_SCHEMA)
+                registered=relational.validate_schema(db,signature,BASE_SCHEMA18 if meta[0][0]>=18 else SCHEMA+METADATA_SCHEMA)
                 self.relational_issues=relational.validate_data(db,registered,deadline,repair=self.repair)
             else:
                 require(signature == (EXPECTED_SCHEMA3 if meta[0][0]==3 else EXPECTED_SCHEMA),"FORMAT_VERSION","Native schema/version mismatch",409)
@@ -1597,6 +1616,7 @@ class Workbook(CellReader):
             self._spill_candidates = {}
             self._spill_candidates_loaded = False
             self._hidden_rows_cache = {}
+            self._source_formulas = {}
             self._names_cache = None
             self._tables_cache = None
             self.version, self.epoch = current, str(uuid.uuid4())
@@ -1675,9 +1695,10 @@ class Workbook(CellReader):
             from . import geometry
             from .relational import tables
             from .query_views import summaries
+            from .live_sources import overview
             props = geometry.all_sheet_properties(self.db)
             return {"id": self.id, "path": str(self.path), "state": self.state(), "readonly": self.readonly,
-                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),
+                    "tables":[dict(id=item['id'],name=item['name']) for item in tables(self.db)],"queries":summaries(self.db),"sources":overview(self.db),
                     "repair":self.repair,"relational_issues":self.relational_issues,
                     "sheets": [{"id": s, "name": n,
                                 "hidden": props.get(s, {}).get("hidden", False),
@@ -3437,7 +3458,7 @@ class Workbook(CellReader):
         if attachments.has_table(self.db) and self.db.execute("SELECT 1 FROM dh_cell_attachments LIMIT 1").fetchone():
             present.add("attachment")
         if present:
-            labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes",
+            labels={"table":"tables","query":"saved queries","relationship":"relationships","index":"indexes","source":"sheet sources",
                     "name":"names","module":"Python modules","binding":"event bindings","chart":"charts",
                     "merges":"merged cells","sheet_table":"sheet tables","auto_filter":"auto-filters",
                     "attachment":"cell attachments","data_validation":"data validation rules",
@@ -3897,7 +3918,9 @@ class Workbook(CellReader):
                     # Release cursors on the worker's read connection before
                     # this operation needs SQLite's exclusive commit lock.
                     self.worker.wake()
-                self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged else OPERATION_SECONDS)
+                first_source = request.get("action") == "source_save" and self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 18
+                self.deadline = time.monotonic() + (large_structure.SECONDS if large else STAGE_SECONDS if staged
+                                                    else SOURCE_UPGRADE_SECONDS if first_source else OPERATION_SECONDS)
                 self.bulk_loaded = 0
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
                 self.changes, self.pending = {}, {}
@@ -3930,6 +3953,7 @@ class Workbook(CellReader):
                                   409 if isinstance(error,(OSError,sqlite3.Error)) else 500,
                                   "unknown",operation_id=operation) from error
             in_transaction = True
+            caches = {}
             import_plan = None
             store_before = self.store
             upgraded = False
@@ -3951,6 +3975,7 @@ class Workbook(CellReader):
                 self.check_operation()
                 # The writer lock closes the check/write race with independent tools.
                 self.refresh(deadline=self.deadline, settle=self.worker is None)
+                caches = {name: getattr(self, name) for name in COMMITTED_CACHES}
                 require(request.get("expected_state") == self.state(), "STALE_STATE", "Workbook changed. Refresh and review the edit before retrying", 409)
                 require(self.db.execute("SELECT revision FROM dh_meta").fetchone()[0]<MAX_REVISION,
                         "REVISION_LIMIT","Workbook revision limit reached; edits are unavailable without a format migration",409)
@@ -3972,7 +3997,7 @@ class Workbook(CellReader):
                 table_structural = isinstance(kind, str) and kind in (
                     "sheet_table_save", "sheet_table_delete", "auto_filter_set", "auto_filter_clear",
                 )
-                structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete")
+                structural=sheet_structural or kind in relational.STRUCTURAL or kind in ("module_save","module_delete","name_save","name_delete","binding_save","binding_delete","source_save","source_delete")
                 self._tx_structural = bool(structural)
                 self._in_mutation = True
                 from . import records
@@ -4007,6 +4032,9 @@ class Workbook(CellReader):
                 elif kind in ("name_save","name_delete"):
                     from .names import mutate as mutate_name
                     reference_report=mutate_name(self,request)
+                elif kind in ("source_save","source_delete"):
+                    from .live_sources import mutate as mutate_source
+                    reference_report=mutate_source(self,request)
                 elif kind in ("chart_create","chart_update","chart_delete"):
                     from .charts import mutate as mutate_chart
                     reference_report=mutate_chart(self,request)
@@ -4384,6 +4412,10 @@ class Workbook(CellReader):
                             if rkind == "name" and current is not None and wanted is not None:
                                 name_rewrites.append((current, wanted))
                                 continue
+                            if rkind == "source":  # Creating or removing one clears the history.
+                                from .live_sources import store as store_source
+                                store_source(self, wanted)
+                                continue
                             if wanted is None:
                                 self.db.execute("DELETE FROM dh_relational WHERE kind=? AND id=?",(rkind,ident))
                             else:
@@ -4483,9 +4515,11 @@ class Workbook(CellReader):
                 if self.db.execute("SELECT format_version FROM dh_meta").fetchone()[0] < 9:
                     self.upgrade_calculation()
                 upgraded = self._upgraded_calc
+                # No formula can read a source. A name created for one can change results; live_sources then marks the catalog.
+                resets_results = structural and kind not in ("source_save", "source_delete")
                 commit_spill_names, commit_has_tables = _spill_catalog(self.db)
                 if self._rehash and self.store is not None:
-                    if structural or self.table_record_keys or self._catalog_changed:
+                    if resets_results or self.table_record_keys or self._catalog_changed:
                         touched_sheets = {key[0] for key in self.changes if key[0] not in _NON_CELL_CHANGE_KEYS}
                         if large:
                             touched_sheets |= {sid for sid, _, _ in self.store.digests()}
@@ -4539,6 +4573,10 @@ class Workbook(CellReader):
                                 self.store.add_roots(cell_roots)
                             for key in cell_changes:
                                 self.store.delete_formula(key)
+                from . import live_sources
+                source_notices = live_sources.finalize(self)
+                if source_notices:
+                    reference_report["source_notices"] = [*reference_report.get("source_notices", ()), *source_notices]
                 self.db.execute("UPDATE dh_meta SET revision=revision+1")
                 result = {"operation_id": operation, "outcome": "committed", "state": self.state(), "changed_cells": changed_cells if large else sum(key[0] not in _NON_CELL_CHANGE_KEYS for key in self.changes)+self.bulk_loaded,
                           "changed_records":len({(key[1],key[2]) for key in self.changes if key[0] in ('table','table_step')}),"changed_charts":sum(key[0]=='chart' for key in self.changes)}
@@ -4560,8 +4598,8 @@ class Workbook(CellReader):
                     self._names_cache = None
                     self._tables_cache = None
                     self._fixed_arrays = None
-                    self._spill_candidates = {}
-                    self._spill_candidates_loaded = False
+                if structural and kind not in live_sources.QUIET or self._catalog_changed or self.bulk_loaded:
+                    self._spill_candidates, self._spill_candidates_loaded = {}, False
                 elif self._spill_candidates_loaded:
                     fixed_anchors = {area.anchor for area in self.fixed_arrays}
                     for key, (_before, after) in self.changes.items():
@@ -4608,7 +4646,7 @@ class Workbook(CellReader):
                     and not upgraded
                     and not emptied_distrust
                 )
-                if emptied_distrust or upgraded or not self._rehash or structural or self.table_record_keys or self._catalog_changed:
+                if emptied_distrust or upgraded or not self._rehash or resets_results or self.table_record_keys or self._catalog_changed:
                     self._total_formulas = None
                     self.session.on_commit(structural=True, clock=self.operation_clock)
                     self.reset_calculation()
@@ -4667,6 +4705,8 @@ class Workbook(CellReader):
                 if not in_transaction:
                     raise EngineError("OUTCOME_UNKNOWN","Data may have committed; reconcile the durable receipt",500,"unknown",operation_id=operation) from error
                 self.store = store_before
+                for name, value in caches.items():
+                    setattr(self, name, value)
                 if not self.db.in_transaction:
                     # SQLITE_INTERRUPT during a write can roll back the whole
                     # transaction, including its savepoint. Reacquire ownership
@@ -4821,6 +4861,8 @@ class Workbook(CellReader):
             sheet_tables.transform_column_references(self, sheet, lambda src, local, target, order:
                 (move_references(src, local, target, rectangle, dr, dc, target_id=sheet, sheet_order=order), 0))
             sheet_tables.adjust_move(self, sheet, rectangle, dr, dc)
+            from .live_sources import adjust_move as move_sources
+            move_sources(self, sheet)
         return unmaintained_report(marked)
 
     def delete_sheet(self, target):

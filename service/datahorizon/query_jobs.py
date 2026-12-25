@@ -93,9 +93,9 @@ class QueryJobs:
                 saved,request=self._saved(dict(query=query_id));require(saved['id']==query_id,'QUERY_NOT_FOUND','Saved query does not exist',404)
                 declarations,values=bindings(request['sql'],request['parameters'],request['values'])
             directory=create();entry=dict(state=state,cancel=stop,directory=directory,sql=request['sql'],values=values,saved=saved,deadline=bound)
-            snapshot,registered=self._snapshot(entry);deadline=min(time.monotonic()+seconds,bound);rows=[];size=0;max_rows=min(max_rows,self.max_rows)
+            snapshot,registered,_=self._snapshot(entry);deadline=min(time.monotonic()+seconds,bound);rows=[];size=0;max_rows=min(max_rows,self.max_rows)
             with closing(sqlite3.connect(snapshot,isolation_level=None)) as db:
-                configure(db);dependencies,denied=authorize(db,registered)
+                configure(db);dependencies,denied=authorize(db,registered,(),lambda:self._checkpoint(entry,deadline))
                 with self._executing(entry,db,deadline,denied),closing(self._results(entry,db,deadline,dependencies)) as results:
                     columns=[col['name'] for col in next(results)]
                     for row in results:
@@ -113,6 +113,9 @@ class QueryJobs:
         require(time.monotonic()<=deadline,'TIMEOUT','Query exceeded its time budget',409)
 
     def _snapshot(self,entry):
+        """Copy the workbook. Return the copy, the registered tables and the live sources the SQL reads."""
+        from . import live_sources
+        used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],entry.get('deadline',math.inf))
         deadline=min(time.monotonic()+self.snapshot_seconds,entry.get('deadline',math.inf));destination=Path(entry['directory'].name)/'snapshot.sqlite';source=None
         try:
             with owned(self.book,entry['cancel'],deadline):
@@ -121,11 +124,13 @@ class QueryJobs:
                     source=sqlite3.connect(self.book.path.as_uri()+'?mode=ro',uri=True,isolation_level=None,timeout=.1)
                     source.execute('BEGIN');source.execute('SELECT revision FROM dh_meta').fetchone()
                     self.book.refresh(deadline=deadline);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed while pinning snapshot',409)
-                    registered=tables(self.book.db);self.book.verify_file()
+                    registered=tables(self.book.db);overlay=live_sources.overlay(self.book,used);self.book.verify_file()
             with closing(sqlite3.connect(destination)) as target:
                 def progress(*_):self._checkpoint(entry,deadline)
                 source.backup(target,pages=256,progress=progress,sleep=.001);progress();self.book.verify_file()
-            return destination,registered
+                if used:
+                    with sql_deadline(target,deadline,cancel_event=entry['cancel']):live_sources.complete_snapshot(target,overlay)
+            return destination,registered,used
         finally:
             if source is not None:source.close()
 
@@ -135,7 +140,7 @@ class QueryJobs:
         with sql_deadline(db,deadline,cancel_event=entry['cancel']):
             try:yield
             except sqlite3.Error as error:
-                if getattr(error,'sqlite_errorcode',0)&255==sqlite3.SQLITE_INTERRUPT:self._checkpoint(entry,deadline)
+                self._checkpoint(entry,deadline)
                 if denied:raise EngineError('SQL_DENIED','SQL attempted a forbidden operation, object or function',403) from error
                 code=getattr(error,'sqlite_errorcode',0)&255
                 raise EngineError('QUERY_LIMIT' if code in (sqlite3.SQLITE_FULL,sqlite3.SQLITE_TOOBIG,sqlite3.SQLITE_NOMEM) else 'QUERY_FAILED',str(error)[:512],409) from error
@@ -161,11 +166,11 @@ class QueryJobs:
 
     def _execute(self,entry):
         with self.lock:entry['phase']='Copying private snapshot'
-        started=time.monotonic();snapshot,registered=self._snapshot(entry);snapshot_seconds=time.monotonic()-started;snapshot_bytes=snapshot.stat().st_size
+        started=time.monotonic();snapshot,registered,sources=self._snapshot(entry);snapshot_seconds=time.monotonic()-started;snapshot_bytes=snapshot.stat().st_size
         execution_started=time.monotonic();deadline=execution_started+self.seconds;spool=Path(entry['directory'].name)/'result.sqlite'
         try:
             with closing(sqlite3.connect(snapshot,isolation_level=None)) as db,closing(sqlite3.connect(spool)) as output:
-                configure(db);dependencies,denied=authorize(db,registered)
+                configure(db);dependencies,denied=authorize(db,registered,sources,lambda:self._checkpoint(entry,deadline))
                 output.execute('PRAGMA page_size=4096');output.execute('PRAGMA cache_size=-2048');output.execute('PRAGMA max_page_count='+str(self.max_bytes//4096));output.execute('CREATE TABLE result(row_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
                 count=size=0;columns=[]
                 with self.lock:entry['phase']='Executing read-only SQL'
@@ -177,9 +182,14 @@ class QueryJobs:
                         if count%128==0:
                             with self.lock:entry['rows_processed']=count
                     output.commit();self._checkpoint(entry,deadline)
+                errors=[]
+                if sources:
+                    from .live_sources import error_counts
+                    db.set_authorizer(None)
+                    with self._executing(entry,db,deadline,denied):errors=error_counts(db,sources,dependencies)
                 disk=spool.stat().st_size;require(disk<=self.max_bytes,'QUERY_LIMIT','Query result file exceeds 64 MiB',409)
                 return dict(columns=columns,row_count=count,value_count=count*len(columns),spool_bytes=disk,encoded_bytes=size,snapshot_bytes=snapshot_bytes,snapshot_seconds=snapshot_seconds,execution_seconds=time.monotonic()-execution_started,
-                    dependencies=[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],
+                    dependencies=[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],source_errors=errors,
                     report=['Read-only SQLite result; aliases do not imply declared types. Large integers use tagged decimal strings. No partial results are published.'])
         finally:
             for path in (snapshot,Path(str(snapshot)+'-wal'),Path(str(snapshot)+'-shm')):

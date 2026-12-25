@@ -73,6 +73,8 @@ CAPABILITIES['operations'].extend(['relationship_create','relationship_drop','ta
 CAPABILITIES['operations'].extend(['query_save','query_rename','query_delete','sql_execute'])
 CAPABILITIES['operations'].extend(['module_save','module_delete','macro_run'])
 CAPABILITIES['operations'].extend(['name_save','name_delete'])
+CAPABILITIES['operations'].extend(['source_save','source_delete'])
+CAPABILITIES.update(live_sources=True,max_live_sources=64)
 CAPABILITIES.update(names=True,max_names=1024,error_literal_cells=True,formula_defined_names=True,sheet_scoped_names=True,expression_names=True)
 CAPABILITIES['operations'].extend(['sheet_table_save','sheet_table_delete','auto_filter_set','auto_filter_clear'])
 CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=True,max_sheet_tables=256)
@@ -364,6 +366,8 @@ def openapi():
     install_code_schemas(schemas,actions)
     from .names_api import install as install_names_schemas
     install_names_schemas(schemas,actions)
+    from .sources_api import install as install_source_schemas
+    install_source_schemas(schemas,actions)
     from .bindings_api import install as install_binding_schemas
     install_binding_schemas(schemas,actions)
     from .charts_api import install as install_chart_schemas
@@ -459,7 +463,7 @@ def openapi():
         schemas[schema_name] = {"type":"object","required":["operation_id","expected_state","action",*required],
             "properties":{**common,"action":{"type":"string","enum":[action]},**properties},
             "example":{"operation_id":"generate-a-uuid","expected_state":"copy-from-workbook-info","action":action,**example}}
-        if action in ("module_save","module_delete","macro_run","name_save","name_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
+        if action in ("module_save","module_delete","macro_run","name_save","name_delete","source_save","source_delete","binding_save","binding_delete","chart_create","chart_update","chart_delete","merge_cells","unmerge_cells","sheet_properties_set","sheet_styles_set","sheet_table_save","sheet_table_delete","auto_filter_set","auto_filter_clear","hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_delete","comment_resolve","rich_text_set","rich_text_clear","validation_set","validation_delete","conditional_format_set","conditional_format_delete","conditional_format_reorder"):schemas[schema_name]["additionalProperties"]=False
     install_attachments_constraints(schemas)
     for operation in ("FixedArraySetOperation", "FixedArrayDeleteOperation", "SqlExecuteOperation"):
         schemas[operation]["additionalProperties"] = False

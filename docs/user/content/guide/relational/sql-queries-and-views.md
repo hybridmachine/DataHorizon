@@ -1,9 +1,88 @@
 Use **Run / Refresh** to read a structured table or **Run as Change…** to [review and apply a SQL change](#changing-records-with-sql). Both work in the **Read-only SQL** tab of **Tables & SQL**.
 
-Run read-only SQLite `SELECT` queries, including CTEs (`WITH`), joins, aggregates, window functions, and typed named parameters, over the structured tables in a workbook. Each query runs as a cancellable background job on a private snapshot of the workbook, so a long query doesn't block edits and never sees an uncommitted change.
+Run read-only SQLite `SELECT` queries, including CTEs (`WITH`), joins, aggregates, window functions, and typed named parameters, over the structured tables and [sheet sources](#querying-sheet-data) in a workbook. Each query runs as a cancellable background job on a private snapshot of the workbook, so a long query doesn't block edits and never sees an uncommitted change.
 
 > [!IMPORTANT]
-> **Queries see only structured tables.** A query can read the [structured tables](@root/guide/relational/structured-tables.html) registered in the workbook (their columns and the `_dh_row_id` record ID). It can't read sheet cells, Excel sheet tables, or DataHorizon's internal `dh_*` metadata tables. Referring to anything else fails with `SQL_DENIED`. To query a sheet range, first turn it into a structured table with **Data → Create table from selection…**.
+> **A query reads structured tables and sheet sources.** It can use the [structured tables](@root/guide/relational/structured-tables.html) registered in the workbook (their columns and the `_dh_row_id` record ID) and any sheet range or Excel sheet table that you have given a name in SQL. It can't read other cells or DataHorizon's internal tables. Referring to anything else fails with `SQL_DENIED`.
+
+## Querying Sheet Data
+
+You can query ordinary sheet data without copying it. Give the range a name in SQL, and queries read the sheet as it is now. This is called a **source**.
+
+1. Select the data, including the row of column names. For an Excel sheet table, select any cell in it.
+2. Choose **Data → Query selection with SQL…**, enter a **Name in SQL**, and choose **OK**. Creating a source clears Undo.
+3. The **Read-only SQL** tab opens with a starter query. Choose **Run / Refresh**.
+
+```sql
+SELECT Region, SUM(Total) AS Revenue FROM Sales GROUP BY Region ORDER BY Revenue DESC
+```
+
+Sources appear in the schema list with **(sheet)** after the name. You can join them to each other and to structured tables. To remove one, right-click it there and choose **Stop querying…**. The sheet data stays.
+
+| Topic | What a source does |
+| --- | --- |
+| Column names | Come from the first row, or from the sheet table. An empty name becomes `Column3`. A repeated name gets a number, such as `Total2`. A line break becomes a space. A name longer than 255 characters is cut off. If a formula makes the name, the column is called by the formula's text, such as `="Q"&1`, so type the name instead. |
+| Edits | New values, renamed columns, and inserted or deleted rows and columns show up the next time you run a query. Undo also restores the columns of the source. A column inserted into a full source is left out, and the receipt says so. |
+| New rows | A sheet table grows as you add rows to it. A plain range grows only when you insert rows inside it. |
+| Formulas | Return their results. A query waits up to 30 seconds for them, then fails with `CALCULATION_PENDING`. A workbook with very many formulas, such as 150,000, can need longer after an edit. Run the query again then. |
+| Errors | An error such as `#N/A` reads as `NULL`, so `SUM` skips it. After a query, the status line shows how many cells in the columns you used hold an error. The extra column `_errors` counts the errors in each row. Use `SELECT SUM(Total), SUM(_errors) FROM Sales` to see whether a total left something out. |
+| Dates and text | Dates are ISO text such as `2026-11-05`. Text that looks like a number is a number, unless the cell is stored as text. |
+| Row number | `_row` is the current sheet row. It changes when rows move, so don't use it as an ID. |
+| Hidden rows | Are included, also when a filter hides them. |
+| Limits | 64 sources in a workbook, 254 columns in a source, and 65,536 bytes of column names. DataHorizon stores the results of 140,000 formulas in a workbook. A query can read 16,384 more, and fails with `QUERY_LIMIT` beyond that. |
+
+If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. The same happens if you delete the row with the column names or every column that the source includes. DataHorizon doesn't take the first row of data as the new column names, because your totals would then miss that row.
+
+Point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. If the source has a defined name, you can also give that name another range under **Data → Name manager…**. This works after you deleted the row with the column names too: the first row of the new range then holds them. Columns that have the same names stay the same columns, and the ones you left out stay left out.
+
+A source on a plain range creates a defined name, normally with the same name as the source. `Q1` and `TRUE` can't be defined names, so there it adds `_`. If you move the source to another range, this name moves too, and formulas and other sources that use it follow. This also works after you rename the source. The name keeps its own name.
+
+A source never changes a name that you made. If your name already has the source's SQL name and refers to another range, moving the source fails with `NAME_DUPLICATE`, and the message says what to do. If you remove a source, the name it created stays and counts as yours from then on. You can create the source again under that name for the same range.
+
+> [!NOTE]
+> A saved query or a [SQL change](#changing-records-with-sql) can't read a source yet. Run the query without saving it, or [create a structured table](@root/guide/relational/structured-tables.html) from the range. The first source upgrades the workbook to native format 18, which earlier DataHorizon versions can't open.
+
+Other programs can read a source too. See [Reading Sheet Data by Name](@root/guide/interop/direct-sqlite-access.html#reading-sheet-data-by-name).
+
+:::tabs[sync=iface]
+=== Python SDK
+<!-- doc-test: group=source-sdk -->
+```python
+import time
+from datahorizon.client import LocalService
+
+rows = [["Region", "Qty", "Price", "Total"], ["West", "10", "2.5", "=B2*C2"], ["East", "4", "30", "=B3*C3"]]
+cells = [{"row": r, "col": c, "source": source, "kind": "auto"}
+         for r, row in enumerate(rows, 1) for c, source in enumerate(row, 1)]
+
+with LocalService() as client, client.open("sales-sdk.dhwb", create=True) as book:
+    book.apply("edit", "Sheet1", cells=cells)
+    book.save_source("Sales", "Sheet1!A1:D3")
+    print([column["name"] for column in book.sources()[0]["columns"]])
+
+    job = book.run_query("SELECT Region, SUM(Total) AS Revenue FROM Sales GROUP BY Region ORDER BY Region")
+    while job["status"] == "running":
+        time.sleep(0.05)
+        job = book.query(job["job_id"])
+    page = book.query(job["job_id"], "page")
+    print([row["values"] for row in page["rows"]])
+    book.query(job["job_id"], "release")
+```
+=== CLI
+<!-- doc-test: group=source-cli -->
+```sh
+export PYTHONPATH=service
+python3 -m datahorizon.cli sales-cli.dhwb create
+python3 -m datahorizon.cli sales-cli.dhwb set A1 Region
+python3 -m datahorizon.cli sales-cli.dhwb set B1 Qty
+python3 -m datahorizon.cli sales-cli.dhwb set A2 West
+python3 -m datahorizon.cli sales-cli.dhwb set B2 10
+python3 -m datahorizon.cli sales-cli.dhwb sources save --name Sales --reference 'Sheet1!A1:B2'
+python3 -m datahorizon.cli sales-cli.dhwb sources read
+printf '{"sql":"SELECT Region, Qty FROM Sales"}' \
+  | python3 -m datahorizon.cli sales-cli.dhwb query run
+```
+:::
 
 ## Running a Query in the Desktop App
 
