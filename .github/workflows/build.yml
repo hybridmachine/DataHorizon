@@ -78,6 +78,23 @@ jobs:
           build/Release/desktop_tests.exe scrollingPastTileLimitKeepsTheVisibleViewportLoaded -v1
       - name: Contract and desktop tests
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Show the failed desktop tests
+        if: failure()
+        shell: bash
+        run: |
+          # The Qt suites write their results to files, not to the log.
+          for file in build/*-tests.txt; do
+            [ -f "$file" ] || continue
+            tr -d '\r' < "$file" | awk -v file="$file" '
+              function show(text) { if (!shown++) print "== " file; if (shown < 200) print substr(text, 1, 600) }
+              /^(QWARN|QDEBUG|QINFO|QSYSTEM) / { next }
+              /^Totals:/ { finished = 1 }
+              /^(FAIL!|XPASS|QFATAL|BFAIL) |[Rr]eceived signal|[Cc]rash/ { after = 8 }
+              /^(PASS|XFAIL|SKIP|Totals) *:/ { after = 0 }
+              after > 0 { show($0); after-- }
+              { last[NR % 8] = $0 }
+              END { if (!finished) { show("The suite did not finish. Its last lines:"); for (i = 1; i <= 8; ++i) show(last[(NR + i) % 8]) } }'
+          done
       - name: SQLite capture experiment
         run: python tests/sqlite_capture_experiment.py --output build/sqlite-capture-benchmark.json
       - name: Service and Python execution experiment
