@@ -237,20 +237,20 @@ class ChartJobOpenApiTests(unittest.TestCase):
         for name in ('ChartSource','ChartSpec','ChartSuggestRequest','ChartJobRequest','ChartJob'):
             with self.subTest(name):self.assertIn('example',self.schemas[name]);self.validate(name,self.schemas[name]['example'])
 
-    def test_openapi_chart_source_lists_three_kinds_with_runnable_examples(self):
+    def test_openapi_chart_source_lists_four_kinds_with_runnable_examples(self):
         source=self.schemas['ChartSource'];variants=[self.schemas[item['$ref'].rsplit('/',1)[1]] if '$ref' in item else item for item in source['oneOf']]
         kinds={variant['properties']['kind']['enum'][0]:variant for variant in variants}
-        self.assertEqual(set(kinds),{'range','table','query'})
+        self.assertEqual(set(kinds),{'range','table','query','view'})
         for kind,variant in kinds.items():
             with self.subTest(kind):
                 self.assertEqual(variant['example']['kind'],kind);self.validate('ChartSource',variant['example'])
-        # Only the range form is executed against the workbook below: the others name a table and a saved query this workbook lacks.
-        for text in ('{kind: range','{kind: table','{kind: query'):self.assertIn(text,self.schemas['Chart']['properties']['spec']['description'])
+        # Only the range form is executed against the workbook below: the others name a table, a saved query and a view this workbook lacks.
+        for text in ('{kind: range','{kind: table','{kind: query','{kind: view'):self.assertIn(text,self.schemas['Chart']['properties']['spec']['description'])
         request=self.schemas['ChartSuggestRequest'];self.assertIn('table',request['properties'])
         for name,example in request['x-examples'].items():
             with self.subTest(name):self.validate('ChartSuggestRequest',example)
         if OAS30Validator is not None:
-            for bad in ({'kind':'table','table':'Sales'},{'kind':'range','table':'Sales','column':'Units'},{'kind':'query','query':'Q'}):
+            for bad in ({'kind':'table','table':'Sales'},{'kind':'range','table':'Sales','column':'Units'},{'kind':'query','query':'Q'},{'kind':'view','view':'V'}):
                 with self.assertRaises(ValidationError):self.validate('ChartSource',bad)
         with tempfile.TemporaryDirectory() as temp,LocalService() as client,client.open(Path(temp)/'sources.dhwb',create=True) as book:
             book.create_table('Sales',[dict(name='Month',type='text'),dict(name='Units',type='integer')])

@@ -164,7 +164,7 @@ def _install_jobs(schemas, sheet, chart_id):
                        "rows of a view (a column with only numbers in the first 1,000 rows is a series)",
         "example": {"expected_state": "copy-from-workbook-info", "sheet": "Sheet1", "r1": 1, "c1": 1, "r2": 13, "c2": 3},
         "x-examples": {"rectangle": {"expected_state": "copy-from-workbook-info", "sheet": "Sheet1", "r1": 1, "c1": 1, "r2": 13, "c2": 3},
-                       "table": table_form, "view": {"job_id": "open-view", "type": "column"}}}
+                       "table": table_form, "view": {"expected_state": "copy-from-workbook-info", "job_id": "open-view", "type": "column"}}}
     schemas["ChartSuggestion"] = {"type": "object", "required": ["spec"], "properties": {"spec": _ref("ChartSpec")}}
     width = {"type": "integer", "minimum": 64, "maximum": 4096}
     height = {"type": "integer", "minimum": 48, "maximum": 4096}

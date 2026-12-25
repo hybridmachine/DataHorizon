@@ -455,8 +455,8 @@ def _describe_query_source(db, source, lookups):
 
 def _describe_view_source(db, source, lookups):
     found = _lookup(db, lookups, "views").get(source["view_id"])
-    source["view"] = None if found is None else found["name"]
-    source["broken"] = found is None or view_column(found, source["column"]) is None
+    column = None if found is None else view_column(found, source["column"])
+    source.update(view=None if found is None else found["name"], broken=column is None, column=column or source["column"])
 
 
 def _describe_source(db, source, lookups):
