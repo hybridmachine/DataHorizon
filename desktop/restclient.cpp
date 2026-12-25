@@ -136,6 +136,24 @@ QPointer<QNetworkReply> RestClient::request(const QString &path, const QJsonObje
     return reply;
 }
 
+QPointer<QNetworkReply> RestClient::requestFor(QObject *owner, const QString &path, const QJsonObject &body, Callback callback, bool post, int timeoutMs) {
+    return request(path,body,[owner=QPointer<QObject>(owner),callback=std::move(callback)](QJsonObject result,QString error){
+        if(owner)callback(std::move(result),std::move(error));
+    },post,timeoutMs);
+}
+
+void RestClient::readFor(QObject *owner, const QString &path, const QJsonObject &body, std::function<bool()> wanted, Callback callback, int pauseMs) {
+    requestFor(owner,path,body,[=,owner=QPointer<QObject>(owner)](QJsonObject result,QString error){
+        // Without a code, no answer came from the service at all.
+        static const QStringList passing{QString(),"TIMEOUT","REQUEST_TIMEOUT","SERVICE_BUSY","STORAGE_ERROR","INTERNAL_ERROR"};
+        if(error.isEmpty() || pauseMs>2000 || !passing.contains(result["code"].toString()) || !wanted()){callback(result,error);return;}
+        QTimer::singleShot(pauseMs,owner,[=,generation=m_generation]{
+            if(generation!=m_generation)return;  // As for every reply of an earlier session.
+            if(wanted())readFor(owner,path,body,wanted,callback,2*pauseMs);else callback(result,error);
+        });
+    });
+}
+
 void RestClient::requestInSession(const QString &path, const QJsonObject &body, Callback callback, bool post) {
     // request() drops old replies. Complete the local wait on reconfiguration.
     auto session=std::make_shared<QMetaObject::Connection>();

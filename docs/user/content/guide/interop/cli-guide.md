@@ -113,7 +113,7 @@ $env:PYTHONPATH = "service"
 ```
 :::
 
-An ordinary operation can change up to 10,000 cells. Row, column, and sheet structure changes always clear Undo and Redo. Structure changes too large for one ordinary operation run in the background; the CLI rejects them with `LARGE_STRUCTURE_CONFIRMATION_REQUIRED` until you add `--confirm-large-structure`.
+An ordinary operation can change up to 10,000 cells. Row, column, and sheet structure changes clear Undo and Redo, except on a sheet that a SQL source reads. Structure changes too large for one ordinary operation run in the background; the CLI rejects them with `LARGE_STRUCTURE_CONFIRMATION_REQUIRED` until you add `--confirm-large-structure`.
 
 ## Everyday Recipes
 

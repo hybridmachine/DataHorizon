@@ -175,7 +175,7 @@ class ShapeTests(SourceCase):
                     self.structure(action, at)
                     if left < at <= right:
                         self.edit([[f"m{next(mark)}"]], self.definition()["row1"], at)
-                        self.structure("rows_insert", 100)  # Clears the history, so that Undo cannot remove the mark.
+                        mutate(self.book, action="sheet_add", name=f"S{next(mark)}")  # Clears the history, so that Undo keeps the mark.
                 elif right > left:
                     self.structure(action, rnd.randint(1, right))
             except EngineError as error:
@@ -261,8 +261,8 @@ class ShapeTests(SourceCase):
         self.settled()
         finalize = live_sources.finalize
 
-        def late(book):
-            finalize(book)
+        def late(book, **options):
+            finalize(book, **options)
             raise EngineError("TIMEOUT", "Operation exceeded its time budget")
         with mock.patch.object(live_sources, "finalize", late):
             self.refuses("TIMEOUT", action="edit", sheet="Sheet1", cells=[dict(row=2, col=2, source="1")])
@@ -376,6 +376,22 @@ class ShapeTests(SourceCase):
         self.assertEqual(moved["source_notices"], ["Copy reads the new range too, because it uses the same defined name"])
         self.assertEqual(self.outside("SELECT sum(Cost) FROM Copy"), [(3,)])
 
+    def test_a_column_stays_left_out_when_the_columns_change_places(self):
+        self.edit([["Item", "Salary", "Qty"], ["a", "900", "1"], ["b", "800", "2"]])
+        self.source(reference="Sheet1!A1:C3", exclude=["Salary"])
+        before = {column["name"]: column["id"] for column in self.definition()["columns"]}
+        for header in (["Qty", "Item", "Salary"], ["Salary", "Qty", "Item"], ["Item", "Salary", "Qty"]):
+            self.edit([header])
+            self.assertEqual({column["name"]: column["id"] for column in self.definition()["columns"]}, before)
+            self.assertEqual([column["name"] for column in self.definition()["columns"] if not column["included"]], ["Salary"])
+        for header in (["Item", "Pay", "Qty"], ["Item", "Item", "Qty"], ["Item", "", "Qty"]):  # A new name does not show it either.
+            self.edit([header])
+            self.assertEqual([column["col"] for column in self.definition()["columns"] if not column["included"]], [2])
+        self.edit([["Salary", "Total", "Qty"]])  # Total has the place of the column that was left out before.
+        self.assertEqual([(column["name"], column["included"]) for column in self.definition()["columns"]], [("Salary", True), ("Total", False), ("Qty", True)])
+        mutate(self.book, action="undo")
+        self.assertEqual([column["col"] for column in self.definition()["columns"] if not column["included"]], [2])
+
     def test_a_new_range_for_the_name_repairs_a_source_without_its_header_row(self):
         self.edit([["Item", "Total"], ["a", "10"], ["b", "20"]])
         name = self.source(reference="Sheet1!A1:B3", exclude=["Item"])["name_id"]
@@ -408,9 +424,12 @@ class ShapeTests(SourceCase):
         self.edit([[f"{col:03}" + "\u3042" * 84 for col in range(254)], ["1"] * 254])  # 64,770 of 65,536 bytes.
         self.source("Wide", "Sheet1!A1:IT2")
         longer = "\u3042" * 255
-        for col in (1, 2):
-            notices = self.edit([[str(col) + longer[:-1]]], 1, col).get("source_notices", [])
-        self.assertEqual(len(notices), 1)
+        self.assertNotIn("source_notices", self.edit([["1" + longer[:-1]]], 1, 1))
+        second = dict(action="edit", sheet="Sheet1", cells=[dict(row=1, col=2, source="2" + longer[:-1], kind="auto")])
+        asked, = self.review(**second)["sources"]
+        self.assertEqual((asked["name"], asked["fixes"], asked["status"]), ("Wide", ["leave_out"], "needs_fix"))
+        self.assertIn("Shorten it, or leave the column out", asked["problem"])
+        self.assertEqual(len(self.answer([dict(source=asked["source"], action="leave_out")], **second)["source_notices"]), 1)
         self.assertEqual([name[0] for name, _, kept in self.columns("Wide") if not kept], ["2"])
         mutate(self.book, action="undo")
         self.assertEqual([kept for _, _, kept in self.columns("Wide")], [True] * 254)

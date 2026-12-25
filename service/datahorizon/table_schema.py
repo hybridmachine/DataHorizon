@@ -122,8 +122,12 @@ def rebuild(book,old,target,rows):
     sql='INSERT INTO '+quote(temporary)+' ("_dh_row_id",'+','.join(quote(col['name']) for col in target['columns'])+') VALUES ('+','.join('?' for _ in range(len(target['columns'])+1))+')'
     for identity,_,after in rows:
         book.check_operation();book.db.execute(sql,[int(identity),*[after[col['id']] for col in target['columns']]])
+    # While SQLite renames a table it checks every view, and one that reads the missing table or is broken would stop it.
+    views=book.db.execute("SELECT name,sql FROM main.sqlite_schema WHERE type='view'").fetchall()
+    for view,_ in views:book.db.execute('DROP VIEW main.'+quote(view))
     book.db.execute('DROP TABLE '+quote(old['name']))
     book.db.execute('ALTER TABLE '+quote(temporary)+' RENAME TO '+quote(target['name']))
+    for _,sql in views:book.db.execute(sql)
     if sequence:
         current=book.db.execute('SELECT seq FROM sqlite_sequence WHERE name=?',(target['name'],)).fetchone()
         if current:book.db.execute('UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?',(sequence[0],target['name']))

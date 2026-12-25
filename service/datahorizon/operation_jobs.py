@@ -15,7 +15,7 @@ import time
 import uuid
 
 from .calculation_wait import SnapshotStoredCalculator, wait_before_readonly_snapshot
-from .engine import Workbook,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline,list_sort_key
+from .engine import ANSWERS,Workbook,operation_fingerprint,EngineError,encoded,require,integer,boolean,typed,edited,validate_style,rectangle,display,sql_deadline,list_sort_key
 from .styles import sheet_styles_index
 from .formula import FormulaError
 from .temporal import Temporal,utc_clock
@@ -215,7 +215,7 @@ class OperationJobs:
     def recover(self,identifier,resolve_conflicts=False):
         with self.journal(identifier) as (db,meta),db:
             for operation,start,count,request in db.execute('SELECT id,start,count,request FROM attempts WHERE result IS NULL ORDER BY rowid').fetchall():
-                try:receipt=self.book.recorded_operation(operation,hashlib.sha256(request.encode()).hexdigest())
+                try:receipt=self.book.recorded_operation(operation,operation_fingerprint(json.loads(request)))
                 except EngineError as error:
                     receipt=error.body
                     if resolve_conflicts and error.body.get('code')=='OPERATION_ID_REUSED':
@@ -225,7 +225,7 @@ class OperationJobs:
                         self.book.verify_file();self.book.db.execute('BEGIN IMMEDIATE')
                         try:
                             original=self.book.db.execute('SELECT fingerprint,result FROM operations WHERE id=?',(operation,)).fetchone()
-                            if original and original[0]!=hashlib.sha256(request.encode()).hexdigest():
+                            if original and original[0]!=operation_fingerprint(json.loads(request)):
                                 conflict=dict(operation_id=operation,outcome='not_admitted',code='OPERATION_ID_REUSED',message='A different request owns this native receipt',original_receipt=json.loads(original[1]),original_fingerprint=original[0])
                                 db.execute('UPDATE attempts SET result=? WHERE id=?',(encoded(conflict),operation))
                                 continue
@@ -237,6 +237,12 @@ class OperationJobs:
             self.save(db,meta);return True
 
     def start(self,identifier,request,resume=False):
+        # What the batch asked at which the job stopped, for example how its views change. Only that batch gets the answer.
+        answers={key:request[key] for key in ANSWERS if key in request}
+        require(resume or not answers,'INVALID_ARGUMENT','Only resume takes an answer: start the job, and answer when it asks')
+        if 'view_review' in answers:
+            from .saved_views import parse_fixes
+            parse_fixes({},answers['view_review'])
         with self.lock:require(not self.stopping and not self.active,'JOB_BUSY','Wait for the active operation job to stop before execution',409)
         with self.book.lock:
             self.book.refresh()
@@ -253,17 +259,18 @@ class OperationJobs:
                 require(meta['status'] in (('prepared','cancelled','failed','interrupted','stale','running','unknown') if resume else ('prepared',)),'INVALID_JOB_STATE','Use explicit resume for partially executed jobs',409)
                 require(resume or meta['expected_state']==self.book.state(),'STALE_STATE','Inputs changed during staging; review and explicitly resume',409)
                 if meta['version']==1:meta.update(version=2,execution_id=uuid.uuid4().hex)
-                previous=meta['status'];meta.update(status='running',phase='Executing',expected_state=self.book.state(),attempt=meta['attempt']+1);self.save(db,meta)
-            try:self.launch(identifier,self.execute)
+                require(meta['action']=='edit' or not answers,'INVALID_ARGUMENT','A job that reads asks nothing')
+                previous=meta['status'];error=meta.pop('error',None);meta.update(status='running',phase='Executing',expected_state=self.book.state(),attempt=meta['attempt']+1);self.save(db,meta)
+            try:self.launch(identifier,lambda identifier,cancel:self.execute(identifier,cancel,answers))
             except EngineError:
-                with self.journal(identifier) as (db,meta),db:meta['status']=previous;self.save(db,meta)
+                with self.journal(identifier) as (db,meta),db:meta.update(status=previous,**({} if error is None else dict(error=error)));self.save(db,meta)
                 raise
         return self.view(identifier)
 
     def committed(self,db,meta,operation,receipt,count):
         db.execute('UPDATE attempts SET result=? WHERE id=?',(encoded(receipt),operation));meta['next']+=count;meta['committed_batches']+=1;meta['expected_state']=receipt['state'];meta['processed']=meta['next'];self.save(db,meta)
 
-    def execute(self,identifier,cancel):
+    def execute(self,identifier,cancel,answers=None):
         with self.journal(identifier) as (_,meta):kind=meta['action']
         if kind!='edit':return self.read_job(identifier,cancel)
         deadline=time.monotonic()+300
@@ -278,14 +285,15 @@ class OperationJobs:
                 cells=[json.loads(payload) for (payload,) in db.execute('SELECT payload FROM cells WHERE seq>=? ORDER BY seq LIMIT ?',(meta['next'],count))]
                 require(db.execute('SELECT count(*) FROM attempts').fetchone()[0]<1000,'LIMIT','At most 1,000 admitted attempts per job')
                 operation='job-'+meta['execution_id']+'-'+str(meta['next'])+'-'+str(meta['attempt'])
-                request=dict(action='edit',operation_id=operation,expected_state=self.book.state(),sheet=meta['sheet'],cells=cells,label='Operation job '+identifier)
+                request=dict(action='edit',operation_id=operation,expected_state=self.book.state(),sheet=meta['sheet'],cells=cells,label='Operation job '+identifier,**(answers or {}))
+                answers=None
                 self.checkpoint(cancel,deadline)
                 with db:db.execute('INSERT INTO attempts VALUES(?,?,?,?,NULL)',(operation,meta['next'],len(cells),encoded(request)))
                 try:receipt=self.book.mutate(request,cancel_event=cancel)
                 except EngineError as error:
                     with db:
                         unknown=error.body.get('outcome')=='unknown'
-                        if not unknown:db.execute('UPDATE attempts SET result=? WHERE id=?',(encoded(error.body),operation))
+                        if not unknown:db.execute('UPDATE attempts SET result=? WHERE id=?',(encoded({key:value for key,value in error.body.items() if key!='review'}),operation))  # The job's error has the review.
                         meta.update(status='unknown' if unknown else 'cancelled' if error.body.get('code')=='CANCELLED' else 'failed',error=error.body,phase='Stopped; committed batches retained');self.save(db,meta)
                     return
                 with db:self.committed(db,meta,operation,receipt,len(cells))

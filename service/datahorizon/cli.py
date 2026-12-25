@@ -528,6 +528,16 @@ def main():
     sources.add_argument('--defined-name',help='Existing range name to read')
     sources.add_argument('--sheet-table',help='Excel-style sheet table to read')
     sources.add_argument('--exclude',action='append',metavar='COLUMN',help='Column to leave out; repeat for more')
+    views=commands.add_parser('views',help='List/manage saved views: queries that every SQLite program can read')
+    views.add_argument('views_action',choices=['list','read','preview','save','delete','restore','review'],help='list shows the views; read prints one with its SQL; preview checks SQL without saving; save creates or changes a view; restore writes a view again that another program changed; review checks a JSON object with digest and fixes from stdin, against the running service that asked for them (--url)')
+    views.add_argument('view',nargs='?',help='View name or ID: makes save and preview change that view; required for read, delete and restore')
+    views.add_argument('--name',help='SQL name of the view; required to create one')
+    view_sql=views.add_mutually_exclusive_group()
+    view_sql.add_argument('--sql',help='The SELECT of the view')
+    view_sql.add_argument('--file',dest='sql_file',metavar='PATH',help='Read the SELECT from a UTF-8 file')
+    view_sql.add_argument('--from-query',metavar='QUERY',help='Convert this saved query, which is deleted afterwards unless a chart reads it')
+    views.add_argument('--source',help='restore: a source instead of a view')
+    views.add_argument('--view-review',metavar='JSON',help='save and delete: digest and fixes, the answer to VIEW_REVIEW_REQUIRED. Give it as the field view_review in the JSON of the apply command for any other edit')
     names=commands.add_parser('names',help='Inspect/manage defined names (workbook/sheet-scoped, range/expression); save accepts flags or JSON from stdin; delete takes name_id')
     names.add_argument('names_action',choices=['read','save','delete'],help='read lists names; save creates or updates one from flags (or from a JSON object on stdin when no flags are given); delete removes one')
     names.add_argument('name_id',nargs='?',help='Name ID: makes save update that name; required for delete')
@@ -1123,6 +1133,22 @@ def main():
                         else:
                             if not args.source:raise ValueError('sources delete requires the source name or ID')
                             result=book.delete_source(args.source)
+                    elif args.command=='views':
+                        action=args.views_action
+                        if action in ('read','delete') and not args.view:raise ValueError(f'views {action} requires the view name or ID')
+                        extra={} if args.view_review is None else {'view_review':json.loads(args.view_review)}
+                        if action=='list':result=dict(state=book.state,views=book.views())
+                        elif action=='read':result=book.view_definition(args.view)
+                        elif action=='delete':result=book.delete_view(args.view,**extra)
+                        elif action=='restore':
+                            if (args.view is None)==(args.source is None):raise ValueError('views restore requires a view name or ID, or --source')
+                            result=book.restore_view(args.view,source=args.source)
+                        elif action=='review':
+                            answer=json.load(sys.stdin);result=book.review_views(answer['digest'],answer.get('fixes',()))
+                        else:
+                            text=sql_statement(args) if args.sql is not None or args.sql_file is not None else None
+                            given=dict(name=args.name,sql=text,view=args.view,query=args.from_query)
+                            result=book.preview_view(**given) if action=='preview' else book.save_view(**given,**extra)
                     elif args.command=='names':
                         if args.names_action=='read':
                             read_kw={'include_hidden':not args.exclude_hidden}

@@ -3,6 +3,7 @@
 #include "pythonworkspace.h"
 #include "recordinputdialog.h"
 #include "relationalexport.h"
+#include "sqlhighlighter.h"
 #include "uiicons.h"
 #include <QApplication>
 #include <QClipboard>
@@ -11,7 +12,6 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QFont>
 #include <QFontDatabase>
 #include <QHeaderView>
 #include <QJsonDocument>
@@ -22,12 +22,9 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QMenu>
-#include <QRegularExpression>
 #include <QSize>
 #include <QSplitter>
-#include <QSyntaxHighlighter>
 #include <QTableWidget>
-#include <QTextCharFormat>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QUuid>
@@ -36,163 +33,6 @@
 #include <QFileInfo>
 
 namespace {
-
-// Lightweight display-only SQLite SQL syntax highlighter calibrated for the
-// dark-navy (#0B1924) query editor surface.
-class SqlSyntaxHighlighter : public QSyntaxHighlighter {
-public:
-    explicit SqlSyntaxHighlighter(QTextDocument *document) : QSyntaxHighlighter(document) {
-        auto makeFormat = [](const QColor &color, bool bold = false, bool italic = false) {
-            QTextCharFormat fmt;
-            fmt.setForeground(color);
-            if (bold) {
-                fmt.setFontWeight(QFont::Bold);
-            }
-            fmt.setFontItalic(italic);
-            return fmt;
-        };
-
-        m_keyword = makeFormat(QColor(0x60, 0xA5, 0xFA), true);
-        m_function = makeFormat(QColor(0x34, 0xD3, 0x99), true);
-        m_parameter = makeFormat(QColor(0xFB, 0xBF, 0x24), true);
-        m_number = makeFormat(QColor(0xFB, 0x92, 0x3C));
-        m_identifier = makeFormat(QColor(0xC4, 0xB5, 0xFD));
-        m_string = makeFormat(QColor(0x86, 0xEF, 0xAC));
-        m_comment = makeFormat(QColor(0x64, 0x74, 0x8B), false, true);
-
-        static const QStringList keywords{
-            QStringLiteral("SELECT"), QStringLiteral("DISTINCT"), QStringLiteral("ALL"),
-            QStringLiteral("FROM"), QStringLiteral("WHERE"), QStringLiteral("AS"),
-            QStringLiteral("JOIN"), QStringLiteral("INNER"), QStringLiteral("LEFT"),
-            QStringLiteral("RIGHT"), QStringLiteral("FULL"), QStringLiteral("OUTER"),
-            QStringLiteral("CROSS"), QStringLiteral("NATURAL"), QStringLiteral("ON"),
-            QStringLiteral("USING"), QStringLiteral("GROUP"), QStringLiteral("BY"),
-            QStringLiteral("HAVING"), QStringLiteral("ORDER"), QStringLiteral("ASC"),
-            QStringLiteral("DESC"), QStringLiteral("NULLS"), QStringLiteral("FIRST"),
-            QStringLiteral("LAST"), QStringLiteral("LIMIT"), QStringLiteral("OFFSET"),
-            QStringLiteral("WITH"), QStringLiteral("RECURSIVE"), QStringLiteral("UNION"),
-            QStringLiteral("INTERSECT"), QStringLiteral("EXCEPT"), QStringLiteral("VALUES"),
-            QStringLiteral("CASE"), QStringLiteral("WHEN"), QStringLiteral("THEN"),
-            QStringLiteral("ELSE"), QStringLiteral("END"), QStringLiteral("AND"),
-            QStringLiteral("OR"), QStringLiteral("NOT"), QStringLiteral("IN"),
-            QStringLiteral("IS"), QStringLiteral("NULL"), QStringLiteral("BETWEEN"),
-            QStringLiteral("LIKE"), QStringLiteral("GLOB"), QStringLiteral("EXISTS"),
-            QStringLiteral("CAST"), QStringLiteral("COLLATE"), QStringLiteral("OVER"),
-            QStringLiteral("PARTITION"), QStringLiteral("WINDOW"), QStringLiteral("FILTER"),
-            QStringLiteral("TRUE"), QStringLiteral("FALSE"),
-            // Managed SQL change (DML) keywords. REPLACE stays a function when
-            // followed by "(", which the function pass below re-formats.
-            QStringLiteral("INSERT"), QStringLiteral("INTO"), QStringLiteral("UPDATE"),
-            QStringLiteral("SET"), QStringLiteral("DELETE"), QStringLiteral("CONFLICT"),
-            QStringLiteral("DO"), QStringLiteral("NOTHING"), QStringLiteral("REPLACE"),
-            QStringLiteral("RETURNING"), QStringLiteral("EXCLUDED")
-        };
-        static const QStringList functions{
-            QStringLiteral("COUNT"), QStringLiteral("SUM"), QStringLiteral("AVG"),
-            QStringLiteral("MIN"), QStringLiteral("MAX"), QStringLiteral("ROUND"),
-            QStringLiteral("ABS"), QStringLiteral("COALESCE"), QStringLiteral("IFNULL"),
-            QStringLiteral("NULLIF"), QStringLiteral("LOWER"), QStringLiteral("UPPER"),
-            QStringLiteral("LENGTH"), QStringLiteral("SUBSTR"), QStringLiteral("SUBSTRING"),
-            QStringLiteral("TRIM"), QStringLiteral("LTRIM"), QStringLiteral("RTRIM"),
-            QStringLiteral("REPLACE"), QStringLiteral("INSTR"), QStringLiteral("TYPEOF"),
-            QStringLiteral("TOTAL"), QStringLiteral("GROUP_CONCAT"), QStringLiteral("DATE"),
-            QStringLiteral("TIME"), QStringLiteral("DATETIME"), QStringLiteral("STRFTIME"),
-            QStringLiteral("PRINTF"), QStringLiteral("JSON"), QStringLiteral("JSON_EXTRACT")
-        };
-
-        m_keywords = QRegularExpression(
-            QStringLiteral("\\b(?:") + keywords.join(QLatin1Char('|')) + QStringLiteral(")\\b"),
-            QRegularExpression::CaseInsensitiveOption);
-        m_functions = QRegularExpression(
-            QStringLiteral("\\b(?:") + functions.join(QLatin1Char('|')) + QStringLiteral(")\\b(?=\\s*\\()"),
-            QRegularExpression::CaseInsensitiveOption);
-        m_parameters = QRegularExpression(QStringLiteral(":[A-Za-z_][A-Za-z0-9_]*"));
-        m_numbers = QRegularExpression(QStringLiteral("\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b"));
-    }
-
-protected:
-    void highlightBlock(const QString &text) override {
-        for (auto it = m_keywords.globalMatch(text); it.hasNext();) {
-            const auto m = it.next();
-            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_keyword);
-        }
-        for (auto it = m_functions.globalMatch(text); it.hasNext();) {
-            const auto m = it.next();
-            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_function);
-        }
-        for (auto it = m_numbers.globalMatch(text); it.hasNext();) {
-            const auto m = it.next();
-            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_number);
-        }
-        for (auto it = m_parameters.globalMatch(text); it.hasNext();) {
-            const auto m = it.next();
-            setFormat(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), m_parameter);
-        }
-
-        // Scan strings, double-quoted identifiers, and comments left-to-right so
-        // keywords/parameters inside quotes or comments are formatted accurately.
-        // Block state 1 carries an open /* ... */ block comment across lines.
-        const int length = static_cast<int>(text.size());
-        int pos = 0;
-        bool inBlockComment = (previousBlockState() == 1);
-        setCurrentBlockState(0);
-
-        while (pos < length) {
-            if (inBlockComment) {
-                const int end = static_cast<int>(text.indexOf(QStringLiteral("*/"), pos));
-                if (end < 0) {
-                    setFormat(pos, length - pos, m_comment);
-                    setCurrentBlockState(1);
-                    return;
-                }
-                setFormat(pos, end + 2 - pos, m_comment);
-                pos = end + 2;
-                inBlockComment = false;
-                continue;
-            }
-
-            const QChar ch = text[pos];
-            if (ch == u'-' && pos + 1 < length && text[pos + 1] == u'-') {
-                setFormat(pos, length - pos, m_comment);
-                return;
-            }
-            if (ch == u'/' && pos + 1 < length && text[pos + 1] == u'*') {
-                const int end = static_cast<int>(text.indexOf(QStringLiteral("*/"), pos + 2));
-                if (end < 0) {
-                    setFormat(pos, length - pos, m_comment);
-                    setCurrentBlockState(1);
-                    return;
-                }
-                setFormat(pos, end + 2 - pos, m_comment);
-                pos = end + 2;
-                continue;
-            }
-            if (ch == u'\'' || ch == u'"') {
-                const QTextCharFormat &fmt = (ch == u'\'') ? m_string : m_identifier;
-                int end = pos + 1;
-                while (end < length) {
-                    if (text[end] == ch) {
-                        if (end + 1 < length && text[end + 1] == ch) {
-                            end += 2;
-                            continue;
-                        }
-                        ++end;
-                        break;
-                    }
-                    ++end;
-                }
-                setFormat(pos, end - pos, fmt);
-                pos = end;
-                continue;
-            }
-            ++pos;
-        }
-    }
-
-private:
-    QTextCharFormat m_keyword, m_function, m_parameter, m_number, m_identifier, m_string, m_comment;
-    QRegularExpression m_keywords, m_functions, m_parameters, m_numbers;
-};
 
 QString queryWorkbenchStyleSheet() {
     // Strictly scoped to #queryWorkbench and its named controls so child modal
@@ -267,6 +107,12 @@ QWidget#queryWorkbench QTableWidget#queryResults QHeaderView::section {
 QWidget#queryWorkbench QPushButton#saveQueryDefinition,
 QWidget#queryWorkbench QPushButton#saveQueryAs,
 QWidget#queryWorkbench QPushButton#deleteSavedQuery,
+QWidget#queryWorkbench QPushButton#saveView,
+QWidget#queryWorkbench QPushButton#saveAsView,
+QWidget#queryWorkbench QPushButton#renameView,
+QWidget#queryWorkbench QPushButton#deleteView,
+QWidget#queryWorkbench QPushButton#schemaActions,
+QWidget#queryWorkbench QPushButton#repairView,
 QWidget#queryWorkbench QPushButton#addQueryParameter,
 QWidget#queryWorkbench QPushButton#removeQueryParameter,
 QWidget#queryWorkbench QPushButton#cancelQuery,
@@ -285,6 +131,11 @@ QWidget#queryWorkbench QPushButton#nextQueryPage {
 }
 QWidget#queryWorkbench QPushButton#saveQueryDefinition:hover,
 QWidget#queryWorkbench QPushButton#saveQueryAs:hover,
+QWidget#queryWorkbench QPushButton#saveView:hover,
+QWidget#queryWorkbench QPushButton#saveAsView:hover,
+QWidget#queryWorkbench QPushButton#renameView:hover,
+QWidget#queryWorkbench QPushButton#schemaActions:hover,
+QWidget#queryWorkbench QPushButton#repairView:hover,
 QWidget#queryWorkbench QPushButton#addQueryParameter:hover,
 QWidget#queryWorkbench QPushButton#queryChooseColumns:hover,
 QWidget#queryWorkbench QPushButton#copyQueryValues:hover,
@@ -297,6 +148,7 @@ QWidget#queryWorkbench QPushButton#nextQueryPage:hover {
     color: #1E40AF;
 }
 QWidget#queryWorkbench QPushButton#deleteSavedQuery:hover,
+QWidget#queryWorkbench QPushButton#deleteView:hover,
 QWidget#queryWorkbench QPushButton#removeQueryParameter:hover,
 QWidget#queryWorkbench QPushButton#cancelQuery:hover {
     background-color: #FFF1F2;
@@ -306,6 +158,12 @@ QWidget#queryWorkbench QPushButton#cancelQuery:hover {
 QWidget#queryWorkbench QPushButton#saveQueryDefinition:disabled,
 QWidget#queryWorkbench QPushButton#saveQueryAs:disabled,
 QWidget#queryWorkbench QPushButton#deleteSavedQuery:disabled,
+QWidget#queryWorkbench QPushButton#saveView:disabled,
+QWidget#queryWorkbench QPushButton#saveAsView:disabled,
+QWidget#queryWorkbench QPushButton#renameView:disabled,
+QWidget#queryWorkbench QPushButton#deleteView:disabled,
+QWidget#queryWorkbench QPushButton#schemaActions:disabled,
+QWidget#queryWorkbench QPushButton#repairView:disabled,
 QWidget#queryWorkbench QPushButton#addQueryParameter:disabled,
 QWidget#queryWorkbench QPushButton#removeQueryParameter:disabled,
 QWidget#queryWorkbench QPushButton#cancelQuery:disabled,
@@ -352,6 +210,9 @@ QWidget#queryWorkbench QPushButton#runSqlChange:disabled {
     border-color: #E2E8F0;
     color: #94A3B8;
 }
+QWidget#queryWorkbench QLabel#schemaDetails {
+    color: #334155;
+}
 QWidget#queryWorkbench QLabel#queryStatus {
     background-color: #FFFFFF;
     border: 1px solid #E2E8F0;
@@ -364,7 +225,6 @@ QWidget#queryWorkbench QLabel#queryStatus {
 
 } // namespace
 
-static constexpr int SourceRole=Qt::UserRole+2;
 static QString sqlName(QString name){name.replace('"',"\"\"");return '"'+name+'"';}
 static QString resultText(const QJsonValue &value){return value.isObject() && value.toObject()["type"]=="integer"?value.toObject()["value"].toString():tableValueText(value);}
 
@@ -378,9 +238,24 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     m_save=new QPushButton(UiIcons::icon(QStringLiteral("save")),tr("Save definition…"));m_save->setObjectName("saveQueryDefinition");
     m_saveAs=new QPushButton(UiIcons::icon(QStringLiteral("save")),tr("Save as…"));m_saveAs->setObjectName("saveQueryAs");
     m_delete=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Delete saved definition…"));m_delete->setObjectName("deleteSavedQuery");
-    for(auto *button:{m_save,m_saveAs,m_delete}){button->setIconSize(QSize(15,15));definitions->addWidget(button);}layout->addLayout(definitions);
+    // An open view has its own commands. "Save as view" is there in both cases.
+    m_saveView=new QPushButton(UiIcons::icon(QStringLiteral("save")),tr("Save view…"));m_saveView->setObjectName("saveView");
+    m_saveAsView=new QPushButton(UiIcons::icon(QStringLiteral("eye")),tr("Save as view…"));m_saveAsView->setObjectName("saveAsView");
+    m_saveAsView->setToolTip(tr("Save this query as a view: a read-only table that always shows the current data. Other programs that open the file can read it."));
+    m_renameView=new QPushButton(UiIcons::icon(QStringLiteral("edit")),tr("Rename view…"));m_renameView->setObjectName("renameView");
+    m_deleteView=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Delete view…"));m_deleteView->setObjectName("deleteView");
+    connect(m_saveView,&QPushButton::clicked,this,[this]{saveView(false);});connect(m_saveAsView,&QPushButton::clicked,this,[this]{saveView(true);});
+    connect(m_renameView,&QPushButton::clicked,this,[this]{renameView(m_view.value("id").toString());});connect(m_deleteView,&QPushButton::clicked,this,[this]{deleteView(m_view.value("id").toString());});
+    for(auto *button:{m_save,m_saveView,m_saveAs,m_saveAsView,m_renameView,m_delete,m_deleteView}){button->setIconSize(QSize(15,15));definitions->addWidget(button);}layout->addLayout(definitions);
     connect(m_save,&QPushButton::clicked,this,[this]{saveDefinition();});connect(m_saveAs,&QPushButton::clicked,this,[this]{saveDefinition(true);});connect(m_delete,&QPushButton::clicked,this,&QueryWorkbench::deleteDefinition);
-    auto *splitter=new QSplitter;layout->addWidget(splitter,1);m_schema=new QTreeWidget;m_schema->setHeaderLabel(tr("SQL schema — double-click to insert"));m_schema->setObjectName("querySchema");m_schema->setAccessibleName(tr("Registered SQL tables and columns"));splitter->addWidget(m_schema);
+    auto *splitter=new QSplitter;layout->addWidget(splitter,1);m_schema=new QTreeWidget;m_schema->setHeaderLabel(tr("SQL schema — double-click to insert"));m_schema->setObjectName("querySchema");m_schema->setAccessibleName(tr("Registered SQL tables and columns"));
+    auto *side=new QWidget;auto *list=new QVBoxLayout(side);list->setContentsMargins(0,0,0,0);list->setSpacing(6);list->addWidget(m_schema,1);
+    m_details=new QLabel;m_details->setObjectName("schemaDetails");m_details->setTextFormat(Qt::PlainText);m_details->setWordWrap(true);m_details->setTextInteractionFlags(Qt::TextSelectableByMouse);m_details->hide();list->addWidget(m_details);
+    m_repair=new QPushButton(tr("Check and save…"));m_repair->setObjectName("repairView");m_repair->setToolTip(tr("Open the view, look at its columns and save it again. Its SQL can stay the same."));m_repair->hide();auto *commands=new QHBoxLayout;commands->setSpacing(6);commands->addWidget(m_repair);
+    connect(m_repair,&QPushButton::clicked,this,[this]{if(auto *item=objectItem())repairView(item->data(0,Qt::UserRole+1).toString());});
+    m_objectActions=new QPushButton(tr("Actions for selected name…"));m_objectActions->setObjectName("schemaActions");commands->addWidget(m_objectActions,1);list->addLayout(commands);
+    connect(m_objectActions,&QPushButton::clicked,this,[this]{if(!objectItem())return;QMenu menu(this);menu.setObjectName("sourceMenu");objectActions(menu,objectItem()->data(0,Qt::UserRole+1).toString());menu.exec(m_objectActions->mapToGlobal(QPoint(0,m_objectActions->height())));});
+    connect(m_schema,&QTreeWidget::currentItemChanged,this,&QueryWorkbench::updateDetails);splitter->addWidget(side);
     auto *editor=new QWidget;auto *form=new QVBoxLayout(editor);form->setContentsMargins(6,0,0,0);form->setSpacing(6);
     m_sql=new QPlainTextEdit;m_sql->setObjectName("querySql");m_sql->setAccessibleName(tr("Read-only SQL editor"));m_sql->setTabChangesFocus(true);
     m_sql->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
@@ -416,20 +291,24 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     connect(m_schema,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *node){
         if(node->parent())return;for(int i=0;i<m_schema->topLevelItemCount();++i){auto *other=m_schema->topLevelItem(i);if(other!=node){other->setExpanded(false);qDeleteAll(other->takeChildren());}}
         if(node->childCount())return;for(const auto &entry:m_catalog.value("tables").toArray()){const auto table=entry.toObject();if(table["id"]!=node->data(0,Qt::UserRole+1).toJsonValue())continue;auto *identity=new QTreeWidgetItem(node,{"_dh_row_id (identity)"});identity->setData(0,Qt::UserRole,sqlName(table["name"].toString())+".\"_dh_row_id\"");for(const auto &column:table["columns"].toArray()){const auto col=column.toObject();auto *child=new QTreeWidgetItem(node,{col["name"].toString()+" ("+col["type"].toString()+")"});child->setData(0,Qt::UserRole,sqlName(table["name"].toString())+"."+sqlName(col["name"].toString()));}}
+        addNotes(node,node->data(0,Qt::UserRole+1).toString());
         const auto source=node->data(0,SourceRole).toString();if(source.isEmpty())return;
         const auto column=[node,&source](const QString &name,const QString &label){auto *child=new QTreeWidgetItem(node,{label});child->setData(0,Qt::UserRole,sqlName(source)+"."+sqlName(name));};
         for(const auto &entry:m_catalog.value("sources").toArray())if(entry.toObject()["id"]==node->data(0,Qt::UserRole+1).toJsonValue())
             for(const auto &value:entry.toObject()["columns"].toArray()){const auto name=value.toObject()["name"].toString();column(name,name);}
         column("_row",tr("_row (sheet row)"));column("_errors",tr("_errors (error cells in the row)"));
     });
-    m_schema->setContextMenuPolicy(Qt::CustomContextMenu);connect(m_schema,&QTreeWidget::customContextMenuRequested,this,&QueryWorkbench::sourceMenu);
-    connect(m_schema,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item){m_sql->insertPlainText(item->data(0,Qt::UserRole).toString());m_sql->setFocus();});
+    m_schema->setContextMenuPolicy(Qt::CustomContextMenu);connect(m_schema,&QTreeWidget::customContextMenuRequested,this,&QueryWorkbench::objectMenu);
+    connect(m_schema,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item){
+        // "Used by" opens that view. Everything else inserts its name.
+        if(const auto view=item->data(0,ReaderRole).toString();!view.isEmpty()){loadView(view);return;}
+        const auto name=item->data(0,Qt::UserRole).toString();if(!name.isEmpty()){m_sql->insertPlainText(name);m_sql->setFocus();}});
     connect(m_sql,&QPlainTextEdit::textChanged,this,&QueryWorkbench::draftChanged);connect(m_parameters,&QTableWidget::itemChanged,this,&QueryWorkbench::draftChanged);connect(m_parameters->model(),&QAbstractItemModel::rowsRemoved,this,&QueryWorkbench::draftChanged);connect(m_parameters->model(),&QAbstractItemModel::rowsInserted,this,&QueryWorkbench::draftChanged);
-    connect(m_client,&RestClient::configured,this,[this]{++m_generation;++m_pageGeneration;m_job.clear();m_running=false;m_startPending=false;m_result={};m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();suspendView();m_info={};setLocked(true);});buttons();
+    connect(m_client,&RestClient::configured,this,[this]{++m_generation;++m_pageGeneration;m_job.clear();m_running=false;m_startPending=false;m_result={};m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();m_awaitingView=false;m_viewOperation.clear();suspendView();m_info={};setLocked(true);});buttons();
 }
 QString QueryWorkbench::base()const{return "/v1/workbooks/"+m_info.value("id").toString()+"/queries/jobs";}
 void QueryWorkbench::bind(const QJsonObject &info){
-    if(m_info.value("id")!=info["id"]){++m_generation;m_job.clear();m_result={};m_running=false;m_startPending=false;m_catalog={};m_schema->clear();m_saved={};m_savedDigest.clear();m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();suspendView();}
+    if(m_info.value("id")!=info["id"]){++m_generation;m_job.clear();m_result={};m_running=false;m_startPending=false;m_catalog={};m_schema->clear();m_saved={};m_savedDigest.clear();m_view={};m_showId.clear();m_awaitingView=false;m_viewOperation.clear();m_previewPending=m_awaitingChange=false;m_changeOperation.clear();m_changeState.clear();suspendView();}
     else if(m_info.value("state")!=info["state"]){
         // The refresh that follows a committed SQL change keeps its RETURNING rows and summary.
         m_result={};if(m_changeState.isEmpty() || info["state"].toString()!=m_changeState){m_changeState.clear();suspendView();m_status->setText(tr("Stored inputs changed. Rerun explicitly with reviewed parameter values."));}
@@ -437,17 +316,22 @@ void QueryWorkbench::bind(const QJsonObject &info){
     m_info=info;m_source->setText(tr("Read-only SQL — %1").arg(QFileInfo(info["path"].toString()).fileName()));m_source->setToolTip(info["path"].toString());m_source->setAccessibleDescription(info["path"].toString());buttons();
 }
 void QueryWorkbench::setCatalog(const QJsonObject &catalog){
+    // The list is read again after every edit. The selection stays where it was.
+    if(m_showId.isEmpty() && objectItem())m_showId=objectItem()->data(0,Qt::UserRole+1).toString();
     m_catalog=catalog;m_schema->clear();
     const QIcon tableIcon=UiIcons::icon(QStringLiteral("table"));
     for(const auto &entry:catalog["tables"].toArray()){const auto table=entry.toObject();auto *node=new QTreeWidgetItem(m_schema,{table["name"].toString()});node->setIcon(0,tableIcon);node->setData(0,Qt::UserRole,sqlName(table["name"].toString()));node->setData(0,Qt::UserRole+1,table["id"]);node->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);}
     const QIcon sheetIcon=UiIcons::icon(QStringLiteral("sheet"));
     for(const auto &entry:catalog["sources"].toArray()) {
         const auto source=entry.toObject();const auto name=source["name"].toString();
-        auto *node=new QTreeWidgetItem(m_schema,{tr("%1 (sheet)").arg(name)});node->setIcon(0,sheetIcon);
-        node->setToolTip(0,tr("Live data from a sheet. Edits in the sheet show up the next time you run a query."));
+        auto *node=new QTreeWidgetItem(m_schema,{source["attention"].isString()?tr("%1 (sheet, needs attention)").arg(name):tr("%1 (sheet)").arg(name)});node->setIcon(0,sheetIcon);
+        node->setToolTip(0,source["attention"].isString()?source["attention"].toString():tr("Live data from a sheet. Edits in the sheet show up the next time you run a query."));
         node->setData(0,Qt::UserRole,sqlName(name));node->setData(0,Qt::UserRole+1,source["id"]);node->setData(0,SourceRole,name);
         node->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
     }
+    addObjects("views");
+    if(catalog.contains("state")){if(!m_showId.isEmpty())showObject(std::exchange(m_showId,{}));refreshView();}
+    updateDetails();
 }
 
 bool QueryWorkbench::startWithSource(const QString &name){
@@ -456,23 +340,14 @@ bool QueryWorkbench::startWithSource(const QString &name){
     m_status->setText(tr("%1 is ready to query. Run shows its first 100 rows.").arg(name));return true;
 }
 
-void QueryWorkbench::sourceMenu(const QPoint &position){
-    const auto *item=m_schema->itemAt(position);const auto name=item?item->data(0,SourceRole).toString():QString{};if(name.isEmpty())return;
-    const auto id=item->data(0,Qt::UserRole+1);QMenu menu(this);menu.setObjectName("sourceMenu");
-    auto *remove=menu.addAction(tr("Stop querying %1").arg(name));remove->setObjectName("removeSourceAction");
-    remove->setEnabled(!m_locked && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool());
-    connect(remove,&QAction::triggered,this,[this,id]{
-        if(!PythonWorkspace::confirmHistoryClear(this,m_info,tr("Removing this name clears Undo history for this workbook. The sheet data stays. Continue?"),QStringLiteral("sourceHistory")))return;
-        emit submitRequested({{"action","source_delete"},{"source",id.toJsonValue()}});
-    });
-    menu.exec(m_schema->viewport()->mapToGlobal(position));
-}
-
 void QueryWorkbench::setLocked(bool locked){m_locked=locked;buttons();}
-void QueryWorkbench::draftChanged(){++m_editorRevision;m_result={};suspendView();if(!m_job.isEmpty())m_status->setText(tr("SQL or parameter declarations changed. Run explicitly to produce output for this draft."));}
+void QueryWorkbench::draftChanged(){++m_editorRevision;m_result={};suspendView();m_saveAsView->setEnabled(writable() && !m_sql->toPlainText().trimmed().isEmpty());if(!m_job.isEmpty())m_status->setText(tr("SQL or parameter declarations changed. Run explicitly to produce output for this draft."));}
 void QueryWorkbench::buttons(){
     m_run->setEnabled(!m_locked && !m_info.isEmpty() && !m_info.value("repair").toBool() && !m_running && !m_closing);m_cancel->setEnabled(!m_job.isEmpty() && !m_startPending);m_columns->setEnabled(!m_result.isEmpty() && !m_closing);m_copy->setEnabled(!m_page.isEmpty() && !m_closing);m_previous->setEnabled(!m_previousPages.isEmpty() && !m_closing);m_next->setEnabled(m_page.value("next_offset").isDouble() && !m_closing);
-    const bool writable=!m_locked && !m_info.isEmpty() && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();m_save->setEnabled(writable);m_saveAs->setEnabled(writable);m_delete->setEnabled(writable && !m_saved.isEmpty());m_export->setEnabled(!m_locked && !m_result.isEmpty() && !m_closing);if(m_runChange)m_runChange->setEnabled(canRunChange());m_savedName->setText(m_saved.isEmpty()?tr("Unsaved SQL"):m_saved.value("name").toString());
+    const bool writable=!m_locked && !m_info.isEmpty() && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();m_save->setEnabled(writable);m_saveAs->setEnabled(writable);m_delete->setEnabled(writable && !m_saved.isEmpty());m_export->setEnabled(!m_locked && !m_result.isEmpty() && !m_closing);if(m_runChange)m_runChange->setEnabled(canRunChange());const bool view=!m_view.isEmpty();
+    m_savedName->setText(view?tr("View: %1").arg(m_view.value("name").toString()):m_saved.isEmpty()?tr("Unsaved SQL"):m_saved.value("name").toString());
+    for(auto *button:{m_save,m_saveAs,m_delete})button->setVisible(!view);for(auto *button:{m_saveView,m_renameView,m_deleteView}){button->setVisible(view);button->setEnabled(writable);}
+    m_saveAsView->setText(view?tr("Save as new view…"):tr("Save as view…"));m_saveAsView->setEnabled(writable && !m_sql->toPlainText().trimmed().isEmpty());updateDetails();
 }
 void QueryWorkbench::addParameter(const QJsonObject &parameter){
     if(m_parameters->rowCount()>=64)return;const int row=m_parameters->rowCount();m_parameters->insertRow(row);m_parameters->setItem(row,0,new QTableWidgetItem(parameter["name"].toString("parameter"+QString::number(row+1))));auto *type=new QComboBox;type->addItems({"text","integer","number","boolean","date","time","datetime"});type->setCurrentText(parameter["type"].toString("text"));type->setAccessibleName(tr("Parameter %1 type").arg(row+1));m_parameters->setCellWidget(row,1,type);auto *nullable=new QCheckBox;nullable->setChecked(parameter["nullable"].toBool());nullable->setAccessibleName(tr("Parameter %1 allows NULL").arg(row+1));m_parameters->setCellWidget(row,2,nullable);connect(type,&QComboBox::currentTextChanged,this,&QueryWorkbench::draftChanged);connect(nullable,&QCheckBox::toggled,this,&QueryWorkbench::draftChanged);

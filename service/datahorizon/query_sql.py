@@ -58,7 +58,7 @@ def bindings(sql,declarations,values):
 
 
 def authorize(db,registered,sources=(),check=None):
-    """Allow registered tables and, for ``sources``, their views and the internal tables those views read.
+    """Allow registered tables and, for ``sources`` and saved views, their views and the internal tables those of sources read.
 
     SQLite names the innermost view or CTE behind each read. The caller must already have refused a CTE that uses a
     source's name (``live_sources.used_sources``); nothing else can make a query's own read look like a source's.
@@ -67,8 +67,12 @@ def authorize(db,registered,sources=(),check=None):
     """
     from .live_sources import INTERNAL
     known={t['name'].lower():t for t in registered};dependencies={};denied=[]
-    views={item['name'].lower():item['id'] for item in sources}
-    known.update((item['name'].lower(),dict(id=item['id'],columns=[dict(id=c['id'],name=c['name']) for c in item['columns'] if c['included']]+[dict(id=name,name=name) for name in ('_row','_errors')])) for item in sources)
+    # Only the view of a source reads internal tables. A saved view reads tables, sources and other saved views.
+    views={item['name'].lower():item['id'] for item in sources if 'target' in item}
+    def columns(item):
+        if 'target' not in item:return [dict(id=c['name'].lower(),name=c['name']) for c in item['columns']]
+        return [dict(id=c['id'],name=c['name']) for c in item['columns'] if c['included']]+[dict(id=name,name=name) for name in ('_row','_errors')]
+    known.update((item['name'].lower(),dict(id=item['id'],columns=columns(item))) for item in sources)
     def allow(action,one,two,database,trigger):
         if check is not None:
             try:check()
@@ -88,6 +92,8 @@ def authorize(db,registered,sources=(),check=None):
 
 
 def configure(db):
+    # The limit on the length of SQL also applies while SQLite loads the schema, and a saved view can be longer.
+    db.execute('SELECT 1 FROM sqlite_schema LIMIT 1').fetchone()
     db.execute('PRAGMA query_only=ON');db.execute('PRAGMA temp_store=FILE');db.execute('PRAGMA cache_size=-8192')
     # Native tables have up to 256 user columns plus reserved identity. The
     # result-width cap is checked separately after preparation.

@@ -57,6 +57,34 @@ class OperationJobTests(unittest.TestCase):
         self.assertEqual(self.book.operation(receipt['operation_id']),receipt)
         self.assertLessEqual(len(second['batches'][0]['operation_id']),100);self.assertTrue(self.jobs.release(identifier)['released'])
 
+    def test_a_batch_that_views_cannot_follow_waits_for_an_answer(self):
+        def operate(**request):return self.book.mutate(dict(operation_id=uuid.uuid4().hex,expected_state=self.book.state(),**request))
+        operate(action='edit',cells=[dict(row=r+1,col=c+1,source=text) for r,line in enumerate([['Code','Region','Qty'],['c1','West','2']]) for c,text in enumerate(line)])
+        operate(action='source_save',name='Sales',reference='Sheet1!A1:C2')
+        operate(action='view_save',name='V',sql='SELECT Region, Qty FROM Sales')
+        job=self.create(mode='batches',batch_size=2);identifier=job['job_id']
+        # The second and the third batch each take a column away that the view shows.
+        self.jobs.append(identifier,[dict(row=20,col=1,source='x'),dict(row=21,col=1,source='y'),dict(row=1,col=2,source=''),dict(row=22,col=1,source='z'),dict(row=1,col=3,source=''),dict(row=23,col=1,source='w')])
+        job=self.jobs.seal(identifier);job=self.terminal(self.start(job));self.settled(identifier)
+        def resume(**answer):return self.jobs.start(identifier,dict(plan_digest=job['plan_digest'],expected_state=self.book.state(),**answer),True)
+        def answer(job,**fix):return dict(view_review=dict(digest=job['error']['review']['digest'],fixes=[dict(view='V',**fix)]))
+        self.assertEqual((job['status'],job['next'],job['error']['code']),('failed',2,'VIEW_REVIEW_REQUIRED'))
+        self.assertEqual(job['error']['review']['views'][0]['problem'],'Shows Region')
+        self.assertNotIn('review',job['batches'][-1]['receipt'])
+        for request in (dict(answer(job,action='remove_column'),resume=False),dict(view_review=dict(digest=['x'],fixes=[])),dict(view_review=5)):
+            with self.assertRaises(EngineError) as error:
+                if request.pop('resume',True):resume(**request)
+                else:self.jobs.start(identifier,dict(plan_digest=job['plan_digest'],expected_state=self.book.state(),**request))
+            self.assertEqual(error.exception.body['code'],'INVALID_ARGUMENT')
+        self.assertEqual(self.jobs.view(identifier)['error']['code'],'VIEW_REVIEW_REQUIRED')  # The question is still there.
+        job=self.terminal(resume(**answer(job,action='delete')));self.settled(identifier)
+        self.assertEqual((job['next'],job['error']['review']['views'][0]['error']['code']),(2,'INVALID_FIX'))
+        job=self.terminal(resume(**answer(job,action='remove_column')));self.settled(identifier)
+        self.assertEqual((job['status'],job['next'],job['error']['review']['views'][0]['problem']),('failed',4,'Shows Qty'))
+        job=self.terminal(resume(**answer(job,action='edit',sql='SELECT Code FROM Sales')));self.settled(identifier)
+        self.assertEqual((job['status'],job['committed_batches']),('completed',3));self.assertNotIn('error',job)
+        self.assertTrue(self.jobs.release(identifier)['released'])
+
     def test_reviewed_execution_identity_cannot_retarget_a_recreated_job(self):
         job=self.stage();identifier=job['job_id'];self.jobs.release(identifier)
         self.jobs.create(dict(job_id=identifier,expected_state=self.book.state()));self.jobs.append(identifier,[dict(row=1,col=1,source='new')]);current=self.jobs.seal(identifier)

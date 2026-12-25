@@ -78,9 +78,11 @@ DataHorizon stores formula results in the file after it calculates them. Until t
 | `whose result is not stored in the file` | The source has a formula such as `NOW()` that changes all the time. Leave that column out, or query in DataHorizon. |
 | `needs formula results that are not stored in the file` | The workbook has more than 140,000 formulas, and DataHorizon stores no more results than that. Use fewer formulas, or query in DataHorizon. |
 | `that DataHorizon could not calculate` | Open the workbook in DataHorizon and check the formula. |
-| `needs attention` | The range, name, sheet table, or row with the column names behind the source is gone. |
+| `needs attention` | The range, name, sheet table, or row with the column names behind the source is gone, or a view uses a column that is gone. |
 
 Only the first message goes away by waiting.
+
+A [saved view](../relational/sql-queries-and-views.html#saved-views) is read in the same way and fails with the same messages when one of its sources does. If a view reads only structured tables, the program doesn't need JSON support.
 
 SQLite puts `bad JSON path` before the message. Ignore that part: the view uses a JSON function to raise the error.
 

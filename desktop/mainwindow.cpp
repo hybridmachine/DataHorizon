@@ -93,6 +93,7 @@
 #include "queryworkbench.h"
 #include "pythonworkspace.h"
 #include "namemanager.h"
+#include "viewdialogs.h"
 #include "uiicons.h"
 #include "uitheme.h"
 #include "inlinebanner.h"
@@ -514,7 +515,7 @@ void MainWindow::showNameManager() {
             if(m_relationalActive){issue(tr("Return to sheets before going to a name."));return;}
             if(m_model->projected()){issue("Clear the list view before navigating by source address.");return;}
             goToName(found);});
-        m_nameManager->setNames(m_names);updateNameControls();
+        m_nameManager->setNames(m_names);publishViewUse();updateNameControls();
     }
     m_nameManager->show();m_nameManager->raise();m_nameManager->activateWindow();
 }
@@ -550,6 +551,7 @@ void MainWindow::clearNames() {
 
 void MainWindow::publishNames() {
     if(m_nameManager)m_nameManager->setNames(m_names);
+    publishViewUse();
     m_workspace->setNames(m_names);
     updateNameControls();updateAddress();
     emit namesChanged();
@@ -745,7 +747,8 @@ void MainWindow::deleteName(QWidget *parent,const QString &id) {
 // Name changes clear Undo history: they share the workspace's session-wide
 // "Don't ask again" choice, then go through submit() against the reviewed state.
 void MainWindow::submitName(QWidget *parent,const QJsonObject &target,QJsonObject operation,const QString &success,const QString &failure) {
-    if(!PythonWorkspace::confirmHistoryClear(parent,m_info,tr("Changing a name clears Undo history for this workbook. Continue?"),QStringLiteral("nameHistory")))return;
+    // A change of a name that a source reads can be undone.
+    if(sourceOn("name",operation.value("name_id").toString()).isEmpty() && !PythonWorkspace::confirmHistoryClear(parent,m_info,tr("Changing a name clears Undo history for this workbook. Continue?"),QStringLiteral("nameHistory")))return;
     QString problem;
     if(!nameWritable(&problem) || !matchesTarget(target)){nameMessage(tr("The workbook changed before the name change started. Review the names and try again."));return;}
     for(auto field=target.begin();field!=target.end();++field)operation[field.key()]=field.value();
@@ -920,6 +923,8 @@ void MainWindow::buildUi() {
     connect(tables,&QAction::triggered,this,[this]{showRelational(true);});
     auto *querySelected=dataMenu->addAction(tr("Query selection with SQL…"));querySelected->setObjectName("querySelectionAction");querySelected->setIcon(UiIcons::icon(QStringLiteral("sql")));
     connect(querySelected,&QAction::triggered,this,&MainWindow::querySelection);
+    auto *sourceRange=dataMenu->addAction(tr("Change range of SQL source…"));sourceRange->setObjectName("sourceRangeAction");sourceRange->setIcon(UiIcons::icon(QStringLiteral("sql")));
+    connect(sourceRange,&QAction::triggered,this,[this]{chooseSourceRange();});
     auto *promote=dataMenu->addAction(tr("Create table from selection…"));promote->setObjectName("tableFromSelectionAction");promote->setIcon(UiIcons::icon(QStringLiteral("table")));
     connect(promote,&QAction::triggered,this,&MainWindow::createTableFromSelection);
     auto *nameManager=dataMenu->addAction(tr("Name manager…"));nameManager->setObjectName("nameManagerAction");nameManager->setIcon(UiIcons::icon(QStringLiteral("names")));
@@ -1125,7 +1130,7 @@ void MainWindow::buildUi() {
     add(sheetMenu, tr("Rename sheet…"), {}, [this] {
         if (m_busy) return;
         auto command=targetContext({{"action","sheet_rename"}});
-        bool ok; auto name = QInputDialog::getText(this, tr("Rename sheet"), tr("New name (updates formula references and clears Undo history)"), QLineEdit::Normal, m_tabs->tabText(m_tabs->currentIndex()), &ok);
+        bool ok; auto name = QInputDialog::getText(this, tr("Rename sheet"), undoCoversSheet()?tr("New name (updates formula references)"):tr("New name (updates formula references and clears Undo history)"), QLineEdit::Normal, m_tabs->tabText(m_tabs->currentIndex()), &ok);
         if (ok) { command["name"]=name; submit(command); }
     })->setObjectName("renameSheetAction");
     add(sheetMenu, tr("Duplicate sheet…"), {}, [this] {
@@ -1158,7 +1163,7 @@ void MainWindow::buildUi() {
     add(sheetMenu, tr("Delete sheet…"), {}, [this] {
         if (m_busy || m_info.isEmpty()) return;
         const auto command=targetContext({{"action","sheet_delete"}});
-        if (QMessageBox::question(this, tr("Delete sheet"), tr("Delete this sheet and its cells? References to this sheet become #REF! and affected formulas are reported in Issues. This action clears Undo history."),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) == QMessageBox::Yes)
+        if (QMessageBox::question(this, tr("Delete sheet"), tr("Delete this sheet and its cells? References to this sheet become #REF! and affected formulas are reported in Issues.")+QLatin1Char(' ')+undoNote(),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel) == QMessageBox::Yes)
             submit(command);
     })->setObjectName("deleteSheetAction");
     sheetMenu->addSeparator();
@@ -1710,6 +1715,7 @@ void MainWindow::buildUi() {
     windowLayout->setContentsMargins(0, 0, 0, 0);
     windowLayout->setSpacing(0);
     windowLayout->addWidget(m_commandBand);
+    setupViewBanners(windowHost, windowLayout);
     windowLayout->addWidget(m_objectStack, 1);
     setCentralWidget(windowHost);
     connect(m_relational,&RelationalWorkbench::submitRequested,this,[this](QJsonObject request){submit(request);if(m_pendingId.isEmpty())m_relational->admissionRejected();});
@@ -1719,6 +1725,7 @@ void MainWindow::buildUi() {
     connect(m_relational,&RelationalWorkbench::cancelOperationRequested,this,[this]{cancelPendingOperation(m_pendingId);});
     connect(m_relational,&RelationalWorkbench::issue,this,&MainWindow::issue);
     connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy || m_client->url().isEmpty());});
+    connect(m_relational->queries(),&QueryWorkbench::sourceRangeRequested,this,[this](const QString &id){chooseSourceRange(id);});
     connect(m_relational,&RelationalWorkbench::sheetsRequested,this,[this]{showRelational(false);});
     m_workspace=new PythonWorkspace(m_client,this);
     connect(m_workspace,&PythonWorkspace::submitRequested,this,&MainWindow::submit);
@@ -1998,6 +2005,7 @@ void MainWindow::buildUi() {
             qw->loadSavedQuery(queryId);
         }
     });
+    connect(m_navigator, &WorkbookNavigator::viewActivated, this, &MainWindow::openView);
     connect(m_navigator, &WorkbookNavigator::pythonModuleActivated, this, [this](const QString &moduleName) {
         showPythonWorkspace();
         if (m_workspace && !moduleName.isEmpty()) {
@@ -2340,6 +2348,7 @@ void MainWindow::buildUi() {
         m_geometryWorkbook.clear();m_geometrySheet.clear();
         m_sheetGeometry.clear();applySheetSpans();
         if(m_mergeDiscardReview)m_mergeDiscardReview->reject();
+        if(m_viewReviewOpen)m_viewReview->reject();
     });
     m_toolbar->hide();
     restoreModernUiState();
@@ -2749,6 +2758,8 @@ void MainWindow::updateNavigatorSnapshot() {
     snap.activeSheetId = m_model->sheet();
     snap.tables = m_chartTables;
     snap.queries = m_chartQueries;
+    snap.views = m_sqlCatalog.value("views").toArray();
+    snap.usedBy = m_sqlCatalog.value("used_by").toObject();
 
     const bool approved = m_codeCatalog.value("approved").toBool();
     const QJsonArray bindings = m_codeCatalog.value("bindings").toArray();
@@ -2822,6 +2833,7 @@ void MainWindow::showCommandPalette() {
     static const QSet<QString> kReadOnlyBlockedOtherActions{
         QStringLiteral("tableFromSelectionAction"),
         QStringLiteral("querySelectionAction"),
+        QStringLiteral("sourceRangeAction"),
         QStringLiteral("savePortableViewAction"),
         QStringLiteral("enterLocalizedAction"),
         QStringLiteral("declareRecordsAction"),
@@ -2962,6 +2974,17 @@ void MainWindow::showCommandPalette() {
             };
             entries.append(entry);
         }
+    }
+    if (!noBookOrBusy) for (const auto &value : m_sqlCatalog.value("views").toArray()) {
+        const auto view = value.toObject();
+        const QString id = view.value("id").toString();
+        CommandPaletteDialog::Entry entry;
+        entry.id = QStringLiteral("view:") + id;
+        entry.label = tr("Open view: %1").arg(view.value("name").toString());
+        entry.category = tr("Tables & SQL");
+        entry.icon = UiIcons::icon(QStringLiteral("eye"));
+        entry.callback = [this, id] { openView(id); };
+        entries.append(entry);
     }
     m_commandPalette->setEntries(entries);
     m_commandPalette->openPalette();
@@ -5083,6 +5106,7 @@ void MainWindow::startService() {
             emit serviceStartupFailed(QString("Local service exited before startup (code %1). ").arg(code) + runtimeHint);
         if(m_largeStructureReview)m_largeStructureReview->reject();
         if(m_mergeDiscardReview)m_mergeDiscardReview->reject();
+        if(m_viewReviewOpen)m_viewReview->reject();
         if(m_presentationCommitTimer)m_presentationCommitTimer->stop();
         m_presentationDirty=false;m_headerResizeDirty=false;m_presentationFetchPending=false;
         m_cancelStructure->hide();
@@ -5160,7 +5184,8 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         setBusy(true,tr("Releasing the previous workbook mode…"));
         m_client->requestInSession(base()+"/close",{},[this,path,create,readonly,repair](QJsonObject,QString error){
             if(!error.isEmpty()){setBusy(m_client->url().isEmpty());issue(error);return;}
-            m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_workbookTableNames.clear();
+            m_info={};m_codeCatalog={};m_chartTables={};m_chartQueries={};m_sqlCatalog={};m_workbookTableNames.clear();
+            m_viewBanner->clearBanner();m_attentionBanner->clearBanner();
             m_chartSourcesWorkbook.clear();m_chartSourcesLoadedState.clear();m_chartSourcesPendingState.clear();
             if(m_ruleBanner)m_ruleBanner->clearBanner();
             if(m_refreshBanner)m_refreshBanner->clearBanner();
@@ -5207,6 +5232,10 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
         m_chartSourcesPendingState.clear();
         if (m_ruleBanner) m_ruleBanner->clearBanner();
         if (m_refreshBanner) m_refreshBanner->clearBanner();
+        m_sqlCatalog={};m_attentionSeen.clear();m_viewToOpen.clear();
+        m_viewBanner->clearBanner();m_attentionBanner->clearBanner();
+        // The same workbook gets another handle after a restart of the service.
+        if(info.value("workbook_id")==m_info.value("workbook_id"))showKeptFixes();else m_keptFixes={};
     }
     if(m_info.value("id")!=info.value("id") && m_relationalActive)showRelational(false);
     m_info = info;
@@ -5257,6 +5286,7 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     readChartSources();
     updateNavigatorSnapshot();
     updateStatusPillTone();
+    updateViewAttention();
     if(info["repair"].toBool() && !m_relationalActive)showRelational(true);
     if (m_restoreDraft) restoreRecoveredDraft();
     if(!m_relationalAfterWrite.isEmpty()) {
@@ -5268,13 +5298,14 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
             if(auto *query=m_relational->findChild<QueryWorkbench *>())query->startWithSource(source);
         }
     }
+    if(const auto view=std::exchange(m_viewToOpen,{});!view.isEmpty())openView(view);
     startCalculationStatusPolling(info.value("calculation_status").toObject(), false);
     if (!m_listSpec.isEmpty()) applyList(); else { applyEnterNavigation(); emit workbookReady(); }
     if (m_saveMode) QTimer::singleShot(0,this,[this]{save(m_saveMode==2);});
 }
 
 void MainWindow::refresh(const QString &selectSheet) {
-    if (m_info.isEmpty() || m_unknown || m_refreshing || m_largeStructureReview || m_mergeDiscardReview || m_largeStructurePending) return;
+    if (m_info.isEmpty() || m_unknown || m_refreshing || m_largeStructureReview || m_mergeDiscardReview || m_viewReviewOpen || m_largeStructurePending) return;
     captureGridDraft(false);
     if (!resolveDraft()) return;
     m_refreshing = true; setBusy(true, "Refreshing stored inputs…");
@@ -5291,7 +5322,7 @@ QString MainWindow::submit(QJsonObject operation) {
     m_deferredStyleAction = {};
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return {};
     const auto action=operation["action"].toString();
-    if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action.startsWith("source_") || action=="sql_execute" || action=="undo" || action=="redo")) {
+    if(m_relationalActive && !action.startsWith("module_") && action!="binding_save" && action!="binding_delete" && !action.startsWith("name_") && action!="macro_run" && !(action.startsWith("table_") || action.startsWith("index_") || action.startsWith("relationship_") || action.startsWith("query_") || action.startsWith("source_") || action.startsWith("view_") || action=="sql_execute" || action=="undo" || action=="redo")) {
         issue(tr("Return to sheets before applying a sheet operation."));return {};
     }
     if (action == "undo" || action == "redo") {
@@ -5327,15 +5358,17 @@ void MainWindow::sendOperation(const QJsonObject &operation) {
     const auto action=operation["action"].toString();
     // A whole-workbook import can take minutes; its answer is awaited longer.
     // A lost answer is still reconciled through the operation ID below.
-    // The first source of a large workbook copies all of its cells.
-    const int timeout=action=="workbook_import"?330000:action=="source_save"?150000:15000;
+    // The first source or view of a large workbook copies all of its cells.
+    const int timeout=action=="workbook_import"?330000:action=="source_save" || action=="view_save"?150000:15000;
+    m_operation=operation;
     m_client->request(base()+"/operations", operation, [this,operation,operationId,action](QJsonObject result, QString error) {
         if (m_pendingId!=operationId) return;
-        static const QSet<QString> structuralActions{
-            "rows_insert","rows_delete","columns_insert","columns_delete","sheet_duplicate","sheet_delete"};
         const auto committed=RestClient::validReceipt(result,operationId,true);
         const auto refused=!error.isEmpty() && !committed && RestClient::validReceipt(result,operationId);
-        if (refused && !m_unknown && structuralActions.contains(action) && !operation["confirm_large_structure"].toBool()
+        // Any edit can need fixes for the views that read what it changes, and any edit of a source or view can be too
+        // large for Undo. Both leave no receipt: the answer is the same operation with the same ID.
+        if (refused && !m_unknown && reviewViews(operation,result)) return;
+        if (refused && !m_unknown && !operation["confirm_large_structure"].toBool()
             && result["outcome"]=="rejected" && result["code"]=="LARGE_STRUCTURE_CONFIRMATION_REQUIRED"
             && result["expected_state"]==operation["expected_state"] && result["clears_history"].toBool()) {
             reviewLargeStructure(operation);
@@ -5361,38 +5394,40 @@ void MainWindow::sendOperation(const QJsonObject &operation) {
 void MainWindow::reviewLargeStructure(QJsonObject operation) {
     const auto action=operation["action"].toString();
     const auto sheet=m_tabs->tabText(m_tabs->currentIndex());
+    // Whole rows, columns and sheets can also be too large to change at once. Those run in the background.
+    const bool background=runsInBackground(action);
     QString edit;
     if(action=="sheet_duplicate")edit=tr("Duplicate “%1” as “%2”.").arg(sheet,operation["name"].toString());
     else if(action=="sheet_delete")edit=tr("Delete the sheet “%1”.").arg(sheet);
-    else {
+    else if(background) {
         const bool columns=action.startsWith("columns_");
         const auto verb=action.endsWith("_insert")?tr("Insert"):tr("Delete");
         const int count=operation["count"].toInt(1);
         const auto dimension=columns?(count==1?tr("column"):tr("columns")):(count==1?tr("row"):tr("rows"));
         edit=tr("%1 %2 %3 starting at %4 on “%5”.").arg(verb).arg(count).arg(dimension).arg(operation["start"].toInt()).arg(sheet);
     }
-    auto *review=new QMessageBox(QMessageBox::Warning,tr("Run large structural edit?"),
-        tr("%1\n\nThis edit exceeds the size limit for immediate editing. If it succeeds, the workbook’s Undo and Redo history will be cleared and the edit cannot be undone. You can request cancellation while it runs.").arg(edit),
+    auto *review=new QMessageBox(QMessageBox::Warning,background?tr("Run large structural edit?"):tr("Save without Undo?"),
+        background?tr("%1\n\nThis edit exceeds the size limit for immediate editing. If it succeeds, the workbook’s Undo and Redo history will be cleared and the edit cannot be undone. You can request cancellation while it runs.").arg(edit)
+            :tr("%1 is too large for the Undo history. If you save it, Undo and Redo are cleared and you cannot undo this change.").arg(ViewText::editPhrase(operation)),
         QMessageBox::Cancel,this);
     m_largeStructureReview=review;
     review->setObjectName("largeStructureReview");
     review->setOption(QMessageBox::Option::DontUseNativeDialog);
     review->setAttribute(Qt::WA_DeleteOnClose);
     review->setTextFormat(Qt::PlainText);
-    auto *run=review->addButton(tr("Run in Background"),QMessageBox::AcceptRole);
+    auto *run=review->addButton(background?tr("Run in Background"):tr("Save without Undo"),QMessageBox::AcceptRole);
     run->setObjectName("confirmLargeStructure");
     review->setDefaultButton(QMessageBox::Cancel);
-    connect(review,&QMessageBox::finished,this,[this,review,run,operation]() mutable {
+    connect(review,&QMessageBox::finished,this,[this,review,run,operation,background]() mutable {
         m_largeStructureReview=nullptr;
         if (operation["operation_id"].toString()!=m_pendingId) return;
         if (review->clickedButton()!=run) {
-            const auto message=tr("Large structural edit declined.");
-            finishOperation(operation["action"].toString(),{{"operation_id",m_pendingId},
-                {"outcome","rejected"},{"code","CANCELLED"},{"message",message}},message);
+            if(background)finishDeclined(tr("Large structural edit declined."));
+            else finishDeclined(tr("Cancelled. Nothing changed."),true);
             return;
         }
-        m_largeStructurePending=true;
-        m_status->setText(tr("Starting large structural edit…"));
+        m_largeStructurePending=background;
+        m_status->setText(background?tr("Starting large structural edit…"):tr("Saving the change…"));
         operation["confirm_large_structure"]=true;
         sendOperation(operation);
     });
@@ -5715,6 +5750,7 @@ void MainWindow::pollLargeStructure(const QString &operationId, int attempts) {
             const auto failure=result["error"].toObject();
             if (result["status"]=="failed" && RestClient::validReceipt(failure,operationId)
                 && failure["outcome"]!="committed") {
+                if(reviewViews(m_operation,failure))return;
                 finishOperation({},failure,failure["message"].toString());
                 return;
             }
@@ -5731,6 +5767,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
     const auto operationId=m_pendingId;
     const bool largeStructure=std::exchange(m_largeStructurePending,false);
     m_cancelStructure->hide();
+    closeViewReview();
     const bool invalidAcknowledgement = error.isEmpty() && !RestClient::validReceipt(result, operationId, true);
     if (invalidAcknowledgement) error = "Invalid mutation acknowledgement; reconcile its operation ID";
     if (!error.isEmpty()) {
@@ -5759,13 +5796,17 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
                         {QStringLiteral("dismiss"), tr("Dismiss"), QStringLiteral("dismissRuleBannerButton")},
                     });
             }
-            setBusy(stopped, stopped ? "Service stopped • Edit rejected • Restart local service" : !rule.isEmpty() ? rule : outcome == "rolled_back" ? "Rolled back • No cells changed" : "Rejected • No cells changed");
-            issue(rule.isEmpty()?error:rule);
+            const bool declined=result["declined"].toBool();
+            setBusy(stopped, stopped ? "Service stopped • Edit rejected • Restart local service" : declined ? error : !rule.isEmpty() ? rule : outcome == "rolled_back" ? "Rolled back • No cells changed" : "Rejected • No cells changed");
+            // Cancelling a prompt is an answer. It needs no entry in Issues.
+            if (!declined) issue(rule.isEmpty()?error:rule);
+            const bool outdated=keepViewFixes(result);
             validationReceipt(result);
             if (m_auditActive) m_auditTimer->start();
             if (largeStructure && result["code"]=="STALE_STATE")
                 issue(tr("The workbook changed after review. Run the structural command again to review the current workbook."));
-            if (result["code"] == "STALE_STATE" || restoreDraft) refresh();
+            // Without a service, the restart reads the workbook and restores the draft.
+            if (result["code"]!="SERVICE_STOPPED" && (result["code"] == "STALE_STATE" || outdated || restoreDraft)) refresh();
         } else {
             m_unknown = true; stopCalculationStatusPolling(false); setBusy(true, "Outcome unknown • Reconcile before editing");
             preserveUnknownOperation();
@@ -5783,8 +5824,10 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
         m_relational->selectTable(result["table"].toObject()["id"].toString());m_relationalAfterWrite=m_info["id"].toString();
         if(action=="table_promote")m_tablePromotionDraft={};
     }
-    if(action=="source_save"){m_relationalAfterWrite=m_info["id"].toString();m_sourceAfterWrite=result["name"].toString();}
+    // A new source is ready to query. A changed one leaves the user where they are.
+    if(action=="source_save" && !m_operation.contains("source")){m_relationalAfterWrite=m_info["id"].toString();m_sourceAfterWrite=result["name"].toString();}
     reportReferenceWarnings(result);
+    showViewNotice(result);
     validationReceipt(result);
     QString returnSheet;
     if (m_enterNavigation["ready"].toBool() && m_enterNavigation["workbook"] == m_info["id"]
@@ -5877,18 +5920,22 @@ void MainWindow::readChartSources() {
             && m_info.value("id").toString() == workbook
             && m_info.value("state") == state;
     };
-    m_client->request(base() + "/tables", {{"expected_state", state}},
+    m_client->readFor(this, base() + "/tables", {{"expected_state", state}}, current,
         [this, current, sheets, state, stateKey, give](QJsonObject result, QString error) {
             if (m_chartSourcesPendingState == stateKey) {
                 m_chartSourcesPendingState.clear();
             }
             if (!current() || !error.isEmpty() || result.value("state") != state) {
+                if (current() && result["code"].isString() && result["code"]!="STALE_STATE")
+                    issue(tr("The list of tables, sources and views could not be read. It is read again when the workbook changes or is refreshed. %1").arg(error));
                 return;
             }
             m_chartSourcesLoadedState = stateKey;
             // A saved query's columns are read only when the panel asks for them.
             m_chartTables = result.value("tables").toArray();
             m_chartQueries = result.value("queries").toArray();
+            m_sqlCatalog = result;
+            publishViewUse();
             give(sheets);
             updateNavigatorSnapshot();
         });
@@ -6000,7 +6047,10 @@ void MainWindow::reconcile() {
         }
         clearRecoveryRecord(); m_pendingId.clear(); m_unknown = false;
         issue(result["outcome"]=="committed" ? "Reconciled committed operation without repeating Python handlers." : "Reconciled rollback without repeating Python handlers: "+result["message"].toString());
+        closeViewReview();
+        if (result["outcome"]!="committed") { m_keptFixes=std::exchange(m_chosenFixes,{}); showKeptFixes(); }
         reportReferenceWarnings(result);
+        if (result["outcome"]=="committed") showViewNotice(result);
         validationReceipt(result);
         emit operationReceipt(result);
         refresh();
@@ -6057,7 +6107,7 @@ void MainWindow::restartService() {
 }
 
 void MainWindow::setBusy(bool busy, const QString &message) {
-    busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_mergeDiscardReview || m_largeStructurePending;
+    busy=busy || !m_activeOperationJob.isEmpty() || m_largeStructureReview || m_mergeDiscardReview || m_viewReviewOpen || m_largeStructurePending;
     if(busy){finishReferencePick(false);hideFunctionHelper(true);clearFormulaPointSession(false);cancelExternalReferencePick();cancelFormatPainter();cancelChartPick();}
     m_busy = busy || m_releasing || m_largeClosing;
     if(m_busy){clearFindResults();++m_navigationGeneration;m_navigationExtending=false;}
@@ -6523,8 +6573,8 @@ void MainWindow::changeStructure(bool columns, bool remove) {
     captureGridDraft(false);
     if (!resolveDraft()) return;
     if (QMessageBox::question(this,remove?tr("Delete rows or columns"):tr("Insert rows or columns"),
-        tr("%1 %2 %3 starting at %4? This changes whole rows or columns, updates formula references across the workbook, and clears Undo history. Deleted references become #REF!. Required handlers and unsupported formulas can reject the entire operation.")
-            .arg(remove?tr("Delete"):tr("Insert")).arg(count).arg(columns?tr("columns"):tr("rows")).arg(start),
+        tr("%1 %2 %3 starting at %4? This changes whole rows or columns and updates formula references across the workbook. %5 Deleted references become #REF!. Required handlers and unsupported formulas can reject the entire operation.")
+            .arg(remove?tr("Delete"):tr("Insert")).arg(count).arg(columns?tr("columns"):tr("rows")).arg(start).arg(undoNote()),
         QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return;
     submit(command);
 }
@@ -6910,30 +6960,42 @@ void MainWindow::operationJobs() {
     QLineEdit identifier(m_activeOperationJob.isEmpty()?QUuid::createUuid().toString(QUuid::WithoutBraces):m_activeOperationJob,&dialog),source(&dialog);identifier.setObjectName("operationJobId");source.setObjectName("operationJobSource");identifier.setMaxLength(64);
     QSpinBox rows(&dialog);rows.setObjectName("operationJobRows");rows.setRange(1,100000);rows.setValue(10000);layout.addRow(tr("Preparation"),&mode);layout.addRow(tr("Job ID (keep for recovery)"),&identifier);layout.addRow(tr("CSV path or find Text"),&source);layout.addRow(tr("Read rows from A1 (one column)"),&rows);
     QPlainTextEdit result(&dialog);result.setObjectName("operationJobReport");result.setReadOnly(true);result.setAccessibleName(tr("Job plan, progress and durable receipts"));layout.addRow(&result);
+    QLabel question(&dialog);question.setObjectName("operationJobQuestion");question.setTextFormat(Qt::PlainText);question.setWordWrap(true);question.hide();layout.addRow(&question);
     QWidget controls(&dialog);QHBoxLayout buttons(&controls);QPushButton prepare(tr("Prepare"),&controls),inspect(tr("Inspect / retry status"),&controls),start(tr("Execute / resume…"),&controls),cancel(tr("Cancel job"),&controls),release(tr("Release journal"),&controls),next(tr("Next page"),&controls),close(tr("Close review"),&controls);prepare.setObjectName("prepareOperationJob");inspect.setObjectName("inspectOperationJob");start.setObjectName("startOperationJob");cancel.setObjectName("cancelOperationJob");close.setObjectName("closeOperationJob");for(auto *button:{&prepare,&inspect,&start,&cancel,&release,&next,&close})buttons.addWidget(button);layout.addRow(&controls);
     QJsonObject plan;QTimer timer(&dialog);timer.setInterval(150);QPointer<QDialog> guard(&dialog);bool requesting=false;int offset=0;
+    // A batch can ask like every other edit. The answers go with the resumed job, and only to that batch.
+    QJsonObject answers;int answered=-1;QPointer<ViewReviewDialog> prompt;std::function<void()> ask;
+    const auto asks=[&]{const auto code=plan["error"].toObject()["code"].toString();return plan["status"]=="failed" && (code=="VIEW_REVIEW_REQUIRED" || code=="LARGE_STRUCTURE_CONFIRMATION_REQUIRED");};
     auto show=[&,guard](QJsonObject value,QString error){
         if(!guard || session!=m_client->generation() || m_info["id"].toString()!=workbook)return;requesting=false;
-        if(!error.isEmpty()){result.setPlainText(tr("Status unavailable. Keep job ID %1 and inspect again. A lost reply does not prove rollback.\n%2").arg(identifier.text(),error));timer.stop();start.setEnabled(false);return;}
+        if(!error.isEmpty()){if(prompt)prompt->reject();result.setPlainText(tr("Status unavailable. Keep job ID %1 and inspect again. A lost reply does not prove rollback.\n%2").arg(identifier.text(),error));timer.stop();start.setEnabled(false);return;}
         plan=value;if(m_activeOperationJob==identifier.text())m_activeJobStatus=value;
         result.setPlainText(QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Indented)));const auto status=value["status"].toString();const bool active=status=="running" || status=="staging";
         identifier.setEnabled(!active && m_activeOperationJob.isEmpty());next.setEnabled(value["has_more"].toBool());
         prepare.setEnabled(!active && m_activeOperationJob.isEmpty());start.setEnabled(!active && !value["plan_digest"].toString().isEmpty() && status!="completed");
         if(active)timer.start();else timer.stop();
-        if(!active && status!="unknown" && status!="interrupted" && m_activeOperationJob==identifier.text()){m_activeOperationJob.clear();refresh();}
+        const int saved=value["committed_batches"].toInt();
+        question.setVisible(asks());start.setText(asks()?tr("Answer and resume…"):tr("Execute / resume…"));
+        question.setText((value["error"].toObject()["code"]=="VIEW_REVIEW_REQUIRED"?tr("The job stopped at a batch that saved views cannot follow."):tr("The job stopped at a batch that is too large for the Undo history."))
+            +' '+(!saved?tr("Nothing is saved yet."):saved==1?tr("1 earlier batch is saved and stays."):tr("%1 earlier batches are saved and stay.").arg(saved))+' '+tr("Choose “Answer and resume…” to go on."));
+        if(!active && status!="unknown" && status!="interrupted" && m_activeOperationJob==identifier.text()) {
+            m_activeOperationJob.clear();refresh();
+            if(asks())QTimer::singleShot(0,&dialog,[&]{if(asks())ask();});else if(prompt)prompt->reject();
+        }
     };
-    auto inspectJob=[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/status",{{"offset",offset}},show);};
+    auto inspectJob=[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->requestFor(&dialog,resource+"/"+identifier.text()+"/status",{{"offset",offset}},show);};
     connect(&timer,&QTimer::timeout,&dialog,inspectJob);connect(&inspect,&QPushButton::clicked,&dialog,inspectJob);
-    connect(&prepare,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;auto request=QJsonObject{{"job_id",identifier.text()},{"expected_state",m_info["state"]},{"sheet",m_model->sheet()}};if(mode.currentData()=="csv"){if(m_info["readonly"].toBool())return;request["action"]="edit";request["mode"]="batches";request["source_path"]=source.text();}else{request["action"]=mode.currentData().toString();request["r2"]=rows.value();request["c2"]=1;if(mode.currentData()=="find")request["needle"]=source.text();else request["sort"]=QJsonArray{QJsonObject{{"col",1}}};}requesting=true;m_client->request(resource,request,show);});
-    connect(&start,&QPushButton::clicked,&dialog,[&,guard,show]{
+    connect(&prepare,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;auto request=QJsonObject{{"job_id",identifier.text()},{"expected_state",m_info["state"]},{"sheet",m_model->sheet()}};if(mode.currentData()=="csv"){if(m_info["readonly"].toBool())return;request["action"]="edit";request["mode"]="batches";request["source_path"]=source.text();}else{request["action"]=mode.currentData().toString();request["r2"]=rows.value();request["c2"]=1;if(mode.currentData()=="find")request["needle"]=source.text();else request["sort"]=QJsonArray{QJsonObject{{"col",1}}};}requesting=true;m_client->requestFor(&dialog,resource,request,show);});
+    const auto execute=[&,guard,show](const QJsonObject &answer){
         if(requesting || plan["plan_digest"].toString().isEmpty() || plan["job_id"].toString()!=identifier.text())return;
         const auto reviewed=plan;const auto job=identifier.text();requesting=true;timer.stop();
-        m_client->request(base(),{},[&,guard,show,reviewed,job](QJsonObject current,QString error){
+        const auto stop=[&]{if(prompt && prompt->isVisible())prompt->reject();};  // It waits for a review that will not come.
+        m_client->requestFor(&dialog,base(),{},[&,guard,show,reviewed,job,answer,stop](QJsonObject current,QString error){
             if(!guard || session!=m_client->generation() || m_info["id"].toString()!=workbook)return;
             requesting=false;
             if(!error.isEmpty()){show({},error);return;}
-            if(current["id"].toString()!=workbook || current["workbook_id"]!=m_info["workbook_id"] || !current["state"].isString() || job!=identifier.text() || plan!=reviewed){issue("Job review context changed; inspect again.");return;}
-            if(current["readonly"].toBool() && reviewed["action"]=="edit"){issue("Open the native file writable before executing an edit job.");return;}
+            if(current["id"].toString()!=workbook || current["workbook_id"]!=m_info["workbook_id"] || !current["state"].isString() || job!=identifier.text() || plan!=reviewed){stop();issue("Job review context changed; inspect again.");return;}
+            if(current["readonly"].toBool() && reviewed["action"]=="edit"){stop();issue("Open the native file writable before executing an edit job.");return;}
             const bool resume=reviewed["status"]!="prepared" || reviewed["expected_state"]!=current["state"];
             const auto localState=m_info["state"];
             QMessageBox review(QMessageBox::Question,resume?tr("Resume against current inputs?"):tr("Execute reviewed job?"),
@@ -6943,22 +7005,51 @@ void MainWindow::operationJobs() {
                 QMessageBox::Yes|QMessageBox::Cancel,&dialog);
             review.setObjectName("operationJobExecutionReview");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setTextFormat(Qt::PlainText);review.setDefaultButton(QMessageBox::Cancel);
             review.setDetailedText(QString::fromUtf8(QJsonDocument(reviewed).toJson(QJsonDocument::Indented)));
-            const auto choice=review.exec();
-            if(choice!=QMessageBox::Yes || !guard || session!=m_client->generation() || m_info["id"].toString()!=workbook || m_info["state"]!=localState || job!=identifier.text() || plan!=reviewed)return;
+            // An answer to the job is the confirmation, unless somebody else edited the workbook since the job asked.
+            const auto choice=answer.isEmpty() || reviewed["expected_state"]!=current["state"]?review.exec():int(QMessageBox::Yes);
+            if(!guard)return;
+            if(choice!=QMessageBox::Yes || session!=m_client->generation() || m_info["id"].toString()!=workbook || m_info["state"]!=localState || job!=identifier.text() || plan!=reviewed){stop();return;}
             QJsonObject request{{"expected_state",current["state"]},{"plan_digest",reviewed["plan_digest"]}};
             if(reviewed.contains("execution_id"))request["execution_id"]=reviewed["execution_id"];
+            for(auto it=answer.begin();it!=answer.end();++it)request[it.key()]=it.value();
             m_activeOperationJob=job;m_activeJobStatus=reviewed;setBusy(true,tr("Job running • keep ID %1").arg(job));requesting=true;
-            m_client->request(resource+"/"+job+(resume?"/resume":"/start"),request,show);
+            m_client->requestFor(&dialog,resource+"/"+job+(resume?"/resume":"/start"),request,show);
         },false);
-    });
-    connect(&cancel,&QPushButton::clicked,&dialog,[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/cancel",{},show);});
+    };
+    connect(&start,&QPushButton::clicked,&dialog,[&]{if(asks())ask();else execute({});});
+    ask=[&]{
+        const auto failure=plan["error"].toObject();const int batch=plan["next"].toInt();
+        if(answered!=batch){answers={};answered=batch;}  // Another batch asks something else.
+        if(failure["code"]!="VIEW_REVIEW_REQUIRED") {
+            if(prompt)prompt->reject();
+            QMessageBox box(QMessageBox::Warning,tr("Save without Undo?"),tr("The next batch of the job is too large for the Undo history. If you save it, Undo and Redo are cleared and you cannot undo this change."),QMessageBox::Cancel,&dialog);
+            box.setObjectName("operationJobWithoutUndo");box.setOption(QMessageBox::Option::DontUseNativeDialog);box.setTextFormat(Qt::PlainText);box.setDefaultButton(QMessageBox::Cancel);
+            auto *save=box.addButton(tr("Save without Undo"),QMessageBox::AcceptRole);save->setObjectName("confirmJobWithoutUndo");box.exec();
+            if(box.clickedButton()==save && guard){answers["confirm_large_structure"]=true;execute(answers);}
+            return;
+        }
+        if(prompt && prompt->isVisible()){prompt->setReview(failure["review"].toObject());return;}
+        prompt=new ViewReviewDialog(m_client,base(),{{"action","operation_job"},{"expected_state",failure["expected_state"]}},m_sqlCatalog,&dialog);
+        prompt->setAttribute(Qt::WA_DeleteOnClose);prompt->setWindowModality(Qt::WindowModal);
+        connect(m_client,&RestClient::configured,prompt,[&]{m_keptFixes=prompt->work();prompt->reject();});  // The service stopped.
+        connect(prompt,&ViewReviewDialog::reviewExpired,&dialog,[&]{
+            // The old review without fixes only asks again.
+            auto again=answers;again["view_review"]=QJsonObject{{"digest",prompt->answer()["digest"]},{"fixes",QJsonArray()}};execute(again);
+        });
+        connect(prompt,&QDialog::accepted,&dialog,[&]{answers["view_review"]=prompt->answer();execute(answers);});
+        prompt->setReview(failure["review"].toObject());
+        if(const auto fixes=answers["view_review"].toObject()["fixes"].toArray();!fixes.isEmpty())prompt->suggest({{"fixes",fixes}});
+        else if(const auto kept=std::exchange(m_keptFixes,{});!kept.isEmpty())prompt->suggest(kept);
+        prompt->open();prompt->activateWindow();
+    };
+    connect(&cancel,&QPushButton::clicked,&dialog,[&,guard,show]{if(!guard || requesting)return;requesting=true;m_client->requestFor(&dialog,resource+"/"+identifier.text()+"/cancel",{},show);});
     connect(&next,&QPushButton::clicked,&dialog,[&]{if(!requesting){offset+=100;inspectJob();}});
-    connect(&release,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;requesting=true;m_client->request(resource+"/"+identifier.text()+"/release",{},show);});
+    connect(&release,&QPushButton::clicked,&dialog,[&,guard,show]{if(requesting || !m_activeOperationJob.isEmpty())return;requesting=true;m_client->requestFor(&dialog,resource+"/"+identifier.text()+"/release",{},show);});
     connect(&identifier,&QLineEdit::textChanged,&dialog,[&]{offset=0;plan={};});
     connect(&close,&QPushButton::clicked,&dialog,&QDialog::accept);
     if(!m_activeOperationJob.isEmpty())QTimer::singleShot(0,&dialog,inspectJob);
     connect(m_client,&RestClient::configured,&dialog,&QDialog::reject);
-    dialog.exec();timer.stop();
+    dialog.exec();timer.stop();delete prompt;
 }
 
 void MainWindow::calculateSelection() {
@@ -9292,6 +9383,7 @@ void MainWindow::insertOrEditTable() {
         m_model->sheetTablesIndex().nextDefaultTableName(usedNames),
         this,
         dispR2 - dispR1 + 1);
+    if (const auto use = existing.isValid() ? viewUse("sheet_table", existing.id) : QString(); !use.isEmpty()) dlg.setUse(use);
     if (dlg.exec() != QDialog::Accepted) return;
     if (!matchesTarget(target)) {
         issue(tr("The workbook changed while editing table options. Try again."));

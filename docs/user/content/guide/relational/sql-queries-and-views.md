@@ -3,7 +3,7 @@ Use **Run / Refresh** to read a structured table or **Run as Change…** to [rev
 Run read-only SQLite `SELECT` queries, including CTEs (`WITH`), joins, aggregates, window functions, and typed named parameters, over the structured tables and [sheet sources](#querying-sheet-data) in a workbook. Each query runs as a cancellable background job on a private snapshot of the workbook, so a long query doesn't block edits and never sees an uncommitted change.
 
 > [!IMPORTANT]
-> **A query reads structured tables and sheet sources.** It can use the [structured tables](@root/guide/relational/structured-tables.html) registered in the workbook (their columns and the `_dh_row_id` record ID) and any sheet range or Excel sheet table that you have given a name in SQL. It can't read other cells or DataHorizon's internal tables. Referring to anything else fails with `SQL_DENIED`.
+> **A query reads structured tables, sheet sources and saved views.** It can use the [structured tables](@root/guide/relational/structured-tables.html) registered in the workbook (their columns and the `_dh_row_id` record ID) and any sheet range or Excel sheet table that you have given a name in SQL. It can't read other cells or DataHorizon's internal tables. Referring to anything else fails with `SQL_DENIED`.
 
 ## Querying Sheet Data
 
@@ -33,14 +33,20 @@ Sources appear in the schema list with **(sheet)** after the name. You can join 
 
 If you delete the range, the defined name or the sheet table behind a source, its queries fail with `SOURCE_BROKEN` and say what is missing. The same happens if you delete the row with the column names or every column that the source includes. DataHorizon doesn't take the first row of data as the new column names, because your totals would then miss that row.
 
-Point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. If the source has a defined name, you can also give that name another range under **Data → Name manager…**. This works after you deleted the row with the column names too: the first row of the new range then holds them. Columns that have the same names stay the same columns, and the ones you left out stay left out.
+The desktop shows a notice when a source needs attention, with a **Show…** button. To give a source another range:
+
+1. Choose **Data → Change range of SQL source…**, or select the source in the schema list and choose **Actions for selected name… → Change range…**.
+2. Type the range, or choose **Use selection**. The first row holds the column names.
+3. Choose **Change range**. If DataHorizon refuses the range, the dialog comes back with the reason.
+
+You can also point the source to another range with `sources save Sales --reference 'Sheet1!A1:D9'` in the CLI or `save_source(source="Sales", reference="Sheet1!A1:D9")` in the SDK, or remove it. If the source has a defined name, you can also give that name another range under **Data → Name manager…**. This works after you deleted the row with the column names too: the first row of the new range then holds them. Columns that have the same names stay the same columns, and the ones you left out stay left out. The order of the columns doesn't matter.
 
 A source on a plain range creates a defined name, normally with the same name as the source. `Q1` and `TRUE` can't be defined names, so there it adds `_`. If you move the source to another range, this name moves too, and formulas and other sources that use it follow. This also works after you rename the source. The name keeps its own name.
 
 A source never changes a name that you made. If your name already has the source's SQL name and refers to another range, moving the source fails with `NAME_DUPLICATE`, and the message says what to do. If you remove a source, the name it created stays and counts as yours from then on. You can create the source again under that name for the same range.
 
 > [!NOTE]
-> A saved query or a [SQL change](#changing-records-with-sql) can't read a source yet. Run the query without saving it, or [create a structured table](@root/guide/relational/structured-tables.html) from the range. The first source upgrades the workbook to native format 18, which earlier DataHorizon versions can't open.
+> A saved query or a [SQL change](#changing-records-with-sql) can't read a source. Run the query without saving it, or save it as a [view](#saved-views). The first source upgrades the workbook to native format 18, which earlier DataHorizon versions can't open.
 
 Other programs can read a source too. See [Reading Sheet Data by Name](@root/guide/interop/direct-sqlite-access.html#reading-sheet-data-by-name).
 
@@ -156,7 +162,205 @@ A **saved query definition** stores SQL, its parameter declarations, optional de
 - **Review native saved query** shows the complete definition before Apply. Saving doesn't run the SQL, and it clears Undo/Redo.
 - **Delete saved definition…** removes the definition. Table data is not affected.
 - Opening a saved query from the **Workbook** dock loads its definition **without** running it. Choose **Run / Refresh** to get fresh results.
-- A saved query definition is not a SQLite `CREATE VIEW`. It is a DataHorizon definition with typed parameters, and its results are never stored as an editable table.
+- A saved query definition is not a SQLite `CREATE VIEW`. It is a DataHorizon definition with typed parameters, and its results are never stored as an editable table. A [saved view](#saved-views) is a real SQLite view, but it has no parameters.
+
+## Saved Views
+
+A **saved view** is a query that the workbook file holds as a read-only SQLite view. It reads [sheet sources](#querying-sheet-data), structured tables, and other views as they are now. Any program that can read SQLite can read it by name, without running DataHorizon. You can use it in your own queries too, like a table.
+
+The first view upgrades the workbook to native format 18, which earlier DataHorizon versions can't open. Saving, renaming, deleting or restoring a view clears Undo.
+
+### Working with Views in the Desktop App
+
+Views are in the schema list of **Tables & SQL → Read-only SQL**, with **(view)** after the name. They are also in the **Workbook** dock.
+
+| To | Do this |
+| --- | --- |
+| Save a view | Write the query and run it once to see its rows. Choose **Save as view…** and enter a name. The dialog shows the columns, any warnings, and the SQL that is saved. Choose **Save view**. |
+| Turn a saved query into a view | Open the saved query, choose **Save as view…**, and tick **Replace the saved query**. The query is deleted once the view is saved, unless a chart reads it. A query with parameters can't become a view. |
+| Use a view | Read it like a table: `SELECT * FROM SalesByRegion`. Double-click its name in the list to insert it. |
+| Open or change a view | Open it from the **Workbook** dock, or select it in the list and choose **Actions for selected name… → Open view**. Change the SQL and choose **Save view…**. |
+| Rename a view | Choose **Rename view…**. Views that read it follow the new name. |
+| Delete a view | Choose **Delete view…**. The data it reads stays. |
+| See what uses a name | Select a table, source or view in the list. The text below the list says **Used by**, and names the views. The Name manager and the options of an Excel table show it too. |
+
+If the SQL can't be saved as a view, the dialog says why. **Show in SQL** takes you to the place. **Use suggested SQL** replaces a `FULL JOIN` with SQL that gives the same rows and works in every supported version.
+
+### Views in the SDK and CLI
+
+:::tabs[sync=iface]
+=== Python SDK
+<!-- doc-test: group=view-sdk -->
+```python
+from datahorizon.client import APIError, LocalService
+
+rows = [["Region", "Qty", "Total"], ["West", "10", "25"], ["East", "4", "120"], ["West", "3", "9"]]
+cells = [{"row": r, "col": c, "source": source, "kind": "auto"}
+         for r, row in enumerate(rows, 1) for c, source in enumerate(row, 1)]
+
+with LocalService() as client, client.open("views-sdk.dhwb", create=True) as book:
+    book.apply("edit", "Sheet1", cells=cells)
+    book.save_source("Sales", "Sheet1!A1:C4")
+    book.save_view("ByRegion", "SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region")
+
+    # Renaming a column that a view uses updates the view.
+    print(book.set(1, 1, "Area")["view_notice"])
+    print(book.view_definition("ByRegion")["sql"])
+
+    # Deleting that column asks for a fix first. Nothing has changed yet.
+    try:
+        book.apply("columns_delete", start=1)
+    except APIError as error:
+        review = error.body["review"]
+    print([(view["name"], view["problem"], view["fixes"]) for view in review["views"]])
+
+    fixes = [{"view": "ByRegion", "action": "edit", "sql": "SELECT SUM(Total) AS Total FROM Sales"}]
+    if book.review_views(review["digest"], fixes)["complete"]:
+        book.apply("columns_delete", start=1, view_review={"digest": review["digest"], "fixes": fixes})
+    book.apply("undo")  # The column and the view come back together.
+```
+=== CLI
+<!-- doc-test: group=view-cli -->
+```sh
+export PYTHONPATH=service
+python3 -m datahorizon.cli views-cli.dhwb create
+python3 -m datahorizon.cli views-cli.dhwb set A1 Region
+python3 -m datahorizon.cli views-cli.dhwb set B1 Total
+python3 -m datahorizon.cli views-cli.dhwb set A2 West
+python3 -m datahorizon.cli views-cli.dhwb set B2 25
+python3 -m datahorizon.cli views-cli.dhwb sources save --name Sales --reference 'Sheet1!A1:B2'
+python3 -m datahorizon.cli views-cli.dhwb views preview --name ByRegion --sql 'SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region'
+python3 -m datahorizon.cli views-cli.dhwb views save --name ByRegion --sql 'SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region'
+python3 -m datahorizon.cli views-cli.dhwb views list
+python3 -m datahorizon.cli views-cli.dhwb views read ByRegion
+```
+:::
+
+To convert a saved query without parameters, use `save_view("Name", query="My query")` or `views save --name Name --from-query 'My query'`. The saved query is deleted once the view is saved, unless a chart reads it.
+
+`SELECT *` is replaced by the present columns when you save. A column added later doesn't appear until you add it. If a join repeats a name, the second one gets a number, such as `_row2`. A view also shows `_row` and `_errors` then, so name the columns if you don't want them.
+
+### When You Change the Data
+
+DataHorizon checks every view that reads a table, source or view whose columns change.
+
+| Change | What happens |
+| --- | --- |
+| Change values; insert, delete or move rows; move the range; rename the sheet | The view shows the new data. |
+| Rename a column, table, source or view | The views that use it are updated. The receipt names them. The columns of the view itself keep their names. |
+| Give a source another range | Columns are matched by name, in any order. DataHorizon asks if a column that a view uses is missing. |
+| Give a column the name that another column just had, for example by pasting the table again with its columns in another order | DataHorizon asks. See [Columns That Change Places](#columns-that-change-places). |
+| Give every column of a source a new name in one edit, for example by pasting another table over it | DataHorizon asks. See [Columns That All Get New Names](#columns-that-all-get-new-names). |
+| Insert, delete or rename a column that no view uses | Nothing, unless a name in a view would become ambiguous or mean something else. Then DataHorizon asks. |
+| Clear the name of a column that a view uses, or delete the column | DataHorizon asks. |
+| Delete the range, name, sheet table, sheet, structured table, source or view that a view reads | DataHorizon asks. |
+| Give a column a name that no longer fits in its source | DataHorizon asks. You can leave the column out of the source, or cancel and choose a shorter name. |
+
+**In the desktop app**, a notice says when views were updated, such as "Renamed Region to Area. 2 views updated." Choose **Open view** or **Show views…** in it to look at them.
+
+When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed yet. The dialog lists each view with its problem.
+
+1. Choose a fix for each view:
+   - **Match by name** keeps the SQL of the view. The view then reads the columns that have its names now. Use it after you [paste a newer export](#columns-that-change-places). **Match all by name** does this for every view that can use it.
+   - **Follow new names** puts the new column names in the SQL of the view. Use it if you [only renamed the columns](#columns-that-all-get-new-names). **Follow new names in all** does this for every view that can use it.
+   - **Edit view…** opens the SQL of the view next to the columns that will be left. Change it and choose **Use this SQL**.
+   - **Remove column** takes the column out of the view. It is there when the view only shows the column.
+   - **Delete view** is there when the table, source or view behind it goes away.
+   - **Leave out column** is there when a new column name doesn't fit in a source.
+2. A view that says **Waiting** reads another view in the list. Fix that one first.
+3. When every view is fixed, choose **Save changes**. Your edit and the fixes are saved together.
+
+**Undo fix** takes a fix back. **Cancel** leaves the data and the views as they were. If someone else changes the workbook meanwhile, nothing is saved. Make the edit again, and your fixes are filled in. The same happens if the service stops while the dialog is open: restart it, and what you typed into the cell and your fixes come back.
+
+An operation job opens the same dialog when it stops at a batch that views can't follow, and goes on with your answer. After **Cancel**, choose **Answer and resume…** in the job window when you are ready. Batches that were saved before stay saved.
+
+**In the SDK, the CLI and REST**, "asks" means that the edit fails with `VIEW_REVIEW_REQUIRED` and changes nothing. The error holds a `review`: each view with its problem in words, and the fixes it can have.
+
+| Fix | When it is offered |
+| --- | --- |
+| `edit` with new `sql` | Always. |
+| `remove_column` | The view only shows the column. |
+| `match_names` | A name that the view uses now belongs to another column. The view keeps its SQL and reads the columns that have these names now. |
+| `follow_renames` | Every column of a source has a new name. The view goes on with the columns in the same places, under their new names. The review lists the old and new names in `replaced`. |
+| `delete` | Something the view reads goes away altogether. |
+| `leave_out` (for a source) | A new column name doesn't fit. |
+
+Send the same edit again with `view_review`: the `digest` of the review and one fix for each view. The edit and the fixes are saved together or not at all. `review_views()` tries fixes without changing anything. Repeat it until `complete` is true. A view with the status `waiting` reads another one that needs a fix first. In the CLI, put `view_review` into the JSON of the `apply` command. If an [operation job](@root/guide/interop/rest-api-guide.html#background-job-endpoints) stops with this error, `resume` it with `view_review`.
+
+One Undo restores the data and the views. This includes inserting or deleting rows and columns, and renaming or deleting a sheet, on a sheet that a source reads. An edit that is too large for the Undo history asks you first, because it clears Undo. Changes to structured tables always clear Undo.
+
+#### Columns That Change Places
+
+If a header gets a new name and all other columns stay in their places, you renamed the column. Views follow it without a question, also when you rename several columns at once. At least one column must keep its name.
+
+If the name of a column is **in another place** after the edit, DataHorizon can't know what you renamed and what you moved. This happens when you paste a new export over the old one and its columns have another order, or there is a new column inside. DataHorizon then asks:
+
+- **For views that use a name that moved.** Choose **Match by name**, or `match_names` in the SDK, the CLI and REST. The view goes on reading `Region` from the column that is now called `Region`. After pasting, this is almost always what you want.
+- **For views that use a name that is gone.** If the new export has `Discount` where `Code` was, DataHorizon doesn't show discounts as codes. Edit the view, or remove the column from it. If you really renamed the column, use its new name in the SQL. To avoid the question, rename the column in one edit and paste in the next.
+
+You don't get this question when you insert or delete whole columns, or cut and move the whole range.
+
+#### Columns That All Get New Names
+
+If no column of a source keeps its name, you may have renamed all columns, or pasted another table in the same place. DataHorizon can't tell which, so it asks:
+
+- **You only renamed the columns.** Check in the dialog that each new name belongs to the old one. Then choose **Follow new names**, or `follow_renames` in the SDK, the CLI and REST. The views show the same data as before.
+- **It is another table.** Edit the views, or choose **Cancel** and paste the table somewhere else. If you chose **Follow new names**, a view would show the new table's data under its old column names.
+
+Columns that you left out of the source count too. If one of them keeps its name, views follow the others without a question. A source with a single column is always followed.
+
+### What a View Can Contain
+
+A view is one `SELECT` or `WITH … SELECT`. It must run in every SQLite version from 3.31, so some newer SQL is refused with `VIEW_NOT_PORTABLE`. The message names the item, and what to use instead if there is something that gives the same result. A saved query can still use all of it.
+
+| Not allowed in a view | Use instead |
+| --- | --- |
+| Parameters | A saved query |
+| `RIGHT JOIN` | `LEFT JOIN` with the sides swapped |
+| `FULL JOIN` | Two `LEFT JOIN`s with `UNION ALL`. For two sources or tables, the error has the SQL in `replacement`. |
+| `NATURAL JOIN` | `JOIN … USING` with the names listed |
+| `IS DISTINCT FROM`, `IS NOT DISTINCT FROM` | `IS NOT`, `IS` |
+| `->>` | `json_extract()` with a full path |
+| `iif()`, `sign()` | `CASE` |
+| `substring()`, `format()` | `substr()`, `printf()` |
+| `unixepoch(x)` | `CAST(strftime('%s', x) AS INTEGER)` |
+| `->`, `unhex()`, `timediff()`, `ORDER BY` inside an aggregate | A saved query |
+| Newer codes such as `strftime('%F', …)`, and dates that don't exist, such as `date('2023-02-29')` | `'%Y-%m-%d'`, and a real date |
+| Joins in parentheses, `main.` before a name | Plain names, or a subquery with a name |
+| A total only in `ORDER BY` or inside a window function, such as `rank() OVER (ORDER BY SUM(Qty))` | Add `GROUP BY` |
+| `printf('%,.2f', …)` | `printf('%.2f', …)`. The comma works for whole numbers: `%,d` |
+| `SELECT *` from a subquery with two columns of the same name | Give one another name with `AS` |
+
+A workbook holds at most 64 views, nested at most 8 deep. Counting everything inside it, a view reads at most 256 tables. You can write 64 KiB of SQL, and it can grow to 256 KiB when `*` is replaced. A view has at most 256 columns.
+
+### Results in Different SQLite Versions
+
+Every view runs in every supported version. The same file also gives the same values for stored values and formula results, comparisons, joins, grouping, filters, `COUNT`, `MIN`, `MAX`, sums of whole numbers, and dates and times with up to three decimal places. Rows come in the same order only if `ORDER BY` decides it completely.
+
+These can differ in the last digits, or in more:
+
+- **Totals and averages of decimal numbers.** If a view compares, joins, groups or sorts by such a total, also in `CASE`, `DISTINCT`, `UNION` or a ranking, saving shows a warning, because other rows or values can appear. Rounding doesn't help. For exact totals, use whole numbers, such as cents.
+- **Times finer than a millisecond** in date functions. Comparing the stored values is exact.
+- Decimal numbers converted to text, and `round()`.
+- Format codes, date changes and dates that come from a cell or an expression.
+- JSON that is not strictly standard, such as `{a: 1}`.
+- `localtime` and `utc`, which depend on the time zone of the computer.
+
+### Views That Need Attention
+
+Another program can change cells, or the views themselves, without a check. DataHorizon looks at every source and view when it opens or refreshes the file. A view that no longer works **needs attention**, and reading it fails with the reason. The workbook and all other views keep working.
+
+The desktop shows a notice. Choose **Show…** to go to the name in the schema list. The reason is below the list. In the CLI, `views list` shows it under `attention`.
+
+| Reason | What to do |
+| --- | --- |
+| A column that the view used is gone | Open the view, change its SQL and choose **Save view…**. You can also put the column name back. If the view still needs attention then, save it again. |
+| Another program put the columns in another order | Select the view and choose **Check and save…** below the list. Check that the names mean the right columns, and choose **Save view**. The SQL can stay the same. In the CLI, use `views save VIEW --sql '…'` with the same SQL. |
+| Another program changed or deleted the SQLite view | Select it, choose **Actions for selected name…**, and then the command that restores it. In the CLI, use `views restore NAME`, or `views restore --source NAME` for a source. |
+| A source lost its range | [Give the source another range](#querying-sheet-data). The views that read it then work again if the columns they use are there. |
+
+> [!WARNING]
+> If another program changes a cell that a formula uses, the stored result of the formula stays out of date until DataHorizon next opens or refreshes the file. The same is true if it adds or resizes an array formula. A view then returns the old result, and SQL alone can't detect that.
 
 ## Exporting & Charting Query Results
 

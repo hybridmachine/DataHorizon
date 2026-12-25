@@ -27,7 +27,7 @@ Turning off custom alerts hides your title and message. The selected enforcement
 
 ## Find and correct existing values
 
-Adding a rule leaves existing values in place. For example, enter `150` before setting the 0–100 rule. Choose **Data → Circle Invalid Data** to mark the cell, then correct it to `80`. The marks refresh after edits. A partial audit can show up to 1,000 invalid cells. Use a narrower audit from the SDK for large ranges. **Data → Clear Validation Circles** hides the marks and keeps the rules.
+Adding a rule leaves existing values in place. If you delete a row, column or sheet with such a value and Undo brings it back, the value comes back too. For example, enter `150` before setting the 0–100 rule. Choose **Data → Circle Invalid Data** to mark the cell, then correct it to `80`. The marks refresh after edits. A partial audit can show up to 1,000 invalid cells. Use a narrower audit from the SDK for large ranges. **Data → Clear Validation Circles** hides the marks and keeps the rules.
 
 To remove a rule from part of its range, select that part, open **Data Validation…** and click **Clear All**. The cell values survive. When a selection contains different rules, check the active cell's settings before applying them across the selection. Read-only workbooks allow inspection.
 

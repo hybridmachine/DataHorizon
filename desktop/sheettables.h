@@ -113,6 +113,8 @@ public:
                          QWidget *parent = nullptr,
                          int rowCount = 0);
 
+    /// Shows which saved views read the table.
+    void setUse(const QString &text);
     QString tableName() const;
     bool hasHeaders() const;
     bool hasTotals() const;

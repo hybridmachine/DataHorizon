@@ -6,7 +6,7 @@ from .live_sources import MAX_COLUMNS, MAX_SOURCES
 def install(schemas, actions):
     source = {"type": "string", "minLength": 1, "description": "Source name or ID"}
     sql_name = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
-                "description": f"SQL name, unique among tables, indexes and sources. At most {MAX_SOURCES} sources per workbook"}
+                "description": f"SQL name, unique among tables, indexes, sources and views. At most {MAX_SOURCES} sources per workbook"}
     properties = {
         "name": {**sql_name, "description": sql_name["description"] + ". Required when creating a source"},
         "source": {**source, "description": "Present to change an existing source instead of creating one"},
@@ -24,7 +24,7 @@ def install(schemas, actions):
               "properties": {"id": {"type": "string", "format": "uuid"}, "name": {"type": "string"}}}
     schemas["LiveSource"] = {
         "type": "object",
-        "required": ["id", "name", "sheet_id", "target", "columns", "excluded", "external_ready", "external_reason"],
+        "required": ["id", "name", "sheet_id", "target", "columns", "excluded", "external_ready", "external_reason", "attention", "altered"],
         "properties": {
             "id": {"type": "string", "format": "uuid"},
             "name": sql_name,
@@ -36,6 +36,8 @@ def install(schemas, actions):
             "excluded": {"type": "array", "items": {"type": "string"}},
             "external_ready": {"type": "boolean", "description": "Whether other SQLite programs can read the source now"},
             "external_reason": {"type": "string", "nullable": True, "description": "Why other programs cannot read it. SQL run through DataHorizon waits for calculation instead"},
+            "attention": {"type": "string", "nullable": True, "description": "Why the source needs attention. It cannot be read until that is fixed"},
+            "altered": {"type": "boolean", "description": "Another program changed or deleted its SQLite view. view_restore puts the stored definition back"},
         },
         "description": "A sheet range that SQL reads by name. The workbook file holds it as a read-only SQLite view (native format 18)",
     }

@@ -1,9 +1,11 @@
 # Live views over sheet data
 
-Draft 1.0, December 23, 2026. Stage 1 is implemented: sheet ranges and sheet
+Draft 1.0, December 24, 2026. Stage 1 is implemented: sheet ranges and sheet
 tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
-SQLite programs. [Section 9](#9-delivery-stages) lists what differs from the
-design. Stages 2 to 4 are not started.
+SQLite programs. Stage 2 is implemented: saved views, the check of shape changes,
+the prompt in section 5.3, and Undo for structural edits.
+[Section 9](#9-delivery-stages) lists what differs from the design. Stages 3 and 4
+are not started.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -35,7 +37,7 @@ sheet range with a structured table.
    the data.
 5. A wizard and a SQL editor work on the same query.
 6. When a column is renamed, DataHorizon fixes the views that use it and tells
-   the user. It does not ask first.
+   the user. It does not ask first. Section 5.2 says what counts as a rename.
 7. A stored error such as `#N/A` does not make a query fail. SQL skips it, and
    DataHorizon shows how many errors there are.
 
@@ -302,6 +304,10 @@ it. Expansion can make the SQL much longer; section 7.2 sets the limits.
 | Delete or rename a column no view uses | Source adjusts. Views are checked. Prompt only if a check fails. |
 | Rename a column a view uses | Views are fixed automatically and checked. A notice names them. Prompt if a check fails. |
 | Clear the header of a column a view uses | Prompt |
+| Give a header the name that another column of the source had, and a view uses either column | Prompt |
+| Give a header a new name while another column of the source changes places | Prompt for the views that use the lost name |
+| Give new names to all columns of a source with two or more columns in one edit | Prompt |
+| Give the source another range | Columns are matched by name. Prompt if a used name is missing or a check fails. |
 | Rename a header past the name limit in section 3 | Prompt |
 | Delete a column a view uses | Prompt |
 | Delete the range, table, name or sheet of a used source | Prompt |
@@ -329,6 +335,54 @@ reports. It accepted harmless additions and renames.
 
 A mismatch leads to a prompt, so a false alarm costs a question, not a wrong
 result.
+
+**What counts as a rename.** A header gets a new name, that is, one that no column of
+the source had before the edit. All other columns stay in their places. Then the column
+is renamed, and DataHorizon follows it. Several headers can get new names in one edit, as
+long as at least one column of the source keeps its name.
+
+As soon as the name of one column is in another place, nobody can tell a rename from
+columns that changed places. This happens when two columns are exchanged, or when a new
+export with another column order or a new column inside is pasted over the old one.
+Following the place would then put quantities under `Region`. A new name in the same edit
+is no rename either. An export can drop `Code`, have `Discount` in its place and move the
+other columns. Views must not show discounts as codes. So:
+
+1. The name decides which column is which. A column keeps its ID, and stays left out
+   of the source, under its name. A column whose name another one took counts as new, and
+   so does every column with a new name. It stays left out if the column at its place was.
+2. Every view that uses a name that moved or is gone asks. The usual answer for a name
+   that moved is `match_names` (section 5.6). It keeps the SQL, so nobody has to write it
+   again. A name that is gone needs another fix, also when the user did rename the column.
+3. When a source gets another range, only names count, for every source on that name or
+   sheet table, however the range changed. This does not ask, because no column stayed
+   in place.
+4. Inserting or deleting whole columns, and cutting the whole range, move the columns
+   themselves. DataHorizon knows which is which, so this neither asks nor matches names.
+5. If another program made such a change, the view needs attention until the user saves
+   it again. DataHorizon does not guess here either.
+6. Each edit counts by itself. A new name in one edit and an exchange in the next one are
+   a rename and a question.
+
+**When no name is left.** If an edit leaves none of the names that a source had, it can be
+another table in the same place, and views would show ages as quantities. Nobody can tell this
+from new names for the same columns. So a source with two or more columns is not followed then.
+Every view that uses one of the columns asks, and `follow_renames` (section 5.6) is one of its
+answers: the user says that the columns were only renamed, and the view goes on with the columns
+in the same places. The rule in detail:
+
+- All columns in the range count, also those that are left out of the source.
+- The name `Column3` of a blank header is no name that could be kept. A new name for one column
+  beside blank headers is a rename.
+- A column that only loses the number of a repeated name keeps its name.
+- With one column there is nothing else that could stay, so its new name is followed.
+- It applies wherever new names are followed: to every command, Python, imports, sheet tables and
+  jobs. If another program did it, the views need attention, as in rule 5.
+
+The header text counts, not the number that a repeated name gets: a column whose header
+becomes `Region` is not renamed to `Region2`. A repeated header can also cause a question
+when the other one changes. With two headers `Qty`, the second column is `Qty2`. After a
+new name for the first one, the second is `Qty`, a name that another column just had.
 
 Typing, pasting, filling, clearing, import and Python can all change a header
 cell. The check belongs in the engine commit path, not in the individual
@@ -377,6 +431,12 @@ and Python callers do not resubmit; the receipt lists the updated views.
 ```
 
 - **Edit view** opens the wizard or SQL editor against the new shape.
+- **Match by name** is offered when a name that the view uses now belongs to another
+  column. The view keeps its SQL and reads the columns that have its names now. **Match all
+  by name** does this for every view where it is offered.
+- **Follow new names** is offered when every column of a source has a new name. The view goes on with
+  the columns in the same places, and its SQL gets the new names. The prompt says which name takes
+  the place of which. **Follow new names in all** does this for every view where it is offered.
 - **Remove column** is offered when the column is only displayed, not used in a
   join, filter, grouping or calculation.
 - **Delete view** is offered when the whole source is going away.
@@ -421,6 +481,136 @@ An outside edit to a formula's input leaves the stored result out of date until
 DataHorizon next opens or refreshes the file. The same applies to an array
 formula added or resized by an outside edit. SQL alone cannot detect this. The
 user guide must say so.
+
+### 5.6 Interface for clients
+
+This is what the service offers for the prompt and for managing views. The OpenAPI
+document has every field. Paths are below `/v1/workbooks/{workbook}`. SDK names are
+in parentheses.
+
+**Information.** `GET` on the workbook returns `views` and `sources` with `id`,
+`name`, `external_ready` and `attention`. `attention` is `null`, or says why the
+object cannot be read until it is repaired. `POST /tables` returns the full lists:
+
+| Field | Content |
+| --- | --- |
+| `views` (`views()`) | Also `columns` (names), `reads` (`id`, `name`, `kind` of each table, source or view), `external_reason`, and `altered` when another program changed the SQLite view |
+| `sources` (`sources()`) | Also `target`, `columns`, `excluded`, `external_reason`, `attention`, `altered` |
+| `used_by` | For the ID of each table, source and view, the views that read it directly: `[{"id", "name"}]`. A name or a sheet table is used through the source whose `target.id` is its ID |
+
+`POST /views/read` with `view` and `expected_state` (`view_definition()`) adds the
+`sql`, and the columns used in `reads`.
+
+**Trying SQL.** `POST /views/preview` (`preview_view()`) takes `expected_state`,
+`name`, `sql` and, to change a view, `view`. It saves nothing. It returns the `sql`
+with `*` replaced, `columns`, `reads`, `warnings`, and `review`: `null`, or what
+happens to the views that read this one, in the form below. Errors:
+
+| Code | Extra fields |
+| --- | --- |
+| `VIEW_NOT_PORTABLE` | `item`, `position` in characters, and `replacement` SQL for a simple `FULL JOIN`. The message names the version and the replacement |
+| `INVALID_SQL` | `position`, when known |
+| `VIEW_LIMIT`, `VIEW_CYCLE`, `VIEW_EXISTS`, `DUPLICATE_COLUMN`, `SQL_DENIED`, `SOURCE_BROKEN`, `VIEW_BROKEN` | |
+
+**Operations**, sent to `POST /operations` like every other edit:
+
+| Action | Fields |
+| --- | --- |
+| `view_save` (`save_view()`) | `name` and `sql` create a view. `view` with `name`, `sql` or both changes one. `query` instead of `sql` converts a saved query. The first view can take as long as the first source: allow 120 s |
+| `view_delete` (`delete_view()`) | `view` |
+| `view_restore` (`restore_view()`) | `view` or `source`, when `altered` is true |
+| `source_save` (`save_source()`) | As in stage 1. `source` with `reference` chooses a new range |
+
+The receipt has `view_id`, `view_warnings` and, for a conversion, `query_converted`
+or `query_kept`.
+
+**An edit that views follow** commits at once. Its receipt has
+`view_notice`, such as "Renamed Region to Area. 2 views updated.", and
+`view_changes`: `[{"id", "name", "change"}]`. `change` is `updated`, `fixed`,
+`deleted` or `healed`.
+
+**An edit that needs an answer** fails with status 409. Nothing changed, and the
+operation ID stays free:
+
+```json
+{"code": "VIEW_REVIEW_REQUIRED", "outcome": "rejected", "operation_id": "...",
+ "expected_state": "...",
+ "message": "Sales loses Region. This affects 3 views. 3 need a fix first",
+ "review": {
+  "digest": "77974b80...", "complete": false, "stale": false,
+  "summary": "Sales loses Region. This affects 3 views",
+  "changes": [{"id": "...", "name": "Sales", "kind": "source", "new_name": null,
+   "unavailable": null, "removed": ["Region"], "added": [], "moved": [], "renamed": [], "replaced": [],
+   "columns": ["_row", "Code", "Qty", "Total", "_errors"]}],
+  "sources": [],
+  "views": [
+   {"view": "<id>", "name": "Lines", "status": "needs_fix",
+    "problem": "Shows Region", "lost_columns": ["Region"],
+    "fixes": ["edit", "remove_column"], "sql": "SELECT Code, Region FROM Sales"},
+   {"view": "<id>", "name": "ByRegion", "status": "needs_fix",
+    "problem": "Groups by Region and shows Region", "lost_columns": ["Region"],
+    "fixes": ["edit"], "sql": "SELECT Region, sum(Total) AS Total FROM ..."},
+   {"view": "<id>", "name": "Best", "status": "waiting",
+    "problem": "It reads a view that must be fixed first", "fixes": []}]}}
+```
+
+- `changes` tells the editor the new shape: `columns` holds the names after the edit.
+  When the whole source goes away, `unavailable` says why. `moved` lists names that
+  another column has now. When every column has a new name, `removed` has the old names, `added`
+  the new ones, and `replaced` lists `before` and `after` for each place.
+- `views` come in the order of their fixes. `status` is `needs_fix`, `waiting`,
+  `fixed`, `deleted`, `updated` (followed without a question) or `healed`.
+- `sources` lists columns whose new name does not fit: `source`, `name`, `column`,
+  `problem`, `status` and `fixes` with `leave_out`.
+
+**Checking fixes.** `POST /views/review` (`review_views()`) takes the `digest` and
+`fixes`, and returns the same review with the fixes applied. It changes nothing, does
+not run handlers and does not hold the workbook. Call it after every choice. Save is
+possible when `complete` is true. A fix is one of:
+
+```json
+{"view": "<id>", "action": "edit", "sql": "SELECT Code FROM Sales"}
+{"view": "<id>", "action": "remove_column"}
+{"view": "<id>", "action": "match_names"}
+{"view": "<id>", "action": "follow_renames"}
+{"view": "<id>", "action": "delete"}
+{"source": "<id>", "action": "leave_out"}
+```
+
+`match_names` is offered when a name that the view uses now belongs to another column
+(section 5.2). The view keeps its SQL and reads the columns that have these names now.
+A column of another source that only got a new name is followed as usual. A dialog can
+call it "Match by name". `edit` with the present `sql` does the same unless another
+used column was renamed.
+
+`follow_renames` is offered when no column of a source kept its name (section 5.2), and the view
+means the same with the new names. It changes the SQL as for a rename. A dialog can call it "Follow
+new names", and show `replaced` with it. A view that also uses a name that moved in another source
+gets neither of the two fixes, because each answers only one of the questions.
+
+A view with a fix that works has the status `fixed`, its new `sql`, `columns` and
+`warnings`. One that does not work stays `needs_fix` and has an `error` with `code`,
+`message` and, for SQL, `position`. A fix can give another view a problem, or end
+the wait of one. After a restart of the service, or many other reviews, the digest is
+no longer known and the answer is `STALE_REVIEW`. Submit the edit again then.
+
+**Submitting.** Send the same edit with the same `expected_state` and
+`"view_review": {"digest": ..., "fixes": [...]}`. Every action accepts it. If the
+answer belongs to another review, the edit fails again with the present review and
+`"stale": true`, or with `STALE_REVIEW` if it needs no fixes any more. An answer that is
+refused, also with `INVALID_FIX` or because `view_review` is malformed, changes nothing and
+leaves the operation ID free. Cancel needs
+no request. A large structural edit runs in the background. Its review is in the `error` of
+`GET /operations/{operation}/status`.
+
+A job with several batches stops at a batch that needs an answer. Earlier batches stay
+committed. The review is in the `error` of the job. Send the answer with `resume`, as
+`view_review` or `confirm_large_structure`. Only the next batch gets it.
+
+**Undo.** An edit too large for the history fails with
+`LARGE_STRUCTURE_CONFIRMATION_REQUIRED`, `clears_history` and no receipt. Any action
+can return it when it changes a source or view. Submit it again with
+`confirm_large_structure: true`, and with the same `view_review` if it had one.
 
 ## 6. Wizard and SQL editor
 
@@ -617,7 +807,8 @@ which ran the same file on both versions:
 
 Refusing decimal totals would make views useless for ordinary spreadsheets, so
 the service allows them. When a view compares, joins, groups or sorts on a
-decimal total, saving shows a warning. Rounding does not remove the difference:
+decimal total, saving shows a warning. That includes `CASE`, `DISTINCT`, `UNION` and
+the order or groups of a window function. Rounding does not remove the difference:
 `round(SUM(Total), 2)` still gives `0.01` on 3.50.4, and `0.0` stays `0.0`. Exact
 totals need whole numbers, such as cents.
 
@@ -804,6 +995,46 @@ looked at every formula in the workbook. An edit that takes 5 s is refused.
   a structural edit, against 22 s with two sources. Each source checks its own
   formulas.
 
+**Stage 2 result.** Every view reads all columns of the same source, which is the
+worst case. Times are for one operation.
+
+| Operation | No view | 8 views, 8 columns | 64 views, 8 columns | 64 views, 254 columns |
+| --- | --- | --- | --- | --- |
+| Save the last view | | 0.02 s | 0.04 s | 0.45 s |
+| One-cell edit | 0.01 to 0.05 s | 0.02 s | 0.02 s | 0.05 s |
+| Insert a row, or undo it | 0.02 s | 0.01 s | 0.02 s | 0.05 s |
+| Rename a used column | | 0.03 s | 0.08 s | 1.4 s |
+| Undo the rename | | 0.02 s | 0.04 s | 0.31 s |
+| Ask before deleting a used column | | 0.02 s | 0.06 s | 0.95 s |
+| Check every view after opening | | 0.04 s | 0.08 s | 1.0 s |
+
+Reading from another program, with 100,000 rows of eight columns:
+
+| Query | Time |
+| --- | --- |
+| Total of a source | 1.8 s |
+| The same total through a view that shows every column | 1.9 s |
+| Totals by region, from the source | 5.7 s |
+| The same from a view, and from a view on that view | 2.8 s, 2.5 s |
+
+[Evidence](evidence/saved-views.json) comes from `tests/saved_view_benchmark.py`.
+What it shows:
+
+- Views do not make ordinary edits measurably slower, except very many very wide ones.
+- A view costs no more to read than its SQL. The spread between runs is larger than
+  the difference.
+- The first limits hold. The slowest check takes 1.4 s of the 5 s that an edit may
+  take. On a busy computer the same check took up to 2.9 s.
+- An outside change is accepted by the next edit, which checks every view once more.
+  If that takes too long, a view that reads what changed needs attention instead of
+  returning something nobody checked.
+- Inserting a row above 8,000 cells of a source took 0.5 s with its history entry. An
+  ordinary structural edit has at most 10,000 cells, and larger ones ask first.
+
+SQLite 3.31.1 and 3.50.4 returned the same rows for 8,590 random statements that a view
+accepts. The only differences were in statements with `LIMIT` whose `ORDER BY` did not
+decide the order. A committed test repeats this with fewer statements.
+
 ## 9. Delivery stages
 
 Each stage is useful on its own.
@@ -823,15 +1054,14 @@ Each stage is useful on its own.
   can leave the column out.
 - DataHorizon shows the number of errors after each query, counted in the columns
   that the query used. It does not show a count beside each source.
-- A header that would exceed the limit on names is left out with a notice. The
-  prompt in section 5.3 is part of stage 2, as is the check when an edit removes
-  a source's range. Until then such a source needs attention and its queries say
-  why.
+- A new column that does not fit is left out with a notice. If an edit removes the
+  range of a source that no view reads, the edit succeeds. The source needs
+  attention and its queries say why.
 - Creating a source from a range does not suggest a sheet table.
 - Saved queries, chart sources and SQL changes cannot read a source.
 - Creating, changing or removing a source clears Undo. Other edits that can be
   undone record the source definition with the cells, so Undo and Redo restore
-  column IDs and which columns are left out. Structural edits still clear Undo.
+  column IDs and which columns are left out.
 - Deleting the header row of a plain range makes the source need attention.
   Otherwise the first data row would become the column names, and totals would
   silently lose it. The user chooses the range again, or gives the defined name
@@ -856,6 +1086,100 @@ Each stage is useful on its own.
   removed, its name stays and has no owner. A name such as `Q1` cannot be a defined name, so `_` is added.
 - A query on formulas past the 140,000-formula limit can use 16,384 more results
   from memory. Beyond that it fails with `QUERY_LIMIT`.
+
+**Stage 2 as built.** These points add to the sections above or differ from them:
+
+- *One place in the desktop.* Every edit leaves the main window through one function, and
+  large edits report through another. Both show the prompt, the notice and the question about
+  Undo. No command has its own handling. Operation jobs, which run a prepared plan in
+  batches, show the same prompt when a batch needs an answer, and then go on with it. After
+  Cancel the job stays where it stopped. **Answer and resume…** asks again.
+- *The prompt.* It has a status for each view and checks every choice at once. A chosen fix can
+  be undone before saving. "Delete view" is offered when anything that the view reads goes
+  away. Views that follow without a question are named below the list. "Edit view" opens a SQL
+  editor that lists the columns after the change, and marks names that mean another column now.
+- *Match by name.* "Match all by name" also takes views whose turn comes only when the view they
+  read is fixed. It leaves fixes alone that the user chose before.
+- *Follow new names.* The prompt names each old name with the new one in its place, because the user
+  has to compare them. The keyboard starts on **Edit view**, not on this fix: the wrong answer would
+  show other data under an old name. In the definition of the source, the columns keep their IDs by
+  place. Until the user answers, the views treat them as columns that are gone. If the old names
+  come back after another program replaced them, the views work again.
+- *When the service stops during the prompt.* Text that was typed into a cell comes back after the
+  restart as a recovered draft. The chosen fixes, and SQL that was typed and not used, are filled in
+  when the user makes the edit again. A notice says so. The question about Undo keeps the text too.
+- *Answers that come late.* A dialog can be closed while the service checks something for it. Its answer
+  is dropped then, and closing the SQL editor during its check does not use the SQL.
+- *Reading the list of views.* A read that fails because the service is busy is repeated a few times.
+  After that, Issues says that the list is out of date.
+- *Show, in the notice about attention,* starts with a view that can be repaired, not with one that only
+  reads it.
+- *A view that another program broke by moving columns.* **Check and save…** below the schema list
+  opens the view and the dialog that saves it, with its columns. The SQL can stay the same. It is
+  not offered for a view that only reads another one with a problem.
+- *Cancel after typing.* The cell shows the stored input again. Other refused edits still bring
+  the typed text back for correction.
+- *A workbook that changed meanwhile.* Nothing is saved, and the user makes the edit again. The
+  fixes are filled in and checked again, because the same edit can now mean other cells.
+- *Where a name is used.* The schema list, the workbook dock, the Name manager and the options of
+  an Excel table show it.
+- *Column names in the file.* A view is stored as `CREATE VIEW name(columns) AS ...`, so
+  its column names do not depend on the reader.
+- *Star.* `SELECT *` over a source includes `_row` and `_errors`. When a star repeats a
+  name, the second column gets a number, such as `_row2`. Two columns that the user
+  gives the same name are refused. So is a star over a subquery that has two columns of
+  the same name, because SQL cannot name the second one.
+- *Refused as well.* `HAVING` without `GROUP BY` needs SQLite 3.39. SQLite 3.31 does not
+  accept an aggregate that is only in `ORDER BY` or in a window function, unless the
+  `SELECT` groups rows or shows another aggregate. `printf('%,.2f')` gives other text there,
+  so `,` is accepted only for whole numbers. Joins in parentheses, functions
+  used as tables, and `main.` before a name are refused to keep the parser small.
+  `LIMIT` without `ORDER BY` gives a warning.
+- *Size of a view.* A view reads at most 256 tables, counting everything inside a view or
+  `WITH` query each time it is used. SQLite compiles that many quickly. The other
+  first limits stay: 64 views, 8 levels.
+- *New SQL and the lock.* SQL that the service has not seen, also in a fix, compiles
+  before the operation takes the workbook. Only saved SQL compiles while the workbook
+  is held.
+- *Which columns a view uses.* The service finds them with its own parser. It then gives
+  all other columns another name at once, and SQLite must compile the same program.
+- *What is compiled for a check.* A view that reads a view is compiled with the whole
+  inner view. A view that the user just changed counts as a table with its columns.
+- *Clearing a header.* A cleared column counts as another column for views, so it asks.
+  Its new name is `Column3`. A sheet table keeps its own column names, so clearing
+  or typing over its header cell changes nothing there. Rename the table's column.
+- *Names past the limit.* A source asks when a renamed column no longer fits, also when no
+  view uses it. One `leave_out` covers all such columns of a source.
+- *Structured tables.* Adding, renaming, deleting or converting a column, and dropping a
+  table, use the same check and the same review. Changing the type of a column asks
+  when a view compiles differently. These edits still clear Undo. A saved query still
+  blocks them with `DEPENDENCY_BLOCKED`.
+- *Names of tables, sources and views.* A new name is followed in every view.
+- *Undo.* Edits of rows, columns, the sheet name and the sheet itself can be undone when a
+  source reads that sheet, and so can changes of a defined name that a source uses.
+  The entry holds every changed row of sheets, metadata, definitions and attachments,
+  and the cells. Undo does not check the cells that it puts back against data validation,
+  because a rule can be newer than they are. Other structural edits clear the history as before. So does saving,
+  deleting or restoring a view. Fixes that are part of an edit are undone with it.
+- *Handlers.* Undo and Redo of such an edit call `on_structure` once, after the change, with
+  the action `undo` or `redo`. A view that follows another edit raises no event.
+  Handlers run before the check, so their own edits are checked too, and they
+  run again when the edit is submitted with its fixes.
+- *Refusals.* An edit that needs fixes or a confirmation leaves no receipt. The answer may
+  use the same operation ID.
+- *Outside changes.* The service looks at them when it opens or refreshes the file and
+  shows the result. The first edit after that stores it: new names are followed, a
+  view that cannot follow gets its problem, and the receipt lists both. Undo does not
+  bring these back. A view with a problem always fails with it in every program. It
+  recovers by itself when every name in its SQL means its old column again. It does not
+  when a name that it uses went to another column. Then the user saves it again.
+- *Altered views.* A changed or missing SQLite view stays as it is until the user restores
+  it, or until its definition changes. Then it is written again and the receipt
+  says so. Queries in DataHorizon do not run it or anything that reads it.
+- *Converting a saved query* deletes the query, unless a chart reads it.
+- *Not possible.* Saved queries, charts, SQL changes and `ctx.sql` in Python cannot read a
+  view. Queries in the SQL editor, REST, the SDK and the CLI can. The number of
+  errors is shown after a query, as for sources, not beside a view.
 
 XLSX and ODS cannot hold these views. Export writes the view's values if the
 user asks for them and reports the lost definition.

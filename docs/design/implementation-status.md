@@ -4,6 +4,119 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 25, 2026 saved views and shape changes in the desktop
+
+The desktop part of stage 2 of [live views over sheet data](live-views-design.md) is
+implemented, which completes the stage.
+
+- **The prompt.** An edit that a saved view cannot follow opens a dialog with each view, its
+  problem and its fixes. Every choice is checked at once. Saving stores the edit and the fixes
+  together, and one Undo takes both back, except for structured tables, whose changes still clear
+  Undo. Cancel leaves the data and the views unchanged, and the
+  cell shows its stored input again. This covers typing, paste, fill, clear, cut, Undo and Redo, edits
+  of rows, columns, sheets, names, Excel tables, structured tables, sources and views, large
+  edits that run in the background, and operation jobs, which stop and go on after the answer.
+- **Match by name.** After a new export with another column order is pasted, a view can keep its
+  SQL and read the columns that have its names now. One button does this for all views where it is
+  possible. A view that another program broke this way is saved again with **Check and save…**.
+- **Follow new names.** If an edit gives every column of a source a new name, it can be another table in
+  the same place. The views ask, and one button says that the columns were only renamed.
+- **The notice.** Views that follow a renamed column are named in a notice that opens them.
+- **Undo.** Any edit that is too large for the Undo history asks before it clears Undo. The
+  questions before structural edits say whether the edit can be undone.
+- **Views in the SQL editor.** A query can be saved as a view, with its columns, warnings and stored
+  SQL shown first. A saved query can become a view. Views can be opened, changed, renamed, deleted
+  and restored. The schema list and the workbook dock show them, which views use a name, and what
+  needs attention.
+- **Sources.** A source can be given another range from the Data menu or the schema list.
+
+Every command can be reached with the keyboard, and every state is said in words.
+
+**Limits.** Views open in the SQL editor. The view grid and the wizard are stages 3 and 4. The desktop
+has no command that renames a column of an Excel table. Typing over its header cell changes only the
+cell. If an edit moves columns and also gives one a new name, the views that use the old name need new
+SQL: there is no fix that says "this column was renamed". Views that another program broke are saved
+again one by one.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. A new suite of 24 tests drives the
+window against a real service. It makes the edits of section 5.2 of the design, with Cancel, Save and one
+Undo. It also covers dependent views, an outdated review, a workbook that changed meanwhile, a service that
+stops, and the keyboard alone. Its test of a full history uses a service with a smaller limit, because
+an ordinary edit cannot reach 16 MiB.
+All 24 desktop suites ran while other programs kept the processors busy, which made them five to ten
+times slower. 21 passed. In the other three, one or two tests per run exceeded a time limit, different
+ones in each run, and the second part of the chart suite reached its limit of 10 minutes twice. All of
+these tests pass alone. One of them, which jumps to the edge of data, fails now and then, also before
+this change. The same 13 chart tests, twice, took 219 s, and 248 s with the version before. On Windows the largest suite now runs in six parts.
+The new dialogs were looked at in a light and a dark theme, with long names and with 14 affected views.
+macOS was not tested.
+
+The suite has 28 tests with the later work on columns that change places. They paste a reordered export with
+**Match by name** for one view and for all, with Cancel and one Undo, and an export that lost a column. They
+save views again after another program moved their columns, and answer a job that stops. Only the tests that
+this work affects ran on the computer. The full suites run in CI.
+
+Eight more tests came with the review of this stage. In them the service keeps its answers back until the prompt,
+its SQL editor, the dialog that saves a view or the prompt of a job is closed, stops while the user
+chooses fixes, or fails to read the list of views several times. They also paste a table with other names over a source.
+The use of a closed dialog does not always show in such a test, so one of them checks directly that a late
+answer is dropped.
+
+## December 25, 2026 saved views and shape changes, service part
+
+The service part of stage 2 of [live views over sheet data](live-views-design.md) is
+implemented, with REST, the SDK, the CLI and the user guide.
+
+A query over sources, structured tables and other views can be saved as a real
+SQLite view, also from a saved query. It accepts only SQL that SQLite 3.31 runs. Every
+edit that changes a name or column compiles the affected views before and after the
+change. A renamed column, table, source or view is followed. Any other change that a
+view cannot follow is refused with a review: each view, its problem and the fixes it
+can have. The edit commits together with the fixes. One Undo restores the data and the
+views, now also for edits of rows, columns, sheets and names that a source reads. A view that another
+program broke needs attention, and the rest of the workbook keeps working. An SQLite
+view that another program changed can be restored.
+
+A randomized test mixes edits, renames, structural edits, view changes, fixes, Undo,
+Redo, reopening, changes by another program and commits that fail. After every step a
+second connection reads every view. The expected rows come from the grid. A
+longer run of 4,800 steps found no difference, and neither did 4,500 steps with the later rule for
+renames, and 3,600 steps with new names for all columns at once. The test follows by itself what each column holds, also when columns change places, one is
+lost in the same edit, or the source gets another range. Another test compares the results of views in SQLite 3.31.1 and
+3.50.4.
+
+**Limits.** Saved queries, charts, SQL changes and Python's `ctx.sql` cannot read a view.
+The [design](live-views-design.md#9-delivery-stages) lists the differences from the plan,
+the [interface for clients](live-views-design.md#56-interface-for-clients) and the
+[measurements](live-views-design.md#8-measurements).
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All Python test files
+ran, 3,479 tests with 76 skipped, three processes at a time. For part of the run,
+starting a program took seconds. 107 tests failed. Run one by one, 103 of them pass
+at once. Two more pass on a later try: one with a time limit of 10 s, and one that
+fails as often in the version before this change. One had found that the list of
+documented operations lacked the new ones, which is fixed. One needs a real checkout
+and passes there.
+The desktop suites, built before this change, ran against the new service. 18 of 19
+pass. The other reached its limit of 20 minutes without a failure, and its last test
+passes alone. The OpenAPI schema checks were skipped because their validators are not
+installed there. The SQLite 3.31.1 used for the comparison has no JSON functions, so
+views that use them were not compared.
+
+**Comparison with SQLite 3.31.** No CI job runs it. CI uses Python 3.11 and 3.13, which
+have newer versions, and it would have to download an old one. Without SQLite 3.31,
+`tests/test_view_portability.py` checks the views only with the present version. To run
+the comparison, set `DATAHORIZON_SQLITE_331` to a Python of version 3.6 or later whose
+`sqlite3.sqlite_version` is 3.31, such as Python 3.7 from Visual Studio 2019. Then run
+`python -m unittest discover -s tests -p test_view_portability.py` with
+`PYTHONPATH=service`. Do this after every change to `view_sql.py` and before a release.
+
+**Review.** An independent review found that a view followed the place of a column when
+columns changed places or a source got another range, and ten smaller points. They are
+fixed, and the design describes the [rule for renames](live-views-design.md#52-what-each-edit-does).
+Later the rule became stricter: a new column name counts as a rename only if no other column of the
+source changes places in the same edit.
+
 ## December 23, 2026 sheet sources for SQL
 
 Stage 1 of [live views over sheet data](live-views-design.md) is implemented. A
@@ -35,8 +148,7 @@ another range repairs a source whose header row was deleted.
 **Limits.** Saved queries, charts and SQL changes cannot read a source. Creating,
 changing or removing a source clears Undo. The [design](live-views-design.md#9-delivery-stages) lists the
 differences from the plan and the
-[measurements](live-views-design.md#8-measurements). Saved views, the prompt for
-breaking edits and the wizard are later stages.
+[measurements](live-views-design.md#8-measurements). The wizard is a later stage.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. All 251 Python
 test files ran after the fixes of the second review, 3,428 tests with 73 skipped,

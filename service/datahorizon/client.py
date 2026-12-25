@@ -580,6 +580,43 @@ class WorkbookClient:
         """Remove a source. The sheet data and its defined name stay."""
         return self.apply('source_delete',source=source,operation_id=operation_id)
 
+    def views(self):
+        """List the saved views with their columns and what they read."""
+        return self.tables()['views']
+
+    def view_definition(self,view):
+        """Return one saved view with its SQL."""
+        self._ensure_open()
+        return self.client.request(self.base+'/views/read',dict(view=view,expected_state=self.state))['view']
+
+    def preview_view(self,name=None,sql=None,*,view=None,query=None):
+        """Check the SQL of a view without saving it. Pass view to try a change of an existing one."""
+        self._ensure_open()
+        given=dict(name=name,sql=sql,view=view,query=query)
+        return self.client.request(self.base+'/views/preview',dict(expected_state=self.state,**{key:value for key,value in given.items() if value is not None}))
+
+    def save_view(self,name=None,sql=None,*,view=None,query=None,view_review=None,operation_id=None):
+        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query."""
+        given=dict(name=name,sql=sql,view=view,query=query,view_review=view_review)
+        return self.apply('view_save',operation_id=operation_id,request_timeout=SOURCE_SECONDS,**{key:value for key,value in given.items() if value is not None})
+
+    def delete_view(self,view,*,view_review=None,operation_id=None):
+        """Delete a view. The data it reads stays."""
+        return self.apply('view_delete',operation_id=operation_id,view=view,**({} if view_review is None else dict(view_review=view_review)))
+
+    def restore_view(self,view=None,*,source=None,operation_id=None):
+        """Write the stored definition again after another program changed the SQLite view of a view or source."""
+        return self.apply('view_restore',operation_id=operation_id,**({'view':view} if source is None else {'source':source}))
+
+    def review_views(self,digest,fixes=()):
+        """Check fixes for an edit that raised VIEW_REVIEW_REQUIRED, without changing anything.
+
+        The error's body['review'] lists the views. When the result is complete, submit the edit again with
+        view_review=dict(digest=digest,fixes=fixes).
+        """
+        self._ensure_open()
+        return self.client.request(self.base+'/views/review',dict(digest=digest,fixes=list(fixes)))
+
     def sheet_tables(self,sheet=None,*,table_id=None,name=None):
         self._ensure_open()
         payload=dict(expected_state=self.state)

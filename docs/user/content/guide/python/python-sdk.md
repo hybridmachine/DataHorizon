@@ -90,6 +90,7 @@ Read methods return the service's JSON as Python dictionaries. Write methods ret
 | **Relationships** | `create_relationship()`, `drop_relationship()`, `inspect_relationships()`, `preview_orphan_repair()`, `apply_orphan_repair()` |
 | **[Managed SQL changes](../relational/sql-queries-and-views.html#preview-and-apply-a-change)** | `sql_preview()`, `sql_execute()` |
 | **[Sheet sources for SQL](../relational/sql-queries-and-views.html#querying-sheet-data)** | `sources()`, `save_source()`, `delete_source()` |
+| **[Saved views](../relational/sql-queries-and-views.html#saved-views)** | `views()`, `view_definition()`, `preview_view()`, `save_view()`, `delete_view()`, `restore_view()`, `review_views()` |
 | **SQL queries & saved definitions** | `run_query()`, `query()` (status, pages, cancel, release), `preview_query()`, `save_query()`, `query_definition()`, `rename_query()`, `delete_query()`, `run_saved_query()`, `export_query()` |
 | **Charts** | `charts()`, `suggest_chart()`, `create_chart()`, `update_chart()`, `delete_chart()`, `resolve_chart()`, `render_chart()` |
 | **Python code, names & macros** | `code()`, `save_module()`, `delete_module()`, `names()`, `save_name()`, `delete_name()`, `save_binding()`, `delete_binding()`, `run_macro()` |

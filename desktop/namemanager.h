@@ -6,6 +6,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -282,6 +283,7 @@ public:
         m_scope=new QLineEdit;m_scope->setObjectName("nameManagerScope");m_scope->setReadOnly(true);m_scope->setAccessibleName(tr("Selected name's scope"));form->addRow(tr("Scope"),m_scope);
         m_kind=new QLineEdit;m_kind->setObjectName("nameManagerKind");m_kind->setReadOnly(true);m_kind->setAccessibleName(tr("Selected name's kind"));form->addRow(tr("Kind"),m_kind);
         m_reference=new QLineEdit;m_reference->setObjectName("nameManagerReference");m_reference->setReadOnly(true);m_reference->setAccessibleName(tr("Selected name's reference"));form->addRow(tr("Refers to"),m_reference);
+        m_used=new QLineEdit;m_used->setObjectName("nameManagerUsedBy");m_used->setReadOnly(true);m_used->setAccessibleName(tr("Saved views that use the selected name"));form->addRow(tr("Used by"),m_used);
         m_comment=new QLineEdit;m_comment->setObjectName("nameManagerComment");m_comment->setReadOnly(true);m_comment->setAccessibleName(tr("Selected name's comment"));form->addRow(tr("Comment"),m_comment);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);buttons->button(QDialogButtonBox::Close)->setObjectName("closeNameManagerButton");layout->addWidget(buttons);
         connect(buttons,&QDialogButtonBox::rejected,this,&QDialog::reject);
@@ -290,11 +292,13 @@ public:
     }
     NamesPanel *panel() const{return m_panel;}
     void setNames(const QJsonArray &names){m_names=names;m_panel->setNames(names);}
+    /// Which views use each name, in words, by name ID.
+    void setUse(const QHash<QString,QString> &use){m_use=use;showCurrent();}
 private:
     void showCurrent() {
         const auto id=m_panel->currentId();QJsonObject name;
         for(const auto &value:std::as_const(m_names))if(value.toObject()["id"].toString()==id)name=value.toObject();
-        m_name->setText(name["name"].toString());
+        m_name->setText(name["name"].toString());m_used->setText(name.isEmpty()?QString():m_use.value(id,tr("No saved view")));
         if (name.isEmpty()) {
             m_scope->clear();m_kind->clear();m_reference->clear();m_comment->clear();
             return;
@@ -310,6 +314,6 @@ private:
         m_comment->setText(name["comment"].toString());
     }
     NamesPanel *m_panel;
-    QLineEdit *m_name,*m_scope,*m_kind,*m_reference,*m_comment;
-    QJsonArray m_names;
+    QLineEdit *m_name,*m_scope,*m_kind,*m_reference,*m_comment,*m_used;
+    QJsonArray m_names;QHash<QString,QString> m_use;
 };

@@ -629,6 +629,14 @@ def break_query(book, query_id):
                           lambda source: source.update(query_id=None))
 
 
+def reads_query(book, query_id):
+    """Return the ids of the charts that read a saved query."""
+    if not _has_charts(book):
+        return []
+    return [chart_id for _, chart_id, payload in objects(book) if validate_stored(payload) is None and any(
+        source_kind(source) == "query" and source["query_id"] == query_id for source in _sources(payload["spec"]))]
+
+
 def adjust_move(book, sheet_id, rectangle, dest_row, dest_col):
     """Move complete range sources. A chart cannot represent a split source."""
     if not _has_charts(book):

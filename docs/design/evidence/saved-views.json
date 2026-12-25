@@ -1,0 +1,113 @@
+{
+  "host": {
+    "system": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.10",
+    "sqlite": "3.50.4"
+  },
+  "definitions": [
+    {
+      "views": 1,
+      "columns": 8,
+      "one-cell edit without views": 0.013,
+      "row insert and Undo without views": 0.022,
+      "save the last view": 0.015,
+      "one-cell edit": 0.015,
+      "row insert and Undo": 0.012,
+      "rename a used column": 0.02,
+      "undo the rename": 0.019,
+      "ask before deleting a used column": 0.009,
+      "open": 0.013,
+      "check every view after opening": 0.014
+    },
+    {
+      "views": 8,
+      "columns": 8,
+      "one-cell edit without views": 0.016,
+      "row insert and Undo without views": 0.01,
+      "save the last view": 0.018,
+      "one-cell edit": 0.015,
+      "row insert and Undo": 0.013,
+      "rename a used column": 0.031,
+      "undo the rename": 0.023,
+      "ask before deleting a used column": 0.022,
+      "open": 0.023,
+      "check every view after opening": 0.037
+    },
+    {
+      "views": 64,
+      "columns": 8,
+      "one-cell edit without views": 0.047,
+      "row insert and Undo without views": 0.02,
+      "save the last view": 0.043,
+      "one-cell edit": 0.019,
+      "row insert and Undo": 0.016,
+      "rename a used column": 0.083,
+      "undo the rename": 0.035,
+      "ask before deleting a used column": 0.056,
+      "open": 0.017,
+      "check every view after opening": 0.078
+    },
+    {
+      "views": 1,
+      "columns": 254,
+      "one-cell edit without views": 0.019,
+      "row insert and Undo without views": 0.018,
+      "save the last view": 0.069,
+      "one-cell edit": 0.019,
+      "row insert and Undo": 0.016,
+      "rename a used column": 0.048,
+      "undo the rename": 0.033,
+      "ask before deleting a used column": 0.078,
+      "open": 0.029,
+      "check every view after opening": 0.18
+    },
+    {
+      "views": 8,
+      "columns": 254,
+      "one-cell edit without views": 0.02,
+      "row insert and Undo without views": 0.019,
+      "save the last view": 0.135,
+      "one-cell edit": 0.027,
+      "row insert and Undo": 0.021,
+      "rename a used column": 0.165,
+      "undo the rename": 0.052,
+      "ask before deleting a used column": 0.134,
+      "open": 0.022,
+      "check every view after opening": 0.131
+    },
+    {
+      "views": 64,
+      "columns": 254,
+      "one-cell edit without views": 0.02,
+      "row insert and Undo without views": 0.013,
+      "save the last view": 0.452,
+      "one-cell edit": 0.052,
+      "row insert and Undo": 0.046,
+      "rename a used column": 1.404,
+      "undo the rename": 0.313,
+      "ask before deleting a used column": 0.951,
+      "open": 0.076,
+      "check every view after opening": 1.033
+    }
+  ],
+  "reading": [
+    {
+      "rows": 1000,
+      "insert a row in the source": 0.53,
+      "total of the source": 0.012,
+      "total of a view that shows it": 0.014,
+      "grouped total": 0.011,
+      "view with the grouped total": 0.011,
+      "view on that view": 0.011
+    },
+    {
+      "rows": 100000,
+      "insert a row in the source": "LIMIT",
+      "total of the source": 1.818,
+      "total of a view that shows it": 1.872,
+      "grouped total": 5.722,
+      "view with the grouped total": 2.785,
+      "view on that view": 2.459
+    }
+  ]
+}

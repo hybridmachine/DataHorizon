@@ -26,6 +26,7 @@ This build reads and writes native format versions 1 through {{format_version}}.
 | **15** | Data validation |
 | **16** | Conditional formatting |
 | **17** | Fixed array formulas and their protected ranges |
+| **18** | Sheet sources for SQL and saved views, as SQLite views that other programs can read |
 
 ## Limits
 
@@ -65,6 +66,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | **Cell styles** | Up to 4,096 distinct styles and 16,384 row or column style ranges per sheet; XLSX export of up to 64,000 distinct cell formats |
 | **Custom number formats** | Up to 512 characters per format code |
 | **Defined names and sheet tables** | Up to 1,024 defined names and 256 Excel sheet tables per workbook |
+| **SQL sources and saved views** | 64 sources with up to 254 columns each, and 64 views, nested up to 8 deep; 64 KiB of SQL per view, up to 256 KiB after `*` is replaced |
 | **Clipboard** | Up to 10,000 cells and 4 MiB per copy or paste (3 MiB for pasted plain text) |
 | **CSV import** | Up to 10,000 records **and** 10,000 cells in total (1,000 records × 11 fields is rejected); 3 MiB of text; 64 KiB per cell |
 | **XLSX / ODS import and export** | Files up to 48 MiB to upload; up to 1,000,000 cells per whole-workbook import or export; whole-workbook export reads native files up to 2 GiB |
@@ -92,7 +94,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | **Sheet layout (merges, sizes, hidden rows/columns, frozen panes, tab colors)** | Full | Full round-trip | Full round-trip | Omitted |
 | **Charts from sheet ranges** | Full (6 types) | Native Excel chart | Native ODS chart | Omitted |
 | **Charts from tables or queries** | Full | Skipped and reported | Skipped and reported | Omitted |
-| **Structured tables, relationships, saved query definitions** | Full | Omitted and reported | Omitted and reported | Omitted |
+| **Structured tables, relationships, saved query definitions, sheet sources, saved views** | Full | Omitted and reported | Omitted and reported | Omitted |
 | **Python modules, macros, and event rules** | Full (inactive until approved) | Omitted and reported | Omitted and reported | Omitted |
 
 ## Known Differences and Preview Caveats
