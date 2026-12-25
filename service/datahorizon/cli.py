@@ -505,6 +505,22 @@ def sql_text(result, dry_run):
     return "\n".join(lines)
 
 
+def query_rows(book, job):
+    """Read every page of a completed query or view."""
+    rows, columns, offset = [], [column["id"] for column in job["result"]["columns"]], 0
+    while offset is not None:
+        page = book.query(job["job_id"], "page", offset=offset, columns=columns)
+        rows.extend(page["rows"])
+        offset = page["next_offset"]
+    return rows
+
+
+def sort_key(text):
+    """Return the sort entry of COLUMN, COLUMN:asc or COLUMN:desc."""
+    column, _, direction = text.rpartition(":")
+    return dict(column=column, direction=direction.lower()) if column and direction.lower() in ("asc", "desc") else dict(column=text, direction="asc")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", help="Attach to an existing localhost REST service at this base URL instead of starting one; reads the bearer token from the DATAHORIZON_TOKEN environment variable")
@@ -529,14 +545,18 @@ def main():
     sources.add_argument('--sheet-table',help='Excel-style sheet table to read')
     sources.add_argument('--exclude',action='append',metavar='COLUMN',help='Column to leave out; repeat for more')
     views=commands.add_parser('views',help='List/manage saved views: queries that every SQLite program can read')
-    views.add_argument('views_action',choices=['list','read','preview','save','delete','restore','review'],help='list shows the views; read prints one with its SQL; preview checks SQL without saving; save creates or changes a view; restore writes a view again that another program changed; review checks a JSON object with digest and fixes from stdin, against the running service that asked for them (--url)')
+    views.add_argument('views_action',choices=['list','read','rows','preview','save','delete','restore','review'],help='list shows the views; read prints one with its SQL; rows prints or exports its rows; preview checks SQL without saving; save creates or changes a view; restore writes a view again that another program changed; review checks a JSON object with digest and fixes from stdin, against the running service that asked for them (--url)')
     views.add_argument('view',nargs='?',help='View name or ID: makes save and preview change that view; required for read, delete and restore')
     views.add_argument('--name',help='SQL name of the view; required to create one')
     view_sql=views.add_mutually_exclusive_group()
     view_sql.add_argument('--sql',help='The SELECT of the view')
     view_sql.add_argument('--file',dest='sql_file',metavar='PATH',help='Read the SELECT from a UTF-8 file')
-    view_sql.add_argument('--from-query',metavar='QUERY',help='Convert this saved query, which is deleted afterwards unless a chart reads it')
+    view_sql.add_argument('--from-query',metavar='QUERY',help='Convert this saved query, which is deleted afterwards. Charts that read it then read the view')
     views.add_argument('--source',help='restore: a source instead of a view')
+    views.add_argument('--sort',action='append',default=[],metavar='COLUMN[:desc]',help='rows: sort by this column; repeat for more. Without it, the rows come in the order of the view')
+    views.add_argument('--export',choices=['csv','xlsx','ods'],help='rows: export all rows in this format instead of printing them')
+    views.add_argument('--output',help='rows --export: write the exported file to this path instead of printing it as JSON')
+    views.add_argument('--overwrite',action='store_true',help='Replace an existing --output file')
     views.add_argument('--view-review',metavar='JSON',help='save and delete: digest and fixes, the answer to VIEW_REVIEW_REQUIRED. Give it as the field view_review in the JSON of the apply command for any other edit')
     names=commands.add_parser('names',help='Inspect/manage defined names (workbook/sheet-scoped, range/expression); save accepts flags or JSON from stdin; delete takes name_id')
     names.add_argument('names_action',choices=['read','save','delete'],help='read lists names; save creates or updates one from flags (or from a JSON object on stdin when no flags are given); delete removes one')
@@ -697,6 +717,7 @@ def main():
     charts.add_argument('--c2',type=int,help='suggest: 1-based last column of the source range')
     charts.add_argument('--type',default='column',help='suggest: chart type to suggest (default column)')
     charts.add_argument('--table',help='suggest: structured table to chart instead of a cell range')
+    charts.add_argument('--view',help='suggest: view to chart instead of a cell range')
     charts.add_argument('--width',type=int,help='render: width in pixels (required for render)')
     charts.add_argument('--height',type=int,help='render: height in pixels (required for render)')
     charts.add_argument('--svg-out',help='render: write the SVG to this file instead of including it in the JSON output')
@@ -896,6 +917,7 @@ def main():
         if args.command=='cancel-operation' and (not args.url or not args.handle):raise ValueError('cancel-operation requires --url and --handle for the existing service execution')
         if args.command == "operation-status" and args.handle and not args.url:
             raise ValueError("operation-status with --handle requires --url for the existing service execution")
+        if args.command=='views' and (args.sort or args.export or args.output) and (args.views_action!='rows' or args.output and not args.export):raise ValueError('--sort, --export and --output belong to views rows, and --output needs --export')
         if args.command=='query' and ((args.output and not args.export) or (args.export and args.query_action!='run')):raise ValueError('Query file output requires query run --export FORMAT')
         if args.command=='sql':
             # Validate locally so invalid input never starts a service or sends a request.
@@ -1135,10 +1157,18 @@ def main():
                             result=book.delete_source(args.source)
                     elif args.command=='views':
                         action=args.views_action
-                        if action in ('read','delete') and not args.view:raise ValueError(f'views {action} requires the view name or ID')
+                        if action in ('read','rows','delete') and not args.view:raise ValueError(f'views {action} requires the view name or ID')
                         extra={} if args.view_review is None else {'view_review':json.loads(args.view_review)}
                         if action=='list':result=dict(state=book.state,views=book.views())
                         elif action=='read':result=book.view_definition(args.view)
+                        elif action=='rows':
+                            with book.open_view(args.view,sort=[sort_key(entry) for entry in args.sort]) as job:
+                                result=dict(job)
+                                if args.export:
+                                    exported=book.export_query(job['job_id'],args.export)
+                                    if args.output:published=book.publish_export(exported,args.output,overwrite=args.overwrite)
+                                    result['export']=published if args.output else exported
+                                else:result['rows']=query_rows(book,job)
                         elif action=='delete':result=book.delete_view(args.view,**extra)
                         elif action=='restore':
                             if (args.view is None)==(args.source is None):raise ValueError('views restore requires a view name or ID, or --source')
@@ -1287,10 +1317,12 @@ def main():
                         elif action=='create':result=book.create_chart(**json.load(sys.stdin),sheet=args.sheet or 'Sheet1')
                         elif action=='suggest':
                             rectangle=(args.r1,args.c1,args.r2,args.c2)
-                            if args.table is not None and (args.sheet is not None or any(value is not None for value in rectangle)):raise ValueError('charts suggest takes --table or --sheet --r1 --c1 --r2 --c2, not both')
-                            if args.table is not None:result=book.suggest_chart(table=args.table,type=args.type)
+                            given=[args.table is not None,args.view is not None,args.sheet is not None or any(value is not None for value in rectangle)]
+                            if sum(given)>1:raise ValueError('charts suggest takes one of --table, --view, or --sheet --r1 --c1 --r2 --c2')
+                            if args.view is not None:result=book.suggest_chart(view=args.view,type=args.type)
+                            elif args.table is not None:result=book.suggest_chart(table=args.table,type=args.type)
                             else:
-                                if None in rectangle:raise ValueError('charts suggest requires --table, or --r1 --c1 --r2 --c2')
+                                if None in rectangle:raise ValueError('charts suggest requires --table, --view, or --r1 --c1 --r2 --c2')
                                 result=book.suggest_chart(args.sheet or 'Sheet1',r1=args.r1,c1=args.c1,r2=args.r2,c2=args.c2,type=args.type)
                         else:
                             if not args.chart_id:raise ValueError('charts '+action+' requires the chart id')
@@ -1433,12 +1465,7 @@ def main():
                                     published = book.publish_export(exported,args.output,overwrite=args.overwrite)
                                 result["export"] = published if args.output else exported
                             elif result['status']=='completed':
-                                rows=[];columns=[col['id'] for col in result['result']['columns']];offset=0
-                                while True:
-                                    page=book.query(result['job_id'],'page',offset=offset,columns=columns);rows.extend(page['rows'])
-                                    if page['next_offset'] is None:break
-                                    offset=page['next_offset']
-                                result['rows']=rows
+                                result['rows']=query_rows(book,result)
                             book.query(result['job_id'],'release')
                         else:
                             if not args.job_id:raise ValueError('--job-id is required')
