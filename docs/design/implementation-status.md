@@ -11,7 +11,7 @@ Stage 3 of [live views over sheet data](live-views-design.md) is implemented.
 - **The tab of a view.** A view opens as a read-only grid beside the sheets. Rows load as they come into sight.
   It can be sorted, copied, exported and charted, and shows how many cells with errors were left empty.
 - **Out of date.** The service gives each table and source a new mark when an edit can have changed its values,
-  also through a formula. The tab says when its rows are no longer current, names what changed, and has
+  also through a formula or an array. The tab says when its rows are no longer current, names what changed, and has
   **Refresh**. Edits that cannot reach the view do not cause the note.
 - **The sheet behind the tab** is safe: its menus, bars, fields and shortcuts are off, and the window sends no
   operation on cells, also no Undo.
@@ -32,6 +32,12 @@ suite has 14 more tests against a real service. One sends every shortcut of the 
 view, and checks that the workbook stays the same. Others close the tab during a slow read, hold an answer back until newer
 rows are there, restart the service, and use the keyboard alone. The tab and its dialogs were looked at in a light and a dark
 theme and in a narrow window. macOS was not tested. The full suites run in CI.
+
+The review of this stage found rows that counted as current although an array had grown into cells that a formula of
+the source reads. A second random test now changes arrays that no view names, and compares rows without a note
+with a fresh read at every moment. New tests cover imports, large edits, jobs in batches, hidden rows, the note after a
+restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
+on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 

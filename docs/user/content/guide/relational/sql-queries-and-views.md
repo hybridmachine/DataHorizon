@@ -202,7 +202,9 @@ A view opens as a read-only grid beside the sheets. Its tab has an eye symbol.
 - **Export…** saves all rows as CSV, XLSX, or ODS, in the order of the tab. **File → Export…** does the same while a view is shown.
 - **Edit SQL…** opens the SQL editor.
 
-A view is read when you open it. If its data may have changed after that, the tab says **Out of date** and names what changed. Choose **Refresh** or press <kbd>F5</kbd>. Until then you see the earlier rows. Edits that can't reach the view don't cause this note. Sometimes DataHorizon can't tell quickly. Then the note appears although the rows are still right. Results of functions such as `NOW()` and `RAND()` count as changed after every edit.
+In a narrow window these commands are shown as icons. Point to one to see its name.
+
+A view is read when you open it. If its data may have changed after that, the tab says **Out of date** and names what changed. Choose **Refresh** or press <kbd>F5</kbd>. Until then you see the earlier rows. Edits that can't reach the view don't cause this note. Sometimes DataHorizon can't tell quickly. Then the note appears although the rows are still right. Results of functions such as `NOW()` and `RAND()` count as changed after every edit. If the workbook has formulas that fill several cells, such as `SEQUENCE` or `FILTER`, the note can appear for a moment after an edit, while DataHorizon calculates which cells they fill.
 
 You can't change data in this tab. The commands for cells are off, and Undo works only on a sheet. To change something, edit the sheet or table that the view reads.
 

@@ -18,7 +18,7 @@ DataHorizon charts are workbook objects drawn as SVG by the DataHorizon service.
 A [saved view](@root/guide/relational/sql-queries-and-views.html#saved-views) can join and group data from sheets and tables. To chart one:
 
 1. Open the view from the **Workbook** dock and choose **Create chart…** in its tab.
-2. Choose the type and the sheet for the chart, and choose **Create chart**.
+2. Choose the type and the sheet for the chart, and choose **Create chart**. A sheet that shows a sorted or filtered list can't take a chart. Choose **Clear Filter** above the sheet first.
 
 DataHorizon uses the columns with numbers as series and the first other column as categories. You can choose other columns in the **Chart** panel. The chart always shows the present rows, in the order of the view. Sorting its tab doesn't change the chart.
 

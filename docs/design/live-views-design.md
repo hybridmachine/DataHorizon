@@ -1196,12 +1196,16 @@ Each stage is useful on its own.
   - For cells, the rows and included columns of the source count. A changed format does not.
   - Formula results use the index with which calculation finds what to calculate again. That works
     when every result of the source was stored before the edit. Otherwise, and for names, sheet
-    tables, hidden rows and whole sheets, every source with a formula gets a new mark. So does one that an
-    array could reach.
+    tables, hidden rows and whole sheets, every source with a formula gets a new mark.
+  - An array fills cells that no formula names, and only calculation knows its size. When it does, it gives a
+    new mark to each source that the array reaches, directly or through other formulas. Until every array has its
+    size, the note for a view with formula results says that arrays are still being calculated. It goes away by
+    itself if nothing changed. A read of a view or of SQL over sources waits for the arrays.
   - Results that are not stored, such as `NOW()`, change with every edit and every recalculation.
   - A change by another program marks everything.
   - The marks are in memory. A failed commit puts the earlier ones back. After a restart nothing
-    counts as current.
+    counts as current. The tab in front reads the view again and goes on asking every two seconds. A copy or an
+    export that waited for the old service ends with a message in Issues.
 - *An edit during a read.* Before the copy, the read starts again from the new data. After it, the
   rows are shown with the note.
 - *Rows that are out of date* stay on the screen, with the note and **Refresh**. They can be scrolled
@@ -1213,7 +1217,10 @@ Each stage is useful on its own.
   date. Going to an open tab only shows the note.
 - *The sheet behind the tab.* It is covered in the same way as by the table workbench: its menus,
   bars, fields and shortcuts are off, and the window refuses to send any operation on cells, also Undo.
-  The keys that edit a sheet show why nothing happens. **File > Export** saves the view.
+  The keys that edit a sheet show why nothing happens. **File > Export** saves the view. The bar with the filter
+  of the sheet is hidden too. Text that was typed for a chart is saved before the view appears. If the service
+  refuses it, the sheet stays, with the reason beside the field.
+- *A narrow tab* shows its commands as icons with tooltips, so that every command stays visible and can be reached with Tab.
 - *Open tabs are not remembered* when the workbook closes. A view can take seconds to read, and
   opening a workbook should not wait for that. They stay open when the service restarts.
 - *Charts* read a view by its ID and a column by its name, for each picture again, like a saved query. A view that is
@@ -1225,6 +1232,7 @@ Each stage is useful on its own.
 - *Before an edit*, the dialog that saves a view, the question before it is deleted, and each fix in the prompt
   name the charts that would lose what they show. They do not stop the edit, as for tables and saved queries.
   The receipt lists them in `broken_charts`.
+- *A sheet that shows a sorted or filtered list* takes no chart. The dialog says so.
 - *A suggested chart* looks at the first 1,000 rows, because a view declares no types.
 - *Spreadsheet export.* XLSX and ODS cannot hold these views. The export of a workbook names the views and
   the charts that it leaves out (`view_source`). It does not write the values of views, because
