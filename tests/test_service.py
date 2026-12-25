@@ -442,11 +442,12 @@ class ServiceTests(unittest.TestCase):
                           "hyperlink_set","hyperlink_delete","comment_add","comment_edit","comment_resolve","comment_delete","rich_text_set","rich_text_clear",
                           "validation_set","validation_delete",
                           "conditional_format_set","conditional_format_delete","conditional_format_reorder",
-                          "fixed_array_set","fixed_array_delete","sql_execute","source_save","source_delete")
+                          "fixed_array_set","fixed_array_delete","sql_execute","source_save","view_save","view_delete","source_delete")
                 # Approved code examples execute in test_automation_clients;
                 # this service deliberately has no operator code activation.
-                # Name examples execute in test_names_clients (delete needs a live name id).
-                self.assertEqual(set(sequence)|{'module_save','module_delete','macro_run','name_save','name_delete','binding_save','binding_delete'},set(mapping))
+                # Name examples execute in test_names_clients (delete needs a live name id). view_restore needs a view that another
+                # program changed; test_saved_views covers it.
+                self.assertEqual(set(sequence)|{'module_save','module_delete','macro_run','name_save','name_delete','binding_save','binding_delete','view_restore'},set(mapping))
                 for action in sequence:
                     with self.subTest(action=action):
                         schema=schemas[mapping[action].rsplit("/",1)[-1]]
@@ -468,6 +469,10 @@ class ServiceTests(unittest.TestCase):
                             book.create_table('RelationParents',[dict(name='Key',required=True,unique=True)]);book.create_table('RelationChildren',[dict(name='Key')]);request['expected_state']=book.state
                         if action=='query_save':
                             review=book.preview_query(request['name'],request['sql']);request.update(review['source_request'],review_digest=review['review_digest'])
+                        if action=='view_save':
+                            book.save_source(source='Sales',reference='Sheet1!T1:U3')
+                            book.apply('edit',cells=[dict(row=1,col=20,source='Region'),dict(row=1,col=21,source='Total')])
+                            request['expected_state']=book.state
                         if action=='sql_execute':
                             book.create_table('Orders',[dict(name='status',type='text',required=True),dict(name='total',type='number',required=True)])
                             book.insert_records('Orders',[dict(status='open',total=150.0)])
