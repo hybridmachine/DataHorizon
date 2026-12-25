@@ -10,6 +10,7 @@ from unittest import mock
 
 from datahorizon import calculation_index, engine, live_sources
 from datahorizon.engine import EngineError, Workbook
+from datahorizon.names import valid_name
 from test_format_v9 import mutate
 from test_live_sources import SALES, SourceCase
 
@@ -381,27 +382,140 @@ class ShapeTests(SourceCase):
                     return sum("FROM main.cells" in sql and "=*" in sql for sql in statements)
                 finally:
                     self.book.db.set_trace_callback(None)
+        def know_arrays():
+            """Calculation does this once after an edit, without the lock."""
+            with self.book.lock:
+                self.book._reload_spill_candidates()
+        know_arrays()
         self.assertEqual(scans(action="sheet_add", name="More"), 0)
-        self.assertEqual(scans(action="sheet_rename", sheet="More", name="Rest"), 0)
-        self.assertEqual(scans(action="rows_insert", sheet="Rest", start=1, count=1), 0)
-        self.assertEqual(scans(action="rows_insert", sheet="Sheet1", start=3, count=1), 1)
-        self.assertEqual(scans(action="source_save", name="Last", reference="Sheet1!A1:B9"), 1)
-        # Looking for arrays needs one more pass, but not again in the next edit.
-        arrays = "SELECT sheet_id,row,col,source FROM cells"
-        for request, passes in ((dict(action="name_save", name="Other", reference="Sheet1!A1:B2"), 1),
-                                (dict(action="edit", sheet="Sheet1", cells=[dict(row=2, col=1, source="7")]), 0),
-                                (dict(action="sheet_add", name="Another"), 0),
-                                (dict(action="edit", sheet="Sheet1", cells=[dict(row=2, col=1, source="8")]), 0)):
-            scans(**request)
-            self.assertEqual(sum(sql.startswith(arrays) for sql in statements), passes, request["action"])
+        # These edits do not tell what became an array, so one pass looks for arrays that start in reach.
+        self.assertEqual(scans(action="sheet_rename", sheet="More", name="Rest"), 1)
+        self.assertEqual(scans(action="rows_insert", sheet="Rest", start=1, count=1), 1)
+        self.assertEqual(scans(action="name_save", name="Other", reference="Sheet1!A1:B2"), 1)
+        # One more pass looks for formulas in sources that moved.
+        self.assertEqual(scans(action="rows_insert", sheet="Sheet1", start=3, count=1), 2)
+        self.assertEqual(scans(action="source_save", name="Last", reference="Sheet1!A1:B9"), 2)
+        # The next edit does not look again, although calculation has not found the arrays of the workbook yet.
+        self.assertFalse(self.book._spill_candidates_loaded)
+        for value in ("7", "=1+1", "7"):
+            self.assertEqual(scans(action="edit", sheet="Sheet1", cells=[dict(row=1, col=9, source=value)]), 0)
+        know_arrays()
+        self.assertEqual(scans(action="edit", sheet="Sheet1", cells=[dict(row=2, col=1, source="7")]), 0)
         # Idle calculation holds the workbook too, so it must not scan sources that no formula can change.
         with self.book.lock:
-            self.book._reload_spill_candidates()  # Calculation does this once after an edit, without the lock.
+            know_arrays()
             self.book.db.set_trace_callback(statements.append)
             statements.clear()
             self.assertTrue(live_sources.settle(self.book))
             self.book.db.set_trace_callback(None)
         self.assertEqual([sql for sql in statements if "FROM main.cells" in sql or "FROM cells" in sql], [])
+
+    def test_edits_do_not_look_at_every_formula_in_the_workbook(self):
+        """An operation may take 5 seconds. Looking at every formula of a large workbook takes longer."""
+        mutate(self.book, action="sheet_add", name="Model")
+        self.edit([["A", "B"], ["1", "2"], ["3", "4"]], 5, 1)
+        self.source(reference="Sheet1!A5:B7")
+        formulas = [["=SUM(Z1:Z3)*2", "=ROUND(Z1,2)"]] * 500
+        self.edit(formulas, sheet="Model")
+        self.edit(formulas, 8, 1)  # Below the source.
+        self.edit(formulas, 1, 3)  # Beside it.
+
+        def looked_at(count, closed):
+            """Make edits of every kind and check how many formulas each one looks at, and what it says of the source."""
+            for request in (dict(action="name_save", name="Other", reference="Sheet1!A1:B2"),
+                            dict(action="edit", sheet="Sheet1", cells=[dict(row=6, col=1, source="7")]),
+                            dict(action="auto_filter_set", sheet="Model", r1=1, c1=9, r2=3, c2=9),
+                            dict(action="sheet_table_save", sheet="Model", name="Grid", r1=1, c1=11, r2=3, c2=12),
+                            dict(action="undo"), dict(action="redo"), dict(action="undo"),
+                            dict(action="source_save", name="Second", reference="Sheet1!A5:B6"),
+                            dict(action="source_delete", source="Second"),
+                            dict(action="sheet_rename", sheet="Model", name="Model2"),
+                            dict(action="sheet_rename", sheet="Model2", name="Model"),
+                            dict(action="auto_filter_clear", sheet="Model"),
+                            dict(action="name_delete", name_id=None)):
+                if request["action"] == "name_delete":
+                    request["name_id"] = next(item["id"] for item in self.names() if item["name"] == "Other")
+                with self.subTest(request=request["action"]), \
+                        mock.patch.object(engine, "_source_may_spill", wraps=engine._source_may_spill) as parsed, \
+                        mock.patch.object(engine, "scan_spill_candidates", wraps=engine.scan_spill_candidates) as scanned:
+                    mutate(self.book, **request)
+                    self.assertLessEqual(parsed.call_count, count)
+                    self.assertEqual(scanned.call_count, 0)
+                    self.assertEqual(self.reason() is not None, closed)
+        self.book.close()
+        self.book = Workbook(self.path)  # Without background calculation, which looks at every formula without the lock.
+        looked_at(4, False)  # The one-cell edit looks at its own cell.
+        # Formulas above and to the left can reach it. After a certain effort the source closes without looking further.
+        self.edit([["=SUM(Z1:Z3)*2", "=Z1*2"]] * 4)
+        looked_at(8, False)
+        with mock.patch.object(live_sources, "MAX_EFFORT", 60):
+            looked_at(4, True)
+        self.reopen()
+        self.assertIsNone(self.settled())
+
+    def test_an_array_that_only_a_name_or_table_creates_closes_the_source(self):
+        """Such an edit lists no cell. The formula may be plain text in every other way."""
+        for formula in ("=Wide", "=Wide*2", "=A0", "=a_1", "=q", "=ABS(q)"):
+            with self.subTest(formula=formula):
+                self.fresh()
+                self.edit([["A", "B"], ["", "2"], ["3", "4"]], 1, 5)
+                self.source(reference="Sheet1!E1:F3")
+                name = "q" if formula.startswith("=ABS") else formula[1:].partition("*")[0]
+                identity = mutate(self.book, action="name_save", name=name, reference="Sheet1!A1")["name_id"]
+                self.edit([[formula]], 2, 4)
+                self.assertIsNone(self.settled())
+                with mock.patch.object(live_sources, "settle", return_value=False):
+                    mutate(self.book, action="name_save", name_id=identity, name=name, reference="Sheet1!A1:B1")
+                    self.assertIn("recalculating", self.reason())
+                    mutate(self.book, action="name_save", name_id=identity, name=name, reference="Sheet1!A1")
+                    self.assertIsNone(self.reason())
+
+    def test_a_fixed_array_with_a_plain_formula_closes_the_source(self):
+        for sheet, row, col, closed in (("Sheet1", 6, 1, False), ("Sheet1", 1, 7, False), ("Next", 1, 1, False), ("Sheet1", 5, 4, True)):
+            with self.subTest(sheet=sheet, row=row, col=col):
+                self.fresh()
+                mutate(self.book, action="sheet_add", name="Next")
+                self.edit([["A", "B"], ["1", "2"], ["3", ""], ["5", "6"], ["", "8"]], 1, 5)
+                self.source(reference="Sheet1!E1:F5")
+                self.assertIsNone(self.settled())
+                area = dict(sheet=sheet, r1=row, c1=col, r2=row, c2=col + 1)
+                with mock.patch.object(live_sources, "settle", return_value=False):
+                    for action in (dict(action="fixed_array_set", formula="=1+1"), dict(action="name_save", name="Other", reference="Sheet1!A1")):
+                        mutate(self.book, **action, **(area if "formula" in action else {}))
+                        self.assertEqual(self.reason() is not None, closed)
+
+    def test_edits_before_the_arrays_are_known_again_close_the_source(self):
+        """After such an edit the workbook does not know its arrays until calculation has found them."""
+        self.edit([["A", "B"], ["", ""], ["3", "4"]], 1, 5)
+        self.source(reference="Sheet1!E1:F3")
+        self.assertIsNone(self.settled())
+        with self.book.lock, mock.patch.object(live_sources, "settle", return_value=False):
+            mutate(self.book, action="name_save", name="Other", reference="Sheet1!A1")
+            self.edit([["5"]], 3, 6)
+            self.assertIsNone(self.reason())
+            self.edit([["=SEQUENCE(1,2)"]], 2, 9)
+            self.assertIsNone(self.reason())
+            self.edit([["=SEQUENCE(1,3)"]], 2, 4)
+            self.assertIn("recalculating", self.reason())
+            self.edit([["6"]], 3, 6)
+            self.assertIn("recalculating", self.reason())
+        self.book.worker.wake()
+        self.assertIn("filled by the formula in D2", self.settled())
+
+    def test_a_plain_formula_is_one_that_cannot_spill(self):
+        rnd = random.Random(1)
+        parts = ["A1", "$B$2", "AB12", "XFD1", "XYZ1", "A0", "A12345678", "A1048576", "q", "_a", "a.b", "A1.b", "A1_", "\\x", "Wide", "Wide2",
+                 "SUM(", "SEQUENCE(", "(", ")", "{1,2}", "#", "#REF!", "[", "]", ":", ",", " ", "+", "*", "&", "=", '"text"', "1", "2.5", "1E5",
+                 "Sheet1!", "'My sheet'!", "TRUE", "\n", "\u00e9", "%"]
+        names = frozenset(part.lower() for part in parts if valid_name(part))
+        plain = 0
+        for _ in range(20_000):
+            text = "=" + "".join(rnd.choice(parts) for _ in range(rnd.randint(1, 4)))
+            if engine._PLAIN_FORMULA_RE.match(text):
+                plain += 1
+                with mock.patch.object(engine, "_PLAIN_FORMULA_RE", engine.re.compile(r"(?!)")):
+                    self.assertFalse(engine._source_may_spill(text, spill_names=names, has_tables=True), text)
+        self.assertGreater(plain, 1000)
 
     def test_formulas_in_excluded_columns_and_beside_the_source_do_not_close_it(self):
         self.edit([["A", "B", "C"], *([["1", "=1+1", "2"]] * 4)])

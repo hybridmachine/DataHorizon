@@ -36,6 +36,9 @@ COLUMN_FIELDS = {"id", "name", "col", "included"}
 INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
 CALCULATION_SECONDS = 30
 MAX_OVERLAY = 200_000
+# How many formulas an edit looks at to tell whether they can spill. One that has to be parsed counts as 25. It treats any
+# further ones as if they could, because an operation may take 5 seconds.
+MAX_EFFORT = 50_000
 # Structural operations that neither move cells nor change names or sheet tables, so they cannot create an array.
 QUIET = frozenset({"sheet_add", "sheet_reorder", "source_save", "source_delete"})
 FORMULA = "({0}.kind='formula' OR ({0}.kind='auto' AND {0}.source GLOB '=*'))"
@@ -305,75 +308,122 @@ def _reads(place, key):
     return key[0] == place[0] and place[1] <= key[1] <= place[2] and key[2] in place[3]
 
 
-def _with_formulas(book, items, changed=()):
-    """Return ``{source_id: whether the source contains a formula}`` and remember it for the next edit.
+def _holding(book, sheet, boxes, matters=None):
+    """Return the keys of the boxes that hold a formula. ``boxes`` maps a key to its first row, last row and columns.
 
-    ``changed`` holds the cells that this edit lists. Only cells that a source did not read before need a scan, so a table
-    that grows by a row stays cheap. All sources share one pass over their sheet, however many they are. A source that lost its last formula may keep the answer True,
-    which costs a recalculation notice, never a wrong total.
+    ``matters`` can reject a formula by its text. All boxes share one pass over the sheet, however many they are. It ends
+    as soon as every box is known to hold a formula.
     """
-    known, waiting = {}, defaultdict(dict)
+    boxes, found, row, col = dict(boxes), set(), 0, 0
+    while boxes:
+        areas = [value for first, last, columns in boxes.values() for value in (first, last, min(columns), max(columns))]
+        cells = book.db.execute(
+            "SELECT row,col,source FROM main.cells c WHERE sheet_id=? AND (row,col)>(?,?) AND row BETWEEN ? AND ? AND "
+            + FORMULA.format("c") + " AND (" + " OR ".join(["row BETWEEN ? AND ? AND col BETWEEN ? AND ?"] * len(boxes))
+            + ") ORDER BY row,col", (sheet, row, col, min(areas[::4]), max(areas[1::4]), *areas))
+        for row, col, text in cells:
+            if matters is not None and not matters(text):
+                continue
+            holding = [key for key, (first, last, columns) in boxes.items() if first <= row <= last and col in columns]
+            if holding:  # Continue behind this formula without these boxes.
+                found.update(holding)
+                boxes = {key: box for key, box in boxes.items() if key not in found}
+                break
+        else:
+            break
+    return found
+
+
+def _with_formulas(book, items, changed):
+    """Return the IDs of the sources that contain a formula.
+
+    Only cells that a source did not read before need a scan, so a table that grows by a row stays cheap. A source that
+    lost its last formula may still be listed, which costs a recalculation notice, never a wrong total.
+    """
+    holding, waiting = set(), defaultdict(dict)
     for source in items:
         place = _place(source)
         before = book._source_formulas.get(source["id"])
-        old, found = before or (place, False)
+        old, found, _ = before or (place, False, None)
         if before and old[1] == place[1] and old[2] <= place[2] and (old[0], old[3]) == (place[0], place[3]):
             found = found or any(
                 _reads(place, key) and after is not None and after["kind"] in ("auto", "formula") and after["source"].startswith("=")
                 for key, after in changed)
-            unseen = place[0], old[2] + 1, place[2], place[3]
+            first = old[2] + 1
         else:
-            found, unseen = False, place
-        known[source["id"]] = place, found
-        if not found and unseen[1] <= unseen[2]:
-            waiting[source["sheet_id"]][source["id"]] = unseen
-    for sheet, places in waiting.items():
-        row, col = 0, 0
-        while places:
-            boxes = [value for place in places.values() for value in (place[1], place[2], min(place[3]), max(place[3]))]
-            cells = book.db.execute(
-                "SELECT row,col FROM main.cells c WHERE sheet_id=? AND (row,col)>(?,?) AND " + FORMULA.format("c")
-                + " AND (" + " OR ".join(["row BETWEEN ? AND ? AND col BETWEEN ? AND ?"] * len(places)) + ") ORDER BY row,col",
-                (sheet, row, col, *boxes))
-            # Continue behind the formula that settled a source, without looking for that source any more.
-            for row, col in cells:
-                found = [key for key, place in places.items() if _reads(place, (sheet, row, col))]
-                if found:
-                    for key in found:
-                        known[key] = known[key][0], True
-                        del places[key]
-                    break
-            else:
-                break
-    # Replaced, never changed in place: a failed commit puts the earlier value back.
-    book._source_formulas = known
-    return {key: value for key, (_, value) in known.items()}
+            found, first = False, place[1]
+        if found:
+            holding.add(source["id"])
+        elif first <= place[2]:
+            waiting[source["sheet_id"]][source["id"]] = first, place[2], place[3]
+    for sheet, boxes in waiting.items():
+        holding |= _holding(book, sheet, boxes)
+    return holding
 
 
-def _arrays(book, changed, whole):
-    """Return ``{sheet_id: {(row, col)}}`` for formulas that may spill, as this uncommitted edit leaves them.
+def _spill_test(db):
+    """Return a function that tells from a formula's text whether it could spill, or True after ``MAX_EFFORT``."""
+    from .engine import _PLAIN_FORMULA_RE, _source_may_spill, _spill_catalog
+    names, has_tables = _spill_catalog(db)
+    effort = 0
 
-    A formula the edit removed may still be listed. That costs one recalculation notice, never a wrong total.
+    def test(text):
+        nonlocal effort
+        plain = _PLAIN_FORMULA_RE.match(text) is not None
+        effort += 1 if plain else 25
+        return effort > MAX_EFFORT or not plain and _source_may_spill(text, spill_names=names, has_tables=has_tables)
+    return test
+
+
+def _in_reach(book, items, changed, listed):
+    """Return the IDs of the sources that an array could spill into.
+
+    An array spills down and to the right, so only one that starts at or above a source's last row and at or left of its
+    last column can reach it. After an edit that does not list what it did, this reads the formulas that start in reach,
+    and no others: a workbook can have very many. Otherwise it uses the arrays that the workbook knows. Until calculation
+    has found them again, the answer from the edit before is used. A formula that cannot spill may count as an array.
+    That costs a recalculation notice, never a wrong total.
     """
-    from .engine import _is_spill_candidate_item, _spill_catalog, scan_spill_candidates
-    if whole:
-        # The engine keeps these after the commit, so the next edit does not scan the workbook again.
-        book._tx_spill_candidates = scan_spill_candidates(book.db)
-        return {sheet: set(found) for sheet, found in book._tx_spill_candidates.items()}
-    if not book._spill_candidates_loaded:
-        book._reload_spill_candidates()
-    arrays = {sheet: set(found) for sheet, found in book._spill_candidates.items()}
-    names, has_tables = _spill_catalog(book.db)
-    for (sheet, row, col), after in changed:
-        if _is_spill_candidate_item(after, spill_names=names, has_tables=has_tables):
-            arrays.setdefault(sheet, set()).add((row, col))
-    return arrays
+    from . import fixed_arrays
+    if not items:
+        return set()
+    found, test, boxes, unseen = set(), _spill_test(book.db), defaultdict(dict), defaultdict(dict)
+    for source in items:
+        key, sheet, last = source["id"], source["sheet_id"], source["row2"]
+        columns = range(1, max(column["col"] for column in included(source)) + 1)
+        boxes[sheet][key] = 1, last, columns
+        place, _, reached = book._source_formulas.get(key, (None, None, None))
+        if listed and book._spill_candidates_loaded:
+            reached = any(row <= last and col in columns for row, col in book._spill_candidates.get(sheet, ()))
+        elif not listed or reached is None or place != _place(source):
+            reached = any(area.sheet == sheet and area.r1 <= last and area.c1 in columns for area in fixed_arrays.catalog(book.db))
+            if not reached:
+                unseen[sheet][key] = boxes[sheet][key]
+        if reached:
+            found.add(key)
+    for sheet, waiting in unseen.items():
+        found |= _holding(book, sheet, waiting, test)
+    for (sheet, row, col), after in changed if listed else ():
+        if sheet in boxes and after is not None and after["kind"] in ("auto", "formula") and after["source"].startswith("="):
+            places = [key for key, (_, last, columns) in boxes[sheet].items() if key not in found and row <= last and col in columns]
+            if places and test(after["source"]):
+                found.update(places)
+    return found
 
 
-def _reachable(source, arrays):
-    """Whether an array formula on the sheet starts where it could spill into the source."""
-    last = max(column["col"] for column in included(source))
-    return any(row <= source["row2"] and col <= last for row, col in arrays.get(source["sheet_id"], ()))
+def _exposed(book, items, changed=(), listed=True):
+    """Return the IDs of the sources that a formula result or a spilled array can change, as this uncommitted edit leaves
+    them, and remember what decided it for the next edit.
+
+    ``listed`` tells that ``changed`` holds every cell the edit changed, and that the edit left names and sheet tables
+    alone, which decide what a formula can do.
+    """
+    holding = _with_formulas(book, items, changed)
+    reached = _in_reach(book, [source for source in items if source["id"] not in holding], changed, listed)
+    # Replaced, never changed in place: a failed commit puts the earlier value back.
+    book._source_formulas = {source["id"]: (_place(source), source["id"] in holding,
+                                            None if source["id"] in holding else source["id"] in reached) for source in items}
+    return holding | reached
 
 
 def _reasons(db):
@@ -412,13 +462,11 @@ def finalize(book):
             current.append(source)
     if book.bulk_loaded:  # An import does not list its cells.
         book._source_formulas = {}
-    formulas = _with_formulas(book, current, changed)
-    literal = [source for source in current if not formulas[source["id"]]]
     # Whole-sheet edits and imports do not list their cells, and names decide which formulas can spill.
     whole = book._catalog_changed or book.bulk_loaded or book._tx_structural and book.operation_action not in QUIET
-    arrays = _arrays(book, changed, whole) if literal else {}
+    exposed = _exposed(book, current, changed, listed=not whole)
     for source in current:
-        if formulas[source["id"]] or _reachable(source, arrays):
+        if source["id"] in exposed:
             reasons[source["id"]] = f"DataHorizon is recalculating {source['name']}; retry"
     _write_reasons(book.db, reasons)
     return notices
@@ -475,10 +523,9 @@ def settle(book):
         return True
     wanted = {source["id"]: source["problem"] for source in items}
     current = [source for source in items if source["problem"] is None]
-    formulas = _with_formulas(book, current)
-    arrays = _arrays(book, (), False)
+    exposed = _exposed(book, current)
     for source in current:
-        if formulas[source["id"]] or _reachable(source, arrays):  # Nothing else can keep a source closed.
+        if source["id"] in exposed:  # Nothing else can keep a source closed.
             wanted[source["id"]] = _state(book, source)
     if wanted == _reasons(book.db):
         return True

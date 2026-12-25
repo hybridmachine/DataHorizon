@@ -139,6 +139,8 @@ def _is_static_1d_range(node) -> bool:
 
 
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_\\][A-Za-z_0-9.\\]*")
+# Only numbers, operators and cell addresses. Such a formula never spills: it has no call, array, name or table.
+_PLAIN_FORMULA_RE = re.compile(r"=[^A-Za-z_\\({#\[]*(?:[A-Za-z]{1,2}\$?[1-9][0-9]{0,5}(?![A-Za-z_0-9.\\])[^A-Za-z_\\({#\[]*)*\Z")
 _NON_CELL_CHANGE_KEYS = ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment")
 
 
@@ -221,7 +223,7 @@ def _source_may_spill(
     spill_names: frozenset[str] | None = None,
     has_tables: bool = False,
 ) -> bool:
-    if not isinstance(source, str) or not source.startswith("="):
+    if not isinstance(source, str) or not source.startswith("=") or _PLAIN_FORMULA_RE.match(source):
         return False
     if _ALWAYS_SPILL_CANDIDATE_RE.search(source):
         return True
@@ -932,7 +934,7 @@ class Workbook(CellReader):
         self._in_mutation: bool = False
         self._hidden_rows_cache: dict[str, tuple] = {}
         self._hidden_rows_changed: bool = False
-        self._source_formulas = {}  # See live_sources._with_formulas
+        self._source_formulas = {}  # See live_sources._exposed
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -3959,7 +3961,6 @@ class Workbook(CellReader):
             self._hidden_rows_changed = False
             self._catalog_changed = False
             self._tx_fixed_arrays = None
-            self._tx_spill_candidates = None
             self._rehash = True
             self._validation_exempt_coords = set()
             self._hook_edited_coords = set()
@@ -4597,9 +4598,7 @@ class Workbook(CellReader):
                     self._names_cache = None
                     self._tables_cache = None
                     self._fixed_arrays = None
-                if self._tx_spill_candidates is not None:
-                    self._spill_candidates, self._spill_candidates_loaded = self._tx_spill_candidates, True
-                elif structural and kind not in live_sources.QUIET or self._catalog_changed or self.bulk_loaded:
+                if structural and kind not in live_sources.QUIET or self._catalog_changed or self.bulk_loaded:
                     self._spill_candidates, self._spill_candidates_loaded = {}, False
                 elif self._spill_candidates_loaded:
                     fixed_anchors = {area.anchor for area in self.fixed_arrays}
