@@ -46,6 +46,8 @@ class WorkbookNavigator;
 class FunctionHelperDialog;
 class AppSettingsDialog;
 class CommentsPanel;
+class ViewReviewDialog;
+class QVBoxLayout;
 
 /**
  * @brief Destination outside the formula bar for cell/range references picked in the grid.
@@ -138,6 +140,8 @@ public:
     const SheetPresentation &sheetPresentation() const { return m_presentation; }
     /// The workbook's defined names as last read for the current handle, sorted case-insensitively.
     QJsonArray names() const { return m_names; }
+    /// Tables, sources and views with `used_by`, as last read. Compare its `state` before relying on it.
+    QJsonObject sqlCatalog() const { return m_sqlCatalog; }
     /**
      * @brief Arms grid reference picking for an external @p target (such as @ref PythonWorkspace).
      *
@@ -331,6 +335,31 @@ private:
     void reviewLargeStructure(QJsonObject operation);
     void reviewMergeDiscard(QJsonObject operation, const QJsonObject &receipt);
     void showLargeStructureProgress(const QString &phase);
+    // Saved views and sources; implemented in viewchanges.cpp.
+    // Every edit passes through sendOperation() or pollLargeStructure(). Both ask reviewViews() first.
+    /// Opens the prompt for an edit that views cannot follow. Returns false for any other failure.
+    bool reviewViews(const QJsonObject &operation, const QJsonObject &failure);
+    void closeViewReview();
+    /// Ends the pending operation after its prompt was cancelled. The cell editor shows the stored input again.
+    void finishDeclined(const QString &message, bool quiet = false);
+    /// Keeps the chosen fixes when the workbook changed before they were saved. Returns true if it said so.
+    bool keepViewFixes(const QJsonObject &failure);
+    static bool runsInBackground(const QString &action);
+    void setupViewBanners(QWidget *host, QVBoxLayout *layout);
+    void showViewNotice(const QJsonObject &receipt);
+    void updateViewAttention();
+    void openView(const QString &id);
+    void showSqlObject(const QString &id);
+    /// Gives a source another range. @p draft holds the text and the problem of an attempt that was refused.
+    void chooseSourceRange(const QString &id = {}, const QJsonObject &draft = {});
+    /// The source that reads this name or sheet table, or an empty object.
+    QJsonObject sourceOn(const QString &kind, const QString &id) const;
+    /// "Used by" for a name or sheet table, or an empty text.
+    QString viewUse(const QString &kind, const QString &id) const;
+    void publishViewUse();
+    /// Structural edits of a sheet that a source reads can be undone. Others clear the history.
+    bool undoCoversSheet() const;
+    QString undoNote() const;
     void pollLargeStructure(const QString &operationId, int attempts = 3);
     void reconcile();
     void saveCopy(bool firstSave = false);
@@ -566,6 +595,15 @@ private:
     QPointer<QMessageBox> m_mergeDiscardReview;
     QPushButton *m_cancelStructure = nullptr;
     bool m_largeStructurePending = false;
+    // The operation as it was last sent. The answer to a question is the same operation with one more field.
+    QJsonObject m_operation;
+    QPointer<ViewReviewDialog> m_viewReview;
+    bool m_viewReviewOpen = false;
+    QJsonArray m_chosenFixes, m_keptFixes, m_changedViews;
+    QJsonObject m_sqlCatalog;  // The last reply of POST /tables.
+    QStringList m_attentionSeen;
+    QString m_viewToOpen, m_rangeOperation;
+    InlineBanner *m_viewBanner = nullptr, *m_attentionBanner = nullptr;
     // A sheet name to select when the next workbook info arrives (an import's
     // first sheet); cleared once used.
     QString m_selectSheetName, m_selectSheetWorkbook;

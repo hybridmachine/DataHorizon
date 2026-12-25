@@ -45,6 +45,9 @@ public:
     void restoreDraft(const QJsonObject &draft);
     /// Releases transient page caches when returning to the spreadsheet view.
     void suspend();
+    QueryWorkbench *queries()const{return m_query;}
+    /// Shows the SQL page.
+    void showSql();
     /// Returns bounded page-cache metrics for telemetry and contract tests.
     QJsonObject cacheMetrics()const;
     bool hasQueryJob()const;

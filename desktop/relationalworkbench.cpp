@@ -228,7 +228,7 @@ RelationalWorkbench::RelationalWorkbench(RestClient *client,QWidget *parent):QWi
     connect(m_discardDraft,&QPushButton::clicked,this,[this]{m_recordDraft={};setLocked(m_blocked);});
     connect(m_inspectRecord,&QPushButton::clicked,this,&RelationalWorkbench::reconcileRequested);
     m_records->installEventFilter(this);m_records->viewport()->installEventFilter(this);
-    connect(m_objects,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem *item){if(!item)return;const auto kind=item->data(0,Qt::UserRole+1).toString(),id=item->data(0,Qt::UserRole).toString();if(kind=="sheet"){if(!m_info.value("repair").toBool())emit sheetSelected(id);return;}if(kind=="query"){m_workbenchTabs->setCurrentIndex(1);m_query->loadSavedQuery(id);return;}showTable(id);});
+    connect(m_objects,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem *item){if(!item)return;const auto kind=item->data(0,Qt::UserRole+1).toString(),id=item->data(0,Qt::UserRole).toString();if(kind=="sheet"){if(!m_info.value("repair").toBool())emit sheetSelected(id);return;}if(kind=="query"){m_workbenchTabs->setCurrentIndex(1);m_query->loadSavedQuery(id);return;}if(kind=="view"){showSql();m_query->loadView(id);return;}showTable(id);});
     connect(m_client,&RestClient::configured,this,[this]{++m_generation;m_catalogLoading=false;m_openRelationshipsPending=false;m_info={};m_catalog={};m_objects->clear();m_schema->setRowCount(0);setLocked(true);});
     connect(m_workbenchTabs,&QTabWidget::currentChanged,this,[this](int index){if(index==1){++m_readGeneration;m_page={};m_records->setRowCount(0);m_records->setColumnCount(0);m_query->resumeView();}else{m_query->suspendView();if(!m_table.isEmpty())loadRecords();}});
     setLocked(true);
@@ -290,6 +290,7 @@ void RelationalWorkbench::refreshCatalog() {
         }
         auto *sheets=new QTreeWidgetItem(m_objects,{tr("Sheets")});sheets->setIcon(0,sheetIcon);for(const auto &entry:m_info.value("sheets").toArray()){const auto sheet=entry.toObject();auto *item=new QTreeWidgetItem(sheets,{sheet["name"].toString()});item->setIcon(0,sheetIcon);item->setData(0,Qt::UserRole,sheet["id"]);item->setData(0,Qt::UserRole+1,"sheet");}
         auto *queries=new QTreeWidgetItem(m_objects,{tr("Queries / views")});queries->setIcon(0,sqlIcon);queries->setExpanded(true);for(const auto &entry:result["queries"].toArray()){const auto query=entry.toObject();auto *item=new QTreeWidgetItem(queries,{query["name"].toString()});item->setIcon(0,sqlIcon);item->setData(0,Qt::UserRole,query["id"]);item->setData(0,Qt::UserRole+1,"query");}
+        for(const auto &entry:result["views"].toArray()){const auto view=entry.toObject();const auto why=view["attention"].toString();auto *item=new QTreeWidgetItem(queries,{why.isEmpty()?tr("%1 (view)").arg(view["name"].toString()):tr("%1 (view, needs attention)").arg(view["name"].toString())});item->setIcon(0,UiIcons::icon(QStringLiteral("eye")));item->setToolTip(0,why.isEmpty()?tr("Saved view. It always shows the current data."):why);item->setData(0,Qt::UserRole,view["id"]);item->setData(0,Qt::UserRole+1,"view");}
         tables->setExpanded(true);m_objects->setCurrentItem(selected);m_objects->blockSignals(false);
         showTable(selected?selected->data(0,Qt::UserRole).toString():QString{});
         m_status->setText(result["tables"].toArray().isEmpty()?tr("No tables. Create an empty table to begin."):tr("Choose a table to inspect its columns."));
@@ -351,6 +352,7 @@ void RelationalWorkbench::loadRecords(const QString &after) {
 }
 
 void RelationalWorkbench::suspend(){++m_generation;++m_readGeneration;m_catalogLoading=false;m_openRelationshipsPending=false;m_catalog={};m_query->setCatalog({});m_query->suspendView();m_page={};m_objects->clear();m_schema->setRowCount(0);m_records->setRowCount(0);m_records->setColumnCount(0);m_previousPages.clear();}
+void RelationalWorkbench::showSql(){m_workbenchTabs->setCurrentIndex(1);}
 bool RelationalWorkbench::hasQueryJob()const{return m_query->hasActiveJob();}
 void RelationalWorkbench::closeQuery(std::function<void(QString)> completion){m_query->closeJob(std::move(completion));}
 QJsonObject RelationalWorkbench::queryDraft()const{return m_query->recoveryDraft();}

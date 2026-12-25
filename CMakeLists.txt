@@ -49,6 +49,7 @@ add_library(datahorizon_desktop STATIC
     desktop/cellpaint.cpp desktop/cellpaint.h
     desktop/datavalidation.cpp desktop/datavalidation.h
     desktop/conditionalformats.cpp
+    desktop/viewdialogs.cpp desktop/viewdialogs.h desktop/viewchanges.cpp desktop/sqlhighlighter.h
     desktop/cellattachments.cpp desktop/cellattachments.h
     desktop/mainwindow.cpp desktop/mainwindow.h desktop/frozentoprow.h desktop/conversionreportview.h desktop/englishplurals.h)
 target_sources(datahorizon_desktop PRIVATE desktop/relationalworkbench.cpp desktop/relationalworkbench.h)
@@ -59,7 +60,7 @@ target_sources(datahorizon_desktop PRIVATE desktop/chartspec.cpp desktop/chartsp
 target_sources(datahorizon_desktop PRIVATE desktop/chartpanel.cpp desktop/chartpanel.h)
 target_sources(datahorizon_desktop PRIVATE desktop/chartsourcefield.cpp desktop/chartsourcefield.h)
 target_sources(datahorizon_desktop PRIVATE desktop/queryworkbench.cpp desktop/queryworkbench.h)
-target_sources(datahorizon_desktop PRIVATE desktop/querydefinitions.cpp desktop/relationalexport.h)
+target_sources(datahorizon_desktop PRIVATE desktop/querydefinitions.cpp desktop/queryviews.cpp desktop/relationalexport.h)
 target_sources(datahorizon_desktop PRIVATE desktop/pythonworkspace.cpp desktop/pythonworkspace.h
     desktop/codeeditor.h desktop/pythonhighlighter.h desktop/macrodeclarationpanel.h desktop/namemanager.h
     desktop/codeapprovaldialog.h)

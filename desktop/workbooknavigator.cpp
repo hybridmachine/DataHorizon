@@ -463,6 +463,43 @@ void WorkbookNavigator::setSnapshot(const Snapshot &snapshot)
         }
     }
 
+    // Views (N), directly after the queries. The section appears with the first view.
+    QTreeWidgetItem *viewsSection = nullptr;
+    const auto used = [&snapshot](const QString &id) {
+        const auto readers = snapshot.usedBy.value(id).toArray();
+        return readers.isEmpty() ? QString()
+            : readers.size() == 1 ? tr("Used by 1 view") : tr("Used by %1 views").arg(readers.size());
+    };
+    if (!snapshot.views.isEmpty()) {
+        viewsSection = makeSection(QStringLiteral("views"), tr("Views (%1)").arg(snapshot.views.size()),
+                                   tr("Views section, %1 items").arg(snapshot.views.size()));
+        const QIcon viewIcon = UiIcons::icon(QStringLiteral("eye"));
+        for (const QJsonValue &value : snapshot.views) {
+            const auto view = value.toObject();
+            const QString id = view.value(QStringLiteral("id")).toString();
+            const QString name = view.value(QStringLiteral("name")).toString();
+            const QString attention = view.value(QStringLiteral("attention")).toString();
+            const QString use = used(id);
+            auto *item = new QTreeWidgetItem();
+            item->setText(0, attention.isEmpty() ? name : tr("%1 (needs attention)").arg(name));
+            item->setIcon(0, viewIcon);
+            item->setToolTip(0, !attention.isEmpty() ? attention
+                : use.isEmpty() ? tr("View: %1").arg(name) : tr("View: %1. %2").arg(name, use));
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            item->setData(0, KindRole, QStringLiteral("view"));
+            item->setData(0, IdRole, id);
+            item->setData(0, StateKeyRole, QStringLiteral("view:%1").arg(id));
+            item->setData(0, Qt::AccessibleTextRole, attention.isEmpty()
+                ? tr("View %1").arg(name) : tr("View %1, needs attention").arg(name));
+            viewsSection->addChild(item);
+        }
+    }
+    for (int i = 0; i < tablesSection->childCount(); ++i) {
+        auto *table = tablesSection->child(i);
+        const QString use = used(table->data(0, IdRole).toString());
+        if (!use.isEmpty()) table->setToolTip(0, table->toolTip(0) + QStringLiteral(". ") + use);
+    }
+
     // 4. Python Modules (N)
     QList<QJsonObject> validModules;
     for (const QJsonValue &val : snapshot.modules) {
@@ -556,6 +593,7 @@ void WorkbookNavigator::setSnapshot(const Snapshot &snapshot)
     restoreExpansionState(sheetsSection, true);
     restoreExpansionState(tablesSection, true);
     restoreExpansionState(queriesSection, true);
+    if (viewsSection) restoreExpansionState(viewsSection, true);
     restoreExpansionState(modulesSection, true);
 
     if (activeItem != nullptr) {
@@ -600,6 +638,7 @@ bool WorkbookNavigator::hasRichObjects() const
     return m_snapshot.sheets.size() >= 2
         || !m_snapshot.tables.isEmpty()
         || !m_snapshot.queries.isEmpty()
+        || !m_snapshot.views.isEmpty()
         || !m_snapshot.modules.isEmpty();
 }
 
@@ -706,6 +745,10 @@ bool WorkbookNavigator::emitActivation(const QString &kind, const QString &id)
         emit queryActivated(id);
         return true;
     }
+    if (kind == QLatin1String("view")) {
+        emit viewActivated(id);
+        return true;
+    }
     if (kind == QLatin1String("module")) {
         emit pythonModuleActivated(id);
         return true;
@@ -741,7 +784,7 @@ void WorkbookNavigator::showContextMenu(const QPoint &pos)
     const QString id = item ? item->data(0, IdRole).toString() : QString();
 
     if (kind == QLatin1String("sheet") || kind == QLatin1String("table")
-        || kind == QLatin1String("query") || kind == QLatin1String("module")) {
+        || kind == QLatin1String("query") || kind == QLatin1String("view") || kind == QLatin1String("module")) {
         QAction *openAction = menu.addAction(tr("Open %1").arg(item->text(0)));
         connect(openAction, &QAction::triggered, this, [this, kind, id]() {
             emitActivation(kind, id);

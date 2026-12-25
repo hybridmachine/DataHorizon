@@ -210,6 +210,14 @@ TableDialog::TableDialog(const QString &rangeText,
     updateAcceptEnabled();
 }
 
+void TableDialog::setUse(const QString &text) {
+    auto *use = new QLabel(text, this);
+    use->setObjectName(QStringLiteral("tableUsedBy"));
+    use->setTextFormat(Qt::PlainText);
+    use->setWordWrap(true);
+    static_cast<QVBoxLayout *>(layout())->insertWidget(2, use);
+}
+
 QString TableDialog::tableName() const { return m_name->text().trimmed(); }
 bool TableDialog::hasHeaders() const { return m_headers->isChecked(); }
 bool TableDialog::hasTotals() const { return m_totals->isChecked(); }

@@ -5,12 +5,14 @@
 #include <QJsonArray>
 #include <QPointer>
 #include <functional>
-class QPlainTextEdit;class QTableWidget;class QTreeWidget;class QPushButton;class QLabel;class QDialog;class RecordInputDialog;
+class QPlainTextEdit;class QTableWidget;class QTreeWidget;class QTreeWidgetItem;class QMenu;class QPushButton;class QLabel;class QDialog;class RecordInputDialog;
 class QueryWorkbench : public QWidget {
     Q_OBJECT
 public:
     explicit QueryWorkbench(RestClient *client,QWidget *parent=nullptr);
     void bind(const QJsonObject &info);
+    // Item data in the schema list, next to Qt::UserRole (SQL to insert) and Qt::UserRole+1 (object ID).
+    static constexpr int SourceRole=Qt::UserRole+2,ReaderRole=Qt::UserRole+3;
     void setCatalog(const QJsonObject &catalog);
     void setLocked(bool locked);
     void suspendView();
@@ -22,6 +24,10 @@ public:
     void setDefinition(const QJsonObject &definition);
     QString completedJob()const{return m_result.isEmpty()?QString{}:m_job;}
     void loadSavedQuery(const QString &id);
+    /// Opens a saved view for editing. Its SQL replaces the text in the editor.
+    void loadView(const QString &id);
+    /// Selects a table, source or view in the schema list, when the list has been read.
+    void showObject(const QString &id);
     void operationAdmitted(const QString &id);
     void operationReceipt(const QJsonObject &receipt);
     void admissionRejected();
@@ -38,6 +44,8 @@ public:
     /// The handler inspects the fully built dialog and returns QDialog::Accepted to apply.
     void setChangeReviewHandler(std::function<int(QDialog &)> handler){m_changeReviewHandler=std::move(handler);}
 signals:
+    /// The user wants to give a source another range. The main window has the sheet and its selection.
+    void sourceRangeRequested(QString source);
     void issue(QString message);
     void submitRequested(QJsonObject operation);
     void busyRequested(bool busy);
@@ -51,7 +59,24 @@ private:
     void terminal(const QJsonObject &status);
     void page(int offset=0);
     void chooseColumns();
-    void sourceMenu(const QPoint &position);
+    // Sources and views in the schema list, and saving views; implemented in queryviews.cpp.
+    void objectMenu(const QPoint &position);
+    void objectActions(QMenu &menu,const QString &id);
+    QJsonObject object(const QString &id,QString *kind=nullptr)const;
+    QTreeWidgetItem *objectItem()const;
+    void addObjects(const QString &kind);
+    void addNotes(QTreeWidgetItem *node,const QString &id);
+    void updateDetails();
+    void refreshView();
+    void saveView(bool copy);
+    void saveViewDraft(struct ViewDraft draft);
+    void renameView(const QString &id);
+    void deleteView(const QString &id);
+    void submitView(QJsonObject operation);
+    bool viewReceipt(const QJsonObject &receipt);
+    QStringList readers(const QString &id)const;
+    bool writable()const;
+    QString historyNote(const QString &text)const;
     void copyValues();
     void cancel();
     void releaseForClose();
@@ -76,6 +101,9 @@ private:
     QPushButton *m_run,*m_cancel,*m_previous,*m_next,*m_columns,*m_copy;
     QLabel *m_status,*m_source;QList<int> m_previousPages;
     QJsonObject m_saved,m_saveDraft;
+    QJsonObject m_view;  ///< The view in the editor: id, name and stored SQL. A saved query and a view are never open together.
+    QJsonObject m_viewRequest;QString m_viewOperation,m_showId;bool m_awaitingView=false;
+    QLabel *m_details;QPushButton *m_objectActions,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView;
     QString m_savedDigest,m_definitionOperation;
     QString m_starter;  ///< The SQL that startWithSource() wrote. Until it is edited, it is not a draft worth keeping.
     bool m_awaitingDefinition=false;

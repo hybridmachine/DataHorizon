@@ -3,6 +3,7 @@
 
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QSize>
 #include <QString>
 #include <QWidget>
@@ -22,6 +23,8 @@ public:
         QString activeSheetId;
         QJsonArray tables;        // [{id, name, columns: [{name, type, primary_key, foreign_key}]}]
         QJsonArray queries;       // [{id, name}]
+        QJsonArray views;         // [{id, name, attention}]
+        QJsonObject usedBy;       // table or view ID: [{id, name}] of the views that read it
         QJsonArray modules;       // [{name, approved, rules: [...], macros: [...]}]
         QString activeObjectKind; // "sheet", "table", "query", "module"
         QString activeObjectId;
@@ -39,6 +42,7 @@ signals:
     void sheetActivated(const QString &sheetId);
     void tableActivated(const QString &tableId);
     void queryActivated(const QString &queryId);
+    void viewActivated(const QString &viewId);
     void pythonModuleActivated(const QString &moduleName);
     void addSheetRequested();
     void newQueryRequested();

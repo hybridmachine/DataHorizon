@@ -13,20 +13,22 @@
 #include <QVBoxLayout>
 
 bool QueryWorkbench::hasUnsavedDefinition()const{
-    const auto draft=definition();return !draft["sql"].toString().isEmpty() && draft["sql"]!=m_starter && (m_saved.isEmpty() || draft["sql"]!=m_saved.value("sql") || draft["parameters"]!=m_saved.value("parameters"));
+    const auto draft=definition();return !draft["sql"].toString().isEmpty() && draft["sql"]!=m_starter && (!m_view.isEmpty()?draft["sql"]!=m_view.value("sql"):m_saved.isEmpty() || draft["sql"]!=m_saved.value("sql") || draft["parameters"]!=m_saved.value("parameters"));
 }
-QJsonObject QueryWorkbench::recoveryDraft()const{return {{"definition",definition()},{"values",m_values},{"save_draft",m_saveDraft},{"operation_id",m_definitionOperation},{"query_job",m_job},{"path",m_info.value("path")},{"workbook_id",m_info.value("workbook_id")}};}
-void QueryWorkbench::discardDefinition(){m_saved={};m_savedDigest.clear();m_saveDraft={};m_values={};setDefinition({});buttons();}
+QJsonObject QueryWorkbench::recoveryDraft()const{return {{"definition",definition()},{"values",m_values},{"save_draft",m_saveDraft},{"operation_id",m_definitionOperation},{"view",m_view.value("name")},{"query_job",m_job},{"path",m_info.value("path")},{"workbook_id",m_info.value("workbook_id")}};}
+void QueryWorkbench::discardDefinition(){m_saved={};m_view={};m_savedDigest.clear();m_saveDraft={};m_values={};setDefinition({});buttons();}
 void QueryWorkbench::operationAdmitted(const QString &id){
     if(m_awaitingChange){m_awaitingChange=false;m_changeOperation=id;buttons();return;}
+    if(m_awaitingView){m_awaitingView=false;m_viewOperation=id;return;}
     if(m_awaitingDefinition){m_awaitingDefinition=false;m_definitionOperation=id;}
 }
 void QueryWorkbench::admissionRejected(){
     if(m_awaitingChange){m_awaitingChange=false;const auto message=tr("SQL change was not submitted. Stored data is unchanged; review and run as change again.");m_status->setText(message);buttons();emit issue(message);return;}
+    if(m_awaitingView){m_awaitingView=false;m_status->setText(tr("The change was not submitted. Try again."));}
     if(m_awaitingDefinition){m_awaitingDefinition=false;m_status->setText(tr("Definition operation was not submitted. Review the draft again."));}
 }
 void QueryWorkbench::operationReceipt(const QJsonObject &receipt){
-    if(changeReceipt(receipt))return;
+    if(changeReceipt(receipt) || viewReceipt(receipt))return;
     if(m_definitionOperation.isEmpty() || receipt["operation_id"].toString()!=m_definitionOperation)return;
     if(receipt["outcome"]=="committed"){
         m_saved=receipt["query"].toObject();m_savedDigest=receipt["definition_digest"].toString();m_saveDraft={};m_definitionOperation.clear();m_status->setText(tr("Saved definition stored in the native workbook. Running remains explicit."));
@@ -40,7 +42,7 @@ void QueryWorkbench::loadSavedQuery(const QString &id){
     const auto info=m_info;const auto revision=m_editorRevision;m_result={};suspendView();
     m_client->request("/v1/workbooks/"+info["id"].toString()+"/queries/read",{{"query",id},{"expected_state",info["state"]}},[this,info,revision](QJsonObject result,QString error){
         if(info["id"]!=m_info.value("id") || info["state"]!=m_info.value("state") || revision!=m_editorRevision)return;if(!error.isEmpty()){emit issue(error);return;}if(result["state"]!=info["state"])return;
-        setDefinition(result["query"].toObject());m_saved=result["query"].toObject();m_savedDigest=result["definition_digest"].toString();m_saveDraft={};m_status->setText(tr("Saved definition opened. No query ran; review parameters and choose Run / Refresh."));buttons();
+        m_view={};setDefinition(result["query"].toObject());m_saved=result["query"].toObject();m_savedDigest=result["definition_digest"].toString();m_saveDraft={};m_status->setText(tr("Saved definition opened. No query ran; review parameters and choose Run / Refresh."));buttons();
     });
 }
 void QueryWorkbench::saveDefinition(bool copy){
