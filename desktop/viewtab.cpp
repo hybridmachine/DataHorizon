@@ -160,8 +160,12 @@ ViewTab::ViewTab(RestClient *client,const QString &id,QWidget *parent):QWidget(p
     connect(m_grid->selectionModel(),&QItemSelectionModel::currentChanged,this,&ViewTab::updateActions);
     // Another client can change the data at any time. Asking also tells the service that someone looks at the rows.
     m_watch=new QTimer(this);m_watch->setInterval(2000);connect(m_watch,&QTimer::timeout,this,&ViewTab::check);
-    // After a restart the service has no rows any more. bind() follows when the workbook is open again.
-    connect(m_client,&RestClient::configured,this,[this]{++m_serial;m_job.clear();m_reading.clear();m_base.clear();m_then.clear();m_stale=true;m_watch->stop();note(tr("The connection to the service was lost"));updateActions();});
+    // After a restart the service has no rows any more. bind() follows when the workbook is open again. The client drops the
+    // answers of the old service, so nothing may wait for one. The timer goes on: without rows it asks nothing.
+    connect(m_client,&RestClient::configured,this,[this]{
+        ++m_serial;m_job.clear();m_reading.clear();m_base.clear();m_checking=m_again=false;m_stale=true;
+        if(!std::exchange(m_then,{}).isEmpty())emit issue(tr("Nothing was exported: The connection to the service was lost."));
+        note(tr("The connection to the service was lost"));updateActions();});
     explain(tr("Reading the view…"),{},false,false);
 }
 
@@ -195,8 +199,18 @@ void ViewTab::buildActions() {
     auto *sort=m_sortButton=new QToolButton;sort->setObjectName("sortViewButton");sort->setText(tr("Sort"));sort->setIcon(UiIcons::icon("sort_filter"));sort->setMenu(menu);sort->setPopupMode(QToolButton::InstantPopup);sort->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     sort->setToolTip(tr("Sort by the column of the current cell"));
     m_bar->addAction(m_refresh);m_bar->addWidget(sort);m_bar->addActions({m_copy,m_chart,m_export,m_edit,m_close});
-    for(auto *button:m_bar->findChildren<QToolButton *>())if(button->objectName()!="qt_toolbar_ext_button")button->setFocusPolicy(Qt::TabFocus);
+    // StrongFocus: the default keyboard setting of macOS skips what takes only the Tab focus.
+    for(auto *button:m_bar->findChildren<QToolButton *>())if(button->objectName()!="qt_toolbar_ext_button")button->setFocusPolicy(Qt::StrongFocus);
+    connect(m_bar,&QToolBar::toolButtonStyleChanged,sort,&QToolButton::setToolButtonStyle);
 }
+
+void ViewTab::fitCommands() {
+    // A narrow tab shows the commands as icons. Otherwise the last ones would only be behind the small arrow of the bar.
+    m_bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    if(m_bar->sizeHint().width()>width())m_bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+}
+
+void ViewTab::resizeEvent(QResizeEvent *event){QWidget::resizeEvent(event);fitCommands();}
 
 QString ViewTab::title() const {
     if(m_gone)return tr("%1 (deleted)").arg(m_name);
@@ -366,8 +380,9 @@ void ViewTab::copy() {
     auto next=std::make_shared<std::function<void(int)>>();const std::weak_ptr<std::function<void(int)>> weak=next;
     *next=[this,found,columns,path,last,step,weak](int row){
         const auto self=weak.lock();
-        m_client->requestFor(this,path+"/page",{{"offset",row},{"limit",qMin(step,last-row+1)},{"columns",columns}},[this,found,last,step,row,self](QJsonObject result,QString error){
-            if(!error.isEmpty()){say(tr("Nothing was copied: %1").arg(error));return;}
+        m_client->requestInSession(path+"/page",{{"offset",row},{"limit",qMin(step,last-row+1)},{"columns",columns}},[this,tab=QPointer<ViewTab>(this),found,last,step,row,self](QJsonObject result,QString error){
+            if(!tab)return;
+            if(!error.isEmpty()){const auto text=tr("Nothing was copied: %1").arg(error);say(text);emit issue(text);return;}
             for(const auto &value:result["rows"].toArray()) {
                 QStringList line;QJsonArray cells;
                 for(const auto &field:value.toObject()["values"].toArray()) {
@@ -396,8 +411,9 @@ void ViewTab::chooseExport() {
 void ViewTab::exportTo(const QString &path,const QString &format) {
     withCurrentRows([this,path,format]{
         // The window can have an older state than the service when another client edits. The export checks the present one.
-        m_client->requestFor(this,m_base,{},[this,path,format](QJsonObject info,QString error){
-            if(!error.isEmpty()){say(tr("Nothing was exported: %1").arg(error));return;}
+        m_client->requestInSession(m_base,{},[this,tab=QPointer<ViewTab>(this),path,format](QJsonObject info,QString error){
+            if(!tab)return;
+            if(!error.isEmpty()){const auto text=tr("Nothing was exported: %1").arg(error);say(text);emit issue(text);return;}
             const auto job=m_job;say(tr("Exporting…"));
             RelationalExport::run(this,m_client,info,jobs()+'/'+job+"/export",{},path,format,[this,job]{return job==m_job && !outOfDate();},[this](QString message){say(message);if(message!=tr("Complete values snapshot exported.") && message!=tr("Export cancelled."))emit issue(message);});
         },false);
@@ -436,7 +452,7 @@ void ViewTab::updateActions() {
     for(auto *action:{m_ascending,m_descending})action->setEnabled(cell);
     m_sortButton->setEnabled(cell);m_unsorted->setEnabled(rows && !m_sort.isEmpty());m_copy->setEnabled(cell);m_export->setEnabled(rows);
     m_chart->setEnabled(rows && !m_info["readonly"].toBool());m_chart->setToolTip(m_info["readonly"].toBool()?tr("This workbook is open read-only"):tr("Put a chart of this view on a sheet"));
-    m_edit->setEnabled(!m_gone);m_repair->setEnabled(repair && !rows);
+    m_edit->setEnabled(!m_gone);m_repair->setEnabled(repair && !rows);fitCommands();
     updateStatus();
 }
 

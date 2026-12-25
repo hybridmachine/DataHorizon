@@ -3,6 +3,7 @@
 // docs/design/live-views-design.md through the prompt or the notice, and managing views in the SQL editor.
 //
 // With DATAHORIZON_VIEW_SCREENSHOTS set to a directory, showsEveryDialog saves pictures of the new dialogs there.
+#include "chartlayer.h"
 #include "inlinebanner.h"
 #include "mainwindow.h"
 #include "queryworkbench.h"
@@ -33,6 +34,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -1242,6 +1244,32 @@ private slots:
         // Open tabs are not remembered.
         bench.ready->clear();bench.window->openBook(file);QTRY_VERIFY_WITH_TIMEOUT(bench.ready->count()>0,Wait);QCOMPARE(tabs->count(),0);
     }
+    void aRestartNeverStopsTheNoteAboutChanges() {
+        for(const bool asking:{false,true}) {
+            Bench bench;OK(bench.start());const auto flag=bench.temp.filePath("slow"),csv=bench.temp.filePath("rows.csv");
+            // While this handler runs, the service answers nothing else about the workbook.
+            bench.window.reset();bench.handler=bench.temp.filePath("handler.py");
+            {QFile code(bench.handler);QVERIFY(code.open(QIODevice::WriteOnly));code.write("import os,time\ndef on_change(context, changes):\n    if os.path.exists(r'"+flag.toUtf8()+"'): time.sleep(4)\n");}
+            bench.open("views.dhwb");OK(bench.failure.isEmpty());auto *tab=bench.openTab("Lines");OK(tab);const auto job=tab->job();
+            auto *service=bench.window->findChild<QProcess *>();QVERIFY(service);QSignalSpy ready(bench.window.get(),&MainWindow::serviceReady);
+            if(asking) {
+                {QFile file(flag);QVERIFY(file.open(QIODevice::WriteOnly));}
+                auto operation=cellsEdit({{"6"}},2,3);operation["operation_id"]=QUuid::createUuid().toString(QUuid::WithoutBraces);operation["expected_state"]=bench.info()["state"];operation["sheet"]=bench.window->model()->sheet();
+                bench.client()->request(bench.base()+"/operations",operation,[](QJsonObject,QString){});
+                const auto waits=[&]{for(auto *reply:bench.client()->findChildren<QNetworkReply *>())if(!reply->isFinished() && reply->url().path().endsWith("/queries/jobs/"+job))return true;return false;};
+                QTRY_VERIFY_WITH_TIMEOUT(waits(),Wait);tab->copy();tab->exportTo(csv,"csv");QTest::qWait(100);
+            }
+            service->kill();QTRY_VERIFY_WITH_TIMEOUT(service->state()==QProcess::NotRunning || ready.count()>0,Wait);QFile::remove(flag);
+            if(!ready.count())bench.window->findChild<QAction *>("restartServiceAction")->trigger();
+            QTRY_VERIFY_WITH_TIMEOUT(ready.count()>0,2*Wait);QTRY_VERIFY_WITH_TIMEOUT(bench.shown()==tab && !tab->job().isEmpty() && tab->job()!=job,2*Wait);OK(bench.rows(tab));QVERIFY(bench.old(tab)->isHidden());
+            // What waited for the old service ended with a word about it.
+            if(asking){QVERIFY2(bench.issues().contains("Nothing was copied: ") && bench.issues().contains("Nothing was exported: "),qPrintable(bench.issues()));QVERIFY(!QFile::exists(csv));}
+            // The tab stayed in front, and nothing happens in this window.
+            OK(bench.elsewhere(cellsEdit({{"77"}},2,3)));QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);QCOMPARE(bench.old(tab)->message(),QString("Out of date. Sales changed."));
+            QTest::keyClick(bench.grid(tab),Qt::Key_F5);QTRY_COMPARE_WITH_TIMEOUT(bench.cells(tab)[0],(QStringList{"c1","West","77"}),Wait);OK(bench.rows(tab));
+            OK(bench.elsewhere(cellsEdit({{"78"}},2,3)));QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);
+        }
+    }
     void aTabCanCloseDuringASlowRead() {
         Bench bench;OK(bench.slow());OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);
         for(const auto &held:{QString("'status': 'running'"),QString("'status': 'completed'"),QString("'next_offset'")}) {
@@ -1294,6 +1322,48 @@ private slots:
         {Steps steps({[&](QWidget *modal){if(modal->objectName()!="viewChartDialog")return false;auto *create=modal->findChild<QPushButton *>("createViewChart");auto *problem=modal->findChild<QLabel *>("viewChartProblem");
             if(problem->isHidden()){if(create->isEnabled())create->click();return false;}text=problem->text();static_cast<QDialog *>(modal)->reject();return true;}});tab->findChild<QAction *>("chartViewAction")->trigger();}
         QCOMPARE(text,QString("The view holds no numeric data column"));QCOMPARE(bench.receipts->count(),sent);QCOMPARE(bench.shown(),tab);
+    }
+    void aSheetThatShowsAListTakesNoChartAndHidesItsFilter() {
+        Bench bench;OK(bench.start());bench.select(1,1,4,5);auto count=bench.ready->count();
+        bench.trigger("listCriteriaAction",{[](QWidget *modal){auto *box=modal->findChild<QDialogButtonBox *>();if(!box || !box->button(QDialogButtonBox::Ok))return false;box->button(QDialogButtonBox::Ok)->click();return true;}});
+        OK(bench.failure.isEmpty());QTRY_VERIFY_WITH_TIMEOUT(bench.window->model()->projected() && bench.ready->count()>count,Wait);OK(bench.settle());
+        auto *filter=bench.banner("activeFilterBanner");QTRY_VERIFY(filter->isVisible());
+        // The filter belongs to the sheet, and its buttons too.
+        auto *tab=bench.openTab("ByRegion");OK(tab);QVERIFY(filter->isHidden());const auto sent=bench.receipts->count();QString text;
+        {Steps steps({[&](QWidget *modal){if(modal->objectName()!="viewChartDialog")return false;modal->findChild<QPushButton *>("createViewChart")->click();auto *problem=modal->findChild<QLabel *>("viewChartProblem");
+            text=problem->isHidden()?QString():problem->text();static_cast<QDialog *>(modal)->reject();return true;}});tab->findChild<QAction *>("chartViewAction")->trigger();QVERIFY(steps.finished());}
+        QVERIFY2(text.startsWith("This sheet shows a sorted or filtered list"),qPrintable(text));QCOMPARE(bench.receipts->count(),sent);QCOMPARE(bench.shown(),tab);
+        bench.toSheet();QTRY_VERIFY(filter->isVisible());
+        // After Clear Filter the chart is made.
+        filter->findChild<QPushButton *>("clearFilterBannerButton")->click();QTRY_VERIFY_WITH_TIMEOUT(!bench.window->model()->projected(),Wait);OK(bench.settle());tab=bench.openTab("ByRegion");OK(tab);count=bench.ready->count();
+        {Steps steps({press("viewChartDialog","createViewChart")});tab->findChild<QAction *>("chartViewAction")->trigger();QVERIFY(steps.finished());}
+        OK(bench.committed(count));QCOMPARE(bench.request("/charts",{{"expected_state",bench.info()["state"]}})["charts"].toArray().size(),1);
+    }
+    void textTypedForAChartIsSavedBeforeAViewCoversTheSheet() {
+        Bench bench;OK(bench.start());OK(bench.openTab("Lines"));bench.toSheet();OK(bench.settle());
+        const QJsonObject values{{"source",QJsonObject{{"kind","range"},{"sheet","Sheet1"},{"ref","C2:C4"}}}};
+        OK(bench.edit({{"action","chart_create"},{"anchor",QJsonObject{{"row",10},{"col",2}}},{"spec",QJsonObject{{"spec_version",1},{"type","column"},{"title",QJsonObject{{"text","Old"}}},
+            {"series",QJsonArray{QJsonObject{{"name",QJsonObject{{"text","s"}}},{"values",values}}}}}}}));
+        auto *layer=bench.window->findChild<ChartLayer *>();QTRY_VERIFY_WITH_TIMEOUT(!layer->overlays().isEmpty(),Wait);layer->selectNext(1);bench.window->findChild<QDockWidget *>("chartDock")->show();
+        auto *title=bench.window->findChild<QLineEdit *>("chartTitle");QTRY_VERIFY_WITH_TIMEOUT(title->isVisible() && title->isEnabled() && title->text()=="Old",Wait);
+        title->setFocus();QTRY_VERIFY(title->hasFocus());title->selectAll();QTest::keyClicks(title,"New title");
+        auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());
+        QTRY_VERIFY_WITH_TIMEOUT(bench.shown(),Wait);OK(bench.rows(bench.shown()));QVERIFY(bench.issues().isEmpty());
+        QCOMPARE(bench.request("/charts",{{"expected_state",bench.info()["state"]}})["charts"].toArray().first().toObject()["spec"].toObject()["title"].toObject()["text"].toString(),QString("New title"));
+    }
+    void everyCommandStaysVisibleInANarrowTab() {
+        Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *bar=tab->findChild<QToolBar *>("viewCommands");auto *more=bar->findChild<QToolButton *>("qt_toolbar_ext_button");QVERIFY(more);
+        const QStringList commands{"Refresh","Sort","Copy","Create chart…","Export…","Edit SQL…","Close view"};
+        const auto texts=[&]{QTest::qWait(50);QStringList found;for(auto *button:bar->findChildren<QToolButton *>())if(button!=more && button->isVisible() && bar->rect().contains(button->geometry()))found.append(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name));return found;};
+        QCOMPARE(texts().size(),commands.size());QCOMPARE(bar->toolButtonStyle(),Qt::ToolButtonTextBesideIcon);QVERIFY(!more->isVisible());
+        bench.window->resize(bench.window->minimumSizeHint().expandedTo(QSize(560,480)));QTRY_COMPARE(bar->toolButtonStyle(),Qt::ToolButtonIconOnly);
+        for(const auto &command:commands)QVERIFY2(texts().contains(command),qPrintable(command+" is hidden. Visible: "+texts().join(", ")));QVERIFY(!more->isVisible());
+        for(auto *button:bar->findChildren<QToolButton *>())if(button!=more){QCOMPARE(button->toolButtonStyle(),Qt::ToolButtonIconOnly);QVERIFY(!button->icon().isNull() && !button->toolTip().isEmpty());}
+        // With the keyboard as well
+        bench.grid(tab)->setFocus();QSet<QString> reached;QTRY_VERIFY(bench.grid(tab)->hasFocus());
+        for(int i=0;i<60;++i){QTest::keyClick(QApplication::focusWidget(),Qt::Key_Tab);auto *focus=QApplication::focusWidget();if(!focus)break;if(bar->isAncestorOf(focus))reached.insert(QAccessible::queryAccessibleInterface(focus)->text(QAccessible::Name));}
+        for(const auto &command:commands)QVERIFY2(reached.contains(command),qPrintable(command+" is not reached"));
+        bench.window->resize(1280,860);QTRY_COMPARE(bar->toolButtonStyle(),Qt::ToolButtonTextBesideIcon);QCOMPARE(texts().size(),commands.size());
     }
     void newViewsStartFromEveryPlaceWherePeopleLook() {
         Bench bench;OK(bench.start());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");auto *status=bench.window->findChild<QLabel *>("queryStatus");

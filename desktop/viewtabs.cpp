@@ -3,6 +3,7 @@
 // is shown, sheetCovered() is true: no command may act on the sheet behind it.
 #include "mainwindow.h"
 #include "chartlayer.h"
+#include "chartpanel.h"
 #include "commandband.h"
 #include "gridchrome.h"
 #include "queryworkbench.h"
@@ -61,6 +62,11 @@ ViewTab *MainWindow::viewTabAt(int index) const {
 void MainWindow::showViewTab(ViewTab *tab,bool refresh) {
     if(tab==m_viewTab){if(tab && refresh)tab->activate(true);return;}
     if(m_busy || m_unknown || (tab && m_info.isEmpty())){markViewTabs();return;}
+    if(tab && !sheetCovered() && m_chartPanel) {
+        // Text that was typed in the panel of a chart is saved when its field loses the focus. The view follows the save.
+        if(auto *focus=QApplication::focusWidget();focus && m_chartPanel->isAncestorOf(focus))focus->clearFocus();
+        if(m_busy){m_viewToOpen=tab->id();markViewTabs();return;}
+    }
     if(tab && !m_viewTab) {
         // What was typed in a cell has to be decided before its sheet disappears.
         if(m_formulaCrossSheet || m_externalPicking || m_pickingReference){issue(tr("Finish or cancel the reference first. Then open the view."));markViewTabs();return;}
@@ -108,6 +114,7 @@ void MainWindow::coverChanged(bool before) {
         }
     }
     for(auto *menu:m_sheetMenus)menu->setEnabled(!covered);
+    updateListSummary();
 }
 
 bool MainWindow::showSheet(const QString &id) {
@@ -131,7 +138,8 @@ void MainWindow::openView(const QString &id) {
         if(view.isEmpty()){issue(tr("This view is no longer in the workbook. Refresh and try again."));return;}
         auto *tab=new ViewTab(m_client,id,m_sheetStack);m_sheetStack->addWidget(tab);
         {const QSignalBlocker block(m_viewTabs);m_viewTabs->addTab(UiIcons::icon("eye"),view["name"].toString());m_viewTabs->setTabData(index,id);}
-        if(auto *close=m_viewTabs->tabButton(index,QTabBar::RightSide))close->setAccessibleName(tr("Close view"));
+        // macOS puts the button on the left.
+        for(const auto side:{QTabBar::LeftSide,QTabBar::RightSide})if(auto *close=m_viewTabs->tabButton(index,side))close->setAccessibleName(tr("Close view"));
         connect(tab,&ViewTab::titleChanged,this,[this,tab]{for(int i=0;i<m_viewTabs->count();++i)if(m_viewTabs->tabData(i).toString()==tab->id()){m_viewTabs->setTabText(i,tab->title().replace('&',"&&"));m_viewTabs->setTabToolTip(i,tr("View: %1").arg(tab->title()));}});
         connect(tab,&ViewTab::closeRequested,this,[this,tab]{closeViewTab(tab);});
         connect(tab,&ViewTab::editRequested,this,[this,id]{editView(id);});
@@ -200,10 +208,12 @@ void MainWindow::chartFromView(ViewTab *tab) {
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Cancel);auto *create=buttons->addButton(tr("Create chart"),QDialogButtonBox::AcceptRole);create->setObjectName("createViewChart");create->setDefault(true);layout->addWidget(buttons);
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QJsonObject spec;const QPointer<ViewTab> view(tab);
+    const auto listed=tr("This sheet shows a sorted or filtered list, which cannot take a chart. Choose Clear Filter above the sheet first, or choose another sheet.");
     // The service proposes the columns, and says here when the view has none for this chart.
     connect(create,&QPushButton::clicked,&dialog,[&]{
         create->setEnabled(false);problem->hide();
         const auto fail=[&](const QString &text){problem->setText(text);problem->setAccessibleName(text);problem->show();create->setEnabled(true);dialog.adjustSize();};
+        if(sheet->currentData().toString()==m_model->sheet() && m_model->projected()){fail(listed);return;}
         if(view->job().isEmpty()){fail(tr("The view is being read. Try again in a moment."));return;}
         m_client->requestFor(&dialog,base()+"/charts/suggest",{{"expected_state",m_info["state"]},{"job_id",view->job()},{"type",type->currentData().toString()}},[&,fail](QJsonObject result,QString error){
             // Another client changed something since the window last read the workbook.
@@ -213,7 +223,9 @@ void MainWindow::chartFromView(ViewTab *tab) {
         });
     });
     type->setFocus();
-    if(dialog.exec()!=QDialog::Accepted || !showSheet(sheet->currentData().toString()) || m_model->projected())return;
+    if(dialog.exec()!=QDialog::Accepted)return;
+    if(!showSheet(sheet->currentData().toString())){issue(tr("The chart was not created, because its sheet could not be shown. Choose Create chart again."));return;}
+    if(m_model->projected()){issue(listed);return;}
     const auto cell=m_grid->currentIndex();
     auto operation=targetContext();m_chartInsertTarget=operation;operation["action"]="chart_create";operation["spec"]=spec;
     operation["anchor"]=QJsonObject{{"row",cell.isValid()?cell.row()+1:1},{"col",cell.isValid()?cell.column()+1:1}};

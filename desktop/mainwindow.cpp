@@ -5766,6 +5766,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
             }
             const bool stopped=m_options.url.isEmpty() && m_service.state()==QProcess::NotRunning;
             const auto rule=bindingRejection(result);
+            m_viewToOpen.clear();  // The message is beside what was refused.
             m_bindingRejection=restoreDraft?rule:QString();
             if (!rule.isEmpty() && m_ruleBanner) {
                 m_ruleBanner->showBanner(
@@ -7797,7 +7798,7 @@ void MainWindow::listDialog() {
 
 void MainWindow::updateListSummary() {
     if (!m_filterBanner || !m_listSummary) return;
-    const bool visible = !m_busy && m_model->projected() && !m_listSpec.isEmpty();
+    const bool visible = !m_busy && !sheetCovered() && m_model->projected() && !m_listSpec.isEmpty();
     if (!visible) {
         m_filterBanner->clearBanner();
         m_listSummary->setToolTip({});

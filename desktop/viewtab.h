@@ -100,8 +100,10 @@ signals:
     void issue(const QString &message);
 protected:
     bool eventFilter(QObject *object,QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 private:
     void buildActions();
+    void fitCommands();
     void start(int attempt);
     void poll();
     void present(const QJsonObject &status);
