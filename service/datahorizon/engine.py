@@ -146,6 +146,8 @@ _PLAIN_FORMULA_RE = re.compile(r"=[^A-Za-z_\\({#\[]*(?:[A-Za-z]{1,2}\$?[1-9][0-9
 _NON_CELL_CHANGE_KEYS = ("table", "table_step", "chart", "dh_object", "dh_relational", "dh_attachment", "row")
 # How the caller answers a refusal. The operation itself never sees these fields.
 ANSWERS = ("view_review", "confirm_large_structure")
+# Errors that ask for an answer, or refuse one. Nothing was done, so the same operation ID can be used again.
+QUESTIONS = ("VIEW_REVIEW_REQUIRED", "LARGE_STRUCTURE_CONFIRMATION_REQUIRED", "STALE_REVIEW", "INVALID_FIX")
 
 
 class _LiteralError:
@@ -4806,8 +4808,8 @@ class Workbook(CellReader):
                         changed.body.update(outcome="unknown",operation_id=operation)
                         raise changed
                     raise EngineError("OUTCOME_UNKNOWN","Native file identity could not be confirmed; retain the original file and reconcile its operation ID",409,"unknown",operation_id=operation) from changed
-                if isinstance(error, EngineError) and error.body["code"] in ("VIEW_REVIEW_REQUIRED", "LARGE_STRUCTURE_CONFIRMATION_REQUIRED"):
-                    # A question, not a result. The answer is the same edit, so the operation ID stays free.
+                if isinstance(error, EngineError) and (error.body["code"] in QUESTIONS or error is view_work.get("refused")):
+                    # A question or a refused answer, not a result. The next try is the same edit, so the operation ID stays free.
                     self.db.execute("ROLLBACK")
                     error.body.update(outcome="rejected", operation_id=operation, expected_state=request["expected_state"])
                     raise error

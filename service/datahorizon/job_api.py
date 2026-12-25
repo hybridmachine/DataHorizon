@@ -33,9 +33,11 @@ def install(schemas):
         'description':'At most 1 MiB per upload; unique coordinates across the staged plan.',
         'example':{'cells':[{'row':1,'col':1,'source':'10','kind':'number'}]}}
     execution={'type':'string','pattern':'^[0-9a-f]{32}$','description':'From inspected v2 journal; prevents retargeting a recreated friendly job ID.'}
+    answers={'view_review':{'allOf':[ref('ViewReviewRequest')],'description':'The answer when the job stopped with VIEW_REVIEW_REQUIRED: a fix for each view in error.review. Only the next batch gets it.'},
+             'confirm_large_structure':{'type':'boolean','description':'The answer when the job stopped with LARGE_STRUCTURE_CONFIRMATION_REQUIRED. Only the next batch gets it.'}}
     for action in ('Start','Resume'):
         schemas[action+'JobRequest']={'type':'object','required':['expected_state','plan_digest'],
-            'properties':{'expected_state':common['expected_state'],'plan_digest':{'type':'string','pattern':'^[0-9a-f]{64}$'},'execution_id':execution},
+            'properties':{'expected_state':common['expected_state'],'plan_digest':{'type':'string','pattern':'^[0-9a-f]{64}$'},'execution_id':execution,**(answers if action=='Resume' else {})},
             'description':('Start unchanged prepared inputs.' if action=='Start' else 'Explicitly accept reviewed current inputs after native receipt reconciliation; never replay unknown writes.')+' Replace example state/digest/execution tokens with inspected response fields. After a lost reply inspect the retained ID; do not automatically repeat execution.',
             'example':{'expected_state':'from-current-workbook-info','plan_digest':'0'*64,'execution_id':'0'*32}}
     schemas['JobPageRequest']={'type':'object','properties':{'offset':{'type':'integer','minimum':0,'maximum':100000,'default':0},'limit':{'type':'integer','minimum':1,'maximum':256,'default':100}},'example':{'offset':0,'limit':100}}

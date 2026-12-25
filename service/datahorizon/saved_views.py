@@ -676,8 +676,9 @@ def remember(book, review):
 
 def _reviewed(book, request, check):
     """Resolve the fixes in a request against the review they answer. Return ``(review, fixes, outcome)`` or None."""
+    digest = request.get("digest") if isinstance(request, dict) else None
     with book.lock:
-        review = book.view_reviews.get(request.get("digest") if isinstance(request, dict) else None)
+        review = book.view_reviews.get(digest) if isinstance(digest, str) else None
     names = {} if review is None else {view["name"].lower(): view["id"] for view in review.definitions.values()}
     names.update((entry["name"].lower(), entry["source"]) for entry in (review.crowded if review is not None else ()))
     fixes = parse_fixes(names, request)
@@ -984,7 +985,11 @@ def prepare(book, request):
     try:
         if "view_review" in request:
             work["asked"] = True
-            work["fixes"] = _reviewed(book, request["view_review"], deadline_check(time.monotonic() + OPERATION_SECONDS))
+            try:
+                work["fixes"] = _reviewed(book, request["view_review"], deadline_check(time.monotonic() + OPERATION_SECONDS))
+            except EngineError as error:
+                work["refused"] = error
+                raise
         if request.get("action") == "view_save":
             require(not set(request) - ENVELOPE - SAVE_FIELDS - {"view_review", "confirm_large_structure"}, "INVALID_ARGUMENT",
                     "Unsupported view field")

@@ -1853,8 +1853,8 @@ class Service(ThreadingHTTPServer):
                 # answers the retry below; without one, the identical command is admitted again.
                 del self._structure_results[book, operation]
                 previous = None
-            if previous is not None and (previous["view"].get("error") or {}).get("code") == "VIEW_REVIEW_REQUIRED":
-                # That was a question. The answer is the same edit with fixes, under the same ID.
+            if previous is not None and (previous["view"].get("error") or {}).get("outcome") == "rejected":
+                # That was a question, or refused an answer. The next try is the same edit with other fixes, under the same ID.
                 del self._structure_results[book, operation]
                 previous = None
         with book.lock:
