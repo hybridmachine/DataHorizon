@@ -290,6 +290,12 @@ if(BUILD_TESTING)
     target_link_libraries(managed_sql_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME managed_sql_desktop COMMAND managed_sql_desktop_tests -o managed-sql-desktop-tests.txt,txt)
     set_tests_properties(managed_sql_desktop PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DATAHORIZON_VIEW_STATE=${CMAKE_CURRENT_BINARY_DIR}/test-views-managed-sql-desktop.ini" TIMEOUT 120)
+    add_executable(views_desktop_tests tests/test_views_desktop.cpp)
+    target_link_libraries(views_desktop_tests PRIVATE datahorizon_desktop Qt6::Test)
+    target_compile_definitions(views_desktop_tests PRIVATE
+        DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
+        DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
+    add_large_qt_suite(views_desktop views-desktop views-desktop 600 2)
     if(WIN32)
         # Qt's offscreen plugin has no Windows font database. Without a
         # font directory it measures labels using the placeholder glyphs.
