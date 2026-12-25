@@ -176,6 +176,11 @@ def _header(book, sheet, row, col):
     return re.sub(r" *[\x00-\x1f\x7f][\x00-\x20\x7f]*", " ", text).strip()[:MAX_COLUMN_CHARS].rstrip()
 
 
+def cleared(identity):
+    """Return the ID that a column gets when its name is cleared. It keeps it when it gets a name again."""
+    return str(uuid.uuid5(uuid.UUID(identity), "cleared"))
+
+
 def _describe(book, source, *, exclude=None, strict=False, by_name=False):
     """Return the source with its current rectangle and columns, notices about columns left out, and renamed columns that
     no longer fit.
@@ -217,7 +222,8 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
         turn = 2 if before is None or not before["included"] else int(before["name"] != label)
         # A column whose name was cleared is another column to SQL: a view must not follow it to a made-up name.
         same = before is not None and (bool(text) or before["name"].lower() == label.lower() or _MADE_UP.fullmatch(before["name"]) is not None)
-        columns.append((turn, dict(id=before["id"] if same else identity(col, label), name=label, col=col, included=keep)))
+        known = identity(col, label) if before is None else before["id"] if same else cleared(before["id"])
+        columns.append((turn, dict(id=known, name=label, col=col, included=keep)))
     room, labels = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
     for turn, column in sorted(columns, key=lambda entry: entry[0]):
         size = len(column["name"].encode())

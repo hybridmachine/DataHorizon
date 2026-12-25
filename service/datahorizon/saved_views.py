@@ -448,7 +448,7 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
         if reached or outside:
             try:  # The columns may be back.
                 healed, _ = define(before["name"], before["sql"], catalog, check, key, written=False)
-                if _same_use(healed, before):
+                if _came_back(healed, before):
                     return dict(item, status="healed"), healed
             except EngineError as error:
                 if error.body["code"] in ("TIMEOUT", "CANCELLED"):
@@ -516,6 +516,17 @@ def _same_use(one, other):
     """Whether two definitions read the same columns and give their result columns the same names."""
     return one["dependencies"] == other["dependencies"] and [column["name"] for column in one["columns"]] == [
         column["name"] for column in other["columns"]]
+
+
+def _came_back(healed, before):
+    """Whether a view reads its old columns again. One whose name was cleared and typed again has another ID."""
+    def earlier(entry, column):
+        old = next(used["columns"] for used in before["dependencies"] if used["relation"] == entry["relation"])
+        return next((key for key in old if valid_uuid(key) and live_sources.cleared(key) == column), column)
+    if [entry["relation"] for entry in healed["dependencies"]] != [entry["relation"] for entry in before["dependencies"]]:
+        return False
+    return _same_use(dict(healed, dependencies=[dict(entry, columns=sorted(earlier(entry, column) for column in entry["columns"]))
+                                                for entry in healed["dependencies"]]), before)
 
 
 def _without(analysis, touched, uses, shapes):

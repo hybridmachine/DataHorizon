@@ -394,11 +394,14 @@ class OutsideChangeTests(ViewCase):
         self.reopen()
         self.assertIn("needs attention", self.attention("ByRegion"))
         self.edit([["2"]], 9, 9)
-        # The name is back under the same column, so nobody has to repair the view.
-        receipt = self.edit([["Region"]], 1, 2)
-        self.assertNotIn("view_changes", receipt)
+        # Another column with that name is not the one the view used.
+        self.edit([["Region"]], 1, 3)
         self.assertIn("needs attention", self.attention("ByRegion"))
-        mutate(self.book, action="view_save", view="ByRegion", sql="SELECT Region, sum(Total) AS Total FROM Sales GROUP BY Region")
+        self.edit([["Qty"]], 1, 3)
+        # With the name back on the same column, nobody has to repair the view.
+        receipt = self.edit([["Region"]], 1, 2)
+        self.assertEqual(receipt["view_notice"], "1 view can be read again.")
+        self.assertIsNone(self.attention("Best"))
         self.settled()
         self.assertEqual(self.outside("SELECT * FROM Best"), [("West",)])
 
