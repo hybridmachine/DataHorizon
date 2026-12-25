@@ -181,17 +181,21 @@ def cleared(identity):
     return str(uuid.uuid5(uuid.UUID(identity), "cleared"))
 
 
-def _describe(book, source, *, exclude=None, strict=False, by_name=False):
-    """Return the source with its current rectangle and columns, notices about columns left out, and renamed columns that
-    no longer fit.
+def _describe(book, source, *, exclude=None, strict=False):
+    """Return the source with its current rectangle and columns, notices about columns left out, renamed columns that no
+    longer fit, and the IDs of the columns that are in another place now.
 
-    ``source["columns"]`` holds the columns known so far. A column keeps its identity, and whether it is included, by its
-    sheet position. After the source lost its range, or with ``by_name``, the column name decides. ``exclude`` lists the
-    columns to leave out and replaces the earlier choice. ``strict`` refuses a source over a limit instead of leaving
-    columns out.
+    ``source["columns"]`` holds the columns known so far. A header that one of them already had means that column. Any other
+    header is a new name for the column at that place, unless another column has taken its name: then nobody can tell a
+    rename from an exchange, and it counts as a new column. When the source gets another range, only names count.
+    ``adjust_structure`` and ``adjust_move`` have already moved the columns that an edit of whole rows or columns, or a
+    cut, moved. A column stays left out like the column it was or, for a new one, like the column at its place.
+
+    ``exclude`` lists the columns to leave out and replaces the earlier choice. ``strict`` refuses a source over a limit
+    instead of leaving columns out.
     """
     def attention(problem, **changes):
-        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), [], []
+        return dict(source, problem=f"Source {source['name']} needs attention: {problem}", **changes), [], [], set()
     found = _target(book, source["target"])
     if isinstance(found, str):
         # Keep the last known columns: they tell which column is which when the source gets a new range.
@@ -200,15 +204,16 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
         return attention("the row with its column names was deleted. Choose its range again, or give its defined name "
                          "another range. The first row must hold the column names", sheet_id=None)
     sheet, r1, c1, r2, c2, names, first, last = found
-    at = {column["col"]: column for column in source["columns"]} if source["sheet_id"] == sheet and not by_name else {}
-    named = {column["name"].lower(): column for column in source["columns"] if not (column["col"] in at and c1 <= column["col"] <= c2)}
+    at = {column["col"]: column for column in source["columns"]} if (source["sheet_id"], source["row1"]) == (sheet, first) else {}
+    stays = bool(at) and (min(at), max(at), source["row2"]) == (c1, c2, last)
+    named = {column["name"].lower(): column for column in source["columns"]}
     wanted = {name.lower() for name in exclude or ()}
     revision = book.db.execute("SELECT revision FROM main.dh_meta").fetchone()[0]
 
     def identity(col, label):
         # The same edit, submitted again with an answer to its review, gives a new column the same ID.
         return str(uuid.uuid5(uuid.UUID(source["id"]), f"{revision}/{col}/{label}"))
-    used, columns, notices, crowded = {ROW, ERRORS}, [], [], []
+    used, labels, columns, notices, crowded, moved = {ROW, ERRORS}, [], [], [], [], set()
     for offset, col in enumerate(range(c1, c2 + 1)):
         text = names[offset] if names else _header(book, sheet, r1, col)
         label = text or f"Column{offset + 1}"
@@ -216,18 +221,28 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
         while label.lower() in used:
             label, suffix = f"{base}{suffix}", suffix + 1
         used.add(label.lower())
-        before = at.get(col) or named.pop(label.lower(), None)
-        keep = before["included"] if before and exclude is None else label.lower() not in wanted
+        labels.append((col, label, text))
+    taken = {label.lower() for _, label, text in labels if text}
+    for col, label, text in labels:
+        # The number in a made-up name such as Column3 only counts places, so it says nothing while the range stays.
+        before, here = named.get(label.lower()) if text or not stays else None, at.get(col)
+        if before is None and stays and here is not None and here["name"].lower() not in taken and (
+                text.lower() not in named or re.fullmatch(re.escape(text) + "[0-9]+", here["name"], re.IGNORECASE)):
+            before = here  # With the header of another column, it is no new name either, although a number makes it another one.
+        elif before is not None and stays and before is not here:
+            moved.add(before["id"])
+        choice = before or here
+        keep = choice["included"] if choice and exclude is None else label.lower() not in wanted
         # When the source is full, a column it already had goes before a renamed one, and that before a new one.
         turn = 2 if before is None or not before["included"] else int(before["name"] != label)
         # A column whose name was cleared is another column to SQL: a view must not follow it to a made-up name.
-        same = before is not None and (bool(text) or before["name"].lower() == label.lower() or _MADE_UP.fullmatch(before["name"]) is not None)
+        same = before is not None and (text or before["name"].lower() == label.lower() or _MADE_UP.fullmatch(before["name"]) is not None)
         known = identity(col, label) if before is None else before["id"] if same else cleared(before["id"])
         columns.append((turn, dict(id=known, name=label, col=col, included=keep)))
-    room, labels = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
+    room, left = MAX_COLUMNS, MAX_LABEL_BYTES - _label_bytes(())
     for turn, column in sorted(columns, key=lambda entry: entry[0]):
         size = len(column["name"].encode())
-        if column["included"] and (room == 0 or size > labels):
+        if column["included"] and (room == 0 or size > left):
             require(not strict, "SOURCE_LIMIT",
                     f"A source holds at most {MAX_COLUMNS} columns and {MAX_LABEL_BYTES:,} bytes of column names; "
                     "leave columns out or shorten names")
@@ -238,7 +253,7 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
                     f"The new name {column['name'][:60]} is too long: a source holds at most {MAX_LABEL_BYTES:,} bytes of column "
                     "names. Shorten it, or leave the column out")))
         if column["included"]:
-            room, labels = room - 1, labels - size
+            room, left = room - 1, left - size
     columns = [column for _, column in columns]
     missing = wanted - {column["name"].lower() for column in columns}
     require(not strict or not missing, "INVALID_ARGUMENT", "A column to leave out does not exist: " + ", ".join(sorted(missing)))
@@ -246,7 +261,7 @@ def _describe(book, source, *, exclude=None, strict=False, by_name=False):
     if not any(column["included"] for column in columns):
         require(not strict, "SOURCE_LIMIT", "A source needs at least one column")
         return attention("every column it included was deleted", **placed)
-    return dict(source, problem=None, **placed), notices, crowded
+    return dict(source, problem=None, **placed), notices, crowded, moved
 
 
 # --- Edits that move a source's columns ---------------------------------------------------------------------------
@@ -297,6 +312,8 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
             # Another row would silently become the column names. A sheet table refuses this edit itself.
             if delete and source["target"]["kind"] == "name" and start <= source["row1"] - 1 <= end < source["row2"]:
                 store(book, dict(source, header_lost=True))
+            else:
+                _follow_rows(book, source)
             continue
         columns = []
         for column in source["columns"]:
@@ -308,11 +325,23 @@ def adjust_structure(book, sheet_id, axis, start, count, delete):
             store(book, dict(source, columns=columns))
 
 
+def _follow_rows(book, source):
+    """Accept the rows that an edit gave the target of a source, so that it does not look like another range."""
+    found = _target(book, source["target"])
+    if not isinstance(found, str) and found[6:] != (source["row1"], source["row2"]):
+        source = dict(source, row1=found[6], row2=found[7])
+        store(book, source)
+    return source
+
+
 def adjust_move(book, sheet_id):
-    """Keep column identities after a cut moved a source's name or sheet table sideways."""
+    """Keep column identities after a cut moved a source's name or sheet table."""
     for source in sources(book.db):
         found = _target(book, source["target"]) if source["sheet_id"] == sheet_id else ""
-        shift = 0 if isinstance(found, str) else found[2] - min(column["col"] for column in source["columns"])
+        if isinstance(found, str):
+            continue
+        source = _follow_rows(book, source)
+        shift = found[2] - min(column["col"] for column in source["columns"])
         if shift:
             store(book, dict(source, columns=[dict(column, col=column["col"] + shift) for column in source["columns"]]))
 
@@ -506,12 +535,12 @@ def finalize(book, restored=False):
     if not (items or views or started[KIND] or started[saved_views.KIND]):
         return {}
     from .engine import _NON_CELL_CHANGE_KEYS
-    notices, reasons, current, crowded = [], {}, [], []
+    notices, reasons, current, crowded, moved = [], {}, [], [], {}
     before = {item["id"]: item for item in items} if restored else started[KIND]
     changed = [(key, pair[1]) for key, pair in book.changes.items() if key[0] not in _NON_CELL_CHANGE_KEYS]
     for index, item in enumerate(items):
         book.check_operation()
-        source, notes, full = _describe(book, item)
+        source, notes, full, moved[source["id"]] = _describe(book, item)
         notices += notes
         crowded += full
         if source != item:
@@ -523,7 +552,7 @@ def finalize(book, restored=False):
     report = {}
     if views or crowded or started[saved_views.KIND]:
         report, views = saved_views.apply_shapes(
-            book, saved_views.entries(book.relational_before.values(), before.values()), saved_views.entries(tables(book.db), items),
+            book, saved_views.entries(book.relational_before.values(), before.values()), saved_views.entries(tables(book.db), items, moved),
             {item["id"]: item for item in views}, started[saved_views.KIND], crowded, restored)
     # Fixes that nothing needs any more must not get lost without a word.
     require(not book.view_work.get("asked"), "STALE_REVIEW", "This edit no longer needs that review. Submit it again without view_review", 409)
@@ -863,19 +892,19 @@ def mutate(book, request):
     book.ensure_v18()
     result, was = {}, _target(book, before["target"]) if before else None
     retarget = before is None or any(key in request for key in ("reference", "defined_name", "sheet_table"))
-    # A new range matches the known columns by name, so a column keeps its identity and stays left out.
     item = dict(before) if before else dict(id=str(uuid.uuid4()), sheet_id=None, row1=0, row2=0, columns=[], problem=None,
                                              owns_name=False, header_lost=False)
     item["name"] = title
     if retarget:
         item["target"], name_id, item["owns_name"] = _new_target(book, dict(request, name=title), before)
         item["header_lost"] = False
+        item["sheet_id"] = None  # Only names tell which column is which now, so a column keeps its identity and stays left out.
         if name_id:
             result["name_id"] = name_id
         if before and item["target"] == before["target"] and _target(book, item["target"]) != was:
             result["source_notices"] = [f"{other['name']} reads the new range too, because it uses the same defined name"
                                         for other in sources(book.db) if other["target"] == item["target"] and other["id"] != item["id"]]
-    source, *_ = _describe(book, item, exclude=exclude, strict=True, by_name=retarget)
+    source, *_ = _describe(book, item, exclude=exclude, strict=True)
     require(source["problem"] is None, "SOURCE_TARGET", source["problem"] or "", 409)
     store(book, source)
     structure_hook(book, request, "after", catalog)

@@ -405,6 +405,68 @@ class OutsideChangeTests(ViewCase):
         self.settled()
         self.assertEqual(self.outside("SELECT * FROM Best"), [("West",)])
 
+    def test_columns_that_another_program_moved_need_attention(self):
+        sheet = self.outside("SELECT id FROM sheets")[0][0]
+        rows = [["Total", "Code", "Region", "Qty"], *([f"=D{r}*5", *line[:3]] for r, line in enumerate(DATA[1:], 2))]
+        write = [f"INSERT INTO cells(sheet_id,row,col,source,kind) VALUES('{sheet}',{r},{c},'{text}','auto') ON CONFLICT DO UPDATE "
+                 "SET source=excluded.source,kind='auto'"
+                 for r, line in enumerate(rows, 1) for c, text in enumerate(line, 1)]
+        self.view("Marks", "SELECT _row FROM Sales")
+        before, sql = {column["name"]: column["id"] for column in self.definition()["columns"]}, self.stored("ByRegion")["sql"]
+        self.direct(*write)
+        for _ in range(2):  # Before and after DataHorizon accepts the change.
+            self.assertIn("Region, Total are now the names of other columns. Check the view and save it again", self.attention("ByRegion"))
+            self.assertIsNotNone(self.attention("Best"))
+            self.assertIsNone(self.attention("Marks"))
+            receipt = self.edit([["1"]], 9, 9)
+        self.assertEqual({column["name"]: column["id"] for column in self.definition()["columns"]}, before)
+        self.assertEqual(self.stored("ByRegion")["sql"], sql)
+        # Nothing but the user can say what the names mean: neither another edit nor another order brings the view back.
+        self.edit([["Sum"]], 1, 1)
+        self.edit([["Total"]], 1, 1)
+        self.reopen()
+        self.assertIn("names of other columns", self.attention("ByRegion"))
+        self.settled()
+        for view in ("ByRegion", "Best"):
+            with self.assertRaisesRegex(sqlite3.Error, "names of other columns"):
+                self.outside(f"SELECT * FROM {view}")
+        receipt = mutate(self.book, action="view_save", view="ByRegion", sql=sql)
+        self.assertNotIn("view_changes", receipt)
+        self.settled()
+        self.assertEqual(self.outside("SELECT * FROM ByRegion"), [("East", 15), ("West", 30)])
+        self.assertEqual(self.outside("SELECT * FROM Best"), [("West",)])
+
+    def test_a_view_recovers_only_when_every_name_means_its_old_column(self):
+        sheet = self.outside("SELECT id FROM sheets")[0][0]
+        self.edit([["Id", "Name"], ["c1", "Ann"]], 1, 11)
+        self.source("People", "Sheet1!K1:L2")
+        self.view("Both", "SELECT Code, Qty AS q, Total AS t, Name AS n FROM Sales, People WHERE Region IS NOT NULL")
+        self.settled()
+        good = [("c1", 2, 10, "Ann"), ("c2", 3, 15, "Ann"), ("c1", 4, 20, "Ann")]
+        clear = f"UPDATE cells SET source='' WHERE sheet_id='{sheet}' AND row=1 AND col=2"
+        exchange = dict(step=[((1, 3), "x"), ((1, 4), "Qty"), ((1, 3), "Total")], back=[((1, 3), "x"), ((1, 4), "Total"), ((1, 3), "Qty")])
+        across = dict(step=[((1, 3), "x"), ((1, 12), "Qty"), ((1, 3), "Name")], back=[((1, 3), "x"), ((1, 12), "Name"), ((1, 3), "Qty")])
+        for steps in (exchange, across):
+            self.direct(clear)
+            self.edit([["1"]], 9, 9)
+            for (row, col), text in steps["step"]:
+                self.edit([[text]], row, col)
+            receipt = self.edit([["Region"]], 1, 2)
+            self.assertNotIn("Both", [view["name"] for view in receipt.get("view_changes", ())])
+            self.assertIn("View Both needs attention: filters by Region", self.attention("Both"))
+            for (row, col), text in steps["back"]:
+                receipt = self.edit([[text]], row, col)
+            self.assertEqual(receipt["view_notice"].split(". ")[-1], "1 view can be read again.")
+            self.settled()
+            self.settled("People")
+            self.assertEqual(self.outside("SELECT * FROM Both"), good)
+        # Exchanged in one step, only the user knows which column is which.
+        self.direct(clear)
+        self.edit([["1"]], 9, 9)
+        for header in (["", "Total", "Qty"], ["Region", "Total", "Qty"], ["Region", "Qty", "Total"]):
+            self.edit([header], 1, 2)
+            self.assertIn("needs attention", self.attention("Both"))
+
     def test_a_rename_by_another_program_is_followed(self):
         self.direct("UPDATE cells SET source='Area' WHERE row=1 AND col=2")
         self.assertIsNone(self.attention("ByRegion"))
@@ -415,8 +477,13 @@ class OutsideChangeTests(ViewCase):
         self.assertIn('GROUP BY "Area"', self.stored("ByRegion")["sql"])
 
     def test_a_view_heals_when_its_column_comes_back(self):
-        self.direct("UPDATE dh_relational SET payload=json_set(payload,'$.problem','View Codes needs attention: test') WHERE kind='view' "
-                    "AND json_extract(payload,'$.name')='Codes'")
+        view, source = self.stored("Codes"), self.definition()
+        names = [[source["id"], column["id"], column["name"].lower()] for column in source["columns"] if column["name"] == "Code"]
+        broken = dict(view, problem="View Codes needs attention: test", names=names)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE dh_relational SET payload=? WHERE id=?", (json.dumps(broken), view["id"]))
+        with self.book.lock:
+            self.book.refresh()
         self.assertIn("another program changed", self.attention("Codes"))  # Its SQLite view does not match any more.
         self.edit([["Code", "Place"]], 1, 1)
         self.assertIsNone(self.attention("Codes"))

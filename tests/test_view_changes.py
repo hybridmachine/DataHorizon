@@ -207,7 +207,6 @@ class EditTests(ViewRestCase):
         for name, action, arguments in (
                 ("Area", "replace_all", dict(needle="Region", replacement="Area", field="source", r1=1, c1=1, r2=1, c2=5)),
                 ("Place", "paste", dict(row=1, col=2, rows=[[dict(source="Place", kind="text", style={})]])),
-                ("Code2", "fill", dict(r1=1, c1=1, r2=1, c2=2, mode="right")),
                 ("Zone", "sheet_rename", None)):
             with self.subTest(action=action):
                 if arguments is None:
@@ -217,6 +216,8 @@ class EditTests(ViewRestCase):
                 self.assertIn(f'"{name}" AS "Region"', self.sql("ByRegion"))
                 self.assertEqual(sorted(self.outside("SELECT * FROM ByRegion")), ROWS)
                 self.book.refresh()
+        review = self.asks("fill", r1=1, c1=1, r2=1, c2=2, mode="right")  # This copies the name of another column.
+        self.assertEqual((review["changes"][0]["removed"], review["changes"][0]["added"]), (["Zone"], ["Code2"]))
 
     def test_a_rename_that_would_change_the_meaning_keeps_it(self):
         self.book.save_view("Alias", "SELECT Region AS Area, SUM(Qty) AS Total FROM Sales GROUP BY Area")
@@ -243,7 +244,7 @@ class EditTests(ViewRestCase):
         self.edit([[f"{col:03}" + "\u3042" * 84 for col in range(250)]], 50, 1)
         self.book.save_source("Wide", "Sheet1!A50:IP51")
         self.book.save_view("Two", f'SELECT "000{"\u3042" * 84}" AS a, "001{"\u3042" * 84}" AS b FROM Wide')
-        self.edit([["1" + "\u3042" * 254]], 50, 1)
+        self.edit([["0" + "\u3042" * 254]], 50, 1)
         # The first long names use the room that was left. The others do not fit any more, and a view uses one of them.
         longer = dict(cells=self.cells([[str(col) + "\u3042" * 254 for col in range(1, 9)]], 50, 2))
         review = self.asks("edit", **longer)
@@ -437,6 +438,176 @@ class EditTests(ViewRestCase):
         self.assertEqual(receipt["outcome"], "committed")
         self.assertEqual(self.client.request(self.book.base + "/operations", answer), receipt)
         self.assertEqual(self.client.request(self.book.base + "/operations/same"), receipt)
+
+    def test_a_refused_answer_leaves_the_operation_id_free(self):
+        review = self.asks("columns_delete", start=2)
+        ids = {view["name"]: view["view"] for view in review["views"]}
+        fixes = [dict(view=ids[name], action="edit", sql="SELECT Code AS Region, 1 AS Total FROM Sales") for name in ("ByRegion", "Lines")]
+        path, delete = self.book.base + "/operations", dict(action="columns_delete", sheet="Sheet1", start=2, operation_id="delete")
+        other = dict(action="edit", sheet="Sheet1", cells=self.cells([["1"]], 30, 9), operation_id="other")
+        answer = dict(digest=review["digest"], fixes=fixes)
+        before = self.everything()
+        for request, wrong, code in (
+                (delete, dict(answer, digest=[review["digest"]]), "INVALID_ARGUMENT"), (delete, dict(answer, digest={}), "INVALID_ARGUMENT"),
+                (delete, dict(answer, fixes=[dict(view=ids["Lines"], action=["edit"])]), "INVALID_ARGUMENT"), (delete, None, "INVALID_ARGUMENT"),
+                (delete, dict(answer, fixes=[dict(view="nothing", action="delete")]), "INVALID_FIX"), (other, answer, "STALE_REVIEW")):
+            with self.subTest(code=code, wrong=wrong):
+                with self.assertRaises(APIError) as caught:
+                    self.client.request(path, dict(request, expected_state=self.book.state, view_review=wrong))
+                self.assertEqual((caught.exception.body["code"], caught.exception.body["outcome"]), (code, "rejected"))
+                self.assertEqual(self.everything(), before)
+        with self.assertRaises(APIError) as caught:  # The SDK knows too that nothing is pending.
+            self.book.apply("columns_delete", start=2, view_review=dict(digest=[1], fixes=[]))
+        self.assertEqual(caught.exception.body["code"], "INVALID_ARGUMENT")
+        self.assertIsNone(self.book.pending_operation)
+        for request in (dict(delete, view_review=answer), other):
+            self.assertEqual(self.client.request(path, dict(request, expected_state=self.book.state))["outcome"], "committed")
+            self.book.refresh()
+
+    def test_a_name_that_is_an_sql_keyword_is_followed(self):
+        for name in ("Order", "Group", "Values"):
+            self.assertIn("updated", self.book.save_source(name, source="Sales")["view_notice"])
+            self.book.save_view(view="ByRegion", name="Select")
+            self.assertIn(f'FROM "{name}"', self.sql("Lines"))
+            self.assertIn('FROM "Select"', self.sql("Best"))
+            self.assertEqual(sorted(self.outside('SELECT * FROM "Select"')), ROWS)
+            self.book.refresh()
+            self.book.save_source("Sales", source=name)
+            self.book.save_view(view="Select", name="ByRegion")
+
+
+class OrderTests(ViewRestCase):
+    """Headers that move to another column. They are not new names, so no view may follow the place."""
+    NARROW = [["Code", "Region", "Total", "Qty", "Note"], ["c1", "West", "10", "2", "x"], ["c2", "East", "15", "3", "y"], ["c1", "West", "20", "4", ""]]
+    BLOCK = [["Total", "Code", "Region", "Extra", "Qty"], ["7", "c1", "West", "1", "5"], ["8", "c2", "East", "2", "6"]]
+    LINES = [("c1", "West", 2), ("c2", "East", 3), ("c1", "West", 4)]
+
+    def matched(self, review):
+        return [dict(view=view["view"], action="match_names") for view in review["views"] if view["status"] == "needs_fix"]
+
+    def test_another_range_matches_columns_by_name_for_every_source(self):
+        name = next(item for item in self.book.names()["names"] if item["name"] == "Sales")
+        self.book.save_source("Again", defined_name="Sales")
+        self.book.save_view("AgainLines", "SELECT Code, Region, Qty FROM Again")
+        self.edit(self.BLOCK, 20, 1)
+        lines, before = [("c1", "West", 5), ("c2", "East", 6)], {view: self.sql(view) for view in ("Lines", "ByRegion", "Joined", "AgainLines")}
+        receipt = self.goes_through("name_save", None, [("East", 8), ("West", 7)], name_id=name["id"], name="Sales", reference="Sheet1!A20:E22")
+        self.assertNotIn("view_changes", receipt)
+        for view in ("Lines", "AgainLines"):
+            self.assertEqual(self.outside(f"SELECT * FROM {view}"), lines)
+        self.book.refresh()
+        self.book.save_source(source="Sales", reference="Sheet1!A1:E4")
+        self.assertEqual(self.outside("SELECT * FROM AgainLines"), self.LINES)
+        self.book.refresh()
+        self.book.save_source(source="Sales", reference="Sheet1!A20:E22")
+        self.assertEqual(self.outside("SELECT * FROM AgainLines"), lines)
+        self.assertEqual({view: self.sql(view) for view in before}, before)
+
+    def test_a_range_that_starts_one_row_lower_loses_its_names(self):
+        name = next(item for item in self.book.names()["names"] if item["name"] == "Sales")
+        review = self.asks("name_save", None, name_id=name["id"], name="Sales", reference="Sheet1!A2:E4")
+        self.assertEqual(review["changes"][0]["removed"], ["Code", "Note", "Qty", "Region", "Total"])
+
+    def test_a_sheet_table_that_gets_another_range_matches_by_name(self):
+        self.book.save_sheet_table("Grid", sheet="Sheet1", r1=1, c1=1, r2=4, c2=5)
+        self.book.save_source(source="Sales", sheet_table="Grid")
+        self.edit(self.BLOCK, 20, 1)
+        grid = self.book.sheet_tables()["tables"][0]
+        self.book.apply("sheet_table_save", table_id=grid["id"], name="Grid", r1=20, c1=1, r2=22, c2=5, columns=[{"name": name} for name in self.BLOCK[0]])
+        self.assertEqual(self.outside("SELECT * FROM Lines"), [("c1", "West", 5), ("c2", "East", 6)])
+
+    def test_columns_that_change_places_ask_and_can_match_by_name(self):
+        """The same table pasted again, with its columns in another order."""
+        pasted = dict(cells=self.cells([[row[index] for index in (0, 3, 1, 2, 4)] for row in self.NARROW]))
+        review = self.asks("edit", **pasted)
+        self.assertEqual(review["summary"], "Qty, Region of Sales now name other columns. This affects 4 views")
+        change, = review["changes"]
+        self.assertEqual((change["moved"], change["renamed"], change["removed"], change["added"]), (["Qty", "Region"], [], [], []))
+        self.assertEqual(self.problems(review), {
+            "ByRegion": ("needs_fix", "Groups by Region and shows Region. Region is now the name of another column", ["edit", "match_names"]),
+            "Lines": ("needs_fix", "Shows Region, Qty. Qty, Region are now the names of other columns", ["edit", "match_names"]),
+            "Joined": ("needs_fix", "Calculates with Qty. Qty is now the name of another column", ["edit", "match_names"]),
+            "Best": ("waiting", "It reads a view that must be fixed first", [])})
+        before = {view: self.sql(view) for view in ("Lines", "ByRegion", "Joined", "Best")}
+        receipt = self.fixed(self.matched(review), review, "edit", **pasted)
+        self.assertEqual(receipt["view_notice"], "3 views fixed.")
+        self.assertEqual(self.outside("SELECT * FROM Lines"), self.LINES)
+        self.assertEqual(sorted(self.outside("SELECT * FROM ByRegion")), ROWS)
+        self.assertEqual(self.outside("SELECT * FROM Best"), [("West",)])
+        self.assertEqual({view: self.sql(view) for view in before}, before)
+
+    def test_a_new_column_inside_a_new_export_asks(self):
+        # Total gets the place of Qty, which is lost, and Discount the place of Total.
+        rows = [["Code", "Region", "Discount", "Qty", "Note"], ["c1", "West", "0", "2", ""], ["c2", "East", "50", "3", ""], ["c1", "West", "0", "4", ""]]
+        review = self.asks("edit", cells=self.cells(rows))
+        change, = review["changes"]
+        self.assertEqual((change["moved"], change["removed"], change["added"]), (["Qty"], ["Total"], ["Discount"]))
+        self.assertEqual({view: fixes for view, (_, _, fixes) in self.problems(review).items()},
+                         {"ByRegion": ["edit"], "Lines": ["edit", "match_names"], "Joined": ["edit", "match_names"], "Best": []})
+        fixes = [dict(view=view["view"], action="match_names") for view in review["views"] if "match_names" in view["fixes"]]
+        by_region = next(view["view"] for view in review["views"] if view["name"] == "ByRegion")
+        checked = self.book.review_views(review["digest"], [*fixes, dict(view=by_region, action="match_names")])
+        self.assertEqual(next(view for view in checked["views"] if view["name"] == "ByRegion")["error"]["code"], "INVALID_FIX")
+        fixes.append(dict(view=by_region, action="edit", sql="SELECT Region, sum(Qty) AS Total FROM Sales GROUP BY Region"))
+        self.fixed(fixes, review, "edit", cells=self.cells(rows))
+        self.assertEqual(self.outside("SELECT * FROM Lines"), self.LINES)
+        self.assertEqual(sorted(self.outside("SELECT * FROM Joined")), [("Ann", 6), ("Bo", 3)])
+
+    def test_matching_by_name_still_follows_a_column_that_only_got_a_new_name(self):
+        self.book.save_view("All", "SELECT * FROM Sales")
+        rows = [["Code", "Area", *line[2:]] if index == 0 else line for index, line in enumerate(self.NARROW)]
+        review = self.asks("edit", cells=self.cells(rows))
+        self.assertEqual(review["changes"][0]["renamed"], [dict(before="Region", after="Area")])
+        self.fixed(self.matched(review), review, "edit", cells=self.cells(rows))
+        self.assertIn('"Area" AS "Region"', self.sql("All"))
+        self.assertEqual(self.outside("SELECT Region, Qty, Total FROM \"All\""), [("West", 2, 10), ("East", 3, 15), ("West", 4, 20)])
+        self.assertEqual(self.outside("SELECT * FROM Lines"), self.LINES)
+
+    def test_a_header_that_takes_the_name_of_another_column_asks(self):
+        review = self.asks("edit", cells=self.cells([["Region"]], 1, 1))  # Region becomes Region2.
+        self.assertEqual(review["changes"][0]["columns"], ["_row", "Region", "Region2", "Qty", "Total", "Note", "_errors"])
+        self.assertEqual({name for name, (_, _, fixes) in self.problems(review).items() if "match_names" in fixes}, {"ByRegion"})  # The others need Code.
+        # The same to the right of that column, where the number goes to the header that was typed.
+        review = self.asks("edit", cells=self.cells([["Region"]], 1, 4))
+        self.assertEqual({name: problem for name, (_, problem, _) in self.problems(review).items()},
+                         {"ByRegion": "Calculates with Total", "Best": "It reads a view that must be fixed first"})
+        self.assertEqual((review["changes"][0]["removed"], review["changes"][0]["added"]), (["Total"], ["Region2"]))
+        self.assertNotIn("view_changes", self.edit([["Note"]], 1, 12))  # Beside the source.
+        self.assertNotIn("view_changes", self.edit([["Remark"]], 1, 5))
+
+    def test_names_that_change_places_in_a_sheet_table_ask(self):
+        self.book.save_sheet_table("Grid", sheet="Sheet1", r1=1, c1=1, r2=4, c2=5)
+        self.book.save_source(source="Sales", sheet_table="Grid")
+        self.outside("SELECT * FROM ByRegion")
+        self.book.refresh()
+        grid = self.book.sheet_tables()["tables"][0]
+        names = dict(Region="Note", Note="Region")
+        change = dict(table_id=grid["id"], name="Grid", columns=[dict(column, name=names.get(column["name"], column["name"])) for column in grid["columns"]])
+        review = self.asks("sheet_table_save", **change)
+        self.assertEqual(review["changes"][0]["moved"], ["Note", "Region"])
+        self.fixed(self.matched(review), review, "sheet_table_save", **change)
+        self.assertEqual(sorted(self.outside("SELECT * FROM ByRegion"), key=repr), [("x", 10), ("y", 15), (None, 20)])
+
+    def test_an_edit_of_whole_columns_moves_names_without_a_question(self):
+        """There the program knows which column is which, also when a repeated name loses its number."""
+        self.edit([["Region"]], 1, 5)
+        self.book.save_view("Second", "SELECT Region2 FROM Sales")
+        self.outside("SELECT * FROM ByRegion")
+        self.book.refresh()
+        for view in ("ByRegion", "Lines"):
+            self.book.save_view(view=view, sql="SELECT Code AS Region, sum(Total) AS Total, Code, Qty FROM Sales GROUP BY Code")
+        receipt = self.book.apply("columns_delete", start=2)
+        self.assertEqual([view["name"] for view in receipt["view_changes"]], ["Second"])
+        self.assertEqual(self.outside("SELECT * FROM Second"), [("x",), ("y",), (None,)])
+        self.book.refresh()
+        self.book.delete_view("Joined")
+        for view in ("ByRegion", "Lines"):
+            self.book.save_view(view=view, sql="SELECT Code AS Region, 1 AS Total FROM Sales")
+        self.edit([["", ""]], 1, 2)  # Blank headers are numbered by their place, so an inserted column changes the names.
+        self.book.save_view("Blank", "SELECT Column2, Column3 FROM Sales")
+        receipt = self.book.apply("columns_insert", start=2)
+        self.assertEqual([view["name"] for view in receipt["view_changes"]], ["Blank"])
+        self.assertEqual(self.outside("SELECT * FROM Blank"), [(2, 10), (3, 15), (4, 20)])
 
 
 if __name__ == "__main__":

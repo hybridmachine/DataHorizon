@@ -376,6 +376,22 @@ class ShapeTests(SourceCase):
         self.assertEqual(moved["source_notices"], ["Copy reads the new range too, because it uses the same defined name"])
         self.assertEqual(self.outside("SELECT sum(Cost) FROM Copy"), [(3,)])
 
+    def test_a_column_stays_left_out_when_the_columns_change_places(self):
+        self.edit([["Item", "Salary", "Qty"], ["a", "900", "1"], ["b", "800", "2"]])
+        self.source(reference="Sheet1!A1:C3", exclude=["Salary"])
+        before = {column["name"]: column["id"] for column in self.definition()["columns"]}
+        for header in (["Qty", "Item", "Salary"], ["Salary", "Qty", "Item"], ["Item", "Salary", "Qty"]):
+            self.edit([header])
+            self.assertEqual({column["name"]: column["id"] for column in self.definition()["columns"]}, before)
+            self.assertEqual([column["name"] for column in self.definition()["columns"] if not column["included"]], ["Salary"])
+        for header in (["Item", "Pay", "Qty"], ["Item", "Item", "Qty"], ["Item", "", "Qty"]):  # A new name does not show it either.
+            self.edit([header])
+            self.assertEqual([column["col"] for column in self.definition()["columns"] if not column["included"]], [2])
+        self.edit([["Salary", "Total", "Qty"]])  # Total has the place of the column that was left out before.
+        self.assertEqual([(column["name"], column["included"]) for column in self.definition()["columns"]], [("Salary", True), ("Total", False), ("Qty", True)])
+        mutate(self.book, action="undo")
+        self.assertEqual([column["col"] for column in self.definition()["columns"] if not column["included"]], [2])
+
     def test_a_new_range_for_the_name_repairs_a_source_without_its_header_row(self):
         self.edit([["Item", "Total"], ["a", "10"], ["b", "20"]])
         name = self.source(reference="Sheet1!A1:B3", exclude=["Item"])["name_id"]

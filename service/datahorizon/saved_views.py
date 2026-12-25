@@ -28,7 +28,7 @@ from .query_views import statement, zero_rows
 
 KIND = "view"
 ACTIONS = ("view_save", "view_delete", "view_restore")
-FIELDS = {"id", "name", "sql", "columns", "dependencies", "problem"}
+FIELDS = {"id", "name", "sql", "columns", "dependencies", "problem", "names"}
 COLUMN_FIELDS = {"name", "json", "decimal_total"}
 MAX_VIEWS = 64
 MAX_NESTING = 8
@@ -80,7 +80,9 @@ def validate(item, taken):
         columns = item["columns"]
         valid = (set(item) == FIELDS and isinstance(item["sql"], str) and 0 < len(item["sql"].encode()) <= MAX_EXPANDED
                  and item["sql"] == item["sql"].strip() and "\0" not in item["sql"]
-                 and (item["problem"] is None or isinstance(item["problem"], str))
+                 and (item["problem"] is None and item["names"] is None or isinstance(item["problem"], str) and isinstance(item["names"], list)
+                      and all(isinstance(entry, list) and len(entry) == 3 and all(isinstance(text, str) for text in entry)
+                              for entry in item["names"]))
                  and isinstance(columns, list) and 1 <= len(columns) <= 256
                  and all(set(column) == COLUMN_FIELDS and isinstance(column["name"], str) and type(column["json"]) is bool
                          and type(column["decimal_total"]) is bool for column in columns)
@@ -106,11 +108,13 @@ def table_entry(table):
                          *(dict(id=column["id"], name=column["name"], type=column["type"]) for column in table["columns"])])
 
 
-def source_entry(source):
+def source_entry(source, moved=()):
+    """``moved`` holds the IDs of columns whose name now belongs to another place, so that their views have to be asked."""
     names = [live_sources.ROW, live_sources.ERRORS]
     row, errors = (dict(id=name, name=name) for name in names)
-    return dict(id=source["id"], name=source["name"], kind="source", problem=source["problem"],
-                columns=[row, *(dict(id=column["id"], name=column["name"]) for column in live_sources.included(source)), errors])
+    columns = [dict(id=column["id"], name=column["name"], **(dict(moved=True) if column["id"] in moved else {}))
+               for column in live_sources.included(source)]
+    return dict(id=source["id"], name=source["name"], kind="source", problem=source["problem"], columns=[row, *columns, errors])
 
 
 def view_entry(view):
@@ -118,13 +122,18 @@ def view_entry(view):
                 columns=[dict(column, id=view_sql.fold(column["name"])) for column in view["columns"]])
 
 
-def entries(tables, sources):
-    """Describe tables and sources by ID."""
-    return {item["id"]: item for item in (*map(table_entry, tables), *map(source_entry, sources))}
+def entries(tables, sources, moved=None):
+    """Describe tables and sources by ID. ``moved`` maps a source to its columns that are in another place now."""
+    return {item["id"]: item for item in (*map(table_entry, tables),
+                                          *(source_entry(source, (moved or {}).get(source["id"], ())) for source in sources))}
 
 
 def by_name(items):
     return {view_sql.fold(item["name"]): item for item in items}
+
+
+def by_id(catalog):
+    return {entry["id"]: entry for entry in catalog.values()}
 
 
 def measure(definitions):
@@ -238,7 +247,7 @@ def define(name, sql, catalog, check, identity=None, written=True):
     if written and analysis.shadowed is not None:
         raise EngineError("SQL_DENIED", f"A WITH query cannot use the name of the table, source or view {analysis.shadowed.name()}", 409,
                           position=analysis.shadowed.start)
-    used, read = analysis.dependencies(), {entry["id"]: entry for entry in catalog.values()}
+    used, read = analysis.dependencies(), by_id(catalog)
     for entry in (read[relation] for relation in used) if written else ():
         require(entry["problem"] is None, "VIEW_BROKEN" if entry["kind"] == KIND else "SOURCE_BROKEN", entry["problem"] or "", 409)
 
@@ -266,7 +275,7 @@ def define(name, sql, catalog, check, identity=None, written=True):
     seen = set()
     repeated = next((label for label in labels if view_sql.fold(label) in seen or seen.add(view_sql.fold(label))), None)
     require(repeated is None, "DUPLICATE_COLUMN", f"Two result columns are named {repeated}. Give one another name with AS", 409)
-    view = dict(id=identity or str(uuid.uuid4()), name=name, sql=expanded, problem=None,
+    view = dict(id=identity or str(uuid.uuid4()), name=name, sql=expanded, problem=None, names=None,
                 columns=[dict(name=label, json=column.json, decimal_total=column.decimal_total)
                          for label, column in zip(labels, analysis.columns)],
                 dependencies=[dict(relation=relation, columns=sorted(columns), times=analysis.times[relation])
@@ -292,19 +301,20 @@ class Change:
         self.renamed = {key: after[key]["name"] for key in before.keys() & after.keys() if before[key]["name"] != after[key]["name"]}
         self.removed = {key: column["name"] for key, column in before.items() if key not in after}
         self.added = [column["name"] for key, column in after.items() if key not in before]
+        self.moved = {key: column["name"] for key, column in after.items() if column.get("moved")}
         self.retyped = {key: after[key]["name"] for key in before.keys() & after.keys()
                         if any(before[key].get(trait) != after[key].get(trait) for trait in ("type", "json", "decimal_total"))}
         self.name = new["name"] if new is not None and new["name"] != old["name"] else None
 
     def __bool__(self):
-        return bool(self.gone or self.renamed or self.removed or self.added or self.retyped or self.name)
+        return bool(self.gone or self.renamed or self.removed or self.added or self.moved or self.retyped or self.name)
 
     def summary(self):
         names = {column["id"]: column["name"] for column in self.old["columns"]}
         return dict(id=self.old["id"], name=self.old["name"], kind=self.old["kind"], new_name=self.name,
                     unavailable=f"{self.old['name']} {self.gone}" if self.gone else None,
                     removed=[] if self.gone else sorted(self.removed.values()), added=self.added,
-                    renamed=[dict(before=names[key], after=name) for key, name in sorted(self.renamed.items())],
+                    moved=sorted(self.moved.values()), renamed=[dict(before=names[key], after=name) for key, name in sorted(self.renamed.items())],
                     columns=[column["name"] for column in self.new["columns"]] if self.new is not None and not self.gone else [])
 
 
@@ -430,7 +440,7 @@ def resolve(old, new, definitions, check, *, edited=None, fixes=None, outside=Fa
             if any(used["relation"] in affected for used in definitions[key]["dependencies"]):
                 affected.add(key)
                 result.definitions[key], item = _broken(definitions[key], "it could not be checked in time after another program changed "
-                                                        "what it reads. Save it again")
+                                                        "what it reads. Save it again", by_id(old_catalog), _moved(definitions[key], changes))
                 result.items.append(item)
         if not result.open and not outside:
             # A view that did not change itself can still be too deep now, because one below it is.
@@ -441,10 +451,27 @@ def resolve(old, new, definitions, check, *, edited=None, fixes=None, outside=Fa
             shape.close()
 
 
-def _broken(view, why):
-    """Return a view that needs attention, and its item for the review."""
+def _broken(view, why, relations, moved):
+    """Return a view that needs attention, and its item for the review.
+
+    It remembers which column each name in its SQL means, because it recovers only when all of them are back. When a name
+    has ``moved`` to another place, only the user can say what the view means, so it remembers nothing that can come back.
+    """
     problem = f"View {view['name']} needs attention: {why}"
-    return dict(view, problem=view["problem"] or problem), dict(view=view["id"], name=view["name"], status="broken", problem=problem)
+    names = [] if moved else view["names"] if view["problem"] is not None else _names(view, relations)
+    return dict(view, problem=view["problem"] or problem, names=names), dict(view=view["id"], name=view["name"], status="broken", problem=problem)
+
+
+def _names(view, relations):
+    """Return ``[relation, column, name]`` for every column a view uses. ``relations`` maps IDs to entries."""
+    return sorted([used["relation"], column["id"], view_sql.fold(column["name"])] for used in view["dependencies"]
+                  for column in relations.get(used["relation"], {"columns": ()})["columns"] if column["id"] in used["columns"])
+
+
+def _moved(view, changes):
+    """Return the names of the columns a view uses that are in another place now."""
+    return sorted(change.moved[column] for used in view["dependencies"] if (change := changes.get(used["relation"])) is not None
+                  for column in change.moved.keys() & set(used["columns"]))
 
 
 def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shapes, check, outside):
@@ -453,11 +480,14 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
     touched = {relation: changes[relation] for relation in uses if relation in changes and changes[relation]}
     item = dict(view=key, name=before["name"], status="unchanged")
     reached = bool(uses.keys() & affected)
+    moved = _moved(before, changes)
     if before["problem"] is not None and fix is None:
-        if reached or outside:
+        if moved:
+            before = dict(before, names=[])
+        elif reached or outside:
             try:  # The columns may be back.
                 healed, _ = define(before["name"], before["sql"], catalog, check, key, written=False)
-                if _came_back(healed, before):
+                if _came_back(healed, before, catalog):
                     return dict(item, status="healed"), _named_as(before, healed)
             except EngineError as error:
                 if error.body["code"] in ("TIMEOUT", "CANCELLED"):
@@ -476,53 +506,63 @@ def _one(before, changes, affected, unresolved, fix, old_catalog, catalog, shape
         if gone:
             return dict(item, status="deleted"), None
         error = dict(code="INVALID_FIX", message="Deleting this view is offered only when a table, source or view it reads goes away")
-        return dict(_problem(item, before, uses, touched, old, shapes, None), error=error), before
+        return dict(_problem(item, before, uses, touched, old, catalog, shapes, check, None), error=error), before
     if fix is not None:
         try:
+            if fix["action"] == "match_names":
+                require(moved, "INVALID_FIX", "This view uses no column whose name another column has now")
+                view = _follow(before, touched, uses, old, catalog, shapes, check)
+                return dict(item, status="fixed", sql=view["sql"], columns=[column["name"] for column in view["columns"]], warnings=[]), view
             sql = fix.get("sql")
             if fix["action"] == "remove_column":
                 sql = _without(old, touched, uses, shapes)
                 require(sql is not None, "INVALID_FIX", "The view does more with the column than show it. Edit the view")
             view, warnings = define(before["name"], sql, catalog, check, key, written=fix["action"] == "edit")
-            return dict(item, status="fixed", sql=view["sql"], columns=[column["name"] for column in view["columns"]],
-                        warnings=warnings, _warnings=[f"{before['name']}: {text}" for text in warnings]), view
+            return dict(item, status="fixed", sql=view["sql"], columns=[column["name"] for column in view["columns"]], warnings=warnings,
+                        _warnings=[f"{before['name']}: {text}" for text in warnings]), view
         except EngineError as error:
             if error.body["code"] in ("TIMEOUT", "CANCELLED"):
                 raise
-            shown = _problem(item, before, uses, touched, old, shapes, None)
+            shown = _problem(item, before, uses, touched, old, catalog, shapes, check, None)
             return dict(shown, error={name: value for name, value in error.body.items() if name != "outcome"}), before
     try:
         if not reached:  # Another program can also have changed the stored definition itself.
             require(_same_use(define(before["name"], before["sql"], catalog, check, key, written=False)[0], before), "INVALID_SQL",
                     "Its stored definition does not match its SQL")
             return item, before
-        require(not gone, "INVALID_SQL", "")
-        columns, names = _renames(touched, uses)
-        sql = before["sql"]
-        if (columns or names) and old is not None:
-            sql = view_sql.rename(old, columns, names)
-            require(len(sql.encode()) <= MAX_EXPANDED, "VIEW_LIMIT", f"With the new name, the SQL has more than {MAX_EXPANDED:,} bytes")
-        program, labels = shapes[0].compile(before["sql"])
-        require(shapes[1].compile(sql) == (program, labels), "INVALID_SQL", "")
-        # The same program reads the same columns, so only the SQL differs. Its result can still be of another kind.
-        after = dict(before, sql=sql)
-        require(len(encoded(after).encode()) <= MAX_DEFINITION, "VIEW_LIMIT", "With the new name, the definition exceeds 1 MiB")
-        if any(change.retyped for change in touched.values()):
-            after, _ = define(before["name"], sql, catalog, check, key, written=False)
-            require(_same_use(after, before), "INVALID_SQL", "")
-            after = _named_as(before, after)
-        return (item, after) if sql == before["sql"] else (dict(item, status="updated", sql=sql), after)
+        require(not gone and not moved, "INVALID_SQL", "")
+        after = _follow(before, touched, uses, old, catalog, shapes, check)
+        return (item, after) if after["sql"] == before["sql"] else (dict(item, status="updated", sql=after["sql"]), after)
     except EngineError as error:
         if error.body["code"] in ("TIMEOUT", "CANCELLED"):
             raise
-        shown = _problem(item, before, uses, touched, old, shapes, error)
+        shown = _problem(item, before, uses, touched, old, catalog, shapes, check, error)
         if outside:
             why, lost = shown["problem"][0].lower() + shown["problem"][1:], shown["lost_columns"]
             if lost:  # What the view does with a column does not say that the column is missing.
                 why = f"{', '.join(lost)} {'is' if len(lost) == 1 else 'are'} no longer there. The view {why}"
-            broken, item = _broken(before, why)
+            broken, item = _broken(before, why + (". Check the view and save it again" if moved else ""), by_id(old_catalog), moved)
             return item, broken
         return shown, before
+
+
+def _follow(before, touched, uses, old, catalog, shapes, check):
+    """Return the definition of a view with the new names of what it uses, or raise an error when it would mean something else."""
+    columns, names = _renames(touched, uses)
+    sql = before["sql"]
+    if (columns or names) and old is not None:
+        sql = view_sql.rename(old, columns, names)
+        require(len(sql.encode()) <= MAX_EXPANDED, "VIEW_LIMIT", f"With the new name, the SQL has more than {MAX_EXPANDED:,} bytes")
+    program, labels = shapes[0].compile(before["sql"])
+    require(shapes[1].compile(sql) == (program, labels), "INVALID_SQL", "")
+    # The same program reads the same columns, so only the SQL differs. Its result can still be of another kind.
+    after = dict(before, sql=sql)
+    require(len(encoded(after).encode()) <= MAX_DEFINITION, "VIEW_LIMIT", "With the new name, the definition exceeds 1 MiB")
+    if any(change.retyped for change in touched.values()):
+        after, _ = define(before["name"], sql, catalog, check, before["id"], written=False)
+        require(_same_use(after, before), "INVALID_SQL", "")
+        after = _named_as(before, after)
+    return after
 
 
 def _same_use(one, other):
@@ -535,15 +575,17 @@ def _named_as(before, view):
     return dict(view, columns=[dict(column, name=old["name"]) for old, column in zip(before["columns"], view["columns"])])
 
 
-def _came_back(healed, before):
-    """Whether a view reads its old columns again. One whose name was cleared and typed again has another ID."""
+def _came_back(healed, before, catalog):
+    """Whether every name in a view means its old column again. One whose name was cleared and typed again has another ID."""
     def earlier(entry, column):
         old = next(used["columns"] for used in before["dependencies"] if used["relation"] == entry["relation"])
         return next((key for key in old if valid_uuid(key) and live_sources.cleared(key) == column), column)
     if [entry["relation"] for entry in healed["dependencies"]] != [entry["relation"] for entry in before["dependencies"]]:
         return False
-    return _same_use(dict(healed, dependencies=[dict(entry, columns=sorted(earlier(entry, column) for column in entry["columns"]))
-                                                for entry in healed["dependencies"]]), before)
+    back = {entry["relation"]: {column: earlier(entry, column) for column in entry["columns"]} for entry in healed["dependencies"]}
+    return _same_use(dict(healed, dependencies=[dict(entry, columns=sorted(back[entry["relation"]].values()))
+                                                for entry in healed["dependencies"]]), before) and before["names"] == sorted(
+        [relation, back[relation][column], name] for relation, column, name in _names(healed, by_id(catalog)))
 
 
 def _without(analysis, touched, uses, shapes):
@@ -573,16 +615,17 @@ def _renames(touched, uses):
     return {key: value for key, value in columns.items() if value}, {key: change.name for key, change in touched.items() if change.name}
 
 
-def _problem(item, before, uses, touched, old, shapes, error):
+def _problem(item, before, uses, touched, old, catalog, shapes, check, error):
     """Describe in plain words why a view needs a fix, and which fixes it can have."""
-    reasons, lost = [], []
+    reasons, lost, elsewhere = [], [], []
     for relation, change in touched.items():
-        removed = change.removed.keys() & uses[relation]
+        removed, moved = change.removed.keys() & uses[relation], change.moved.keys() & uses[relation]
         if change.gone:
             reasons.append(f"reads {change.old['name']}, which {change.gone}")
-        elif removed and old is not None:
-            reasons.append(old.uses(relation, removed))
+        elif (removed or moved) and old is not None:
+            reasons.append(old.uses(relation, removed | moved))
             lost += sorted(change.removed[column] for column in removed)
+            elsewhere += sorted(change.moved[column] for column in moved)
         elif retyped := change.retyped.keys() & uses[relation]:
             reasons.append(f"depends on the type of {', '.join(sorted(change.retyped[column] for column in retyped))}")
     if not reasons:
@@ -598,12 +641,26 @@ def _problem(item, before, uses, touched, old, shapes, error):
         else:
             reasons.append(f"cannot stay as it is. {message}".rstrip())
     text = " and ".join(reasons)
+    if elsewhere:
+        text += f". {_listed(elsewhere)} {'is now the name of another column' if len(elsewhere) == 1 else 'are now the names of other columns'}"
     fixes = ["edit"]
+    if elsewhere:
+        try:
+            _follow(before, touched, uses, old, catalog, shapes, check)
+            fixes.append("match_names")
+        except EngineError as failure:
+            if failure.body["code"] in ("TIMEOUT", "CANCELLED"):
+                raise
     if lost and _without(old, touched, uses, shapes) is not None:
         fixes.append("remove_column")
     if any(change.gone for change in touched.values()):
         fixes.append("delete")
     return dict(item, status="needs_fix", problem=text[0].upper() + text[1:], lost_columns=lost, fixes=fixes, sql=before["sql"])
+
+
+def _listed(names):
+    """Return at most five names as text."""
+    return ", ".join(name if len(name) <= 40 else name[:39] + "\u2026" for name in names[:5]) + (" and more" if len(names) > 5 else "")
 
 
 # --- Reviews: what an edit needs before it can commit ---------------------------------------------------------------
@@ -634,16 +691,18 @@ class Review:
                     summary=self.summary(changes, len(outcome.items)), changes=changes, sources=sources, views=items)
 
     def summary(self, changes, count):
-        def short(names):
-            return ", ".join(name if len(name) <= 40 else name[:39] + "\u2026" for name in names[:5]) + (" and more" if len(names) > 5 else "")
         said = []
         for change in changes:
             if change["unavailable"]:
                 said.append(f"{change['name']} would no longer be available")
             for key, verb in (("removed", "loses"), ("added", "gets")):
                 if change[key]:
-                    said.append(f"{change['name']} {verb} {short(change[key])}")
-            said += [f"{change['name']}.{short([item['before']])} becomes {short([item['after']])}" for item in change["renamed"][:5]]
+                    said.append(f"{change['name']} {verb} {_listed(change[key])}")
+            if change["moved"]:
+                said.append(f"{_listed(change['moved'])} of {change['name']} now name{'s another column' if len(change['moved']) == 1 else ' other columns'}")
+            said += [f"{change['name']}.{_listed([item['before']])} becomes {_listed([item['after']])}" for item in change["renamed"][:5]]
+            if change["new_name"]:
+                said.append(f"{change['name']} becomes {change['new_name']}")
         said = said or ["The change"]
         return f"{'; '.join(said)}" + (f". This affects {count} view{'s' if count != 1 else ''}" if count else "")
 
@@ -656,9 +715,9 @@ def parse_fixes(names, request):
     for fix in request.get("fixes", []):
         valid = isinstance(fix, dict) and (
             set(fix) == {"source", "action"} and fix["action"] == "leave_out" or
-            set(fix) == {"view", "action"} and fix["action"] in ("remove_column", "delete") or
+            set(fix) == {"view", "action"} and fix["action"] in ("remove_column", "match_names", "delete") or
             set(fix) == {"view", "action", "sql"} and fix["action"] == "edit" and isinstance(fix["sql"], str))
-        require(valid, "INVALID_ARGUMENT", "A fix is edit with sql, remove_column or delete for a view, or leave_out for a source")
+        require(valid, "INVALID_ARGUMENT", "A fix is edit with sql, remove_column, match_names or delete for a view, or leave_out for a source")
         key = fix.get("view", fix.get("source"))
         require(isinstance(key, str), "INVALID_ARGUMENT", "A fix names its view or source")
         key = names.get(key.lower(), key)
@@ -761,10 +820,12 @@ def inspect(book, check):
     if book.outside_changes is not None:
         return book.outside_changes
     stored = live_sources.sources(book.db)
-    found = [live_sources._describe(book, source)[:2] for source in stored]
+    described = [live_sources._describe(book, source) for source in stored]
+    found, moved = [entry[:2] for entry in described], {source["id"]: entry[3] for source, entry in zip(stored, described)}
     tables = _tables(book)
     current = stored_views(book)
-    outcome = resolve(entries(tables, stored), entries(tables, [source for source, _ in found]), current, check, outside=True)
+    outcome = resolve(entries(tables, stored), entries(tables, [source for source, _ in found], moved), current, check,
+                      outside=True)
     book.outside_changes = stored, found, outcome
     return book.outside_changes
 

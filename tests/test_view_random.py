@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Random edits, renames, structural edits, view changes, fixes, Undo, Redo, reopening and failed commits.
+"""Random edits, renames, reordered columns, new ranges, view changes, fixes, Undo, Redo, reopening and failed commits.
 
 After every step another SQLite connection reads every view. The expected rows come from the grid and from a plain
-Python description of each view that names its columns by identity, so they follow no SQL and no name.
+Python description of each view. It names the columns by what they hold, which the test itself follows through every edit,
+so the expected rows depend on no SQL, no column ID and no rule of the program.
 """
 
 from collections import defaultdict
 from contextlib import closing
 import random
+import re
 import sqlite3
 import time
 import unittest
 from unittest import mock
+import uuid
 
-from datahorizon import live_sources, saved_views, sheet_tables, table_schema
+from datahorizon import live_sources, names, saved_views, sheet_tables, table_schema
 from datahorizon.engine import EngineError
+from datahorizon.formula import address
 from datahorizon.relational import table, tables
 from test_format_v9 import mutate
 from test_live_sources import SourceCase
@@ -33,7 +37,7 @@ def flat(rows):
 
 
 class Plan:
-    """What a view returns, by column identity. ``base`` is the source or another view."""
+    """What a view returns. ``base`` is another view, and ``columns`` says what the columns it uses hold."""
 
     def __init__(self, kind, base, *columns):
         self.kind, self.base, self.columns = kind, base, columns
@@ -41,7 +45,10 @@ class Plan:
 
 class RandomViewTests(SourceCase):
     def begin(self, seed):
-        self.rnd, self.plans, self.kinds, self.serial, self.done, self.last = random.Random(seed), {}, {}, 0, defaultdict(int), ''
+        self.rnd, self.plans, self.serial, self.done, self.last = random.Random(seed), {}, 0, defaultdict(int), ''
+        self.places = dict(code=2, word=3, number=4, amount=5)  # Which sheet column holds what
+        self.kinds = dict(code="code", word="word", number="number", amount="number")
+        self.past = {}  # The places and plans before and after each edit in the history
         self.edit([["Code", "Region", "Qty", "Total"], *([self.rnd.choice(CODES), self.rnd.choice(WORDS), self.rnd.choice(NUMBERS),
                                                           self.rnd.choice(NUMBERS)] for _ in range(5))], 2, 2)
         self.table = seed % 3 == 2  # Every third run follows an Excel-style table instead of a named range.
@@ -50,31 +57,61 @@ class RandomViewTests(SourceCase):
             mutate(self.book, action="source_save", name="Sales", sheet_table="Grid")
         else:
             self.source(reference="Sheet1!B2:E7")
-        for column, kind in zip(self.definition()["columns"], ("code", "word", "number", "number")):
-            self.kinds[column["id"]] = kind
         mutate(self.book, action="table_create", name="Goals", columns=[{"name": "Code"}, {"name": "Goal", "type": "integer"}])
         mutate(self.book, action="table_insert", table="Goals", rows=[{"Code": "c1", "Goal": 5}, {"Code": "c2", "Goal": 9}, {"Code": "c2", "Goal": 1}])
 
     # --- The present state ---
 
+    def labels(self):
+        """Return the column names of the source by sheet column, the columns whose header is blank, and the header texts."""
+        source = self.definition()
+        names = {column["col"]: column["name"] for column in source["columns"]}
+        with self.book.lock:
+            headers = {col: self.book.raw(source["sheet_id"], source["row1"] - 1, col) for col in names}
+        texts = names if self.table else {col: cell["source"].strip() if cell is not None else "" for col, cell in headers.items()}
+        return names, {col for col, text in texts.items() if not text}, texts
+
     def columns(self, kind=None):
-        """Return the included columns of the source as ``{id: (name, sheet column)}``."""
-        return {column["id"]: (column["name"], column["col"]) for column in live_sources.included(self.definition())
-                if kind is None or self.kinds.get(column["id"], "word") == kind}
+        """Return the columns of the source as ``{what it holds: (name, sheet column)}``."""
+        names, _, _ = self.labels()
+        return {key: (names[col], col) for key, col in self.places.items() if kind is None or self.kinds[key] == kind}
 
     def views(self):
         with self.book.lock:
             return saved_views.stored_views(self.book)
 
-    def key(self, view):
-        return view["id"], repr(view["dependencies"]), repr([column["name"] for column in view["columns"]])
+    def commit(self, places=None, plans=None, **request):
+        """Run an operation. When it commits, follow what it did to the columns, also through Undo and Redo.
 
-    def remember(self, name, plan):
-        view = next(view for view in self.views().values() if view["name"] == name)
-        self.plans[self.key(view)] = plan
+        ``places`` maps what each column holds to its new sheet column. A column that the source gets holds something new.
+        ``plans`` is called after the commit and returns the new plans.
+        """
+        kind, before = request["action"], (self.places, self.plans)
+        entry = (self.book.undo if kind == "undo" else self.book.redo)[-1:] if kind in ("undo", "redo") else []
+        receipt = mutate(self.book, **request)
+        if entry:
+            _, *states = self.past.get(id(entry[0]), (None, before, before))  # The first ones come from begin.
+            self.places, self.plans = states[kind == "redo"]
+        else:
+            self.places = self.settle_places(self.places if places is None else places)
+            found = self.views()
+            self.plans = {key: plan for key, plan in (self.plans if plans is None else plans()).items() if key in found}
+            states = before, (self.places, self.plans)
+        stack = self.book.redo if kind == "undo" else self.book.undo
+        if stack:
+            self.past.setdefault(id(stack[-1]), (stack[-1], *states))
+        return receipt
+
+    def settle_places(self, places):
+        cols = {column["col"] for column in self.definition()["columns"]}
+        places = {key: col for key, col in places.items() if col in cols}
+        for col in sorted(cols - set(places.values())):
+            key = f"new{len(self.kinds)}"
+            places[key], self.kinds[key] = col, "word"
+        return places
 
     def grid(self):
-        """Return the rows of the source as the grid shows them, by column identity."""
+        """Return the rows of the source as the grid shows them, by what each column holds."""
         source, columns = self.definition(), self.columns()
         if source["row2"] < source["row1"]:
             return []
@@ -89,7 +126,7 @@ class RandomViewTests(SourceCase):
         return rows
 
     def expected(self, view, rows, goals, views):
-        plan = self.plans[self.key(view)]
+        plan = self.plans[view["id"]]
         if plan.kind in ("rows", "gone", "none"):  # What a fix put there: a count of the source, of the table, or nothing.
             return [(dict(rows=len(rows), gone=len(goals), none=0)[plan.kind],)]
         if plan.kind == "count":
@@ -101,7 +138,7 @@ class RandomViewTests(SourceCase):
         groups = defaultdict(list)
         for row in rows:
             groups[row[plan.columns[0]]].append(row[plan.columns[1]])
-        return [(key, sum(value for value in values if value is not None) if any(value is not None for value in values) else None)
+        return [(key, sum(value for value in values if isinstance(value, (int, float))) if any(value is not None for value in values) else None)
                 for key, values in groups.items()]
 
     def compare(self, action):
@@ -144,7 +181,7 @@ class RandomViewTests(SourceCase):
         """Return a random SELECT over the present columns, and what it means."""
         rnd, named = self.rnd, {key: name for key, (name, _) in self.columns().items()}
         quote = lambda key: rnd.choice([view_name(named[key]), view_name(named[key]), f"s.{view_name(named[key])}"])  # noqa: E731
-        views = [view for view in self.views().values() if self.plans[self.key(view)].kind != "count"]
+        views = [view for view in self.views().values() if self.plans[view["id"]].kind != "count"]
         kind = rnd.choice(["shown", "grouped", "grouped", "joined", "count" if views else "shown"])
         codes, numbers = list(self.columns("code")), list(self.columns("number"))
         if kind == "count":
@@ -164,14 +201,27 @@ class RandomViewTests(SourceCase):
         chosen = rnd.sample(list(named), rnd.randint(1, len(named)))
         return "SELECT " + ", ".join(quote(key) for key in chosen) + " FROM Sales s", Plan("shown", None, *chosen)
 
-    def submit(self, plan=None, **request):
+    def submit(self, places=None, **request):
         """Submit an edit. When it asks for fixes, cancel it or fix every view."""
+        names, blank, _ = self.labels()
+        old = {key: names[col] for key, col in self.places.items()}
+        before = self.places
         try:
-            return mutate(self.book, **request)
+            receipt = self.commit(places, **request)
         except EngineError as error:
             if error.body["code"] != "VIEW_REVIEW_REQUIRED":
                 raise
             review = error.body["review"]
+        else:
+            if receipt is not None and request["action"] not in ("undo", "redo"):
+                now = {name.lower(): col for col, name in self.labels()[0].items()}
+                for view in self.views().values():  # Nobody was asked, so every name must mean what it meant, and none has moved.
+                    plan = self.plans[view["id"]]
+                    self.assertEqual(self.by_name(plan, old, before, blank, request["action"]).columns, plan.columns, (request, view["sql"]))
+                    if request["action"] in ("edit", "sheet_table_save"):
+                        for key in plan.columns:
+                            self.assertIn(now.get(old[key].lower()), (None, before[key]), (request, view["sql"]))
+            return receipt
         if self.rnd.random() < .3:
             self.done["cancelled"] += 1
             return None
@@ -182,7 +232,8 @@ class RandomViewTests(SourceCase):
             if not open_views:
                 break
             for view in open_views:
-                action = self.rnd.choice(view["fixes"])
+                action = "match_names" if "match_names" in view["fixes"] and self.rnd.random() < .7 else self.rnd.choice(view["fixes"])
+                self.done[action] += 1
                 fix = dict(view=view["view"], action=action)
                 if action == "edit":
                     lost = any(change["name"] == "Sales" and change["unavailable"] for change in review["changes"])
@@ -191,17 +242,32 @@ class RandomViewTests(SourceCase):
                 fixes.append(fix)
             review = saved_views.check_fixes(self.book, dict(digest=review["digest"], fixes=fixes))
         self.assertTrue(review["complete"], review)
-        before = {key: self.plans[self.key(view)] for key, view in self.views().items()}
-        receipt = mutate(self.book, **request, view_review=dict(digest=review["digest"], fixes=fixes))
-        for key, view in self.views().items():
-            if self.key(view) not in self.plans:
-                self.plans[self.key(view)] = plans.get(key) or self.shorter(before[key], view)
-        return receipt
+        chosen = {fix["view"]: fix["action"] for fix in fixes}
 
-    def shorter(self, plan, view):
-        """Return the plan of a view that lost columns it only showed."""
-        used = {column for entry in view["dependencies"] for column in entry["columns"]}
-        return Plan(plan.kind, plan.base, *(key for key in plan.columns if key in used))
+        def fixed():
+            return {view: plans.get(view) or (self.by_name(plan, old, before, blank, request["action"]) if chosen.get(view) in ("match_names", "remove_column") else plan)
+                    for view, plan in self.plans.items() if chosen.get(view) != "delete"}
+        return self.commit(places, fixed, **request, view_review=dict(digest=review["digest"], fixes=fixes))
+
+    def by_name(self, plan, old, before, was_blank, action):
+        """Return what a view means after the user said that its names decide, without the columns that are gone.
+
+        ``old`` holds the name and ``before`` the place that each column had, and ``was_blank`` the places without a header.
+        """
+        if action not in ("edit", "sheet_table_save", "name_save"):  # Whole columns moved, whatever their names are.
+            return Plan(plan.kind, plan.base, *(key for key in plan.columns if key in self.places))
+        names, blank, texts = self.labels()
+        now, had = {name.lower(): col for col, name in names.items() if col not in blank}, {name.lower() for name in old.values()}
+        holds, found = {col: key for key, col in self.places.items()}, []
+        for key in plan.columns:
+            col, place = now.get(old[key].lower()), before[key]
+            if col is None and action != "name_save" and (
+                    place in was_blank if place in blank else names[place].lower() not in had and (
+                        texts[place].lower() not in had or re.fullmatch(re.escape(texts[place]) + "[0-9]+", old[key], re.IGNORECASE))):
+                col = place  # It only got a new name, or never had one.
+            if col is not None:
+                found.append(holds[col])
+        return Plan(plan.kind, plan.base, *found)
 
     def step(self):
         rnd, source = self.rnd, self.definition()
@@ -211,12 +277,12 @@ class RandomViewTests(SourceCase):
         sheet = self.outside(f"SELECT name FROM sheets WHERE id='{source['sheet_id']}'")[0][0]
         self.serial += 1
         action = rnd.choice(["value"] * 4 + ["rename"] * 4 + ["rows_insert", "rows_delete", "columns_insert", "columns_delete", "columns_delete",
-                             "move", "sheet_rename", "clear_header"] + ["view_save"] * 4 + ["view_change", "view_delete", "view_rename",
-                             "goals_row", "goals_schema"] + ["undo"] * 4 + ["redo"] + ["reopen", "outside"])
+                             "move", "sheet_rename", "clear_header"] + ["reorder"] * 3 + ["retarget"] * 2 + ["view_save"] * 4 + ["view_change", "view_delete", "view_rename",
+                             "goals_row", "goals_schema"] + ["undo"] * 4 + ["redo"] + ["reopen", "outside", "outside_reorder"])
         if self.last in ("undo", "redo") and rnd.random() < .6:
             action = rnd.choice(["undo", "redo", "redo"])
         self.last = action
-        failing = rnd.random() < .1
+        failing = rnd.random() < .1 and not action.startswith("outside")
         if failing:
             injected = rnd.choice(["error", "error", "reader"])
             before = self.outside("SELECT * FROM dh_relational ORDER BY 1,2"), self.outside("SELECT sql FROM sqlite_schema ORDER BY 1"), len(self.book.undo), len(self.book.redo)
@@ -249,6 +315,18 @@ class RandomViewTests(SourceCase):
             kind = self.kinds.get(key, "word")
             values = NUMBERS if kind == "number" else CODES if kind == "code" else WORDS
             self.submit(action="edit", sheet=sheet, cells=[dict(row=rnd.randint(top + 1, bottom), col=columns[key][1], source=rnd.choice(values), kind="auto")])
+        elif action == "reorder" and self.table:
+            with self.book.lock:
+                _, identity, grid = sheet_tables.tables(self.book.db)[0]
+            names = [dict(column) for column in grid["columns"]]
+            for column, name in zip(names, rnd.sample([column["name"] for column in names], len(names))):
+                column["name"] = name
+            self.submit(action="sheet_table_save", sheet=sheet, table_id=identity, name="Grid", columns=names)
+        elif action == "reorder" and bottom > top and len(self.labels()[1]) < len(columns):
+            cells, places = self.reordered(rnd, source, columns)
+            self.submit(places, action="edit", sheet=sheet, cells=cells)
+        elif action == "retarget" and not self.table and len(self.labels()[1]) < len(columns):
+            self.retarget(rnd, sheet, columns, top, bottom)
         elif action in ("rename", "clear_header") and self.table:
             with self.book.lock:
                 _, identity, grid = sheet_tables.tables(self.book.db)[0]
@@ -264,38 +342,38 @@ class RandomViewTests(SourceCase):
         elif action == "rows_delete" and bottom > top:
             self.submit(action=action, sheet=sheet, start=rnd.randint(top + 1, bottom + 1))
         elif action == "columns_insert":
-            self.submit(action=action, sheet=sheet, start=rnd.randint(1, right + 1))
+            start = rnd.randint(1, right + 1)
+            self.submit({key: col + (col >= start) for key, col in self.places.items()}, action=action, sheet=sheet, start=start)
         elif action == "columns_delete" and right > left:
-            self.submit(action=action, sheet=sheet, start=rnd.randint(1, right + 1))
+            start = rnd.randint(1, right + 1)
+            self.submit({key: col - (col > start) for key, col in self.places.items() if col != start}, action=action, sheet=sheet, start=start)
         elif action == "move":
-            self.submit(action="move", sheet=sheet, r1=top, c1=left, r2=bottom, c2=right, row=rnd.randint(1, 6), col=rnd.randint(1, 6), cut_state=self.book.state())
+            row, col = rnd.randint(1, 6), rnd.randint(1, 6)
+            self.submit({key: place + col - left for key, place in self.places.items()}, action="move", sheet=sheet, r1=top, c1=left, r2=bottom,
+                        c2=right, row=row, col=col, cut_state=self.book.state())
         elif action == "sheet_rename":
             self.submit(action=action, sheet=sheet, name=f"S{self.serial}")
         elif action == "view_save" and len(self.views()) < 7:
             sql, plan = self.draw()
-            mutate(self.book, action="view_save", name=f"V{self.serial}", sql=sql)
-            self.remember(f"V{self.serial}", plan)
+            self.commit(plans=lambda: {**self.plans, self.identity(f"V{self.serial}"): plan}, action="view_save", name=f"V{self.serial}", sql=sql)
         elif action in ("view_change", "view_delete", "view_rename") and self.views():
             view = rnd.choice(list(self.views().values()))
             if action == "view_delete":
                 self.submit(action=action, view=view["id"])
             elif action == "view_rename":
-                mutate(self.book, action="view_save", view=view["id"], name=f"V{self.serial}")
+                self.commit(action="view_save", view=view["id"], name=f"V{self.serial}")
             else:
                 sql, plan = self.draw()
                 if plan.kind != "count":
-                    names = {item["id"]: item["name"] for item in self.views().values()}
                     try:
-                        mutate(self.book, action="view_save", view=view["id"], sql=sql)
+                        self.commit(plans=lambda: {**self.plans, view["id"]: plan}, action="view_save", view=view["id"], sql=sql)
                     except EngineError as error:  # Another view reads it.
                         if error.body["code"] != "VIEW_REVIEW_REQUIRED":
                             raise
-                        return
-                    self.remember(names[view["id"]], plan)
         elif action == "goals_row" and self.goals():
             with self.book.lock:
                 item = table(self.book.db, self.goals())
-            mutate(self.book, action="table_insert", table=item["id"], rows=[{item["columns"][0]["name"]: rnd.choice(CODES[:3]), item["columns"][1]["name"]: rnd.randint(1, 9)}])
+            self.commit(action="table_insert", table=item["id"], rows=[{item["columns"][0]["name"]: rnd.choice(CODES[:3]), item["columns"][1]["name"]: rnd.randint(1, 9)}])
         elif action == "goals_schema" and self.goals():
             with self.book.lock:
                 item = table(self.book.db, self.goals())
@@ -304,18 +382,111 @@ class RandomViewTests(SourceCase):
                                                           name=rnd.choice([item["name"], f"Goals{self.serial}"])))
             self.submit(action="table_schema", **review["source_request"], review_digest=review["review_digest"])
         elif action in ("undo", "redo"):
-            mutate(self.book, action=action)
+            self.commit(action=action)
         elif action == "reopen":
             self.reopen()
         elif action == "outside":
             key = next(key for key, (_, col) in columns.items() if col == right)
-            value = "3" if self.kinds.get(key) == "number" else "c1"
+            value = "3" if self.kinds[key] == "number" else "c1"
             row = bottom if self.table else rnd.choice([bottom, bottom, top])
-            with closing(sqlite3.connect(self.path)) as db, db:
-                db.execute("UPDATE cells SET source=?,kind='auto' WHERE sheet_id=? AND row=? AND col=?",
-                           (rnd.choice(NAMES) if row == top else value, source["sheet_id"], row, right))
+            self.write_outside([(rnd.choice(NAMES) if row == top else value, source["sheet_id"], row, right)], self.places)
+        elif action == "outside_reorder" and not self.table and bottom > top and len(self.labels()[1]) < len(columns):
+            cells, places = self.reordered(rnd, source, columns)
+            self.write_outside([(cell.get("source", ""), source["sheet_id"], cell["row"], cell["col"]) for cell in cells], places)
+
+    def identity(self, name):
+        return next(key for key, view in self.views().items() if view["name"] == name)
+
+    def reordered(self, rnd, source, columns):
+        """Return the cells of the same columns in another order, headers included, and their places. A column can get lost
+        while another one comes in, as in a new export pasted over the old one. Columns without a header stay: their made-up
+        names count places."""
+        top, bottom, blank = source["row1"] - 1, source["row2"], self.labels()[1]
+        named = [key for key, (_, col) in columns.items() if col not in blank]
+        places, order, cells = sorted(columns[key][1] for key in named), rnd.sample(named, len(named)), []
+        lost = None
+        if rnd.random() < .4 and len(order) > 1:
+            index = rnd.randrange(len(order))
+            lost, order[index] = order[index], None
+        with self.book.lock:
+            header = rnd.choice(["Discount", "Note", "Area"])
+            for col, key in zip(places, order):
+                for row in range(top, bottom + 1):
+                    raw = self.book.raw(source["sheet_id"], row, columns[key][1]) if key else dict(
+                        source=header if row == top else rnd.choice(WORDS), kind="auto")
+                    if key and row == top:
+                        raw = dict(source=columns[key][0], kind="auto")  # Two equal headers could change places without a trace.
+                    cells.append(dict(row=row, col=col, source=raw["source"], kind=raw["kind"]) if raw and raw["source"] else dict(row=row, col=col, clear_input=True))
+        # A new column in the place of the lost one looks like the same column, with a new name or not. The rule is to follow that.
+        renamed = lost is not None and header.lower() not in {name.lower() for key, (name, _) in columns.items() if key != lost}
+        changed = {key or (lost if renamed and columns[lost][1] == col else self.fresh()): col for col, key in zip(places, order)}
+        return cells, {**{key: col for key, col in self.places.items() if col in blank}, **changed}
+
+    def fresh(self):
+        key = f"new{len(self.kinds)}"
+        self.kinds[key] = "word"
+        return key
+
+    def retarget(self, rnd, sheet, columns, top, bottom):
+        """Write a new block with the same names in another order, and give the source's name that range."""
+        row = next(row for row in range(20 + self.serial % 3, 200, 9) if row > bottom + 1 or row + 5 < top)
+        order, col, places, cells = [key for key in columns if not self.definition_blank(key)], rnd.randint(1, 5), {}, []
+        rnd.shuffle(order)
+        order = order[:max(1, len(order) - (rnd.random() < .2))]
+        if rnd.random() < .5:
+            order.insert(rnd.randint(0, len(order)), None)
+        for index, key in enumerate(order):
+            kind, name = (self.kinds[key], columns[key][0]) if key else ("word", f"Extra{self.serial}")
+            places[key or self.fresh()] = col + index
+            values = [rnd.choice(NUMBERS if kind == "number" else CODES if kind == "code" else WORDS) for _ in range(4)]
+            cells += [dict(row=row + offset, col=col + index, **(dict(source=value, kind="auto") if value else dict(clear_input=True)))
+                      for offset, value in enumerate([name, *values])]
+        self.commit(action="edit", sheet=sheet, cells=cells)
+        with self.book.lock:
+            name = next(item for item in names.names(self.book.db) if item["id"] == self.definition()["target"]["id"])
+        self.submit(places, action="name_save", name_id=name["id"], name=name["name"],
+                    reference=f"{sheet}!{address(row, col)}:{address(row + 4, col + len(order) - 1)}")
+
+    def definition_blank(self, key):
+        return self.places[key] in self.labels()[1]
+
+    def write_outside(self, cells, places):
+        """Write cells as another program does. A view that reads a column whose name another one has now must need attention, and
+        no other view. Then the user saves such a view again, which says that its names are right."""
+        old = {key: name.lower() for key, (name, _) in self.columns().items()}
+        before, blank, views = self.places, self.labels()[1], self.views()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for source, sheet, row, col in cells:
+                db.execute("INSERT INTO cells(sheet_id,row,col,source,kind) VALUES(?,?,?,?,'auto') ON CONFLICT(sheet_id,row,col) DO UPDATE SET "
+                           "source=excluded.source,kind='auto'", (sheet, row, col, source))
+        with self.book.lock:
+            self.book.refresh()
+        mutate(self.book, action="sheet_add", name=f"Extra{self.serial}")  # The first edit accepts the change.
+        self.places = self.settle_places(places)
+        now = {name.lower(): col for col, name in self.labels()[0].items()}
+        moved = {key for key, plan in self.plans.items() if any(now.get(old[column]) not in (None, before[column]) for column in plan.columns)}
+        attention = {key for key, view in self.views().items() if view["problem"] is not None}
+        self.assertLessEqual(moved, attention)
+        for key in sorted(attention, key=lambda key: self.plans[key].kind == "count"):
+            self.done["attention"] += 1
+            plan = self.by_name(self.plans[key], old, before, blank, "edit")
+            sql = views[key]["sql"]
+            if len(plan.columns) < len(self.plans[key].columns) or self.views()[key]["sql"] != sql:
+                sql, plan = "SELECT count(*) AS n FROM Sales", Plan("rows", None)
+            try:
+                self.commit(plans=lambda: {**self.plans, key: plan}, action="view_save", view=key, sql=sql)
+            except EngineError as error:  # A name of the view became ambiguous, or other views need the columns it had.
+                self.assertIn(error.body["code"], ("VIEW_REVIEW_REQUIRED", "INVALID_SQL", "DUPLICATE_COLUMN"))
+                for other in [*(view for view, item in self.plans.items() if item.kind == "count"), key]:
+                    self.commit(action="view_delete", view=other)
 
     def run_steps(self, seed, steps=None, seconds=None):
+        """Run one seed. IDs decide the order of the views, so they follow the seed too, and a failure comes back."""
+        ids = random.Random(seed)
+        with mock.patch.object(uuid, "uuid4", lambda: uuid.UUID(int=ids.getrandbits(128), version=4)):
+            return self.random_steps(seed, steps, seconds)
+
+    def random_steps(self, seed, steps, seconds):
         self.begin(seed)
         started, count = time.monotonic(), 0
         while count < steps if steps else time.monotonic() - started < seconds:
@@ -339,7 +510,7 @@ class RandomViewTests(SourceCase):
                 self.run_steps(seed, steps=30)
                 for action, count in self.done.items():
                     total[action] += count
-        for action in ("rename", "columns_delete", "view_save", "undo", "redo", "failed", "asked"):
+        for action in ("rename", "reorder", "retarget", "columns_delete", "view_save", "undo", "redo", "failed", "asked"):
             self.assertGreater(total[action], 0, dict(total))
 
 
