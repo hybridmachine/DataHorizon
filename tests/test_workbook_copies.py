@@ -199,7 +199,7 @@ class EditTests(CopyCase):
         self.edit([["Code", "Twice"], *([str(row), f"=A{row + 2}*2"] for row in range(200))])
         self.source(reference="Sheet1!A1:B201")
         self.idle()
-        self.patch(live_sources, "OVERLAY_PART", 20)
+        self.patch(live_sources, "PART", 20)
         held, real = [], self.book._rects_resolved_locked
         self.patch(self.book, "_rects_resolved_locked", lambda rects: held.append(rects) or real(rects))
         used = [self.definition()]
@@ -214,7 +214,10 @@ class EditTests(CopyCase):
         live_sources.overlay(self.book, used, looking)
         self.assertEqual((len(held), len(opened)), (20, 21))
         self.assertTrue(all(len(rects) == 1 for rects in held))
+        held.clear()
         job = self.finish(self.sql(entry["sql"]))
+        self.assertGreaterEqual(len(held), 40)  # Before the copy and for it. Never more than one part while the workbook is locked.
+        self.assertTrue(all(len(rects) == 1 for rects in held))
         self.assertEqual(self.rows_of(job), [(sum(range(200)) * 2,)])
 
     def test_a_source_without_formulas_needs_no_search_for_results(self):

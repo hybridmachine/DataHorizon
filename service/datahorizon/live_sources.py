@@ -39,7 +39,7 @@ COLUMN_FIELDS = {"id", "name", "col", "included"}
 INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
 CALCULATION_SECONDS = 30
 MAX_OVERLAY = 200_000
-OVERLAY_PART = 50_000  # Cells that are read at once while the workbook is locked, in about 10 ms
+PART = 20_000  # Cells that a query looks at while it locks the workbook once, in about 20 ms
 # How many formulas an edit looks at to tell whether they can spill. One that has to be parsed counts as 25. It treats any
 # further ones as if they could, because an operation may take 5 seconds.
 MAX_EFFORT = 50_000
@@ -762,6 +762,7 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
 
     Without ``wait`` it only finds them and checks that they can be read.
     """
+    from .calculation_wait import tile_rects
     from .query_jobs import owned
     from .saved_views import issues
     until = min(deadline, time.monotonic() + CALCULATION_SECONDS)
@@ -777,10 +778,19 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
     used = [item for item in found if "target" in item]
     if not used or book.worker is None or not wait:
         return found
-    asked = False
+    asked, waiting = False, None
 
     def calculated():
-        nonlocal asked
+        """Look at one part of the sources after the other, so that an edit never waits for all of them. A part that was
+        calculated stays so in this state, once every array has its size."""
+        while (answer := next_part()) is None and time.monotonic() <= until:
+            require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
+            time.sleep(.001)  # Whoever waits for the workbook gets it now.
+        return bool(answer)
+
+    def next_part():
+        """Return whether everything is calculated, or None after a part that is."""
+        nonlocal asked, waiting
         # Do not queue for the lock here: whoever holds it may be waiting for this query to stop.
         if not book.lock.acquire(timeout=.05):
             return False
@@ -788,11 +798,17 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
             book.refresh(deadline=time.monotonic() + 2)
             require(book.state() == state, "STALE_STATE", "Workbook changed while waiting on calculation", 409)
             runs = [run for source in used if not _plain(book, source) for run in _runs(source)]
+            if waiting is None:
+                waiting = tile_rects(runs, PART)
             idle = book.worker.is_idle_for((state, book.version))
             if not idle and not book._spill_candidates_loaded:
                 return False  # Calculation first looks for arrays, without the lock. In a large workbook that takes seconds.
-            if book._rects_resolved_locked(runs) and book.arrays_calculated():  # An array elsewhere can still change these results.
-                return True
+            if book.arrays_calculated():  # Before that, an array elsewhere can still change these results.
+                if not waiting:
+                    return True
+                if book._rects_resolved_locked(waiting[-1:]):
+                    waiting.pop()
+                    return None
             if asked:
                 return idle
             if idle and _beyond_limit(book):
@@ -826,7 +842,7 @@ def overlay(book, used, looking):
         with looking():
             if _plain(book, source):
                 continue
-        for part in tile_rects(_runs(source), OVERLAY_PART):
+        for part in tile_rects(_runs(source), PART):
             with looking():
                 complete(book._rects_resolved_locked([part]), source)
                 spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*part).items())
