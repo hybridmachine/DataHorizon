@@ -25,7 +25,7 @@ class CountTests(unittest.TestCase):
             with closing(filled(rnd)) as db:
                 db.execute('UPDATE Raw SET "x y"=rowid')
                 for table in ("Sales", "People", "Orders", "Raw"):  # Few values, so that many of them repeat.
-                    few = rnd.sample(VALUES + ["5", "5.0", "'5'", "'5.0'"], 4)
+                    few = rnd.sample(["'a'", "'A'", "5", "5.0", "'5'", "'5.0'", "NULL", *rnd.sample(VALUES, 2)], 5)
                     for row in range(1, 12):
                         db.execute(f"UPDATE {table} SET Code={rnd.choice(few)} WHERE rowid={row}")
                 data = [dict(relation=rnd.choice(list(identity))) for _ in range(rnd.randint(2, 3))]
@@ -163,7 +163,11 @@ class CheckTests(WizardCase):
         self.edit([["Code"], ["2"]], 1, 5)
         self.source("Filled", "Sheet1!A1:B4")
         self.source("Codes", "Sheet1!E1:E2")
-        self.assertEqual(self.check(join("Codes", "Filled", "Code"))[0]["left"], dict(rows=1, without_key=0, unmatched=0, repeated=1, repeated_keys=1))
+        for number in range(5):  # Each time right after an edit that changes every key and the size of the array
+            self.edit([[f"=SEQUENCE({2 - number % 2},1,{number},0)"]], 2, 1)
+            self.edit([[str(number)]], 2, 5)
+            repeated = 1 - number % 2
+            self.assertEqual(self.check(join("Codes", "Filled", "Code"))[0]["left"], dict(rows=1, without_key=0, unmatched=0, repeated=repeated, repeated_keys=repeated))
 
     def test_wrong_requests(self):
         self.sheets()
@@ -293,6 +297,10 @@ class PreviewTests(WizardCase):
             self.assertNotEqual(again, first)
             self.edit([["b"]], 2, 1)
             self.assertEqual(rows("SELECT Code FROM Sales"), ([("b",)], 1))
+            self.view("V", "SELECT 1 AS a FROM Sales")
+            self.assertEqual(rows("SELECT a FROM V"), ([(1,)], 1))
+            mutate(self.book, action="view_save", view="V", sql="SELECT 2 AS a FROM Sales")
+            self.assertEqual(rows("SELECT a FROM V"), ([(2,)], 1))
         self.jobs.copy_seconds = .1
         path = self.jobs.copy["path"]
         self.finish(self.ask(preview=True, sql="SELECT Code FROM Sales"))

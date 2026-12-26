@@ -387,6 +387,8 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(convert(sql)["fits"])
         with mock.patch.dict(view_steps.TESTS, less="<="):
             self.assertEqual(convert(sql)["problems"], [dict(message=view_steps.UNSURE, position=0, end=len(sql))])
+        # Under COLLATE, SQLite sorts by the result with that name, and DataHorizon takes the column. Only the program shows it.
+        self.assertEqual(convert("SELECT upper(Region) AS Region FROM Sales ORDER BY Region COLLATE NOCASE")["problems"][0]["message"], view_steps.UNSURE)
         # A name can have a collation only in the real views. The order of the sides then decides which one counts.
         for one, other in (("Sales", "Places"), ("Places", "Sales")):
             self.assertEqual(self.fits(f"SELECT Sales.Qty FROM Sales JOIN Places ON {one}.Code={other}.Code")["sql"],
@@ -415,6 +417,13 @@ class StepsTests(unittest.TestCase):
         values = [dict(total="sum", value=column("Total")), dict(total="count"), column("Region"), dict(expression="Qty*2"), dict(total="sum", value=column("Total"))]
         steps, _ = from_steps(steps_of(("Sales", None), columns=[dict(value=value) for value in values]))
         self.assertEqual([entry["name"] for entry in steps["columns"]], ["Sum of Total", "Count", "Region", "Column4", "Sum of Total2"])
+
+    def test_two_columns_that_show_the_same(self):
+        columns = [dict(name=name, value=column("Region")) for name in ("r", "Region", "z")]
+        for name in ("r", "Region", "z"):
+            steps, sql = from_steps(steps_of(("Sales", None), columns=columns, sort=[dict(column=name)]))
+            self.assertEqual((steps["sort"][0]["column"], sql.splitlines()[-1]), (name, f"ORDER BY {name}"))
+        self.assertEqual(from_steps(steps_of(("Sales", None), columns=columns, sort=[dict(value=column("Region"))]))[0]["sort"][0]["column"], "Region")
 
     def test_an_expression_keeps_its_meaning_when_a_step_adds_data(self):
         steps, sql = from_steps(steps_of(("Sales", None), columns=[dict(name="x", value=dict(expression="qty * 2"))], filters=dict(expression="Code = 'a'")))

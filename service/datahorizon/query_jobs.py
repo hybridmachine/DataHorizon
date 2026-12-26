@@ -174,27 +174,23 @@ class QueryJobs:
         """Return the copy that the requests of the wizard share, and what the SQL reads. Make a new one when the workbook changed, or
         when the SQL reads a source whose results the copy may lack."""
         from . import live_sources
-        taken=marks=None
-        def complete(sources):
-            nonlocal taken,marks
-            with owned(self.book,entry['cancel'],time.monotonic()+self.snapshot_seconds):
-                self.book.refresh();require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409);marks=self.book.data_marks
-            with self.lock:
-                copy=self.copy
-                # Results such as NOW() change without an edit, and then the marks do.
-                if copy is not None and copy['state']==entry['state'] and copy['marks'] is marks and {item['id'] for item in sources}<=copy['sources']:
-                    copy['users']+=1;taken=copy
-            return taken is not None
+        def ready():
+            """Whether the copy has everything that the sources show now."""
+            copy=self.copy
+            # Results such as NOW() change without an edit, and then the marks do.
+            return copy is not None and copy['state']==entry['state'] and copy['marks'] is self.book.data_marks and {item['id'] for item in used if 'target' in item}<=copy['sources']
         while not self.copying.acquire(timeout=.05):self._checkpoint(entry,math.inf)
         try:
-            used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],math.inf,complete)
-            if taken is None and not any('target' in item for item in used):complete([])
-            if taken is not None:return taken,used
-            directory=create()
-            try:path,registered,used=self._snapshot(dict(entry,directory=directory))
+            used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],math.inf,wait=False)
+            with owned(self.book,entry['cancel'],time.monotonic()+self.snapshot_seconds):
+                self.book.refresh();require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409)
+                with self.lock:
+                    if ready():self.copy['users']+=1;return self.copy,used
+            directory=create();request=dict(entry,directory=directory)
+            try:path,registered,used=self._snapshot(request)
             except BaseException:directory.cleanup();raise
             with self.lock:
-                old,self.copy=self.copy,dict(directory=directory,path=path,registered=registered,sources={item['id'] for item in used if 'target' in item},state=entry['state'],marks=marks,errors={},users=1,used=0,timed=False)
+                old,self.copy=self.copy,dict(directory=directory,path=path,registered=registered,sources={item['id'] for item in used if 'target' in item},state=entry['state'],marks=request['marks'],errors={},users=1,used=0,timed=False)
                 if old is not None:self._drop(old)
                 return self.copy,used
         finally:self.copying.release()
@@ -224,7 +220,7 @@ class QueryJobs:
                     source=sqlite3.connect(self.book.path.as_uri()+'?mode=ro',uri=True,isolation_level=None,timeout=.1)
                     source.execute('BEGIN');source.execute('SELECT revision FROM dh_meta').fetchone()
                     self.book.refresh(deadline=deadline);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed while pinning snapshot',409)
-                    registered=tables(self.book.db);overlay=live_sources.overlay(self.book,used);self.book.verify_file()
+                    registered=tables(self.book.db);overlay=live_sources.overlay(self.book,used);entry['marks']=self.book.data_marks;self.book.verify_file()
                     if entry.get('reads'):
                         # The wait for calculation can have marked sources. The copy has what they hold now.
                         from .view_reads import read_state

@@ -719,10 +719,10 @@ def used_sources(book, sql):
     return find
 
 
-def prepare_query(book, sql, cancel_event, state, deadline, complete=None):
+def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
     """Wait until every formula and array behind the sources in ``sql`` is calculated. Return the sources and views it reads.
 
-    ``complete`` can say that the caller already has a copy with every result of these sources, so there is nothing to wait for.
+    Without ``wait`` it only finds them and checks that they can be read.
     """
     from .query_jobs import owned
     from .saved_views import issues
@@ -737,7 +737,7 @@ def prepare_query(book, sql, cancel_event, state, deadline, complete=None):
     for item in sorted(found, key=lambda item: "sql" in item):  # A source explains more than the views that read it.
         require(item["id"] not in attention, "VIEW_BROKEN" if "sql" in item else "SOURCE_BROKEN", attention.get(item["id"], ""), 409)
     used = [item for item in found if "target" in item]
-    if not used or book.worker is None or complete is not None and complete(used):
+    if not used or book.worker is None or not wait:
         return found
     runs, asked = [run for source in used for run in _runs(source)], False
 
