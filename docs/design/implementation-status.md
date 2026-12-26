@@ -32,6 +32,10 @@ byte by byte, holds answers back until newer ones are there, stops the service d
 what the view reads as another client, edits all the time while someone types, and uses the keyboard alone. The pages are also tested without a service, one key after another. Every step was looked at in a light and a dark theme, with large fonts, and in a window of 640 by 480.
 macOS and screen readers were not tested.
 
+**Complete run on Windows**, after all four stages, on the merged code (`db6e2ce`) from a clean build. All 29 parts of the desktop suites pass. The Python suite ran 3,646
+tests, also those of the formulas. Two failed while six suites ran at the same time, because they measure time: staging 200,000 cells took 32.7 of 30 seconds, and reading five
+million empty ODS cells 5.1 of 5. Alone they pass three times out of three, in about 20 and 3.5 seconds. The views did not change that code.
+
 ## December 25, 2026 service part of the view wizard
 
 The service, REST, the SDK and the CLI offer what the wizard of [live views over sheet data](live-views-design.md) needs.
@@ -80,10 +84,10 @@ with a fresh read at every moment. New tests cover imports, large edits, jobs in
 restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
 on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
-**Open on macOS.** Work on macOS continues after all stages are done. In CI run 51924962957 (commit `86d76be`, stage 4 before the fixes of its review), two
+**Open on macOS.** Work on macOS comes now that all stages are done. On the final code of stage 4 (CI run 51937587315, commit `8a8c644`), two
 tests of the keyboard fail on macOS. In `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`, the grid of the sheet does not have the focus after Return on the
 bar of the sheet tabs. In `ViewWizardTests::theWizardWorksWithTheKeyboardAlone`, the wizard has no data after the first keys. The causes are not known.
-The service suite also needed more than its 25 minutes there, and has 40 now. All other suites pass there.
+All other suites pass there, and so does Python 3.11.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 

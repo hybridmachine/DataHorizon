@@ -26,11 +26,11 @@ class ViewRestCase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "views.dhwb"
         self.start(create=True)
-        self.addCleanup(lambda: self.service.__exit__(None, None, None))
         self.fill()
 
     def start(self, **options):
         self.service = LocalService()
+        self.addCleanup(self.service.close)
         self.client = self.service.__enter__()
         self.book = self.client.open(self.path, **options)
 
