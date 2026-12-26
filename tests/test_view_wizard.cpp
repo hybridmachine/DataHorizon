@@ -25,7 +25,7 @@ struct Wizard {
         return !rows || settled();
     }
     bool settled() {
-        if(QTest::qWaitFor([&]{return window->current() && !text("wizardJoinWarning").contains("Checking");},Wait) && QTest::qWaitFor([&]{return loaded();},Wait))return true;
+        if(QTest::qWaitFor([&]{return window->current() && !(text("wizardJoinWarning")+text("wizardRepeats")).contains("Checking");},Wait) && QTest::qWaitFor([&]{return loaded();},Wait))return true;
         failure="not settled: "+text("wizardPreviewStatus")+" | "+text("wizardStatus")+" | "+text("wizardNotice")+" | "+window->sql();
         for(auto *label:window->findChildren<QLabel *>())if(label->objectName().endsWith("Problem") && label->isVisibleTo(window))failure+=" | "+label->accessibleName();
         return false;

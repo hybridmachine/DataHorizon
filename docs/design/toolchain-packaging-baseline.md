@@ -65,8 +65,8 @@ minimum-runtime CI job also has a 25-minute ceiling. These limits apply to
 whole suites. Operation, hook and HTTP deadlines remain unchanged.
 Windows starts processes slowly. There CTest runs the service suite in four
 parts of up to an hour each, and the minimum-runtime job allows three hours.
-It also splits desktop into six parts, saved views desktop into three, and Python
-workspace, chart authoring and view wizard into two each. Every part has the time limit of the whole suite.
+It also splits desktop into six parts, saved views desktop and view wizard into three each, and Python
+workspace and chart authoring into two each. Every part has the time limit of the whole suite.
 Qt SVG renders service-produced chart SVG and is required on every build platform.
 
 The earlier Windows desktop budget followed two 180-second timeouts and a passing 171.77-second

@@ -302,7 +302,7 @@ if(BUILD_TESTING)
     target_compile_definitions(view_wizard_tests PRIVATE
         DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
         DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
-    add_large_qt_suite(view_wizard view-wizard view-wizard 600 2)
+    add_large_qt_suite(view_wizard view-wizard view-wizard 600 3)
     if(WIN32)
         # Qt's offscreen plugin has no Windows font database. Without a
         # font directory it measures labels using the placeholder glyphs.
