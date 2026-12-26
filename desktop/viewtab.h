@@ -42,8 +42,8 @@ public:
     QVariant data(const QModelIndex &index,int role=Qt::DisplayRole) const override;
     QVariant headerData(int section,Qt::Orientation orientation,int role=Qt::DisplayRole) const override;
 signals:
-    /// Every answer says whether the rows are still current: why they may not be, or an empty text.
-    void noted(const QString &outOfDate);
+    /// Every answer says whether the rows are still current: `freshness`, and `out_of_date` with the reason.
+    void noted(const QJsonObject &answer);
     void failed(const QString &code,const QString &message);
 private:
     void load(int block);
@@ -89,7 +89,8 @@ public:
     void chooseExport();
     /// The completed read whose rows are shown, or empty.
     QString job() const{return m_job;}
-    bool outOfDate() const{return !m_outOfDate.isEmpty();}
+    /// Whether the service said that the view would return the same rows now. Rows that are being checked are not current.
+    bool current() const{return m_freshness=="current";}
     void say(const QString &text);
 signals:
     void titleChanged();
@@ -111,7 +112,9 @@ private:
     /// Shows @p text instead of rows. @p repair offers the way to repair the view, and @p again to read it again.
     void explain(const QString &heading,const QString &text,bool repair,bool again);
     void check();
-    void note(const QString &outOfDate);
+    /// Says whether the rows are `current`, `checking` or `out_of_date`, as the service does, or that nobody knows (`unknown`).
+    void note(const QString &freshness,const QString &why={});
+    void note(const QJsonObject &answer){note(answer["freshness"].toString("unknown"),answer["out_of_date"].toString());}
     void updateActions();
     void updateStatus();
     void loadVisible();
@@ -128,8 +131,8 @@ private:
     InlineBanner *m_banner;
     QAction *m_refresh,*m_ascending,*m_descending,*m_unsorted,*m_copy,*m_chart,*m_export,*m_edit,*m_repair,*m_close;
     QToolButton *m_sortButton;
-    QTimer *m_visible,*m_watch;
-    QString m_id,m_name,m_base,m_job,m_reading,m_attention,m_outOfDate,m_said;
+    QTimer *m_visible,*m_watch,*m_patience;  ///< The last one runs before the tab says that the rows are being checked.
+    QString m_id,m_name,m_base,m_job,m_reading,m_attention,m_freshness="current",m_why,m_said;
     QJsonObject m_info;
     QJsonArray m_sort,m_errors;
     QList<std::function<void()>> m_then;

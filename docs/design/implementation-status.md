@@ -53,17 +53,10 @@ with a fresh read at every moment. New tests cover imports, large edits, jobs in
 restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
 on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
-**Open on macOS.** Work on macOS continues after all stages are done. In CI run 51850422569 on commit `d52fc74`, before the
-fixes of the review, `chart_authoring` (357 s) and `views_desktop` (391 s) failed on macOS. All other suites passed. The
-cause is not known. Both suites pass on Windows. CI now prints the failing tests and their reasons to the log, so a new run
-names them. These are suspicions, not findings:
-
-- Larger fonts leave less room for the grid, because the workbook dock has one more button and the chart panel is wide.
-  This is less likely: on Windows, both suites pass on the same desktop code with fonts at 146% (`QT_FONT_DPI=140`).
-- The runner was slower than usual, and some tests have limits of 5 or 10 seconds.
-- Keyboard focus moves in another way on macOS, and the window has new places where it can stop. The buttons of the
-  view tab now take the focus like those of the chart panel. The sheet tabs and view tabs still take only the Tab focus,
-  which the default setting of macOS skips.
+**Open on macOS.** Work on macOS continues after all stages are done. On the final code of this stage (CI run 51899126433, commit
+`f10423b`), one test fails on macOS: `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`. After Return on the bar of the sheet tabs, the
+grid of the sheet does not have the focus. The cause is not known. All other suites pass there, also `chart_authoring`, which had
+failed in an earlier run.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 

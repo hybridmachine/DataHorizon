@@ -1206,6 +1206,10 @@ Each stage is useful on its own.
     filled meanwhile, so that a client that knows only that field never takes the rows for current. A change that is
     known already counts as out of date at once. A read of a view or of SQL over sources waits for the arrays. An
     export waits up to 2 seconds, and is then refused with `CALCULATION_PENDING`.
+  - The desktop says `checking` in the line below the rows at once. Only when it lasts longer than about half a second, a calm
+    line above the rows says "Checking whether these rows are current…". It has no warning color and no **Refresh**. Copying works
+    meanwhile. An export reads the view again first, as for rows that are out of date.
+  - When the service does not answer, or reading the view again fails, the tab says that it is not known whether the rows are current.
   - Results that are not stored, such as `NOW()`, change with every edit and every recalculation.
   - A change by another program marks everything.
   - The marks are in memory. A failed commit puts the earlier ones back. After a restart nothing
