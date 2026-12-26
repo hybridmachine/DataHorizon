@@ -23,7 +23,7 @@ Sources appear in the schema list with **(sheet)** after the name. You can join 
 
 | Topic | What a source does |
 | --- | --- |
-| Column names | Come from the first row, or from the sheet table. An empty name becomes `Column3`. A repeated name gets a number, such as `Total2`. So does a column called `True` or `False`, which SQLite can't use as a name in a view: write `True2`. A line break becomes a space. A name longer than 255 characters is cut off. If a formula makes the name, the column is called by the formula's text, such as `="Q"&1`, so type the name instead. |
+| Column names | Come from the first row, or from the sheet table. An empty name becomes `Column3`. A repeated name gets a number, such as `Total2`. So does a column called `True` or `False`, which SQLite can't use as a name in a view: write `True2`. A query that uses `"True"` for it is refused, and the message says what to write. A line break becomes a space. A name longer than 255 characters is cut off. If a formula makes the name, the column is called by the formula's text, such as `="Q"&1`, so type the name instead. |
 | Edits | New values, renamed columns, and inserted or deleted rows and columns show up the next time you run a query. Undo also restores the columns of the source. A column inserted into a full source is left out, and the receipt says so. |
 | New rows | A sheet table grows as you add rows to it. A plain range grows only when you insert rows inside it. |
 | Formulas | Return their results. A query waits up to 30 seconds for them, then fails with `CALCULATION_PENDING`. A workbook with very many formulas, such as 150,000, can need longer after an edit. Run the query again then. |
@@ -182,7 +182,7 @@ Views are in the **Workbook** dock and in the Command Palette. Open one there to
 | --- | --- |
 | Make a view | Use the [wizard](#making-a-view-with-the-wizard). |
 | Save a query from the SQL editor as a view | Write the query and run it once to see its rows. Choose **Save as view…** and enter a name. The dialog shows the columns, any warnings, and the SQL that is saved. Choose **Save view**. **Open in wizard…** takes the query to the wizard first. |
-| Turn a saved query into a view | Open the saved query and choose **Save as view…**, or **Open in wizard…** to change it first. When you save, tick **Replace the saved query**. The query is deleted once the view is saved. Charts that read it then read the view. A query with parameters can't become a view. |
+| Turn a saved query into a view | Open the saved query and choose **Save as view…**, or **Open in wizard…** to change it first. When you save, tick **Replace the saved query**. The query is deleted once the view is saved. Charts that read it then read the view. If someone changed the query meanwhile, DataHorizon says so and doesn't replace it before you have seen that. A query with parameters can't become a view. |
 | Use a view | Read it like a table: `SELECT * FROM SalesByRegion`. Double-click its name in the list to insert it. |
 | See the rows of a view | Open it from the **Workbook** dock or the Command Palette. In the SQL editor, choose **Open view**. |
 | Change a view | Choose **Edit view…** in its tab or in the context menu of the dock. The wizard opens with its steps and its SQL. Change either and choose **Save view…**. In the schema list of the SQL editor, **Actions for selected name… → Edit SQL of … here** opens it in that editor. |
@@ -207,19 +207,19 @@ This example shows the sales of each region. `Sales` has the columns `CustomerId
 
 | Step | What you do there |
 | --- | --- |
-| **Data** | Choose sheet data, tables and other views. A new view shows all their columns. You can add the same data twice, for example to compare rows with each other. If nothing has a name yet, **Use the selected cells…** gives one to the cells that you selected on the sheet. |
+| **Data** | Choose sheet data, tables and other views. A new view shows all their columns, until you choose the columns yourself. You can add the same data twice, for example to compare rows with each other. If nothing has a name yet, **Use the selected cells…** gives one to the cells that you selected on the sheet. |
 | **Join** | Say which columns connect the data. Rows match when the columns are equal. Add another pair if one column isn't enough, such as year and month. **Keep** decides what happens to rows without a match. |
-| **Columns** | Tick the columns that the view shows. Select one to change its name or what it shows. **Add calculation** adds a column such as `Qty * Price`. |
+| **Columns** | Tick the columns that the view shows. Select one to change its name or what it shows. If you type a name, it stays. A name that DataHorizon made changes with what the column shows. **Add calculation** adds a column such as `Qty * Price`. |
 | **Filter** | Keep only some rows. **Add group** holds conditions that belong together, such as: West or East. |
 | **Summarize** | Make one row of many, like a pivot table. Without a column to group by, totals give a single row. |
 | **Sort** | Choose the order of the rows, and how many of them the view shows. |
 
 An exclamation mark beside a step says that something is missing there or needs a look. Parts that are not finished are left out until you complete them.
 
-- **Suggestions for a join** come from relationships between structured tables, and from columns with the same name that share values. Each says why it is there. DataHorizon never uses one by itself. Choose **Use** if it is right.
-- **Repeated rows.** If a value of the join appears more than once on the other side, rows appear more than once in the result, and totals count them again. The wizard says so with the numbers, in the step Join and beside the totals. It looks at all rows, before any filter. If it can't finish the check, it says that it doesn't know.
+- **Suggestions for a join** come from relationships between structured tables, and from columns with the same name that share values. Each says why it is there. DataHorizon never uses one by itself. Choose **Use** if it is right. If both sides only number their own rows, such as an `Id` in orders and an `Id` in customers, there is no suggestion. You can still choose these columns yourself.
+- **Repeated rows.** If a value of the join appears more than once on the other side, rows appear more than once in the result, and totals count them again. The wizard says so with the numbers, in the step Join and beside the totals. The smallest and the largest value, and numbers of different values, stay the same, so nothing is said beside them. The wizard looks at all rows, before any filter. If it can't finish the check, it says that it doesn't know.
 - **Fixed values.** Type numbers with a dot, and dates as `2026-12-31`. Write `'5` for the text 5, like in a cell. In a list of values, put commas between them, and quotation marks around a value that has a comma.
-- **The rows** follow each change. Grey rows belong to the view as it was before your last change. The first look at a workbook with 100,000 rows can take about 5 seconds, later ones less.
+- **The rows** follow each change. Grey rows belong to the view as it was before the last change. When someone else changes the workbook, the rows turn grey too, and are read again after a few seconds. If a large workbook changes all the time, this takes longer. The first look at a workbook with 100,000 rows can take about 5 seconds, later ones less.
 - **Undo** in the wizard takes back your last change there. It doesn't change the workbook.
 
 **SQL** at the top shows the same query as text that you can edit. When you go back to **Wizard**, the steps show what you wrote.
@@ -227,7 +227,7 @@ An exclamation mark beside a step says that something is missing there or needs 
 - If you wrote the SQL yourself, it stays exactly as it is until you change a step. If that would remove comments, or replace a `*` with a list of columns, the wizard asks first. **Undo** brings your text back.
 - The steps can show one `SELECT` with joins on equal columns. They can't show another `SELECT` inside it, `WITH`, `UNION` or window functions. The wizard then marks the parts it can't show and never changes the text. You can save it as SQL. To go on in steps, choose **Build on this result…**. It saves your SQL as a view and starts a new view that reads it. The first view stays in the workbook.
 
-What you make isn't lost when something else happens. If the workbook changes meanwhile, the rows are read again. If the data gets another name or goes away, the step says what is missing. If the service stops, choose **Restart service** in the wizard and go on. If you close the wizard with changes, it asks first.
+What you make isn't lost when something else happens. If the workbook changes meanwhile, the rows are read again. If someone changes the view or the saved query that you are working on, the wizard says so and keeps your text. The message stays, and the dialog that saves the view repeats it, because saving replaces that change. If the data gets another name or goes away, the step says what is missing. If the service stops, choose **Restart service** in the wizard and go on. If you close the wizard with changes, it asks first.
 
 In a workbook that is open read-only, **Edit view…** and **Query this range…** still open the wizard. You can look at the steps and try changes, but you can't save.
 
@@ -318,6 +318,8 @@ python3 -m datahorizon.cli views-cli.dhwb views rows ByRegion --export csv --out
 
 To convert a saved query without parameters, use `save_view("Name", query="My query")` or `views save --name Name --from-query 'My query'`. The saved query is deleted once the view is saved. Charts that read it then read the view.
 
+To change the query on the way, pass `sql` too, with the `definition_digest` that `query_definition()` gave you. If the query has changed since you read it, the answer is `STALE_DEFINITION` and nothing is replaced. Read the query again, and decide.
+
 Reading a view works like running a query. `start_view()` starts a read, and `query()` returns its state and its pages. The rows stay available for five minutes after you last asked for them, and up to eight results of views are kept at a time. 
 
 Each answer has `freshness`:
@@ -382,8 +384,9 @@ python3 -m datahorizon.cli views-cli.dhwb views first-rows --sql 'SELECT Region,
 :::
 
 - **SQL that you wrote** also becomes steps if it fits: one `SELECT` over data that is joined on equal columns, without another `SELECT` inside and without window functions. Otherwise `problems` lists what doesn't fit, with its place in the text. Your SQL is never changed. `loses` says what is lost if you write it again from its steps, such as comments.
-- **`suggest_joins()`** names columns that could connect two tables, and why. Relationships between structured tables come first, then columns that have the same name and share values.
+- **`suggest_joins()`** names columns that could connect two tables, and why. Relationships between structured tables come first, then columns that have the same name and share values. Columns such as `Id` are left out when they hold unique whole numbers in both tables, because each table then only numbers its own rows.
 - **`check_joins()`** says when a join repeats rows, so that totals count them more than once. It also says when a number on one side meets text on the other, because those never match. It looks at all rows, before any filter. If it can't finish in 10 seconds, it says that it doesn't know.
+- **`totals` and `counts_rows`** in the answer say which columns hold a total, also inside a calculation, and whether repeated rows change one.
 - In the CLI, `views steps`, `views check-joins` and `views suggest-joins` read steps as JSON from standard input.
 
 ### When You Change the Data

@@ -70,7 +70,8 @@ name when creating the source. Column names keep the header text and are quoted
 in SQL. Blank and duplicate headers follow the sheet-table rule (`Column3`,
 `Amount2`). The generated names `_row` and `_errors` count as taken, so a header
 named `_row` becomes `_row2`. So do `True` and `False`, because SQLite cannot name a column
-of a view like that and would read `"True"` as a text. The stored name and the name SQL shows always agree.
+of a view like that and would read `"True"` as a text. Any other SQL that reads such a source and uses `"True"` for a value is refused
+too, with the right name in the message, unless a table in it has that column or a result is named like that. The stored name and the name SQL shows always agree.
 
 `SELECT *` must work on every source, so a source stays within the limits for a
 managed query result:
@@ -518,7 +519,7 @@ happens to the views that read this one, in the form below. Errors:
 
 | Action | Fields |
 | --- | --- |
-| `view_save` (`save_view()`) | `name` and `sql` create a view. `view` with `name`, `sql` or both changes one. `query` instead of `sql` converts a saved query. The first view can take as long as the first source: allow 120 s |
+| `view_save` (`save_view()`) | `name` and `sql` create a view. `view` with `name`, `sql` or both changes one. `query` converts a saved query, with its own SQL or with `sql`. `definition_digest` then says which definition the client has read, and `STALE_DEFINITION` refuses any other. The first view can take as long as the first source: allow 120 s |
 | `view_delete` (`delete_view()`) | `view` |
 | `view_restore` (`restore_view()`) | `view` or `source`, when `altered` is true |
 | `source_save` (`save_source()`) | As in stage 1. `source` with `reference` chooses a new range |
@@ -1285,8 +1286,15 @@ with `view_joins.py` for the joins:
 - *What a rewrite loses.* The answer says whether the text has comments, a `*`, or only another layout. The desktop
   can say so before the user changes a step.
 - *What does not fit* is a list. Each entry has a sentence and its place in the text.
-- *Names.* A column without a name in the steps gets one: that of the column, `Sum of Total`, or `Column3`. Steps without
+- *Names.* A column without a name in the steps gets one: that of the column, `Sum of Total`, or `Column3`. A number makes it
+  unique, and also follows `True` and `False`, which a table can have as names and a view cannot. Steps without
   columns give every column except `_row`, `_errors` and `_dh_row_id`. The key of a join comes once.
+- *`TRUE` and `FALSE` in steps* are the values. When a table with a column of that name is in the data, SQL reads the word as that
+  column. Steps with the word are refused then, and the message says to write `1`, or the column with its table. So added data never changes
+  what a condition means.
+- *Totals.* The answer says which columns hold a total (`totals`), also inside a calculation, and whether a total changes when rows come
+  twice (`counts_rows`). `min()`, `max()` and totals of different values do not.
+- *Text* with half of a surrogate pair is refused with its place. JSON can hold it, and SQLite cannot.
 - *Neither grouped nor summarized.* SQLite shows the value of any one row of the group for such a column. The answer warns
   about it. There is no warning when the only total is one `min()` or `max()`, because then SQLite takes that row.
 - *The preview* is a query job with `preview`. It returns at most 100 rows and stops SQLite after them. It does not use
@@ -1297,10 +1305,15 @@ with `view_joins.py` for the joins:
 - *Suggestions* come from relationships between structured tables, then from columns with the same name of which at least one
   of the first 1,000 values is on the other side. The reason has the numbers. Columns with other names, such as
   `CustomerId` and `Id`, are suggested only through a relationship.
+- *No suggestion for row numbers.* `Orders(Id, CustomerId)` and `Customers(Id, Name)` share only `Id`, and nearly every value of one is in the
+  other. That join means nothing. So a column with a general name (`Id`, `No`, `Key`, `Row ID` and the like) is not suggested when it has
+  unique whole numbers on both sides. A name such as `CustomerId` says what it counts, so it is. Two tables that really have the same IDs
+  can be joined by hand, or through a relationship.
 - *Repeat warnings.* SQLite joins the distinct keys of both sides with the comparison of the view. So empty keys, errors,
   numbers against text, and collations count as in the view. The numbers belong to the data before any filter, because a
   filter can only remove rows. A right side with repeated keys always gives a warning. A repeated left side is normal,
-  such as several sales of one customer, and gives one only when a total uses the right side.
+  such as several sales of one customer, and gives one only when a total uses the right side and counts repeated rows. When no total of the view
+  does, the warning says that rows repeat, and nothing about totals.
 - *Numbers against text* get a warning when both sides have the same text, such as `101` and `'101'`. A structured
   table with a text column converts numbers, so there they match and nothing is said.
 - *Not known.* A check has 10 seconds. After that its answer is that DataHorizon does not know. It is never "fine".
@@ -1336,8 +1349,14 @@ The times for 100,000 rows varied by up to a factor of two between runs.
   of its own: a value without a column, and a value without text. Such unfinished parts are left out of what is sent, and each says what
   is missing. A page that the user is typing on keeps its fields. The form that the service gives the steps is taken over when the user leaves it.
 - *Start.* The first data shows its rows and all usual columns at once. A second table opens the step Join. As long as the user has not
-  chosen the columns, the columns of added data are shown too. The first column to group by turns the view into one row for each group with the number of
+  chosen the columns, the columns of added data are shown too. The wizard compares the columns with those that the service would choose: a column that
+  was hidden, moved or named by the user counts as a choice. The first column to group by turns the view into one row for each group with the number of
   rows, because the other columns would only show the value of any one row.
+- *Names while they are typed.* A name can be that of another column for a moment, or empty. So the draft gives each column a number, and
+  a step that sorts by it has the number too. The names and numbers are the same again when the service answers.
+- *Names that DataHorizon made* are made again when the column shows something else. A name that the user typed stays. SQL that was
+  opened does not say who made a name. There, a name counts as made when it is the one that DataHorizon would give, such as `Sum of Total`, `Column3`, or
+  `Region2` beside `Region`. Another calculation in place of a calculation keeps `Column3`.
 - *SQL that a person wrote* is shown until a step changes. If that loses comments or a `*`, a question comes first. **Undo** brings the text
   back as it was, also when it was typed. For the layout alone there is only a line above the text. A no-break space or
   another line end in stored SQL is kept, although the editor of Qt shows something else.
@@ -1345,16 +1364,26 @@ The times for 100,000 rows varied by up to a factor of two between runs.
   dialog, says that this view stays, and starts a new view that reads it. An unchanged view is not saved again.
 - *Order of messages.* A problem stands beside its field. If another step has it, the line above the buttons names that step, and an
   exclamation mark stands in the list of steps. **Save view** goes to the first part that is not finished.
+- *A total inside a calculation*, such as `round(sum(Total), 2)`, counts as a total for the warnings and when groups change. It is edited in the step Columns. Summarize
+  lists only plain totals.
 - *Joins.* A warning about repeated rows stands at the join, and beside the totals in Summarize and Columns when the view has any. It is
   removed as soon as the join or the totals change, until the service has looked again. If a check fails, the wizard says that it is not known.
 - *Preview.* Rows are only shown in black when they were read for the present query and the present state of the workbook. Otherwise they are grey, with
-  a sentence that says so. A preview starts a quarter of a second after the last change. Answers about earlier queries are dropped.
-- *Nothing is lost.* After an edit elsewhere the wizard reads the workbook again and goes on. If the view was changed there, the user's text
-  stays and a line says it. If it was deleted, saving makes a new view. If the service stops, the dialog stays, offers to restart it, and
+  a sentence that says so. A preview starts a quarter of a second after the last change. Answers about earlier queries are dropped. The columns have the
+  names that they get in the view, also when the SQL gives two of them the same one.
+- *Edits of others.* While the wizard is visible and reads nothing, it asks every two seconds for the state of the workbook
+  (`calculation/status`). That copies nothing and runs no query. Another state means that someone edited the workbook: the rows turn grey and are read again. The
+  old ones stay until the new ones are there, so the selection, the keyboard and the layout do not change. Volatile
+  results such as `NOW()` have no new state, so nothing is read again for them. When someone edits all the time, the wizard reads the workbook at most every two seconds, and rests twice as
+  long as the last read of the rows took before it reads them again.
+- *Nothing is lost.* After an edit elsewhere the wizard reads the workbook again and goes on. If the view or the saved query was changed there, the user's text
+  stays, also when it came from the SQL editor and nobody has changed it since. A line says that saving replaces the change. It stays until that is no longer true, and the
+  dialog that saves repeats it. Without changes of the user, the wizard shows the new text. If the view was deleted, saving makes a new view. If the service stops, the dialog stays, offers to restart it, and
   goes on with the workbook that is open again. Closing with changes asks first.
 - *Saving* uses the dialog of stage 2, and the same prompt and question about Undo. After Cancel the wizard is there again.
 - *A saved query with changed SQL.* `view_save` now takes `sql` together with `query`. The view gets the changed SQL and replaces the
-  query. The check names the charts of the query that would lose a column.
+  query. The check names the charts of the query that would lose a column. The wizard sends the digest of the definition that it has shown or
+  reported to the user. If the service refuses it, the wizard reads the query again and says what happened, and the user can save again.
 - *Read-only workbooks.* Edit view and Query this range open the wizard. Everything but saving works, and a line says why. New view is off, because
   it could not be saved.
 - *Fixed values.* `5` is a number and `'5` a text, as in a cell. Dates are ISO text. Conditions that compare a list with columns can be seen

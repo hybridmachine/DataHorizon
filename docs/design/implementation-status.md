@@ -15,14 +15,21 @@ Stage 4 of [live views over sheet data](live-views-design.md) is implemented. Al
 - **Joins** are suggested with a reason, and never made without the user. A join that repeats rows says so with the numbers, also beside the totals.
 - **Being checked.** While arrays are calculated, the tab of a view says calmly that its rows are being checked, not that they are out of date.
 - **Saved queries** can change on their way to a view.
+- **Edits of others.** The wizard notices within about two seconds that someone changed the workbook, and reads the rows again without disturbing the user. It says
+  when the view or the saved query has changed, keeps what the user made, and never replaces such a change without having said so.
+- **After an independent review** these faults were corrected: naming a column could change which one the rows are sorted by; a header or a table column named `True`
+  gave the word instead of values, or an error; a join of two unrelated `Id` columns was suggested; totals inside a calculation were not
+  seen as totals; and hidden columns came back when data was added.
 
-**Limits.** A list of values that has columns in it can only be changed in SQL. The desktop does not check that a decimal comma or another date
+**Limits.** A total inside a calculation is edited in the step Columns, not in Summarize. When a table with a column `True` is added, a condition with the word `TRUE` has to
+be written with `1`. For SQL that was opened, a name that is the same as an automatic one counts as made by DataHorizon. While someone edits a large workbook all the time, the
+rows stay grey for longer, because the wizard rests between two reads. A list of values that has columns in it can only be changed in SQL. The desktop does not check that a decimal comma or another date
 format was meant: numbers have a dot, and dates are ISO text. The wizard and its unsaved view are not kept when DataHorizon itself ends.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. The new suite `view_wizard` runs against a real service. It makes a view in steps, saves it and
 finds the same steps and the same text when it opens again. It loads SQL with every kind of part, reads each page again and compares the text. It keeps SQL that does not fit
 byte by byte, holds answers back until newer ones are there, stops the service during a change and during the check before saving, changes, renames and deletes
-what the view reads as another client, and uses the keyboard alone. Every step was looked at in a light and a dark theme, with large fonts, and in a window of 640 by 480.
+what the view reads as another client, edits all the time while someone types, and uses the keyboard alone. The pages are also tested without a service, one key after another. Every step was looked at in a light and a dark theme, with large fonts, and in a window of 640 by 480.
 macOS and screen readers were not tested.
 
 ## December 25, 2026 service part of the view wizard
