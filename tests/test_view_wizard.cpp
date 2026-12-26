@@ -450,8 +450,8 @@ private slots:
         // Results that are never the same are no reason to read again.
         OK(bench.elsewhere(cellsEdit({{"=NOW()"}},3,5)));QTRY_VERIFY_WITH_TIMEOUT(!wizard.window->current(),Wait);WOK(wizard.settled());jobs=looks=0;QTRY_VERIFY_WITH_TIMEOUT(looks>1,Wait);QCOMPARE(jobs,0);
         // Someone who edits all the time does not make the wizard read all the time, and at the end it has the last value.
-        QElapsedTimer time;time.start();int value=10;while(time.elapsed()<5000)OK(bench.elsewhere(cellsEdit({{QString::number(++value)}},2,3)));QVERIFY(value>15);QVERIFY2(jobs<=4,qPrintable(QString::number(jobs)));
-        QTRY_COMPARE_WITH_TIMEOUT(wizard.rows()[1][2],QString::number(value),Wait);QCOMPARE(typed,QApplication::focusWidget());WOK(wizard.close(true));
+        QElapsedTimer time;time.start();int value=10;while(time.elapsed()<5000){OK(bench.elsewhere(cellsEdit({{QString::number(++value)}},2,3)));if(value==13)QTest::keyClicks(typed,"0");}QVERIFY(value>15);QVERIFY2(jobs<=5,qPrintable(QString::number(jobs)));
+        QTRY_COMPARE_WITH_TIMEOUT(wizard.rows()[1][2],QString::number(value),Wait);WOK(wizard.settled());QCOMPARE(typed,QApplication::focusWidget());QCOMPARE(typed->text(),QString("10"));QVERIFY(wizard.window->sql().endsWith("Qty >= 10"));QCOMPARE(wizard.rows().size(),2);WOK(wizard.close(true));
     }
     void aDraftFromTheSqlEditorIsKept() {
         Bench bench;OK(bench.start());OK(bench.sqlPage());bench.command("Lines","editViewSqlAction");OK(bench.failure.isEmpty());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");QTRY_VERIFY_WITH_TIMEOUT(sql->toPlainText().contains("Sales"),Wait);
