@@ -4,11 +4,12 @@
 from contextlib import closing
 from datetime import datetime
 import sqlite3
+import threading
 import time
 import unittest
 from unittest import mock
 
-from datahorizon import live_sources, view_reads
+from datahorizon import live_sources, relational_export, view_reads
 from datahorizon.engine import EngineError
 from datahorizon.query_jobs import QueryJobs
 from datahorizon.relational_export import export_query
@@ -44,7 +45,11 @@ class ReadCase(ViewCase):
         return [tuple(row["values"]) for row in self.jobs.page(job, options)["rows"]]
 
     def old(self, job):
-        return self.jobs.access(job)["out_of_date"]
+        """Return why the rows may be old, or None. The three states must always agree with it."""
+        status = self.jobs.access(job)
+        why = status["out_of_date"]
+        self.assertEqual(status["freshness"], "current" if why is None else "checking" if why == view_reads.UNKNOWN else "out_of_date")
+        return why
 
     def fails(self, code, call, *args, **options):
         with self.assertRaises(EngineError) as caught:
@@ -117,7 +122,7 @@ class ReadTests(ReadCase):
         self.assertEqual(old(), ["Sales changed", "Sales changed", "Goals changed"])
         # The rows that were read stay available, with the note.
         page = self.jobs.page(lines, {})
-        self.assertEqual((page["out_of_date"], page["rows"][2]["values"]), ("Sales changed", ["c1", "West", 2]))
+        self.assertEqual((page["freshness"], page["out_of_date"], page["rows"][2]["values"]), ("out_of_date", "Sales changed", ["c1", "West", 2]))
         self.assertEqual(self.rows(self.open("Lines"))[2], ("c1", "West", 3))
         mutate(self.book, action="undo")
         self.assertIsNotNone(self.old(lines))
@@ -424,6 +429,33 @@ class ReadTests(ReadCase):
             self.assertIn("The definition of the view Lines", " ".join(exported["report"]))
         self.edit([["7"]], 2, 2)
         self.assertIn("Sales changed", self.fails("STALE_RESULT", export_query, self.jobs, job, "csv", {}))
+
+    def test_while_arrays_are_calculated_the_rows_are_being_checked(self):
+        self.edit([["Code", "Qty"], ["c1", "=1+1"]])
+        self.source(reference="Sheet1!A1:B2")
+        self.view("Lines", "SELECT Code, Qty FROM Sales")
+        lines = self.open_idle("Lines")
+        self.assertEqual((self.jobs.access(lines)["freshness"], self.old(lines)), ("current", None))
+        with mock.patch.object(self.book, "arrays_calculated", return_value=False) as arrays, mock.patch.object(relational_export, "CHECKING_SECONDS", .2):
+            status, page = self.jobs.access(lines), self.jobs.page(lines, {})
+            self.assertEqual([(found["freshness"], found["out_of_date"]) for found in (status, page)], [("checking", view_reads.UNKNOWN)] * 2)
+            started = time.monotonic()
+            message = self.fails("CALCULATION_PENDING", export_query, self.jobs, lines, "csv", {})
+            self.assertIn("still checking", message)
+            self.assertNotIn("out of date", message)
+            self.assertGreaterEqual(time.monotonic() - started, .2)
+            # What is known to have changed is out of date, whatever the arrays do.
+            changed = self.open("Lines")
+            self.edit([["c2"]], 2, 1)
+            self.assertEqual((self.jobs.access(changed)["freshness"], self.old(changed)), ("out_of_date", "Sales changed"))
+            self.assertIn("out of date: Sales changed", self.fails("STALE_RESULT", export_query, self.jobs, changed, "csv", {}))
+            # An export waits for an answer that comes in time.
+            current = self.open("Lines")
+            relational_export.CHECKING_SECONDS = 20
+            timer = threading.Timer(.2, lambda: setattr(arrays, "return_value", True))
+            timer.start()
+            self.assertEqual(export_query(self.jobs, current, "csv", {})["csv"].splitlines()[1], "c2,2")
+            self.assertEqual(self.jobs.access(current)["freshness"], "current")
 
     def test_marks_follow_one_source_and_not_all(self):
         self.ready()

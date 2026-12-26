@@ -1192,15 +1192,19 @@ Each stage is useful on its own.
 - *Out of date.* The state of the workbook changes with every edit, so it cannot decide this. Every
   commit gives a new mark to each table and source whose values it can have changed. A read
   remembers the marks and the definitions of everything below the view. The answer to every
-  look at the rows has `out_of_date`: `null`, or what changed. The desktop decides nothing.
+  look at the rows has `freshness`: `current`, `checking` or `out_of_date`. The text `out_of_date` says why, and is
+  `null` only for current rows. The desktop decides nothing.
   - For cells, the rows and included columns of the source count. A changed format does not.
   - Formula results use the index with which calculation finds what to calculate again. That works
     when every result of the source was stored before the edit. Otherwise, and for names, sheet
     tables, hidden rows and whole sheets, every source with a formula gets a new mark.
   - An array fills cells that no formula names, and only calculation knows its size. When it does, it gives a
     new mark to each source that the array reaches, directly or through other formulas. Until every array has its
-    size, the note for a view with formula results says that arrays are still being calculated. It goes away by
-    itself if nothing changed. A read of a view or of SQL over sources waits for the arrays.
+    size, nobody knows whether the rows of a view with formula results are current. This is `checking`, and not "out of
+    date" (owner decision, December 2026). It becomes one of the other two states by itself. The text in `out_of_date` stays
+    filled meanwhile, so that a client that knows only that field never takes the rows for current. A change that is
+    known already counts as out of date at once. A read of a view or of SQL over sources waits for the arrays. An
+    export waits up to 2 seconds, and is then refused with `CALCULATION_PENDING`.
   - Results that are not stored, such as `NOW()`, change with every edit and every recalculation.
   - A change by another program marks everything.
   - The marks are in memory. A failed commit puts the earlier ones back. After a restart nothing

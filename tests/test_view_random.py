@@ -718,6 +718,8 @@ class RandomArrayTests(ReadCase):
             for (view, job, rows, _), note in zip(before, at_once):
                 late = self.old(job)
                 self.done["current" if late is None else "out of date"] += 1
+                self.done["checking"] += note == view_reads.UNKNOWN
+                self.assertNotEqual(late, view_reads.UNKNOWN, (where, "still checked when nothing is left to calculate"))
                 if late is None or note is None:
                     self.assertEqual(rows, now[view], (where, view, "was not marked", note, late))
             self.assertIsNone(self.old(still), where)
@@ -744,7 +746,7 @@ class RandomArrayTests(ReadCase):
                 self.run_steps(seed, 7, volatile=seed == 101)
                 for key, count in self.done.items():
                     total[key] += count
-        for key in ("current", "out of date"):
+        for key in ("current", "out of date", "checking"):
             self.assertGreater(total[key], 0, dict(total))
 
 

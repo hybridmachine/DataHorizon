@@ -143,7 +143,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/relationships/inspect":("post","Inspect native relationships and bounded orphan locations"),
     "/v1/workbooks/{workbook}/relationships/repair-preview":("post","Review narrowly scoped orphan repairs on an explicit repair handle"),
     "/v1/workbooks/{workbook}/queries/jobs":("post","Execute read-only SQL, or read a view, on a private snapshot with a bounded disk result spool"),
-    "/v1/workbooks/{workbook}/queries/jobs/{job}":("get","Query execution status; only complete current results are published. The rows of a view stay, with out_of_date"),
+    "/v1/workbooks/{workbook}/queries/jobs/{job}":("get","Query execution status; only complete current results are published. The rows of a view stay, with freshness and out_of_date"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/page":("post","Read a bounded projected page of a completed frozen query"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/cancel":("post","Cancel execution or discard its completed result"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/release":("post","Release terminal query snapshot/result storage"),

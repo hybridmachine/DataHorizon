@@ -231,11 +231,12 @@ with LocalService() as client, client.open("views-sdk.dhwb", create=True) as boo
     book.save_source("Sales", "Sheet1!A1:C4")
     book.save_view("ByRegion", "SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region")
 
-    # Read its rows. They are frozen, and out_of_date says when the view would return others.
+    # Read its rows. They are frozen. freshness says whether the view would return the same now, and out_of_date says why not.
     with book.open_view("ByRegion", sort=[{"column": "Total", "direction": "desc"}]) as job:
         print([row["values"] for row in book.query(job["job_id"], "page")["rows"]])
         book.set(2, 3, "30")
-        print(book.query(job["job_id"])["out_of_date"])  # Sales changed
+        status = book.query(job["job_id"])
+        print(status["freshness"], status["out_of_date"])  # out_of_date Sales changed
     book.publish_export(book.export_view("ByRegion"), "by-region.csv", overwrite=True)
 
     # Renaming a column that a view uses updates the view.
@@ -275,7 +276,17 @@ python3 -m datahorizon.cli views-cli.dhwb views rows ByRegion --export csv --out
 
 To convert a saved query without parameters, use `save_view("Name", query="My query")` or `views save --name Name --from-query 'My query'`. The saved query is deleted once the view is saved. Charts that read it then read the view.
 
-Reading a view works like running a query. `start_view()` starts a read, and `query()` returns its state and its pages. The rows stay available for five minutes after you last asked for them, and up to eight results of views are kept at a time. An export of rows that are out of date is refused with `STALE_RESULT`.
+Reading a view works like running a query. `start_view()` starts a read, and `query()` returns its state and its pages. The rows stay available for five minutes after you last asked for them, and up to eight results of views are kept at a time. 
+
+Each answer has `freshness`:
+
+| `freshness` | Meaning |
+| --- | --- |
+| `current` | The view would return the same rows now. |
+| `checking` | After an edit, DataHorizon still calculates formulas that fill several cells. Until then nobody knows whether the rows changed. The answer becomes one of the other two by itself. |
+| `out_of_date` | The view may return other rows now. `out_of_date` says what changed. |
+
+Only `current` means that the rows are current. `out_of_date` holds a text in the other two states. An export of rows that are out of date is refused with `STALE_RESULT`. While they are being checked, it waits up to 2 seconds and is then refused with `CALCULATION_PENDING`.
 
 `SELECT *` is replaced by the present columns when you save. A column added later doesn't appear until you add it. If a join repeats a name, the second one gets a number, such as `_row2`. A view also shows `_row` and `_errors` then, so name the columns if you don't want them.
 

@@ -39,7 +39,8 @@ class QueryJobs:
     """Query results by job ID. A job runs SQL, reads a view (``view`` in the request), or answers the view wizard.
 
     The result of SQL is current for one workbook state, and the next query replaces it. The rows of a view stay on the
-    screen: they can be paged as long as someone does, and ``out_of_date`` says when the view would return others.
+    screen: they can be paged as long as someone does, and ``freshness`` says whether the view
+    would return others.
 
     The requests of the wizard do not touch the results of SQL. They share one private copy of the workbook, because they
     come with every step and mostly read the same data."""
@@ -375,6 +376,7 @@ class QueryJobs:
                     require(entry['status']!='running','JOB_RUNNING','Cancel and wait before releasing query storage',409)
                     self.entries.pop(job_id);self._cleanup(entry);return dict(job_id=job_id,released=True)
                 return self._view(job_id,entry)
+        from .view_reads import freshness
         with self.book.lock:
             error=None
             try:self.book.refresh()
@@ -383,7 +385,7 @@ class QueryJobs:
                 self._expire();entry=self.entries.get(job_id);require(entry is not None,'JOB_NOT_FOUND','Query job expired or is unavailable after restart',404)
                 response=self._view(job_id,entry)
                 if entry['reads'] is not None and error is None:
-                    if response['status']=='completed':response['out_of_date']=self._outdated(entry);entry['finished']=time.monotonic()
+                    if response['status']=='completed':why=self._outdated(entry);response.update(freshness=freshness(why),out_of_date=why);entry['finished']=time.monotonic()
                 elif error is not None or entry['state']!=self.book.state() or entry['generation'] not in (None,self.generation):
                     response.pop('result',None)
                     if response['status']=='completed':response['status']='stale';response['phase']='Source or query generation changed; rerun explicitly'
@@ -411,7 +413,7 @@ class QueryJobs:
                                     values.append(value)
                                 row=dict(row=row_id,values=values,omitted_columns=omitted);size+=len(encoded(row).encode());require(size<=3*1024*1024,'READ_LIMIT','Query page exceeds 3 MiB; reduce rows/columns');rows.append(row)
                     response=dict(job_id=job_id,state=status['state'],**({'generation':status['generation']} if 'generation' in status else {}),columns=[known[key] for key in requested],rows=rows,row_count=result['row_count'],next_offset=offset+len(rows) if offset+len(rows)<result['row_count'] else None)
-                    if 'view' in status:response['out_of_date']=status['out_of_date']
+                    if 'view' in status:response.update(freshness=status['freshness'],out_of_date=status['out_of_date'])
                     require(len(encoded(response).encode())<=4*1024*1024,'READ_LIMIT','Query response exceeds 4 MiB');return response
 
     def sample(self,job_id,limit):

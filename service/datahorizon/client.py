@@ -645,7 +645,8 @@ class WorkbookClient:
     def open_view(self,view,*,sort=(),timeout=90):
         """Read a view and yield the completed job: with book.open_view('Sales') as job: book.query(job['job_id'],'page').
 
-        The rows are frozen. query(job_id)['out_of_date'] says whether the view would return others now.
+        The rows are frozen. query(job_id)['freshness'] says whether the view would return the same now: 'current', 'out_of_date', or
+        'checking' while DataHorizon still calculates arrays and nobody knows. out_of_date says why, and is None only for current rows.
         """
         with self._finished(self.start_view(view,sort=sort),timeout,'The view was not read') as job:yield job
 
@@ -677,7 +678,9 @@ class WorkbookClient:
         except (APIError,OSError):pass
 
     def export_view(self,view,format='csv',*,sort=(),timeout=90,**scope):
-        """Export all rows of a view as CSV, XLSX or ODS. Save the result with publish_export()."""
+        """Export all rows of a view as CSV, XLSX or ODS. Save the result with publish_export().
+
+        It never exports rows that may be old. CALCULATION_PENDING means that this is still being checked: try again."""
         with self.open_view(view,sort=sort,timeout=timeout) as job:return self.export_query(job['job_id'],format,**scope)
 
     def review_views(self,digest,fixes=()):

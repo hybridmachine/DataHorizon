@@ -103,6 +103,7 @@ Errors from `ctx` calls inside a macro or rule don't reach the caller under thei
 | `QUERY_FAILED` | 409 | rejected | SQLite reported an error while running the query, for example a missing table or column. The CLI reports it inside `"status": "failed"` with exit code `0`. | Correct the query. |
 | `QUERY_VALUE` | 409 | rejected | A result contains a BLOB or a non-finite number. | Convert the value in SQL, for example with `hex()`. |
 | `QUERY_LIMIT` | 409 | rejected | The result exceeds the row, value, or size limit. | Narrow the query. |
+| `CALCULATION_PENDING` | 409 | rejected | The answer needs values that DataHorizon is still calculating. An export of the rows of a view waits up to 2 seconds, and is refused while DataHorizon still checks whether they are current. | Try again in a moment. |
 | `STALE_RESULT` | 409 | rejected | The result of a query, or the rows of a view, are no longer current. An export of them is refused. | Run the query or read the view again. |
 | `SOURCE_BROKEN`, `VIEW_BROKEN` | 409 | rejected | A sheet source or saved view needs attention. The message says why. | Repair it as described in [Views That Need Attention](@root/guide/relational/sql-queries-and-views.html#views-that-need-attention). |
 | `VIEW_NOT_PORTABLE` | 409 | rejected | The SQL of a view uses something that SQLite 3.31 doesn't have or reads differently. `item` and `position` say what and where. | Use the replacement in the message, or a saved query. |

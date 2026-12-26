@@ -74,6 +74,7 @@ class ViewClientTests(unittest.TestCase):
                 self.assertEqual([row["values"] for row in book.query(job["job_id"], "page")["rows"]], [["West", 15], ["East", 4]])
                 book.apply("edit", "Sheet1", cells=[dict(row=9, col=9, source="x", kind="auto")])
                 self.assertIsNone(book.query(job["job_id"])["out_of_date"])
+                self.assertEqual(book.query(job["job_id"])["freshness"], "current")
                 book.apply("edit", "Sheet1", cells=[dict(row=2, col=2, source="20", kind="auto")])
                 self.assertEqual(book.query(job["job_id"])["out_of_date"], "Sales changed")
                 self.assertEqual(book.query(job["job_id"], "page")["out_of_date"], "Sales changed")
@@ -92,7 +93,7 @@ class ViewClientTests(unittest.TestCase):
                 pass
             self.assertEqual(caught.exception.body["code"], "VIEW_NOT_FOUND")
         rows = self.cli("views", "rows", "ByRegion", "--sort", "Total:desc", "--sort", "Region")
-        self.assertEqual(([row["values"] for row in rows["rows"]], rows["out_of_date"]), ([["West", 25], ["East", 4]], None))
+        self.assertEqual(([row["values"] for row in rows["rows"]], rows["freshness"], rows["out_of_date"]), ([["West", 25], ["East", 4]], "current", None))
         for format in ("csv", "xlsx", "ods"):
             path = Path(self.temp.name) / f"cli.{format}"
             self.cli("views", "rows", "ByRegion", "--export", format, "--output", str(path))

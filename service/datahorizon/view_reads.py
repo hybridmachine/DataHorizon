@@ -7,7 +7,8 @@ leaves its rows current, and ``outdated`` answers without reading any rows. When
 changed, the mark is new. A view may be called out of date without need, but never current when it is not.
 
 An array fills cells that no formula names, and its size is only known when it has been calculated. ``filled`` marks what it
-reaches then. Until that, ``outdated`` says of rows with formula results that nobody knows.
+reaches then. Until that, ``outdated`` says of rows with formula results that nobody knows, and ``freshness`` tells this
+apart from rows that are out of date.
 
 The marks are in memory. Another program's change, and opening the workbook again, give the workbook another epoch, which
 is part of the description.
@@ -146,6 +147,11 @@ def outdated(book, reads):
     # No formula result and no array can change some sources. See live_sources._exposed.
     known = [book._source_formulas.get(source["id"], (None, True)) for source in live_sources.sources(book.db) if source["id"] in now]
     return UNKNOWN if any(any(entry[1:]) for entry in known) else None
+
+
+def freshness(why):
+    """Return the state of rows for a client: ``current``, ``checking`` while nobody knows, or ``out_of_date``."""
+    return "current" if why is None else "checking" if why == UNKNOWN else "out_of_date"
 
 
 # --- Reading --------------------------------------------------------------------------------------------------------
