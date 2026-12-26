@@ -497,7 +497,7 @@ void ViewReviewDialog::openEditor(const QString &id,const QString &sql) {
 
 SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QString &state,const ViewDraft &draft,QWidget *parent)
     :QDialog(parent),m_client(client),m_base(base),m_state(state),m_draft(draft) {
-    setObjectName("saveViewDialog");setWindowTitle(draft.rename?tr("Rename view %1").arg(draft.name):draft.view.isEmpty()?tr("Save as view"):tr("Save view %1").arg(draft.name));
+    setObjectName("saveViewDialog");
     resize(620,draft.rename?200:460);
     auto *layout=new QVBoxLayout(this);
     if(!draft.rename) {
@@ -505,15 +505,15 @@ SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QStr
     }
     auto *form=new QFormLayout;layout->addLayout(form);
     m_name=new QLineEdit(draft.name);m_name->setObjectName("viewName");m_name->setMaxLength(64);m_name->selectAll();form->addRow(tr("Name in SQL"),m_name);
-    m_convert=new QCheckBox(tr("Replace the saved query “%1”").arg(QString(draft.queryName).replace('&',"&&")));m_convert->setObjectName("convertSavedQuery");
-    m_convert->setToolTip(tr("Delete the saved query once the view is saved. Charts that read it then read the view."));m_convert->setVisible(!draft.query.isEmpty());layout->addWidget(m_convert);
+    m_convert=new QCheckBox;m_convert->setObjectName("convertSavedQuery");
+    m_convert->setToolTip(tr("Delete the saved query once the view is saved. Charts that read it then read the view."));layout->addWidget(m_convert);
     m_result=plainLabel("saveViewResult");m_result->setAlignment(Qt::AlignTop|Qt::AlignLeft);
     auto *scroll=new QScrollArea;scroll->setObjectName("saveViewDetails");scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setFocusPolicy(Qt::NoFocus);
     scroll->viewport()->setAutoFillBackground(false);scroll->setWidget(m_result);m_result->setAutoFillBackground(false);layout->addWidget(scroll,2);
     m_sqlLabel=new QLabel(tr("SQL that is saved"));m_sql=new QPlainTextEdit;m_sql->setObjectName("savedViewSql");m_sql->setReadOnly(true);m_sql->setTabChangesFocus(true);m_sql->setAccessibleName(tr("SQL that is saved"));
     m_sql->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));m_sql->setStyleSheet(sqlEditorStyle("QPlainTextEdit"));new SqlSyntaxHighlighter(m_sql->document());m_sqlLabel->setBuddy(m_sql);
     layout->addWidget(m_sqlLabel);layout->addWidget(m_sql,2);m_sqlLabel->setVisible(!draft.rename);m_sql->setVisible(!draft.rename);
-    if(!draft.note.isEmpty())layout->addWidget(plainLabel("saveViewNote",draft.note));
+    m_note=plainLabel("saveViewNote");layout->addWidget(m_note);describe();
     auto *buttons=new QDialogButtonBox;
     m_show=buttons->addButton(tr("Show in SQL"),QDialogButtonBox::ActionRole);m_show->setObjectName("showViewProblem");m_show->hide();
     m_use=buttons->addButton(tr("Use suggested SQL"),QDialogButtonBox::ActionRole);m_use->setObjectName("useSuggestedSql");m_use->hide();
@@ -530,7 +530,7 @@ SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QStr
 QJsonObject SaveViewDialog::definition() const {
     QJsonObject result{{"name",m_name->text().trimmed()}};
     if(!m_draft.view.isEmpty())result["view"]=m_draft.view;
-    if(m_convert->isChecked())result["query"]=m_draft.query;
+    if(m_convert->isChecked() && !m_draft.query.isEmpty()){result["query"]=m_draft.query;if(!m_draft.queryDigest.isEmpty())result["definition_digest"]=m_draft.queryDigest;}
     if(!m_draft.rename)result["sql"]=m_draft.sql;
     return result;
 }
@@ -539,7 +539,13 @@ QJsonObject SaveViewDialog::operation() const {
     auto result=definition();result["action"]="view_save";return result;
 }
 
-void SaveViewDialog::rebind(const QString &base,const QString &state){m_base=base;m_state=state;check();}
+void SaveViewDialog::describe() {
+    setWindowTitle(m_draft.rename?tr("Rename view %1").arg(m_draft.name):m_draft.view.isEmpty()?tr("Save as view"):tr("Save view %1").arg(m_draft.name));
+    m_convert->setText(tr("Replace the saved query “%1”").arg(QString(m_draft.queryName).replace('&',"&&")));m_convert->setVisible(!m_draft.query.isEmpty());
+    setText(m_note,m_draft.note);m_note->setVisible(!m_draft.note.isEmpty());
+}
+void SaveViewDialog::wait(){++m_serial;m_timer->stop();m_pressing=m_pressing || m_save->hasFocus();m_save->setEnabled(false);setText(m_result,tr("The workbook changed. The view is checked again…"));}
+void SaveViewDialog::rebind(const QString &base,const QString &state,const ViewDraft &draft){m_base=base;m_state=state;m_draft=draft;describe();m_pressing=m_pressing || m_save->hasFocus();check();}
 
 void SaveViewDialog::check() {
     const auto serial=++m_serial;m_save->setEnabled(false);m_show->hide();m_use->hide();
@@ -553,7 +559,7 @@ void SaveViewDialog::check() {
     auto request=definition();request["expected_state"]=m_state;
     m_client->requestFor(this,m_base+"/views/preview",request,[this,serial,showSql](QJsonObject result,QString error){
         if(serial!=m_serial)return;
-        if(result["code"]=="STALE_STATE" && isSignalConnected(QMetaMethod::fromSignal(&SaveViewDialog::stale))){emit stale();return;}
+        if((result["code"]=="STALE_STATE" || result["code"]=="STALE_DEFINITION") && isSignalConnected(QMetaMethod::fromSignal(&SaveViewDialog::stale))){emit stale();return;}
         showSql(error.isEmpty());
         if(!error.isEmpty()) {
             m_sql->clear();setText(m_result,tr("This view cannot be saved: %1").arg(sentence(result["message"].toString(error))));
@@ -576,5 +582,6 @@ void SaveViewDialog::check() {
         if(const auto charts=ViewText::charts(result["charts"].toArray());!charts.isEmpty())text.append(tr("Charts show a column that this view would no longer have: %1.").arg(charts));
         if(text.isEmpty())text.append(tr("No other view reads this one."));
         setText(m_result,text.join('\n'));m_sql->setPlainText(result["sql"].toString());m_save->setEnabled(true);
+        if(std::exchange(m_pressing,false))m_save->setFocus(Qt::OtherFocusReason);
     });
 }

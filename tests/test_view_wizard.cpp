@@ -354,7 +354,12 @@ private slots:
         // The largest value stays the same when a row comes twice.
         wizard.step(4);WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Largest"));WOK(wizard.settled());QCOMPARE(wizard.text("wizardRepeats"),QString());wizard.step(1);QCOMPARE(wizard.text("wizardJoinWarning"),warning.section(", so totals",0,0)+'.');WOK(wizard.press("wizardUndo"));WOK(wizard.settled());
         // All rows of the left side stay with the other choice.
-        wizard.step(1);wizard.at<QRadioButton>("joinKeep_all_left")->click();WOK(wizard.settled());QVERIFY(wizard.window->sql().contains("LEFT JOIN Staff"));WOK(wizard.close(true));
+        wizard.step(1);wizard.at<QRadioButton>("joinKeep_all_left")->click();WOK(wizard.settled());QVERIFY(wizard.window->sql().contains("LEFT JOIN Staff"));
+        // A total inside a calculation counts too, and stays when the last group goes.
+        wizard.sqlMode(true);wizard.editor()->setPlainText("SELECT Region, round(sum(Total), 2) AS T FROM Sales JOIN Staff USING (Code) GROUP BY Region");WOK(wizard.settled());wizard.sqlMode(false);
+        wizard.step(2);QCOMPARE(wizard.text("wizardRepeats"),warning);wizard.step(4);QCOMPARE(wizard.text("wizardRepeats"),warning);WOK(wizard.press("wizardRemoveGroup"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"T"},{"75"}}));QCOMPARE(wizard.text("wizardRepeats"),warning);
+        // The rows have the names that the view will have.
+        wizard.sqlMode(true);wizard.editor()->setPlainText("SELECT * FROM Sales JOIN Staff ON Sales.Code = Staff.Code");WOK(wizard.settled());QCOMPARE(wizard.rows()[0],(QStringList{"_row","Code","Region","Qty","Total","Note","_errors","_row2","Code2","Name","_errors2"}));WOK(wizard.close(true));
     }
     void whatIsNotKnownAboutAJoinIsNotCalledFine() {
         Bench bench;OK(bench.changed("import datahorizon.view_joins as joins\njoins.CHECK_SECONDS=0\n"));OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Joined");WOK(wizard.settled());
@@ -428,6 +433,59 @@ private slots:
         OK(bench.elsewhere({{"action","source_save"},{"source",bench.id("sources","Orders")},{"name","Sales"}}));wizard.step(2);wizard.at<QCheckBox>("wizardDistinct")->click();WOK(wizard.settled());wizard.step(3);QCOMPARE(wizard.at<QLineEdit>("valueText")->text(),QString("North"));
         // Saving after yet another edit works in one go.
         OK(bench.elsewhere(cellsEdit({{"9"}},20,20)));QTRY_VERIFY_WITH_TIMEOUT(wizard.window->current(),Wait);WOK(wizard.save("Northern"));QVERIFY(bench.sql("Northern").contains("Region = 'North'"));
+    }
+    void theEditsOfOthersAppearByThemselves() {
+        Bench bench;OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Lines");WOK(wizard.settled());wizard.step(3);WOK(wizard.press("addCondition"));WOK(wizard.value("conditionValue","Qty"));WOK(Wizard::pick(wizard.at<QComboBox>("conditionTest"),"is at least"));
+        auto *typed=wizard.at<QLineEdit>("valueText");Wizard::type(typed,"1");WOK(wizard.settled());auto *grid=wizard.grid();grid->setCurrentIndex(grid->model()->index(1,2));const QPersistentModelIndex current=grid->currentIndex();
+        int jobs=0,looks=0;connect(bench.client()->findChild<QNetworkAccessManager *>(),&QNetworkAccessManager::finished,this,[&](QNetworkReply *reply){jobs+=reply->url().path().endsWith("/queries/jobs");looks+=reply->url().path().endsWith("/calculation/status");});
+        // As long as nothing changes, the wizard only asks, and reads nothing.
+        QTRY_VERIFY_WITH_TIMEOUT(looks>1,Wait);QCOMPARE(jobs,0);
+        // The rows turn grey, and then they are there. Nothing disappears meanwhile, and nothing moves.
+        bool grey=false;QStringList lost;const auto places=[&]{return QList<QRect>{grid->geometry(),typed->rect().translated(typed->mapTo(wizard.window,QPoint()))};};const auto before=places();
+        QTimer look;connect(&look,&QTimer::timeout,this,[&]{grey=grey || wizard.grey();if(grid->model()->rowCount()!=3 || grid->model()->index(0,0).data().toString()==QChar(0x2026))lost.append("rows");if(QApplication::focusWidget()!=typed)lost.append("focus");if(const auto now=places();now!=before)lost.append(QDebug::toString(now)+wizard.text("wizardStatus")+wizard.text("wizardPreviewStatus"));});look.start(1);
+        OK(bench.elsewhere(cellsEdit({{"9"}},2,3)));QTRY_COMPARE_WITH_TIMEOUT(wizard.rows()[1][2],QString("9"),Wait);WOK(wizard.settled());look.stop();QVERIFY(grey);QCOMPARE(lost.value(0),QString());QVERIFY(!wizard.grey());QCOMPARE(typed->text(),QString("1"));QCOMPARE(typed,QApplication::focusWidget());
+        QVERIFY(current.isValid());QCOMPARE(grid->currentIndex(),QModelIndex(current));QVERIFY(grid->selectionModel()->isSelected(current));QCOMPARE(jobs,1);
+        // Another number of rows leaves the others where they are.
+        OK(bench.elsewhere(cellsEdit({{"0"}},4,3)));QTRY_COMPARE_WITH_TIMEOUT(wizard.rows().size(),3,Wait);WOK(wizard.settled());QVERIFY(current.isValid());QCOMPARE(grid->currentIndex(),QModelIndex(current));
+        // Results that are never the same are no reason to read again.
+        OK(bench.elsewhere(cellsEdit({{"=NOW()"}},3,5)));QTRY_VERIFY_WITH_TIMEOUT(!wizard.window->current(),Wait);WOK(wizard.settled());jobs=looks=0;QTRY_VERIFY_WITH_TIMEOUT(looks>1,Wait);QCOMPARE(jobs,0);
+        // Someone who edits all the time does not make the wizard read all the time, and at the end it has the last value.
+        QElapsedTimer time;time.start();int value=10;while(time.elapsed()<5000)OK(bench.elsewhere(cellsEdit({{QString::number(++value)}},2,3)));QVERIFY(value>15);QVERIFY2(jobs<=4,qPrintable(QString::number(jobs)));
+        QTRY_COMPARE_WITH_TIMEOUT(wizard.rows()[1][2],QString::number(value),Wait);QCOMPARE(typed,QApplication::focusWidget());WOK(wizard.close(true));
+    }
+    void aDraftFromTheSqlEditorIsKept() {
+        Bench bench;OK(bench.start());OK(bench.sqlPage());bench.command("Lines","editViewSqlAction");OK(bench.failure.isEmpty());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");QTRY_VERIFY_WITH_TIMEOUT(sql->toPlainText().contains("Sales"),Wait);
+        const auto stored=bench.sql("Lines");const QString mine="SELECT Code, Qty FROM Sales WHERE Qty > 2 -- mine",other="SELECT Code FROM Sales";const auto view=bench.id("views","Lines");
+        sql->setPlainText(mine);Wizard wizard{bench};bench.window->findChild<QPushButton *>("openInWizard")->click();WOK(wizard.opened());QCOMPARE(wizard.window->sql(),mine);QCOMPARE(wizard.text("wizardStatus"),QString());
+        const QString warning="The saved SQL of Lines changed after an edit elsewhere. What you made is kept. Saving it replaces the stored SQL.";const auto change=[&](const QString &text){return bench.elsewhere({{"action","view_save"},{"view",view},{"sql",text}});};
+        OK(change(other));QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardStatus"),warning,Wait);QCOMPARE(wizard.window->sql(),mine);
+        // It is no longer true when someone puts the old text back, and stays while it is true.
+        OK(change(stored));QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardStatus"),QString(),Wait);QCOMPARE(wizard.window->sql(),mine);OK(change(other));QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardStatus"),warning,Wait);WOK(wizard.settled());
+        wizard.sqlMode(true);wizard.editor()->appendPlainText("LIMIT 1");WOK(wizard.settled());QCOMPARE(wizard.text("wizardStatus"),warning);
+        // The dialog says it too, also when the change comes while it is open.
+        const auto note=[](QWidget *modal){auto *label=modal->findChild<QLabel *>("saveViewNote");return label && label->isVisible()?label->accessibleName():QString();};
+        {Steps steps({[&](QWidget *modal){if(!note(modal).startsWith(warning))return false;[&]{OK(change(stored));}();return true;},[&](QWidget *modal){if(note(modal).startsWith(warning))return false;[&]{OK(change(other));}();return true;},[&](QWidget *modal){if(!note(modal).startsWith(warning))return false;static_cast<QDialog *>(modal)->reject();return true;}});WOK(wizard.press("wizardSave"));QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),2*Wait);}
+        WOK(wizard.press("wizardUndo"));WOK(wizard.settled());QCOMPARE(wizard.window->sql(),mine);QVERIFY(!wizard.find<QPushButton>("wizardUndo")->isEnabled());WOK(wizard.close(true));
+    }
+    void aSavedQueryThatChangedMeanwhileIsNotReplacedSilently() {
+        Bench bench;OK(bench.start());OK(bench.edit({{"action","table_create"},{"name","Goals"},{"columns",QJsonArray{QJsonObject{{"name","Goal"},{"type","integer"}},QJsonObject{{"name","Year"}}}}}));QString query;
+        const auto change=[&](const QString &text){
+            QJsonObject request{{"name","All goals"},{"sql",text},{"parameters",QJsonArray()},{"defaults",QJsonObject()},{"expected_state",bench.info()["state"]}};if(!query.isEmpty())request["query"]=query;const auto reviewed=bench.request("/queries/preview",request);
+            auto definition=reviewed["source_request"].toObject();definition["action"]="query_save";definition["review_digest"]=reviewed["review_digest"];return bench.elsewhere(definition);};
+        OK(change("SELECT Goal FROM Goals"));bench.trigger("refreshStoredDataAction");OK(bench.sqlPage());query=bench.catalog()["queries"].toArray()[0].toObject()["id"].toString();bench.queries()->loadSavedQuery(query);auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");QTRY_COMPARE_WITH_TIMEOUT(sql->toPlainText(),QString("SELECT Goal FROM Goals"),Wait);
+        Wizard wizard{bench};bench.window->findChild<QPushButton *>("openInWizard")->click();WOK(wizard.opened());
+        // Without changes of the user, the wizard shows the new query.
+        OK(change("SELECT Year, Goal FROM Goals"));QTRY_COMPARE_WITH_TIMEOUT(wizard.window->sql(),QString("SELECT Year, Goal FROM Goals"),Wait);WOK(wizard.settled());QCOMPARE(wizard.text("wizardStatus"),QString());
+        wizard.step(5);WOK(wizard.press("wizardAddSort"));WOK(wizard.settled());const auto mine=wizard.window->sql();
+        OK(change("SELECT Goal FROM Goals WHERE Goal > 5"));const QString warning="The saved query All goals changed after an edit elsewhere. What you made is kept. A view that replaces the query replaces that change too.";QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardStatus"),warning,Wait);QCOMPARE(wizard.window->sql(),mine);
+        // A dialog that knows an older query cannot replace it. It says so, or asks its owner to read the query again.
+        ViewDraft old;old.name="Old";old.sql=mine;old.query=query;old.queryName="All goals";old.queryDigest=QString(64,'0');SaveViewDialog dialog(bench.client(),bench.base(),bench.info()["state"].toString(),old);dialog.findChild<QCheckBox *>("convertSavedQuery")->setChecked(true);
+        auto *said=dialog.findChild<QLabel *>("saveViewResult");QTRY_VERIFY_WITH_TIMEOUT(said->accessibleName().contains("The saved query All goals has changed"),Wait);QVERIFY(!dialog.findChild<QPushButton *>("confirmSaveView")->isEnabled());
+        QSignalSpy stale(&dialog,&SaveViewDialog::stale);dialog.rebind(bench.base(),bench.info()["state"].toString(),old);QTRY_COMPARE_WITH_TIMEOUT(stale.count(),1,Wait);QCOMPARE(dialog.operation()["definition_digest"].toString(),old.queryDigest);
+        // The user has seen the change, so the view can replace the query. It gets the text of the user.
+        WOK(wizard.settled());{Steps steps({[&](QWidget *modal){auto *note=modal->findChild<QLabel *>("saveViewNote");auto *convert=modal->findChild<QCheckBox *>("convertSavedQuery");if(!convert || !note->accessibleName().startsWith(warning))return false;modal->findChild<QLineEdit *>("viewName")->setText("Kept");convert->setChecked(true);[&]{OK(change("SELECT Goal FROM Goals WHERE Goal > 7"));}();return true;},
+            [&](QWidget *modal){auto *confirm=modal->findChild<QPushButton *>("confirmSaveView");if(!confirm->isEnabled() || bench.window->model()->state()!=bench.info()["state"].toString())return false;confirm->click();return true;}});WOK(wizard.press("wizardSave"));QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),2*Wait);}
+        QTRY_VERIFY_WITH_TIMEOUT(bench.window->findChildren<ViewWizard *>().isEmpty(),Wait);OK(bench.settle());QVERIFY(bench.catalog()["queries"].toArray().isEmpty());QCOMPARE(bench.sql("Kept"),mine);
     }
     void aViewThatChangedOrWentAwayMeanwhileIsNotOverwrittenSilently() {
         Bench bench;OK(bench.start());const auto view=bench.id("views","Lines");Wizard wizard{bench};open(bench,wizard,"Lines");WOK(wizard.settled());

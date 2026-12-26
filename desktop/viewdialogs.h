@@ -149,6 +149,7 @@ private:
 struct ViewDraft {
     QString view,name,sql;
     QString query,queryName;   ///< The saved query that this SQL came from. The view can replace it.
+    QString queryDigest;       ///< The definition of that query as the user saw it. The service refuses to replace a newer one.
     bool rename=false;
     QString note;              ///< What else the save does, such as clearing Undo.
     QString source;            ///< For a new view in the wizard: the table, source or view that it starts with.
@@ -162,8 +163,10 @@ class SaveViewDialog : public QDialog {
     Q_OBJECT
 public:
     SaveViewDialog(RestClient *client,const QString &base,const QString &state,const ViewDraft &draft,QWidget *parent=nullptr);
-    /// Goes on with the workbook as it is now, after an edit elsewhere or a restart of the service.
-    void rebind(const QString &base,const QString &state);
+    /// The workbook has changed. The view cannot be saved until rebind() follows.
+    void wait();
+    /// Goes on with the workbook as it is now, after an edit elsewhere or a restart of the service. The name that was typed stays.
+    void rebind(const QString &base,const QString &state,const ViewDraft &draft);
     QJsonObject operation() const;
     /// Where the SQL has a problem, in characters, if the user asked to see it there. Otherwise -1.
     int problemPosition() const{return m_goTo;}
@@ -174,16 +177,17 @@ signals:
     void stale();
 private:
     void check();
+    void describe();
     QJsonObject definition() const;
     RestClient *m_client;
     QString m_base,m_state,m_replacement;
     ViewDraft m_draft;
     quint64 m_serial=0;
     int m_position=-1,m_goTo=-1;
-    bool m_useReplacement=false;
+    bool m_useReplacement=false,m_pressing=false;  ///< The second one: the keyboard was on Save when the dialog had to wait.
     QLineEdit *m_name;
     QCheckBox *m_convert;
-    QLabel *m_result;
+    QLabel *m_result,*m_note;
     QPlainTextEdit *m_sql;
     QLabel *m_sqlLabel;
     QPushButton *m_save,*m_show,*m_use;

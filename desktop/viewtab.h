@@ -33,6 +33,10 @@ public:
     /// Shows the result of the read @p path (`.../queries/jobs/{job}`), or nothing with an empty path. @p sort is the order it was
     /// read in. The result of a query belongs to one @p state of the workbook, that of a view does not.
     void setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort={},const QString &state={});
+    /// Shows another result, and the present rows until the first new ones are there. With the same columns, the selection and the place
+    /// stay. @p done gets the code and the message of an error, or two empty texts.
+    void replace(const QString &path,const QJsonArray &columns,int rows,const QString &state,std::function<void(const QString &code,const QString &message)> done);
+    bool replacing() const{return !m_next.isEmpty();}
     /// Shows the rows in grey, because they belong to something else than what the user looks at.
     void setFaded(bool faded);
     /// Loads the rows from @p first to @p last, and forgets blocks far from them when there are too many.
@@ -50,9 +54,11 @@ signals:
     void failed(const QString &code,const QString &message);
 private:
     void load(int block);
+    void fetch(const QString &path,const QJsonArray &columns,int first,int limit,const QString &state,std::function<bool()> wanted,std::function<void(const QJsonObject &,const QString &)> done);
+    static int blockSize(const QJsonArray &columns){return qBound(1,4096/qMax(1,int(columns.size())),128);}
     static constexpr int MaxBlocks=48;
     RestClient *m_client;
-    QString m_path,m_state;
+    QString m_path,m_state,m_next;
     QJsonArray m_columns,m_sort;
     int m_rows=0,m_block=1;
     bool m_faded=false;

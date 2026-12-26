@@ -1719,7 +1719,7 @@ void MainWindow::buildUi() {
     connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy || m_client->url().isEmpty());});
     connect(m_relational->queries(),&QueryWorkbench::viewOpenRequested,this,&MainWindow::openView);
     connect(m_relational->queries(),&QueryWorkbench::wizardRequested,this,[this](const QJsonObject &wanted){
-        ViewDraft draft;draft.view=wanted["view"].toString();draft.name=wanted["name"].toString();draft.sql=wanted["sql"].toString();draft.query=wanted["query"].toString();draft.queryName=wanted["query_name"].toString();openWizard(draft,true);});
+        ViewDraft draft;draft.view=wanted["view"].toString();draft.name=wanted["name"].toString();draft.sql=wanted["sql"].toString();draft.query=wanted["query"].toString();draft.queryName=wanted["query_name"].toString();draft.queryDigest=wanted["query_digest"].toString();openWizard(draft,true);});
     connect(m_relational->queries(),&QueryWorkbench::sourceRangeRequested,this,[this](const QString &id){chooseSourceRange(id);});
     connect(m_relational,&RelationalWorkbench::sheetsRequested,this,[this]{showRelational(false);});
     m_workspace=new PythonWorkspace(m_client,this);

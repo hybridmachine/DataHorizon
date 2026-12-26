@@ -163,7 +163,7 @@ void QueryWorkbench::saveView(bool copy) {
     ViewDraft draft;draft.sql=m_sql->toPlainText();
     if(!copy){draft.view=m_view.value("id").toString();draft.name=m_view.value("name").toString();}
     else {
-        if(!m_saved.isEmpty() && draft.sql==m_saved.value("sql").toString()){draft.query=m_saved.value("id").toString();draft.queryName=m_saved.value("name").toString();}
+        if(!m_saved.isEmpty() && draft.sql==m_saved.value("sql").toString()){draft.query=m_saved.value("id").toString();draft.queryName=m_saved.value("name").toString();draft.queryDigest=m_savedDigest;}
         draft.name=ViewText::freeName(draft.queryName,m_catalog);
     }
     QStringList notes;if(canRepair(object(draft.view)))notes.append(tr("This view needs attention. Check that the names in its SQL mean the right columns. Then save it to use it again."));
@@ -176,7 +176,7 @@ void QueryWorkbench::openInWizard() {
     QJsonObject draft{{"sql",m_sql->toPlainText()}};
     // Text that nobody changed goes as it is stored. The editor can change line ends.
     if(!m_view.isEmpty()){draft["view"]=m_view.value("id");draft["name"]=m_view.value("name");if(!hasUnsavedDefinition())draft["sql"]=m_view.value("sql");}
-    else if(!m_saved.isEmpty() && !hasUnsavedDefinition()){draft["query"]=m_saved.value("id");draft["query_name"]=m_saved.value("name");draft["sql"]=m_saved.value("sql");}
+    else if(!m_saved.isEmpty() && !hasUnsavedDefinition()){draft["query"]=m_saved.value("id");draft["query_name"]=m_saved.value("name");draft["query_digest"]=m_savedDigest;draft["sql"]=m_saved.value("sql");}
     emit wizardRequested(draft);
 }
 void QueryWorkbench::showSaved(const QString &view){discardDefinition();m_loadId=view;}

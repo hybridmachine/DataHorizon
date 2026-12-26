@@ -46,6 +46,10 @@ int conditions(const QJsonObject &condition) {
     return condition.contains("not")?conditions(condition.value("not").toObject()):condition.isEmpty()?0:1;
 }
 bool hasTotal(const QJsonObject &draft){const auto columns=draft.value("columns").toArray();return std::any_of(columns.begin(),columns.end(),WizardSteps::isTotal);}
+/// What the columns show. Their names say nothing about a join.
+QJsonArray values(const QJsonValue &columns){QJsonArray found;for(const auto &column:columns.toArray())found.append(column.toObject().value("value"));return found;}
+constexpr int Pause=250;        ///< After the last change of the user, before the wizard reads rows.
+constexpr int Watch=2000;       ///< How often the wizard asks whether someone else changed the workbook, and how often it reads it again.
 }
 
 // ---- Background queries -------------------------------------------------------------------------
@@ -56,7 +60,7 @@ WizardJob::WizardJob(RestClient *client,QObject *parent):QObject(parent),m_clien
 }
 void WizardJob::start(const QString &jobs,QJsonObject request,std::function<void(const QJsonObject &)> done) {
     // The service ends the earlier query of this kind by itself.
-    ++m_serial;m_jobs=jobs;m_request=std::move(request);m_done=std::move(done);m_running=true;begin(0);
+    ++m_serial;m_jobs=jobs;m_request=std::move(request);m_done=std::move(done);m_running=true;m_since.start();begin(0);
 }
 void WizardJob::begin(int attempt) {
     const auto serial=m_serial;const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);m_path=m_jobs+'/'+id;m_request["job_id"]=id;
@@ -76,7 +80,7 @@ void WizardJob::poll() {
         finish(status);
     },false);
 }
-void WizardJob::finish(const QJsonObject &status){++m_serial;m_running=false;if(auto done=std::exchange(m_done,{}))done(status);}
+void WizardJob::finish(const QJsonObject &status){++m_serial;m_running=false;m_took=m_since.restart();if(auto done=std::exchange(m_done,{}))done(status);}
 void WizardJob::stop() {
     if(!m_running)return;
     ++m_serial;m_running=false;m_done={};if(m_client && !m_client->url().isEmpty())m_client->request(m_path+"/cancel",{},[](QJsonObject,QString){});
@@ -90,11 +94,13 @@ ViewWizard::ViewWizard(RestClient *client,const ViewDraft &draft,QWidget *parent
     build();
     m_ask=new QTimer(this);m_ask->setSingleShot(true);connect(m_ask,&QTimer::timeout,this,&ViewWizard::send);
     // The first look at the rows copies the workbook, and a newer one stops that. So it waits for a short pause.
-    m_look=new QTimer(this);m_look->setSingleShot(true);m_look->setInterval(250);connect(m_look,&QTimer::timeout,this,&ViewWizard::look);
+    m_look=new QTimer(this);m_look->setSingleShot(true);connect(m_look,&QTimer::timeout,this,&ViewWizard::look);
     m_slow=new QTimer(this);m_slow->setSingleShot(true);m_slow->setInterval(1500);connect(m_slow,&QTimer::timeout,this,&ViewWizard::updatePreview);
+    m_idea=new QTimer(this);m_idea->setSingleShot(true);connect(m_idea,&QTimer::timeout,this,&ViewWizard::suggest);
+    m_watch=new QTimer(this);m_watch->start(Watch);connect(m_watch,&QTimer::timeout,this,&ViewWizard::watch);
     connect(client,&RestClient::configured,this,[this]{
         // bind() goes on when the workbook is open again. Until then everything stays as it is.
-        m_lost=true;m_stale=false;m_checked.clear();m_ideas.clear();m_shownState.clear();updateState();});
+        m_lost=true;m_stale=m_reading=m_watching=false;m_checked.clear();m_ideas.clear();m_shownState.clear();updateState();});
     updateState();
 }
 
@@ -142,7 +148,7 @@ void ViewWizard::build() {
     connect(m_again,&QPushButton::clicked,this,again);
     connect(m_rows,&ViewRows::failed,this,[this](const QString &code,const QString &message){
         if(!current())return;  // The service has dropped the rows of an earlier query.
-        m_shownState.clear();if(code=="STALE_STATE" || code=="STALE_RESULT")stale();else if(code=="JOB_NOT_FOUND" || code=="QUERY_NOT_READY")m_look->start();else m_previewError=message;
+        m_shownState.clear();if(code=="STALE_STATE" || code=="STALE_RESULT")stale();else if(code=="JOB_NOT_FOUND" || code=="QUERY_NOT_READY")m_look->start(Pause);else m_previewError=message;
         updateState();});
 
     m_sqlPane=new QWidget;auto *sql=new QVBoxLayout(m_sqlPane);sql->setContentsMargins(0,0,0,0);sql->setSpacing(4);m_sqlHint=plainLabel("wizardSqlHint");sql->addWidget(m_sqlHint);
@@ -179,7 +185,7 @@ bool ViewWizard::focusNextPrevChild(bool next) {
 
 WizardPage *ViewWizard::page() const{return m_pages[m_step];}
 bool ViewWizard::typing() const{auto *focus=QApplication::focusWidget();return qobject_cast<QLineEdit *>(focus) && page()->isAncestorOf(focus);}
-QString ViewWizard::joinKey() const{return key({m_draft.value("data"),m_draft.value("joins"),m_draft.value("columns"),m_draft.value("summarize")});}
+QString ViewWizard::joinKey() const{return key({m_draft.value("data"),m_draft.value("joins"),values(m_draft.value("columns")),m_draft.value("summarize")});}
 bool ViewWizard::writable() const{return !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();}
 QString ViewWizard::title() const {
     return m_view.view.isEmpty()?tr("New view"):writable()?tr("Edit view %1").arg(m_view.name):tr("View %1").arg(m_view.name);
@@ -192,63 +198,89 @@ void ViewWizard::bind(const QJsonObject &info) {
     // The window can only show another workbook if a program opens it. What the user made belongs to the first one.
     if(!first && info.value("workbook_id")!=m_info.value("workbook_id")){m_foreign=true;updateState();return;}
     const bool changed=first || m_foreign || m_lost || m_stale || info.value("id")!=m_info.value("id") || info.value("state")!=m_info.value("state");
-    m_foreign=m_lost=m_stale=false;m_info=info;
-    if(changed && m_saveDialog)m_saveDialog->rebind(base(),m_info.value("state").toString());
-    if(changed && !m_view.view.isEmpty())load();
-    else if(first && !m_view.sql.isEmpty()){setSql(m_view.sql);m_hand=true;ask();}
-    else if(first)startWith(m_view.source.isEmpty()?QJsonObject():QJsonObject{{"data",QJsonArray{QJsonObject{{"relation",m_view.source},{"alias",m_view.source}}}}});
-    else if(changed)ask();
+    m_foreign=m_lost=m_stale=m_unread=false;m_info=info;
+    const bool reads=!m_view.view.isEmpty() || !m_view.query.isEmpty();
+    // What the dialog replaces can have changed too. The user has to see that before saving.
+    if(changed && m_saveDialog){if(reads)m_saveDialog->wait();else m_saveDialog->rebind(base(),m_info.value("state").toString(),draft(m_saveBuild));}
+    if(first && m_view.view.isEmpty() && !m_view.sql.isEmpty()){setSql(m_view.sql);m_hand=true;ask();}
+    else if(first && !reads)startWith(m_view.source.isEmpty()?QJsonObject():QJsonObject{{"data",QJsonArray{QJsonObject{{"relation",m_view.source},{"alias",m_view.source}}}}});
+    if(changed && reads)load();
+    else if(changed && !first)ask(0,true);
     updateState();
 }
 
 void ViewWizard::setCatalog(const QJsonObject &catalog) {
     if(m_foreign)return;
-    m_catalog=catalog;m_data.setCatalog(catalog,m_view.view);m_data.setData(data());
+    // Most edits change nothing here. Then every list, and whoever chooses from it, stays as it is.
+    const auto before=m_data.entries();const bool first=m_catalog.isEmpty();m_catalog=catalog;m_data.setCatalog(catalog,m_view.view);if(!first && m_data.entries()==before)return;
+    m_data.setData(data());
     m_names->clear();const auto quoted=[](QString name){return '"'+name.replace('"',"\"\"")+'"';};
     for(const auto &entry:m_data.entries()) {
         auto *item=new QTreeWidgetItem(m_names,{entry.name});item->setData(0,Qt::UserRole,quoted(entry.name));
         for(const auto &column:entry.columns){auto *child=new QTreeWidgetItem(item,{column});child->setData(0,Qt::UserRole,quoted(column));}
     }
-    page()->present(m_draft,!typing());
+    page()->present(m_draft,first);
     updateRail();
 }
 
-// The view as the workbook has it: at first, and again after every change of the workbook.
+// The view or saved query as the workbook has it: at first, and again after every change of the workbook.
 void ViewWizard::load() {
-    const bool first=m_stored.isNull();m_loading=first;
-    m_client->requestFor(this,base()+"/views/read",{{"view",m_view.view},{"expected_state",m_info.value("state")}},[this,first,state=m_info.value("state")](QJsonObject result,QString error){
+    const bool first=m_stored.isNull(),query=m_view.view.isEmpty();m_loading=first && !query;m_reading=!first;
+    const auto go=[this](bool again){ask(0,again);if(m_saveDialog)m_saveDialog->rebind(base(),m_info.value("state").toString(),draft(m_saveBuild));};
+    m_client->requestFor(this,base()+(query?"/queries/read":"/views/read"),{{query?"query":"view",query?m_view.query:m_view.view},{"expected_state",m_info.value("state")}},[this,first,query,go,state=m_info.value("state")](QJsonObject result,QString error){
         if(state!=m_info.value("state"))return;
-        if(result.value("code")=="STALE_STATE"){stale();return;}
-        if(!error.isEmpty() && result.value("code")!="VIEW_NOT_FOUND"){m_message=tr("The view could not be read: %1").arg(sentence(error));m_loading=false;if(!first)ask();updateState();return;}
-        m_loading=false;
-        if(!error.isEmpty()) {
-            m_message=tr("The view %1 was deleted. Its steps are still here. Saving them makes a new view.").arg(m_view.name);m_view.view.clear();m_data.setCatalog(m_catalog,{});
-        }else {
-            const auto view=result.value("view").toObject();const auto sql=view.value("sql").toString();const bool same=sql==m_stored;m_view.name=view.value("name").toString();
-            if(first) {
-                if(m_view.sql.isEmpty())m_view.sql=sql;
-                setSql(m_view.sql);m_hand=true;
-                // Another program can have moved its columns. Then only a person can say that the names are right.
-                if(const auto why=view.value("attention").toString();!why.isEmpty())m_message=tr("%1 Check the view, and save it to use it again.").arg(sentence(why));
-            }
-            else if(!same && m_history.isEmpty()){setSql(sql);m_hand=true;}
-            else if(!same)m_message=tr("The saved SQL of %1 changed after an edit elsewhere. What you made is kept. Saving it replaces the stored SQL.").arg(m_view.name);
-            m_stored=sql;
+        m_reading=false;if(result.value("code")=="STALE_STATE"){stale();return;}
+        const auto code=result.value("code").toString();const bool gone=code=="VIEW_NOT_FOUND" || code=="QUERY_NOT_FOUND";m_loading=false;
+        if(!error.isEmpty() && !gone){m_message=(query?tr("The saved query could not be read: %1"):tr("The view could not be read: %1")).arg(sentence(error));if(!first)go(true);updateState();return;}
+        if(gone) {
+            m_message=(query?tr("The saved query %1 was deleted. What you made is still here. Saving it makes a view.").arg(m_view.queryName):tr("The view %1 was deleted. Its steps are still here. Saving them makes a new view.").arg(m_view.name));
+            m_view.view.clear();m_view.query.clear();m_stored=m_based=QString();m_data.setCatalog(m_catalog,{});go(!first);return;
         }
-        ask();
+        const auto item=result.value(query?"query":"view").toObject();const auto sql=item.value("sql").toString();
+        if(query){m_view.queryName=item.value("name").toString();m_view.queryDigest=result.value("definition_digest").toString();if(first)m_stored=m_based=m_view.sql;const bool same=sql==m_stored;stored(sql);if(!first || !same)go(!first);return;}
+        m_view.name=item.value("name").toString();
+        if(first) {
+            // Text from the SQL editor belongs to the user, who has not saved it yet.
+            m_stored=m_based=sql;setSql(m_view.sql.isEmpty()?sql:m_view.sql);m_hand=true;
+            // Another program can have moved its columns. Then only a person can say that the names are right.
+            if(const auto why=item.value("attention").toString();!why.isEmpty())m_message=tr("%1 Check the view, and save it to use it again.").arg(sentence(why));
+        }else stored(sql);
+        go(!first);
     });
 }
 
+/// The workbook has this SQL now. Whoever has not changed anything follows it.
+void ViewWizard::stored(const QString &sql) {
+    if(sql!=m_stored && !edited()){setSql(sql);m_hand=true;m_based=sql;}
+    m_stored=sql;
+}
+QString ViewWizard::replaces() const {
+    // Someone can also have put it back, or have saved just what the user made.
+    if(m_stored==m_based || m_stored==m_sql)return {};
+    return m_view.view.isEmpty()?tr("The saved query %1 changed after an edit elsewhere. What you made is kept. A view that replaces the query replaces that change too.").arg(m_view.queryName)
+        :tr("The saved SQL of %1 changed after an edit elsewhere. What you made is kept. Saving it replaces the stored SQL.").arg(m_view.name);
+}
+
 void ViewWizard::startWith(const QJsonObject &draft) {
-    m_history.clear();m_draft=draft;m_steps={};m_hand=false;m_loses.clear();m_problems={};m_warnings.clear();m_message.clear();m_stored=QString();setSql({});m_data.setCatalog(m_catalog,m_view.view);m_data.setData(data());
+    m_history.clear();m_draft=draft;m_steps={};m_hand=false;m_loses.clear();m_problems={};m_warnings.clear();m_message.clear();m_stored=m_based=QString();setSql({});m_data.setCatalog(m_catalog,m_view.view);m_data.setData(data());
     setMode(false);goTo(DataStep);ask();
 }
 
 void ViewWizard::stale() {
     if(m_stale)return;
-    m_stale=true;updateState();QTimer::singleShot(100,this,[this]{if(m_stale)emit refreshRequested();});
+    // Someone who edits all the time must not make the wizard read all the time.
+    m_stale=true;updateState();QTimer::singleShot(m_refreshed.isValid()?qMax<qint64>(100,Watch-m_refreshed.elapsed()):100,this,[this]{if(m_stale){m_refreshed.start();emit refreshRequested();}});
 }
-void ViewWizard::refreshFailed(const QString &error){if(m_saveDialog)m_saveDialog->reject();m_stale=false;m_message=tr("The workbook could not be read: %1").arg(sentence(error));updateState();}
+/// Asks whether the workbook is still the one whose rows are shown. The answer costs the service next to nothing.
+void ViewWizard::watch() {
+    if(!isVisible() || m_saving || m_lost || m_foreign || m_loading || m_watching || m_unread || m_info.isEmpty() || m_preview->running() || m_check->running() || m_suggest->running())return;
+    if(m_stale){if(m_refreshed.isValid() && m_refreshed.elapsed()>=Watch){m_refreshed.start();emit refreshRequested();}return;}  // The window could not do it before.
+    m_watching=true;const auto state=m_info.value("state");
+    m_client->requestFor(this,base()+"/calculation/status",{},[this,state](QJsonObject result,QString error){
+        m_watching=false;if(error.isEmpty() && state==m_info.value("state") && result.value("state")!=state && !m_saving && !m_lost && !m_foreign)stale();
+    },false);
+}
+void ViewWizard::refreshFailed(const QString &error){if(m_saveDialog)m_saveDialog->reject();m_stale=false;m_unread=true;m_message=tr("The workbook could not be read: %1").arg(sentence(error));updateState();}
 
 // ---- The query ----------------------------------------------------------------------------------
 
@@ -300,10 +332,13 @@ void ViewWizard::setSql(const QString &text) {
 }
 
 /// The present query is another one, or another workbook has to answer it.
-void ViewWizard::ask(int delay) {
+void ViewWizard::ask(int delay,bool again) {
     // What was said about a join only holds as long as nothing about it changes.
     if(const auto joined=joinKey();joined!=m_joined){m_joined=joined;m_checked.clear();m_joinWarnings.clear();m_repeats.clear();}
-    ++m_serial;m_error={};m_previewError.clear();m_sent=m_hand?WizardSteps::Sent():WizardSteps::finished(m_draft);m_ask->start(delay);updateState();suggest();
+    // What was said about the same query stays until the answer comes.
+    m_repeated=again && (m_repeated || m_answered==m_serial);++m_serial;if(!again)m_error={};
+    m_previewError.clear();m_sent=m_hand?WizardSteps::Sent():WizardSteps::finished(m_draft);m_ask->start(delay);updateState();
+    if(again)m_idea->start(m_suggest->rest());else{m_idea->stop();suggest();}
 }
 
 void ViewWizard::send() {
@@ -316,18 +351,23 @@ void ViewWizard::send() {
 
 void ViewWizard::answered(const QJsonObject &result,const QString &error) {
     if(result.value("code")=="STALE_STATE"){stale();return;}
-    m_answered=m_serial;const bool opened=m_steps.isEmpty() && m_history.isEmpty() && m_hand;
+    const bool opened=!m_answered && m_hand;m_answered=m_serial;
     if(!error.isEmpty()) {
         m_error=result;m_error["message"]=error;m_warnings.clear();m_saveNext=false;if(m_hand)m_problems={};
         if(opened)setMode(true);
         updateState();return;
     }
-    m_warnings=texts(result.value("warnings").toArray());m_problems=result.value("problems").toArray();m_columns=texts(result.value("columns").toArray());m_countsRows=result.value("counts_rows").toBool();
+    m_error={};m_warnings=texts(result.value("warnings").toArray());m_problems=result.value("problems").toArray();m_columns=texts(result.value("columns").toArray());m_countsRows=result.value("counts_rows").toBool();
     const auto columns=result.value("steps").toObject().value("columns").toArray(),mine=m_draft.value("columns").toArray(),totals=result.value("totals").toArray();
     if(!m_hand){m_steps=result.value("steps").toObject();m_marked=WizardSteps::marked(columns,mine.size()==columns.size()?mine:QJsonArray(),totals);adopt();setSql(result.value("sql").toString());}
-    else if(fits()){m_loses=texts(result.value("loses").toArray());m_steps=m_draft=result.value("steps").toObject();m_draft["columns"]=WizardSteps::marked(columns,columns,totals);m_sent=WizardSteps::finished(m_draft);m_data.setData(data());page()->present(m_draft);}
+    else if(fits()) {
+        m_loses=texts(result.value("loses").toArray());m_steps=result.value("steps").toObject();auto draft=m_steps;draft["columns"]=WizardSteps::marked(columns,columns,totals);
+        // The page is only made again for other steps, because that takes the keyboard from the user.
+        if(draft!=m_draft){m_draft=draft;m_data.setData(data());page()->present(m_draft);}
+        m_sent=WizardSteps::finished(m_draft);
+    }
     else {m_steps=m_draft={};if(opened)setMode(true);}
-    m_look->start();updateState();
+    m_look->start(m_repeated?qMax(m_preview->rest(),m_check->rest()):Pause);updateState();
     if(std::exchange(m_saveNext,false))QTimer::singleShot(0,this,[this]{save(m_saveBuild);});
 }
 
@@ -370,10 +410,18 @@ void ViewWizard::look() {
         if(status.value("status")=="completed") {
             const auto result=status.value("result").toObject();auto columns=result.value("columns").toArray();QStringList before,now;for(int i=0;i<m_rows->columnCount();++i)before.append(m_rows->column(i));
             // A view gives columns with the same name a number. The rows of the plain query do not have it.
-            if(m_columns.size()==columns.size())for(int i=0;i<columns.size();++i){auto column=columns[i].toObject();column["name"]=m_columns[i];columns[i]=column;}
-            m_shownSql=sql;m_shownState=state;m_rowsResult=result;m_rows->setResult(m_preview->path(),columns,result.value("row_count").toInt(),{},state);m_rows->show(0,m_rows->rowCount()-1);
-            for(const auto &column:std::as_const(columns))now.append(column.toObject().value("name").toString());
-            if(before!=now)for(int i=0;i<now.size();++i)m_grid->setColumnWidth(i,qBound(90,m_grid->fontMetrics().horizontalAdvance(now[i])+40,260));
+            for(int i=0;i<columns.size();++i){auto column=columns[i].toObject();if(m_columns.size()==columns.size())column["name"]=m_columns[i];now.append(column.value("name").toString());columns[i]=column;}
+            m_rows->replace(m_preview->path(),columns,result.value("row_count").toInt(),state,[this,sql,state,result,before,now](const QString &code,const QString &message){
+                if(sql!=m_sql || state!=m_info.value("state").toString() || m_answered!=m_serial)return;
+                if(code=="STALE_STATE" || code=="STALE_RESULT")stale();
+                else if(code=="JOB_NOT_FOUND" || code=="QUERY_NOT_READY")m_look->start(Pause);
+                else if(!message.isEmpty())m_previewError=message;
+                else {
+                    m_shownSql=sql;m_shownState=state;m_rowsResult=result;m_rows->show(0,m_rows->rowCount()-1);
+                    if(before!=now)for(int i=0;i<now.size();++i)m_grid->setColumnWidth(i,qBound(90,m_grid->fontMetrics().horizontalAdvance(now[i])+40,260));
+                }
+                updateState();
+            });
         }else if(status.value("status")=="stale" || code=="STALE_STATE")stale();
         else if(code!="SERVICE_CHANGED")m_previewError=status.value("status")=="cancelled"?tr("Reading the rows was cancelled."):sentence(problem.value("message").toString());
         updateState();
@@ -382,17 +430,20 @@ void ViewWizard::look() {
 }
 
 void ViewWizard::check() {
-    if(!fits() || m_steps.value("joins").toArray().isEmpty()){m_checked.clear();m_joinWarnings.clear();m_repeats.clear();return;}
-    const auto wanted=key({m_info.value("state"),m_steps.value("data"),m_steps.value("joins"),m_steps.value("columns"),m_steps.value("summarize")});if(wanted==m_checked)return;
+    if(!fits() || m_steps.value("joins").toArray().isEmpty()){m_checked.clear();m_checkedAbout.clear();m_joinWarnings.clear();m_repeats.clear();return;}
+    const auto about=key({m_steps.value("data"),m_steps.value("joins"),values(m_steps.value("columns")),m_steps.value("summarize")}),wanted=m_info.value("state").toString()+about;if(wanted==m_checked)return;
     m_checked=wanted;const auto fill=[this](const QString &text){m_joinWarnings.clear();for(int i=0;i<m_steps.value("joins").toArray().size();++i)m_joinWarnings.append(QStringList{text});m_repeats=m_countsRows?text:QString();};
-    fill(tr("Checking whether the join repeats rows…"));
-    m_check->start(base()+"/queries/jobs",{{"expected_state",m_info.value("state")},{"join_check",m_steps}},[this,wanted,fill](const QJsonObject &status){
+    // After an edit elsewhere the answer is mostly the same. It only gives way when the new one takes long.
+    const auto checking=[this,wanted,fill]{if(wanted==m_checked && m_check->running()){fill(tr("Checking whether the join repeats rows…"));updateState();}};
+    if(about==m_checkedAbout)QTimer::singleShot(1500,this,checking);else fill(tr("Checking whether the join repeats rows…"));
+    m_checkedAbout.clear();
+    m_check->start(base()+"/queries/jobs",{{"expected_state",m_info.value("state")},{"join_check",m_steps}},[this,wanted,about,fill](const QJsonObject &status){
         if(wanted!=m_checked)return;
         if(status.value("status")!="completed") {
             // Not known is never the same as fine.
             const auto reason=status.value("error").toObject().value("message").toString();fill(tr("It is not known whether this join repeats rows, so totals can be too high.")+(reason.isEmpty()?QString():' '+sentence(reason)));
         }else {
-            m_joinWarnings.clear();QStringList repeats;
+            m_checkedAbout=about;m_joinWarnings.clear();QStringList repeats;
             for(const auto &join:status.value("result").toObject().value("joins").toArray()) {
                 QStringList lines;
                 for(const auto &value:join.toObject().value("warnings").toArray()){const auto kind=value.toObject().value("kind").toString(),text=sentence(value.toObject().value("message").toString());lines.append(text);if(kind.endsWith("repeats") || kind=="unknown")repeats.append(text);}
@@ -409,11 +460,12 @@ void ViewWizard::suggest() {
     int join=0;const auto joins=m_draft.value("joins").toArray();const auto all=data();
     const auto started=[&](int index){for(const auto &pair:joins.at(index).toObject().value("keys").toArray())if(!pair.toObject().value("left").toObject().isEmpty() || !pair.toObject().value("right").toObject().isEmpty())return true;return false;};
     while(join+1<all.size() && started(join))++join;
-    if(join+1>=all.size() || m_hand){m_ideas.clear();m_suggest->stop();m_joinPage->suggest(-1,{},{});return;}
+    if(join+1>=all.size() || m_hand){m_ideas.clear();m_ideasAbout.clear();m_suggest->stop();m_joinPage->suggest(-1,{},{});return;}
     if(m_lost || m_foreign || m_stale || m_info.isEmpty())return;
     QJsonArray part;for(int i=0;i<join+2;++i)part.append(all[i]);
-    const auto wanted=key({m_info.value("state"),part});if(wanted==m_ideas)return;
-    m_ideas=wanted;m_joinPage->suggest(join,{},tr("Looking for columns that belong together…"));
+    const auto about=key({part}),wanted=m_info.value("state").toString()+about;if(wanted==m_ideas)return;
+    m_ideas=wanted;if(about!=m_ideasAbout)m_joinPage->suggest(join,{},tr("Looking for columns that belong together…"));
+    m_ideasAbout=about;
     m_suggest->start(base()+"/queries/jobs",{{"expected_state",m_info.value("state")},{"join_suggestions",QJsonObject{{"data",part}}}},[this,wanted,join](const QJsonObject &status){
         if(wanted!=m_ideas)return;
         const auto ideas=status.value("result").toObject().value("suggestions").toArray();const bool done=status.value("status")=="completed";
@@ -478,19 +530,21 @@ void ViewWizard::updateRail() {
 }
 
 void ViewWizard::updatePreview() {
-    const bool now=current(),old=!now && m_rows->columnCount()>0,complete=m_hand?!m_sql.trimmed().isEmpty():!m_sent.steps.isEmpty(),waiting=complete && m_error.isEmpty() && (m_answered!=m_serial || m_look->isActive() || m_preview->running());QStringList text;
+    const bool now=current(),old=!now && m_rows->columnCount()>0,complete=m_hand?!m_sql.trimmed().isEmpty():!m_sent.steps.isEmpty(),waiting=complete && m_error.isEmpty() && (m_answered!=m_serial || m_look->isActive() || m_preview->running() || m_rows->replacing());QStringList text;
     if(now) {
         const int count=m_rows->rowCount();text.append(m_rowsResult.value("more").toBool()?tr("Preview: the first %1 rows. There are more.").arg(count):count==1?tr("Preview: 1 row."):tr("Preview: %1 rows.").arg(count));
         QStringList skipped;for(const auto &value:m_rowsResult.value("source_errors").toArray())if(value.toObject().value("count").toInt()>0)skipped.append(QStringLiteral("%1: %L2").arg(value.toObject().value("name").toString()).arg(value.toObject().value("count").toInt()));
         if(!skipped.isEmpty())text.append(tr("Cells with errors read as empty: %1.").arg(skipped.join(QStringLiteral(", "))));
         if(!m_sent.missing.isEmpty())text.append(tr("Parts that are not finished are left out."));
     }else {
-        if(m_lost || m_foreign || m_stale)text.append(tr("The rows are read when the workbook is there again."));
+        // One short sentence for all of it, because it comes and goes without the user doing anything.
+        if(m_stale || m_reading || (m_repeated && waiting && old))text.append(tr("The workbook changed. The grey rows are read again…"));
+        else if(m_lost || m_foreign)text.append(tr("The rows are read when the workbook is there again."));
         else if(!m_previewError.isEmpty())text.append(tr("The rows could not be read: %1").arg(m_previewError));
         else if(!m_error.isEmpty())text.append(tr("The rows follow when the problem is solved."));
         else if(!waiting)text.append(data().isEmpty() && m_sql.isEmpty()?m_sqlMode?tr("Write a SELECT to see its rows here."):tr("Choose data to see its rows here."):tr("The rows follow when this query is complete."));
         else text.append(m_slow->isActive() || !m_preview->running()?tr("Reading the first rows…"):tr("Reading the first rows… The first look at a large workbook can take some seconds."));
-        if(old)text.append(tr("The grey rows below are from before the last change."));
+        if(old && !m_stale && !m_reading && !(m_repeated && waiting))text.append(tr("The grey rows below are from before the last change."));
     }
     setText(m_previewStatus,text.join(' '));m_rows->setFaded(old);m_grid->setAccessibleDescription(old?tr("These rows are from before the last change."):QString());
     m_again->setVisible(!m_lost && !m_foreign && !m_stale && (!m_previewError.isEmpty() || (!m_error.isEmpty() && !m_error.contains("path") && !m_error.contains("position"))));
@@ -506,7 +560,7 @@ void ViewWizard::updateState() {
         lines.append(writable()?tr("You can change and save it as SQL. Or save it, and build a new view on its result in the wizard."):tr("You can look at its rows."));setText(m_notice,lines.join('\n'));
     }else if(broken)setText(m_notice,tr("This SQL does not work yet: %1").arg(sentence(m_error.value("message").toString())));
     setText(m_sqlHint,m_sqlMode?tr("SQL. The steps in the wizard follow it as far as they can show it."):m_hand && !m_sql.isEmpty() && steps?tr("SQL, as it was written. It stays like this until you change a step."):steps && !m_sql.isEmpty() && (m_answered!=m_serial || !m_error.isEmpty())?tr("SQL of the last complete steps"):!steps?tr("SQL, exactly as it was written"):m_sql.isEmpty()?tr("SQL"):tr("SQL of these steps"));
-    setText(m_warning,m_warnings.isEmpty()?QString():tr("Note: %1").arg([&]{QStringList all;for(const auto &warning:std::as_const(m_warnings))all.append(sentence(warning));return all.join(' ');}()));m_warning->setVisible(!m_warnings.isEmpty() && m_answered==m_serial);
+    setText(m_warning,m_warnings.isEmpty()?QString():tr("Note: %1").arg([&]{QStringList all;for(const auto &warning:std::as_const(m_warnings))all.append(sentence(warning));return all.join(' ');}()));m_warning->setVisible(!m_warnings.isEmpty() && (m_answered==m_serial || m_repeated));
     // Each message stands where its part is. If another step has it, the line below the steps names that step.
     QString elsewhere;const int step=m_step;
     if(!m_hand) {
@@ -517,15 +571,27 @@ void ViewWizard::updateState() {
     }else page()->explain("?",{});
     m_joinPage->warn(m_joinWarnings);m_columnsPage->warn(m_repeats);m_summarizePage->warn(m_repeats);
     const bool stopped=m_lost && m_client->url().isEmpty();m_restart->setVisible(stopped);
-    setText(m_status,m_foreign?tr("Another workbook is open, so this view cannot be saved now. You can copy its SQL."):stopped?tr("The service stopped. What you made is still here. Restart the service to go on."):m_lost && m_message.isEmpty()?tr("The workbook is being opened again. What you made is still here.")
-        :m_saving && m_message.isEmpty()?tr("Saving the view…"):m_stale?tr("The workbook changed. It is being read again…"):!m_message.isEmpty()?m_message:!elsewhere.isEmpty()?elsewhere
-        :m_loading?tr("Reading the view…"):!m_info.isEmpty() && !writable()?tr("This workbook is open read-only. You can look at the steps and the rows, but you cannot save the view."):QString());m_status->setVisible(!m_status->text().isEmpty());
+    const auto status=m_foreign?tr("Another workbook is open, so this view cannot be saved now. You can copy its SQL."):stopped?tr("The service stopped. What you made is still here. Restart the service to go on."):m_lost && m_message.isEmpty()?tr("The workbook is being opened again. What you made is still here.")
+        :m_saving && m_message.isEmpty()?tr("Saving the view…"):!m_message.isEmpty()?m_message:!elsewhere.isEmpty()?elsewhere
+        :m_loading?tr("Reading the view…"):!m_info.isEmpty() && !writable()?tr("This workbook is open read-only. You can look at the steps and the rows, but you cannot save the view."):QString();
+    // This stays, whatever else there is to say.
+    setText(m_status,replaces()+(replaces().isEmpty() || status.isEmpty()?QString():QStringLiteral("\n"))+status);m_status->setVisible(!m_status->text().isEmpty());
     m_undo->setEnabled(!m_history.isEmpty() && !m_saving);m_save->setEnabled(writable() && !m_saving && !m_loading && !m_lost && !m_foreign);m_cancel->setText(writable()?tr("Cancel"):tr("Close"));m_cancel->setEnabled(!m_saving || m_lost || m_unsure);
     updateRail();updatePreview();mark();
 }
 
 // ---- Saving and closing -------------------------------------------------------------------------
 
+ViewDraft ViewWizard::draft(bool build) const {
+    auto draft=m_view;draft.sql=m_sql;QStringList notes{replaces(),ViewText::saveNote(m_info)};
+    if(draft.name.isEmpty()) {
+        // A name that says what the view shows, such as SalesByRegion.
+        auto name=draft.queryName;if(name.isEmpty() && fits()){name=data().at(0).toObject().value("relation").toString();QStringList group;for(const auto &value:m_steps.value("summarize").toObject().value("group").toArray())group.append(value.toObject().value("column").toString());name+=group.isEmpty()?"View":"By"+group.join(QString());}
+        draft.name=ViewText::freeName(name,m_catalog);
+    }
+    if(build)notes.append(tr("This view stays in the workbook. The wizard then starts a new view that reads it."));
+    notes.removeAll(QString());draft.note=notes.join(' ');return draft;
+}
 void ViewWizard::save(bool build) {
     if(m_saving || m_lost || m_foreign || !writable())return;
     const auto refuse=[this](int step,const QString &text){if(step>=0 && !m_sqlMode)goTo(step);m_message=text;updateState();};
@@ -533,15 +599,7 @@ void ViewWizard::save(bool build) {
     if(!m_hand && !m_sent.missing.isEmpty()){const int step=m_sent.missing.firstKey();refuse(step,tr("The step %1 is not finished: %2").arg(stepNames()[step],m_sent.missing.first()));return;}
     if(!m_error.isEmpty()){refuse(m_hand || !m_error.contains("path")?-1:WizardSteps::stepOf(m_error.value("path").toString()),tr("The view cannot be saved yet: %1").arg(sentence(m_error.value("message").toString())));return;}
     if(m_answered!=m_serial){m_saveNext=true;m_saveBuild=build;return;}
-    auto draft=m_view;draft.sql=m_sql;QStringList notes{ViewText::saveNote(m_info)};if(notes[0].isEmpty())notes.clear();
-    if(draft.name.isEmpty()) {
-        // A name that says what the view shows, such as SalesByRegion.
-        auto name=draft.queryName;if(name.isEmpty() && fits()){name=data().at(0).toObject().value("relation").toString();QStringList group;for(const auto &value:m_steps.value("summarize").toObject().value("group").toArray())group.append(value.toObject().value("column").toString());name+=group.isEmpty()?"View":"By"+group.join(QString());}
-        draft.name=ViewText::freeName(name,m_catalog);
-    }
-    if(build)notes.append(tr("This view stays in the workbook. The wizard then starts a new view that reads it."));
-    draft.note=notes.join(' ');
-    SaveViewDialog dialog(m_client,base(),m_info.value("state").toString(),draft,this);m_saveDialog=&dialog;connect(&dialog,&SaveViewDialog::stale,this,&ViewWizard::stale);const bool accepted=dialog.exec()==QDialog::Accepted;
+    m_saveBuild=build;SaveViewDialog dialog(m_client,base(),m_info.value("state").toString(),draft(build),this);m_saveDialog=&dialog;connect(&dialog,&SaveViewDialog::stale,this,&ViewWizard::stale);const bool accepted=dialog.exec()==QDialog::Accepted;
     if(accepted){submit(dialog.operation(),build);return;}
     if(dialog.problemPosition()>=0){setMode(true);showSqlPosition(m_text,dialog.problemPosition());}
     else if(!dialog.replacement().isEmpty()){setMode(true);m_text->setPlainText(dialog.replacement());m_message=tr("The suggested SQL is in the editor. It gives the same rows.");updateState();m_text->setFocus();}
@@ -561,7 +619,7 @@ void ViewWizard::operationReceipt(const QJsonObject &receipt) {
     m_operation.clear();m_saving=m_unsure=false;
     if(receipt.value("outcome")!="committed") {
         m_message=receipt.value("code")=="CANCELLED"?tr("Cancelled. Nothing was saved, and your view is still here."):tr("Nothing was saved: %1 Your view is still here.").arg(sentence(receipt.value("message").toString()));
-        if(receipt.value("code")=="STALE_STATE")stale();
+        if(receipt.value("code")=="STALE_STATE" || receipt.value("code")=="STALE_DEFINITION")stale();
         updateState();return;
     }
     if(!m_building){accept();emit saved(receipt.value("view_id").toString());return;}
@@ -571,7 +629,7 @@ void ViewWizard::operationReceipt(const QJsonObject &receipt) {
 void ViewWizard::reject() {
     // The answer comes in a moment. When nobody knows whether one comes, the way out has to be open.
     if(m_saving && !m_lost && !m_unsure)return;
-    if(!m_history.isEmpty() && isVisible()) {
+    if(edited() && isVisible()) {
         if(findChild<QMessageBox *>("discardWizard"))return;
         QMessageBox box(QMessageBox::Question,tr("Close without saving?"),tr("You have changed this view and not saved it. Close the wizard and lose the changes?"),QMessageBox::NoButton,this);box.setObjectName("discardWizard");box.setOption(QMessageBox::Option::DontUseNativeDialog);
         auto *keep=box.addButton(tr("Go on editing"),QMessageBox::RejectRole);auto *discard=box.addButton(tr("Close without saving"),QMessageBox::DestructiveRole);discard->setObjectName("confirmDiscardWizard");box.setDefaultButton(keep);box.setEscapeButton(keep);box.exec();

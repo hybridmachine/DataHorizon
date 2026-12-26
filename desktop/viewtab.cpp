@@ -57,8 +57,32 @@ ViewRows::ViewRows(RestClient *client,QObject *parent):QAbstractTableModel(paren
 
 void ViewRows::setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort,const QString &state) {
     beginResetModel();
-    m_path=path;m_state=state;m_sort=sort;m_columns=columns;m_rows=path.isEmpty()?0:rows;m_block=qBound(1,4096/qMax(1,int(columns.size())),128);
+    m_next.clear();m_path=path;m_state=state;m_sort=sort;m_columns=columns;m_rows=path.isEmpty()?0:rows;m_block=blockSize(columns);
     m_blocks.clear();m_recent.clear();m_loading.clear();endResetModel();
+}
+
+void ViewRows::replace(const QString &path,const QJsonArray &columns,int rows,const QString &state,std::function<void(const QString &,const QString &)> done) {
+    m_next=path;const int count=qMin(rows,blockSize(columns));
+    const auto swap=[this,path,columns,rows,state](const QJsonArray &first) {
+        const bool same=columns==m_columns && !m_path.isEmpty();const int before=m_rows;
+        if(!same)beginResetModel();else if(rows<before)beginRemoveRows({},rows,before-1);else if(rows>before)beginInsertRows({},before,rows-1);
+        m_next.clear();m_path=path;m_state=state;m_sort={};m_columns=columns;m_rows=rows;m_block=blockSize(columns);m_blocks.clear();m_recent.clear();m_loading.clear();
+        if(rows){m_blocks[0]=first;m_recent.append(0);}
+        if(!same)endResetModel();else if(rows<before)endRemoveRows();else if(rows>before)endInsertRows();
+        if(same && rows)emit dataChanged(index(0,0),index(rows-1,int(columns.size())-1));
+    };
+    if(!rows){swap({});done({}, {});return;}
+    fetch(path,columns,0,count,state,[this,path]{return path==m_next;},[this,swap,count,rows,done](const QJsonObject &result,QString error){
+        if(error.isEmpty() && (result["rows"].toArray().size()!=count || result["row_count"].toInt()!=rows))error=tr("The service sent other rows than expected.");
+        if(!error.isEmpty()){m_next.clear();done(result["code"].toString(),error);return;}
+        swap(result["rows"].toArray());done({}, {});
+    });
+}
+
+void ViewRows::fetch(const QString &path,const QJsonArray &columns,int first,int limit,const QString &state,std::function<bool()> wanted,std::function<void(const QJsonObject &,const QString &)> done) {
+    QJsonArray ids;for(const auto &column:columns)ids.append(column.toObject()["id"]);
+    QJsonObject request{{"offset",first},{"limit",limit},{"columns",ids},{"preview",true}};if(!state.isEmpty())request["expected_state"]=state;
+    m_client->readFor(this,path+"/page",request,wanted,[wanted,done](QJsonObject result,QString error){if(wanted())done(result,error);});
 }
 
 void ViewRows::setFaded(bool faded) {
@@ -77,10 +101,8 @@ void ViewRows::show(int first,int last) {
 void ViewRows::load(int block) {
     if(m_loading.contains(block))return;
     m_loading.insert(block);const auto path=m_path;
-    QJsonArray columns;for(const auto &column:std::as_const(m_columns))columns.append(column.toObject()["id"]);
-    QJsonObject request{{"offset",block*m_block},{"limit",m_block},{"columns",columns},{"preview",true}};if(!m_state.isEmpty())request["expected_state"]=m_state;
-    m_client->readFor(this,path+"/page",request,[this,path]{return path==m_path;},[this,path,block](QJsonObject result,QString error){
-        if(path!=m_path)return;  // The rows of an earlier read
+    // The rows of an earlier read are not wanted.
+    fetch(path,m_columns,block*m_block,m_block,m_state,[this,path]{return path==m_path;},[this,block](const QJsonObject &result,QString error){
         m_loading.remove(block);
         const auto rows=result["rows"].toArray();
         if(error.isEmpty() && (rows.size()!=qMin(m_block,m_rows-block*m_block) || result["row_count"].toInt()!=m_rows))error=tr("The service sent other rows than expected.");

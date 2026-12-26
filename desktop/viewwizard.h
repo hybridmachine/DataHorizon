@@ -29,6 +29,9 @@ public:
     void stop();
     bool running() const{return m_running;}
     QString path() const{return m_path;}
+    /// How many milliseconds to wait before the same question is asked again only because the workbook changed. In a large workbook that
+    /// someone edits all the time, the service would do nothing else.
+    int rest() const{return m_took<0?0:int(qMax<qint64>(0,2*m_took-m_since.elapsed()));}
 private:
     void begin(int attempt);
     void poll();
@@ -39,6 +42,8 @@ private:
     std::function<void(const QJsonObject &)> m_done;
     quint64 m_serial=0;
     bool m_running=false;
+    QElapsedTimer m_since;            ///< Since the start of the present query, or the end of the last one.
+    qint64 m_took=-1;
 };
 
 /**
@@ -86,15 +91,18 @@ private:
     void build();
     void startWith(const QJsonObject &draft);
     void load();
+    void stored(const QString &sql);
     void change(const QJsonObject &draft,bool typing);
     void remember(bool typing);
     void undo();
     void typed();
-    void ask(int delay=0);
+    /// @p again: the query is the same, and only the workbook changed.
+    void ask(int delay=0,bool again=false);
     void send();
     void answered(const QJsonObject &result,const QString &error);
     void adopt();
     void stale();
+    void watch();
     void look();
     void check();
     void suggest();
@@ -106,6 +114,11 @@ private:
     void updateRail();
     void updatePreview();
     bool rewrite();
+    ViewDraft draft(bool build) const;
+    /// Says that saving replaces a change that someone else made since, or nothing.
+    QString replaces() const;
+    /// Whether closing loses something that the user made.
+    bool edited() const{return !m_history.isEmpty() || (!m_based.isNull() && m_sql!=m_based);}
     void save(bool build=false);
     void submit(const QJsonObject &operation,bool build);
     bool writable() const;
@@ -126,7 +139,8 @@ private:
     QJsonObject m_steps;              ///< The steps of the last answer.
     QJsonArray m_marked;              ///< Their columns, with what the pages know about them.
     WizardSteps::Sent m_sent;
-    QString m_sql,m_stored;           ///< The query, and the SQL of the view as the workbook has it.
+    QString m_sql;                    ///< The query.
+    QString m_stored,m_based;         ///< The SQL of the view or saved query as the workbook has it now, and as it was when the user began.
     bool m_hand=false;                ///< A person wrote the SQL, not the steps.
     QStringList m_loses;
     QJsonArray m_problems;            ///< What the steps cannot show of the SQL.
@@ -138,15 +152,20 @@ private:
     QElapsedTimer m_typed;
     quint64 m_serial=0,m_answered=0;  ///< The present query, and the last one that was answered.
     bool m_loading=false,m_lost=false,m_foreign=false,m_stale=false,m_sqlMode=false,m_saveNext=false,m_saveBuild=false;
+    bool m_repeated=false;            ///< The present query was asked again only because the workbook changed.
+    bool m_reading=false;             ///< The view or saved query is being read again.
+    bool m_watching=false;            ///< The service is being asked whether the workbook changed.
+    bool m_unread=false;              ///< The window could not read the workbook. It would say so again every time.
+    QElapsedTimer m_refreshed;        ///< Since the wizard asked to read the workbook again.
     QString m_operation,m_message;
     bool m_saving=false,m_unsure=false,m_building=false;
-    QString m_shownSql,m_shownState,m_previewError,m_checked,m_joined,m_ideas;
+    QString m_shownSql,m_shownState,m_previewError,m_checked,m_joined,m_ideas,m_checkedAbout,m_ideasAbout;
     QJsonObject m_rowsResult;
     QList<QStringList> m_joinWarnings;
     QString m_repeats;
     WizardData m_data;
     WizardJob *m_preview,*m_check,*m_suggest;
-    QTimer *m_ask,*m_look,*m_slow;
+    QTimer *m_ask,*m_look,*m_slow,*m_idea,*m_watch;
     QPointer<SaveViewDialog> m_saveDialog;
 
     QLabel *m_title,*m_notice,*m_warning,*m_previewStatus,*m_sqlHint,*m_status;
