@@ -214,25 +214,49 @@ class EditTests(CopyCase):
         self.source(reference="Sheet1!A1:B201")
         self.idle()
         self.patch(live_sources, "PART", 20)
-        held, real = [], self.book._rects_resolved_locked
-        self.patch(self.book, "_rects_resolved_locked", lambda rects: held.append(rects) or real(rects))
-        used = [self.definition()]
-        entry = dict(state=self.book.state(), cancel=threading.Event(), sql="SELECT sum(Twice) FROM Sales")
-        opened = []
+        held, locks, real = [], [0], live_sources._unstored
+        self.patch(live_sources, "_unstored", lambda book, runs: held.append((locks[0], runs)) or real(book, runs))
 
         @contextmanager
         def looking():
-            opened.append(len(held))
+            locks[0] += 1
             with self.book.lock:
                 yield
-        live_sources.overlay(self.book, used, looking)
-        self.assertEqual((len(held), len(opened)), (20, 21))
-        self.assertTrue(all(len(rects) == 1 for rects in held))
-        held.clear()
-        job = self.finish(self.sql(entry["sql"]))
-        self.assertGreaterEqual(len(held), 40)  # Before the copy and for it. Never more than one part while the workbook is locked.
-        self.assertTrue(all(len(rects) == 1 for rects in held))
+        live_sources.overlay(self.book, [self.definition()], looking)
+        self.assertEqual((len(held), len({lock for lock, _ in held}), {len(runs) for _, runs in held}), (20, 20, {1}))
+        job = self.finish(self.sql("SELECT sum(Twice) FROM Sales"))
         self.assertEqual(self.rows_of(job), [(sum(range(200)) * 2,)])
+
+    def test_formulas_that_could_fill_other_cells_are_asked_for_once(self):
+        """However many parts a source has. Each question can take 0.1 ms, and a sheet can have very many of these formulas."""
+        self.edit([["Code", "Next"], *([str(row), f"=LET(x,A{row + 2},x+1)" if row < 50 else "1"] for row in range(200))])
+        self.source(reference="Sheet1!A1:B201")
+        self.source("Codes", "Sheet1!B1:B201")
+        self.idle()
+        self.patch(live_sources, "PART", 20)
+        self.patch(live_sources, "ARRAYS_PART", 7)
+        asked, real = [], self.book._arrays_resolved_locked
+        self.patch(self.book, "_arrays_resolved_locked", lambda sheet, cells: asked.append(len(cells)) or real(sheet, cells))
+        job = self.finish(self.sql("SELECT sum(Sales.Next) FROM Sales JOIN Codes USING (_row)"))
+        self.assertEqual(self.rows_of(job), [(sum(range(1, 51)) + 150,)])
+        self.assertEqual(sum(asked), 100)  # Before the copy, and for it.
+        self.assertLessEqual(max(asked), 7)
+
+    def test_an_edit_does_not_wait_for_formulas_that_have_to_be_calculated_first(self):
+        self.edit([["Code", "Next"], *([str(row), f"=LET(x,A{row + 2},x+1)"] for row in range(100))])
+        self.source(reference="Sheet1!A1:B101")
+        self.idle()
+        self.patch(live_sources, "ARRAYS_PART", 7)
+        asked, real = [], self.book._prioritize_arrays_locked
+        self.patch(self.book, "_prioritize_arrays_locked", lambda sheet, cells: asked.append(len(cells)) or real(sheet, cells))
+        arrays, left = self.book.arrays_calculated, [40]
+
+        def calculated():
+            left[0] -= 1
+            return left[0] < 0 and arrays()
+        self.patch(self.book, "arrays_calculated", calculated)
+        self.finish(self.sql("SELECT sum(Next) FROM Sales"))
+        self.assertEqual((sum(asked), max(asked)), (100, 7))
 
     def test_a_source_without_formulas_needs_no_search_for_results(self):
         self.wide()
