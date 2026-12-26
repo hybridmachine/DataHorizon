@@ -958,6 +958,7 @@ class Workbook(CellReader):
         self.verified = False
         self.distrusted = False
         self.store_skips = 0
+        self.copied_states = []  # The state that each running copy of query_jobs reads. Such a copy starts again when the file changes.
         self._marks = None      # (revision, store generation, file change counter) while known to match self.version
         self._marks_at = None   # the connection's total_changes when _marks was last taken or found unavailable
         self.relational_issues=[]
@@ -1254,6 +1255,9 @@ class Workbook(CellReader):
                     try: self.db.execute("ROLLBACK")
                     except sqlite3.Error: pass
                 raise
+        if self.copied_states and self.state() in self.copied_states:
+            self.store_skips += 1  # As with any other reader. The results are stored after the copy.
+            return False
         # The marks follow this session's own results-only commit when they were current going in.
         tracked = self._marks is not None and self._marks_at == self.db.total_changes
         self.db.execute("PRAGMA busy_timeout=0")

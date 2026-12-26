@@ -18,10 +18,14 @@ from .query_storage import create
 @contextmanager
 def owned(book,event,deadline):
     while not book.lock.acquire(timeout=.05):
-        require(not event.is_set(),'CANCELLED','Query cancelled');require(time.monotonic()<=deadline,'TIMEOUT','Query ownership deadline exceeded')
+        require(not event.is_set(),'CANCELLED','Query cancelled');require(time.monotonic()<=deadline,'TIMEOUT','The workbook was busy with something else for too long. Try again')
     try:
         require(not event.is_set(),'CANCELLED','Query cancelled');yield
     finally:book.lock.release()
+
+
+class _Moved(Exception):
+    """Something was written to the workbook during a copy."""
 
 
 class _Stop:
@@ -33,6 +37,17 @@ class _Stop:
 # What the view wizard asks for with every step. A new request of one of these kinds ends the earlier one.
 WIZARD=('preview','join_check','join_suggestions')
 PREVIEW_ROWS=100
+# A copy may take a fixed time, and more for a larger workbook: one second for each COPY_RATE bytes. That is about what a slow USB
+# drive writes. A disk that is slower than this gives an error instead of a job that seems to hang.
+COPY_SECONDS=10
+COPY_RATE=10_000_000
+VIEW_TRIES=5     # How often a read of a view starts when the workbook keeps changing before it is copied
+COPY_PAGES=256  # SQLite holds the workbook for one step of this many pages, a few milliseconds. Whoever writes waits that long.
+
+
+def copy_limit(size):
+    """Return how many seconds the copy of a workbook with this many bytes may take."""
+    return COPY_SECONDS+size/COPY_RATE
 
 
 class QueryJobs:
@@ -46,7 +61,7 @@ class QueryJobs:
     come with every step and mostly read the same data."""
     def __init__(self,book):
         self.book=book;self.lock=threading.RLock();self.entries={};self.runs=set();self.generation=0;self.stopping=False
-        self.seconds=60;self.snapshot_seconds=5;self.max_rows=100000;self.max_values=1000000;self.max_bytes=64*1024*1024;self.run_once_bytes=16*1024*1024;self.retention=300;self.max_views=8
+        self.seconds=60;self.busy_seconds=5;self.max_rows=100000;self.max_values=1000000;self.max_bytes=64*1024*1024;self.run_once_bytes=16*1024*1024;self.retention=300;self.max_views=8
         self.wizard_seconds=30;self.copy_seconds=60;self.copy=None;self.copying=threading.Lock()
 
     def _cleanup(self,entry):
@@ -123,7 +138,7 @@ class QueryJobs:
             # Closing the manager cancels this run as it cancels job workers. The wait for the workbook is
             # cancellable and bounded too: a long managed operation must not pin a cancelled or expired run.
             stop=_Stop(self,cancel_event)
-            with owned(self.book,stop,min(bound,time.monotonic()+self.snapshot_seconds)):
+            with owned(self.book,stop,min(bound,time.monotonic()+self.busy_seconds)):
                 self.book.refresh();require(state==self.book.state(),'STALE_STATE','Refresh before running SQL',409)
                 require(not self.book.repair,'REPAIR_SCOPE','Reopen normally before running queries',409)
                 if view:
@@ -182,7 +197,7 @@ class QueryJobs:
         while not self.copying.acquire(timeout=.05):self._checkpoint(entry,math.inf)
         try:
             used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],math.inf,wait=False)
-            with owned(self.book,entry['cancel'],time.monotonic()+self.snapshot_seconds):
+            with owned(self.book,entry['cancel'],time.monotonic()+self.busy_seconds):
                 self.book.refresh();require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409)
                 with self.lock:
                     if ready():self.copy['users']+=1;return self.copy,used
@@ -209,30 +224,83 @@ class QueryJobs:
             timer=threading.Timer(max(left,.1),self._forget,(copy,));timer.daemon=True;timer.start()
 
     def _snapshot(self,entry):
-        """Copy the workbook. Return the copy, the registered tables and the live sources the SQL reads."""
+        """Copy the workbook. Return the copy, the registered tables and the live sources the SQL reads.
+
+        Nobody has to wait for a copy. The workbook is locked for moments only, and SQLite lets go of the file after each step, so
+        others can write in between. What was copied counts only when nobody wrote anything from before the first look at the
+        workbook until after the last step. An edit ends the copy with STALE_STATE at the next step. When the file changed and the
+        state did not, because another service stored results, the copy starts again."""
         from . import live_sources
         used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],entry.get('deadline',math.inf))
-        deadline=min(time.monotonic()+self.snapshot_seconds,entry.get('deadline',math.inf));destination=Path(entry['directory'].name)/'snapshot.sqlite';source=None
+        self.book.verify_file();started=time.monotonic();size=self.book.path.stat().st_size;marks=None
+        deadline=min(started+copy_limit(size),entry.get('deadline',math.inf));destination=Path(entry['directory'].name)/'snapshot.sqlite'
+        def late():
+            took=time.monotonic()-started
+            return EngineError('TIMEOUT',f'Copying the workbook ({size/1e6:,.1f} MB) took too long. DataHorizon stopped after {took:.0f} s. Try again when the computer or the disk is less busy',409,
+                workbook_bytes=size,copy_seconds=round(took,1))
+        def check():
+            require(not entry['cancel'].is_set(),'CANCELLED','Query cancelled; no workbook data changed',409)
+            if time.monotonic()>deadline:raise late()
+        @contextmanager
+        def looking():
+            """Lock the workbook for a moment, in the state that the job asked for."""
+            check()
+            with owned(self.book,entry['cancel'],min(deadline,time.monotonic()+self.busy_seconds)):
+                with self._in_time(self.book.db,min(deadline,time.monotonic()+self.busy_seconds),entry,late) as until:
+                    self.book.refresh(deadline=until);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409)
+                    if marks is not None and self.book.data_marks is not marks:raise _Moved
+                    yield
+        self.book.copied_states.append(entry['state'])
         try:
-            with owned(self.book,entry['cancel'],deadline):
-                with sql_deadline(self.book.db,deadline,cancel_event=entry['cancel']):
-                    self.book.refresh(deadline=deadline);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409);self.book.verify_file()
-                    source=sqlite3.connect(self.book.path.as_uri()+'?mode=ro',uri=True,isolation_level=None,timeout=.1)
-                    source.execute('BEGIN');source.execute('SELECT revision FROM dh_meta').fetchone()
-                    self.book.refresh(deadline=deadline);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed while pinning snapshot',409)
-                    registered=tables(self.book.db);overlay=live_sources.overlay(self.book,used);entry['marks']=self.book.data_marks;self.book.verify_file()
-                    if entry.get('reads'):
-                        # The wait for calculation can have marked sources. The copy has what they hold now.
-                        from .view_reads import read_state
-                        entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
-            with closing(sqlite3.connect(destination)) as target:
-                def progress(*_):self._checkpoint(entry,deadline)
-                source.backup(target,pages=256,progress=progress,sleep=.001);progress();self.book.verify_file()
-                if used:
-                    with sql_deadline(target,deadline,cancel_event=entry['cancel']):live_sources.complete_snapshot(target,overlay)
-            return destination,registered,used
-        finally:
-            if source is not None:source.close()
+            with looking():pass
+            with closing(sqlite3.connect(self.book.path.as_uri()+'?mode=ro',uri=True,isolation_level=None,timeout=0)) as source:
+                def seen():
+                    """Return a number that is another one after every change that anyone else wrote to the file."""
+                    while True:
+                        check()
+                        try:return source.execute('PRAGMA data_version').fetchall()[0][0]
+                        except sqlite3.OperationalError as error:
+                            if getattr(error,'sqlite_errorcode',0)&255 not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):raise
+                        time.sleep(.001)  # Someone is writing at this moment.
+                while True:
+                    try:
+                        version=seen()  # First of all: whatever is read from here on belongs to the file as it is now.
+                        with looking():registered,marks=tables(self.book.db),self.book.data_marks
+                        overlay=live_sources.overlay(self.book,used,looking)
+                        if entry.get('reads'):
+                            # The wait for calculation can have marked sources. The copy has what they hold now.
+                            from .view_reads import read_state
+                            with looking():entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
+                        def progress(status,*_):
+                            check()
+                            if status not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and seen()!=version:raise _Moved
+                        destination.unlink(missing_ok=True)  # What an earlier try left there can be damaged.
+                        with closing(sqlite3.connect(destination)) as target:
+                            # Nobody needs this file after a crash.
+                            target.execute('PRAGMA synchronous=OFF');target.execute('PRAGMA journal_mode=OFF').fetchall()
+                            source.backup(target,pages=COPY_PAGES,progress=progress,sleep=.001)
+                            if seen()!=version:raise _Moved
+                            self.book.verify_file()
+                            if used:
+                                with self._in_time(target,deadline,entry,late):live_sources.complete_snapshot(target,overlay)
+                        entry['marks']=marks;return destination,registered,used
+                    except _Moved:
+                        marks=None
+                        with looking():pass  # Mostly the state is another one now, and this ends the copy.
+        except sqlite3.Error as error:
+            full=getattr(error,'sqlite_errorcode',0)&255==sqlite3.SQLITE_FULL
+            raise EngineError('QUERY_STORAGE_FAILED',f'There is not enough free space for a private copy of the workbook ({size/1e6:,.1f} MB) in {destination.parent.parent}' if full else f'The workbook could not be copied: {str(error)[:512]}',409) from error
+        finally:self.book.copied_states.remove(entry['state'])
+
+    @staticmethod
+    @contextmanager
+    def _in_time(db,deadline,entry,late):
+        """Like sql_deadline, with the error of ``late`` when the time is up."""
+        try:
+            with sql_deadline(db,deadline,cancel_event=entry['cancel']):yield deadline
+        except EngineError as error:
+            if error.body['code']=='TIMEOUT':raise late() from error
+            raise
 
     @contextmanager
     def _executing(self,entry,db,deadline,denied):
@@ -315,11 +383,12 @@ class QueryJobs:
     def _read_view(self,entry):
         """Read a view. When the workbook changes before it is copied, start again from what the view reads now."""
         from .view_reads import prepare
-        for attempt in range(5):
+        for attempt in range(VIEW_TRIES):
             try:return self._execute(entry)
             except EngineError as error:
-                if error.body['code']!='STALE_STATE' or attempt==4:raise
-            deadline=time.monotonic()+self.snapshot_seconds
+                if error.body['code']!='STALE_STATE':raise
+                if attempt==VIEW_TRIES-1:raise EngineError('STALE_STATE',f'The workbook changed {VIEW_TRIES} times while DataHorizon copied it to read the view. Try again when the changes pause',409) from error
+            deadline=time.monotonic()+self.busy_seconds
             with owned(self.book,entry['cancel'],deadline):
                 with sql_deadline(self.book.db,deadline,cancel_event=entry['cancel']):
                     self.book.refresh(deadline=deadline)

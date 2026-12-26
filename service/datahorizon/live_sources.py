@@ -39,6 +39,7 @@ COLUMN_FIELDS = {"id", "name", "col", "included"}
 INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
 CALCULATION_SECONDS = 30
 MAX_OVERLAY = 200_000
+OVERLAY_PART = 50_000  # Cells that are read at once while the workbook is locked, in about 10 ms
 # How many formulas an edit looks at to tell whether they can spill. One that has to be parsed counts as 25. It treats any
 # further ones as if they could, because an operation may take 5 seconds.
 MAX_EFFORT = 50_000
@@ -408,6 +409,12 @@ def _unstored(book, runs):
             yield sheet, row, col
 
 
+def _plain(book, source):
+    """Whether it is known that no formula result and no array can fill cells of a source. See ``_exposed``. The caller holds the lock."""
+    place, holding, reached = book._source_formulas.get(source["id"], (None, True, True))
+    return not holding and reached is False and place == _place(source)
+
+
 def _place(source):
     """Return the cells a source reads, as a value that can be compared: its sheet, rows and set of columns."""
     return source["sheet_id"], source["row1"], source["row2"], frozenset(column["col"] for column in included(source))
@@ -770,7 +777,7 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
     used = [item for item in found if "target" in item]
     if not used or book.worker is None or not wait:
         return found
-    runs, asked = [run for source in used for run in _runs(source)], False
+    asked = False
 
     def calculated():
         nonlocal asked
@@ -780,6 +787,7 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
         try:
             book.refresh(deadline=time.monotonic() + 2)
             require(book.state() == state, "STALE_STATE", "Workbook changed while waiting on calculation", 409)
+            runs = [run for source in used if not _plain(book, source) for run in _runs(source)]
             idle = book.worker.is_idle_for((state, book.version))
             if not idle and not book._spill_candidates_loaded:
                 return False  # Calculation first looks for arrays, without the lock. In a large workbook that takes seconds.
@@ -802,8 +810,12 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
     return found
 
 
-def overlay(book, used):
-    """Collect the results and spilled cells that only this session knows, for the state being copied."""
+def overlay(book, used, looking):
+    """Collect the results and spilled cells that only this session knows, for the state being copied.
+
+    ``looking`` locks the workbook in that state. A large source is read in parts, so that an edit never waits for all of it.
+    """
+    from .calculation_wait import tile_rects
     results, spilled, used = [], {}, [item for item in used if "target" in item]
 
     def complete(done, source):
@@ -811,18 +823,22 @@ def overlay(book, used):
             raise _too_many(source)
         require(done, "CALCULATION_PENDING", f"{source['name']} is still being calculated. Run the query again", 409)
     for source in used:
-        runs = list(_runs(source))
-        complete(book._rects_resolved_locked(runs), source)
-        for run in runs:
-            spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*run).items())
-            for key in _unstored(book, [run]):
-                found, value = book.store.result(key)
-                if not found:
-                    found, value = book.session.result(key)
-                complete(found, source)
-                results.append((key, value))
-                require(len(results) + len(spilled) <= MAX_OVERLAY, "QUERY_LIMIT",
-                        f"Sources use more than {MAX_OVERLAY:,} results that are not stored in the file", 409)
+        with looking():
+            if _plain(book, source):
+                continue
+        for part in tile_rects(_runs(source), OVERLAY_PART):
+            with looking():
+                complete(book._rects_resolved_locked([part]), source)
+                spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*part).items())
+                for key in _unstored(book, [part]):
+                    found, value = book.store.result(key)
+                    if not found:
+                        found, value = book.session.result(key)
+                    complete(found, source)
+                    results.append((key, value))
+                    require(len(results) + len(spilled) <= MAX_OVERLAY, "QUERY_LIMIT",
+                            f"Sources use more than {MAX_OVERLAY:,} results that are not stored in the file", 409)
+            time.sleep(.001)  # Whoever waits for the workbook gets it now.
     return dict(results=results, spilled=spilled, sources=[source["id"] for source in used])
 
 
