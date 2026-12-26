@@ -57,6 +57,27 @@ class SourceQueryTests(SourceCase):
                           "JOIN Targets t ON t.Region=c.Region GROUP BY c.Region ORDER BY 1")
         self.assertEqual(rows, [("East", 120.0, 200.0), ("West", 45.0, 40.0)])
 
+    def test_a_header_that_sql_would_read_as_a_text(self):
+        self.edit([["Code", "True", "FALSE", "Qty"], ["a", "10", "x", "1"], ["b", "20", "y", "2"]])
+        self.source(reference="Sheet1!A1:D3")
+        self.source("Plain", "Sheet1!A1:A3")
+        for sql in ('SELECT "True" FROM Sales', 'SELECT Code FROM Sales WHERE Qty=2 OR "True" > 10', 'SELECT x."Code", "true" AS a FROM (SELECT * FROM Sales) x',
+                    'SELECT max("True") FROM Sales GROUP BY Code', 'SELECT :a, "True" FROM Sales'):
+            with self.subTest(sql=sql), self.assertRaises(EngineError) as caught:
+                self.query(sql, **(dict(parameters=[dict(name="a", type="integer")], values=dict(a=1)) if ":a" in sql else {}))
+            self.assertEqual(caught.exception.body["code"], "INVALID_SQL")
+            self.assertIn("Write True2 for the column, or 'True' for the text".lower(), str(caught.exception).lower())
+        self.assertIn("Write FALSE2 for the column", self.fails("INVALID_SQL", 'SELECT "FALSE" FROM Sales'))
+        mutate(self.book, action="table_create", name="Flags", columns=[{"name": "Code"}, {"name": "True", "type": "number"}])
+        mutate(self.book, action="table_insert", table="Flags", rows=[{"Code": "a", "True": 5}])
+        for sql, rows in (("SELECT True2, FALSE2 FROM Sales", [(10, "x"), (20, "y")]), ("SELECT TRUE, FALSE, 'True' FROM Sales LIMIT 1", [(1, 0, "True")]),
+                          ('SELECT "True" FROM Flags', [(5,)]), ('SELECT "True" FROM Flags JOIN Sales USING (Code)', [(5,)]), ('SELECT Sales.True2, f."True" FROM Sales, Flags f', [(10, 5), (20, 5)]),
+                          ('SELECT True2 AS "True" FROM Sales ORDER BY "True" DESC', [(20,), (10,)]), ('SELECT Code, (SELECT "True" FROM Flags) FROM Sales', [("a", 5), ("b", 5)]),
+                          # Without such a header, SQL stays as it is.
+                          ('SELECT "True" FROM Plain', [("True",), ("True",)])):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.query(sql), rows)
+
     def test_a_query_right_after_an_edit_waits_for_the_new_total(self):
         self.edit(SALES)
         self.source()
