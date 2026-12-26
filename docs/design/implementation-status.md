@@ -12,12 +12,13 @@ Edits that came during a copy waited for it, and failed when it took more than a
 - **The time grows with the file:** 10 seconds, and one more for each 10 MB. Waiting for a busy workbook still ends after 5 seconds, and a chart after its 30.
 - **Edits do not wait for a copy.** SQLite lets go of the file after each small step. An edit, or a write by another program, ends the copy. A view then
   starts again, at most five times. A copy is used only when nothing was written from its first look at the workbook to its last step.
+- **Recalculate during a query.** The query waits for the new results and starts over, instead of failing because they are still being calculated.
 - **It is faster.** A source without formulas needs no search for results. A copy of 311 MB took 1.2 instead of 5.2 seconds on the test laptop.
-- **The reason is shown.** When the time is up, the message has the size of the file and the seconds. The view tab, the SQL editor, the wizard and charts show it.
+- **The reason is shown.** When the copy takes too long, the message has the size of the file and the seconds. A busy workbook and results that could not be collected in time have messages of their own. The view tab, the SQL editor, the wizard and charts show it.
 - **Python SDK.** The 90 seconds of `open_view()`, `preview_rows()` and the like start when the copy is there, unless the caller gives a `timeout`.
 
-**Limits.** Someone who changes a workbook of more than 200 MB every second mostly gets a message instead of the rows of a view. With 100,000 formulas in the source, a copy of 311 MB takes about
-4 seconds. A single edit can take about a second while the disk is busy with a copy. [Measurements](live-views-design.md) are in section 8.
+**Limits.** Someone who changes a workbook of more than 200 MB every second mostly gets a message instead of the rows of a view. A slower or busier computer reaches that point sooner. With 100,000 formulas in the source, a copy of 311 MB takes about
+3 seconds. A single edit can take about a second while the disk is busy with a copy. [Measurements](live-views-design.md) are in section 8.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. New service tests edit and write between the steps of a copy, compare copies with the state that was asked for
 while two writers change every page, cancel each phase, and close the workbook during a copy. The rule for a finished copy was also tried with SQLite 3.31.1.

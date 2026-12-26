@@ -235,7 +235,7 @@ access through table-valued functions or nested queries.
 Reuse the job lifecycle and consistent native-copy machinery for query snapshots
 and disk-backed result spooling, extending validation to v4. The query worker
 must not hold the live workbook connection/lock for its execution duration.
-Snapshot creation keeps its existing five-second budget; report its disk cost
+Snapshot creation has a budget that grows with the file; report its disk cost
 and failure separately from query execution. No full snapshot is taken for an
 ordinary table viewport read. Cancellation/disconnect/close release worker,
 snapshot and spool resources through explicit terminal-state handling.
@@ -476,7 +476,7 @@ an atomic commit.
 | GUI | Retain existing 16-MiB estimated cache and 256-MiB RSS targets; table/query caches count toward the same total |
 | Service memory | Retain the 256-MiB target on declared workloads; report engine/query-worker peaks separately and combined, including job spooling and concurrent work |
 | Query request | 64 KiB SQL; at most 64 declared parameters within the existing 4-MiB request ceiling |
-| Query job | One active execution and four retained query jobs per workbook; five-second source snapshot, 60-second execution, 64-MiB result spool, 100,000 rows, 1,000,000 values and 256 result columns |
+| Query job | One active execution and four retained query jobs per workbook; source snapshot of 10 seconds plus one for each 10 MB (five seconds until December 2026), 60-second execution, 64-MiB result spool, 100,000 rows, 1,000,000 values and 256 result columns |
 | Query page | At most 256 rows, 4,096 values and 4 MiB encoded response; column projection does not change the frozen result |
 | Temporary storage | Account for each full native snapshot, its temporary SQLite files and result spool; do not describe the 64-MiB spool cap as a cap on total job disk use |
 | Responsiveness | Preserve warm p95 viewport/jump <150 ms, edit without worker <100 ms / with worker <500 ms, input stalls <50 ms, confirmed cancellation <3 seconds on recorded workloads |
