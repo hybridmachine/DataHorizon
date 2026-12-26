@@ -169,6 +169,9 @@ public:
     int problemPosition() const{return m_goTo;}
     /// SQL with the same result that SQLite 3.31 runs, if the user chose it.
     QString replacement() const{return m_useReplacement?m_replacement:QString();}
+signals:
+    /// The workbook has changed. An owner that listens reads it again and calls rebind().
+    void stale();
 private:
     void check();
     QJsonObject definition() const;

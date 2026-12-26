@@ -17,9 +17,9 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSplitter>
-#include <QStackedWidget>
 #include <QTableView>
 #include <QTimer>
 #include <QTreeWidget>
@@ -103,7 +103,7 @@ void ViewWizard::build() {
     auto *top=new QHBoxLayout;layout->addLayout(top);m_title=plainLabel("wizardTitle");auto strong=m_title->font();strong.setBold(true);if(strong.pointSizeF()>0)strong.setPointSizeF(strong.pointSizeF()*1.15);m_title->setFont(strong);top->addWidget(m_title,1);
     m_modes=new QButtonGroup(this);
     for(const auto &[id,text,name,tip]:{std::tuple{0,tr("&Wizard"),"wizardMode",tr("Make the view in steps")},std::tuple{1,tr("S&QL"),"sqlMode",tr("Write the SQL of the view")}}) {
-        auto *mode=new QPushButton(text);mode->setObjectName(name);mode->setCheckable(true);mode->setAutoDefault(false);mode->setToolTip(tip);mode->setChecked(!id);m_modes->addButton(mode,id);top->addWidget(mode,0,Qt::AlignTop);
+        auto *mode=new QPushButton(text);mode->setObjectName(name);mode->setCheckable(true);mode->setAutoDefault(false);mode->setToolTip(tip);mode->setChecked(!id);mode->setStyleSheet("QPushButton{padding:4px 14px;}QPushButton:checked{background-color:#2563EB;color:#FFFFFF;border:1px solid #1D4ED8;border-radius:4px;}QPushButton:checked:focus{border-color:#93C5FD;}");m_modes->addButton(mode,id);top->addWidget(mode,0,Qt::AlignTop);
     }
     connect(m_modes,&QButtonGroup::idClicked,this,[this](int id){setMode(id==1);if(id)m_text->setFocus(Qt::OtherFocusReason);else if(m_stepsPane->isVisibleTo(this))m_rail->setFocus(Qt::OtherFocusReason);});
 
@@ -123,10 +123,11 @@ void ViewWizard::build() {
     m_rail=new QListWidget;m_rail->setObjectName("wizardSteps");m_rail->setAccessibleName(tr("Steps"));m_rail->setTextElideMode(Qt::ElideRight);m_rail->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);both->addWidget(m_rail);
     m_rail->setFixedWidth(m_rail->fontMetrics().horizontalAdvance("5  Summarize  !")+56);for(const auto &name:stepNames())m_rail->addItem(name);
     auto *scroll=new QScrollArea;scroll->setObjectName("wizardPage");scroll->setWidgetResizable(true);scroll->setFocusPolicy(Qt::NoFocus);both->addWidget(scroll,1);
-    m_pages=new QStackedWidget;m_pages->addWidget(m_dataPage=new WizardDataPage(&m_data));m_pages->addWidget(m_joinPage=new WizardJoinPage(&m_data));m_pages->addWidget(m_columnsPage=new WizardColumnsPage(&m_data));
-    m_pages->addWidget(new WizardFilterPage(&m_data));m_pages->addWidget(m_summarizePage=new WizardSummarizePage(&m_data));m_pages->addWidget(new WizardSortPage(&m_data));scroll->setWidget(m_pages);
-    // Only the present step decides how high the area is.
-    for(int i=0;i<m_pages->count();++i){auto *page=static_cast<WizardPage *>(m_pages->widget(i));page->setSizePolicy(QSizePolicy::Preferred,i?QSizePolicy::Ignored:QSizePolicy::Preferred);connect(page,&WizardPage::edited,this,&ViewWizard::change);}
+    m_pages={m_dataPage=new WizardDataPage(&m_data),m_joinPage=new WizardJoinPage(&m_data),m_columnsPage=new WizardColumnsPage(&m_data),new WizardFilterPage(&m_data),m_summarizePage=new WizardSummarizePage(&m_data),new WizardSortPage(&m_data)};
+    // Only the present step decides how high the area is. A stack of pages would be as high as the highest one.
+    auto *holder=new QWidget;auto *pages=new QVBoxLayout(holder);pages->setContentsMargins(0,0,0,0);scroll->setWidget(holder);
+    for(auto *page:std::as_const(m_pages)){pages->addWidget(page);page->setVisible(page==m_dataPage);connect(page,&WizardPage::edited,this,&ViewWizard::change);}
+    connect(qApp,&QApplication::focusChanged,this,[this,scroll](QWidget *,QWidget *now){if(now && page()->isAncestorOf(now))QTimer::singleShot(0,now,[scroll,now]{scroll->ensureWidgetVisible(now,0,12);});});
     connect(m_rail,&QListWidget::currentRowChanged,this,[this](int step){if(step>=0)goTo(step,false);});
     connect(m_rail,&QListWidget::itemActivated,this,[this]{page()->start();});
     connect(m_dataPage,&WizardDataPage::added,this,[this](int count){if(count>1)goTo(JoinStep);});
@@ -169,7 +170,7 @@ void ViewWizard::keyPressEvent(QKeyEvent *event) {
     QDialog::keyPressEvent(event);
 }
 
-WizardPage *ViewWizard::page() const{return static_cast<WizardPage *>(m_pages->currentWidget());}
+WizardPage *ViewWizard::page() const{return m_pages[m_step];}
 bool ViewWizard::writable() const{return !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();}
 QString ViewWizard::title() const {
     return m_view.view.isEmpty()?tr("New view"):writable()?tr("Edit view %1").arg(m_view.name):tr("View %1").arg(m_view.name);
@@ -233,7 +234,7 @@ void ViewWizard::stale() {
     if(m_stale)return;
     m_stale=true;updateState();QTimer::singleShot(100,this,[this]{if(m_stale)emit refreshRequested();});
 }
-void ViewWizard::refreshFailed(const QString &error){m_stale=false;m_message=tr("The workbook could not be read: %1").arg(sentence(error));updateState();}
+void ViewWizard::refreshFailed(const QString &error){if(m_saveDialog)m_saveDialog->reject();m_stale=false;m_message=tr("The workbook could not be read: %1").arg(sentence(error));updateState();}
 
 // ---- The query ----------------------------------------------------------------------------------
 
@@ -311,7 +312,7 @@ void ViewWizard::answered(const QJsonObject &result,const QString &error) {
 // Takes over the form that the service gave the steps: names, and calculations that name their table. What is not finished stays,
 // and so does what the user is typing on the page that is shown.
 void ViewWizard::adopt() {
-    const int step=m_pages->currentIndex();auto *edit=qobject_cast<QLineEdit *>(QApplication::focusWidget());const bool typing=edit && page()->isAncestorOf(edit) && edit->objectName()=="valueText";
+    const int step=m_step;auto *edit=qobject_cast<QLineEdit *>(QApplication::focusWidget());const bool typing=edit && page()->isAncestorOf(edit) && edit->objectName()=="valueText";
     const auto known=[this](const char *part){return !m_sent.parts.contains(QLatin1String(part));};
     for(const char *part:{"data","joins","distinct","limit"})if(known(part))m_draft[QLatin1String(part)]=m_steps.value(QLatin1String(part));
     if(known("filters") && step!=FilterStep)m_draft["filters"]=m_steps.value("filters");
@@ -398,10 +399,9 @@ void ViewWizard::suggest() {
 // ---- What is shown ------------------------------------------------------------------------------
 
 void ViewWizard::goTo(int step,bool focus) {
-    const bool other=step!=m_pages->currentIndex();
+    const bool other=step!=m_step;
     if(other) {
-        for(int i=0;i<m_pages->count();++i)m_pages->widget(i)->setSizePolicy(QSizePolicy::Preferred,i==step?QSizePolicy::Preferred:QSizePolicy::Ignored);
-        m_pages->setCurrentIndex(step);if(m_answered==m_serial && !m_hand && m_error.isEmpty())adopt();
+        page()->hide();m_step=step;page()->show();findChild<QScrollArea *>("wizardPage")->verticalScrollBar()->setValue(0);if(m_answered==m_serial && !m_hand && m_error.isEmpty())adopt();
     }
     {const QSignalBlocker block(m_rail);m_rail->setCurrentRow(step);}
     if(other)page()->present(m_draft);
@@ -461,7 +461,8 @@ void ViewWizard::updatePreview() {
     }else {
         if(m_lost || m_foreign || m_stale)text.append(tr("The rows are read when the workbook is there again."));
         else if(!m_previewError.isEmpty())text.append(tr("The rows could not be read: %1").arg(m_previewError));
-        else if(!m_error.isEmpty() || !waiting)text.append(data().isEmpty() && m_sql.isEmpty()?tr("Choose data to see its rows here."):tr("The rows follow when this query is complete."));
+        else if(!m_error.isEmpty())text.append(tr("The rows follow when the problem is solved."));
+        else if(!waiting)text.append(data().isEmpty() && m_sql.isEmpty()?tr("Choose data to see its rows here."):tr("The rows follow when this query is complete."));
         else text.append(m_slow->isActive() || !m_preview->running()?tr("Reading the first rows…"):tr("Reading the first rows… The first look at a large workbook can take some seconds."));
         if(old)text.append(tr("The grey rows below are from before the last change."));
     }
@@ -478,10 +479,10 @@ void ViewWizard::updateState() {
         QStringList lines{tr("The steps cannot show this SQL, so it stays exactly as you see it:")};const auto all=texts(m_problems);for(const auto &problem:all.mid(0,3))lines.append("• "+sentence(problem));if(all.size()>3)lines.append(tr("• and %1 more places").arg(all.size()-3));
         lines.append(writable()?tr("You can change and save it as SQL. Or save it, and build a new view on its result in the wizard."):tr("You can look at its rows."));setText(m_notice,lines.join('\n'));
     }else if(broken)setText(m_notice,tr("This SQL does not work yet: %1").arg(sentence(m_error.value("message").toString())));
-    setText(m_sqlHint,m_sqlMode?tr("SQL. The steps in the wizard follow it as far as they can show it."):m_hand && !m_sql.isEmpty() && steps?tr("SQL, as it was written. It stays like this until you change a step."):steps && !m_sql.isEmpty() && (m_answered!=m_serial || !m_error.isEmpty())?tr("SQL of the last complete steps"):tr("SQL of these steps"));
+    setText(m_sqlHint,m_sqlMode?tr("SQL. The steps in the wizard follow it as far as they can show it."):m_hand && !m_sql.isEmpty() && steps?tr("SQL, as it was written. It stays like this until you change a step."):steps && !m_sql.isEmpty() && (m_answered!=m_serial || !m_error.isEmpty())?tr("SQL of the last complete steps"):!steps?tr("SQL, exactly as it was written"):m_sql.isEmpty()?tr("SQL"):tr("SQL of these steps"));
     setText(m_warning,m_warnings.isEmpty()?QString():tr("Note: %1").arg([&]{QStringList all;for(const auto &warning:std::as_const(m_warnings))all.append(sentence(warning));return all.join(' ');}()));m_warning->setVisible(!m_warnings.isEmpty() && m_answered==m_serial);
     // Each message stands where its part is. If another step has it, the line below the steps names that step.
-    QString elsewhere;const int step=m_pages->currentIndex();
+    QString elsewhere;const int step=m_step;
     if(!m_hand) {
         bool here=false;
         if(!m_error.isEmpty()){here=page()->explain(m_error.contains("path")?m_sent.place(m_error.value("path").toString()):QString("?"),sentence(m_error.value("message").toString()));if(!here)elsewhere=(m_error.contains("path")?stepNames()[WizardSteps::stepOf(m_error.value("path").toString())]+": ":QString())+sentence(m_error.value("message").toString());}
@@ -514,7 +515,7 @@ void ViewWizard::save(bool build) {
     }
     if(build)notes.append(tr("This view stays in the workbook. The wizard then starts a new view that reads it."));
     draft.note=notes.join(' ');
-    SaveViewDialog dialog(m_client,base(),m_info.value("state").toString(),draft,this);m_saveDialog=&dialog;const bool accepted=dialog.exec()==QDialog::Accepted;
+    SaveViewDialog dialog(m_client,base(),m_info.value("state").toString(),draft,this);m_saveDialog=&dialog;connect(&dialog,&SaveViewDialog::stale,this,&ViewWizard::stale);const bool accepted=dialog.exec()==QDialog::Accepted;
     if(accepted){submit(dialog.operation(),build);return;}
     if(dialog.problemPosition()>=0){setMode(true);showSqlPosition(m_text,dialog.problemPosition());}
     else if(!dialog.replacement().isEmpty()){setMode(true);m_text->setPlainText(dialog.replacement());m_message=tr("The suggested SQL is in the editor. It gives the same rows.");updateState();m_text->setFocus();}

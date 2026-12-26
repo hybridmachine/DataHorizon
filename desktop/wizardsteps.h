@@ -9,7 +9,6 @@
 #include <QWidget>
 #include <functional>
 
-class QBoxLayout;
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -57,18 +56,23 @@ QJsonArray constants(const QString &typed);
 QString typed(const QJsonArray &constants);
 }
 
-/// Lays its widgets out side by side, or below each other when there is no room for that.
+/// Lays its widgets out side by side, and goes on in the next line when there is no more room.
 class WizardRow : public QWidget {
 public:
     explicit WizardRow(QWidget *parent=nullptr);
     void add(QWidget *widget,int stretch=0);
+    QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
+    int heightForWidth(int width) const override{return place(width,false);}
 protected:
     void resizeEvent(QResizeEvent *event) override;
     bool event(QEvent *event) override;
 private:
-    void fit();
-    QBoxLayout *m_box;
+    /// Returns the height for a width, and with @p move gives every widget its place.
+    int place(int width,bool move) const;
+    static constexpr int Space=6;
+    struct Item {QWidget *widget;int stretch;};
+    QList<Item> m_items;
 };
 
 /// The tables, sources and views that the pages offer, and the columns of the chosen ones for every list of columns.
@@ -148,7 +152,7 @@ class WizardPage : public QWidget {
 public:
     WizardPage(WizardData *data,const QString &intro,QWidget *parent=nullptr);
     /// Shows the steps. Without @p force, what the user is typing stays as it is.
-    void present(const QJsonObject &draft,bool force=true){m_draft=draft;show(force);}
+    void present(const QJsonObject &draft,bool force=true){m_draft=draft;fill(force);}
     /// Shows a message where @p path leads to. Returns false if this page does not show that part.
     virtual bool explain(const QString &path,const QString &message)=0;
     /// Where the keyboard starts on this page.
@@ -156,7 +160,7 @@ public:
 signals:
     void edited(const QJsonObject &draft,bool typing);
 protected:
-    virtual void show(bool force)=0;
+    virtual void fill(bool force)=0;
     void commit(const QJsonObject &draft,bool typing=false){m_draft=draft;emit edited(draft,typing);}
     WizardData *m_data;
     QVBoxLayout *m_layout;
@@ -174,7 +178,7 @@ signals:
     void rangeRequested();
     void added(int count);
 protected:
-    void show(bool force) override;
+    void fill(bool force) override;
 private:
     void addSelected();
     void removeSelected();
@@ -194,7 +198,7 @@ public:
     /// Shows what is known about the rows that each join repeats, or one line for all while nothing is known.
     void warn(const QList<QStringList> &warnings);
 protected:
-    void show(bool force) override;
+    void fill(bool force) override;
 private:
     void change(int join,const std::function<void(QJsonObject &)> &edit);
     struct Join {QVBoxLayout *ideas;QLabel *warnings,*problem;QWidget *first;};
@@ -213,7 +217,7 @@ public:
     void start() override;
     void warn(const QString &repeats);
 protected:
-    void show(bool force) override;
+    void fill(bool force) override;
 private:
     void select(int index);
     void move(int step);
@@ -237,7 +241,7 @@ public:
     bool explain(const QString &path,const QString &message) override;
     void start() override;
 protected:
-    void show(bool force) override;
+    void fill(bool force) override;
 private:
     WizardConditions *m_conditions;
 };
@@ -250,7 +254,7 @@ public:
     void start() override;
     void warn(const QString &repeats);
 protected:
-    void show(bool force) override;
+    void fill(bool force) override;
 private:
     struct Line {QWidget *row;WizardValue *value;QLineEdit *name;QLabel *problem;};
     Line line(QVBoxLayout *list,bool total,int index);
@@ -274,7 +278,7 @@ public:
     bool explain(const QString &path,const QString &message) override;
     void start() override;
 protected:
-    void show(bool force) override;
+    void fill(bool force) override;
 private:
     struct Line {QWidget *row;QComboBox *by,*direction,*empty;WizardValue *value;QPushButton *up,*down;QLabel *problem;};
     void addLine();

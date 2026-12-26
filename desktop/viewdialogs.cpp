@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMetaMethod>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
@@ -551,6 +552,7 @@ void SaveViewDialog::check() {
     auto request=definition();request["expected_state"]=m_state;
     m_client->requestFor(this,m_base+"/views/preview",request,[this,serial,showSql](QJsonObject result,QString error){
         if(serial!=m_serial)return;
+        if(result["code"]=="STALE_STATE" && isSignalConnected(QMetaMethod::fromSignal(&SaveViewDialog::stale))){emit stale();return;}
         showSql(error.isEmpty());
         if(!error.isEmpty()) {
             m_sql->clear();setText(m_result,tr("This view cannot be saved: %1").arg(sentence(result["message"].toString(error))));

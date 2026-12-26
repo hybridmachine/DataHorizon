@@ -39,11 +39,11 @@ struct Wizard {
     }
     bool grey() const{return grid()->model()->index(0,0).data(Qt::ForegroundRole).isValid();}
     /// The visible text of the labels with this name.
-    QString text(const QString &name) const{QStringList found;for(auto *label:window->findChildren<QLabel *>(name))if(label->isVisibleTo(window))found.append(label->accessibleName());return found.join('\n');}
+    QString text(const QString &name) const{QStringList found;for(auto *label:window->findChildren<QLabel *>(name))if(label->isVisibleTo(window))found.append(label->accessibleName().isEmpty()?label->text():label->accessibleName());return found.join('\n');}
     void step(int index){find<QListWidget>("wizardSteps")->setCurrentRow(index);}
     int step() const{return find<QListWidget>("wizardSteps")->currentRow();}
     QString rail(int index) const{return find<QListWidget>("wizardSteps")->item(index)->data(Qt::AccessibleTextRole).toString();}
-    QWidget *page() const{return static_cast<QStackedWidget *>(find<QScrollArea>("wizardPage")->widget())->currentWidget();}
+    QWidget *page() const{for(auto *page:window->findChildren<WizardPage *>())if(page->isVisibleTo(window))return page;return window;}
     /// The visible widget number @p index with this name on the shown page.
     template<class T> T *at(const QString &name,int index=0) const{QList<T *> found;for(auto *widget:page()->findChildren<T *>(name))if(widget->isVisibleTo(page()))found.append(widget);return found.value(index);}
     bool press(const QString &name,int index=0) {
@@ -200,7 +200,7 @@ private slots:
         wizard.step(1);wizard.at<QRadioButton>("joinKeep_all_left")->click();WOK(wizard.settled());QVERIFY(wizard.window->sql().contains("LEFT JOIN Staff"));WOK(wizard.close(true));
     }
     void whatIsNotKnownAboutAJoinIsNotCalledFine() {
-        Bench bench;OK(bench.changed("import datahorizon.query_jobs as jobs\njobs.CHECK_SECONDS=-1\n"));OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Joined");WOK(wizard.settled());
+        Bench bench;OK(bench.changed("import datahorizon.view_joins as joins\njoins.CHECK_SECONDS=0\n"));OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Joined");WOK(wizard.settled());
         wizard.step(1);QTRY_VERIFY_WITH_TIMEOUT(wizard.text("wizardJoinWarning").contains("know"),Wait);QVERIFY2(wizard.rail(1).endsWith("needs attention"),qPrintable(wizard.rail(1)));wizard.step(4);QVERIFY(!wizard.text("wizardRepeats").isEmpty());
     }
 
@@ -311,7 +311,8 @@ private slots:
     }
     void theSqlEditorHandsItsQueryToTheWizard() {
         Bench bench;OK(bench.start());OK(bench.edit({{"action","table_create"},{"name","Goals"},{"columns",QJsonArray{QJsonObject{{"name","Goal"},{"type","integer"}}}}}));
-        OK(bench.prepare({{{"action","query_save"},{"name","All goals"},{"sql","SELECT Goal FROM Goals"},{"parameters",QJsonArray()},{"defaults",QJsonObject()}}}));OK(bench.sqlPage());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");auto *button=bench.window->findChild<QPushButton *>("openInWizard");QVERIFY(!button->isEnabled());
+        const auto reviewed=bench.request("/queries/preview",{{"name","All goals"},{"sql","SELECT Goal FROM Goals"},{"parameters",QJsonArray()},{"defaults",QJsonObject()},{"expected_state",bench.info()["state"]}});
+        auto definition=reviewed["source_request"].toObject();definition["action"]="query_save";definition["review_digest"]=reviewed["review_digest"];definition.remove("expected_state");OK(bench.edit(definition));OK(bench.sqlPage());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");auto *button=bench.window->findChild<QPushButton *>("openInWizard");QVERIFY(!button->isEnabled());
         // A saved query becomes a view. The editor shows the view afterwards.
         QString query;for(const auto &value:bench.catalog()["queries"].toArray())query=value.toObject()["id"].toString();bench.queries()->loadSavedQuery(query);QTRY_COMPARE_WITH_TIMEOUT(sql->toPlainText(),QString("SELECT Goal FROM Goals"),Wait);
         Wizard wizard{bench};button->click();WOK(wizard.opened());QCOMPARE(wizard.window->sql(),QString("SELECT Goal FROM Goals"));wizard.step(5);WOK(wizard.press("wizardAddSort"));WOK(wizard.settled());

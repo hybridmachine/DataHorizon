@@ -9,7 +9,6 @@
 class QButtonGroup;
 class QListWidget;
 class QSplitter;
-class QStackedWidget;
 class QTableView;
 class ViewRows;
 
@@ -151,7 +150,8 @@ private:
     QSplitter *m_split;
     QWidget *m_stepsPane,*m_previewPane,*m_sqlPane,*m_noticePane;
     QListWidget *m_rail;
-    QStackedWidget *m_pages;
+    QList<WizardPage *> m_pages;
+    int m_step=0;
     QTableView *m_grid;
     ViewRows *m_rows;
     QTreeWidget *m_names;

@@ -222,8 +222,14 @@ void say(QLabel *label,const QString &text) {
 QHBoxLayout *line() {auto *found=new QHBoxLayout;found->setContentsMargins(0,0,0,0);found->setSpacing(6);return found;}
 template<class T> void choose(QComboBox *box,const T &data){box->setCurrentIndex(box->findData(data));}
 
-/// The list takes the room that is there. The page only scrolls when it has less than @p lines.
-void fitList(QTreeWidget *list,int lines){list->setMinimumHeight(lines*(list->fontMetrics().height()+4));list->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);}
+/// A list that takes the room that is there. The page only scrolls when that is less than some lines.
+class WizardList : public QTreeWidget {
+public:
+    WizardList(const char *key,const QString &name,int lines) {
+        setObjectName(key);setAccessibleName(name);setRootIsDecorated(false);setMinimumHeight(lines*(fontMetrics().height()+4));setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
+    }
+    QSize sizeHint() const override{return {QTreeWidget::sizeHint().width(),minimumHeight()};}
+};
 
 /// A column of the view got another name, another value, or is gone. The steps that sort by it follow.
 void followSort(QJsonObject &draft,const QString &before,const QJsonValue &after) {
@@ -276,21 +282,40 @@ bool summarizes(const QJsonObject &draft) {
 // ---- Shared parts -------------------------------------------------------------------------------
 
 WizardRow::WizardRow(QWidget *parent):QWidget(parent) {
-    m_box=new QBoxLayout(QBoxLayout::LeftToRight,this);m_box->setContentsMargins(0,0,0,0);m_box->setSpacing(6);
-    auto policy=sizePolicy();policy.setHorizontalPolicy(QSizePolicy::Expanding);setSizePolicy(policy);
+    auto policy=sizePolicy();policy.setHorizontalPolicy(QSizePolicy::Expanding);policy.setHeightForWidth(true);setSizePolicy(policy);
 }
-void WizardRow::add(QWidget *widget,int stretch){m_box->addWidget(widget,stretch);}
+void WizardRow::add(QWidget *widget,int stretch){widget->setParent(this);widget->show();m_items.append({widget,stretch});}
+int WizardRow::place(int width,bool move) const {
+    int y=0;
+    for(int from=0,to=0;from<m_items.size();from=to) {
+        int used=0,stretch=0,height=0;QList<Item> line;
+        for(;to<m_items.size();++to) {
+            const auto &item=m_items[to];if(item.widget->isHidden())continue;
+            const int wanted=item.widget->sizeHint().width()+(line.isEmpty()?0:Space);if(!line.isEmpty() && used+wanted>width)break;
+            used+=wanted;stretch+=item.stretch;line.append(item);
+        }
+        if(line.isEmpty())break;
+        int x=0,spare=qMax(0,width-used);QList<QRect> places;
+        for(const auto &item:std::as_const(line)) {
+            const int more=stretch?spare*item.stretch/stretch:0,w=qMin(width,item.widget->sizeHint().width()+more),h=item.widget->hasHeightForWidth()?item.widget->heightForWidth(w):item.widget->sizeHint().height();
+            places.append({x,y,w,h});x+=w+Space;height=qMax(height,h);
+        }
+        // Labels, lists and buttons of one line have their middle at the same height.
+        if(move)for(int i=0;i<line.size();++i){auto place=places[i];if(!line[i].widget->hasHeightForWidth())place.moveTop(y+(qMin(height,line[0].widget->sizeHint().height())-place.height())/2);line[i].widget->setGeometry(place);}
+        y+=height+Space;
+    }
+    return qMax(0,y-Space);
+}
+QSize WizardRow::sizeHint() const {
+    int width=0,height=0;for(const auto &item:m_items)if(!item.widget->isHidden()){width+=item.widget->sizeHint().width()+(width?Space:0);height=qMax(height,item.widget->sizeHint().height());}
+    return {width,height};
+}
 QSize WizardRow::minimumSizeHint() const {
-    int width=0;for(int i=0;i<m_box->count();++i)if(const auto *widget=m_box->itemAt(i)->widget();!widget->isHidden())width=qMax(width,m_box->itemAt(i)->minimumSize().width());
-    return {width,m_box->totalMinimumSize().height()};
+    int width=0;for(const auto &item:m_items)if(!item.widget->isHidden())width=qMax(width,item.widget->minimumSizeHint().width());
+    return {width,sizeHint().height()};
 }
-void WizardRow::fit() {
-    int needed=-m_box->spacing();for(int i=0;i<m_box->count();++i)if(const auto *widget=m_box->itemAt(i)->widget();!widget->isHidden())needed+=m_box->spacing()+m_box->itemAt(i)->sizeHint().width();
-    const auto wanted=needed>width()?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;
-    if(wanted!=m_box->direction()){m_box->setDirection(wanted);updateGeometry();}
-}
-void WizardRow::resizeEvent(QResizeEvent *event){QWidget::resizeEvent(event);fit();}
-bool WizardRow::event(QEvent *event){const bool done=QWidget::event(event);if(event->type()==QEvent::LayoutRequest)fit();return done;}
+void WizardRow::resizeEvent(QResizeEvent *event){QWidget::resizeEvent(event);place(width(),true);}
+bool WizardRow::event(QEvent *event){const bool done=QWidget::event(event);if(event->type()==QEvent::LayoutRequest){updateGeometry();place(width(),true);}return done;}
 
 QString WizardData::columnLabel(const QString &column) {
     return column=="_row"?QObject::tr("Row number in the sheet (_row)"):column=="_errors"?QObject::tr("Number of errors in the row (_errors)"):column=="_dh_row_id"?QObject::tr("Record ID (_dh_row_id)"):column;
@@ -526,7 +551,7 @@ WizardDataPage::WizardDataPage(WizardData *data):WizardPage(data,tr("Choose the 
     auto *both=line();both->setSpacing(12);m_layout->addLayout(both,1);
     const auto side=[&](const QString &title,const char *key,QPushButton *command,QTreeWidget *&list){
         auto *box=new QVBoxLayout;box->setSpacing(6);both->addLayout(box,1);auto *label=heading(title);box->addWidget(label);
-        list=new QTreeWidget;list->setObjectName(key);list->setAccessibleName(title);list->setRootIsDecorated(false);list->setHeaderHidden(true);list->setColumnCount(1);list->setTextElideMode(Qt::ElideMiddle);fitList(list,4);
+        list=new WizardList(key,title,4);list->setHeaderHidden(true);list->setColumnCount(1);list->setTextElideMode(Qt::ElideMiddle);
         label->setBuddy(list);box->addWidget(list,1);box->addWidget(command,0,Qt::AlignLeft);};
     side(tr("Available"),"wizardAvailable",m_add=button("wizardAddData",tr("Add")),m_available);side(tr("In this view"),"wizardChosen",m_remove=button("wizardRemoveData",tr("Remove")),m_chosen);
     m_problem=plainLabel("wizardDataProblem");m_problem->hide();m_layout->addWidget(m_problem);
@@ -535,7 +560,7 @@ WizardDataPage::WizardDataPage(WizardData *data):WizardPage(data,tr("Choose the 
     const auto update=[this]{const auto *item=m_available->currentItem();m_add->setEnabled(item && !item->isDisabled());m_remove->setEnabled(m_chosen->currentItem());};
     connect(m_available,&QTreeWidget::currentItemChanged,this,update);connect(m_chosen,&QTreeWidget::currentItemChanged,this,update);
 }
-void WizardDataPage::show(bool) {
+void WizardDataPage::fill(bool) {
     const auto name=m_available->currentItem()?m_available->currentItem()->data(0,Qt::UserRole).toString():QString();const int place=m_chosen->indexOfTopLevelItem(m_chosen->currentItem());
     m_available->clear();m_chosen->clear();
     for(const auto &entry:m_data->entries()) {
@@ -574,7 +599,8 @@ void WizardDataPage::removeSelected() {
     // Everything that names a column of this data goes with it. Calculations stay, and the service says what they miss.
     std::function<bool(const QJsonValue &)> names=[&](const QJsonValue &value)->bool{
         if(value.isArray()){const auto list=value.toArray();return std::any_of(list.begin(),list.end(),names);}
-        const auto object=value.toObject();if(object.value("of").toString()==gone && object.contains("column"))return true;
+        const auto object=value.toObject();if(object.isEmpty())return false;
+        if(object.value("of").toString()==gone && object.contains("column"))return true;
         for(const char *part:{"value","to","left","right"})if(names(object.value(QLatin1String(part))))return true;
         return false;};
     const auto keep=[&](const QJsonArray &list){QJsonArray kept;for(const auto &entry:list)if(!names(entry))kept.append(entry);return kept;};
@@ -598,7 +624,7 @@ WizardJoinPage::WizardJoinPage(WizardData *data):WizardPage(data,tr("Say which c
     m_empty=plainLabel("wizardNoJoin",tr("This view reads one table, so there is nothing to join. To look up columns of another table, add it in the step Data."));m_layout->addWidget(m_empty);
     m_list=new QVBoxLayout;m_list->setSpacing(14);m_layout->addLayout(m_list);m_layout->addStretch(1);
 }
-void WizardJoinPage::show(bool force) {
+void WizardJoinPage::fill(bool force) {
     const auto data=m_draft.value("data").toArray(),joins=m_draft.value("joins").toArray();
     // The lists show the present columns already. Making them again would take the focus and close an open list.
     const QJsonArray shown{data,joins,m_data->model()->rowCount()};if(!force && property("shown").toJsonArray()==shown)return;
@@ -689,8 +715,8 @@ void WizardJoinPage::start() {
 }
 
 WizardColumnsPage::WizardColumnsPage(WizardData *data):WizardPage(data,tr("Tick the columns that the view shows. Choose one to give it another name or value.")) {
-    m_list=new QTreeWidget;m_list->setObjectName("wizardColumns");m_list->setAccessibleName(tr("Columns"));m_list->setHeaderLabels({tr("Column of the view"),tr("Shows")});m_list->setRootIsDecorated(false);m_list->setUniformRowHeights(true);
-    fitList(m_list,6);m_list->header()->setSectionResizeMode(QHeaderView::Stretch);m_layout->addWidget(m_list,1);
+    m_list=new WizardList("wizardColumns",tr("Columns"),6);m_list->setHeaderLabels({tr("Column of the view"),tr("Shows")});m_list->setUniformRowHeights(true);
+    m_list->header()->setSectionResizeMode(QHeaderView::Stretch);m_layout->addWidget(m_list,1);
     auto *commands=new WizardRow;m_layout->addWidget(commands);
     m_up=button("wizardColumnUp",tr("Move up"));m_down=button("wizardColumnDown",tr("Move down"));auto *add=button("wizardAddColumn",tr("Add calculation"),"fx");m_all=button("wizardAllColumns",tr("Tick all"));m_none=button("wizardNoColumns",tr("Untick all"));
     for(auto *command:{m_up,m_down,add,m_all,m_none})commands->add(command);
@@ -705,18 +731,18 @@ WizardColumnsPage::WizardColumnsPage(WizardData *data):WizardPage(data,tr("Tick 
     connect(m_up,&QPushButton::clicked,this,[this]{move(-1);});connect(m_down,&QPushButton::clicked,this,[this]{move(1);});
     for(const auto &[key,step]:{std::pair{Qt::ALT|Qt::Key_Up,-1},std::pair{Qt::ALT|Qt::Key_Down,1}}){auto *shortcut=new QShortcut(QKeySequence(key),m_list);shortcut->setContext(Qt::WidgetShortcut);connect(shortcut,&QShortcut::activated,this,[this,step=step]{move(step);});}
     m_up->setToolTip(tr("%1 in the list").arg(QKeySequence(Qt::ALT|Qt::Key_Up).toString(QKeySequence::NativeText)));m_down->setToolTip(tr("%1 in the list").arg(QKeySequence(Qt::ALT|Qt::Key_Down).toString(QKeySequence::NativeText)));
-    connect(add,&QPushButton::clicked,this,[this]{auto draft=m_draft;auto columns=draft.value("columns").toArray();columns.append(QJsonObject{{"value",QJsonObject{{"expression",QString()}}}});draft["columns"]=columns;m_wanted=int(columns.size())-1;commit(draft);show(true);m_value->findChild<QLineEdit *>("valueText")->setFocus(Qt::OtherFocusReason);});
+    connect(add,&QPushButton::clicked,this,[this]{auto draft=m_draft;auto columns=draft.value("columns").toArray();columns.append(QJsonObject{{"value",QJsonObject{{"expression",QString()}}}});draft["columns"]=columns;m_wanted=int(columns.size())-1;commit(draft);fill(true);m_value->findChild<QLineEdit *>("valueText")->setFocus(Qt::OtherFocusReason);});
     connect(m_all,&QPushButton::clicked,this,[this]{
         auto draft=m_draft;auto columns=draft.value("columns").toArray();
         for(int i=0;i<m_list->topLevelItemCount();++i)if(const auto value=m_list->topLevelItem(i)->data(0,WizardData::ValueRole).toJsonObject();m_list->topLevelItem(i)->checkState(0)==Qt::Unchecked && !value.value("column").toString().startsWith('_'))columns.append(QJsonObject{{"value",value}});
-        draft["columns"]=columns;draft["none"]=false;commit(draft);show(true);});
-    connect(m_none,&QPushButton::clicked,this,[this]{auto draft=m_draft;for(int i=int(draft.value("columns").toArray().size())-1;i>=0;--i)removeColumn(draft,i);commit(draft);show(true);});
-    connect(m_name,&QLineEdit::textEdited,this,[this](const QString &text){if(const int index=current();index>=0){auto draft=m_draft;nameColumn(draft,index,text);commit(draft,true);show(false);}});
-    connect(m_value,&WizardValue::edited,this,[this](bool typing){if(const int index=current();index>=0){auto draft=m_draft;changeColumn(draft,index,m_value->value());commit(draft,typing);show(false);}});
+        draft["columns"]=columns;draft["none"]=false;commit(draft);fill(true);});
+    connect(m_none,&QPushButton::clicked,this,[this]{auto draft=m_draft;for(int i=int(draft.value("columns").toArray().size())-1;i>=0;--i)removeColumn(draft,i);commit(draft);fill(true);});
+    connect(m_name,&QLineEdit::textEdited,this,[this](const QString &text){if(const int index=current();index>=0){auto draft=m_draft;nameColumn(draft,index,text);commit(draft,true);fill(false);}});
+    connect(m_value,&WizardValue::edited,this,[this](bool typing){if(const int index=current();index>=0){auto draft=m_draft;changeColumn(draft,index,m_value->value());commit(draft,typing);fill(false);}});
     connect(m_distinct,&QCheckBox::clicked,this,[this](bool on){auto draft=m_draft;draft["distinct"]=on;commit(draft);});
 }
 int WizardColumnsPage::current() const {const int row=m_list->indexOfTopLevelItem(m_list->currentItem());return row<m_draft.value("columns").toArray().size()?row:-1;}
-void WizardColumnsPage::show(bool force) {
+void WizardColumnsPage::fill(bool force) {
     const auto columns=m_draft.value("columns").toArray();const int row=m_wanted>=0?std::exchange(m_wanted,-1):qMax(0,m_list->indexOfTopLevelItem(m_list->currentItem())),top=m_list->indexOfTopLevelItem(m_list->topLevelItem(0)?m_list->itemAt(0,0):nullptr);
     {
         const QSignalBlocker block(m_list);m_list->clear();QList<QJsonValue> shown;
@@ -744,11 +770,11 @@ void WizardColumnsPage::toggled(QTreeWidgetItem *item) {
     if(shown)removeColumn(draft,row);else{columns.append(QJsonObject{{"value",item->data(0,WizardData::ValueRole).toJsonObject()}});draft["columns"]=columns;draft["none"]=false;}
     m_wanted=shown?qMax(0,qMin(row,int(columns.size())-2)):int(columns.size())-1;
     // The list is made again, which must not happen while it tells about the item.
-    QTimer::singleShot(0,this,[this,draft]{commit(draft);show(true);});
+    QTimer::singleShot(0,this,[this,draft]{commit(draft);fill(true);});
 }
 void WizardColumnsPage::move(int step) {
     const int from=current(),to=from+step;auto draft=m_draft;auto columns=draft.value("columns").toArray();if(from<0 || to<0 || to>=columns.size())return;
-    const QJsonValue column=columns[from];columns.removeAt(from);columns.insert(to,column);draft["columns"]=columns;m_wanted=to;commit(draft);show(true);
+    const QJsonValue column=columns[from];columns.removeAt(from);columns.insert(to,column);draft["columns"]=columns;m_wanted=to;commit(draft);fill(true);
 }
 void WizardColumnsPage::warn(const QString &repeats){say(m_repeats,repeats);}
 bool WizardColumnsPage::explain(const QString &path,const QString &message) {
@@ -763,7 +789,7 @@ WizardFilterPage::WizardFilterPage(WizardData *data):WizardPage(data,tr("Keep on
     m_conditions=new WizardConditions(data,false,false);m_layout->addWidget(m_conditions);m_layout->addStretch(1);
     connect(m_conditions,&WizardConditions::edited,this,[this](bool typing){auto draft=m_draft;draft["filters"]=m_conditions->value();commit(draft,typing);});
 }
-void WizardFilterPage::show(bool force){if(force)m_conditions->set(m_draft.value("filters"));}
+void WizardFilterPage::fill(bool force){if(force)m_conditions->set(m_draft.value("filters"));}
 bool WizardFilterPage::explain(const QString &path,const QString &message){const bool mine=path.startsWith("/filters");m_conditions->explain(mine?path.mid(8):QString(),mine?message:QString());return mine;}
 void WizardFilterPage::start(){m_conditions->focusLast();}
 
@@ -786,7 +812,7 @@ WizardSummarizePage::Line WizardSummarizePage::line(QVBoxLayout *list,bool total
     if(total) {
         found.name=new QLineEdit;found.name->setObjectName("wizardTotalName");found.name->setMaxLength(255);found.name->setAccessibleName(tr("Name of the total"));fields->add(new QLabel(tr("called")));fields->add(found.name,2);
         connect(found.name,&QLineEdit::textEdited,this,[this,index](const QString &text){auto draft=m_draft;nameColumn(draft,totals().value(index),text);commit(draft,true);});
-        connect(found.value,&WizardValue::edited,this,[this,index,value=found.value](bool typing){auto draft=m_draft;changeColumn(draft,totals().value(index),value->value());commit(draft,typing);show(false);});
+        connect(found.value,&WizardValue::edited,this,[this,index,value=found.value](bool typing){auto draft=m_draft;changeColumn(draft,totals().value(index),value->value());commit(draft,typing);fill(false);});
     }else connect(found.value,&WizardValue::edited,this,[this,index,value=found.value](bool typing){
         auto draft=m_draft;auto summarize=draft.value("summarize").toObject();auto group=summarize.value("group").toArray();const auto before=group[index].toObject();const auto after=value->value();
         group[index]=after;summarize["group"]=group;draft["summarize"]=summarize;auto columns=draft.value("columns").toArray();int place=-1;
@@ -801,12 +827,12 @@ WizardSummarizePage::Line WizardSummarizePage::line(QVBoxLayout *list,bool total
             QJsonArray sort;for(const auto &term:draft.value("sort").toArray())if(names.contains(term.toObject().value("column").toString()))sort.append(term);
             draft["sort"]=sort;
         }
-        commit(draft,typing);show(false);});
+        commit(draft,typing);fill(false);});
     auto *remove=sign(total?"wizardRemoveTotal":"wizardRemoveGroup",QStringLiteral("✕"),total?tr("Remove this total"):tr("Remove this column"));top->addWidget(remove,0,Qt::AlignTop);
     connect(remove,&QPushButton::clicked,this,[this,total,index]{
         if(!total){removeGroup(index);m_addGroup->setFocus(Qt::OtherFocusReason);return;}
         auto draft=m_draft;removeColumn(draft,totals().value(index));if(!summarizes(draft)){draft["columns"]=QJsonArray();draft["none"]=false;}
-        m_addTotal->setFocus(Qt::OtherFocusReason);commit(draft);show(true);});
+        m_addTotal->setFocus(Qt::OtherFocusReason);commit(draft);fill(true);});
     found.problem->hide();outer->addWidget(found.problem);list->addWidget(found.row);found.row->show();return found;
 }
 void WizardSummarizePage::sync(QList<Line> &lines,QVBoxLayout *list,const QJsonArray &values,bool total,bool force) {
@@ -817,20 +843,20 @@ void WizardSummarizePage::sync(QList<Line> &lines,QVBoxLayout *list,const QJsonA
         if(total && (force || !lines[i].name->hasFocus())){const auto name=column.value("name").toString();if(lines[i].name->text()!=name)lines[i].name->setText(name);lines[i].name->setPlaceholderText(suggestedName(column.value("value")));}
     }
 }
-void WizardSummarizePage::show(bool force) {
+void WizardSummarizePage::fill(bool force) {
     const auto summarize=m_draft.value("summarize").toObject();const auto columns=m_draft.value("columns").toArray();QJsonArray shown;for(const int index:totals())shown.append(columns[index]);
     sync(m_groups,m_groupList,summarize.value("group").toArray(),false,force);sync(m_totals,m_totalList,shown,true,force);
     const bool grouped=!summarize.value("group").toArray().isEmpty();m_noGroup->setVisible(!grouped);m_conditions->setVisible(grouped);if(force)m_conditions->set(summarize.value("filters"));
 }
 void WizardSummarizePage::addGroup() {
-    auto draft=m_draft;auto summarize=draft.value("summarize").toObject();auto group=summarize.value("group").toArray();group.append(QJsonObject());summarize["group"]=group;draft["summarize"]=summarize;commit(draft);show(false);
+    auto draft=m_draft;auto summarize=draft.value("summarize").toObject();auto group=summarize.value("group").toArray();group.append(QJsonObject());summarize["group"]=group;draft["summarize"]=summarize;commit(draft);fill(false);
     if(!m_groups.isEmpty())m_groups.last().value->findChild<QComboBox *>("valueSource")->setFocus(Qt::OtherFocusReason);
 }
 void WizardSummarizePage::addTotal() {
     auto draft=m_draft;const QJsonObject total{{"value",QJsonObject{{"total","sum"},{"value",QJsonObject()}}}};
     auto columns=summarizes(draft)?draft.value("columns").toArray():QJsonArray();columns.append(total);draft["columns"]=columns;draft["none"]=false;
     if(columns.size()==1)draft["sort"]=QJsonArray();
-    commit(draft);show(false);if(!m_totals.isEmpty())m_totals.last().value->findChild<QComboBox *>("valueSource")->setFocus(Qt::OtherFocusReason);
+    commit(draft);fill(false);if(!m_totals.isEmpty())m_totals.last().value->findChild<QComboBox *>("valueSource")->setFocus(Qt::OtherFocusReason);
 }
 void WizardSummarizePage::removeGroup(int index) {
     auto draft=m_draft;auto summarize=draft.value("summarize").toObject();auto group=summarize.value("group").toArray();const auto gone=group[index].toObject();group.removeAt(index);summarize["group"]=group;
@@ -838,7 +864,7 @@ void WizardSummarizePage::removeGroup(int index) {
     draft["summarize"]=summarize;const auto columns=draft.value("columns").toArray();
     for(int i=int(columns.size())-1;i>=0;--i)if(!gone.isEmpty() && columns[i].toObject().value("value")==gone)removeColumn(draft,i);
     if(!gone.isEmpty() && !summarizes(draft)){draft["columns"]=QJsonArray();draft["none"]=false;}
-    commit(draft);show(true);
+    commit(draft);fill(true);
 }
 void WizardSummarizePage::warn(const QString &repeats){say(m_repeats,repeats);}
 bool WizardSummarizePage::explain(const QString &path,const QString &message) {
@@ -858,8 +884,8 @@ WizardSortPage::WizardSortPage(WizardData *data):WizardPage(data,tr("Choose the 
     connect(m_add,&QPushButton::clicked,this,[this]{
         auto draft=m_draft;auto sort=draft.value("sort").toArray();QStringList used;for(const auto &term:std::as_const(sort))used.append(term.toObject().value("column").toString());
         QJsonObject term{{"value",QJsonObject()}};for(const auto &column:draft.value("columns").toArray())if(const auto name=column.toObject().value("name").toString();!name.isEmpty() && !used.contains(name)){term={{"column",name}};break;}
-        term["direction"]="asc";sort.append(term);draft["sort"]=sort;commit(draft);show(true);if(!m_lines.isEmpty())m_lines.last().by->setFocus(Qt::OtherFocusReason);});
-    connect(m_some,&QCheckBox::clicked,this,[this](bool on){auto draft=m_draft;draft["limit"]=!on?QJsonValue():m_limit->text().isEmpty()?QJsonValue(10):QJsonValue(m_limit->text().toLongLong());commit(draft);show(true);if(on){m_limit->setFocus(Qt::OtherFocusReason);m_limit->selectAll();}});
+        term["direction"]="asc";sort.append(term);draft["sort"]=sort;commit(draft);fill(true);if(!m_lines.isEmpty())m_lines.last().by->setFocus(Qt::OtherFocusReason);});
+    connect(m_some,&QCheckBox::clicked,this,[this](bool on){auto draft=m_draft;draft["limit"]=!on?QJsonValue():m_limit->text().isEmpty()?QJsonValue(10):QJsonValue(m_limit->text().toLongLong());commit(draft);fill(true);if(on){m_limit->setFocus(Qt::OtherFocusReason);m_limit->selectAll();}});
     connect(m_limit,&QLineEdit::textEdited,this,[this](const QString &text){auto draft=m_draft;draft["limit"]=text.isEmpty()?QJsonValue(QString()):QJsonValue(text.toLongLong());commit(draft,true);});
 }
 void WizardSortPage::addLine() {
@@ -870,15 +896,15 @@ void WizardSortPage::addLine() {
     found.up=sign("wizardSortUp",QStringLiteral("↑"),tr("Sort by this column earlier"));found.down=sign("wizardSortDown",QStringLiteral("↓"),tr("Sort by this column later"));auto *remove=sign("wizardRemoveSort",QStringLiteral("✕"),tr("Do not sort by this column"));
     for(auto *command:{found.up,found.down,remove})top->addWidget(command,0,Qt::AlignTop);
     found.problem=plainLabel("wizardLineProblem");found.problem->hide();outer->addWidget(found.problem);m_list->addWidget(found.row);found.row->show();m_lines.append(found);
-    connect(found.by,&QComboBox::activated,this,[this]{read();show(true);});connect(found.value,&WizardValue::edited,this,[this](bool typing){read(typing);});connect(found.empty,&QComboBox::activated,this,[this]{read();});
+    connect(found.by,&QComboBox::activated,this,[this]{read();fill(true);});connect(found.value,&WizardValue::edited,this,[this](bool typing){read(typing);});connect(found.empty,&QComboBox::activated,this,[this]{read();});
     connect(found.direction,&QComboBox::activated,this,[this,index]{
         // Empty cells stand at the usual end again, as SQLite puts them.
         const auto &line=m_lines[index];choose(line.empty,line.direction->currentData()=="asc"?QString("first"):QString("last"));read();});
-    const auto move=[this,index](int step){auto draft=m_draft;auto sort=draft.value("sort").toArray();const QJsonValue term=sort[index];sort.removeAt(index);if(step)sort.insert(index+step,term);draft["sort"]=sort;commit(draft);show(true);};
+    const auto move=[this,index](int step){auto draft=m_draft;auto sort=draft.value("sort").toArray();const QJsonValue term=sort[index];sort.removeAt(index);if(step)sort.insert(index+step,term);draft["sort"]=sort;commit(draft);fill(true);};
     connect(found.up,&QPushButton::clicked,this,[this,move,index]{move(-1);m_lines[index-1].by->setFocus(Qt::OtherFocusReason);});connect(found.down,&QPushButton::clicked,this,[this,move,index]{move(1);m_lines[index+1].by->setFocus(Qt::OtherFocusReason);});
     connect(remove,&QPushButton::clicked,this,[this,move]{m_add->setFocus(Qt::OtherFocusReason);move(0);});
 }
-void WizardSortPage::show(bool force) {
+void WizardSortPage::fill(bool force) {
     const auto sort=m_draft.value("sort").toArray();
     while(m_lines.size()>sort.size()){const auto last=m_lines.takeLast();m_list->removeWidget(last.row);last.row->hide();last.row->deleteLater();}
     while(m_lines.size()<sort.size())addLine();
