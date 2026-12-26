@@ -234,6 +234,17 @@ private slots:
         for(int i=0;i<6;++i){wizard.step(i);QTest::qWait(30);}QCOMPARE(wizard.window->sql(),sql);QCOMPARE(wizard.window->steps(),steps);QVERIFY(!wizard.find<QPushButton>("wizardUndo")->isEnabled());WOK(wizard.close(false));
     }
 
+    void aGuessIsCalledAGuessAndUsedOnlyWhenChosen() {
+        Bench bench;OK(bench.start(false));OK(bench.prepare({cellsEdit({{"CustomerId","Total"},{"1","5"},{"2","7"},{"1","9"}}),cellsEdit({{"Id","Region"},{"1","West"},{"2","East"}},1,8),{{"action","source_save"},{"name","Orders"},{"reference","Sheet1!A1:B4"}},{{"action","source_save"},{"name","Customers"},{"reference","Sheet1!H1:I3"}}}));
+        Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Orders"));WOK(wizard.settled());WOK(wizard.data("Customers"));
+        QTRY_VERIFY_WITH_TIMEOUT(wizard.at<QPushButton>("useSuggestion"),Wait);
+        QCOMPARE(wizard.text("wizardSuggestion"),QString("Guess: Orders.CustomerId = Customers.Id. CustomerId in Orders seems to name a row of Customers, where all values of Id are different. 3 of the first 3 values of CustomerId are in Id."));
+        QCOMPARE(wizard.at<QPushButton>("useSuggestion")->accessibleName(),QString("Use the guess Orders.CustomerId = Customers.Id"));
+        auto *label=wizard.at<QLabel>("wizardSuggestion");QVERIFY2(label && label->accessibleName().startsWith("Guess: "),"The label has no name for a screen reader");
+        QVERIFY(!wizard.window->sql().contains("JOIN"));
+        WOK(wizard.press("useSuggestion"));WOK(wizard.settled());QVERIFY2(wizard.window->sql().contains("JOIN Customers ON Orders.CustomerId = Customers.Id"),qPrintable(wizard.window->sql()));QCOMPARE(wizard.rows().size(),4);QVERIFY(wizard.text("wizardSuggestion").isEmpty());WOK(wizard.close(true));
+    }
+
     void everythingThatFitsIsShownAndKept_data() {
         QTest::addColumn<QString>("sql");
         QTest::newRow("filters")<<"SELECT Code\nFROM Sales\nWHERE (Region = 'West' OR Region IS NULL) AND NOT (Qty IN (1, 2) OR Note LIKE 'a%b') AND Qty BETWEEN 1 AND 9 AND Total > Qty * 2 AND Region NOT IN ('A, B', '5', 5) AND Note NOT LIKE '%x%'";

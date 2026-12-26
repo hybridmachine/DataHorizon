@@ -23,6 +23,9 @@ SAMPLE = 1000
 MAX_CANDIDATES = 12
 # How people call a column that only numbers the rows of its own table. CustomerId is no such name: it says what it counts.
 _OWN_NUMBER = re.compile(r"_?(?:row|record)?[ _-]?(?:id|key|no|nr|num|number)\.?|#|pk", re.ASCII | re.IGNORECASE)
+# The key of any table, with what it counts before the word: customer in CustomerId, nothing in Id.
+_KEY = re.compile(r"(.*?)(id|key|code|no|nr|num|number|#|pk|fk)")
+GUESS_SHARE = .5  # At least this part of the compared values must match before columns with different names are suggested.
 ONCE = "MATERIALIZED " if sqlite3.sqlite_version_info >= (3, 35) else ""  # Read the data once, however often a WITH query is named.
 
 
@@ -52,6 +55,37 @@ def run(plan, ask):
 
 
 # --- Suggestions ----------------------------------------------------------------------------------------------------
+
+def _joined(name):
+    """Return a name as one word, so that Order Lines, order_lines and OrderLines are the same."""
+    return re.sub(r"[\s_.-]+", "", name).casefold()
+
+
+def _key(column):
+    """Return what a column counts and its word for a key: customer and id for CustomerId. Without such a word, both are empty."""
+    found = _KEY.fullmatch(_joined(column))
+    return found.groups() if found else ("", "")
+
+
+def _same(noun, other):
+    """Say whether two nouns are the same, or one is the English plural of the other. People and other irregular ones are not known."""
+    def forms(word):
+        return word, word + "s", word[:-1] + "ies" if word.endswith("y") else word + "es" if word.endswith(("s", "x", "z", "ch", "sh", "o")) else word
+    return bool(noun and other) and (noun in forms(other) or other in forms(noun))
+
+
+def _refers(column, table):
+    """Say whether a column is called like a reference to a table: CustomerId or Customer for Customers. A plural alone does not
+    count: Customers in a list of regions rather says how many there are."""
+    name = _joined(column)
+    return _same(_key(column)[0], _joined(table)) or _same(name, _joined(table)) and not re.search("[^siu]s$", name)
+
+
+def _identifies(column, table):
+    """Say whether a column is called like the key of its own table: Id, or CustomerNo in Customers."""
+    noun, word = _key(column)
+    return bool(word) and (noun in ("", "row", "record") or _same(noun, _joined(table)))
+
 
 def _suggest(plan, ask):
     """Return the ways to connect the last table with those before it, the best first."""
@@ -107,7 +141,48 @@ def _suggest(plan, ask):
                 f"{item['relation']} and {new['relation']} both have {left}. " + (
                     "There was no time to compare the values" if matched is None else
                     f"{matched:,} of the first {sampled:,} values in {item['relation']} are in {new['relation']}"))))
-    return sorted(found, key=lambda item: (item["basis"] != "relationship", item["matched"] is None, -(item["matched"] or 0) / (item["sampled"] or 1)))
+    if not late:
+        found += _guesses(earlier, new, entry, pair, seen, ask)
+    return sorted(found, key=lambda item: (("relationship", "name", "guess").index(item["basis"]), item["matched"] is None,
+                                           -(item["matched"] or 0) / (item["sampled"] or 1)))
+
+
+def _guesses(earlier, new, entry, pair, seen, ask):
+    """Return keys with different names, such as CustomerId and Id. Small whole numbers match almost anything, so the names and the
+    values must both speak for them. When the time is up there are none, because nobody could trust them."""
+    found, left = [], MAX_CANDIDATES
+    for item in earlier:
+        for child, parent in ((item, new), (new, item)) if item["relation"] != new["relation"] else ():
+            references, own = ([column["name"] for column in entry[end["alias"]]["columns"] if column["name"] not in view_steps.HIDDEN and called(column["name"], parent["relation"])]
+                               for end, called in ((child, _refers), (parent, _identifies)))
+            tries = []
+            for reference in references:
+                for key in own:
+                    keys = pair(item, *((reference, key) if child is item else (key, reference)))
+                    if view_steps.fold(reference) != view_steps.fold(key) and keys not in seen:  # The same name was looked at above.
+                        tries.append((reference, key, keys))
+            tries.sort(key=lambda one: _key(one[0])[1] != _key(one[1])[1])  # Of equally good keys, CustomerNo means No rather than Id.
+            tries = tries[:left]
+            left -= len(tries)
+            if not tries:
+                continue
+            try:  # One look at the table with the keys, and only at the first values of a reference.
+                (counts,) = ask(f"WITH _dh_k AS {ONCE}(SELECT {','.join(f'{_name(key)} AS k{at}' for at, (_, key, _) in enumerate(tries))} FROM {_name(parent['relation'])})" + "".join(
+                    f", _dh_r{at} AS {ONCE}(SELECT {_name(reference)} AS r FROM {_name(child['relation'])} WHERE {_name(reference)} IS NOT NULL LIMIT {SAMPLE})"
+                    for at, (reference, _, _) in enumerate(tries)) + " SELECT " + ",".join(
+                        f"(SELECT count(r) FROM _dh_r{at}),(SELECT coalesce(sum(r IN (SELECT k{at} FROM _dh_k)),0) FROM _dh_r{at}),(SELECT count(k{at})=count(DISTINCT k{at}) FROM _dh_k)"
+                        for at in range(len(tries))))
+            except EngineError as error:
+                if error.body["code"] != "TIMEOUT":
+                    raise
+                return []
+            for at, (reference, key, keys) in enumerate(tries):
+                sampled, matched, unique = counts[3 * at:3 * at + 3]
+                if unique and matched and matched >= GUESS_SHARE * sampled:
+                    found.append(dict(keys=[keys], basis="guess", matched=matched, sampled=sampled, reason=(
+                        f"{reference} in {child['relation']} seems to name a row of {parent['relation']}, where all values of {key} are different. "
+                        f"{matched:,} of the first {sampled:,} values of {reference} are in {key}")))
+    return found
 
 
 # --- Repeated rows --------------------------------------------------------------------------------------------------

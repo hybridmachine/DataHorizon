@@ -215,13 +215,20 @@ class SuggestionTests(WizardCase):
         steps = dict(data=[dict(relation="Shops"), dict(relation="Regions")], joins=[dict(keys=linked["keys"])])
         self.assertEqual(self.check(view_steps.normalize(steps, self.catalog()))[0]["warnings"], [])
 
-    def test_the_numbers_that_two_tables_give_their_own_rows_connect_nothing(self):
-        def table(name, columns, *rows):
-            mutate(self.book, action="table_create", name=name, columns=[{"name": column, "type": kind} for column, kind in columns.items()])
+    def table(self, name, columns, *rows):
+        mutate(self.book, action="table_create", name=name, columns=[{"name": column, "type": kind} for column, kind in columns.items()])
+        if rows:
             mutate(self.book, action="table_insert", table=name, rows=[dict(zip(columns, row)) for row in rows])
+
+    def named(self, *names):
+        """Return the suggestions that are no guess."""
+        return [found for found in self.suggest(*names) if found["basis"] != "guess"]
+
+    def test_the_numbers_that_two_tables_give_their_own_rows_connect_nothing(self):
+        table = self.table
         table("Orders", dict(Id="integer", CustomerId="integer"), *((number, 1 + number % 3) for number in range(1, 31)))
         table("Customers", dict(Id="integer", Name="text"), *((number, f"n{number}") for number in range(1, 31)))
-        self.assertEqual((self.suggest("Orders", "Customers"), self.suggest("Customers", "Orders")), ([], []))
+        self.assertEqual((self.named("Orders", "Customers"), self.named("Customers", "Orders")), ([], []))
         self.assertEqual(self.check(view_steps.normalize(join("Orders", "Customers", "Id"), self.catalog()))[0]["left"]["unmatched"], 0)  # Still possible by hand
         with mock.patch.object(view_joins, "SUGGEST_SECONDS", -1):
             self.assertEqual(self.suggest("Orders", "Customers"), [])
@@ -233,7 +240,7 @@ class SuggestionTests(WizardCase):
         self.edit([["ID"], ["1"], ["2"], ["2.5"]])
         self.source("Halves", "Sheet1!A1:A4")
         for pair in (("Lines", "Customers"), ("Codes", "Labels"), ("Lines", "Details"), ("Halves", "Customers")):
-            self.assertEqual(len(self.suggest(*pair)), 1, pair)
+            self.assertEqual(len(self.named(*pair)), 1, pair)
 
     def catalog(self):
         return saved_views.by_name(saved_views._snapshot(self.book, self.book.state())["catalog"])
@@ -252,6 +259,103 @@ class SuggestionTests(WizardCase):
             late = self.suggest("One", "Two")
         self.assertEqual({(found["matched"], found["sampled"]) for found in late}, {(None, None)})
         self.assertIn("There was no time to compare the values", late[0]["reason"])
+
+    def guesses(self, *names):
+        """Return the guesses as pairs of columns, those of the earlier data on the left."""
+        return [tuple(f"{side['of']}.{side['column']}" for side in found["keys"][0].values()) for found in self.suggest(*names) if found["basis"] == "guess"]
+
+    def test_a_key_with_another_name_is_a_guess_in_both_directions(self):
+        self.table("Orders", dict(Id="integer", CustomerId="integer", Total="integer"), *((number, 1 + number % 3, 5) for number in range(1, 31)), (31, 99, 5), (32, None, 5))
+        self.table("Customers", dict(Id="integer", Name="text"), *((number, f"n{number}") for number in range(1, 31)))
+        reason = "CustomerId in Orders seems to name a row of Customers, where all values of Id are different. 30 of the first 31 values of CustomerId are in Id"
+        order, customer = dict(of="Orders", column="CustomerId"), dict(of="Customers", column="Id")
+        for names, keys in ((("Orders", "Customers"), dict(left=order, right=customer)), (("Customers", "Orders"), dict(left=customer, right=order))):
+            self.assertEqual(self.suggest(*names), [dict(keys=[keys], basis="guess", matched=30, sampled=31, reason=reason)])
+        # Without time there are no compared values, and so no guess.
+        with mock.patch.object(view_joins, "SUGGEST_SECONDS", -1):
+            self.assertEqual(self.suggest("Orders", "Customers"), [])
+        # A relationship between the same columns says more.
+        mutate(self.book, action="table_create", name="Shops", columns=[{"name": "Id", "type": "integer", "required": True, "unique": True}])
+        mutate(self.book, action="table_insert", table="Shops", rows=[{"Id": 1}, {"Id": 2}])
+        self.table("Sales", dict(ShopId="integer"), (1,), (2,))
+        self.assertEqual(self.guesses("Sales", "Shops"), [("Sales.ShopId", "Shops.Id")])
+        mutate(self.book, action="relationship_create", name="SaleShop", parent_table="Shops", parent_column="Id", child_table="Sales", child_column="ShopId")
+        for names in (("Sales", "Shops"), ("Shops", "Sales")):
+            self.assertEqual([found["basis"] for found in self.suggest(*names)], ["relationship"])
+
+    def test_the_names_that_a_guess_needs(self):
+        """Every value matches here, so only the names decide."""
+        numbers = [["1"], ["2"], ["3"]]
+        cases = [("Customers", "Id", name, True) for name in (
+            "CustomerId", "customer_id", "CUSTOMER ID", "customerid", "CustomerNo", "Customer No.", "Customer #", "CustomersId", "Customer", "customer_key")]
+        cases += [("Customers", key, "CustomerId", True) for key in ("No", "KEY", "_id", "Row ID", "Customer_No", "customer number", "Code")]
+        cases += [("Customer", "Id", "CustomerId", True), ("Categories", "Id", "CategoryId", True), ("Category", "Id", "Category_Id", True), ("Boxes", "Id", "BoxId", True), ("Box", "Id", "Box", True),
+                  ("Status", "Id", "Status", True), ("Order_Lines", "Id", "Order Line ID", True), ("Grids", "Id", "Grid", True), ("Addresses", "Id", "AddressId", True), ("Movies", "Id", "MovieId", True)]
+        cases += [("Customers", "Id", name, False) for name in (
+            "SupplierId", "PaidId", "Paid", "Grid", "Total", "CustomerName", "OldCustomerId", "Customers", "Id2", "Custom", "Customer Idea")]  # Customers beside a region says how many there are.
+        cases += [("Customers", key, "CustomerId", False) for key in ("Total", "Paid", "SupplierId", "CustomerCount", "Customer")]
+        cases += [("Plans", "Id", "PlaneId", False), ("Planes", "Id", "PlanId", False)]
+        for number, (table, key, reference, expected) in enumerate(cases):
+            with self.subTest(table=table, key=key, reference=reference):
+                self.edit([[key, "", reference], *([one, "", one] for (one,) in numbers)], 1, 1)
+                self.source(table, "Sheet1!A1:A4")
+                self.source("Bills", "Sheet1!C1:C4")
+                try:
+                    self.assertEqual((self.guesses("Bills", table), self.guesses(table, "Bills")), (
+                        [(f"Bills.{reference}", f"{table}.{key}")], [(f"{table}.{key}", f"Bills.{reference}")]) if expected else ([], []))
+                finally:
+                    for name in (table, "Bills"):
+                        mutate(self.book, action="source_delete", source=name)
+
+    def test_the_values_that_a_guess_needs(self):
+        def compare(keys, references):
+            rows = max(len(keys), len(references))
+            filled = [[*pair] for pair in zip(keys + [""] * (rows - len(keys)), references + [""] * (rows - len(references)))]
+            self.edit([["Id", "CustomerId"], *filled, *([["", ""]] * (12 - rows))])
+            return [(found["matched"], found["sampled"]) for found in self.suggest("Orders", "Customers")]
+        self.edit([["Id", "CustomerId"]])
+        self.source("Customers", "Sheet1!A1:A13")
+        self.source("Orders", "Sheet1!B1:B13")
+        self.assertEqual(compare(["1", "2", "3"], ["1", "1", "3", "2"]), [(4, 4)])
+        self.assertEqual(compare(["1", "2", "3"], ["1", "2", "8", "9"]), [(2, 4)])  # Half is enough.
+        self.assertEqual(compare(["1", "2", "3"], ["1", "7", "8"]), [])
+        self.assertEqual(compare(["1", "2", "2"], ["1", "2"]), [])  # A key names one row.
+        self.assertEqual(compare(["1", "", "", "2"], ["", "#N/A", "2"]), [(1, 1)])  # Empty cells and errors are no values.
+        self.assertEqual(compare(["1", "2"], ["'1", "'2"]), [])  # Text never matches numbers in a sheet.
+        self.assertEqual(compare(["a", "b"], ["b", "b"]), [(2, 2)])
+        self.assertEqual((compare(["1"], []), compare([], ["1"]), compare([], [])), ([], [], []))
+        with mock.patch.object(view_joins, "SAMPLE", 2):
+            self.assertEqual(compare(["1", "2"], ["", "", "", "2", "1", "8", "8", "8"]), [(2, 2)])  # The first values, not the first rows
+
+    def test_guesses_beside_other_suggestions(self):
+        self.edit([["Id", "No", "Name"], ["1", "1", "a"], ["2", "2", "b"], ["3", "9", "c"]])
+        self.edit([["Id", "CustomerNo", "Name", "ShopId"], ["1", "1", "b", "1"], ["2", "9", "a", "1"]], 1, 5)
+        self.edit([["Id", "CustomerId"], ["1", "3"], ["2", "2"]], 1, 10)
+        for name, area in (("Customers", "A1:C4"), ("Orders", "E1:H3"), ("Shops", "J1:K3")):
+            self.source(name, f"Sheet1!{area}")
+        # Names first. The better match comes before the other one.
+        self.assertEqual([(found["basis"], found["keys"][0]["left"]["column"], found["keys"][0]["right"]["column"], found["matched"]) for found in self.suggest("Orders", "Customers")],
+                         [("name", "Name", "Name", 2), ("guess", "CustomerNo", "No", 2), ("guess", "CustomerNo", "Id", 1)])
+        # The new table connects with each one before it, also in the other direction. The shop of an order is the reference there.
+        self.assertEqual(self.guesses("Customers", "Orders", "Shops"), [("Customers.Id", "Shops.CustomerId"), ("Orders.ShopId", "Shops.Id"), ("Customers.No", "Shops.CustomerId")])
+        # Of two equally good keys, the one that is called like the reference comes first.
+        self.edit([["3"]], 4, 2)
+        self.edit([["2"]], 3, 6)
+        self.assertEqual(self.guesses("Orders", "Customers"), [("Orders.CustomerNo", "Customers.No"), ("Orders.CustomerNo", "Customers.Id")])
+        # The same table twice connects with other tables, not with itself.
+        found = self.answer(join_suggestions=dict(data=[dict(relation="Orders", alias="a"), dict(relation="Orders", alias="b"), dict(relation="Customers", alias="c")]))["suggestions"]
+        self.assertEqual([entry["keys"][0]["left"]["of"] for entry in found if entry["basis"] == "guess"], ["a", "a", "b", "b"])
+        self.edit([["Id", "TreeId"], ["1", "1"], ["2", "1"]], 1, 14)
+        self.source("Trees", "Sheet1!N1:O3")
+        self.assertEqual(self.suggest("Trees", "Trees"), [])
+        # The column _row of each source would be a fine reference to a table of this name.
+        self.source("Rows", "Sheet1!N1:N3")
+        self.assertEqual((self.guesses("Orders", "Rows"), self.guesses("Rows", "Orders")), ([], []))
+        # A wide table does not make endless work.
+        names = [f"Customer{' ' * number}Id" for number in range(30)]
+        self.edit([names, ["1"] * 30, ["2"] * 30], 20, 1)
+        self.source("Wide", "Sheet1!A20:AD22")
+        self.assertEqual(len(self.guesses("Wide", "Customers")), view_joins.MAX_CANDIDATES)
 
 
 class PreviewTests(WizardCase):
