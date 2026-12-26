@@ -766,9 +766,9 @@ void WizardJoinPage::showIdeas() {
         for(const auto &value:std::as_const(m_ideas)) {
             const auto idea=value.toObject();QStringList pairs;
             for(const auto &key:idea.value("keys").toArray()){const auto left=key.toObject().value("left").toObject(),right=key.toObject().value("right").toObject();pairs.append(tr("%1.%2 = %3.%4").arg(left.value("of").toString(),left.value("column").toString(),right.value("of").toString(),right.value("column").toString()));}
-            const auto text=pairs.join(tr(" and "));auto *row=new QWidget;auto *inner=line();inner->setSpacing(10);row->setLayout(inner);
-            auto *use=button("useSuggestion",tr("Use"));use->setAccessibleName(tr("Use the suggestion %1").arg(text));use->setAccessibleDescription(idea.value("reason").toString());inner->addWidget(use,0,Qt::AlignTop);
-            auto *label=plainLabel("wizardSuggestion");setText(label,tr("Suggestion: %1. %2.").arg(text,idea.value("reason").toString()));inner->addWidget(label,1);box->addWidget(row);
+            const auto text=pairs.join(tr(" and ")),reason=idea.value("reason").toString();const bool guess=idea.value("basis")=="guess";auto *row=new QWidget;auto *inner=line();inner->setSpacing(10);row->setLayout(inner);
+            auto *use=button("useSuggestion",tr("Use"));use->setAccessibleName((guess?tr("Use the guess %1"):tr("Use the suggestion %1")).arg(text));use->setAccessibleDescription(reason);inner->addWidget(use,0,Qt::AlignTop);
+            auto *label=plainLabel("wizardSuggestion");setText(label,(guess?tr("Guess: %1. %2."):tr("Suggestion: %1. %2.")).arg(text,reason));inner->addWidget(label,1);box->addWidget(row);
             connect(use,&QPushButton::clicked,this,[this,i,keys=idea.value("keys")]{change(i,[&](QJsonObject &join){join["keys"]=keys;});present(m_draft);if(m_joins.value(i).first)m_joins[i].first->setFocus(Qt::OtherFocusReason);});
         }
     }

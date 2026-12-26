@@ -545,7 +545,7 @@ def main():
     sources.add_argument('--sheet-table',help='Excel-style sheet table to read')
     sources.add_argument('--exclude',action='append',metavar='COLUMN',help='Column to leave out; repeat for more')
     views=commands.add_parser('views',help='List/manage saved views: queries that every SQLite program can read')
-    views.add_argument('views_action',choices=['list','read','rows','preview','save','delete','restore','review','steps','first-rows','check-joins','suggest-joins'],help='list shows the views; read prints one with its SQL; rows prints or exports its rows, where freshness is current, out_of_date, or checking while arrays are calculated and nobody knows yet; preview checks SQL without saving; steps prints the wizard steps of a view, --sql or --file, or the SQL for a JSON object of steps from stdin; first-rows prints the first 100 rows of a view, --sql or --file; check-joins says which rows the joins of steps from stdin repeat; suggest-joins takes a JSON list of data from stdin and says what could connect the last entry; save creates or changes a view; restore writes a view again that another program changed; review checks a JSON object with digest and fixes from stdin, against the running service that asked for them (--url)')
+    views.add_argument('views_action',choices=['list','read','rows','preview','save','delete','restore','review','steps','first-rows','check-joins','suggest-joins'],help='list shows the views; read prints one with its SQL; rows prints or exports its rows, where freshness is current, out_of_date, or checking while arrays are calculated and nobody knows yet; preview checks SQL without saving; steps prints the wizard steps of a view, --sql or --file, or the SQL for a JSON object of steps from stdin; first-rows prints the first 100 rows of a view, --sql or --file; check-joins says which rows the joins of steps from stdin repeat; suggest-joins takes a JSON list of data from stdin and says what could connect the last entry, where timed_out means that there was no time to compare all columns; save creates or changes a view; restore writes a view again that another program changed; review checks a JSON object with digest and fixes from stdin, against the running service that asked for them (--url)')
     views.add_argument('view',nargs='?',help='View name or ID: makes save and preview change that view; required for read, rows, delete and restore')
     views.add_argument('--name',help='SQL name of the view; required to create one')
     view_sql=views.add_mutually_exclusive_group()
@@ -1182,7 +1182,7 @@ def main():
                             result=book.preview_rows(text) if action=='first-rows' else book.view_steps(text) if text is not None else book.view_steps(steps=json.load(sys.stdin))
                         elif action=='check-joins':
                             steps=json.load(sys.stdin);result=dict(joins=book.check_joins(steps.get('steps',steps)))
-                        elif action=='suggest-joins':result=dict(suggestions=book.suggest_joins(json.load(sys.stdin)))
+                        elif action=='suggest-joins':result=book.suggest_joins(json.load(sys.stdin),details=True)
                         else:
                             text=sql_statement(args) if args.sql is not None or args.sql_file is not None else None
                             given=dict(name=args.name,sql=text,view=args.view,query=args.from_query)

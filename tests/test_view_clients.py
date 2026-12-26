@@ -135,6 +135,13 @@ class ViewClientTests(unittest.TestCase):
         self.assertEqual([warning["kind"] for warning in self.cli("views", "check-joins", given=shown)["joins"][0]["warnings"]], ["right_repeats"])
         self.assertEqual(self.cli("views", "suggest-joins", given=data)["suggestions"][0]["basis"], "name")
         self.assertEqual(self.cli("views", "first-rows", code=1)["code"], "CLIENT_ERROR")
+        with LocalService() as client, client.open(self.path) as book:
+            book.save_view("Regions", "SELECT Region AS Id, max(Total) AS Best FROM Sales GROUP BY Region")
+            data = [dict(relation="Goals"), dict(relation="Regions")]
+            (guess,) = book.suggest_joins(data)
+            self.assertEqual((guess["basis"], guess["keys"]), ("guess", [dict(left=dict(of="Goals", column="Region"), right=dict(of="Regions", column="Id"))]))
+            self.assertEqual(book.suggest_joins(data, details=True), dict(suggestions=[guess], timed_out=False))
+        self.assertEqual(self.cli("views", "suggest-joins", given=data), dict(suggestions=[guess], timed_out=False))
 
     def test_a_saved_query_that_changed_is_not_replaced_by_a_view(self):
         with LocalService() as client, client.open(self.path, create=True) as book:
@@ -201,6 +208,9 @@ class ViewClientTests(unittest.TestCase):
             self.assertIs(schemas[name]["additionalProperties"], False)
         self.assertIn("view_review", schemas["EditOperation"]["properties"])
         self.assertIn("ViewReview", json.dumps(schemas["Error"]["properties"]["review"]))
+        suggestion = schemas["QueryJob"]["properties"]["result"]["properties"]["suggestions"]["items"]["properties"]
+        self.assertEqual(suggestion["basis"]["enum"], ["relationship", "name", "guess"])
+        self.assertEqual(schemas["QueryJob"]["properties"]["result"]["properties"]["timed_out"]["type"], "boolean")
         for path in ("preview", "read", "review", "steps"):
             self.assertIn(f"/v1/workbooks/{{workbook}}/views/{path}", document["paths"])
 
@@ -246,7 +256,9 @@ class ViewClientTests(unittest.TestCase):
                 with self.assertRaises(APIError) as caught:
                     book.view_steps(steps=wrong)
                 check("Error", caught.exception.body)
-            for number, part in enumerate((dict(join_check=steps), dict(join_suggestions=dict(data=[dict(relation="Sales"), dict(relation=request["name"])])), dict(preview=True, sql="SELECT 1 AS a"))):
+            book.save_view("Regions", "SELECT DISTINCT Region AS Id FROM Sales")
+            seen = set()
+            for number, part in enumerate((dict(join_check=steps), *(dict(join_suggestions=dict(data=[dict(relation="Sales"), dict(relation=name)])) for name in (request["name"], "Regions")), dict(preview=True, sql="SELECT 1 AS a"))):
                 part.update(job_id=f"wizard{number}", expected_state=book.state)
                 check("QueryRunRequest", part)
                 job = client.request(book.base + "/queries/jobs", part)
@@ -254,6 +266,10 @@ class ViewClientTests(unittest.TestCase):
                     job = book.query(job["job_id"])
                 self.assertEqual(job["status"], "completed", job)
                 check("QueryJob", job)
+                self.assertEqual(job["result"].get("timed_out"), False if "join_suggestions" in part else None)
+                seen.update(found["basis"] for found in job["result"].get("suggestions", ()))
+            self.assertEqual(seen, {"name", "guess"})
+            book.delete_view("Regions")
             suggestion = dict(expected_state=book.state, job_id="rows", type="column")
             check("ChartSuggestRequest", suggestion)
             check("ChartSuggestion", client.request(book.base + "/charts/suggest", suggestion))

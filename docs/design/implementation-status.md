@@ -12,7 +12,7 @@ Stage 4 of [live views over sheet data](live-views-design.md) is implemented. Al
   always shown. The same query can be edited as SQL. New view, Query this range, Edit view and the SQL editor open it.
 - **SQL that a person wrote** stays as it is until a step changes, and the user hears before what that loses. SQL that the steps cannot show is never changed. A
   new view can build on its result.
-- **Joins** are suggested with a reason, and never made without the user. A join that repeats rows says so with the numbers, also beside the totals.
+- **Joins** are suggested with a reason, and never made without the user. Keys with different names, such as `CustomerId` and `Id`, are offered as a guess. A join that repeats rows says so with the numbers, also beside the totals.
 - **Being checked.** While arrays are calculated, the tab of a view says calmly that its rows are being checked, not that they are out of date.
 - **Saved queries** can change on their way to a view.
 - **Edits of others.** The wizard notices within about two seconds that someone changed the workbook, and reads the rows again without disturbing the user. It says
@@ -32,12 +32,21 @@ byte by byte, holds answers back until newer ones are there, stops the service d
 what the view reads as another client, edits all the time while someone types, and uses the keyboard alone. The pages are also tested without a service, one key after another. Every step was looked at in a light and a dark theme, with large fonts, and in a window of 640 by 480.
 macOS and screen readers were not tested.
 
+**Complete run on Windows**, after all four stages, on the merged code (`db6e2ce`) from a clean build. All 29 parts of the desktop suites pass. The Python suite ran 3,646
+tests, also those of the formulas. Two failed while six suites ran at the same time, because they measure time: staging 200,000 cells took 32.7 of 30 seconds, and reading five
+million empty ODS cells 5.1 of 5. Alone they pass three times out of three, in about 20 and 3.5 seconds. The views did not change that code.
+
 ## December 25, 2026 service part of the view wizard
 
 The service, REST, the SDK and the CLI offer what the wizard of [live views over sheet data](live-views-design.md) needs.
 
 - **Steps.** SQL becomes steps and steps become SQL. SQL that does not fit is never changed, and the answer lists what does not fit.
 - **Preview** of the first 100 rows, **suggestions** for a join, and **warnings** about rows that a join repeats.
+- **Guesses** (added December 26, 2026). Keys with different names, such as `Orders.CustomerId` and `Customers.Id`, are suggested last and called a guess. The names
+  and the values must both speak for it. The table must be called like the column, and only regular English plurals are known. On December 26 the check and the suggestions
+  of a join were also corrected for saved views. They were refused before.
+- **After an independent review** the guesses became stricter: a name such as `Price` or `Order` needs text, a reference has at most one guess for a table, and the values are
+  compared as in the join. The answer and the wizard now say when there was no time to compare all columns. A column that cannot be read no longer hides the other suggestions.
 - **Checking.** While arrays are calculated after an edit, the state of the rows of a view is `checking`, not out of date.
 
 **Verification**, on Windows 11 with Python 3.14.10. A random test writes SQL in the way people do, reads the steps, writes
@@ -80,10 +89,10 @@ with a fresh read at every moment. New tests cover imports, large edits, jobs in
 restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
 on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
-**Open on macOS.** Work on macOS continues after all stages are done. In CI run 51924962957 (commit `86d76be`, stage 4 before the fixes of its review), two
+**Open on macOS.** Work on macOS comes now that all stages are done. On the final code of stage 4 (CI run 51937587315, commit `8a8c644`), two
 tests of the keyboard fail on macOS. In `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`, the grid of the sheet does not have the focus after Return on the
 bar of the sheet tabs. In `ViewWizardTests::theWizardWorksWithTheKeyboardAlone`, the wizard has no data after the first keys. The causes are not known.
-The service suite also needed more than its 25 minutes there, and has 40 now. All other suites pass there.
+All other suites pass there, and so does Python 3.11.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 

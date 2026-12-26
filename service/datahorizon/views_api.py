@@ -2,7 +2,7 @@
 """OpenAPI contract for saved views, and for the review of an edit that a view cannot follow."""
 from .query_jobs import PREVIEW_ROWS
 from .saved_views import MAX_NESTING, MAX_VIEWS
-from .view_joins import CHECK_SECONDS, SAMPLE, SUGGEST_SECONDS
+from .view_joins import CHECK_SECONDS, MAX_CANDIDATES, SAMPLE, SUGGEST_SECONDS
 from .view_steps import KEEPS, SEARCHES, TESTS, TOTALS
 
 ROUTES = {
@@ -215,10 +215,14 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
             "warnings": many(record({"kind": {"type": "string", "enum": ["right_repeats", "left_repeats", "types", "no_match", "unknown"]}, "message": text}))}),
             description="join_check only, one entry for each join. left is the data before the join, right the table it adds"),
         suggestions=many(record({
-            "keys": many(key), "basis": {"type": "string", "enum": ["relationship", "name"], "description":
-                      "name: both have a column of this name with equal values. Columns such as Id with unique whole numbers in both are left out, because each table then only numbers its own rows"}, "reason": text,
+            "keys": many(key), "basis": {"type": "string", "enum": ["relationship", "name", "guess"], "description":
+                      "name: both have a column of this name with equal values. Columns such as Id with unique whole numbers in both are left out, because each table then only numbers its own rows. "
+                      "guess: one name points to the other table, such as CustomerId to Id of Customers, no value of that key repeats, and at least half of the compared values are in it. A name without a word for a key, such as Customer, "
+                      "needs text. A column has at most one guess for each other table, and none when another suggestion connects them. It can be wrong, so show it as a guess"}, "reason": text,
             "matched": {**count, "nullable": True, "description": f"How many of the first {SAMPLE:,} values are on the other side, or null when they were not compared"},
-            "sampled": {**count, "nullable": True}}), description="join_suggestions only, the best first. Nothing is applied"))
+            "sampled": {**count, "nullable": True}}), description="join_suggestions only: relationships, then equal names, then guesses, the best match first. Nothing is applied. "
+            f"At most {MAX_CANDIDATES} pairs of columns with the same name and {MAX_CANDIDATES} for guesses are compared, shared among the tables before. Columns that cannot be read are left out"),
+        timed_out={**flag, "description": "join_suggestions only: the time was up before all these columns were compared. So there can be others, and a matched of null was not compared. A guess is always compared"})
     error = schemas["Error"]["properties"]
     error["path"] = {**text, "description": "Errors in steps: where, as a JSON pointer into steps, such as /filters/all/1/to"}
     error["sql"] = {**text, "description": "Errors in steps that SQLite found: the SQL of the steps, to which position then belongs. Without it, position belongs to the expression at path"}
