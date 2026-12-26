@@ -781,6 +781,14 @@ def _simple(node):
     return node
 
 
+def _operator(tokens, node):
+    """Return the logical operator or comparison at the top of an expression, or None. ``NOT`` can also start NOT IN."""
+    if node.kind not in ("op", "compare") or not node.kids:
+        return None
+    key = tokens[node.first if node.kids[0].first > node.first else node.kids[0].last + 1].key
+    return key if node.kind == "compare" or key in ("AND", "OR", "NOT", "IS", "ISNULL", "NOTNULL") else None
+
+
 class Analysis:
     """The parsed statement, every column it uses, and its result columns.
 
