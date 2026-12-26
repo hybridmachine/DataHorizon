@@ -196,12 +196,13 @@ class SuggestionTests(WizardCase):
         mutate(self.book, action="table_insert", table="Shops", rows=[{"Name": "a", "Region": 1, "Id": 2}, {"Name": "b", "Region": 1, "Id": 7}])
         mutate(self.book, action="relationship_create", name="ShopRegion", parent_table="Regions", parent_column="Id", child_table="Shops", child_column="Region")
         for order in (("Shops", "Regions"), ("Regions", "Shops")):
-            linked, shared = self.suggest(*order)
+            (linked,) = self.suggest(*order)
             self.assertEqual({side["of"]: side["column"] for side in linked["keys"][0].values()}, dict(Regions="Id", Shops="Region"))
             self.assertEqual((linked["basis"], linked["reason"]), ("relationship", "The relationship ShopRegion connects Shops.Region with Regions.Id"))
-            # Both have Name too, but no name is in both.
-            self.assertEqual((shared["basis"], shared["matched"], shared["sampled"]), ("name", 1, 2))
-            self.assertEqual(shared["reason"], f"{order[0]} and {order[1]} both have Id. 1 of the first 2 values in {order[0]} are in {order[1]}")
+        # Both have Name too, but no name is in both. Each Id numbers the rows of its own table.
+        mutate(self.book, action="table_insert", table="Shops", rows=[{"Name": "West", "Region": 1, "Id": 9}])
+        _, shared = self.suggest("Shops", "Regions")
+        self.assertEqual((shared["basis"], shared["matched"], shared["sampled"], shared["reason"]), ("name", 1, 3, "Shops and Regions both have Name. 1 of the first 3 values in Shops are in Regions"))
         steps = dict(data=[dict(relation="Shops"), dict(relation="Regions")], joins=[dict(keys=linked["keys"])])
         self.assertEqual(self.check(view_steps.normalize(steps, self.catalog()))[0]["warnings"], [])
 

@@ -213,7 +213,8 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
             "warnings": many(record({"kind": {"type": "string", "enum": ["right_repeats", "left_repeats", "types", "no_match", "unknown"]}, "message": text}))}),
             description="join_check only, one entry for each join. left is the data before the join, right the table it adds"),
         suggestions=many(record({
-            "keys": many(key), "basis": {"type": "string", "enum": ["relationship", "name"]}, "reason": text,
+            "keys": many(key), "basis": {"type": "string", "enum": ["relationship", "name"], "description":
+                      "name: both have a column of this name with equal values. Columns such as Id with unique whole numbers in both are left out, because each table then only numbers its own rows"}, "reason": text,
             "matched": {**count, "nullable": True, "description": f"How many of the first {SAMPLE:,} values are on the other side, or null when they were not compared"},
             "sampled": {**count, "nullable": True}}), description="join_suggestions only, the best first. Nothing is applied"))
     error = schemas["Error"]["properties"]

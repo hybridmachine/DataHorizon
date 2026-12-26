@@ -9,6 +9,7 @@ The check looks at the data before any filter. A filter can only remove rows, so
 a join without a warning wrong. When the time is up, the answer says that DataHorizon does not know.
 """
 
+import re
 import sqlite3
 
 from . import saved_views, view_steps
@@ -20,6 +21,8 @@ CHECK_SECONDS = 10
 SUGGEST_SECONDS = 10
 SAMPLE = 1000
 MAX_CANDIDATES = 12
+# How people call a column that only numbers the rows of its own table. CustomerId is no such name: it says what it counts.
+_OWN_NUMBER = re.compile(r"_?(?:row|record)?[ _-]?(?:id|key|no|nr|num|number)\.?|#|pk", re.ASCII | re.IGNORECASE)
 ONCE = "MATERIALIZED " if sqlite3.sqlite_version_info >= (3, 35) else ""  # Read the data once, however often a WITH query is named.
 
 
@@ -76,15 +79,18 @@ def _suggest(plan, ask):
     late = False
     for item in earlier:
         pairs = [(left, right) for entry, left, right in same[:MAX_CANDIDATES] if entry is item]
-        counts = None
+        counts, own = None, [_OWN_NUMBER.fullmatch(left) is not None for left, _ in pairs]
         if pairs and not late:
             def names(side):
                 return ",".join(f"{_name(pair[side])} AS k{at}" for at, pair in enumerate(pairs))
+            whole = "typeof(k{0})='integer' OR typeof(k{0})='real' AND k{0}=CAST(k{0} AS INTEGER)"
             try:  # One look at each table, however many columns have the same name.
                 (counts,) = ask(f"WITH _dh_l AS {ONCE}(SELECT {names(0)} FROM {_name(item['relation'])} LIMIT {SAMPLE}), _dh_r AS {ONCE}(SELECT {names(1)} FROM "
                                 f"{_name(new['relation'])}) SELECT " + ",".join(
                                     f"(SELECT count(k{at}) FROM _dh_l),(SELECT coalesce(sum(k{at} IN (SELECT k{at} FROM _dh_r)),0) FROM _dh_l)"
-                                    for at in range(len(pairs))))
+                                    for at in range(len(pairs))) + "".join(
+                                        f",(SELECT min(count(k{at})=count(DISTINCT k{at}),count(k{at})=sum({whole.format(at)})) FROM {side})" if own[at] else ",0"
+                                        for at in range(len(pairs)) for side in ("_dh_l", "_dh_r")))
             except EngineError as error:
                 if error.body["code"] != "TIMEOUT":
                     raise
@@ -93,6 +99,8 @@ def _suggest(plan, ask):
             sampled, matched = counts[2 * at:2 * at + 2] if counts else (None, None)
             if matched == 0:
                 continue  # Values that never match do not connect anything, whatever the columns are called.
+            if own[at] and (counts is None or all(counts[2 * (len(pairs) + at):][:2])):
+                continue  # Each table numbers its own rows, so the 7 of one has nothing to do with the 7 of the other.
             found.append(dict(keys=[pair(item, left, right)], basis="name", matched=matched, sampled=sampled, reason=(
                 f"{item['relation']} and {new['relation']} both have {left}. " + (
                     "There was no time to compare the values" if matched is None else
