@@ -148,7 +148,7 @@ private:
 /// What @ref SaveViewDialog saves. An empty `view` creates one. `rename` leaves the SQL alone.
 struct ViewDraft {
     QString view,name,sql;
-    QString query,queryName;   ///< A saved query with this SQL that the view can replace.
+    QString query,queryName;   ///< The saved query that this SQL came from. The view can replace it.
     bool rename=false;
     QString note;              ///< What else the save does, such as clearing Undo.
     QString source;            ///< For a new view in the wizard: the table, source or view that it starts with.

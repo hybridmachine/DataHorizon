@@ -355,6 +355,7 @@ void WizardData::setData(const QJsonArray &data) {
         }
     }
     add(QObject::tr("A fixed value…"),{{"constant",true}});add(QObject::tr("Calculation…"),{{"expression",QString()}});
+    ++m_revision;emit changed();
 }
 QString WizardData::describe(const QJsonObject &value) const {
     if(value.contains("total"))return countsRows(value)?totalText(value):totalText(value)+' '+describe(value.value("value").toObject());
@@ -372,7 +373,7 @@ WizardValue::WizardValue(WizardData *data,Kind kind,const QString &name,QWidget 
     m_source=combo("valueSource",name);m_source->setModel(data->model());m_source->setPlaceholderText(tr("Choose a column"));add(m_source,3);connect(m_source,&QComboBox::activated,this,[this]{
         read(false);if(!m_text->isHidden()){m_text->setFocus(Qt::OtherFocusReason);m_text->selectAll();}});
     m_text=new QLineEdit;m_text->setObjectName("valueText");add(m_text,3);connect(m_text,&QLineEdit::textEdited,this,[this]{read(true);});
-    present();
+    connect(data,&WizardData::changed,this,&WizardValue::present);present();
 }
 void WizardValue::set(const QJsonObject &value,bool force) {
     if(!force && m_text->hasFocus())return;
@@ -633,7 +634,7 @@ WizardJoinPage::WizardJoinPage(WizardData *data):WizardPage(data,tr("Say which c
 void WizardJoinPage::fill(bool force) {
     const auto data=m_draft.value("data").toArray(),joins=m_draft.value("joins").toArray();
     // The lists show the present columns already. Making them again would take the focus and close an open list.
-    const QJsonArray shown{data,joins,m_data->model()->rowCount()};if(!force && property("shown").toJsonArray()==shown)return;
+    const QJsonArray shown{data,joins,m_data->revision()};if(!force && property("shown").toJsonArray()==shown)return;
     setProperty("shown",QVariant::fromValue(shown));
     while(auto *item=m_list->takeAt(0)){if(auto *widget=item->widget()){widget->hide();widget->deleteLater();}delete item;}
     m_joins.clear();m_empty->setVisible(data.size()<2);QStringList before;
@@ -686,7 +687,7 @@ void WizardJoinPage::change(int join,const std::function<void(QJsonObject &)> &e
     auto draft=m_draft;auto joins=draft.value("joins").toArray();while(joins.size()<=join)joins.append(QJsonObject{{"keep","matching"},{"keys",QJsonArray()}});
     auto entry=joins[join].toObject();edit(entry);joins[join]=entry;draft["joins"]=joins;
     // The lists show what was chosen.
-    setProperty("shown",QVariant::fromValue(QJsonArray{draft.value("data"),joins,m_data->model()->rowCount()}));
+    setProperty("shown",QVariant::fromValue(QJsonArray{draft.value("data"),joins,m_data->revision()}));
     commit(draft);
 }
 void WizardJoinPage::suggest(int join,const QJsonArray &suggestions,const QString &note) {

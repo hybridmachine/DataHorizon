@@ -530,7 +530,8 @@ SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QStr
 QJsonObject SaveViewDialog::definition() const {
     QJsonObject result{{"name",m_name->text().trimmed()}};
     if(!m_draft.view.isEmpty())result["view"]=m_draft.view;
-    if(m_convert->isChecked())result["query"]=m_draft.query;else if(!m_draft.rename)result["sql"]=m_draft.sql;
+    if(m_convert->isChecked())result["query"]=m_draft.query;
+    if(!m_draft.rename)result["sql"]=m_draft.sql;
     return result;
 }
 

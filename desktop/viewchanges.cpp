@@ -172,7 +172,7 @@ void MainWindow::updateViewAttention() {
 }
 
 void MainWindow::editView(const QString &id) {
-    if(!id.isEmpty()){ViewDraft draft;draft.view=id;openWizard(draft);}
+    if(!id.isEmpty()){ViewDraft draft;draft.view=id;for(const auto &value:m_info.value("views").toArray())if(value.toObject()["id"].toString()==id)draft.name=value.toObject()["name"].toString();openWizard(draft);}
 }
 
 void MainWindow::showAttention(const QStringList &wanted) {

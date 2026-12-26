@@ -29,7 +29,7 @@ def install(schemas, actions, common):
     name = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$", "description":
             f"SQL name, unique among tables, indexes, sources and views. At most {MAX_VIEWS} views per workbook, nested at most {MAX_NESTING} deep"}
     definition = {"name": name, "sql": sql, "view": {**view, "description": "Present to change an existing view: its name, its sql or both"},
-                  "query": {"type": "string", "description": "Name or ID of a saved query without parameters to convert, instead of sql"}}
+                  "query": {"type": "string", "description": "Name or ID of a saved query without parameters that becomes the view and is deleted. The view gets its SQL, or sql if that is given too"}}
     example = {"name": "SalesByRegion", "sql": "SELECT Region, sum(Total) AS Total FROM Sales GROUP BY Region"}
     actions["view_save"] = ([], definition, example)
     actions["view_delete"] = (["view"], {"view": view}, {"view": "SalesByRegion"})

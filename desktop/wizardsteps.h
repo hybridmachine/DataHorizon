@@ -79,6 +79,7 @@ private:
 
 /// The tables, sources and views that the pages offer, and the columns of the chosen ones for every list of columns.
 class WizardData : public QObject {
+    Q_OBJECT
 public:
     using QObject::QObject;
     /// Takes the tables, sources and views of the workbook. @p except is the view being edited: it cannot read itself.
@@ -95,7 +96,13 @@ public:
     QString describe(const QJsonObject &value) const;
     static QString columnLabel(const QString &column);
     static constexpr int ValueRole=Qt::UserRole+1;
+    /// Another number after every change of the list of columns.
+    int revision() const{return m_revision;}
+signals:
+    /// The list of columns was made again. Whoever shows an entry of it has to find that entry again.
+    void changed();
 private:
+    int m_revision=0;
     QList<Entry> m_entries;
     QJsonArray m_data;
     QStandardItemModel m_model;

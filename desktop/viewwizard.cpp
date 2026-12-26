@@ -178,6 +178,8 @@ bool ViewWizard::focusNextPrevChild(bool next) {
 }
 
 WizardPage *ViewWizard::page() const{return m_pages[m_step];}
+bool ViewWizard::typing() const{auto *focus=QApplication::focusWidget();return qobject_cast<QLineEdit *>(focus) && page()->isAncestorOf(focus);}
+QString ViewWizard::joinKey() const{return key({m_draft.value("data"),m_draft.value("joins"),m_draft.value("columns"),m_draft.value("summarize")});}
 bool ViewWizard::writable() const{return !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();}
 QString ViewWizard::title() const {
     return m_view.view.isEmpty()?tr("New view"):writable()?tr("Edit view %1").arg(m_view.name):tr("View %1").arg(m_view.name);
@@ -207,7 +209,7 @@ void ViewWizard::setCatalog(const QJsonObject &catalog) {
         auto *item=new QTreeWidgetItem(m_names,{entry.name});item->setData(0,Qt::UserRole,quoted(entry.name));
         for(const auto &column:entry.columns){auto *child=new QTreeWidgetItem(item,{column});child->setData(0,Qt::UserRole,quoted(column));}
     }
-    if(!page()->isAncestorOf(QApplication::focusWidget()) || !qobject_cast<QLineEdit *>(QApplication::focusWidget()))page()->present(m_draft);
+    page()->present(m_draft,!typing());
     updateRail();
 }
 
@@ -246,14 +248,14 @@ void ViewWizard::refreshFailed(const QString &error){if(m_saveDialog)m_saveDialo
 // ---- The query ----------------------------------------------------------------------------------
 
 void ViewWizard::remember(bool typing) {
-    // One Undo takes back what was typed in one go. Choosing the first data of a new view is where it starts.
+    // One Undo takes back what was typed in one go.
     const bool more=typing && m_typed.isValid() && m_typed.elapsed()<1500;if(typing)m_typed.start();else m_typed.invalidate();
-    if(!more && (!data().isEmpty() || !m_sql.isEmpty()))m_history.append({m_draft,m_sql,m_hand,m_loses});
+    if(!more)m_history.append({m_draft,m_sql,m_hand,m_loses});
     if(m_history.size()>200)m_history.removeFirst();
 }
 void ViewWizard::undo() {
     if(m_history.isEmpty())return;
-    const auto moment=m_history.takeLast();m_draft=moment.draft;m_hand=moment.hand;m_loses=moment.loses;m_problems={};m_message.clear();m_typed.invalidate();setSql(moment.sql);m_data.setData(data());page()->present(m_draft);ask();
+    const auto moment=m_history.takeLast();m_draft=moment.draft;m_hand=moment.hand;m_loses=moment.loses;m_steps=m_hand?moment.draft:m_steps;m_problems={};m_message.clear();m_typed.invalidate();setSql(moment.sql);m_data.setData(data());page()->present(m_draft);ask();
 }
 
 // SQL that a person wrote is written again by the first step that changes. The user has to know what that loses.
@@ -270,7 +272,9 @@ bool ViewWizard::rewrite() {
 
 void ViewWizard::change(const QJsonObject &draft,bool typing) {
     if(m_saving || !rewrite()){page()->present(m_draft);return;}
-    remember(typing);const bool other=draft.value("data")!=m_draft.value("data");
+    // Choosing the first data of a new view is where it starts. Nothing is lost without it.
+    if(!data().isEmpty() || !m_history.isEmpty() || !m_sql.isEmpty())remember(typing);
+    const bool other=draft.value("data")!=m_draft.value("data");
     m_draft=draft;m_hand=false;m_loses.clear();m_message.clear();
     if(other)m_data.setData(data());
     ask(typing?300:0);
@@ -279,7 +283,7 @@ void ViewWizard::change(const QJsonObject &draft,bool typing) {
 
 void ViewWizard::typed() {
     const auto text=editorText(m_text);if(text==m_text->property("shown").toString())return;
-    m_text->setProperty("shown",text);remember(true);m_sql=text;m_hand=true;m_loses.clear();m_message.clear();ask(400);
+    m_text->setProperty("shown",text);m_text->setProperty("text",text);remember(true);m_sql=text;m_hand=true;m_steps={};m_loses.clear();m_message.clear();ask(400);
 }
 void ViewWizard::setSql(const QString &text) {
     m_sql=text;if(text==m_text->property("text").toString() && editorText(m_text)==m_text->property("shown").toString())return;
@@ -289,6 +293,8 @@ void ViewWizard::setSql(const QString &text) {
 
 /// The present query is another one, or another workbook has to answer it.
 void ViewWizard::ask(int delay) {
+    // What was said about a join only holds as long as nothing about it changes.
+    if(const auto joined=joinKey();joined!=m_joined){m_joined=joined;m_checked.clear();m_joinWarnings.clear();m_repeats.clear();}
     ++m_serial;m_error={};m_previewError.clear();m_sent=m_hand?WizardSteps::Sent():WizardSteps::finished(m_draft);m_ask->start(delay);updateState();suggest();
 }
 
@@ -313,13 +319,13 @@ void ViewWizard::answered(const QJsonObject &result,const QString &error) {
     else if(fits()){m_loses=texts(result.value("loses").toArray());m_steps=m_draft=result.value("steps").toObject();m_sent=WizardSteps::finished(m_draft);m_data.setData(data());page()->present(m_draft);}
     else {m_steps=m_draft={};if(opened)setMode(true);}
     m_look->start();updateState();
-    if(std::exchange(m_saveNext,false))save(m_saveBuild);
+    if(std::exchange(m_saveNext,false))QTimer::singleShot(0,this,[this]{save(m_saveBuild);});
 }
 
 // Takes over the form that the service gave the steps: names, and calculations that name their table. What is not finished stays,
 // and so does what the user is typing on the page that is shown.
 void ViewWizard::adopt() {
-    const int step=m_step;auto *edit=qobject_cast<QLineEdit *>(QApplication::focusWidget());const bool typing=edit && page()->isAncestorOf(edit) && edit->objectName()=="valueText";
+    const int step=m_step;auto *edit=QApplication::focusWidget();const bool typing=this->typing() && edit->objectName()=="valueText";
     const auto known=[this](const char *part){return !m_sent.parts.contains(QLatin1String(part));};
     for(const char *part:{"data","joins","distinct","limit"})if(known(part))m_draft[QLatin1String(part)]=m_steps.value(QLatin1String(part));
     if(known("filters") && step!=FilterStep)m_draft["filters"]=m_steps.value("filters");
@@ -334,6 +340,7 @@ void ViewWizard::adopt() {
         if(step==SummarizeStep){summarize["filters"]=mine.value("filters");if(typing)summarize["group"]=mine.value("group");}
         m_draft["summarize"]=summarize;
     }
+    m_joined=joinKey();
     if(data()!=m_data.data()){m_data.setData(data());page()->present(m_draft);}else page()->present(m_draft,false);
 }
 
@@ -478,7 +485,7 @@ void ViewWizard::updatePreview() {
 }
 
 void ViewWizard::updateState() {
-    const bool broken=m_hand && !m_error.isEmpty(),steps=fits() && !broken,ready=!m_hand || m_answered==m_serial;
+    const bool broken=m_hand && !m_error.isEmpty(),steps=fits() && !broken,ready=!m_hand || !m_steps.isEmpty();
     setWindowTitle(title());setText(m_title,title());m_stepsPane->setVisible(!m_sqlMode && steps);m_stepsPane->setEnabled(!m_saving && !m_loading && ready);
     m_text->setReadOnly(!m_sqlMode || m_saving);m_names->setEnabled(!m_saving);
     m_noticePane->setVisible(!steps);m_edit->setVisible(!m_sqlMode);m_build->setVisible(!fits());m_build->setEnabled(writable() && !m_saving && !m_lost);

@@ -685,7 +685,7 @@ def rename_view_columns(book, view_id, names):
 
 
 def view_use(book):
-    """Return ``{view id: [{"id", "name", "sheet", "columns"}]}``: the charts that read each view, with its folded columns."""
+    """Return ``{id: [{"id", "name", "sheet", "columns"}]}``: the charts that read each view or saved query, with its folded columns."""
     found = {}
     if not _has_charts(book):
         return found
@@ -695,10 +695,10 @@ def view_use(book):
             continue
         columns = {}
         for source in _sources(payload["spec"]):
-            if source_kind(source) == "view":
-                columns.setdefault(source["view_id"], set()).add(fold(source["column"]))
-        for view_id, names in columns.items():
-            found.setdefault(view_id, []).append(dict(id=chart_id, name=payload["name"], sheet=sheets.get(sheet_id), columns=sorted(names)))
+            if source_kind(source) in ("view", "query"):
+                columns.setdefault(source[source_kind(source) + "_id"], set()).add(fold(source["column"]))
+        for used, names in columns.items():
+            found.setdefault(used, []).append(dict(id=chart_id, name=payload["name"], sheet=sheets.get(sheet_id), columns=sorted(names)))
     return found
 
 

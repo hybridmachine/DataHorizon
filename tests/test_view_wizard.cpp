@@ -185,9 +185,27 @@ private slots:
         // SQL that is not finished says so. The rows are marked as old, and the way back to the steps is open when it works again.
         wizard.sqlMode(true);wizard.editor()->setPlainText("SELECT Codex FROM Sales");QTRY_VERIFY_WITH_TIMEOUT(wizard.text("wizardNotice").contains("does not work yet: There is no column Codex"),Wait);QVERIFY(wizard.grey());QVERIFY(!wizard.window->current());QCOMPARE(wizard.editor()->extraSelections().size(),1);
         WOK(wizard.press("wizardSave"));QVERIFY(wizard.text("wizardStatus").contains("cannot be saved yet"));
-        wizard.editor()->setPlainText("SELECT Code FROM Sales");WOK(wizard.settled());QVERIFY(!wizard.grey());WOK(wizard.save("Lines"));QCOMPARE(bench.sql("Lines"),QString("SELECT Code FROM Sales"));
+        wizard.editor()->setPlainText("SELECT Code FROM Sales");WOK(wizard.settled());QVERIFY(!wizard.grey());
+        // Undo brings typed text back too.
+        QTest::qWait(1600);wizard.editor()->setPlainText("SELECT Region FROM Sales");WOK(wizard.settled());WOK(wizard.press("wizardUndo"));QCOMPARE(wizard.editor()->toPlainText(),QString("SELECT Code FROM Sales"));WOK(wizard.settled());WOK(wizard.save("Lines"));QCOMPARE(bench.sql("Lines"),QString("SELECT Code FROM Sales"));
     }
 
+    void typedSqlIsNotLostWhenTheWizardCloses() {
+        Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));wizard.sqlMode(true);QTest::keyClicks(wizard.editor(),"SELECT 1");
+        {Steps steps({[](QWidget *modal){auto *box=qobject_cast<QMessageBox *>(modal);if(!box || box->objectName()!="discardWizard")return false;box->reject();return true;}});WOK(wizard.press("wizardCancel"));QVERIFY(steps.finished());}
+        QVERIFY(wizard.window->isVisible());QCOMPARE(wizard.window->sql(),QString("SELECT 1"));WOK(wizard.close(true));
+    }
+    void aProblemOfATotalStandsBesideIt() {
+        Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Sales"));WOK(wizard.settled());wizard.step(4);
+        WOK(wizard.press("wizardAddTotal"));WOK(wizard.value("wizardTotal","Calculation…"));auto *formula=wizard.at<QLineEdit>("valueText");QVERIFY(formula && formula->hasFocus());
+        // The list of columns can be read again while someone types.
+        QTest::keyClicks(formula,"Qty * Pric");bench.trigger("refreshStoredDataAction");QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardLineProblem"),QString("There is no column Pric."),Wait);QVERIFY(formula->hasFocus());QCOMPARE(formula->text(),QString("Qty * Pric"));QCOMPARE(wizard.at<QComboBox>("valueSource")->currentText(),QString("Calculation…"));
+        for(int i=0;i<4;++i)QTest::keyClick(formula,Qt::Key_Backspace);QTest::keyClicks(formula,"2");WOK(wizard.settled());QCOMPARE(wizard.text("wizardLineProblem"),QString());QCOMPARE(wizard.rows(),(Rows{{"Sum"},{"18"}}));
+        // Another way to summarize gives the column another name, unless the user chose one.
+        WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Largest"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Largest"},{"8"}}));Wizard::type(wizard.at<QLineEdit>("wizardTotalName"),"Top");WOK(wizard.settled());WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Smallest"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Top"},{"4"}}));
+        // Without the last total, the view shows every column again.
+        WOK(wizard.press("wizardRemoveTotal"));WOK(wizard.settled());QCOMPARE(wizard.rows()[0].size(),5);WOK(wizard.close(true));
+    }
     void aJoinThatRepeatsRowsSaysSoWhereItMatters() {
         Bench bench;OK(bench.start(false));OK(bench.prepare({cellsEdit(Sales),cellsEdit(Staff,1,8),{{"action","source_save"},{"name","Sales"},{"reference","Sheet1!A1:E4"}},{{"action","source_save"},{"name","Staff"},{"reference","Sheet1!H1:I4"}}}));
         Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Sales"));WOK(wizard.settled());WOK(wizard.data("Staff"));
@@ -196,6 +214,8 @@ private slots:
         QCOMPARE(wizard.text("wizardJoinWarning"),warning);QVERIFY(wizard.rail(1).endsWith("needs attention"));
         wizard.step(4);QVERIFY(wizard.text("wizardRepeats").isEmpty());WOK(wizard.press("wizardAddTotal"));WOK(wizard.value("wizardTotal","Total (Sales)"));WOK(wizard.settled());QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardRepeats"),warning,Wait);
         wizard.step(2);QCOMPARE(wizard.text("wizardRepeats"),warning);
+        // The warning belongs to these columns. For others it is looked up again.
+        wizard.step(1);WOK(Wizard::pick(wizard.at<QComboBox>("joinRight"),"Name (Staff)"));QCOMPARE(wizard.text("wizardJoinWarning"),QString());WOK(wizard.settled());QVERIFY(!wizard.text("wizardJoinWarning").contains("more than once"));WOK(wizard.press("wizardUndo"));WOK(wizard.settled());QCOMPARE(wizard.text("wizardJoinWarning"),warning);
         // All rows of the left side stay with the other choice.
         wizard.step(1);wizard.at<QRadioButton>("joinKeep_all_left")->click();WOK(wizard.settled());QVERIFY(wizard.window->sql().contains("LEFT JOIN Staff"));WOK(wizard.close(true));
     }
@@ -317,7 +337,10 @@ private slots:
         QString query;for(const auto &value:bench.catalog()["queries"].toArray())query=value.toObject()["id"].toString();bench.queries()->loadSavedQuery(query);QTRY_COMPARE_WITH_TIMEOUT(sql->toPlainText(),QString("SELECT Goal FROM Goals"),Wait);
         Wizard wizard{bench};button->click();WOK(wizard.opened());QCOMPARE(wizard.window->sql(),QString("SELECT Goal FROM Goals"));wizard.step(5);WOK(wizard.press("wizardAddSort"));WOK(wizard.settled());
         const auto before=bench.ready->count();{Steps steps({[&](QWidget *modal){auto *convert=modal->findChild<QCheckBox *>("convertSavedQuery");if(!convert || !convert->isVisible())return false;static_cast<QDialog *>(modal)->reject();return true;}});WOK(wizard.press("wizardSave"));QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}
-        WOK(wizard.save("Targets"));QVERIFY(bench.ready->count()>before);QTRY_COMPARE_WITH_TIMEOUT(bench.window->findChild<QLabel *>("savedQueryName")->text(),QString("View: Targets"),Wait);QTRY_COMPARE(sql->toPlainText(),QString("SELECT Goal\nFROM Goals\nORDER BY Goal"));
+        // The changed SQL becomes the view, and not the one of the query.
+        {Steps steps({[&](QWidget *modal){auto *convert=modal->findChild<QCheckBox *>("convertSavedQuery");auto *name=modal->findChild<QLineEdit *>("viewName");auto *confirm=modal->findChild<QPushButton *>("confirmSaveView");if(!convert)return false;
+            if(!convert->isChecked()){convert->setChecked(true);name->setText("Targets");return false;}if(!confirm->isEnabled())return false;confirm->click();return true;}});WOK(wizard.press("wizardSave"));QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}
+        OK(bench.committed(before));QVERIFY(bench.catalog()["queries"].toArray().isEmpty());QTRY_COMPARE_WITH_TIMEOUT(bench.window->findChild<QLabel *>("savedQueryName")->text(),QString("View: Targets"),Wait);QTRY_COMPARE(sql->toPlainText(),QString("SELECT Goal\nFROM Goals\nORDER BY Goal"));
         // SQL that is not saved goes too, and stays in the editor when the wizard is closed.
         bench.queries()->discardDefinition();sql->setPlainText("SELECT Code\r\nFROM Sales");button->click();WOK(wizard.opened());WOK(wizard.close(false));QCOMPARE(sql->toPlainText(),QString("SELECT Code\nFROM Sales"));
         bench.window->findChild<QPushButton *>("addQueryParameter")->click();button->click();QVERIFY(bench.window->findChild<QLabel *>("queryStatus")->text().contains("A view cannot have parameters"));bench.queries()->discardDefinition();

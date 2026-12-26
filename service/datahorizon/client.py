@@ -624,7 +624,7 @@ class WorkbookClient:
         return self._finished(self.client.request(self.base+'/queries/jobs',dict(job_id=str(uuid.uuid4()),expected_state=self.state,**request)),timeout,failure)
 
     def save_view(self,name=None,sql=None,*,view=None,query=None,view_review=None,operation_id=None):
-        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query."""
+        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query, with its own SQL or sql."""
         given=dict(name=name,sql=sql,view=view,query=query,view_review=view_review)
         return self.apply('view_save',operation_id=operation_id,request_timeout=SOURCE_SECONDS,**{key:value for key,value in given.items() if value is not None})
 

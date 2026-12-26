@@ -114,6 +114,10 @@ private:
     bool writable() const;
     bool fits() const{return m_problems.isEmpty();}
     WizardPage *page() const;
+    /// Whether the user is typing on the page that is shown.
+    bool typing() const;
+    /// The parts of the steps that decide which rows a join repeats, and whether a total counts them.
+    QString joinKey() const;
     QString title() const;
     QString base() const{return "/v1/workbooks/"+m_info["id"].toString();}
     QJsonArray data() const{return m_draft["data"].toArray();}
@@ -136,7 +140,7 @@ private:
     bool m_loading=false,m_lost=false,m_foreign=false,m_stale=false,m_sqlMode=false,m_saveNext=false,m_saveBuild=false;
     QString m_operation,m_message;
     bool m_saving=false,m_building=false;
-    QString m_shownSql,m_shownState,m_previewError,m_checked,m_ideas;
+    QString m_shownSql,m_shownState,m_previewError,m_checked,m_joined,m_ideas;
     QJsonObject m_rowsResult;
     QList<QStringList> m_joinWarnings;
     QString m_repeats;
