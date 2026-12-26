@@ -4,8 +4,9 @@ Draft 1.0, December 24, 2026. Stage 1 is implemented: sheet ranges and sheet
 tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
 SQLite programs. Stage 2 is implemented: saved views, the check of shape changes,
 the prompt in section 5.3, and Undo for structural edits. Stage 3 is implemented: the tab
-of a view, its charts and its export, and the commands that lead to a view.
-[Section 9](#9-delivery-stages) lists what differs from the design. Stage 4 is not started.
+of a view, its charts and its export, and the commands that lead to a view. The service part of stage 4
+is implemented: the steps of the wizard, the preview, join suggestions and repeat warnings. The wizard in the desktop is not.
+[Section 9](#9-delivery-stages) lists what differs from the design.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -1247,6 +1248,77 @@ Each stage is useful on its own.
 - *New view* opens the SQL editor. All commands call one function, where stage 4 puts the wizard.
 - *Query this range* uses the source that already reads the range or table, and only creates one if there is
   none. In a read-only workbook it works with an existing source.
+
+**Stage 4 as built, the service part.** These points decide what section 6 leaves open. The module is `view_steps.py`,
+with `view_joins.py` for the joins:
+
+- *Steps and SQL.* `POST /views/steps` returns the steps of SQL, or the SQL of steps. It saves nothing and never changes
+  the text. Only the SQL is stored. The steps are worked out again each time.
+- *The steps* are data (each table, source or view with a short name), joins, columns, filters, summarize and sort, with
+  "show equal rows once" and "show only the first rows". Every client gets them in one form. Reading the SQL that
+  they give returns the same steps, and writing those returns the same text.
+- *What fits:*
+
+| Part | Fits | Does not fit |
+| --- | --- | --- |
+| Data | Tables, sources and views, also the same one twice | `SELECT` in `FROM`, `WITH`, `VALUES`, no `FROM` |
+| Joins | `JOIN` and `LEFT JOIN` on one or more equal columns, with `ON` or `USING` | A comma or `JOIN` without a condition, `CROSS JOIN`, any other condition in `ON` |
+| Columns | Any column, `*`, a total, any expression without `SELECT` or window function; `DISTINCT` | Window functions, subqueries |
+| Filters | Every condition, with `AND`, `OR` and `NOT` at any depth | Subqueries, comparing several values at once |
+| Summarize | `GROUP BY` any expression, a position or the name of a result; `HAVING` | |
+| Sort | Results by name or position, any expression, `NULLS FIRST` and `LAST`; `LIMIT` with a whole number | `OFFSET`, a calculated `LIMIT`, sorting by a constant |
+| Whole | One `SELECT` | `UNION`, `INTERSECT`, `EXCEPT` |
+
+- *Expressions.* A column, a text, a number and the totals `sum`, `avg`, `min`, `max` and `count` have a form of their
+  own. So have the usual tests, such as `BETWEEN`, `IN`, `IS NULL`, and "contains", "starts with" and "ends with" for the `LIKE`
+  that looks for a text. Everything else is an expression with its text: `CASE`, dates, `group_concat()`, a total with `FILTER`. In
+  the steps it names each column with its short name, so it keeps its meaning when the user adds more data. The SQL
+  of a view with one table shows the plain names.
+- *Certainty.* SQL fits only when SQLite compiles it and its rewritten form to the same program, over the real tables,
+  sources and views, and the names of the result are the same. In a random test, that refused about 0.5% of the statements that
+  passed every other rule. The answer then says that DataHorizon is not sure.
+- *What a rewrite loses.* The answer says whether the text has comments, a `*`, or only another layout. The desktop
+  can say so before the user changes a step.
+- *What does not fit* is a list. Each entry has a sentence and its place in the text.
+- *Names.* A column without a name in the steps gets one: that of the column, `Sum of Total`, or `Column3`. Steps without
+  columns give every column except `_row`, `_errors` and `_dh_row_id`. The key of a join comes once.
+- *Neither grouped nor summarized.* SQLite shows the value of any one row of the group for such a column. The answer warns
+  about it. There is no warning when the only total is one `min()` or `max()`, because then SQLite takes that row.
+- *The preview* is a query job with `preview`. It returns at most 100 rows and stops SQLite after them. It does not use
+  `/views/preview`, which checks a definition and reads no rows. A new preview ends the earlier one. The results
+  of the SQL editor stay as they are.
+- *One copy.* The preview and the joins share one private copy of the workbook, as long as nothing changes. It is deleted
+  one minute after its last use. So only the first request after an edit pays for the copy.
+- *Suggestions* come from relationships between structured tables, then from columns with the same name of which at least one
+  of the first 1,000 values is on the other side. The reason has the numbers. Columns with other names, such as
+  `CustomerId` and `Id`, are suggested only through a relationship.
+- *Repeat warnings.* SQLite joins the distinct keys of both sides with the comparison of the view. So empty keys, errors,
+  numbers against text, and collations count as in the view. The numbers belong to the data before any filter, because a
+  filter can only remove rows. A right side with repeated keys always gives a warning. A repeated left side is normal,
+  such as several sales of one customer, and gives one only when a total uses the right side.
+- *Numbers against text* get a warning when both sides have the same text, such as `101` and `'101'`. A structured
+  table with a text column converts numbers, so there they match and nothing is said.
+- *Not known.* A check has 10 seconds. After that its answer is that DataHorizon does not know. It is never "fine".
+- *Build on this result.* The client saves the hand-written SQL as a view first, and then asks for steps with
+  that view as data. A hidden view, or a view without a name, would be something in the file that the user never sees.
+- *A star next to a result of the same name.* `SELECT *, 'x' AS Qty ... ORDER BY Qty` sorted by another column once the
+  star was replaced. This was possible since stage 2. SQLite now compares both forms, and such SQL is refused.
+
+Times in seconds, one run each, in a workbook without formulas on the computer of section 8. A source has eight columns:
+
+| Request | 10,000 rows | 100,000 rows |
+| --- | --- | --- |
+| Steps to SQL, or SQL to steps | 0.02 | 0.02 |
+| First preview after an edit: join and total | 0.30 | 5.2 |
+| The same preview again | 0.16 | 1.7 |
+| Preview of plain rows | 0.13 | 1.1 |
+| Check a join with 1,000 rows | 0.16 | 1.6 |
+| Check a join of two sources of this size | 0.41 | 4.3 |
+| Suggestions with 1,000 other rows | 0.05 | 0.4 |
+| Suggestions for two sources that share eight names | 0.36 | 4.3 |
+| Cancel | 0.01 | 0.01 |
+
+The times for 100,000 rows varied by up to a factor of two between runs.
 
 ## 10. Settled in review
 

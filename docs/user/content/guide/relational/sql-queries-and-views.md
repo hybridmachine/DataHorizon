@@ -290,6 +290,60 @@ Only `current` means that the rows are current. `out_of_date` holds a text in th
 
 `SELECT *` is replaced by the present columns when you save. A column added later doesn't appear until you add it. If a join repeats a name, the second one gets a number, such as `_row2`. A view also shows `_row` and `_errors` then, so name the columns if you don't want them.
 
+### Building a View in Steps
+
+Programs can build a view from steps instead of SQL, through REST, the SDK and the CLI. The steps are the data, the joins, the columns, the filters, the groups and the order. DataHorizon writes the SQL. Only the SQL is saved.
+
+:::tabs[sync=iface]
+=== Python SDK
+<!-- doc-test: group=view-steps-sdk -->
+```python
+from datahorizon.client import LocalService
+
+rows = [["CustomerId", "Total", "", "Id", "Region"], ["101", "25", "", "101", "West"],
+        ["102", "120", "", "102", "East"], ["101", "9", "", "102", "North"]]
+cells = [{"row": r, "col": c, "source": source, "kind": "auto"}
+         for r, row in enumerate(rows, 1) for c, source in enumerate(row, 1) if source]
+
+with LocalService() as client, client.open("view-steps.dhwb", create=True) as book:
+    book.apply("edit", "Sheet1", cells=cells)
+    book.save_source("Sales", "Sheet1!A1:B4")
+    book.save_source("Customers", "Sheet1!D1:E4")
+    steps = {
+        "data": [{"relation": "Sales", "alias": "s"}, {"relation": "Customers", "alias": "c"}],
+        "joins": [{"keys": [{"left": {"of": "s", "column": "CustomerId"}, "right": {"of": "c", "column": "Id"}}]}],
+        "columns": [{"value": {"of": "c", "column": "Region"}},
+                    {"name": "Total", "value": {"total": "sum", "value": {"of": "s", "column": "Total"}}}],
+        "summarize": {"group": [{"of": "c", "column": "Region"}]},
+        "sort": [{"column": "Total", "direction": "desc"}],
+    }
+    found = book.view_steps(steps=steps)
+    print(found["sql"])
+    print(book.preview_rows(found["sql"])["rows"])  # At most the first 100
+
+    # One customer is in the list twice, so its sales count twice.
+    for warning in book.check_joins(found["steps"])[0]["warnings"]:
+        print(warning["message"])
+    book.save_view("ByRegion", found["sql"])
+
+    # The way back: from SQL to steps.
+    print(book.view_steps(book.view_definition("ByRegion")["sql"])["steps"] == found["steps"])  # True
+    other = book.view_steps("SELECT Total, rank() OVER (ORDER BY Total) AS Place FROM Sales")
+    print(other["fits"], other["problems"][0]["message"])
+```
+=== CLI
+<!-- doc-test: group=view-cli -->
+```sh
+python3 -m datahorizon.cli views-cli.dhwb views steps ByRegion
+python3 -m datahorizon.cli views-cli.dhwb views first-rows --sql 'SELECT Region, Total FROM Sales WHERE Total > 5'
+```
+:::
+
+- **SQL that you wrote** also becomes steps if it fits: one `SELECT` over data that is joined on equal columns, without another `SELECT` inside and without window functions. Otherwise `problems` lists what doesn't fit, with its place in the text. Your SQL is never changed. `loses` says what is lost if you write it again from its steps, such as comments.
+- **`suggest_joins()`** names columns that could connect two tables, and why. Relationships between structured tables come first, then columns that have the same name and share values.
+- **`check_joins()`** says when a join repeats rows, so that totals count them more than once. It also says when a number on one side meets text on the other, because those never match. It looks at all rows, before any filter. If it can't finish in 10 seconds, it says that it doesn't know.
+- In the CLI, `views steps`, `views check-joins` and `views suggest-joins` read steps as JSON from standard input.
+
 ### When You Change the Data
 
 DataHorizon checks every view that reads a table, source or view whose columns change.

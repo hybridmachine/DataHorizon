@@ -4,6 +4,20 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 25, 2026 service part of the view wizard
+
+The service, REST, the SDK and the CLI offer what the wizard of [live views over sheet data](live-views-design.md) needs.
+The wizard in the desktop is not started.
+
+- **Steps.** SQL becomes steps and steps become SQL. SQL that does not fit is never changed, and the answer lists what does not fit.
+- **Preview** of the first 100 rows, **suggestions** for a join, and **warnings** about rows that a join repeats.
+- **Checking.** While arrays are calculated after an edit, the state of the rows of a view is `checking`, not out of date.
+
+**Verification**, on Windows 11 with Python 3.14.10. A random test writes SQL in the way people do, reads the steps, writes
+them again and compares the rows, names and types. It ran with 48,000 statements. About 37,700 were valid and 28,800 of
+those fit. The committed test uses fewer, and also compares with SQLite 3.31.1. A second random test compares the numbers of the
+join check with the rows that SQLite joins.
+
 ## December 25, 2026 view grid, charts and export of views
 
 Stage 3 of [live views over sheet data](live-views-design.md) is implemented.
