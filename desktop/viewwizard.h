@@ -139,7 +139,7 @@ private:
     quint64 m_serial=0,m_answered=0;  ///< The present query, and the last one that was answered.
     bool m_loading=false,m_lost=false,m_foreign=false,m_stale=false,m_sqlMode=false,m_saveNext=false,m_saveBuild=false;
     QString m_operation,m_message;
-    bool m_saving=false,m_building=false;
+    bool m_saving=false,m_unsure=false,m_building=false;
     QString m_shownSql,m_shownState,m_previewError,m_checked,m_joined,m_ideas;
     QJsonObject m_rowsResult;
     QList<QStringList> m_joinWarnings;

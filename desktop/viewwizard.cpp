@@ -225,7 +225,12 @@ void ViewWizard::load() {
             m_message=tr("The view %1 was deleted. Its steps are still here. Saving them makes a new view.").arg(m_view.name);m_view.view.clear();m_data.setCatalog(m_catalog,{});
         }else {
             const auto view=result.value("view").toObject();const auto sql=view.value("sql").toString();const bool same=sql==m_stored;m_view.name=view.value("name").toString();
-            if(first){if(m_view.sql.isEmpty())m_view.sql=sql;setSql(m_view.sql);m_hand=true;}
+            if(first) {
+                if(m_view.sql.isEmpty())m_view.sql=sql;
+                setSql(m_view.sql);m_hand=true;
+                // Another program can have moved its columns. Then only a person can say that the names are right.
+                if(const auto why=view.value("attention").toString();!why.isEmpty())m_message=tr("%1 Check the view, and save it to use it again.").arg(sentence(why));
+            }
             else if(!same && m_history.isEmpty()){setSql(sql);m_hand=true;}
             else if(!same)m_message=tr("The saved SQL of %1 changed after an edit elsewhere. What you made is kept. Saving it replaces the stored SQL.").arg(m_view.name);
             m_stored=sql;
@@ -283,7 +288,10 @@ void ViewWizard::change(const QJsonObject &draft,bool typing) {
 
 void ViewWizard::typed() {
     const auto text=editorText(m_text);if(text==m_text->property("shown").toString())return;
-    m_text->setProperty("shown",text);m_text->setProperty("text",text);remember(true);m_sql=text;m_hand=true;m_steps={};m_loses.clear();m_message.clear();ask(400);
+    m_text->setProperty("shown",text);m_text->setProperty("text",text);remember(true);m_sql=text;m_hand=true;m_steps={};m_loses.clear();m_problems={};m_message.clear();
+    // Without any text, the steps start again.
+    if(text.trimmed().isEmpty()){m_hand=false;m_draft={};m_data.setData({});page()->present(m_draft);}
+    ask(400);
 }
 void ViewWizard::setSql(const QString &text) {
     m_sql=text;if(text==m_text->property("text").toString() && editorText(m_text)==m_text->property("shown").toString())return;
@@ -425,6 +433,7 @@ void ViewWizard::goTo(int step,bool focus) {
 void ViewWizard::setMode(bool sql) {
     m_sqlMode=sql;m_modes->button(sql?1:0)->setChecked(true);m_names->setVisible(sql);
     // The editor is one and the same. Where people write SQL, it comes first.
+    if((m_split->indexOf(m_sqlPane)==0)==sql){updateState();return;}
     m_split->insertWidget(sql?0:2,m_sqlPane);if(sql)m_split->setSizes({300,1,240});else m_split->setSizes({300,190,100});
     updateState();
 }
@@ -476,7 +485,7 @@ void ViewWizard::updatePreview() {
         if(m_lost || m_foreign || m_stale)text.append(tr("The rows are read when the workbook is there again."));
         else if(!m_previewError.isEmpty())text.append(tr("The rows could not be read: %1").arg(m_previewError));
         else if(!m_error.isEmpty())text.append(tr("The rows follow when the problem is solved."));
-        else if(!waiting)text.append(data().isEmpty() && m_sql.isEmpty()?tr("Choose data to see its rows here."):tr("The rows follow when this query is complete."));
+        else if(!waiting)text.append(data().isEmpty() && m_sql.isEmpty()?m_sqlMode?tr("Write a SELECT to see its rows here."):tr("Choose data to see its rows here."):tr("The rows follow when this query is complete."));
         else text.append(m_slow->isActive() || !m_preview->running()?tr("Reading the first rows…"):tr("Reading the first rows… The first look at a large workbook can take some seconds."));
         if(old)text.append(tr("The grey rows below are from before the last change."));
     }
@@ -508,7 +517,7 @@ void ViewWizard::updateState() {
     setText(m_status,m_foreign?tr("Another workbook is open, so this view cannot be saved now. You can copy its SQL."):stopped?tr("The service stopped. What you made is still here. Restart the service to go on."):m_lost && m_message.isEmpty()?tr("The workbook is being opened again. What you made is still here.")
         :m_saving && m_message.isEmpty()?tr("Saving the view…"):m_stale?tr("The workbook changed. It is being read again…"):!m_message.isEmpty()?m_message:!elsewhere.isEmpty()?elsewhere
         :m_loading?tr("Reading the view…"):!m_info.isEmpty() && !writable()?tr("This workbook is open read-only. You can look at the steps and the rows, but you cannot save the view."):QString());m_status->setVisible(!m_status->text().isEmpty());
-    m_undo->setEnabled(!m_history.isEmpty() && !m_saving);m_save->setEnabled(writable() && !m_saving && !m_loading && !m_lost && !m_foreign);m_cancel->setText(writable()?tr("Cancel"):tr("Close"));m_cancel->setEnabled(!m_saving || m_lost);
+    m_undo->setEnabled(!m_history.isEmpty() && !m_saving);m_save->setEnabled(writable() && !m_saving && !m_loading && !m_lost && !m_foreign);m_cancel->setText(writable()?tr("Cancel"):tr("Close"));m_cancel->setEnabled(!m_saving || m_lost || m_unsure);
     updateRail();updatePreview();mark();
 }
 
@@ -517,8 +526,8 @@ void ViewWizard::updateState() {
 void ViewWizard::save(bool build) {
     if(m_saving || m_lost || m_foreign || !writable())return;
     const auto refuse=[this](int step,const QString &text){if(step>=0 && !m_sqlMode)goTo(step);m_message=text;updateState();};
+    if(m_sqlMode && m_sql.trimmed().isEmpty()){refuse(-1,tr("Write the SELECT of the view first."));return;}
     if(!m_hand && !m_sent.missing.isEmpty()){const int step=m_sent.missing.firstKey();refuse(step,tr("The step %1 is not finished: %2").arg(stepNames()[step],m_sent.missing.first()));return;}
-    if(m_sql.trimmed().isEmpty() && m_hand){refuse(-1,tr("Write the SELECT of the view first."));return;}
     if(!m_error.isEmpty()){refuse(m_hand || !m_error.contains("path")?-1:WizardSteps::stepOf(m_error.value("path").toString()),tr("The view cannot be saved yet: %1").arg(sentence(m_error.value("message").toString())));return;}
     if(m_answered!=m_serial){m_saveNext=true;m_saveBuild=build;return;}
     auto draft=m_view;draft.sql=m_sql;QStringList notes{ViewText::saveNote(m_info)};if(notes[0].isEmpty())notes.clear();
@@ -536,7 +545,7 @@ void ViewWizard::save(bool build) {
 }
 
 void ViewWizard::submit(const QJsonObject &operation,bool build) {
-    m_saving=true;m_building=build;m_message.clear();m_operation.clear();updateState();emit submitRequested(operation);
+    m_saving=true;m_unsure=false;m_building=build;m_message.clear();m_operation.clear();updateState();emit submitRequested(operation);
 }
 void ViewWizard::submitted(const QString &operation) {
     m_operation=operation;if(!operation.isEmpty())return;
@@ -545,8 +554,8 @@ void ViewWizard::submitted(const QString &operation) {
 
 void ViewWizard::operationReceipt(const QJsonObject &receipt) {
     if(m_operation.isEmpty() || receipt.value("operation_id").toString()!=m_operation)return;
-    if(receipt.value("outcome")=="unknown"){m_message=tr("It is not known whether the view was saved. DataHorizon is checking.");updateState();return;}
-    m_operation.clear();m_saving=false;
+    if(receipt.value("outcome")=="unknown"){m_unsure=true;m_message=tr("It is not known whether the view was saved. DataHorizon is checking.");updateState();return;}
+    m_operation.clear();m_saving=m_unsure=false;
     if(receipt.value("outcome")!="committed") {
         m_message=receipt.value("code")=="CANCELLED"?tr("Cancelled. Nothing was saved, and your view is still here."):tr("Nothing was saved: %1 Your view is still here.").arg(sentence(receipt.value("message").toString()));
         if(receipt.value("code")=="STALE_STATE")stale();
@@ -557,7 +566,8 @@ void ViewWizard::operationReceipt(const QJsonObject &receipt) {
 }
 
 void ViewWizard::reject() {
-    if(m_saving && !m_lost)return;
+    // The answer comes in a moment. When nobody knows whether one comes, the way out has to be open.
+    if(m_saving && !m_lost && !m_unsure)return;
     if(!m_history.isEmpty() && isVisible()) {
         if(findChild<QMessageBox *>("discardWizard"))return;
         QMessageBox box(QMessageBox::Question,tr("Close without saving?"),tr("You have changed this view and not saved it. Close the wizard and lose the changes?"),QMessageBox::NoButton,this);box.setObjectName("discardWizard");box.setOption(QMessageBox::Option::DontUseNativeDialog);

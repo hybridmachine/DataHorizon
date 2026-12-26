@@ -143,8 +143,8 @@ private slots:
     }
 
     void sqlThatDoesNotFitIsNeverChanged() {
-        Bench bench;OK(bench.start());const QString text="SELECT Region,\n  rank() OVER (ORDER BY Total) AS r  -- place\n\tFROM Sales UNION SELECT 'a\u00a0b', 1";
-        OK(bench.view("Odd",text));const auto stored=bench.sql("Odd");QVERIFY(stored.contains(QChar(0xa0)));
+        Bench bench;OK(bench.start());const QString text="SELECT Region,\n  rank() OVER (ORDER BY Total) AS r  -- place\r\n\tFROM Sales UNION SELECT 'a\u00a0b', 1";
+        OK(bench.view("Odd",text));const auto stored=bench.sql("Odd");QVERIFY(stored.contains(QChar(0xa0)) && stored.contains("\r\n"));
         // It opens as SQL, and says in words what the steps cannot show, with the places in the text.
         Wizard wizard{bench};open(bench,wizard,"Odd");WOK(wizard.settled());QVERIFY(!wizard.editor()->isReadOnly());QCOMPARE(wizard.window->sql(),stored);
         QVERIFY2(wizard.text("wizardNotice").contains("window functions such as rank() OVER") && wizard.text("wizardNotice").contains("UNION combines two"),qPrintable(wizard.text("wizardNotice")));
@@ -195,6 +195,11 @@ private slots:
         {Steps steps({[](QWidget *modal){auto *box=qobject_cast<QMessageBox *>(modal);if(!box || box->objectName()!="discardWizard")return false;box->reject();return true;}});WOK(wizard.press("wizardCancel"));QVERIFY(steps.finished());}
         QVERIFY(wizard.window->isVisible());QCOMPARE(wizard.window->sql(),QString("SELECT 1"));WOK(wizard.close(true));
     }
+    void withoutAnySqlTheStepsStartAgain() {
+        Bench bench;OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Lines");WOK(wizard.settled());wizard.sqlMode(true);wizard.editor()->clear();QTRY_COMPARE(wizard.text("wizardPreviewStatus"),QString("Write a SELECT to see its rows here. The grey rows below are from before the last change."));
+        WOK(wizard.press("wizardSave"));QVERIFY(!qobject_cast<SaveViewDialog *>(QApplication::activeModalWidget()));QVERIFY(!wizard.text("wizardStatus").isEmpty());
+        wizard.sqlMode(false);wizard.step(0);WOK(wizard.data("People"));WOK(wizard.settled());QCOMPARE(wizard.window->sql(),QString("SELECT Code, Name\nFROM People"));WOK(wizard.close(true));
+    }
     void aProblemOfATotalStandsBesideIt() {
         Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Sales"));WOK(wizard.settled());wizard.step(4);
         WOK(wizard.press("wizardAddTotal"));WOK(wizard.value("wizardTotal","Calculation…"));auto *formula=wizard.at<QLineEdit>("valueText");QVERIFY(formula && formula->hasFocus());
@@ -203,6 +208,8 @@ private slots:
         for(int i=0;i<4;++i)QTest::keyClick(formula,Qt::Key_Backspace);QTest::keyClicks(formula,"2");WOK(wizard.settled());QCOMPARE(wizard.text("wizardLineProblem"),QString());QCOMPARE(wizard.rows(),(Rows{{"Sum"},{"18"}}));
         // Another way to summarize gives the column another name, unless the user chose one.
         WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Largest"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Largest"},{"8"}}));Wizard::type(wizard.at<QLineEdit>("wizardTotalName"),"Top");WOK(wizard.settled());WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Smallest"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Top"},{"4"}}));
+        // A calculation that is a column for a moment does not take the field away from the user.
+        WOK(wizard.value("wizardTotal","Calculation…"));formula=wizard.at<QLineEdit>("valueText");QTest::keyClicks(formula,"Total");WOK(wizard.settled());QVERIFY(formula->isVisible() && formula->hasFocus());QTest::keyClicks(formula," * 2");WOK(wizard.settled());QVERIFY2(wizard.window->sql().contains("min(Total * 2)"),qPrintable(wizard.window->sql()));
         // Without the last total, the view shows every column again.
         WOK(wizard.press("wizardRemoveTotal"));WOK(wizard.settled());QCOMPARE(wizard.rows()[0].size(),5);WOK(wizard.close(true));
     }
