@@ -25,7 +25,14 @@ def owned(book,event,deadline):
 
 
 class _Moved(Exception):
-    """Something was written to the workbook during a copy."""
+    """Something was written to the workbook, or its results changed, during a copy."""
+
+
+class _Clock:
+    """What one kind of work may take, however often a copy starts again."""
+    def __init__(self,seconds,bound):self.left=seconds;self.bound=bound;self.deadline=math.inf;self.took=0
+    def __enter__(self):self.started=time.monotonic();self.deadline=min(self.started+self.left-self.took,self.bound);return self
+    def __exit__(self,*_):self.took+=time.monotonic()-self.started;self.deadline=math.inf
 
 
 class _Stop:
@@ -47,6 +54,11 @@ COPY_PAGES=256  # SQLite holds the workbook for one step of this many pages, a f
 
 def copy_limit(size):
     """Return how many seconds the copy of a workbook with this many bytes may take."""
+    return COPY_SECONDS+size/COPY_RATE
+
+
+def look_limit(size):
+    """The same for collecting the results that only memory holds, because that reads the sources too."""
     return COPY_SECONDS+size/COPY_RATE
 
 
@@ -228,69 +240,94 @@ class QueryJobs:
 
         Nobody has to wait for a copy. The workbook is locked for moments only, and SQLite lets go of the file after each step, so
         others can write in between. What was copied counts only when nobody wrote anything from before the first look at the
-        workbook until after the last step. An edit ends the copy with STALE_STATE at the next step. When the file changed and the
-        state did not, because another service stored results, the copy starts again."""
+        workbook until after the last step. An edit ends the copy with STALE_STATE at the next step. When the file or a result changed
+        and the state did not, because another service stored results or somebody recalculated, the copy starts again. It then waits
+        for the calculation, as before the first try."""
         from . import live_sources
-        used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],entry.get('deadline',math.inf))
-        self.book.verify_file();started=time.monotonic();size=self.book.path.stat().st_size;marks=None
-        deadline=min(started+copy_limit(size),entry.get('deadline',math.inf));destination=Path(entry['directory'].name)/'snapshot.sqlite'
-        def late():
-            took=time.monotonic()-started
-            return EngineError('TIMEOUT',f'Copying the workbook ({size/1e6:,.1f} MB) took too long. DataHorizon stopped after {took:.0f} s. Try again when the computer or the disk is less busy',409,
-                workbook_bytes=size,copy_seconds=round(took,1))
-        def check():
-            require(not entry['cancel'].is_set(),'CANCELLED','Query cancelled; no workbook data changed',409)
-            if time.monotonic()>deadline:raise late()
+        cancel=entry['cancel'];bound=entry.get('deadline',math.inf);destination=Path(entry['directory'].name)/'snapshot.sqlite'
+        waiting=_Clock(live_sources.CALCULATION_SECONDS,bound);marks=None;tries=0
+        with waiting:known=self.book.data_marks;used=live_sources.prepare_query(self.book,entry['sql'],cancel,entry['state'],waiting.deadline)
+        self._checkpoint(entry,bound);self.book.verify_file();size=self.book.path.stat().st_size
+        looks=_Clock(look_limit(size),bound);copying=_Clock(copy_limit(size),bound)
+        def late(clock=looks):
+            took=clock.took+time.monotonic()-clock.started;again='Try again when the computer or the disk is less busy'
+            if tries>2:return EngineError('TIMEOUT',f'The results in the workbook changed {tries-1} times while DataHorizon copied it. DataHorizon stopped after {took:.0f} s. Try again when the changes pause',409)
+            if clock is looks:return EngineError('TIMEOUT',f'DataHorizon could not collect the results of the formulas in time and stopped after {took:.0f} s. {again}',409)
+            return EngineError('TIMEOUT',f'Copying the workbook ({size/1e6:,.1f} MB) took too long. DataHorizon stopped after {took:.0f} s. {again}',409,workbook_bytes=size,copy_seconds=round(took,1))
+        def check(clock):
+            require(not cancel.is_set(),'CANCELLED','Query cancelled; no workbook data changed',409)
+            if time.monotonic()>clock.deadline:raise late(clock)
         @contextmanager
         def looking():
-            """Lock the workbook for a moment, in the state that the job asked for."""
-            check()
-            with owned(self.book,entry['cancel'],min(deadline,time.monotonic()+self.busy_seconds)):
-                with self._in_time(self.book.db,min(deadline,time.monotonic()+self.busy_seconds),entry,late) as until:
+            """Lock the workbook for a moment, in the state that the job asked for and with the marks of the first look."""
+            check(looks)
+            with owned(self.book,cancel,min(looks.deadline,time.monotonic()+self.busy_seconds)):
+                with self._in_time(self.book.db,min(looks.deadline,time.monotonic()+self.busy_seconds),entry,late) as until:
                     # Another program can have changed the file. To find out what it did can take seconds, and is not needed here.
                     require(self.book.same_inputs(self.book.data_version()),'STALE_STATE','Query source changed before snapshot',409)
                     self.book.refresh(deadline=until);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409)
                     if marks is not None and self.book.data_marks is not marks:raise _Moved
                     yield
-        self.book.copied_states.append(entry['state'])
+        @contextmanager
+        def reading():
+            """This session stores no results meanwhile. The copy would start again."""
+            self.book.copied_states.append(entry['state'])
+            try:yield
+            finally:self.book.copied_states.remove(entry['state'])
         try:
             with closing(sqlite3.connect(self.book.path.as_uri()+'?mode=ro',uri=True,isolation_level=None,timeout=0)) as source:
-                def seen():
+                def seen(clock):
                     """Return a number that is another one after every change that anyone else wrote to the file."""
                     while True:
-                        check()
+                        check(clock)
                         try:return source.execute('PRAGMA data_version').fetchall()[0][0]
                         except sqlite3.OperationalError as error:
                             if getattr(error,'sqlite_errorcode',0)&255 not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):raise
                         time.sleep(.001)  # Someone is writing at this moment.
                 while True:
                     try:
-                        version=seen()  # First of all: whatever is read from here on belongs to the file as it is now.
-                        with looking():
-                            registered,marks=tables(self.book.db),self.book.data_marks
-                            if entry.get('reads'):
-                                # The wait for calculation can have marked sources. The copy has what they hold now.
-                                from .view_reads import read_state
-                                entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
-                        overlay=live_sources.overlay(self.book,used,looking)
-                        def progress(status,*_):
-                            check()
-                            if status not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and seen()!=version:raise _Moved
-                        destination.unlink(missing_ok=True)  # What an earlier try left there can be damaged.
-                        with closing(sqlite3.connect(destination)) as target:
-                            # Nobody needs this file after a crash.
-                            target.execute('PRAGMA synchronous=OFF');target.execute('PRAGMA journal_mode=OFF').fetchall()
-                            source.backup(target,pages=COPY_PAGES,progress=progress,sleep=.001)
-                            if seen()!=version:raise _Moved
-                            self.book.verify_file()
-                            if used:
-                                with self._in_time(target,deadline,entry,late):live_sources.complete_snapshot(target,overlay)
-                        entry['marks']=marks;return destination,registered,used
-                    except _Moved:marks=None  # Mostly the state is another one now, and the next look ends the copy.
+                        tries+=1
+                        with looks:
+                            if tries>1:
+                                with looking():pass  # Mostly the state is another one now, and this ends the copy.
+                        if tries>1:
+                            with waiting:known=self.book.data_marks;live_sources.wait_for_sources(self.book,used,cancel,entry['state'],waiting.deadline)
+                            self._checkpoint(entry,bound)
+                        with reading():
+                            with looks:
+                                version=seen(looks)  # First of all: whatever is read from here on belongs to the file as it is now.
+                                with looking():
+                                    registered,marks=tables(self.book.db),self.book.data_marks
+                                    if entry.get('reads'):
+                                        # The wait for calculation can have marked sources. The copy has what they hold now.
+                                        from .view_reads import read_state
+                                        entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
+                                try:overlay=live_sources.overlay(self.book,used,looking)
+                                except EngineError as error:
+                                    # Results that changed since the wait are calculated soon. Others would only be waited for in vain.
+                                    if error.body['code']!='CALCULATION_PENDING' or self.book.data_marks is known or waiting.took>=waiting.left:raise
+                                    raise _Moved from error
+                            def progress(status,*_):
+                                check(copying)
+                                if status not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and seen(copying)!=version:raise _Moved
+                            destination.unlink(missing_ok=True)  # What an earlier try left there can be damaged.
+                            with copying,closing(sqlite3.connect(destination)) as target:
+                                # Nobody needs this file after a crash.
+                                target.execute('PRAGMA synchronous=OFF');target.execute('PRAGMA journal_mode=OFF').fetchall()
+                                source.backup(target,pages=COPY_PAGES,progress=progress,sleep=.001)
+                                if seen(copying)!=version:raise _Moved
+                                self.book.verify_file()
+                                if used:
+                                    with self._in_time(target,copying.deadline,entry,lambda:late(copying)):live_sources.complete_snapshot(target,overlay)
+                            entry['marks']=marks;return destination,registered,used
+                    except _Moved:marks=None
+                    except sqlite3.OperationalError as error:
+                        # A program died while it wrote. Only a connection that can write puts the file in order, as the next look does.
+                        if getattr(error,'sqlite_errorcode',0)!=sqlite3.SQLITE_READONLY_ROLLBACK or self.book.readonly:raise
+                        marks=None
         except sqlite3.Error as error:
             full=getattr(error,'sqlite_errorcode',0)&255==sqlite3.SQLITE_FULL
             raise EngineError('QUERY_STORAGE_FAILED',f'There is not enough free space for a private copy of the workbook ({size/1e6:,.1f} MB) in {destination.parent.parent}' if full else f'The workbook could not be copied: {str(error)[:512]}',409) from error
-        finally:self.book.copied_states.remove(entry['state'])
 
     @staticmethod
     @contextmanager

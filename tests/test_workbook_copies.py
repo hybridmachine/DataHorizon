@@ -4,6 +4,8 @@
 from contextlib import closing, contextmanager
 import random
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -352,6 +354,184 @@ class TornTests(CopyCase):
                 self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
 
+class ChangedResultTests(CopyCase):
+    def after(self, number, change):
+        """Call ``change`` before this look at the workbook for the results of a query, once. 0 is after the last look."""
+        real, left, waiting = live_sources.overlay, [number], [number == 0]
+
+        def overlay(book, used, looking):
+            @contextmanager
+            def look():
+                left[0] -= 1
+                if left[0] == 0:
+                    change()
+                with looking():
+                    yield
+            found = real(book, used, look)
+            if waiting:
+                if waiting.pop():
+                    change()
+            return found
+        return self.patch(live_sources, "overlay", overlay)
+
+    def one_random_number(self):
+        """Every row shows the same cell, whose results are only in memory."""
+        self.edit([["Code", "X"], *([str(row), "=$H$1"] for row in range(60))])
+        self.edit([["=RAND()"]], 1, 8)
+        self.source(reference="Sheet1!A1:B61")
+        self.view("V", "SELECT DISTINCT X FROM Sales")
+        self.idle()
+        self.patch(live_sources, "PART", 20)
+
+    def test_a_write_after_the_results_were_collected_ends_the_copy(self):
+        self.edit([["Code", "X"], *(["1", f"=A{row + 2}*2"] for row in range(50))])
+        self.source(reference="Sheet1!A1:B51")
+        self.view("V", "SELECT DISTINCT Code, X FROM Sales")
+        self.idle()
+
+        def write():
+            with closing(sqlite3.connect(self.path, timeout=20)) as db, db:
+                db.execute("UPDATE cells SET source='5' WHERE col=1 AND row>1")
+        self.after(0, write)
+        # Nothing looks at the state again after this. A chart would get the new codes beside the old results.
+        with self.assertRaises(EngineError) as caught:
+            self.jobs.run_once(self.stored("V")["id"], state=self.book.state(), cancel_event=threading.Event(), seconds=20, max_rows=10, view=True)
+        self.assertEqual(caught.exception.body["code"], "STALE_STATE")
+
+    def test_a_recalculation_between_two_parts_never_mixes_results(self):
+        self.one_random_number()
+
+        def again():
+            self.book.recalculate()
+            self.idle()
+        for look in (3, 4, 5):
+            self.after(look, again)
+            self.assertEqual(len(self.rows(self.open("V"))), 1, look)
+
+    def test_a_query_waits_again_when_somebody_recalculates(self):
+        self.one_random_number()
+        for look in (1, 2, 4, 0):
+            for start in (lambda: self.start_read("V"), lambda: self.sql("SELECT DISTINCT X FROM Sales")):
+                self.idle()
+                self.after(look, self.book.recalculate)
+                job = self.finish(start())
+                with closing(sqlite3.connect(query_jobs.Path(self.jobs.entries[job]["directory"].name) / "result.sqlite")) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM result").fetchone(), (1,), look)
+
+    def test_a_query_waits_again_when_somebody_recalculates_before_its_first_look(self):
+        self.one_random_number()
+        hidden, stored, wait, prepare, result = [False], [], live_sources.wait_for_sources, live_sources.prepare_query, self.book.session.result
+
+        def prepared(*arguments, **options):
+            found = prepare(*arguments, **options)
+            self.book.recalculate()
+            hidden[0] = True  # Until somebody waits, calculation is not done.
+            return found
+
+        def waited(*arguments):
+            hidden[0] = False
+            stored.append(list(self.book.copied_states))
+            return wait(*arguments)
+        self.patch(live_sources, "prepare_query", prepared)
+        self.patch(live_sources, "wait_for_sources", waited)
+        self.patch(self.book.session, "result", lambda key: (False, None) if hidden[0] else result(key))
+        for start in (lambda: self.start_read("V"), lambda: self.sql("SELECT DISTINCT X FROM Sales")):
+            self.finish(start())
+            self.idle()
+        self.assertEqual(stored, [[]] * 4)  # Results can be stored during each wait.
+
+    def test_a_recalculation_during_the_wait_makes_it_start_again(self):
+        self.one_random_number()
+        asked, real = [], self.book._cells_resolved_locked
+
+        def resolved(rect, **options):
+            asked.append(rect)
+            if len(asked) == 3:
+                self.book.recalculate()
+                return True
+            return real(rect, **options)
+        self.patch(self.book, "_cells_resolved_locked", resolved)
+        live_sources.wait_for_sources(self.book, [self.definition()], threading.Event(), self.book.state(), time.monotonic() + 20)
+        self.assertEqual(len(set(asked)), 6)
+        self.assertEqual(set(asked[3:]), set(asked))
+
+    def test_a_result_that_has_to_be_calculated_again_counts_after_its_part(self):
+        self.edit([["Code", "Next"], *([str(row), f"=LET(x,A{row + 2},x+1)"] for row in range(40))])
+        self.source(reference="Sheet1!A20:B41")  # The first formula is outside, and could still fill cells in here.
+        self.idle()
+        self.patch(live_sources, "PART", 10)
+        source, looks = self.definition(), [0]
+
+        @contextmanager
+        def looking():
+            looks[0] += 1
+            with self.book.lock:
+                if looks[0] == 5:
+                    self.book.unserved.add((source["sheet_id"], 2, 2))
+                yield
+        with self.assertRaises(EngineError) as caught:
+            live_sources.overlay(self.book, [source], looking)
+        self.assertEqual((caught.exception.body["code"], looks), ("CALCULATION_PENDING", [5]))
+
+    def test_somebody_who_never_stops_recalculating_gets_an_answer_in_time(self):
+        self.one_random_number()
+        real = live_sources.overlay
+
+        def overlay(book, used, looking):
+            @contextmanager
+            def look():
+                book.recalculate()
+                with looking():
+                    yield
+            return real(book, used, look)
+        self.patch(live_sources, "overlay", overlay)
+        self.patch(live_sources, "CALCULATION_SECONDS", 1)
+        self.patch(query_jobs, "look_limit", lambda size: 1)
+        with self.quickly(10):
+            self.assertIn(self.error(self.sql("SELECT X FROM Sales"))["code"], ("CALCULATION_PENDING", "TIMEOUT"))
+        self.patch(live_sources, "CALCULATION_SECONDS", 60)
+        self.patch(query_jobs, "look_limit", lambda size: 60)
+        job = self.sql("SELECT X FROM Sales")
+        time.sleep(.3)
+        with self.quickly():
+            self.jobs.access(job, "cancel")
+            self.jobs.entries[job]["worker"].join(20)
+        self.assertEqual(self.jobs.entries[job]["status"], "cancelled")
+
+    def test_results_that_are_not_there_are_not_waited_for_again(self):
+        self.one_random_number()
+        with mock.patch.object(live_sources, "wait_for_sources", wraps=live_sources.wait_for_sources) as waited, mock.patch.object(
+                self.book.session, "result", return_value=(False, None)), mock.patch.object(live_sources, "CALCULATION_SECONDS", .2):
+            self.assertEqual(self.error(self.sql("SELECT X FROM Sales"))["code"], "CALCULATION_PENDING")
+        self.assertEqual(waited.call_count, 1)
+
+    def test_nothing_is_remembered_about_results_that_were_thrown_away(self):
+        self.one_random_number()
+        with self.book.lock:
+            marks = self.book.data_marks
+            self.assertTrue(self.book.arrays_calculated())
+            self.book.distrusted = True
+            self.book.refresh()
+            self.assertFalse(self.book.distrusted)
+            self.assertIsNot(self.book.data_marks, marks)
+            self.assertIsNone(self.book.arrays_known)
+
+    def test_a_program_that_dies_while_it_writes_does_no_harm(self):
+        self.wide(200)
+        writer = ("import os,sqlite3,sys\ndb=sqlite3.connect(sys.argv[1],isolation_level=None,timeout=20)\ndb.execute('PRAGMA cache_size=5')\n"
+                  "db.execute('BEGIN IMMEDIATE')\ndb.execute(\"UPDATE cells SET source='999'||source\")\nos._exit(1)")
+        journal = query_jobs.Path(str(self.path) + "-journal")
+
+        def step(number):
+            if number == 3 and len(self.steps) == 1:
+                subprocess.run([sys.executable, "-c", writer, str(self.path)])
+                self.assertTrue(journal.exists())
+        self.step = step
+        job = self.open("Codes")
+        self.assertEqual(self.rows(job, limit=2), [(0,), (1,)])
+        self.assertFalse(journal.exists())
+
+
 class LimitTests(CopyCase):
     def test_the_limit_grows_with_the_workbook(self):
         megabyte = 1_000_000
@@ -390,6 +570,29 @@ class LimitTests(CopyCase):
         self.assertEqual((found[0].body["code"], found[0].body["message"]),
                          ("TIMEOUT", "The workbook was busy with something else for too long. Try again"))
 
+    def test_a_single_look_that_takes_too_long_is_not_called_a_copy(self):
+        self.edit([["Code", "Twice"], ["1", "=A2*2"]])
+        self.source(reference="Sheet1!A1:B2")
+        self.view("V", "SELECT Twice FROM Sales")
+        self.idle()
+        self.jobs.busy_seconds = .3
+        with mock.patch.object(live_sources, "_unstored", side_effect=lambda *_: time.sleep(.5) or []):
+            failure = self.error(self.sql())
+            with self.assertRaises(EngineError) as caught:
+                self.jobs.run_once(self.stored("V")["id"], state=self.book.state(), cancel_event=threading.Event(), seconds=20, max_rows=10, view=True)
+        self.assertEqual(failure["code"], "TIMEOUT")
+        self.assertRegex(failure["message"], r"^DataHorizon could not collect the results of the formulas in time and stopped after [01] s\. ")
+        self.assertNotIn("copy_seconds", failure)
+        self.assertEqual(self.steps, [])
+        self.assertEqual(self.shown(caught.exception), "View Codes: " + caught.exception.body["message"])
+
+    def shown(self, error):
+        """Return what a chart says about an error of its view."""
+        with self.assertRaises(EngineError) as caught:
+            chart_sources.run_query(mock.Mock(side_effect=error), dict(id="v", name="Codes"), view=True)
+        self.assertEqual(caught.exception.body["code"], error.body["code"])
+        return caught.exception.body["message"]
+
     def test_the_deadline_of_a_chart_stays_binding(self):
         self.wide()
         self.step = lambda number: time.sleep(.02)
@@ -400,12 +603,7 @@ class LimitTests(CopyCase):
         self.assertEqual(caught.exception.body["code"], "TIMEOUT")
 
         # The chart says what took too long, and not that its sources could not be calculated.
-        def run(identity, view):
-            raise caught.exception
-        with self.assertRaises(EngineError) as shown:
-            chart_sources.run_query(run, dict(id=view, name="Codes"), view=True)
-        self.assertEqual(shown.exception.body["code"], "TIMEOUT")
-        self.assertIn("View Codes: Copying the workbook (", shown.exception.body["message"])
+        self.assertIn("View Codes: Copying the workbook (", self.shown(caught.exception))
 
     def test_a_full_disk_is_named(self):
         self.wide()
