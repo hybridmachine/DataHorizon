@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """OpenAPI contract for saved views, and for the review of an edit that a view cannot follow."""
+from .query_jobs import PREVIEW_ROWS
 from .saved_views import MAX_NESTING, MAX_VIEWS
+from .view_joins import CHECK_SECONDS, SAMPLE, SUGGEST_SECONDS
+from .view_steps import KEEPS, SEARCHES, TESTS, TOTALS
 
 ROUTES = {
     "/v1/workbooks/{workbook}/views/preview": ("post", "Check the SQL of a view without saving it, and what it would do to the views that read it"),
     "/v1/workbooks/{workbook}/views/read": ("post", "Read one saved view with its SQL"),
+    "/v1/workbooks/{workbook}/views/steps": ("post", "Read the steps of the view wizard from SQL, or write steps as SQL, without saving anything"),
     "/v1/workbooks/{workbook}/views/review": ("post", "Check the fixes for an edit that returned VIEW_REVIEW_REQUIRED, without changing anything"),
 }
-REQUESTS = {"/views/preview": "ViewPreviewRequest", "/views/read": "ViewReadRequest", "/views/review": "ViewReviewRequest"}
-RESPONSES = {"/views/preview": "ViewPreview", "/views/read": "ViewDefinition", "/views/review": "ViewReview"}
+REQUESTS = {"/views/preview": "ViewPreviewRequest", "/views/read": "ViewReadRequest", "/views/review": "ViewReviewRequest",
+            "/views/steps": "ViewStepsRequest"}
+RESPONSES = {"/views/preview": "ViewPreview", "/views/read": "ViewDefinition", "/views/review": "ViewReview",
+             "/views/steps": "ViewStepsAnswer"}
 
 
 def install(schemas, actions, common):
@@ -110,3 +116,104 @@ def install(schemas, actions, common):
         view_notice={"type": "string", "description": "The same in words, such as: Renamed Region to Area. 2 views updated."},
         query_converted={**uuid, "description": "Saved query that became this view and was deleted"},
         charts_converted={"type": "array", "items": uuid, "description": "Charts that read the converted query and now read the view"})
+    _install_steps(schemas, state, sql, record, reads, texts, warnings)
+
+
+def _install_steps(schemas, state, sql, record, reads, texts, warnings):
+    """Add the steps of the wizard, and its jobs on ``/queries/jobs``."""
+    text, flag, count = {"type": "string"}, {"type": "boolean"}, {"type": "integer", "minimum": 0}
+
+    def ref(name):
+        return {"$ref": f"#/components/schemas/{name}"}
+
+    def many(item, **extra):
+        return {"type": "array", "items": item, **extra}
+
+    def closed(properties, optional=(), **extra):
+        return record(properties, optional, additionalProperties=False, **extra)
+    schemas["ViewStepColumn"] = closed({"of": {**text, "description": "alias of an entry of data"}, "column": text})
+    schemas["ViewStepValue"] = {"description": "A column, a text, a number, a total or any other expression. DataHorizon returns the simplest form that fits", "oneOf": [
+        ref("ViewStepColumn"),
+        closed({"text": {**text, "description": "Also a date or time, as 2026-12-31"}}),
+        closed({"number": {**text, "description": "A number as text, such as -12.50, so that no digit is lost"}}),
+        closed({"total": {"type": "string", "enum": list(TOTALS)}, "value": {"allOf": [ref("ViewStepValue")], "nullable": True, "description": "Null counts rows"},
+                "distinct": {**flag, "default": False, "description": "Count or add equal values once"}}, ("value", "distinct")),
+        closed({"expression": {**text, "description": "SQL without a SELECT and without window functions, such as s.Qty * s.Price. The answer names every column with its alias"}})]}
+    searches = [f"{word}{name}" for name in SEARCHES for word in ("", "not_")]
+    test = {"value": ref("ViewStepValue")}
+    schemas["ViewStepCondition"] = {"description": "A test, a group of conditions, or an expression that is true or false", "oneOf": [
+        closed({**test, "test": {"type": "string", "enum": ["is_null", "is_not_null"]}}),
+        closed({**test, "test": {"type": "string", "enum": list(TESTS)}, "to": ref("ViewStepValue")}),
+        closed({**test, "test": {"type": "string", "enum": ["between", "not_between", "in", "not_in"]}, "to": many(ref("ViewStepValue"), minItems=1)}),
+        closed({**test, "test": {"type": "string", "enum": ["like", "not_like"]}, "to": ref("ViewStepValue"), "escape": {**text, "maxLength": 1}}, ("escape",)),
+        closed({**test, "test": {"type": "string", "enum": searches}, "to": closed({"text": {**text, "minLength": 1}})},
+               description="Looks for a text without wildcards. A to Z match in any case"),
+        *(closed({kind: many(ref("ViewStepCondition"))}) for kind in ("all", "any")), closed({"not": ref("ViewStepCondition")}), closed({"expression": text})]}
+    condition = {"allOf": [ref("ViewStepCondition")], "nullable": True}
+    key = closed({"left": ref("ViewStepColumn"), "right": ref("ViewStepColumn")}, description="One side is a column of the table that this join adds")
+    order = {"direction": {"type": "string", "enum": ["asc", "desc"], "default": "asc"},
+             "empty": {"type": "string", "enum": ["first", "last"], "description": "Where empty values go. Without it, first for asc and last for desc"}}
+    data = many(closed({"relation": {**text, "description": "Name or ID of a table, source or view"}, "alias": {
+        **text, "description": "Short name, unique in the view. Without it, the name of the relation, with a number if it is taken"}}, ("alias",)), minItems=1)
+    example = {"data": [{"relation": "Sales", "alias": "s"}, {"relation": "Customers", "alias": "c"}],
+               "joins": [{"keep": "matching", "keys": [{"left": {"of": "s", "column": "CustomerId"}, "right": {"of": "c", "column": "Id"}}]}],
+               "columns": [{"name": "Region", "value": {"of": "c", "column": "Region"}},
+                           {"name": "Total", "value": {"total": "sum", "value": {"of": "s", "column": "Total"}}}],
+               "distinct": False, "filters": {"value": {"of": "s", "column": "Total"}, "test": "greater", "to": {"number": "10"}},
+               "summarize": {"group": [{"of": "c", "column": "Region"}], "filters": None},
+               "sort": [{"column": "Total", "direction": "desc", "empty": "last"}], "limit": None}
+    schemas["ViewSteps"] = closed({
+        "data": data,
+        "joins": many(closed({"keep": {"type": "string", "enum": list(KEEPS), "default": "matching"}, "keys": many(key, minItems=1)}, ("keep",)), description=
+                      "joins[n] connects data[n + 1] with the entries before it. all_left keeps their rows without a match"),
+        "columns": many(closed({"name": text, "value": ref("ViewStepValue")}, ("name",)), description=
+                        "What the view shows. Without any, the answer has every column except _row, _errors and _dh_row_id"),
+        "distinct": {**flag, "default": False, "description": "Show equal rows once"}, "filters": {**condition, "description": "Tests single rows"},
+        "summarize": closed({"group": many(ref("ViewStepValue")), "filters": {**condition, "description": "Tests groups, so it can use totals"}}, ("group", "filters")),
+        "sort": many({"oneOf": [closed({"column": {**text, "description": "Name of a shown column"}, **order}, tuple(order)),
+                                closed({"value": ref("ViewStepValue"), **order}, tuple(order))]}),
+        "limit": {**count, "nullable": True, "description": "Show only the first rows"}},
+        ("joins", "columns", "distinct", "filters", "summarize", "sort", "limit"), example=example, description=
+        "The steps of the wizard. Only the SQL is ever stored. The answer to a request always has every field, in the one form that "
+        "reading the SQL gives again")
+    schemas["ViewStepsRequest"] = {"oneOf": [closed({"expected_state": state, "sql": sql}), closed({"expected_state": state, "steps": ref("ViewSteps")})],
+                                   "example": {"expected_state": "copy-from-workbook-info", "steps": example}}
+    place = {"position": {**count, "description": "Start in the SQL, in characters from 0"}, "end": count}
+    schemas["ViewStepsAnswer"] = record({
+        "state": text, "fits": {**flag, "description": "Whether the wizard can show the SQL. The service decides, and only when it means exactly the same"},
+        "steps": {"allOf": [ref("ViewSteps")], "nullable": True},
+        "sql": {**text, "nullable": True, "description": "The SQL that these steps write. SQL in the request is never changed: use this only after the user changed a step"},
+        "loses": {"type": "array", "items": {"type": "string", "enum": ["comments", "star", "layout"]}, "description":
+                  "What the SQL in the request has that writing it from steps would lose: comments, a * that becomes a list of columns, or only spaces and spelling"},
+        "problems": many(record({"message": text, **place}), description="What the wizard cannot show, in the order of the SQL"),
+        "columns": texts, "reads": reads, "warnings": {**warnings, "description": "As in ViewPreview. Also names columns that are neither grouped nor summarized"}})
+    run, job = schemas["QueryRunRequest"], schemas["QueryJob"]["properties"]["result"]["properties"]
+    run["properties"].update(
+        preview={**flag, "description": f"With sql, for the wizard: return at most the first {PREVIEW_ROWS} rows. The next preview ends this one. It does not touch other results"},
+        join_check={"allOf": [ref("ViewSteps")], "description": f"Say which rows each join repeats, from the present data without filters, in at most {CHECK_SECONDS} seconds"},
+        join_suggestions=closed({"data": data}, description=
+                                f"Suggest columns that connect the last entry of data with the ones before it, in at most {SUGGEST_SECONDS} seconds"))
+    kinds = ("sql", "query", "view", "join_check", "join_suggestions")
+    run["oneOf"] = [{"required": [kind], "not": {"anyOf": [{"required": [other]} for other in kinds if other != kind]}} for kind in kinds]
+    run["x-examples"].update(
+        preview={"job_id": "preview-1", "expected_state": "copy-from-workbook-info", "sql": "SELECT Region, Total FROM Sales", "preview": True},
+        join_check={"job_id": "check-1", "expected_state": "copy-from-workbook-info", "join_check": example},
+        join_suggestions={"job_id": "suggest-1", "expected_state": "copy-from-workbook-info", "join_suggestions": {"data": example["data"]}})
+    side = {"allOf": [record({
+        "rows": count, "without_key": {**count, "description": "Rows whose key is empty or an error. They never match"}, "unmatched": count,
+        "repeated": {**count, "description": "Rows that match more than one row of the other side, so the join repeats them"},
+        "repeated_keys": {**count, "description": "How many different values cause that"}})], "nullable": True}
+    job.update(
+        more={**flag, "description": "Previews only: whether there are more rows"},
+        joins=many(record({
+            "known": {**flag, "description": "False when the time was up. Then nothing says that the join is safe"}, "left": side, "right": side,
+            "warnings": many(record({"kind": {"type": "string", "enum": ["right_repeats", "left_repeats", "types", "no_match", "unknown"]}, "message": text}))}),
+            description="join_check only, one entry for each join. left is the data before the join, right the table it adds"),
+        suggestions=many(record({
+            "keys": many(key), "basis": {"type": "string", "enum": ["relationship", "name"]}, "reason": text,
+            "matched": {**count, "nullable": True, "description": f"How many of the first {SAMPLE:,} values are on the other side, or null when they were not compared"},
+            "sampled": {**count, "nullable": True}}), description="join_suggestions only, the best first. Nothing is applied"))
+    error = schemas["Error"]["properties"]
+    error["path"] = {**text, "description": "Errors in steps: where, as a JSON pointer into steps, such as /filters/all/1/to"}
+    error["sql"] = {**text, "description": "Errors in steps that SQLite found: the SQL of the steps, to which position then belongs. Without it, position belongs to the expression at path"}
+    error["position"]["description"] = "Where in the SQL, or in the expression at path, counted in characters from 0"

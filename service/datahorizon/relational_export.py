@@ -86,7 +86,7 @@ def export_query(manager,job_id,format,args):
             status=manager.access(job_id);require(status['status']=='completed','STALE_RESULT','Only a complete current query can be exported',409);view=status.get('view');require(view is not None or args.get('expected_state')==status['state'],'STALE_STATE','Review the current query state',409)
             require(status.get('out_of_date') is None,'STALE_RESULT',f"The view is out of date: {status.get('out_of_date')}. Read it again before you export it",409)
             with manager.lock:
-                entry=manager.entries[job_id];metadata=entry['result'];known={col['id']:col for col in metadata['columns']};selected=args.get('columns',list(known));header=boolean(args.get('include_header',True),'include_header')
+                entry=manager.entries[job_id];metadata=entry['result'];require('columns' in metadata and 'more' not in metadata,'INVALID_EXPORT_SCOPE','Run the query or read the view to export all its rows. This job has at most some of them',409);known={col['id']:col for col in metadata['columns']};selected=args.get('columns',list(known));header=boolean(args.get('include_header',True),'include_header')
                 require(isinstance(selected,list) and selected and all(isinstance(key,str) and key in known for key in selected) and len(selected)==len(set(selected)),'INVALID_ARGUMENT','Choose unique query column ordinals')
                 require((metadata['row_count']+int(header))*len(selected)<=10000,'EXPORT_LIMIT','Complete query export exceeds the 10,000-value interchange tier, including headers; no partial file produced',409)
                 with closing(sqlite3.connect(Path(entry['directory'].name)/'result.sqlite')) as db:

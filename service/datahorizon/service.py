@@ -76,7 +76,7 @@ CAPABILITIES['operations'].extend(['name_save','name_delete'])
 CAPABILITIES['operations'].extend(['source_save','source_delete'])
 CAPABILITIES.update(live_sources=True,max_live_sources=64)
 CAPABILITIES['operations'].extend(['view_save','view_delete','view_restore'])
-CAPABILITIES.update(saved_views=True,max_saved_views=64,view_reads=True,max_view_results=8)
+CAPABILITIES.update(saved_views=True,max_saved_views=64,view_reads=True,max_view_results=8,view_steps=True)
 CAPABILITIES.update(names=True,max_names=1024,error_literal_cells=True,formula_defined_names=True,sheet_scoped_names=True,expression_names=True)
 CAPABILITIES['operations'].extend(['sheet_table_save','sheet_table_delete','auto_filter_set','auto_filter_clear'])
 CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=True,max_sheet_tables=256)
@@ -1996,8 +1996,8 @@ class Service(ThreadingHTTPServer):
             from .query_views import preview
             return preview(book,body)
         if method=='POST' and len(suffix)==2 and suffix[0]=='views':
-            from . import saved_views
-            action={'preview':saved_views.preview,'read':saved_views.read,'review':saved_views.check_fixes}.get(suffix[1])
+            from . import saved_views,view_steps
+            action={'preview':saved_views.preview,'read':saved_views.read,'review':saved_views.check_fixes,'steps':view_steps.convert}.get(suffix[1])
             require(action is not None,'NOT_FOUND','Unknown view request',404)
             return action(book,body)
         if method=='POST' and suffix==['sql','preview']:

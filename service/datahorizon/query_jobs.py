@@ -30,14 +30,23 @@ class _Stop:
     def is_set(self):return self.event.is_set() or self.jobs.stopping
 
 
+# What the view wizard asks for with every step. A new request of one of these kinds ends the earlier one.
+WIZARD=('preview','join_check','join_suggestions')
+PREVIEW_ROWS=100
+
+
 class QueryJobs:
-    """Query results by job ID. A job either runs SQL, or reads a view (``view`` in the request).
+    """Query results by job ID. A job runs SQL, reads a view (``view`` in the request), or answers the view wizard.
 
     The result of SQL is current for one workbook state, and the next query replaces it. The rows of a view stay on the
-    screen: they can be paged as long as someone does, and ``out_of_date`` says when the view would return others."""
+    screen: they can be paged as long as someone does, and ``out_of_date`` says when the view would return others.
+
+    The requests of the wizard do not touch the results of SQL. They share one private copy of the workbook, because they
+    come with every step and mostly read the same data."""
     def __init__(self,book):
         self.book=book;self.lock=threading.RLock();self.entries={};self.runs=set();self.generation=0;self.stopping=False
         self.seconds=60;self.snapshot_seconds=5;self.max_rows=100000;self.max_values=1000000;self.max_bytes=64*1024*1024;self.run_once_bytes=16*1024*1024;self.retention=300;self.max_views=8
+        self.wizard_seconds=30;self.copy_seconds=60;self.copy=None;self.copying=threading.Lock()
 
     def _cleanup(self,entry):
         entry['directory'].cleanup()
@@ -49,6 +58,14 @@ class QueryJobs:
     def start(self,request):
         job_id=request.get('job_id');require(isinstance(job_id,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',job_id),'INVALID_JOB','Query job_id needs 1–64 ASCII letters/digits/_/-')
         fingerprint=hashlib.sha256(encoded(request).encode()).hexdigest()
+        kind='view' if 'view' in request else next((key for key in WIZARD if key in request),'sql');planned=None
+        if kind=='preview':
+            require(set(request)<={'job_id','expected_state','sql','preview'} and 'sql' in request,'INVALID_ARGUMENT','A preview needs sql, and has no parameters')
+            if not boolean(request['preview'],'preview'):kind='sql'
+        elif kind in WIZARD:
+            require(set(request)<={'job_id','expected_state',kind},'INVALID_ARGUMENT',f'{kind} cannot be combined with other fields')
+            from .view_joins import plan
+            planned,sql=plan(self.book,kind,request)
         with self.book.lock:
             self.book.refresh();require(request.get('expected_state')==self.book.state() or 'view' in request and 'expected_state' not in request,'STALE_STATE','Refresh before running SQL',409)
             require(not self.book.repair,'REPAIR_SCOPE','Reopen normally before running queries',409)
@@ -57,21 +74,25 @@ class QueryJobs:
                 from .view_reads import prepare
                 request,reads=prepare(self.book,request)
             elif 'query' in request:saved,request=self._saved(request)
+            elif planned:request=dict(sql=sql)
             declarations,values=bindings(request.get('sql'),request.get('parameters',[]),request.get('values',{}))
             with self.lock:
                 self._expire();require(not self.stopping,'SERVICE_STOPPING','Query manager is stopping',503)
                 if job_id in self.entries:
                     entry=self.entries[job_id];require(entry['fingerprint']==fingerprint,'JOB_CONFLICT','Query ID has different inputs',409);return self._view(job_id,entry)
-                alike=[e for e in self.entries.values() if (e['reads'] is None)==(reads is None)]
-                require(not any(e['status']=='running' for e in alike),'JOB_BUSY','One query may execute at a time per workbook' if reads is None else 'Another view is being read. Try again in a moment',409)
-                if reads is None:require(len(alike)<4,'JOB_LIMIT','Release a retained query job before starting another',409);self.generation+=1
-                else:self._make_room()
+                alike=[e for e in self.entries.values() if e['kind']==kind]
+                if kind in WIZARD:
+                    for earlier in alike:self._cancel(earlier)
+                    require(sum(e['status']=='running' for e in alike)<8,'JOB_BUSY','Earlier requests are still ending. Try again in a moment',409)
+                else:require(not any(e['status']=='running' for e in alike),'JOB_BUSY','One query may execute at a time per workbook' if reads is None else 'Another view is being read. Try again in a moment',409)
+                if kind=='sql':require(len(alike)<4,'JOB_LIMIT','Release a retained query job before starting another',409);self.generation+=1
+                elif kind=='view':self._make_room()
                 directory=create()
-                entry=dict(status='running',phase='Snapshot queued',rows_processed=0,state=self.book.state(),generation=self.generation,fingerprint=fingerprint,
+                entry=dict(status='running',phase='Snapshot queued',rows_processed=0,state=self.book.state(),generation=self.generation if kind!='preview' and not planned else None,kind=kind,plan=planned,fingerprint=fingerprint,
                     cancel=threading.Event(),finished=None,directory=directory,sql=request['sql'],parameters=declarations,values=values,saved=saved,reads=reads,request=asked)
                 try:
                     worker=threading.Thread(target=self._run,args=(job_id,entry),daemon=True);entry['worker']=worker;self.entries[job_id]=entry;worker.start()
-                except BaseException:self.entries.pop(job_id,None);self.generation-=reads is None;self._cleanup(entry);raise
+                except BaseException:self.entries.pop(job_id,None);self.generation-=kind=='sql';self._cleanup(entry);raise
                 return self._view(job_id,entry)
 
     def _make_room(self):
@@ -129,6 +150,66 @@ class QueryJobs:
     def _checkpoint(self,entry,deadline):
         require(not entry['cancel'].is_set(),'CANCELLED','Query cancelled; no workbook data changed',409)
         require(time.monotonic()<=deadline,'TIMEOUT','Query exceeded its time budget',409)
+
+    @contextmanager
+    def _copied(self,entry):
+        """Yield a private copy of the workbook, its tables, what the SQL reads, and the errors counted so far in the copy."""
+        if entry['kind'] not in WIZARD:
+            snapshot,registered,used=self._snapshot(entry)
+            try:yield snapshot,registered,used,{}
+            finally:
+                for path in (snapshot,Path(str(snapshot)+'-wal'),Path(str(snapshot)+'-shm')):
+                    path.unlink(missing_ok=True)
+            return
+        copy,used=self._share(entry)
+        try:yield copy['path'],copy['registered'],used,copy['errors']
+        finally:
+            with self.lock:
+                copy['users']-=1;copy['used']=time.monotonic()
+                if copy is not self.copy or self.stopping:self._drop(copy)
+                elif not copy['timed']:copy['timed']=True;self._forget(copy)
+
+    def _share(self,entry):
+        """Return the copy that the requests of the wizard share, and what the SQL reads. Make a new one when the workbook changed, or
+        when the SQL reads a source whose results the copy may lack."""
+        from . import live_sources
+        taken=marks=None
+        def complete(sources):
+            nonlocal taken,marks
+            with owned(self.book,entry['cancel'],time.monotonic()+self.snapshot_seconds):
+                self.book.refresh();require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409);marks=self.book.data_marks
+            with self.lock:
+                copy=self.copy
+                # Results such as NOW() change without an edit, and then the marks do.
+                if copy is not None and copy['state']==entry['state'] and copy['marks'] is marks and {item['id'] for item in sources}<=copy['sources']:
+                    copy['users']+=1;taken=copy
+            return taken is not None
+        while not self.copying.acquire(timeout=.05):self._checkpoint(entry,math.inf)
+        try:
+            used=live_sources.prepare_query(self.book,entry['sql'],entry['cancel'],entry['state'],math.inf,complete)
+            if taken is None and not any('target' in item for item in used):complete([])
+            if taken is not None:return taken,used
+            directory=create()
+            try:path,registered,used=self._snapshot(dict(entry,directory=directory))
+            except BaseException:directory.cleanup();raise
+            with self.lock:
+                old,self.copy=self.copy,dict(directory=directory,path=path,registered=registered,sources={item['id'] for item in used if 'target' in item},state=entry['state'],marks=marks,errors={},users=1,used=0,timed=False)
+                if old is not None:self._drop(old)
+                return self.copy,used
+        finally:self.copying.release()
+
+    @staticmethod
+    def _drop(copy):
+        """Delete a copy that nobody will use again, once the last request has finished."""
+        if copy['users']==0:copy['directory'].cleanup()
+
+    def _forget(self,copy):
+        """Delete the copy when no request has used it for a while. Until then, look again."""
+        with self.lock:
+            if copy is not self.copy:return
+            left=copy['used']+self.copy_seconds-time.monotonic()
+            if copy['users']==0 and left<=0:self.copy=None;self._drop(copy);return
+            timer=threading.Timer(max(left,.1),self._forget,(copy,));timer.daemon=True;timer.start()
 
     def _snapshot(self,entry):
         """Copy the workbook. Return the copy, the registered tables and the live sources the SQL reads."""
@@ -188,17 +269,21 @@ class QueryJobs:
 
     def _execute(self,entry):
         with self.lock:entry['phase']='Copying private snapshot'
-        started=time.monotonic();snapshot,registered,sources=self._snapshot(entry);snapshot_seconds=time.monotonic()-started;snapshot_bytes=snapshot.stat().st_size
-        execution_started=time.monotonic();deadline=execution_started+self.seconds;spool=Path(entry['directory'].name)/'result.sqlite'
-        try:
+        started=time.monotonic()
+        with self._copied(entry) as (snapshot,registered,sources,counted):
+            snapshot_seconds=time.monotonic()-started;snapshot_bytes=snapshot.stat().st_size
+            execution_started=time.monotonic();deadline=execution_started+(self.seconds if entry['kind'] not in WIZARD else self.wizard_seconds);spool=Path(entry['directory'].name)/'result.sqlite'
+            if entry['plan']:return self._answer(entry,snapshot,registered,sources)
             with closing(sqlite3.connect(snapshot,isolation_level=None)) as db,closing(sqlite3.connect(spool)) as output:
                 configure(db);dependencies,denied=authorize(db,registered,sources,lambda:self._checkpoint(entry,deadline))
                 output.execute('PRAGMA page_size=4096');output.execute('PRAGMA cache_size=-2048');output.execute('PRAGMA max_page_count='+str(self.max_bytes//4096));output.execute('CREATE TABLE result(row_id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
-                count=size=0;columns=[]
+                count=size=0;columns=[];more={}
                 with self.lock:entry['phase']='Executing read-only SQL'
                 with self._executing(entry,db,deadline,denied),closing(self._results(entry,db,deadline,dependencies)) as results:
                     columns=next(results)
+                    if entry['kind']=='preview':more=dict(more=False)
                     for row in results:
+                        if more and count==PREVIEW_ROWS:more=dict(more=True);break
                         count+=1;payload=encoded(row);size+=len(payload.encode());require(size<=self.max_bytes,'QUERY_LIMIT','Query result spool exceeds 64 MiB',409)
                         output.execute('INSERT INTO result VALUES(?,?)',(count-1,payload))
                         if count%128==0:
@@ -208,14 +293,27 @@ class QueryJobs:
                 if sources:
                     from .live_sources import error_counts
                     db.set_authorizer(None)
-                    with self._executing(entry,db,deadline,denied):errors=error_counts(db,sources,dependencies)
+                    with self._executing(entry,db,deadline,denied):
+                        for source in sources:
+                            key=source['id'],frozenset(dependencies.get(source['id'],()))
+                            if key not in counted:counted[key]=error_counts(db,[source],dependencies)
+                            errors+=counted[key]
                 disk=spool.stat().st_size;require(disk<=self.max_bytes,'QUERY_LIMIT','Query result file exceeds 64 MiB',409)
                 return dict(columns=columns,row_count=count,value_count=count*len(columns),spool_bytes=disk,encoded_bytes=size,snapshot_bytes=snapshot_bytes,snapshot_seconds=snapshot_seconds,execution_seconds=time.monotonic()-execution_started,
-                    dependencies=[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],source_errors=errors,
-                    report=['Read-only SQLite result; aliases do not imply declared types. Large integers use tagged decimal strings. No partial results are published.'])
-        finally:
-            for path in (snapshot,Path(str(snapshot)+'-wal'),Path(str(snapshot)+'-shm')):
-                path.unlink(missing_ok=True)
+                    dependencies=[dict(table=key,columns=sorted(value)) for key,value in sorted(dependencies.items())],source_errors=errors,**more,
+                    report=['Read-only SQLite result; aliases do not imply declared types. Large integers use tagged decimal strings. No partial results are published.' if not more else f'The first {PREVIEW_ROWS} rows at most.'])
+
+    def _answer(self,entry,snapshot,registered,sources):
+        """Answer a question of the wizard about joins."""
+        from .view_joins import CHECK_SECONDS,SUGGEST_SECONDS,run
+        deadline=time.monotonic()+(CHECK_SECONDS if entry['kind']=='join_check' else SUGGEST_SECONDS)
+        with self.lock:entry['phase']='Comparing the columns of the join'
+        with closing(sqlite3.connect(snapshot,isolation_level=None)) as db:
+            configure(db);_,denied=authorize(db,registered,sources,lambda:self._checkpoint(entry,deadline))
+            def ask(sql):
+                self._checkpoint(entry,deadline)
+                with self._executing(entry,db,deadline,denied),closing(db.execute(sql)) as cursor:return cursor.fetchall()
+            return run(entry['plan'],ask)
 
     def _read_view(self,entry):
         """Read a view. When the workbook changes before it is copied, start again from what the view reads now."""
@@ -242,7 +340,7 @@ class QueryJobs:
                     self.book.refresh(deadline=publication_deadline);require(entry['reads'] is not None or self.book.state()==entry['state'],'STALE_STATE','Query source changed before publication',409)
                 with self.lock:
                     self._checkpoint(entry,float('inf'));require(not self.stopping,'CANCELLED','Query manager closed')
-                    entry.update(status='completed',phase='Complete frozen result',result=result,rows_processed=result['row_count'])
+                    entry.update(status='completed',phase='Complete frozen result',result=result,rows_processed=result.get('row_count',0))
         except EngineError as error:
             with self.lock:entry.update(status='cancelled' if error.body['code']=='CANCELLED' else 'stale' if error.body['code']=='STALE_STATE' else 'failed',phase='No result published',error=error.body)
         except Exception as error:
@@ -255,7 +353,11 @@ class QueryJobs:
     @staticmethod
     def _view(job_id,entry):
         view={} if entry['reads'] is None else dict(view=dict(id=entry['reads']['view'],name=entry['reads']['name'],sort=entry['reads']['sort']))
-        return dict(job_id=job_id,**{key:entry[key] for key in ('status','phase','rows_processed','state','generation','result','error') if key in entry},**view)
+        return dict(job_id=job_id,**{key:entry[key] for key in ('status','phase','rows_processed','state','generation','result','error') if entry.get(key) is not None},**view)
+
+    def _cancel(self,entry):
+        entry['cancel'].set()
+        if entry['status']=='completed':entry.pop('result',None);entry.update(status='cancelled',phase='Discarded');self._cleanup(entry)
 
     def _outdated(self,entry):
         """Say why the rows of a view are no longer current, or return None. The caller holds the workbook lock."""
@@ -268,9 +370,7 @@ class QueryJobs:
         if action in ('cancel','release'):
             with self.lock:
                 self._expire();entry=self.entries.get(job_id);require(entry is not None,'JOB_NOT_FOUND','Query job expired or is unavailable after restart',404)
-                if action=='cancel':
-                    entry['cancel'].set()
-                    if entry['status']=='completed':entry.pop('result',None);entry.update(status='cancelled',phase='Discarded');self._cleanup(entry)
+                if action=='cancel':self._cancel(entry)
                 else:
                     require(entry['status']!='running','JOB_RUNNING','Cancel and wait before releasing query storage',409)
                     self.entries.pop(job_id);self._cleanup(entry);return dict(job_id=job_id,released=True)
@@ -284,7 +384,7 @@ class QueryJobs:
                 response=self._view(job_id,entry)
                 if entry['reads'] is not None and error is None:
                     if response['status']=='completed':response['out_of_date']=self._outdated(entry);entry['finished']=time.monotonic()
-                elif error is not None or entry['state']!=self.book.state() or entry['generation']!=self.generation:
+                elif error is not None or entry['state']!=self.book.state() or entry['generation'] not in (None,self.generation):
                     response.pop('result',None)
                     if response['status']=='completed':response['status']='stale';response['phase']='Source or query generation changed; rerun explicitly'
                     if error is not None:response['source_error']=error
@@ -297,7 +397,7 @@ class QueryJobs:
                 status=self.access(job_id);require(status['status']=='completed','STALE_RESULT' if status['status']=='stale' else 'QUERY_NOT_READY','Only complete, current query results can be paged',409)
                 require('view' in status or args.get('expected_state')==status['state'],'STALE_STATE','Review this query result state',409)
                 with self.lock:
-                    entry=self.entries[job_id];result=entry['result'];known={col['id']:col for col in result['columns']};requested=args.get('columns',list(known)[:16])
+                    entry=self.entries[job_id];result=entry['result'];require('columns' in result,'QUERY_NOT_READY','This job has no rows',409);known={col['id']:col for col in result['columns']};requested=args.get('columns',list(known)[:16])
                     require(isinstance(requested,list) and 1<=len(requested)<=256 and all(isinstance(key,str) and key in known for key in requested) and len(requested)==len(set(requested)),'INVALID_ARGUMENT','Choose unique result column ordinals')
                     limit=integer(args.get('limit',min(256,4096//len(requested))),1,min(256,4096//len(requested)),'limit');offset=integer(args.get('offset',0),0,result['row_count'],'offset');preview=boolean(args.get('preview',False),'preview')
                     rows=[];size=0
@@ -310,7 +410,7 @@ class QueryJobs:
                                     if preview and isinstance(value,str) and len(value)>128:value=value[:128];omitted.append(key)
                                     values.append(value)
                                 row=dict(row=row_id,values=values,omitted_columns=omitted);size+=len(encoded(row).encode());require(size<=3*1024*1024,'READ_LIMIT','Query page exceeds 3 MiB; reduce rows/columns');rows.append(row)
-                    response=dict(job_id=job_id,state=status['state'],generation=status['generation'],columns=[known[key] for key in requested],rows=rows,row_count=result['row_count'],next_offset=offset+len(rows) if offset+len(rows)<result['row_count'] else None)
+                    response=dict(job_id=job_id,state=status['state'],**({'generation':status['generation']} if 'generation' in status else {}),columns=[known[key] for key in requested],rows=rows,row_count=result['row_count'],next_offset=offset+len(rows) if offset+len(rows)<result['row_count'] else None)
                     if 'view' in status:response['out_of_date']=status['out_of_date']
                     require(len(encoded(response).encode())<=4*1024*1024,'READ_LIMIT','Query response exceeds 4 MiB');return response
 
@@ -332,3 +432,4 @@ class QueryJobs:
         with self.lock:
             for key,entry in list(self.entries.items()):
                 if not entry['worker'].is_alive():self.entries.pop(key);self._cleanup(entry)
+            if self.copy is not None:copy,self.copy=self.copy,None;self._drop(copy)
