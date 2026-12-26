@@ -247,6 +247,8 @@ class QueryJobs:
             check()
             with owned(self.book,entry['cancel'],min(deadline,time.monotonic()+self.busy_seconds)):
                 with self._in_time(self.book.db,min(deadline,time.monotonic()+self.busy_seconds),entry,late) as until:
+                    # Another program can have changed the file. To find out what it did can take seconds, and is not needed here.
+                    require(self.book.same_inputs(self.book.data_version()),'STALE_STATE','Query source changed before snapshot',409)
                     self.book.refresh(deadline=until);require(self.book.state()==entry['state'],'STALE_STATE','Query source changed before snapshot',409)
                     if marks is not None and self.book.data_marks is not marks:raise _Moved
                     yield

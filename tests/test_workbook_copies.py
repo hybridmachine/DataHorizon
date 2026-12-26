@@ -133,6 +133,18 @@ class EditTests(CopyCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE cells SET source='z' WHERE row=2 AND col=2")
 
+    def test_a_change_by_another_program_ends_the_copy_before_it_is_validated(self):
+        """Validating a large workbook takes seconds, and edits wait for that."""
+        self.wide()
+        reached, go = self.hold()
+        job = self.sql()
+        self.assertTrue(reached.wait(20))
+        self.outside_edit()
+        with mock.patch.object(self.book, "validate", side_effect=AssertionError):
+            go.set()
+            self.jobs.entries[job]["worker"].join(20)
+        self.assertEqual(self.jobs.entries[job]["status"], "stale")
+
     def test_a_view_is_read_again_and_somebody_who_never_stops_gets_a_clear_message(self):
         self.wide()
 
@@ -287,6 +299,16 @@ class TornTests(CopyCase):
             self.assertEqual((len(values), values, integrity), (1, asked[state], [("ok",)]))
         self.assertGreater(len(copies), 5)
         self.assertGreater(stale, 5)
+
+
+    def test_what_an_earlier_try_left_does_no_harm(self):
+        self.wide()
+        for left in (b"damaged" * 5000, self.path.read_bytes()[:30000]):
+            destination = query_jobs.Path(self.temp.name) / "snapshot.sqlite"
+            destination.write_bytes(left)
+            self.jobs._snapshot(dict(state=self.book.state(), cancel=threading.Event(), sql="SELECT 1 AS n", directory=types.SimpleNamespace(name=self.temp.name)))
+            with closing(sqlite3.connect(destination)) as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
 
 class LimitTests(CopyCase):

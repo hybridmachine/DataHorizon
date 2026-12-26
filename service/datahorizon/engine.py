@@ -1615,18 +1615,28 @@ class Workbook(CellReader):
         except sqlite3.Error:
             return False
 
+    def same_inputs(self, current):
+        """Whether the file at this data_version has the inputs that this session knows. Nothing is validated for that.
+
+        Another session can have stored results. The inputs are what they were: keep the state token and Undo, and read the
+        store's rows again, since that session may have added, deleted or finished them."""
+        if current == self.version:
+            return True
+        if not self._results_only(current):
+            return False
+        self.version = current
+        if self.store is not None and self.store.schema == "main":
+            self.reset_calculation()
+        if self.worker is not None:
+            self.worker.wake()
+        return True
+
     def refresh(self, *, deadline=None, settle=True):
         self.verify_file()
         current = self.data_version()
-        if current != self.version and self._results_only(current):
-            # Another session stored results. The inputs are what they were: keep the state token and Undo, and
-            # read the store's rows again, since that session may have added, deleted or finished them.
-            self.version = current
-            if self.store is not None and self.store.schema == "main":
-                self.reset_calculation()
-            if self.worker is not None:
-                self.worker.wake()
-        elif current == self.version and self._marks_at != self.db.total_changes and not self.db.in_transaction:
+        if current != self.version:
+            self.same_inputs(current)
+        elif self._marks_at != self.db.total_changes and not self.db.in_transaction:
             self._remember_marks()
         if current != self.version:
             self.validate(deadline=deadline)
