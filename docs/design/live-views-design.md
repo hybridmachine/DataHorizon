@@ -1306,13 +1306,24 @@ with `view_joins.py` for the joins:
 - *Suggestions* come from relationships between structured tables, then from columns with the same name of which at least one
   of the first 1,000 values is on the other side. The reason has the numbers. Guesses come last.
 - *Guesses* are keys with different names, such as `Orders.CustomerId` and `Customers.Id`. Small whole numbers match almost anything, so the
-  names and the values must both speak for it. One column names the other table, with a word for a key (`CustomerId`, `customer_no`) or
-  without (`Customer`). The other one is the key of its own table: `Id`, `No`, `Key`, `Code` and the like, or `CustomerNo` in `Customers`.
+  names and the values must both speak for it. One column names the other table with a word for a key, such as `CustomerId` or `customer_no`.
+  The other one is the key of its own table: `Id`, `No`, `Key`, `Code` and the like, or `CustomerNo` in `Customers`.
   The key has no value twice, and at least half of the first 1,000 values that are not empty are in it. The new table can be on either side.
   The wizard writes "Guess" instead of "Suggestion", and the reason has the names and the numbers.
+- *Names that only look like a reference.* The name of the table without a word for a key (`Customer`) counts only when all compared values are
+  text. Numbers there are often an amount (`Price`), a place in an order (`Order`), a percentage, or `TRUE`. `Orders No` and `Orders #` say how many orders there are.
+  `Code` is a word of its own in `CustomerCode` and `customer_code`, and not in `Barcode`.
+- *The comparison is that of the join.* SQLite joins the first values with the whole key, with the sides in the same places as in the view. A guess is made only when
+  none of these values finds two rows. So "all values are different" also holds for `1` beside the text `01`, and for columns that ignore the case.
+- *One guess for a reference.* A column has at most one guess for each other table: the key with the most matches, and of equal ones the key that is called like
+  it, so `RoomNo` finds `Number` before `Id`. It has none when a relationship or a column with the same name already connects it with that table.
 - *Limits of a guess.* The table must be called like the column. Case, spaces and underscores do not count, and neither does the regular English
-  plural (`Customers`, `Categories`, `Boxes`). `PersonId` does not find `People`, and `BuyerId` does not find `Customers`. A plural without a word for
-  a key, such as `Customers` in a list of regions, is taken for a number of customers. When the time is up, there is no guess. A guess looks at no more than 12 pairs of columns.
+  plural (`Customers`, `Categories`, `Boxes`). `PersonId` does not find `People`, and `BuyerId` does not find `Customers`. `StatusNo` does not find a table `Status`,
+  because it looks like a plural. `HouseNumber` finds `Houses.Id`, although it is mostly part of an address. At most 12 pairs are compared for guesses, and
+  12 for equal names. The tables before the new one share them, so that the first one does not use them all. The answer does not say when pairs are left out.
+- *No time.* After 10 seconds the answer has what was compared until then, and `timed_out`. The wizard then says that it had no time to compare all columns,
+  also beside suggestions. A guess that was not compared is never shown.
+- *Columns that cannot be read*, such as a calculation in a view that fails for one row, are left out. The other columns are then compared one by one.
 - *No suggestion for row numbers.* `Orders(Id, CustomerId)` and `Customers(Id, Name)` share only `Id`, and nearly every value of one is in the
   other. That join means nothing. So a column with a general name (`Id`, `No`, `Key`, `Row ID` and the like) is not suggested when it has
   unique whole numbers on both sides. A name such as `CustomerId` says what it counts, so it is. Two tables that really have the same IDs

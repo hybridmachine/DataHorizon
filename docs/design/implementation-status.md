@@ -45,6 +45,8 @@ The service, REST, the SDK and the CLI offer what the wizard of [live views over
 - **Guesses** (added December 26, 2026). Keys with different names, such as `Orders.CustomerId` and `Customers.Id`, are suggested last and called a guess. The names
   and the values must both speak for it. The table must be called like the column, and only regular English plurals are known. On December 26 the check and the suggestions
   of a join were also corrected for saved views. They were refused before.
+- **After an independent review** the guesses became stricter: a name such as `Price` or `Order` needs text, a reference has at most one guess for a table, and the values are
+  compared as in the join. The answer and the wizard now say when there was no time to compare all columns. A column that cannot be read no longer hides the other suggestions.
 - **Checking.** While arrays are calculated after an edit, the state of the rows of a view is `checking`, not out of date.
 
 **Verification**, on Windows 11 with Python 3.14.10. A random test writes SQL in the way people do, reads the steps, writes
