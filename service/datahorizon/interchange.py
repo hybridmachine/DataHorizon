@@ -1005,6 +1005,7 @@ def _xlsx_preview(request,checkpoint=lambda completed,phase:None,*,sheet_names=N
 def native_only_report(snapshot,charts=(),*,include_names=True):
     """Report lines for native-only objects omitted from this export, then the export's own chart lines `charts`."""
     report=[]
+    if snapshot.get('native_views'):report.append('Views left out, because this file format cannot hold their SQL: '+', '.join(snapshot['native_views'])+'. To export the rows of a view, open the view and export it.')
     if include_names and snapshot.get('native_names'):report.append('Workbook names are native-only and omitted from this export: '+', '.join(snapshot['native_names']))
     if snapshot.get('native_bindings'):report.append('Event bindings are native-only and omitted from this export: '+', '.join(snapshot['native_bindings']))
     report.extend(charts)

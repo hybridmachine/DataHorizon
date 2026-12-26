@@ -56,7 +56,7 @@ MAX_NATIVE_FORMAT = 18
 # committed yet, so a rollback puts them back. Code that may run before a commit must replace them, not change them.
 COMMITTED_CACHES = ("_spill_candidates", "_spill_candidates_loaded", "_source_formulas", "_names_cache", "_tables_cache",
                     "_fixed_arrays", "_hidden_rows_cache", "_total_formulas", "_stored_counts", "_stored_counts_gen",
-                    "outside_checked", "outside_changes", "altered_views", "view_issues")
+                    "outside_checked", "outside_changes", "altered_views", "view_issues", "data_marks")
 MAX_HISTORY_BYTES = 16*1024*1024
 MAX_REVISION = 2**63-1
 MAX_SHEET_POSITION = 2**63-1
@@ -945,6 +945,8 @@ class Workbook(CellReader):
         self.outside_checked, self.outside_changes = False, None
         self.altered_views, self.view_issues = frozenset(), None
         self.view_reviews, self.view_work = OrderedDict(), {}
+        self.data_marks, self.commit_roots, self.large_edit = {}, None, False  # See view_reads.mark
+        self.arrays_known = None  # The state for which every array has its size
         self._names_cache = None
         self._tables_cache = None
         self._catalog_changed: bool = False
@@ -1801,12 +1803,18 @@ class Workbook(CellReader):
             return False, set()
         session_batch = list(session_batch)
         published_keys = {key for key, *_ in session_batch}
+        known = {origin: self.session.spill_rect(origin) for origin in spills or ()}
         changed, invalidated = self.session.publish(
             session_batch,
             spills=spills,
             spilled_cells=spilled_cells,
             failed_spills=failed_spills,
         )
+        grown = [(rect.sheet, rect.r1, rect.c1, rect.r2, rect.c2) for origin, rect in (spills or {}).items()
+                 if self.session.spill_rect(origin) is not known[origin]]
+        if grown:
+            from . import view_reads
+            view_reads.filled(self, grown, invalidated | (self.index.affected(grown) if self.index is not None else set()))
         spill_rects = []
         spill_origins = set()
         if spills:
@@ -1836,9 +1844,11 @@ class Workbook(CellReader):
 
     def recalculate(self):
         """Advance the session UTC clock, recheck volatile formulas, and wake the worker."""
+        from . import view_reads
         with self.lock:
             self.refresh()
             self.session.advance_clock(force_all_clock=True)
+            view_reads.recalculated(self)
             if self.worker is not None:
                 self.worker.wake()
             return self.calculation_status()
@@ -1956,6 +1966,25 @@ class Workbook(CellReader):
                     return False
         return True
 
+    def arrays_calculated(self) -> bool:
+        """Whether every array has the size that belongs to the present state. Until then it could still fill cells that
+        other formulas read. The caller holds the lock."""
+        state = self.state(), self.version
+        if self.worker is None or self.arrays_known == state:
+            return True
+        if not self.worker.is_idle_for(state):
+            # Calculation first looks for the arrays. With very many of them, asking for each costs more than waiting.
+            if not self._spill_candidates_loaded or sum(map(len, self._spill_candidates.values())) > 1000 or self.store is None:
+                return False
+            if self._needs_mark or (self.store.roots() and self.index is None):
+                self.ready(settle=False)
+            for sheet, cells in self._spill_candidates.items():
+                for key in ((sheet, *cell) for cell in cells):
+                    if key in self.unserved or not (self.session.result(key)[0] or self.store.result(key)[0]):
+                        return False
+        self.arrays_known = state
+        return True
+
     def _prioritize_target_rects_locked(self, target_rects: list[tuple]) -> None:
         if self.worker is None:
             return
@@ -2030,7 +2059,9 @@ class Workbook(CellReader):
                 else:
                     target_rects = [(sid, 1, 1, MAX_ROWS, MAX_COLS)]
             if recalculate:
+                from . import view_reads
                 self.session.advance_clock(force_all_clock=True)
+                view_reads.recalculated(self)
                 if self.worker is not None:
                     self.worker.wake()
             if self.worker is not None:
@@ -3123,7 +3154,7 @@ class Workbook(CellReader):
         found=list(objects(db))
         result={'native_bindings':[binding_label(db,item) for kind,item in found if kind=='binding'],
                 'native_names':[item['name'] for kind,item in found if kind=='name']}
-        if omissions:result['native_omissions']=[item['name'] for kind,item in found if kind not in ('name','binding')]
+        if omissions:result.update(native_omissions=[item['name'] for kind,item in found if kind not in ('name','binding')],native_views=[item['name'] for kind,item in found if kind=='view'])
         if charts:
             from .export_charts import collect
             result.update(chart_entries=collect(db,chart_sheet),chart_sheets=dict(db.execute("SELECT id,name FROM sheets")))
@@ -3995,6 +4026,7 @@ class Workbook(CellReader):
             self._hook_edited_coords = set()
             emptied_distrust = False
             cell_roots = []
+            self.commit_roots, self.large_edit = None, large
             try:
                 self.db.execute("SAVEPOINT operation_changes")
                 if self.store is not None and (self.distrusted or self.data_version() != self.version):
@@ -4625,12 +4657,13 @@ class Workbook(CellReader):
                                 self.store.add_roots(cell_roots)
                             for key in cell_changes:
                                 self.store.delete_formula(key)
+                        self.commit_roots = cell_roots
                 from . import live_sources
                 live_report = live_sources.finalize(self, restored=kind in ("undo", "redo"))
                 if restoring:
                     from . import structure_history
                     structure_history.merge(self)
-                for field in ("source_notices", "view_warnings"):
+                for field in ("source_notices", "view_warnings", "broken_charts"):
                     notes = [*(outside_notices if field == "source_notices" else ()), *reference_report.get(field, ()), *live_report.get(field, ())]
                     if notes:
                         live_report[field] = notes

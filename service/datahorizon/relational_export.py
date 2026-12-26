@@ -83,7 +83,8 @@ def export_query(manager,job_id,format,args):
     deadline=time.monotonic()+2
     with manager.book.lock:
         with sql_deadline(manager.book.db,deadline):
-            status=manager.access(job_id);require(status['status']=='completed','STALE_RESULT','Only a complete current query can be exported',409);require(args.get('expected_state')==status['state'],'STALE_STATE','Review the current query state',409)
+            status=manager.access(job_id);require(status['status']=='completed','STALE_RESULT','Only a complete current query can be exported',409);view=status.get('view');require(view is not None or args.get('expected_state')==status['state'],'STALE_STATE','Review the current query state',409)
+            require(status.get('out_of_date') is None,'STALE_RESULT',f"The view is out of date: {status.get('out_of_date')}. Read it again before you export it",409)
             with manager.lock:
                 entry=manager.entries[job_id];metadata=entry['result'];known={col['id']:col for col in metadata['columns']};selected=args.get('columns',list(known));header=boolean(args.get('include_header',True),'include_header')
                 require(isinstance(selected,list) and selected and all(isinstance(key,str) and key in known for key in selected) and len(selected)==len(set(selected)),'INVALID_ARGUMENT','Choose unique query column ordinals')
@@ -91,5 +92,9 @@ def export_query(manager,job_id,format,args):
                 with closing(sqlite3.connect(Path(entry['directory'].name)/'result.sqlite')) as db:
                     with sql_deadline(db,deadline):
                         rows=([row[int(key)] for key in selected] for (payload,) in db.execute('SELECT payload FROM result ORDER BY row_id') for row in (json.loads(payload),))
-                        result=encode([known[key]['name'] for key in selected],rows,status['state'],format,[item['name'] for _,item in objects(manager.book.db)],include_header=header,scope='query snapshot')
+                        result=encode([known[key]['name'] for key in selected],rows,status['state'] if view is None else manager.book.state(),format,[item['name'] for _,item in objects(manager.book.db)],include_header=header,
+                            scope='query snapshot' if view is None else f"rows of the view {view['name']}")
+                        skipped=[f"{entry['count']} in {entry['name']}" for entry in metadata['source_errors'] if entry['count']]
+                        if skipped:result['report']=[*result['report'],f"Cells with errors were read as empty: {', '.join(skipped)}."]
+                        if view is not None:result['report']=[*result['report'],f"The definition of the view {view['name']} is not in this file. It holds the values of this moment and does not change with the workbook."]
                         result.update(job_id=job_id,generation=status['generation']);return result

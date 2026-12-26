@@ -36,6 +36,7 @@ These controls have accessible names you can search for or jump to with your scr
 | Formula editor | Cell input or formula |
 | In-cell editor | Cell *address* input, for example `Cell A1 input` |
 | Sheet tabs | Worksheets |
+| Tabs of open views | Open views |
 | Storage badge | Workbook storage: *badge text* |
 | Python approval badge | Python code approval status: *status* |
 | Calculation badge | Calculation status: *status* |

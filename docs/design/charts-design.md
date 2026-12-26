@@ -123,7 +123,7 @@ it. An illustration, not a fixed contract:
 }
 ```
 
-A source is one of three kinds:
+A source is one of four kinds:
 
 - `range`: a rectangle on a sheet, by sheet identity.
 - `table`: a column of a structured table, by table and column identity, read
@@ -131,6 +131,8 @@ A source is one of three kinds:
   through a saved view that supplied filter and order; the code has no saved
   view over a table, and what the project calls saved views are saved queries.
   A chart that needs a filter or an order reads a saved query instead.
+- `view`: a column of a saved view, by the identity of the view and the name of the
+  column. [Live views](live-views-design.md), "Stage 3 as built", has its rules.
 - `query`: a column of a saved query's result, by saved-definition identity and
   column name. Resolving it runs the query as a snapshot job with its saved
   parameter values; it does not reuse an earlier result.
@@ -163,13 +165,14 @@ stored specification is listed with an `issue` (`INVALID_SPEC` or
 A stored specification over a size limit is not unreadable (see section 5).
 
 **Built (table and saved-query sources).** Both are additions to specification
-version 1; the version does not change. The three kinds have these forms:
+version 1; the version does not change. The kinds have these forms:
 
 | Kind | Input form | Stored form | Added on read |
 | --- | --- | --- | --- |
 | `range` | `{"kind": "range", "sheet", "ref"}` | `{"kind": "range", "sheet_id", "row1", "col1", "row2", "col2"}` | `ref`, `broken` |
 | `table` | `{"kind": "table", "table", "column"}` | `{"kind": "table", "table_id", "column_id"}` | `table`, `column` (current names), `broken` |
 | `query` | `{"kind": "query", "query", "column"}` | `{"kind": "query", "query_id", "column"}` | `query` (current name), `broken` |
+| `view` | `{"kind": "view", "view", "column"}` | `{"kind": "view", "view_id", "column"}` | `view` (current name), `broken` |
 
 On input a table is found by identity or by name ignoring case, as elsewhere in
 the relational interfaces, and its column by identity, else by name ignoring
@@ -188,7 +191,7 @@ have no identity.
 
 A series name is one cell, so a name source must be a `range`; a `table` or
 `query` name source is `INVALID_SPEC`, and `{"text": ...}` gives a fixed name.
-`values`, `categories` and `x` accept all three kinds, and one chart may mix
+`values`, `categories` and `x` accept every kind, and one chart may mix
 them. Sources are lined up by position only: categories from a table come in
 stored row order, and values from a saved query come in the query's order.
 Mixing kinds can therefore label points wrongly, and nothing checks it; take a
@@ -661,8 +664,8 @@ chart never fails an import.
 **Built (export, November 15, 2026).** XLSX and ODS exports (whole workbook,
 selection and streamed) write each native chart whose data comes from cell
 ranges as a DrawingML chart or an ODS chart object, with no cached values, and
-report `Charts: N written.` plus each chart left out by name and one of seven
-reasons (`table_source`, `query_source`, `broken_source`, `source`,
+report `Charts: N written.` plus each chart left out by name and one of eight
+reasons (`table_source`, `query_source`, `view_source`, `broken_source`, `source`,
 `unsupported`, `unwritable`, `size_limit`). The rules, the ODS difference for series named by
 text and the round-trip differences are in the
 [compatibility contract](compatibility-v0.md#chart-export). CSV export reports

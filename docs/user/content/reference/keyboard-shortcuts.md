@@ -43,6 +43,17 @@ Many shortcuts are Qt *standard keys*, which Qt maps to each platform's conventi
 
 On a Mac keyboard, the key labelled **delete** sends Backspace, which is not bound to Clear contents. Use <kbd>fn+Delete</kbd>, or **Edit → Clear contents**.
 
+## The Tab of a View
+
+These keys work while a [saved view](@root/guide/relational/sql-queries-and-views.html#the-tab-of-a-view) is shown. The keys of the cell commands do nothing there.
+
+| Action | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Refresh the view | <kbd>F5</kbd> | <kbd>F5</kbd> | <kbd>F5</kbd> |
+| Copy the selected values | <kbd>⌘C</kbd> | <kbd>Ctrl+C</kbd> | <kbd>Ctrl+C</kbd> |
+| All commands of the view | Context menu of the grid | <kbd>Shift+F10</kbd> | <kbd>Shift+F10</kbd> |
+| Show the sheet or view of the focused tab | <kbd>Return</kbd> | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
+
 ## Formatting
 
 | Action | macOS | Windows | Linux |

@@ -6,6 +6,7 @@ import json
 import math
 from http.client import HTTPException
 from collections import deque
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import queue
@@ -608,6 +609,45 @@ class WorkbookClient:
         """Write the stored definition again after another program changed the SQLite view of a view or source."""
         return self.apply('view_restore',operation_id=operation_id,**({'view':view} if source is None else {'source':source}))
 
+    def start_view(self,view,*,sort=(),job_id=None):
+        """Start reading the rows of a view and return the job, for query(job_id). sort lists dict(column=, direction='asc' or 'desc')."""
+        self._ensure_open()
+        return self.client.request(self.base+'/queries/jobs',dict(view=view,job_id=job_id or str(uuid.uuid4()),**({'sort':list(sort)} if sort else {})))
+
+    @contextmanager
+    def open_view(self,view,*,sort=(),timeout=90):
+        """Read a view and yield the completed job: with book.open_view('Sales') as job: book.query(job['job_id'],'page').
+
+        The rows are frozen. query(job_id)['out_of_date'] says whether the view would return others now.
+        """
+        job=self.start_view(view,sort=sort);job_id=job['job_id']
+        try:
+            deadline=time.monotonic()+timeout
+            while job['status']=='running':
+                if time.monotonic()>=deadline:
+                    self._stop_query(job_id);raise TimeoutError('The view was not read within %s seconds'%timeout)
+                time.sleep(.05);job=self.query(job_id)
+            if job['status']!='completed':
+                error=job.get('error') or {'code':'QUERY_'+str(job['status']).upper(),'message':'The view was not read','outcome':'rejected'}
+                raise APIError(409,error)
+            yield job
+        finally:
+            try:self.query(job_id,'release')
+            except (APIError,OSError):pass
+
+    def _stop_query(self,job_id):
+        """Cancel a job and wait until it can be released."""
+        try:
+            job=self.query(job_id,'cancel')
+            for _ in range(100):
+                if job.get('status')!='running':break
+                time.sleep(.02);job=self.query(job_id)
+        except (APIError,OSError):pass
+
+    def export_view(self,view,format='csv',*,sort=(),timeout=90,**scope):
+        """Export all rows of a view as CSV, XLSX or ODS. Save the result with publish_export()."""
+        with self.open_view(view,sort=sort,timeout=timeout) as job:return self.export_query(job['job_id'],format,**scope)
+
     def review_views(self,digest,fixes=()):
         """Check fixes for an edit that raised VIEW_REVIEW_REQUIRED, without changing anything.
 
@@ -833,10 +873,13 @@ class WorkbookClient:
     def delete_chart(self,chart_id,*,operation_id=None):
         return self.apply('chart_delete',operation_id=operation_id,chart_id=chart_id)
 
-    def suggest_chart(self,sheet='Sheet1',*,r1=None,c1=None,r2=None,c2=None,table=None,type='column'):
+    def suggest_chart(self,sheet='Sheet1',*,r1=None,c1=None,r2=None,c2=None,table=None,view=None,type='column'):
+        """Suggest a chart for a rectangle, a table or a view. create_chart() takes the spec of the answer."""
         self._ensure_open()
+        if view is not None:
+            with self.open_view(view) as job:return self.client.request(self.base+'/charts/suggest',dict(expected_state=self.state,job_id=job['job_id'],type=type))
         if table is not None:return self.client.request(self.base+'/charts/suggest',dict(expected_state=self.state,table=table,type=type))
-        if None in (r1,c1,r2,c2):raise ValueError('suggest_chart requires table, or all of r1, c1, r2 and c2')
+        if None in (r1,c1,r2,c2):raise ValueError('suggest_chart requires table, view, or all of r1, c1, r2 and c2')
         return self.client.request(self.base+'/charts/suggest',dict(expected_state=self.state,sheet=sheet,r1=r1,c1=c1,r2=r2,c2=c2,type=type))
 
     def chart_job(self,chart_id,kind,*,width=None,height=None,job_id=None):

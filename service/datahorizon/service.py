@@ -76,7 +76,7 @@ CAPABILITIES['operations'].extend(['name_save','name_delete'])
 CAPABILITIES['operations'].extend(['source_save','source_delete'])
 CAPABILITIES.update(live_sources=True,max_live_sources=64)
 CAPABILITIES['operations'].extend(['view_save','view_delete','view_restore'])
-CAPABILITIES.update(saved_views=True,max_saved_views=64)
+CAPABILITIES.update(saved_views=True,max_saved_views=64,view_reads=True,max_view_results=8)
 CAPABILITIES.update(names=True,max_names=1024,error_literal_cells=True,formula_defined_names=True,sheet_scoped_names=True,expression_names=True)
 CAPABILITIES['operations'].extend(['sheet_table_save','sheet_table_delete','auto_filter_set','auto_filter_clear'])
 CAPABILITIES.update(sheet_tables=True,structured_references=True,auto_filter=True,max_sheet_tables=256)
@@ -132,7 +132,7 @@ ROUTES = {
     "/v1/workbooks/{workbook}/validations/choices": ("post", "Resolve state-checked dropdown choices for a single validated cell"),
     "/v1/workbooks/{workbook}/validations/audit": ("post", "Audit cells against data validation rules with bounded pagination"),
     "/v1/workbooks/{workbook}/charts": ("post", "Read the state-checked chart catalog"),
-    "/v1/workbooks/{workbook}/charts/suggest": ("post", "Suggest a chart specification from a range or a table"),
+    "/v1/workbooks/{workbook}/charts/suggest": ("post", "Suggest a chart specification from a range, a table or the rows of a view"),
     "/v1/workbooks/{workbook}/charts/jobs": ("post", "Start a cancellable read-only chart resolve or render job"),
     "/v1/workbooks/{workbook}/charts/jobs/{job}": ("get", "Read a chart job; a result is withheld as stale once the workbook changes"),
     "/v1/workbooks/{workbook}/charts/jobs/{job}/cancel": ("post", "Cancel a chart job or discard its result"),
@@ -142,8 +142,8 @@ ROUTES = {
     "/v1/workbooks/{workbook}/tables/read":("post","Read a bounded state-checked record page"),
     "/v1/workbooks/{workbook}/relationships/inspect":("post","Inspect native relationships and bounded orphan locations"),
     "/v1/workbooks/{workbook}/relationships/repair-preview":("post","Review narrowly scoped orphan repairs on an explicit repair handle"),
-    "/v1/workbooks/{workbook}/queries/jobs":("post","Execute read-only SQL on a private snapshot with a bounded disk result spool"),
-    "/v1/workbooks/{workbook}/queries/jobs/{job}":("get","Query execution status; only complete current results are published"),
+    "/v1/workbooks/{workbook}/queries/jobs":("post","Execute read-only SQL, or read a view, on a private snapshot with a bounded disk result spool"),
+    "/v1/workbooks/{workbook}/queries/jobs/{job}":("get","Query execution status; only complete current results are published. The rows of a view stay, with out_of_date"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/page":("post","Read a bounded projected page of a completed frozen query"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/cancel":("post","Cancel execution or discard its completed result"),
     "/v1/workbooks/{workbook}/queries/jobs/{job}/release":("post","Release terminal query snapshot/result storage"),
@@ -902,6 +902,8 @@ def openapi():
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/WorkbookInfo"}}}
         elif path.endswith("/clipboard"):
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/ClipboardResponse"}}}
+        elif '/queries/jobs' in path and '/export/' not in path and not path.endswith('/release'):
+            operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/"+("QueryPage" if path.endswith("/page") else "QueryJob")}}}
         elif "/charts" in path:
             response="ChartCatalog" if path.endswith("/charts") else "ChartSuggestion" if path.endswith("/suggest") else "JobReleased" if path.endswith("/release") else "ChartJob"
             operation["responses"]["200"]["content"]={"application/json":{"schema":{"$ref":"#/components/schemas/"+response}}}

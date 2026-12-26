@@ -107,6 +107,7 @@ QWidget#queryWorkbench QTableWidget#queryResults QHeaderView::section {
 QWidget#queryWorkbench QPushButton#saveQueryDefinition,
 QWidget#queryWorkbench QPushButton#saveQueryAs,
 QWidget#queryWorkbench QPushButton#deleteSavedQuery,
+QWidget#queryWorkbench QPushButton#openView,
 QWidget#queryWorkbench QPushButton#saveView,
 QWidget#queryWorkbench QPushButton#saveAsView,
 QWidget#queryWorkbench QPushButton#renameView,
@@ -131,6 +132,7 @@ QWidget#queryWorkbench QPushButton#nextQueryPage {
 }
 QWidget#queryWorkbench QPushButton#saveQueryDefinition:hover,
 QWidget#queryWorkbench QPushButton#saveQueryAs:hover,
+QWidget#queryWorkbench QPushButton#openView:hover,
 QWidget#queryWorkbench QPushButton#saveView:hover,
 QWidget#queryWorkbench QPushButton#saveAsView:hover,
 QWidget#queryWorkbench QPushButton#renameView:hover,
@@ -158,6 +160,7 @@ QWidget#queryWorkbench QPushButton#cancelQuery:hover {
 QWidget#queryWorkbench QPushButton#saveQueryDefinition:disabled,
 QWidget#queryWorkbench QPushButton#saveQueryAs:disabled,
 QWidget#queryWorkbench QPushButton#deleteSavedQuery:disabled,
+QWidget#queryWorkbench QPushButton#openView:disabled,
 QWidget#queryWorkbench QPushButton#saveView:disabled,
 QWidget#queryWorkbench QPushButton#saveAsView:disabled,
 QWidget#queryWorkbench QPushButton#renameView:disabled,
@@ -242,11 +245,13 @@ QueryWorkbench::QueryWorkbench(RestClient *client,QWidget *parent):QWidget(paren
     m_saveView=new QPushButton(UiIcons::icon(QStringLiteral("save")),tr("Save view…"));m_saveView->setObjectName("saveView");
     m_saveAsView=new QPushButton(UiIcons::icon(QStringLiteral("eye")),tr("Save as view…"));m_saveAsView->setObjectName("saveAsView");
     m_saveAsView->setToolTip(tr("Save this query as a view: a read-only table that always shows the current data. Other programs that open the file can read it."));
+    m_openView=new QPushButton(UiIcons::icon(QStringLiteral("eye")),tr("Open view"));m_openView->setObjectName("openView");m_openView->setToolTip(tr("Show the rows of the saved view in a tab beside the sheets"));
+    connect(m_openView,&QPushButton::clicked,this,[this]{emit viewOpenRequested(m_view.value("id").toString());});
     m_renameView=new QPushButton(UiIcons::icon(QStringLiteral("edit")),tr("Rename view…"));m_renameView->setObjectName("renameView");
     m_deleteView=new QPushButton(UiIcons::icon(QStringLiteral("clear")),tr("Delete view…"));m_deleteView->setObjectName("deleteView");
     connect(m_saveView,&QPushButton::clicked,this,[this]{saveView(false);});connect(m_saveAsView,&QPushButton::clicked,this,[this]{saveView(true);});
     connect(m_renameView,&QPushButton::clicked,this,[this]{renameView(m_view.value("id").toString());});connect(m_deleteView,&QPushButton::clicked,this,[this]{deleteView(m_view.value("id").toString());});
-    for(auto *button:{m_save,m_saveView,m_saveAs,m_saveAsView,m_renameView,m_delete,m_deleteView}){button->setIconSize(QSize(15,15));definitions->addWidget(button);}layout->addLayout(definitions);
+    for(auto *button:{m_save,m_openView,m_saveView,m_saveAs,m_saveAsView,m_renameView,m_delete,m_deleteView}){button->setIconSize(QSize(15,15));definitions->addWidget(button);}layout->addLayout(definitions);
     connect(m_save,&QPushButton::clicked,this,[this]{saveDefinition();});connect(m_saveAs,&QPushButton::clicked,this,[this]{saveDefinition(true);});connect(m_delete,&QPushButton::clicked,this,&QueryWorkbench::deleteDefinition);
     auto *splitter=new QSplitter;layout->addWidget(splitter,1);m_schema=new QTreeWidget;m_schema->setHeaderLabel(tr("SQL schema — double-click to insert"));m_schema->setObjectName("querySchema");m_schema->setAccessibleName(tr("Registered SQL tables and columns"));
     auto *side=new QWidget;auto *list=new QVBoxLayout(side);list->setContentsMargins(0,0,0,0);list->setSpacing(6);list->addWidget(m_schema,1);
@@ -334,6 +339,11 @@ void QueryWorkbench::setCatalog(const QJsonObject &catalog){
     updateDetails();
 }
 
+void QueryWorkbench::startView(){
+    discardDefinition();m_sql->setFocus(Qt::OtherFocusReason);
+    m_status->setText(tr("Write the SELECT of the new view. Double-click a name in the schema list to insert it. Run shows the rows, and Save as view… saves the view."));
+}
+
 bool QueryWorkbench::startWithSource(const QString &name){
     if(hasUnsavedDefinition()){m_status->setText(tr("%1 is ready. Double-click it in the schema list to use it in your query.").arg(name));return false;}
     discardDefinition();m_starter=QStringLiteral("SELECT *\nFROM %1\nLIMIT 100").arg(sqlName(name));m_sql->setPlainText(m_starter);m_sql->setFocus(Qt::OtherFocusReason);
@@ -346,7 +356,7 @@ void QueryWorkbench::buttons(){
     m_run->setEnabled(!m_locked && !m_info.isEmpty() && !m_info.value("repair").toBool() && !m_running && !m_closing);m_cancel->setEnabled(!m_job.isEmpty() && !m_startPending);m_columns->setEnabled(!m_result.isEmpty() && !m_closing);m_copy->setEnabled(!m_page.isEmpty() && !m_closing);m_previous->setEnabled(!m_previousPages.isEmpty() && !m_closing);m_next->setEnabled(m_page.value("next_offset").isDouble() && !m_closing);
     const bool writable=!m_locked && !m_info.isEmpty() && !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();m_save->setEnabled(writable);m_saveAs->setEnabled(writable);m_delete->setEnabled(writable && !m_saved.isEmpty());m_export->setEnabled(!m_locked && !m_result.isEmpty() && !m_closing);if(m_runChange)m_runChange->setEnabled(canRunChange());const bool view=!m_view.isEmpty();
     m_savedName->setText(view?tr("View: %1").arg(m_view.value("name").toString()):m_saved.isEmpty()?tr("Unsaved SQL"):m_saved.value("name").toString());
-    for(auto *button:{m_save,m_saveAs,m_delete})button->setVisible(!view);for(auto *button:{m_saveView,m_renameView,m_deleteView}){button->setVisible(view);button->setEnabled(writable);}
+    for(auto *button:{m_save,m_saveAs,m_delete})button->setVisible(!view);for(auto *button:{m_saveView,m_renameView,m_deleteView}){button->setVisible(view);button->setEnabled(writable);}m_openView->setVisible(view);m_openView->setEnabled(view && !m_locked);
     m_saveAsView->setText(view?tr("Save as new view…"):tr("Save as view…"));m_saveAsView->setEnabled(writable && !m_sql->toPlainText().trimmed().isEmpty());updateDetails();
 }
 void QueryWorkbench::addParameter(const QJsonObject &parameter){

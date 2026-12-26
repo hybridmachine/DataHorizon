@@ -1037,14 +1037,15 @@ Excel fills the caches on load, when it recalculates on open. In ODS the chart
 reads the sheet's cells directly.
 
 **Left out.** A chart is left out whole, never in part, and reported
-`chart.skipped` with one of seven reasons; a chart with several reasons is
+`chart.skipped` with one of eight reasons; a chart with several reasons is
 reported under the first that applies, checked in the order `unsupported`,
-`broken_source`, `table_source`, `query_source`, `source`.
+`broken_source`, `table_source`, `query_source`, `view_source`, `source`.
 
 | Reason | Meaning |
 | --- | --- |
 | `table_source` | A source is a table column |
 | `query_source` | A source is a saved-query column |
+| `view_source` | A source is a column of a saved view |
 | `broken_source` | A source is broken |
 | `source` | A range source the format cannot express as one reference, a source on a sheet that is not in the export, or (selection export) a chart whose anchor or a source lies outside the selection |
 | `unsupported` | A stored specification this service cannot read: an unsupported specification version or an invalid specification inside a valid stored record; the export does not fail. A stored chart record that is itself malformed (not JSON, not an object, or a bad envelope) is refused when the workbook is opened or refreshed, before any export runs, as it was before chart export |

@@ -4,6 +4,9 @@
 After every step another SQLite connection reads every view. The expected rows come from the grid and from a plain
 Python description of each view. It names the columns by what they hold, which the test itself follows through every edit,
 so the expected rows depend on no SQL, no column ID and no rule of the program.
+
+Rows that were read earlier must be the present ones unless they are marked out of date. Charts must show the present values
+of their column, or say that it is gone.
 """
 
 from collections import defaultdict
@@ -16,17 +19,21 @@ import unittest
 from unittest import mock
 import uuid
 
-from datahorizon import live_sources, names, saved_views, sheet_tables, table_schema
+from datahorizon import charts, live_sources, names, saved_views, sheet_tables, table_schema, view_reads
 from datahorizon.engine import EngineError
 from datahorizon.formula import address
+from datahorizon.query_jobs import QueryJobs
 from datahorizon.relational import table, tables
 from test_format_v9 import mutate
 from test_live_sources import SourceCase
+from test_view_reads import ReadCase
 
-NUMBERS = ["", "1", "2", "7", "#N/A", "=1+1", "=3*2", "=1/0", "4"]
+NUMBERS = ["", "1", "2", "7", "#N/A", "=1+1", "=3*2", "=1/0", "4", *["=$J$40+1", "=$J$40*2"] * 2]
 WORDS = ["", "West", "East", "North", "#REF!", '="We"&"st"']
 CODES = ["c1", "c2", "c3", ""]
 NAMES = ["Region", "Qty", "Total", "Area", "Goal", "Code", "Name", "Note", "a", "select", 'x "y"', "Größe"]
+NAME = '"(?:[^"]|"")*"'
+LABELED = re.compile(f"SELECT ((?:{NAME}(?: AS {NAME})?(?:, )?)+) FROM \\((.*)\\)", re.DOTALL)
 EXPECTED = {"NO_HISTORY", "REFERENCE_TRANSFORM_UNAVAILABLE", "VIEW_LIMIT", "DUPLICATE_COLUMN", "INVALID_SQL", "VIEW_EXISTS",
             "SOURCE_BROKEN", "COLUMN_ID_REQUIRED", "INVALID_SCHEMA", "VIEW_NOT_FOUND", "TABLE_HEADER_CHANGE", "INVALID_ARGUMENT", "DUPLICATE_TABLE_COLUMN"}
 
@@ -48,6 +55,7 @@ class RandomViewTests(SourceCase):
         self.rnd, self.plans, self.serial, self.done, self.last = random.Random(seed), {}, 0, defaultdict(int), ''
         self.places = dict(code=2, word=3, number=4, amount=5)  # Which sheet column holds what
         self.kinds = dict(code="code", word="word", number="number", amount="number")
+        self.kept, self.charts = {}, {}  # What was read from each view, and the view, column and place of each chart
         self.past = {}  # The places and plans before and after each edit in the history
         self.edit([["Code", "Region", "Qty", "Total"], *([self.rnd.choice(CODES), self.rnd.choice(WORDS), self.rnd.choice(NUMBERS),
                                                           self.rnd.choice(NUMBERS)] for _ in range(5))], 2, 2)
@@ -150,15 +158,70 @@ class RandomViewTests(SourceCase):
                 early[view["id"]] = self.outside(f'SELECT * FROM "{view["name"]}"')
             except sqlite3.OperationalError as error:
                 self.assertRegex(str(error), "recalculating|locked|without a stored result", action)
+        fresh = {}
         rows, goals = self.grid(), self.outside(f"SELECT Code, Goal FROM {self.goals()}") if self.goals() else []
         for view in views.values():
             want = flat(self.expected(view, rows, goals, views))
-            self.assertEqual(flat(self.read(view["name"])), want, (action, view["sql"]))
+            fresh[view["id"]] = self.read(view["name"])
+            self.assertEqual(flat(fresh[view["id"]]), want, (action, view["sql"]))
             if view["id"] in early:
                 self.assertEqual(flat(early[view["id"]]), want, (action, "before calculation finished", view["sql"]))
         with self.book.lock:
             stored = {item["name"]: saved_views.ddl(item) for item in (*live_sources.sources(self.book.db), *views.values())}
         self.assertEqual(dict(self.outside("SELECT name,sql FROM sqlite_schema WHERE type='view'")), stored)
+        self.compare_kept(action, views, fresh)
+        self.compare_charts(action, views, fresh)
+
+    def compare_kept(self, action, views, fresh):
+        """Rows from an earlier read without a note must be what the view returns now, in the same order."""
+        for key, (reads, rows) in list(self.kept.items()):
+            with self.book.lock:
+                why = view_reads.outdated(self.book, reads)
+            self.done["out of date" if why else "current"] += 1
+            if why is None:
+                self.assertEqual(rows, fresh.get(key), (action, "not marked as out of date"))
+            else:
+                del self.kept[key]
+        for key in views.keys() - self.kept.keys():
+            with self.book.lock:
+                self.kept[key] = view_reads.read_state(self.book, key), fresh[key]
+
+    def compare_charts(self, action, views, fresh):
+        """A chart keeps its column by name. Under another name it goes on only when the view is the same query."""
+        with self.book.lock:
+            present = {identity: charts.describe(self.book.db, sheet, identity, payload) for sheet, identity, payload in charts.objects(self.book)}
+        for identity in list(self.charts.keys() - present.keys()):  # Undo or Redo of its creation, or its sheet is gone.
+            del self.charts[identity]
+        for identity in present:
+            source = present[identity]["spec"]["series"][0]["values"]["source"]
+            view = views.get(source["view_id"])
+            labels = [column["name"].lower() for column in view["columns"]] if view else []
+            _, name, place = self.charts.get(identity, (None, None, None))
+            if name is not None and name.lower() != source["column"].lower():
+                self.assertEqual(labels.index(source["column"].lower()), place, (action, "a chart shows another column"))
+                self.assertNotIn(name.lower(), labels, action)
+                self.done["chart followed"] += 1
+            self.assertEqual(source["broken"], source["column"].lower() not in labels, action)
+            self.done["chart broken" if source["broken"] else "chart whole"] += 1
+            self.charts[identity] = source["view_id"], source["column"], labels.index(source["column"].lower()) if not source["broken"] else place
+        if present:
+            identity = self.rnd.choice(sorted(present))
+            source = present[identity]["spec"]["series"][0]["values"]["source"]
+            if not source["broken"]:
+                place = self.charts[identity][2]
+                self.assertEqual(self.resolve(identity), [float(row[place]) if isinstance(row[place], (int, float)) else None
+                                                          for row in fresh[source["view_id"]]], action)
+
+    def resolve(self, chart):
+        """Return the values that a chart shows, or its error code."""
+        jobs, job = self.book.chart_jobs(), f"c{time.monotonic_ns()}"
+        with self.book.lock:
+            state = self.book.state()
+        jobs.start(dict(job_id=job, chart_id=chart, kind="resolve", expected_state=state))
+        while (status := jobs.access(job))["status"] == "running":
+            time.sleep(.002)
+        jobs.access(job, "release")
+        return status["result"]["resolved"]["series"][0]["values"] if status["status"] == "completed" else status["error"]
 
     def read(self, name):
         """Read a view from outside as soon as its formula results are stored."""
@@ -288,8 +351,8 @@ class RandomViewTests(SourceCase):
         sheet = self.outside(f"SELECT name FROM sheets WHERE id='{source['sheet_id']}'")[0][0]
         self.serial += 1
         action = rnd.choice(["value"] * 4 + ["rename"] * 4 + ["rows_insert", "rows_delete", "columns_insert", "columns_delete", "columns_delete",
-                             "move", "sheet_rename", "clear_header"] + ["reorder"] * 3 + ["rename_all"] * 2 + ["retarget"] * 2 + ["view_save"] * 4 + ["view_change", "view_delete", "view_rename",
-                             "goals_row", "goals_schema"] + ["undo"] * 4 + ["redo"] + ["reopen", "outside", "outside_reorder", "outside_names"])
+                             "move", "sheet_rename", "clear_header"] + ["reorder"] * 3 + ["rename_all"] * 2 + ["retarget"] * 2 + ["view_save"] * 4 + ["view_change", "view_delete", "view_rename", "view_labels", "view_labels",
+                             "goals_row", "goals_schema", *["beside"] * 10, "chart", "chart", "chart"] + ["undo"] * 4 + ["redo"] + ["reopen", "outside", "outside_reorder", "outside_names"])
         if self.last in ("undo", "redo") and rnd.random() < .6:
             action = rnd.choice(["undo", "redo", "redo"])
         self.last = action
@@ -380,9 +443,25 @@ class RandomViewTests(SourceCase):
         elif action == "view_save" and len(self.views()) < 7:
             sql, plan = self.draw()
             self.commit(plans=lambda: {**self.plans, self.identity(f"V{self.serial}"): plan}, action="view_save", name=f"V{self.serial}", sql=sql)
-        elif action in ("view_change", "view_delete", "view_rename") and self.views():
+        elif action == "beside":  # Some formulas of the source read the cell in the first column.
+            self.commit(action="edit", sheet=sheet, cells=[dict(row=40, col=rnd.choice([10, 10, 10, 12]), source=str(rnd.randint(1, 9)), kind="auto")])
+        elif action == "chart" and self.views() and len(self.charts) < 5:
             view = rnd.choice(list(self.views().values()))
-            if action == "view_delete":
+            self.commit(action="chart_create", sheet=sheet, spec=dict(spec_version=1, type="line", series=[dict(name=dict(text="s"), values=dict(
+                source=dict(kind="view", view=view["id"], column=rnd.choice(view["columns"])["name"])))]))
+        elif action in ("view_change", "view_delete", "view_rename", "view_labels") and self.views():
+            shown = {view for view, *_ in self.charts.values()}
+            view = rnd.choice([view for view in self.views().values() if action == "view_labels" and view["id"] in shown] or list(self.views().values()))
+            if action == "view_labels":  # The same rows under other names
+                known = LABELED.fullmatch(view["sql"])
+                if known is None:
+                    shown = [view_name(column["name"]) for column in view["columns"]]
+                    known = LABELED.fullmatch(f"SELECT {', '.join(shown)} FROM ({view['sql']})")
+                    self.commit(action="view_save", view=view["id"], sql=known[0])
+                shown = [re.match(NAME, entry)[0] for entry in re.findall(NAME + f"(?: AS {NAME})?(?:, |$)", known[1])]
+                labels = ", ".join(f'{name} AS "L{self.serial}x{place}"' if rnd.random() < .7 else name for place, name in enumerate(shown))
+                self.commit(action="view_save", view=view["id"], sql=f"SELECT {labels} FROM ({known[2]})")
+            elif action == "view_delete":
                 self.submit(action=action, view=view["id"])
             elif action == "view_rename":
                 self.commit(action="view_save", view=view["id"], name=f"V{self.serial}")
@@ -541,18 +620,132 @@ class RandomViewTests(SourceCase):
 
     def test_views_always_match_the_grid(self):
         total = defaultdict(int)
-        for seed in range(5):
+        for seed in (2, 3, 6, 13, 15):  # Together they reach everything below.
             with self.subTest(seed=seed):
-                if seed:
+                if total:
                     self.book.close()
                     self.path.unlink()
                     self.start(create=True)
-                self.run_steps(seed, steps=30)
+                self.run_steps(seed, steps=40)
                 for action, count in self.done.items():
                     total[action] += count
         for action in ("rename", "reorder", "rename_all", "retarget", "columns_delete", "view_save", "undo", "redo", "failed", "asked",
-                       "follow_renames"):
+                       "follow_renames", "current", "out of date", "chart whole", "chart broken", "chart followed"):
             self.assertGreater(total[action], 0, dict(total))
+
+
+class RandomArrayTests(ReadCase):
+    """Rows of a view whose formulas read cells that arrays in other places fill, leave, or cannot fill.
+
+    No formula of the source names an array, and only calculation knows what an array fills. Every read is compared with
+    one after calculation has finished. At no moment may the rows differ without a note.
+    """
+    READERS = ["=Arrays!C5", "=SUM(Arrays!C3:C9)", "=COUNT(Arrays!C:C)", "=Arrays!H1", "=Chain!B1", "=SUM(Chain!D2:D9)", "=Pick", "=SUM(Area)",
+               "=IFERROR(VLOOKUP(4,Arrays!C1:D9,1,FALSE),0)", "=XLOOKUP(5,Arrays!C1:C9,Arrays!D1:D9,0)", "=Arrays!E4", "=J23", "=K23+1", "=Arrays!A1*2", "7",
+               "=INDEX(Arrays!C1:C9,3)", "=SUBTOTAL(109,Arrays!C4:C9)", "=Fixed!E3", "=SUM(Fixed!E1:F9)", ""]
+    ARRAYS = ["=SEQUENCE(A1)", "=SEQUENCE(A1,2)", "=IF(A2>2,SEQUENCE(A2),1)", "=FILTER(A1:A6,A1:A6>B1,0)", "=UNIQUE(A1:A6)", "=SEQUENCE(B2)", "=SORT(A1:A4)", "4", ""]
+
+    def begin(self, seed):
+        self.rnd, self.done = random.Random(seed), defaultdict(int)
+        for name in ("Arrays", "Chain", "Fixed"):
+            mutate(self.book, action="sheet_add", name=name)
+        self.edit([["1", "2"], ["1", "=A1"], ["2"], ["3"], ["2"], ["5"]], sheet="Arrays")
+        self.edit([["=C5+1"], ["=H1*2"]], 1, 8, "Arrays")  # Stored results between an array and the source
+        self.edit([["=SEQUENCE(A1)"]], 1, 3, "Arrays")
+        self.edit([["=SUM(Arrays!C4:C9)", "=A1+1", "", "=SEQUENCE(A1+1)"]], sheet="Chain")  # Another array decides the size of this one.
+        mutate(self.book, action="fixed_array_set", sheet="Fixed", r1=1, c1=5, r2=4, c2=6, formula="=Arrays!C1:D4")
+        mutate(self.book, action="name_save", name="Pick", reference="Arrays!C6")
+        mutate(self.book, action="name_save", name="Area", formula="=Arrays!C4:C8")
+        self.edit([["=SEQUENCE(1,Arrays!A1)"]], 23, 7)  # On the sheet of the source, below it
+        # Each view reads one formula, because one result that is not stored already marks a source with every edit.
+        for number in range(4):
+            self.edit([["V"], [self.rnd.choice(self.READERS)]], 2 * number + 1, 1)
+            self.source(f"S{number}", f"Sheet1!A{2 * number + 1}:A{2 * number + 2}")
+            self.view(f"V{number}", f"SELECT V FROM S{number}")
+        self.edit([["V"], ["2"]], 1, 12)
+        self.source("Plain", "Sheet1!L1:L2")
+        self.view("Still", "SELECT V FROM Plain")  # No formula and no array reaches it.
+        self.jobs.max_views = 100
+
+    def cell(self, sheet, row, col, text):
+        mutate(self.book, action="edit", sheet=sheet, cells=[
+            dict(row=row, col=col, source=text, kind="auto") if text else dict(row=row, col=col, clear_input=True)])
+
+    def perform(self, volatile):
+        rnd = self.rnd
+        action = rnd.choice(["size"] * 8 + ["array", "array", "reader", "block", "block", "chain", "undo", "undo", "redo", "hide", "recalculate", "elsewhere", "elsewhere"])
+        if action == "size":
+            self.cell("Arrays", rnd.randint(1, 3), rnd.choice([1, 1, 2]), str(rnd.randint(1, 9)))
+        elif action == "array":
+            self.cell("Arrays", *rnd.choice([(1, 3), (4, 3), (1, 5), (4, 5)]), rnd.choice(self.ARRAYS + ["=SEQUENCE(RANDBETWEEN(1,9))"] * 3 * volatile))
+        elif action == "reader":
+            self.cell("Sheet1", 2 * rnd.randint(1, 4), 1, rnd.choice(self.READERS))
+        elif action == "block":
+            self.cell(rnd.choice(["Arrays", "Arrays", "Chain"]), rnd.randint(2, 8), rnd.choice([3, 4]), rnd.choice(["", "", "x"]))
+        elif action == "chain":
+            self.cell("Chain", 1, 1, rnd.choice(["=SUM(Arrays!C4:C9)", "=Arrays!C5", "=Arrays!H2"]))
+        elif action == "hide":
+            mutate(self.book, action="metadata_set", sheet="Arrays", namespace="presentation", id="view",
+                   payload=dict(hidden_rows=sorted(rnd.sample(range(2, 9), rnd.randint(0, 3)))))
+        elif action == "recalculate":
+            self.book.recalculate()
+        elif action == "elsewhere":
+            self.cell("Arrays", rnd.randint(20, 30), 20, "x")
+        else:
+            mutate(self.book, action=action)
+        return action
+
+    def take(self):
+        """Read every view. Return each with its rows and its note after the read."""
+        return [(view, job, self.rows(job), self.old(job)) for view in ("V0", "V1", "V2", "V3") for job in [self.open(view)]]
+
+    def run_steps(self, seed, steps, volatile=False):
+        self.begin(seed)
+        self.idle()
+        before, still = self.take(), self.open("Still")
+        for step in range(steps):
+            try:
+                action = self.perform(volatile)
+            except EngineError as error:
+                self.assertIn(error.body["code"], ("NO_HISTORY", "FIXED_ARRAY_CONFLICT"), str(error))
+                continue
+            where = f"seed {seed}, step {step}: {action}"
+            at_once = [self.old(job) for _, job, _, _ in before]
+            early = self.take() if self.rnd.random() < .3 else []
+            self.idle()
+            fresh = self.take()
+            now = {view: rows for view, _, rows, _ in fresh}
+            for (view, job, rows, _), note in zip(before, at_once):
+                late = self.old(job)
+                self.done["current" if late is None else "out of date"] += 1
+                if late is None or note is None:
+                    self.assertEqual(rows, now[view], (where, view, "was not marked", note, late))
+            self.assertIsNone(self.old(still), where)
+            for view, _, rows, note in early:
+                self.assertTrue(note is not None or rows == now[view], (where, view, "read before calculation finished", rows, now[view]))
+            for view, _, rows, note in fresh:
+                self.assertIsNone(note, (where, view))
+            shown = {cell["row"]: None if cell.get("error") or not cell.get("source") else cell.get("value") for cell in
+                     self.book.read(self.book.sheet("Sheet1"), dict(r1=1, r2=8, c1=1, c2=1))["cells"]}
+            for number in range(4):
+                self.assertEqual(now[f"V{number}"], [(shown.get(2 * number + 2),)] if 2 * number + 2 in shown else [], where)
+            before = fresh
+
+    def test_rows_without_a_note_are_current_when_arrays_change_their_size(self):
+        total = defaultdict(int)
+        for number, seed in enumerate((17, 18, 101)):  # Without the marks that follow an array, the first two fail.
+            with self.subTest(seed=seed):
+                if number:
+                    self.jobs.close()
+                    self.book.close()
+                    self.path.unlink()
+                    self.start(create=True)
+                    self.jobs = QueryJobs(self.book)
+                self.run_steps(seed, 7, volatile=seed == 101)
+                for key, count in self.done.items():
+                    total[key] += count
+        for key in ("current", "out of date"):
+            self.assertGreater(total[key], 0, dict(total))
 
 
 def fold(name):

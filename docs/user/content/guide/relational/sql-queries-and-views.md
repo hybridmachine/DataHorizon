@@ -10,8 +10,10 @@ Run read-only SQLite `SELECT` queries, including CTEs (`WITH`), joins, aggregate
 You can query ordinary sheet data without copying it. Give the range a name in SQL, and queries read the sheet as it is now. This is called a **source**.
 
 1. Select the data, including the row of column names. For an Excel sheet table, select any cell in it.
-2. Choose **Data → Query selection with SQL…**, enter a **Name in SQL**, and choose **OK**. Creating a source clears Undo.
+2. Choose **Data → Query this range…**, or the same command in the context menu of the cells. Enter a **Name in SQL**, and choose **OK**. Creating a source clears Undo.
 3. The **Read-only SQL** tab opens with a starter query. Choose **Run / Refresh**.
+
+If the range or table already has a name in SQL, step 2 asks nothing and opens the query.
 
 ```sql
 SELECT Region, SUM(Total) AS Revenue FROM Sales GROUP BY Region ORDER BY Revenue DESC
@@ -172,19 +174,45 @@ The first view upgrades the workbook to native format 18, which earlier DataHori
 
 ### Working with Views in the Desktop App
 
-Views are in the schema list of **Tables & SQL → Read-only SQL**, with **(view)** after the name. They are also in the **Workbook** dock.
+To make a view, choose **Data → New view…**. The same command is on the context menu of a sheet tab, in the **Workbook** dock and in the Command Palette. It opens the SQL editor.
+
+Views are in the **Workbook** dock and in the Command Palette. Open one there to see [its rows in a tab](#the-tab-of-a-view). They are also in the schema list of **Tables & SQL → Read-only SQL**, with **(view)** after the name.
 
 | To | Do this |
 | --- | --- |
 | Save a view | Write the query and run it once to see its rows. Choose **Save as view…** and enter a name. The dialog shows the columns, any warnings, and the SQL that is saved. Choose **Save view**. |
-| Turn a saved query into a view | Open the saved query, choose **Save as view…**, and tick **Replace the saved query**. The query is deleted once the view is saved, unless a chart reads it. A query with parameters can't become a view. |
+| Turn a saved query into a view | Open the saved query, choose **Save as view…**, and tick **Replace the saved query**. The query is deleted once the view is saved. Charts that read it then read the view. A query with parameters can't become a view. |
 | Use a view | Read it like a table: `SELECT * FROM SalesByRegion`. Double-click its name in the list to insert it. |
-| Open or change a view | Open it from the **Workbook** dock, or select it in the list and choose **Actions for selected name… → Open view**. Change the SQL and choose **Save view…**. |
+| See the rows of a view | Open it from the **Workbook** dock or the Command Palette. In the SQL editor, choose **Open view**. |
+| Change a view | Choose **Edit SQL…** in its tab or in the context menu of the dock. Change the SQL and choose **Save view…**. |
 | Rename a view | Choose **Rename view…**. Views that read it follow the new name. |
-| Delete a view | Choose **Delete view…**. The data it reads stays. |
+| Delete a view | Choose **Delete view…**. The data it reads stays. The question names the charts that show the view. |
 | See what uses a name | Select a table, source or view in the list. The text below the list says **Used by**, and names the views. The Name manager and the options of an Excel table show it too. |
 
 If the SQL can't be saved as a view, the dialog says why. **Show in SQL** takes you to the place. **Use suggested SQL** replaces a `FULL JOIN` with SQL that gives the same rows and works in every supported version.
+
+### The Tab of a View
+
+A view opens as a read-only grid beside the sheets. Its tab has an eye symbol.
+
+- **Rows load as you scroll.** The status line below the grid shows how many there are. It also shows how many cells with errors were read as empty.
+- **Sort:** click a column name. The first click sorts ascending, the second descending, and the third returns to the order of the view. **Sort** in the tab does the same for the column of the current cell. DataHorizon reads the view again for each new order.
+- **Copy:** select cells and press <kbd>Ctrl+C</kbd> (<kbd>⌘C</kbd>), at most 10,000 cells. Long text is copied completely. On a sheet, text stays text, also when it starts with `=`.
+- **Create chart…** puts a [chart of the view](@root/guide/spreadsheets/charts.html#charts-of-a-view) on a sheet.
+- **Export…** saves all rows as CSV, XLSX, or ODS, in the order of the tab. **File → Export…** does the same while a view is shown.
+- **Edit SQL…** opens the SQL editor.
+
+In a narrow window these commands are shown as icons. Point to one to see its name.
+
+A view is read when you open it. If its data may have changed after that, the tab says **Out of date** and names what changed. Choose **Refresh** or press <kbd>F5</kbd>. Until then you see the earlier rows. Edits that can't reach the view don't cause this note. Sometimes DataHorizon can't tell quickly. Then the note appears although the rows are still right. Results of functions such as `NOW()` and `RAND()` count as changed after every edit. If the workbook has formulas that fill several cells, such as `SEQUENCE` or `FILTER`, the note can appear for a moment after an edit, while DataHorizon calculates which cells they fill.
+
+You can't change data in this tab. The commands for cells are off, and Undo works only on a sheet. To change something, edit the sheet or table that the view reads.
+
+If a view [needs attention](#views-that-need-attention), its tab shows the reason instead of rows. **Repair…** goes to the source or view that has to be repaired first. If a view is deleted while its tab is open, the tab says so. When an Undo brings the view back, the tab shows its rows again.
+
+Open tabs stay when the service restarts. DataHorizon doesn't remember them when you close the workbook.
+
+A view with more than 100,000 rows or 1,000,000 values can't be shown, like any other [query result](#query-rules-and-limits). Filter or group it in another view.
 
 ### Views in the SDK and CLI
 
@@ -202,6 +230,13 @@ with LocalService() as client, client.open("views-sdk.dhwb", create=True) as boo
     book.apply("edit", "Sheet1", cells=cells)
     book.save_source("Sales", "Sheet1!A1:C4")
     book.save_view("ByRegion", "SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region")
+
+    # Read its rows. They are frozen, and out_of_date says when the view would return others.
+    with book.open_view("ByRegion", sort=[{"column": "Total", "direction": "desc"}]) as job:
+        print([row["values"] for row in book.query(job["job_id"], "page")["rows"]])
+        book.set(2, 3, "30")
+        print(book.query(job["job_id"])["out_of_date"])  # Sales changed
+    book.publish_export(book.export_view("ByRegion"), "by-region.csv", overwrite=True)
 
     # Renaming a column that a view uses updates the view.
     print(book.set(1, 1, "Area")["view_notice"])
@@ -233,10 +268,14 @@ python3 -m datahorizon.cli views-cli.dhwb views preview --name ByRegion --sql 'S
 python3 -m datahorizon.cli views-cli.dhwb views save --name ByRegion --sql 'SELECT Region, SUM(Total) AS Total FROM Sales GROUP BY Region'
 python3 -m datahorizon.cli views-cli.dhwb views list
 python3 -m datahorizon.cli views-cli.dhwb views read ByRegion
+python3 -m datahorizon.cli views-cli.dhwb views rows ByRegion --sort Total:desc
+python3 -m datahorizon.cli views-cli.dhwb views rows ByRegion --export csv --output by-region.csv --overwrite
 ```
 :::
 
-To convert a saved query without parameters, use `save_view("Name", query="My query")` or `views save --name Name --from-query 'My query'`. The saved query is deleted once the view is saved, unless a chart reads it.
+To convert a saved query without parameters, use `save_view("Name", query="My query")` or `views save --name Name --from-query 'My query'`. The saved query is deleted once the view is saved. Charts that read it then read the view.
+
+Reading a view works like running a query. `start_view()` starts a read, and `query()` returns its state and its pages. The rows stay available for five minutes after you last asked for them, and up to eight results of views are kept at a time. An export of rows that are out of date is refused with `STALE_RESULT`.
 
 `SELECT *` is replaced by the present columns when you save. A column added later doesn't appear until you add it. If a join repeats a name, the second one gets a number, such as `_row2`. A view also shows `_row` and `_errors` then, so name the columns if you don't want them.
 
@@ -256,7 +295,7 @@ DataHorizon checks every view that reads a table, source or view whose columns c
 | Delete the range, name, sheet table, sheet, structured table, source or view that a view reads | DataHorizon asks. |
 | Give a column a name that no longer fits in its source | DataHorizon asks. You can leave the column out of the source, or cancel and choose a shorter name. |
 
-**In the desktop app**, a notice says when views were updated, such as "Renamed Region to Area. 2 views updated." Choose **Open view** or **Show views…** in it to look at them.
+**In the desktop app**, a notice says when views were updated, such as "Renamed Region to Area. 2 views updated." Choose **Open view** or **Show views…** in it to look at their rows.
 
 When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed yet. The dialog lists each view with its problem.
 
@@ -354,7 +393,7 @@ The desktop shows a notice. Choose **Show…** to go to the name in the schema l
 
 | Reason | What to do |
 | --- | --- |
-| A column that the view used is gone | Open the view, change its SQL and choose **Save view…**. You can also put the column name back. If the view still needs attention then, save it again. |
+| A column that the view used is gone | Choose **Edit SQL…**, change the SQL and choose **Save view…**. You can also put the column name back. If the view still needs attention then, save it again. |
 | Another program put the columns in another order | Select the view and choose **Check and save…** below the list. Check that the names mean the right columns, and choose **Save view**. The SQL can stay the same. In the CLI, use `views save VIEW --sql '…'` with the same SQL. |
 | Another program changed or deleted the SQLite view | Select it, choose **Actions for selected name…**, and then the command that restores it. In the CLI, use `views restore NAME`, or `views restore --source NAME` for a source. |
 | A source lost its range | [Give the source another range](#querying-sheet-data). The views that read it then work again if the columns they use are there. |
@@ -365,7 +404,8 @@ The desktop shows a notice. Choose **Show…** to go to the name in the schema l
 ## Exporting & Charting Query Results
 
 - **Export:** export the complete result of a finished query to **CSV**, **XLSX**, or **ODS**, independent of the page shown. Exports are limited to 10,000 values (including the header row) and 4 MiB.
-- **Charts:** a saved query whose parameters all have saved defaults can be a chart's data source (see [Charts & Visualizations](@root/guide/spreadsheets/charts.html)). Each chart refresh runs the saved query once on a private snapshot, without using your interactive query.
+- **Views:** export or chart a saved view from [its tab](#the-tab-of-a-view). The same limits apply. The export report says how many cells with errors were left empty, and that the file doesn't contain the definition of the view.
+- **Charts:** a saved view, or a saved query whose parameters all have saved defaults, can be a chart's data source (see [Charts & Visualizations](@root/guide/spreadsheets/charts.html)). Each chart refresh runs the view or saved query once on a private snapshot, without using your interactive query.
 
 ## SDK & CLI Examples
 

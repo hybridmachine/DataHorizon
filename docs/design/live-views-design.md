@@ -3,9 +3,9 @@
 Draft 1.0, December 24, 2026. Stage 1 is implemented: sheet ranges and sheet
 tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
 SQLite programs. Stage 2 is implemented: saved views, the check of shape changes,
-the prompt in section 5.3, and Undo for structural edits.
-[Section 9](#9-delivery-stages) lists what differs from the design. Stages 3 and 4
-are not started.
+the prompt in section 5.3, and Undo for structural edits. Stage 3 is implemented: the tab
+of a view, its charts and its export, and the commands that lead to a view.
+[Section 9](#9-delivery-stages) lists what differs from the design. Stage 4 is not started.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
 for review.
@@ -522,7 +522,7 @@ happens to the views that read this one, in the form below. Errors:
 | `source_save` (`save_source()`) | As in stage 1. `source` with `reference` chooses a new range |
 
 The receipt has `view_id`, `view_warnings` and, for a conversion, `query_converted`
-or `query_kept`.
+and `charts_converted`.
 
 **An edit that views follow** commits at once. Its receipt has
 `view_notice`, such as "Renamed Region to Area. 2 views updated.", and
@@ -659,7 +659,7 @@ functions, CTEs, set operations and subqueries need the SQL editor. The service
 decides whether SQL fits the wizard, so every client gives the same answer.
 
 Entry points: **Data > New view**, **Data > Query this range** on a selection,
-the sheet context menu, and **New view** in the workbook dock. The current
+the sheet context menu, and **New view** in the workbook dock. The earlier
 location, under Tables & SQL, was not found by the owner while looking for it.
 
 An open view appears as a read-only grid tab beside the sheets. It supports
@@ -1058,7 +1058,8 @@ Each stage is useful on its own.
   range of a source that no view reads, the edit succeeds. The source needs
   attention and its queries say why.
 - Creating a source from a range does not suggest a sheet table.
-- Saved queries, chart sources and SQL changes cannot read a source.
+- Saved queries, chart sources and SQL changes cannot read a source. A chart can read a view
+  over it since stage 3.
 - Creating, changing or removing a source clears Undo. Other edits that can be
   undone record the source definition with the cells, so Undo and Redo restore
   column IDs and which columns are left out.
@@ -1176,13 +1177,72 @@ Each stage is useful on its own.
 - *Altered views.* A changed or missing SQLite view stays as it is until the user restores
   it, or until its definition changes. Then it is written again and the receipt
   says so. Queries in DataHorizon do not run it or anything that reads it.
-- *Converting a saved query* deletes the query, unless a chart reads it.
-- *Not possible.* Saved queries, charts, SQL changes and `ctx.sql` in Python cannot read a
+- *Converting a saved query* deletes the query. Charts that read it then read the view.
+- *Not possible.* Saved queries, SQL changes and `ctx.sql` in Python cannot read a
   view. Queries in the SQL editor, REST, the SDK and the CLI can. The number of
   errors is shown after a query, as for sources, not beside a view.
 
-XLSX and ODS cannot hold these views. Export writes the view's values if the
-user asks for them and reports the lost definition.
+**Stage 3 as built.** These points add to section 6 or decide what it leaves open:
+
+- *Reading a view.* `POST /queries/jobs` takes `view` and `sort` instead of `sql`. It uses the
+  same private copy, the same file on disk and the same limits as a query: 100,000 rows,
+  1,000,000 values, 64 MiB, 60 s. SQL and one view can be read at the same time. The rows of
+  up to eight views are kept, each for 5 minutes after the last look. The desktop reads a view
+  again when its rows are no longer kept.
+- *Out of date.* The state of the workbook changes with every edit, so it cannot decide this. Every
+  commit gives a new mark to each table and source whose values it can have changed. A read
+  remembers the marks and the definitions of everything below the view. The answer to every
+  look at the rows has `out_of_date`: `null`, or what changed. The desktop decides nothing.
+  - For cells, the rows and included columns of the source count. A changed format does not.
+  - Formula results use the index with which calculation finds what to calculate again. That works
+    when every result of the source was stored before the edit. Otherwise, and for names, sheet
+    tables, hidden rows and whole sheets, every source with a formula gets a new mark.
+  - An array fills cells that no formula names, and only calculation knows its size. When it does, it gives a
+    new mark to each source that the array reaches, directly or through other formulas. Until every array has its
+    size, the note for a view with formula results says that arrays are still being calculated. It goes away by
+    itself if nothing changed. A read of a view or of SQL over sources waits for the arrays.
+  - Results that are not stored, such as `NOW()`, change with every edit and every recalculation.
+  - A change by another program marks everything.
+  - The marks are in memory. A failed commit puts the earlier ones back. After a restart nothing
+    counts as current. The tab in front reads the view again and goes on asking every two seconds. A copy or an
+    export that waited for the old service ends with a message in Issues.
+- *An edit during a read.* Before the copy, the read starts again from the new data. After it, the
+  rows are shown with the note.
+- *Rows that are out of date* stay on the screen, with the note and **Refresh**. They can be scrolled
+  and copied. They cannot be exported: the desktop reads the view again first, and the service
+  refuses with `STALE_RESULT`.
+- *Sorting* reads the view again. The order is the order of SQLite: empty cells, numbers, text.
+- *The tab.* The tabs of views are a second tab bar beside the sheet tabs. All code that knows
+  sheet tabs keeps working with sheets only. A tab that is opened again is read again if it is out of
+  date. Going to an open tab only shows the note.
+- *The sheet behind the tab.* It is covered in the same way as by the table workbench: its menus,
+  bars, fields and shortcuts are off, and the window refuses to send any operation on cells, also Undo.
+  The keys that edit a sheet show why nothing happens. **File > Export** saves the view. The bar with the filter
+  of the sheet is hidden too. Text that was typed for a chart is saved before the view appears. If the service
+  refuses it, the sheet stays, with the reason beside the field.
+- *A narrow tab* shows its commands as icons with tooltips, so that every command stays visible and can be reached with Tab.
+- *Open tabs are not remembered* when the workbook closes. A view can take seconds to read, and
+  opening a workbook should not wait for that. They stay open when the service restarts.
+- *Charts* read a view by its ID and a column by its name, for each picture again, like a saved query. A view that is
+  deleted, or loses the column, does not change the chart. The chart shows the reason, and works again when the
+  view or the column is back, so Undo needs no rule of its own.
+- *A renamed column of a view* is followed by its charts when the old name is gone, the new name is new, and
+  SQLite compiles the old and the new SQL to the same program. So only the label changed. In
+  every other case the chart says that the column is gone.
+- *Before an edit*, the dialog that saves a view, the question before it is deleted, and each fix in the prompt
+  name the charts that would lose what they show. They do not stop the edit, as for tables and saved queries.
+  The receipt lists them in `broken_charts`.
+- *A sheet that shows a sorted or filtered list* takes no chart. The dialog says so.
+- *A suggested chart* looks at the first 1,000 rows, because a view declares no types.
+- *Spreadsheet export.* XLSX and ODS cannot hold these views. The export of a workbook names the views and
+  the charts that it leaves out (`view_source`). It does not write the values of views, because
+  that would add sheets nobody asked for. The export from the tab, REST, the SDK or the CLI writes the values of one view, and its report says
+  that the definition is not in the file and how many errors were left empty.
+- *Export limits.* An export has at most 10,000 values and 4 MiB, like every relational export. A
+  larger view is refused with that reason, never cut.
+- *New view* opens the SQL editor. All commands call one function, where stage 4 puts the wizard.
+- *Query this range* uses the source that already reads the range or table, and only creates one if there is
+  none. In a read-only workbook it works with an existing source.
 
 ## 10. Settled in review
 

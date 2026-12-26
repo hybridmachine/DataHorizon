@@ -128,13 +128,7 @@ void MainWindow::setupViewBanners(QWidget *host,QVBoxLayout *layout) {
     });
     connect(m_attentionBanner,&InlineBanner::buttonClicked,this,[this](const QString &id){
         const auto wanted=m_attentionSeen;m_attentionBanner->clearBanner();
-        if(id!="show" || wanted.isEmpty())return;
-        // A view can need attention only because of another one that it reads. The user has to start with that one.
-        QSet<QString> waiting;
-        for(const auto &value:m_sqlCatalog.value("views").toArray())for(const auto &used:value.toObject()["reads"].toArray())
-            if(wanted.contains(used.toObject()["id"].toString()))waiting.insert(value.toObject()["id"].toString());
-        const auto first=std::find_if(wanted.begin(),wanted.end(),[&](const QString &entry){return !waiting.contains(entry);});
-        showSqlObject(first==wanted.end()?wanted.first():*first);
+        if(id=="show")showAttention(wanted);
     });
 }
 
@@ -177,20 +171,24 @@ void MainWindow::updateViewAttention() {
         {{QStringLiteral("show"),tr("Show…"),QStringLiteral("showAttentionButton")},{QStringLiteral("dismiss"),tr("Dismiss"),QStringLiteral("dismissAttentionButton")}});
 }
 
-void MainWindow::openView(const QString &id) {
-    if(id.isEmpty() || m_info.isEmpty() || m_unknown)return;
-    // A notice appears before the workbook has been read again.
-    if(m_busy){m_viewToOpen=id;return;}
-    if(!m_relationalActive)showRelational(true);
-    if(!m_relationalActive)return;
-    m_relational->showSql();m_relational->queries()->loadView(id);
+void MainWindow::editView(const QString &id) {
+    if(!id.isEmpty() && showSqlEditor())m_relational->queries()->loadView(id);
 }
 
-void MainWindow::showSqlObject(const QString &id) {
-    if(m_busy || m_unknown || m_info.isEmpty())return;
-    if(!m_relationalActive)showRelational(true);
-    if(!m_relationalActive)return;
-    m_relational->showSql();m_relational->queries()->showObject(id);
+void MainWindow::showAttention(const QStringList &wanted) {
+    // A view can need attention only because of something that it reads. The user has to start with that.
+    QHash<QString,QStringList> reads;QSet<QString> broken;
+    for(const char *kind:{"sources","views"})for(const auto &value:m_sqlCatalog.value(QLatin1String(kind)).toArray()) {
+        const auto entry=value.toObject();const auto id=entry["id"].toString();
+        if(entry["attention"].isString())broken.insert(id);
+        for(const auto &used:entry["reads"].toArray())reads[id].append(used.toObject()["id"].toString());
+    }
+    auto id=wanted.value(0);
+    for(bool deeper=true;deeper;) {
+        deeper=false;
+        for(const auto &used:reads.value(id))if(broken.contains(used)){id=used;deeper=true;break;}
+    }
+    if(!id.isEmpty() && showSqlEditor())m_relational->queries()->showObject(id);
 }
 
 // ---- What sources and views use -----------------------------------------------------------------
@@ -240,7 +238,7 @@ void MainWindow::chooseSourceRange(const QString &id,const QJsonObject &draft) {
     if(m_busy || m_unknown || m_info.isEmpty())return;
     if(m_info.value("readonly").toBool()){issue(tr("This workbook is open read-only."));return;}
     const auto sources=m_sqlCatalog.value("sources").toArray();
-    if(sources.isEmpty()){issue(tr("No sheet data has a name in SQL yet. Select the data and choose Data → Query selection with SQL."));return;}
+    if(sources.isEmpty()){issue(tr("No sheet data has a name in SQL yet. Select the data and choose Data → Query this range."));return;}
     QJsonObject selected;QString selection;
     if(!m_model->projected() && selectionProblem(&selected).isEmpty() && !selected.isEmpty() && selected["r2"].toInt()>selected["r1"].toInt())
         selection=qualifiedReference(selected["r1"].toInt(),selected["c1"].toInt(),selected["r2"].toInt(),selected["c2"].toInt());

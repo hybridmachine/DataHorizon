@@ -40,6 +40,7 @@ def install(schemas, actions, common):
         "external_ready": {"type": "boolean", "description": "Whether other SQLite programs can read the view now"},
         "external_reason": {**maybe, "description": "Why other programs cannot read it"},
         "attention": {**maybe, "description": "Why the view needs attention. It does not run until that is fixed"},
+        "charts": {"type": "array", "items": record({"id": uuid, "name": text, "sheet": text}), "description": "Charts that read the view"},
         "altered": {"type": "boolean", "description": "Another program changed or deleted the SQLite view. view_restore puts the stored definition back"}}
     schemas["SavedView"] = record(summary, description="A query that the workbook file holds as a read-only SQLite view (native format 18)")
     schemas["ViewReadRequest"] = record({"view": view, "expected_state": state}, additionalProperties=False,
@@ -68,8 +69,10 @@ def install(schemas, actions, common):
         "replaced": {"type": "array", "items": record({"before": text, "after": text}), "description":
                      "When no column of a source kept its name: the old and the new name in each place. removed and added list them too"},
         "columns": {**texts, "description": "The columns after the edit"}})
+    lost = {"type": "array", "items": record({"id": uuid, "name": text, "sheet": text, "columns": texts}), "description":
+            "Charts that would lose what they show, with the columns they lose. They do not stop the edit. A chart follows a column that only got another name"}
     item = record({
-        "view": uuid, "name": text,
+        "view": uuid, "name": text, "charts": lost,
         "status": {"type": "string", "enum": ["needs_fix", "waiting", "fixed", "deleted", "updated", "healed"], "description":
                    "waiting: it reads a view that must be fixed first. updated: DataHorizon follows a new name itself. healed: a view that needed attention can be read again"},
         "problem": {**text, "description": "What the view does that the edit breaks, such as: Groups by Region"},
@@ -77,7 +80,7 @@ def install(schemas, actions, common):
         "columns": {**texts, "description": "Result columns after a fix"}, "warnings": warnings,
         "error": {"type": "object", "description": "Why the chosen fix does not work", "required": ["code", "message"],
                   "properties": {"code": text, "message": text, "position": {"type": "integer"}, "item": text, "replacement": text}}},
-        ("problem", "lost_columns", "fixes", "sql", "columns", "warnings", "error"))
+        ("problem", "lost_columns", "fixes", "sql", "columns", "warnings", "error", "charts"))
     source = record({"source": uuid, "name": text, "column": text, "problem": text, "fixes": offered,
                      "status": {"type": "string", "enum": ["needs_fix", "fixed"]}})
     schemas["ViewReview"] = record({
@@ -88,7 +91,7 @@ def install(schemas, actions, common):
     schemas["ViewPreview"] = record({
         "state": text, "view": {**maybe, "description": "ID of the view being changed"}, "name": text,
         "sql": {**text, "description": "The SQL that will be saved, with every * replaced"}, "columns": texts,
-        "reads": {"type": "array", "items": used}, "warnings": warnings,
+        "reads": {"type": "array", "items": used}, "warnings": warnings, "charts": lost,
         "review": {"allOf": [{"$ref": "#/components/schemas/ViewReview"}], "nullable": True, "description": "What happens to the views that read this one"}})
     common["view_review"] = {"allOf": [{"$ref": "#/components/schemas/ViewReviewRequest"}], "description":
                              "The answer to VIEW_REVIEW_REQUIRED: submit the same edit again with a fix for each view. The edit and the fixes commit together"}
@@ -106,4 +109,4 @@ def install(schemas, actions, common):
             "id": uuid, "name": text, "change": {"type": "string", "enum": ["updated", "fixed", "deleted", "healed"]}})},
         view_notice={"type": "string", "description": "The same in words, such as: Renamed Region to Area. 2 views updated."},
         query_converted={**uuid, "description": "Saved query that became this view and was deleted"},
-        query_kept={"type": "string", "description": "Why the converted saved query stays"})
+        charts_converted={"type": "array", "items": uuid, "description": "Charts that read the converted query and now read the view"})

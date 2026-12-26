@@ -85,7 +85,8 @@ public:
     // with queryColumnsWanted when a query is chosen (or a stored one's
     // column list is opened) and given here. They are kept until setCatalog
     // describes that query differently.
-    void setCatalog(const QJsonArray &sheets,const QJsonArray &tables,const QJsonArray &queries);
+    // Views are listed with their columns.
+    void setCatalog(const QJsonArray &sheets,const QJsonArray &tables,const QJsonArray &queries,const QJsonArray &views={});
     void setQueryColumns(const QString &queryId,const QStringList &columns);
     // The read of a saved query's columns failed: they are asked for again
     // the next time they are wanted.
@@ -212,7 +213,7 @@ private:
     QHash<QString,QJsonObject> m_querySummaries;
     QSet<QString> m_queriesWanted;
     QHash<QString,QString> m_sheetNames,m_sheetIds;
-    QJsonArray m_tables,m_queries;
+    QJsonArray m_tables,m_queries,m_views;
     // Names of the tables, columns and queries the chart's stored sources give.
     QHash<QString,QString> m_storedNames;
     ChartSourceField *m_categories=nullptr;

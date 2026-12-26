@@ -155,6 +155,14 @@ QTabBar[dhSheetTabBar="true"]::tab:selected {
     border: 1px solid #E2E8F0;
     border-bottom: 2px solid #10B981;
 }
+QTabBar[dhSheetTabBar="true"][dhInactive="true"]::tab:selected {
+    background-color: transparent;
+    color: #475569;
+    border: 1px solid transparent;
+}
+QTabBar[dhSheetTabBar="true"]:focus {
+    border-top: 1px solid #0D9488;
+}
 )QSS");
 }
 
@@ -816,6 +824,17 @@ void styleSheetTabBar(QTabBar *tabs, QToolButton *addButton)
         addButton->setProperty("dhSheetAddButton", true);
         addButton->setStyleSheet(GridChromeDetail::sheetAddButtonStyleSheet());
     }
+}
+
+void setTabBarActive(QTabBar *tabs, bool active)
+{
+    if (!tabs || tabs->property("dhInactive").toBool() == !active) {
+        return;
+    }
+    tabs->setProperty("dhInactive", !active);
+    tabs->style()->unpolish(tabs);
+    tabs->style()->polish(tabs);
+    tabs->update();
 }
 
 void setSheetTabColors(QTabBar *tabs, const QHash<QString, QColor> &colorsBySheetId)

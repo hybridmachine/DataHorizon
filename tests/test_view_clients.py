@@ -65,6 +65,42 @@ class ViewClientTests(unittest.TestCase):
         self.assertEqual(self.cli("views", "restore", "Regions", code=1)["code"], "VIEW_UNCHANGED")
         self.assertEqual(self.cli("views", "delete", "Regions")["outcome"], "committed")
 
+    def test_the_rows_of_a_view(self):
+        with LocalService() as client, client.open(self.path, create=True) as book:
+            book.apply("edit", "Sheet1", cells=CELLS)
+            book.save_source("Sales", "Sheet1!A1:B4")
+            book.save_view("ByRegion", SQL)
+            with book.open_view("ByRegion", sort=[dict(column="Total", direction="desc")]) as job:
+                self.assertEqual([row["values"] for row in book.query(job["job_id"], "page")["rows"]], [["West", 15], ["East", 4]])
+                book.apply("edit", "Sheet1", cells=[dict(row=9, col=9, source="x", kind="auto")])
+                self.assertIsNone(book.query(job["job_id"])["out_of_date"])
+                book.apply("edit", "Sheet1", cells=[dict(row=2, col=2, source="20", kind="auto")])
+                self.assertEqual(book.query(job["job_id"])["out_of_date"], "Sales changed")
+                self.assertEqual(book.query(job["job_id"], "page")["out_of_date"], "Sales changed")
+                with self.assertRaises(APIError) as caught:
+                    book.export_query(job["job_id"])
+                self.assertEqual(caught.exception.body["code"], "STALE_RESULT")
+            with self.assertRaises(APIError):
+                book.query(job["job_id"])
+            path = Path(self.temp.name) / "sdk.csv"
+            book.publish_export(book.export_view("ByRegion", sort=[dict(column="Region", direction="asc")]), path)
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines(), ["Region,Total", "East,4", "West,25"])
+            chart = book.create_chart(book.suggest_chart(view="ByRegion")["spec"])["chart_id"]
+            self.assertEqual(book.resolve_chart(chart)["resolved"]["series"][0]["values"], [4, 25])
+            self.assertEqual([item["id"] for item in book.views()[0]["charts"]], [chart])
+            with self.assertRaises(APIError) as caught, book.open_view("Missing"):
+                pass
+            self.assertEqual(caught.exception.body["code"], "VIEW_NOT_FOUND")
+        rows = self.cli("views", "rows", "ByRegion", "--sort", "Total:desc", "--sort", "Region")
+        self.assertEqual(([row["values"] for row in rows["rows"]], rows["out_of_date"]), ([["West", 25], ["East", 4]], None))
+        for format in ("csv", "xlsx", "ods"):
+            path = Path(self.temp.name) / f"cli.{format}"
+            self.cli("views", "rows", "ByRegion", "--export", format, "--output", str(path))
+            self.assertGreater(path.stat().st_size, 20)
+        self.assertEqual(self.cli("views", "rows", "ByRegion", "--sort", "Price", code=1)["code"], "COLUMN_NOT_FOUND")
+        self.assertEqual(self.cli("charts", "suggest", "--view", "ByRegion")["spec"]["series"][0]["values"]["source"]["column"], "Total")
+        self.assertEqual(self.cli("charts", "suggest", "--view", "ByRegion", "--table", "x", code=1)["code"], "CLIENT_ERROR")
+
     def test_errors_and_capabilities(self):
         with LocalService() as client, client.open(self.path, create=True) as book:
             capabilities = client.request("/v1/capabilities")
@@ -112,6 +148,24 @@ class ViewClientTests(unittest.TestCase):
             check("WorkbookInfo", book.info)
             for view in book.views():
                 check("SavedView", view)
+            for example in document["components"]["schemas"]["QueryRunRequest"]["x-examples"].values():
+                check("QueryRunRequest", example)
+            for request_ in (dict(job_id="rows", view=request["name"], sort=[dict(column="Region", direction="asc")]), dict(job_id="sql", sql="SELECT 1 AS a", expected_state=book.state)):
+                check("QueryRunRequest", request_)
+                job = client.request(book.base + "/queries/jobs", request_)
+                check("QueryJob", job)
+                while job["status"] == "running":
+                    job = book.query(job["job_id"])
+                check("QueryJob", job)
+                check("QueryPage", book.query(job["job_id"], "page"))
+            suggestion = dict(expected_state=book.state, job_id="rows", type="column")
+            check("ChartSuggestRequest", suggestion)
+            check("ChartSuggestion", client.request(book.base + "/charts/suggest", suggestion))
+            check("Receipt", client.request(book.base + "/operations", dict(action="chart_create", operation_id="chart", expected_state=book.state, spec=client.request(
+                book.base + "/charts/suggest", suggestion)["spec"])))
+            book.refresh()
+            for chart in book.charts():
+                check("Chart", chart)
             check("ViewDefinition", client.request(book.base + "/views/read", dict(view=request["name"], expected_state=book.state)))
             with self.assertRaises(APIError) as caught:
                 book.apply("columns_delete", start=1)

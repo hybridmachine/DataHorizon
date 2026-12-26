@@ -54,6 +54,9 @@ void styleFormulaBar(QWidget *container,
 // with an emerald active indicator while preserving existing objectNames.
 void styleSheetTabBar(QTabBar *tabs, QToolButton *addButton = nullptr);
 
+// With `active` false, the current tab looks like the others: another tab bar beside this one decides what is shown.
+void setTabBarActive(QTabBar *tabs, bool active);
+
 // Installs per-tab color strip painting on the worksheet tab bar and updates
 // the sheetId -> QColor mapping (invalid colors clear the accent).
 void setSheetTabColors(QTabBar *tabs, const QHash<QString, QColor> &colorsBySheetId);

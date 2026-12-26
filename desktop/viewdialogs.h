@@ -28,6 +28,8 @@ QString breakable(const QString &text);
 QString viewCount(int count);
 /// The names in one line, and how many more there are after the first @p limit.
 QString list(const QStringList &names,int limit=8);
+/// Charts as the service lists them, such as "Totals on Sheet1", or an empty text.
+QString charts(const QJsonArray &charts);
 /// What a managed operation does, as the start of a sentence: "Deleting the column".
 QString editPhrase(const QJsonObject &operation);
 }

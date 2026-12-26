@@ -345,7 +345,7 @@ void MainWindow::updateValidationCue() {
 }
 
 void MainWindow::editValidation() {
-    if (m_busy || m_unknown || m_info.isEmpty() || m_relationalActive) return;
+    if (m_busy || m_unknown || m_info.isEmpty() || sheetCovered()) return;
     if (!m_validationAvailable || !m_rulesReady) { issue(tr("Validation rules are unavailable. Refresh the sheet.")); return; }
     captureGridDraft(false);
     if (!resolveDraft() || m_busy || m_unknown || !m_rulesReady) return;

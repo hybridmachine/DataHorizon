@@ -93,7 +93,7 @@ A running service reports its limits and supported features at `GET /v1/capabili
 | **Hyperlinks, comments and rich text** | Kept | Check the report for lost formatting | Calc can display a formatted link label as plain text | Cell text only |
 | **Sheet layout (merges, sizes, hidden rows/columns, frozen panes, tab colors)** | Full | Full round-trip | Full round-trip | Omitted |
 | **Charts from sheet ranges** | Full (6 types) | Native Excel chart | Native ODS chart | Omitted |
-| **Charts from tables or queries** | Full | Skipped and reported | Skipped and reported | Omitted |
+| **Charts from tables, queries or views** | Full | Skipped and reported | Skipped and reported | Omitted |
 | **Structured tables, relationships, saved query definitions, sheet sources, saved views** | Full | Omitted and reported | Omitted and reported | Omitted |
 | **Python modules, macros, and event rules** | Full (inactive until approved) | Omitted and reported | Omitted and reported | Omitted |
 

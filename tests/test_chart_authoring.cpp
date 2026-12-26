@@ -1837,7 +1837,7 @@ private slots:
         QSignalSpy admitted(&window,&MainWindow::operationAdmitted);
         // Every source field starts with its kind list.
         auto *categories=kindOf(window,"categoriesSource");QVERIFY(categories);
-        QCOMPARE(itemsOf(categories),(QStringList{"Range","Table column","Query column"}));
+        QCOMPARE(itemsOf(categories),(QStringList{"Range","Table column","Query column","View column"}));
         QCOMPARE(categories->currentText(),QString("Range"));QCOMPARE(rangeOf(window,"categoriesSource")->text(),QString("A2:A4"));
         QCOMPARE(itemsOf(kindOf(window,"series1Name")),(QStringList{"Text","Cell"}));
         // Ranges on the chart's own sheet are bare; on another sheet, qualified.
