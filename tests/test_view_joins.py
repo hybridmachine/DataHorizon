@@ -153,6 +153,7 @@ class CheckTests(WizardCase):
         steps["data"].append(dict(relation="Deep"))
         steps["joins"].append(dict(keys=[dict(left=dict(of="Odd", column="a \" b.c"), right=dict(of="Deep", column="a \" b.c"))]))
         self.assertEqual([found["known"] for found in self.check(steps)], [True, True])
+        self.assertEqual([kind for kind, _ in self.said(join("Odd", "Customers", ("Id", "Id")))], ["right_repeats", "types"])
 
     def test_several_joins_and_keys(self):
         self.sheets()
@@ -338,7 +339,13 @@ class SuggestionTests(WizardCase):
         self.assertEqual(compare(["a", "b"], ["b", "b"]), [(2, 2)])
         self.assertEqual((compare(["1"], []), compare([], ["1"]), compare([], [])), ([], [], []))
         with mock.patch.object(view_joins, "SAMPLE", 2):
-            self.assertEqual(compare(["1", "2"], ["", "", "", "2", "1", "8", "8", "8"]), [(2, 2)])  # The first values, not the first rows
+            self.edit([["Total"], *[["5"]] * 12], 1, 3)
+            self.source("Bills", "Sheet1!B1:C13")
+            self.assertEqual(compare(["1", "2"], ["", "", "", "2", "1", "8", "8", "8"]), [(2, 2)])
+            self.table("Members", dict(MemberNo="integer"), (6,), (7,), (1,), (2,))
+            self.table("Dues", dict(MemberNo="integer"), (1,), (2,))
+            self.assertEqual(self.suggest("Members", "Dues"), [])  # A key with the same name has another rule, and is no guess.
+            self.assertEqual([(found["matched"], found["sampled"]) for found in self.suggest("Bills", "Customers")], [(2, 2)])  # The first values, not the first rows
 
     def test_guesses_beside_other_suggestions(self):
         self.edit([["Id", "No", "Name"], ["1", "1", "a"], ["2", "2", "b"], ["3", "9", "c"]])
@@ -366,10 +373,12 @@ class SuggestionTests(WizardCase):
         # The same table twice connects with other tables, not with itself.
         found = self.answer(join_suggestions=dict(data=[dict(relation="Orders", alias="a"), dict(relation="Orders", alias="b"), dict(relation="Customers", alias="c")]))["suggestions"]
         self.assertEqual([entry["keys"][0]["left"]["of"] for entry in found if entry["basis"] == "guess"], ["a", "b"])
+        found = self.answer(join_suggestions=dict(data=[dict(relation="Customers", alias="a"), dict(relation="Customers", alias="b"), dict(relation="Orders", alias="c")]))["suggestions"]
+        self.assertEqual([entry["keys"][0]["left"]["of"] for entry in found if entry["basis"] == "guess"], ["a", "b"])
         self.edit([["Id", "TreeId"], ["1", "1"], ["2", "1"]], 1, 14)
         self.source("Trees", "Sheet1!N1:O3")
         self.assertEqual(self.suggest("Trees", "Trees"), [])
-        # The column _row of each source would be a fine reference to a table of this name.
+        # The column _row of each source is no reference to a table of this name.
         self.source("Rows", "Sheet1!N1:N3")
         self.assertEqual((self.guesses("Orders", "Rows"), self.guesses("Rows", "Orders")), ([], []))
         # A wide table does not make endless work.
@@ -439,7 +448,7 @@ class SuggestionTests(WizardCase):
                          [("name", "Id", "Id"), ("name", "City", "City"), ("guess", "CustomerId", "Id"), ("guess", "CustomerKey", "Key")])
 
     def test_when_the_time_is_up_the_answer_says_so(self):
-        for name, columns in (("Orders", dict(CustomerId="integer", City="text")), ("Customers", dict(Id="integer", City="text")), ("Bills", dict(CustomerId="integer"))):
+        for name, columns in (("Orders", dict(CustomerId="integer", City="text")), ("Customers", dict(Id="integer", City="text")), ("Bills", dict(CustomerId="integer")), ("Towns", dict(Size="integer", City="text"))):
             self.table(name, columns, *((number, "x")[:len(columns)] for number in (1, 2)))
         def answer(*names, asked=99, code="TIMEOUT"):
             """Answer with time for so many questions."""
@@ -456,6 +465,7 @@ class SuggestionTests(WizardCase):
         self.assertEqual(answer("Orders", "Bills", "Customers", asked=2), ([name, order], True))
         self.assertEqual(answer("Orders", "Bills", "Customers", asked=1), ([name], True))
         self.assertEqual(answer("Orders", "Bills", "Customers", asked=0), ([late], True))
+        self.assertEqual(answer("Orders", "Towns", asked=0), ([late], True))  # Nothing to guess there
         self.assertEqual((answer("Bills", "Customers", asked=0), answer("Bills", "Bills", asked=0)), (([], True), ([], False)))
         for code in ("CANCELLED", "STALE_STATE", "SQL_DENIED"):
             for asked in (0, 1):
