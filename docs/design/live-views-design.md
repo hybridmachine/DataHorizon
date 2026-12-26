@@ -274,6 +274,41 @@ the formula results and the spilled cells into the snapshot and marks the source
 ready there. The view then returns every value the grid shows. In the example
 above the total is 12. A query that cannot finish the calculation in time fails.
 
+**The copy holds nobody up.** SQLite copies the file in steps of 256 pages and lets
+go of it after each one, so an edit or another program can write in between. A copy
+counts only when nothing was written between the first look at the workbook and the
+last step. One read-only connection makes the copy, and asks `PRAGMA data_version`
+before it looks at anything, after each step and after the last. SQLite changes that
+number with every commit of any other connection, also when a program does not touch
+DataHorizon's own tables. The state, the list of tables and the results that only
+memory holds are read after the first number. So with the same number at the end,
+all of them belong to one state of the file. With another number the copy stops:
+
+- The state is another one: the query ends with `STALE_STATE`. A view starts again, at
+  most five times. Then the message says that the workbook kept changing.
+- Only results were stored, by another DataHorizon service: the copy starts again.
+  This service stores no results for the state that is being copied until the copy is
+  there, as beside any other reader.
+- A program died while it wrote. The next look puts the file in order, and the copy starts again.
+
+Results that only memory holds can also change without a write, when somebody chooses
+Recalculate. Their marks then change. A query never uses results with different marks. It waits
+for the calculation again and starts over. A result that is still missing with the same marks ends the
+query with `CALCULATION_PENDING`, as before.
+
+The results are collected in parts, so that an edit waits for about 20 ms and not for all of them.
+The formulas that could fill other cells, such as `LET` or `FILTER`, are asked for once before the cells. Every result
+in the sheet can depend on their size. What was found out counts only for one state with the same marks. Results
+that DataHorizon throws away because it cannot trust them give new marks too.
+
+A copy may take 10 seconds, and one more for each 10 MB of the file. That is about
+what a slow USB drive writes. A limit on time is used rather than on progress, so that
+a very slow copy ends too. Collecting the results may take as long again. All waiting for calculation together
+may take 30 seconds, and waiting for a busy workbook 5 seconds. Copies that start again share these
+limits. The deadline of a chart still applies. The message says which of these took too long. Only that of the copy
+has the size of the file and the seconds in `workbook_bytes` and `copy_seconds`. The copy is written without journal and sync, because nobody
+needs it after a crash.
+
 ## 5. Shape changes
 
 ### 5.1 Tracking use
@@ -974,9 +1009,9 @@ looked at every formula in the workbook. An edit that takes 5 s is refused.
 - Query time grows in step with the rows, about 2 to 4 s per 100,000 rows of
   eight columns. The size of the result does not matter, because the view reads
   every included column. Leaving out unused columns makes every query faster.
-- DataHorizon copies the workbook first, which about doubles the time. The
-  copy may take 5 s. One of the three queries on 1,600,000 cells timed out, most
-  likely on that limit. Such a workbook is at the edge on a busy computer.
+- DataHorizon copies the workbook first, which about doubled the time. The
+  copy could take 5 s then. One of the three queries on 1,600,000 cells timed out, most
+  likely on that limit. See the next table for the copy as it is now.
 - One-cell edits did not get measurably slower with two sources.
 - An edit of names, filters, sheet tables or whole rows and columns reads the
   sheets of the sources at most twice: once for the formulas in sources that
@@ -998,6 +1033,39 @@ looked at every formula in the workbook. An edit that takes 5 s is refused.
 - With 64 sources over the same 10,000 formulas, other programs waited 49 s after
   a structural edit, against 22 s with two sources. Each source checks its own
   formulas.
+
+**The private copy** (December 26, 2026). The query reads two sources, which are all cells
+of the sheet. "Before" held the workbook until the copy was finished. Each time is the
+median of five copies, with the fastest and the slowest. During each of 12 copies one cell was edited.
+
+| Workbook | Before: copy | After: copy | Before: edits | After: edits |
+| --- | --- | --- | --- | --- |
+| 75 MB, 100,000 rows x 5 columns | 1.4 s (1.1 to 1.8) | 0.3 s (0.3 to 0.4) | None failed, longest 1.5 s | None failed, longest 0.1 s |
+| 228 MB, 300,000 x 5 | 3.6 s (3.5 to 4.8) | 0.9 s (0.7 to 1.3) | 4 failed, longest 3.6 s | None failed, longest 1.3 s |
+| 311 MB, 100,000 x 20 | 5.2 s (4.4 to 7.1), 2 of 5 timed out | 1.2 s (1.0 to 1.4) | 8 failed, longest 5.9 s | None failed, longest 0.1 s |
+| The same with 100,000 formulas | 5.3 s (4.6 to 8.3), 2 of 5 timed out | 2.9 s (2.7 to 3.5) | 6 failed, longest 4.2 s | None failed, longest 0.1 s |
+
+- Before, about 3 of the 5 s at 311 MB went into looking for formulas without a stored
+  result, twice, with the workbook locked. SQLite needed 2 s for the copy itself. A source
+  that is known to have no formula, and that no array can reach, needs no search now.
+  With formulas the search still takes about 1.7 s. It locks the workbook for 20,000 cells
+  at a time.
+- *Formulas that could fill other cells.* With 1,000 formulas such as `=LET(x,B2,x*2)` in the 311 MB
+  workbook, the time until the copy was there is 2.7 to 3.2 s, and was 4.8 to 7.5 s before, when 2 of 4 queries
+  timed out. The longest wait for the lock is 0.01 s, and was 2.1 to 3.5 s. With 20,000 of them in 73 MB the copy
+  is there after 1.5 s. Before, every query timed out. Calculating them takes about 4 minutes, as before.
+- After, the median edit took 0.02 to 0.04 s during a copy, and 0.01 s without one. In
+  another run with 120 edits the longest wait for the lock was 0.07 s, and one edit took 1.1 s.
+  In 120 edits for which SQLite did not wait for the disk, none took longer than 0.05 s. So a rare
+  slow edit waits for the disk, which is busy with the copy.
+- *Edits all the time.* With an edit every 2 s, a view of the 311 MB workbook was read in 3 to 8 s. With
+  one every second, it ended after about 5 s with the message that the workbook kept changing. At 75 MB it
+  was always read. This depends on the computer: a read succeeds when a copy fits between two edits. While
+  other work ran, 3 of 5 reads failed with an edit every 2 s.
+- After a change by another program, DataHorizon validates the workbook. That takes 2 to 4 s
+  with or without a copy, and edits wait for it.
+- A program that never waits for a lock can be refused at its commit during a copy, as
+  beside any other reader. With a timeout, the commit took 0.01 to 0.02 s beside such a copy.
 
 **Stage 2 result.** Every view reads all columns of the same source, which is the
 worst case. Times are for one operation.
@@ -1218,7 +1286,7 @@ Each stage is useful on its own.
   - The marks are in memory. A failed commit puts the earlier ones back. After a restart nothing
     counts as current. The tab in front reads the view again and goes on asking every two seconds. A copy or an
     export that waited for the old service ends with a message in Issues.
-- *An edit during a read.* Before the copy, the read starts again from the new data. After it, the
+- *An edit during a read.* Until the copy is there, the read starts again from the new data, at most five times. After it, the
   rows are shown with the note.
 - *Rows that are out of date* stay on the screen, with the note and **Refresh**. They can be scrolled
   and copied. They cannot be exported: the desktop reads the view again first, and the service

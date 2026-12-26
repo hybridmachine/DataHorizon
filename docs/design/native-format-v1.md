@@ -580,7 +580,7 @@ and order, including duplicates; expression values retain SQLite scalar kinds.
 Integers beyond the JSON exact range use `{type:integer,value:decimal-string}`.
 BLOB, nonfinite and oversized Text results fail explicitly.
 
-Snapshots have five seconds; execution has sixty seconds. One query executes and
+A snapshot may take 10 seconds, and one more for each 10 MB of the file; execution has sixty seconds. One query executes and
 four jobs are retained per workbook, with five-minute lazy expiry. Result storage
 is capped at 64 MiB, 100,000 rows, 1,000,000 values and 256 columns. Result labels
 are bounded to 1 KiB each / 64 KiB total; Text values to 64 KiB. Pages have the

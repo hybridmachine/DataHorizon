@@ -470,7 +470,9 @@ void ViewWizard::suggest() {
         if(wanted!=m_ideas)return;
         const auto ideas=status.value("result").toObject().value("suggestions").toArray();const bool done=status.value("status")=="completed";
         const bool late=done && status.value("result").toObject().value("timed_out").toBool();
-        m_joinPage->suggest(join,ideas,late?ideas.isEmpty()?tr("DataHorizon had no time to compare all columns. Choose them yourself."):tr("DataHorizon had no time to compare all columns. If the right ones are not here, choose them yourself."):!done?tr("DataHorizon could not look for columns that belong together. Choose them yourself."):ideas.isEmpty()?tr("DataHorizon found no columns whose names and values clearly belong together. Choose them yourself, such as a customer number in both. Two columns that only number the rows of their own table, such as Id, are not suggested."):QString());
+        // After a change in the workbook the wizard asks again by itself. Every other reason is worth knowing.
+        const auto reason=status.value("status")=="stale"?QString():status.value("error").toObject().value("message").toString();
+        m_joinPage->suggest(join,ideas,late?ideas.isEmpty()?tr("DataHorizon had no time to compare all columns. Choose them yourself."):tr("DataHorizon had no time to compare all columns. If the right ones are not here, choose them yourself."):!done?tr("DataHorizon could not look for columns that belong together.")+' '+(reason.isEmpty()?QString():sentence(reason)+' ')+tr("Choose them yourself."):ideas.isEmpty()?tr("DataHorizon found no columns whose names and values clearly belong together. Choose them yourself, such as a customer number in both. Two columns that only number the rows of their own table, such as Id, are not suggested."):QString());
     });
 }
 

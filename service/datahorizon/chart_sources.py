@@ -132,7 +132,7 @@ def run_query(run, item, view=False):
             return None
         if code in ("STALE_STATE", "CANCELLED", "VIEW_BROKEN"):
             raise
-        if code == "TIMEOUT":
+        if code == "TIMEOUT" and error.body["message"].endswith("exceeded its time budget"):  # Others say what took too long.
             error = EngineError("CALCULATION_FAILED", "The chart's sources could not be calculated in time", 409)
         details = {key: value for key, value in error.body.items() if key not in ("code", "message")}
         raise EngineError(error.body["code"], f"{'View' if view else 'Saved query'} {item['name']}: {error.body['message']}",

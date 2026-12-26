@@ -2,6 +2,8 @@ Use **Run / Refresh** to read a structured table or **Run as Change…** to [rev
 
 Run read-only SQLite `SELECT` queries, including CTEs (`WITH`), joins, aggregates, window functions, and typed named parameters, over the structured tables and [sheet sources](#querying-sheet-data) in a workbook. Each query runs as a cancellable background job on a private snapshot of the workbook, so a long query doesn't block edits and never sees an uncommitted change.
 
+DataHorizon makes that copy first. In a large workbook it takes a few seconds, and you can go on editing. An edit during the copy ends a query, which you then run again. A view starts again by itself, up to five times. The copy may take 10 seconds, plus one second for each 10 MB of the file. If that isn't enough, the message says so: close other programs that use the disk, or make the workbook smaller.
+
 > [!IMPORTANT]
 > **A query reads structured tables, sheet sources and saved views.** It can use the [structured tables](@root/guide/relational/structured-tables.html) registered in the workbook (their columns and the `_dh_row_id` record ID) and any sheet range or Excel sheet table that you have given a name in SQL. It can't read other cells or DataHorizon's internal tables. Referring to anything else fails with `SQL_DENIED`.
 

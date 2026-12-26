@@ -162,7 +162,7 @@ class SourceQueryTests(SourceCase):
     def test_a_source_that_cannot_be_calculated_in_time_fails(self):
         self.edit(SALES)
         self.source()
-        with mock.patch.object(self.book, "_rects_resolved_locked", return_value=False), mock.patch.object(live_sources, "CALCULATION_SECONDS", .2):
+        with mock.patch.object(self.book, "_can_resolve_locked", return_value=False), mock.patch.object(live_sources, "CALCULATION_SECONDS", .2):
             self.assertIn("still being calculated", self.fails("CALCULATION_PENDING", "SELECT sum(Total) FROM Sales"))
 
     def test_a_source_of_any_size_waits_for_its_formulas(self):

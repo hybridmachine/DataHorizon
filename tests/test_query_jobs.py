@@ -85,7 +85,7 @@ class QueryJobTests(unittest.TestCase):
         sql='WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n'
         result=self.jobs.start(dict(job_id='slow',sql=sql,expected_state=self.book.state()));time.sleep(.03);self.jobs.access('slow','cancel');result=self.wait('slow');self.assertEqual(result['status'],'cancelled',result);self.assertFalse(Path(self.jobs.entries['slow']['directory'].name).exists());self.release(result)
         self.jobs.seconds=.01;result=self.run_query(sql);self.assertEqual(result['error']['code'],'TIMEOUT');self.release(result)
-        self.jobs.snapshot_seconds=-1;result=self.run_query('SELECT 1');self.assertEqual(result['error']['code'],'TIMEOUT')
+        self.jobs.busy_seconds=-1;result=self.run_query('SELECT 1');self.assertEqual(result['error']['code'],'TIMEOUT')
     def test_capacity_deduplication_expiry_and_thread_start_failure(self):
         request=dict(job_id='same',sql='SELECT 1',expected_state=self.book.state());self.jobs.start(request);self.wait('same');self.assertEqual(self.jobs.start(request)['job_id'],'same')
         with self.assertRaises(EngineError):self.jobs.start({**request,'sql':'SELECT 2'})

@@ -324,7 +324,7 @@ range code classifies, so gaps are counted the same way for every kind.
   the state the chart job started at (`STALE_STATE`, so the job ends `stale`),
   copies a private snapshot, and executes there under the query engine's
   authoriser and value rules. It is bounded by its own 20 seconds, the
-  snapshot copy's 5 seconds and, for both, the chart job's absolute deadline,
+  snapshot copy's limit, which grows with the file, and, for both, the chart job's absolute deadline,
   so the job stays inside its 30 seconds; the job's cancellation stops it. It
   takes no query job slot: a chart cannot be blocked by, or block, a person's
   own query, and the run is not visible on the query job routes. Rows are held
@@ -332,7 +332,8 @@ range code classifies, so gaps are counted the same way for every kind.
   the query engine's `QUERY_LIMIT`, although an ordinary query job would spool
   the same result. The query engine's own codes (`QUERY_FAILED`, `QUERY_VALUE`,
   `QUERY_DEPENDENCY_CHANGED`, `SQL_DENIED`, `INVALID_PARAMETERS`) pass through
-  with their status and details, and a `TIMEOUT` becomes `CALCULATION_FAILED`;
+  with their status and details, and a `TIMEOUT` becomes `CALCULATION_FAILED`,
+  unless the message says what took too long, such as copying the workbook;
   each message is prefixed with `Saved query <name>: ` so a failed job names
   the query. `STALE_STATE` and `CANCELLED` are about the job, not the query,
   and are not prefixed. A query saved again later with a parameter that has no

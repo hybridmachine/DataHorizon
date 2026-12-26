@@ -39,6 +39,9 @@ COLUMN_FIELDS = {"id", "name", "col", "included"}
 INTERNAL = frozenset({"cells", "dh_calc_results", "dh_calc_sheets", "dh_source_state"})
 CALCULATION_SECONDS = 30
 MAX_OVERLAY = 200_000
+# What a query looks at while it locks the workbook once, in about 20 ms: cells, or formulas that could fill other cells.
+PART = 20_000
+ARRAYS_PART = 200
 # How many formulas an edit looks at to tell whether they can spill. One that has to be parsed counts as 25. It treats any
 # further ones as if they could, because an operation may take 5 seconds.
 MAX_EFFORT = 50_000
@@ -408,6 +411,12 @@ def _unstored(book, runs):
             yield sheet, row, col
 
 
+def _plain(book, source):
+    """Whether it is known that no formula result and no array can fill cells of a source. See ``_exposed``. The caller holds the lock."""
+    place, holding, reached = book._source_formulas.get(source["id"], (None, True, True))
+    return not holding and reached is False and place == _place(source)
+
+
 def _place(source):
     """Return the cells a source reads, as a value that can be compared: its sheet, rows and set of columns."""
     return source["sheet_id"], source["row1"], source["row2"], frozenset(column["col"] for column in included(source))
@@ -767,13 +776,39 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
     found = find(check)
     for item in sorted(found, key=lambda item: "sql" in item):  # A source explains more than the views that read it.
         require(item["id"] not in attention, "VIEW_BROKEN" if "sql" in item else "SOURCE_BROKEN", attention.get(item["id"], ""), 409)
+    if wait:
+        wait_for_sources(book, found, cancel_event, state, until)
+    return found
+
+
+def _parts(book, items):
+    """Split what has to be calculated for these sources into parts, so that an edit never waits for all of them: first the
+    formulas on their sheets that could fill other cells, as ``(sheet, cells)``, and then the cells. The caller holds the lock."""
+    from .calculation_wait import tile_rects
+    runs = [run for source in items if not _plain(book, source) for run in _runs(source)]
+    if runs and not book._spill_candidates_loaded:
+        book._reload_spill_candidates()
+    arrays = ((sheet, list(book._spill_candidates.get(sheet, ()))) for sheet in dict.fromkeys(run[0] for run in runs))
+    return [*((sheet, cells[at:at + ARRAYS_PART]) for sheet, cells in arrays for at in range(0, len(cells), ARRAYS_PART)),
+            *tile_rects(runs, PART)], runs
+
+
+def wait_for_sources(book, found, cancel_event, state, until):
+    """Wait until every formula and array behind these sources is calculated, or until the time is up."""
     used = [item for item in found if "target" in item]
-    if not used or book.worker is None or not wait:
-        return found
-    runs, asked = [run for source in used for run in _runs(source)], False
+    if not used or book.worker is None:
+        return
+    asked, waiting, runs, marks, asking = False, None, None, None, None
 
     def calculated():
-        nonlocal asked
+        while (answer := next_part()) is None and time.monotonic() <= until:
+            require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
+            time.sleep(.001)  # Whoever waits for the workbook gets it now.
+        return bool(answer)
+
+    def next_part():
+        """Return whether everything is calculated, or None after a part that is."""
+        nonlocal asked, waiting, runs, marks, asking
         # Do not queue for the lock here: whoever holds it may be waiting for this query to stop.
         if not book.lock.acquire(timeout=.05):
             return False
@@ -783,46 +818,78 @@ def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
             idle = book.worker.is_idle_for((state, book.version))
             if not idle and not book._spill_candidates_loaded:
                 return False  # Calculation first looks for arrays, without the lock. In a large workbook that takes seconds.
-            if book._rects_resolved_locked(runs) and book.arrays_calculated():  # An array elsewhere can still change these results.
-                return True
+            if waiting is None or marks is not book.data_marks:  # A new mark: Recalculate, or an array that fills other cells now.
+                (waiting, runs), marks = _parts(book, used), book.data_marks
+            # Once every array has its size, a part that was calculated stays so in this state with these marks.
+            if book.arrays_calculated():
+                if not waiting:
+                    return True
+                if book._can_resolve_locked() and _calculated(book, waiting[0]):
+                    waiting.pop(0)
+                    return None
             if asked:
                 return idle
-            if idle and _beyond_limit(book):
+            if asking:
+                book._prioritize_arrays_locked(*asking.pop(0))
+                return None
+            if asking is None and idle and _beyond_limit(book):
                 # All results that fit in the file are there, and memory holds a fixed number of the others.
                 rest = sum(1 for key in _unstored(book, runs) if book.session.result_with_kind(key)[2] in (None, "overflow"))
                 if rest > OVERFLOW_CACHE_LIMIT:
                     raise _too_many(used[0])
+            if asking is None and not book._many_arrays():  # With very many arrays the answer comes when calculation is idle.
+                asking = [part for part in waiting if len(part) == 2]
+                return None
             asked = True
-            book._prioritize_target_rects_locked(runs)
+            for run in runs:
+                book.worker.prioritize_fresh(run)
             return False
         finally:
             book.lock.release()
     book.worker.wait_until(calculated, until, cancel_event=cancel_event)
     require(not cancel_event.is_set(), "CANCELLED", "Query cancelled", 409)
-    return found
 
 
-def overlay(book, used):
-    """Collect the results and spilled cells that only this session knows, for the state being copied."""
-    results, spilled, used = [], {}, [item for item in used if "target" in item]
+def _calculated(book, part):
+    """Whether one of the ``_parts`` is calculated. Results that have to be calculated again count in every part."""
+    return book._arrays_resolved_locked(*part) if len(part) == 2 else book._cells_resolved_locked(part, arrays=True)
+
+
+def overlay(book, used, looking):
+    """Collect the results and spilled cells that only this session knows, for the state being copied.
+
+    ``looking`` locks the workbook for each part, in that state and with the marks of the first part.
+    """
+    results, spilled, sheets, used = [], {}, set(), [item for item in used if "target" in item]
 
     def complete(done, source):
         if not done and _beyond_limit(book) and book.worker is not None and book.worker.is_idle_for((book.state(), book.version)):
             raise _too_many(source)
         require(done, "CALCULATION_PENDING", f"{source['name']} is still being calculated. Run the query again", 409)
     for source in used:
-        runs = list(_runs(source))
-        complete(book._rects_resolved_locked(runs), source)
-        for run in runs:
-            spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*run).items())
-            for key in _unstored(book, [run]):
-                found, value = book.store.result(key)
-                if not found:
-                    found, value = book.session.result(key)
-                complete(found, source)
-                results.append((key, value))
-                require(len(results) + len(spilled) <= MAX_OVERLAY, "QUERY_LIMIT",
-                        f"Sources use more than {MAX_OVERLAY:,} results that are not stored in the file", 409)
+        with looking():
+            parts, runs = _parts(book, [source])
+        for part in parts:
+            if part[0] in sheets and len(part) == 2:  # Another source is on the same sheet.
+                continue
+            with looking():
+                complete(book._can_resolve_locked(), source)
+                if len(part) == 2:
+                    complete(_calculated(book, part), source)
+                else:
+                    complete(not book._unserved_in_locked(part, arrays=True), source)
+                    spilled.update((key, value) for key, (_, value) in book.session.spilled_in(*part).items())
+                    for key in _unstored(book, [part]):
+                        # In the file, only the results of a read-only or distrusted workbook can be missing here.
+                        found, value = (False, None) if book.store.schema == "main" else book.store.result(key)
+                        if not found:
+                            found, value = book.session.result(key)
+                        complete(found, source)
+                        results.append((key, value))
+                        require(len(results) + len(spilled) <= MAX_OVERLAY, "QUERY_LIMIT",
+                                f"Sources use more than {MAX_OVERLAY:,} results that are not stored in the file", 409)
+            time.sleep(.001)  # Whoever waits for the workbook gets it now.
+        sheets.update(run[0] for run in runs)
     return dict(results=results, spilled=spilled, sources=[source["id"] for source in used])
 
 

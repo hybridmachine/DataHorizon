@@ -256,6 +256,15 @@ private slots:
         }
     }
 
+    void aCopyThatTakesTooLongIsTheReasonThatIsShown() {
+        Bench bench;OK(bench.changed("import datahorizon.query_jobs as jobs\njobs.copy_limit=lambda size: -1\n"));OK(bench.start(false));
+        OK(bench.prepare({cellsEdit({{"CustomerId","Total"},{"1","5"}}),cellsEdit({{"Id","Region"},{"1","West"}},1,8),{{"action","source_save"},{"name","Orders"},{"reference","Sheet1!A1:B2"}},{{"action","source_save"},{"name","Customers"},{"reference","Sheet1!H1:I2"}}}));
+        Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Orders"));
+        QTRY_VERIFY2_WITH_TIMEOUT(wizard.text("wizardPreviewStatus").startsWith("The rows could not be read: Copying the workbook ("),qPrintable(wizard.text("wizardPreviewStatus")),Wait);
+        WOK(wizard.data("Customers"));const QString start="DataHorizon could not look for columns that belong together. Copying the workbook (";
+        QTRY_VERIFY2_WITH_TIMEOUT(wizard.text("wizardSuggestionNote").startsWith(start),qPrintable(wizard.text("wizardSuggestionNote")),Wait);QVERIFY(wizard.text("wizardSuggestionNote").endsWith("less busy. Choose them yourself."));WOK(wizard.close(true));
+    }
+
     void everythingThatFitsIsShownAndKept_data() {
         QTest::addColumn<QString>("sql");
         QTest::newRow("filters")<<"SELECT Code\nFROM Sales\nWHERE (Region = 'West' OR Region IS NULL) AND NOT (Qty IN (1, 2) OR Note LIKE 'a%b') AND Qty BETWEEN 1 AND 9 AND Total > Qty * 2 AND Region NOT IN ('A, B', '5', 5) AND Note NOT LIKE '%x%'";

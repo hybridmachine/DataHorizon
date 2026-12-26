@@ -958,6 +958,7 @@ class Workbook(CellReader):
         self.verified = False
         self.distrusted = False
         self.store_skips = 0
+        self.copied_states = []  # The state that each running copy of query_jobs reads. Such a copy starts again when the file changes.
         self._marks = None      # (revision, store generation, file change counter) while known to match self.version
         self._marks_at = None   # the connection's total_changes when _marks was last taken or found unavailable
         self.relational_issues=[]
@@ -1254,6 +1255,9 @@ class Workbook(CellReader):
                     try: self.db.execute("ROLLBACK")
                     except sqlite3.Error: pass
                 raise
+        if self.copied_states and self.state() in self.copied_states:
+            self.store_skips += 1  # As with any other reader. The results are stored after the copy.
+            return False
         # The marks follow this session's own results-only commit when they were current going in.
         tracked = self._marks is not None and self._marks_at == self.db.total_changes
         self.db.execute("PRAGMA busy_timeout=0")
@@ -1611,18 +1615,28 @@ class Workbook(CellReader):
         except sqlite3.Error:
             return False
 
+    def same_inputs(self, current):
+        """Whether the file at this data_version has the inputs that this session knows. Nothing is validated for that.
+
+        Another session can have stored results. The inputs are what they were: keep the state token and Undo, and read the
+        store's rows again, since that session may have added, deleted or finished them."""
+        if current == self.version:
+            return True
+        if not self._results_only(current):
+            return False
+        self.version = current
+        if self.store is not None and self.store.schema == "main":
+            self.reset_calculation()
+        if self.worker is not None:
+            self.worker.wake()
+        return True
+
     def refresh(self, *, deadline=None, settle=True):
         self.verify_file()
         current = self.data_version()
-        if current != self.version and self._results_only(current):
-            # Another session stored results. The inputs are what they were: keep the state token and Undo, and
-            # read the store's rows again, since that session may have added, deleted or finished them.
-            self.version = current
-            if self.store is not None and self.store.schema == "main":
-                self.reset_calculation()
-            if self.worker is not None:
-                self.worker.wake()
-        elif current == self.version and self._marks_at != self.db.total_changes and not self.db.in_transaction:
+        if current != self.version:
+            self.same_inputs(current)
+        elif self._marks_at != self.db.total_changes and not self.db.in_transaction:
             self._remember_marks()
         if current != self.version:
             self.validate(deadline=deadline)
@@ -1693,6 +1707,8 @@ class Workbook(CellReader):
                 self.distrusted = False
                 self.session.reset(resample_clock=False)
                 self.reset_calculation()
+                # The results are gone, and the state stays the same. What a query found out about them must not be used.
+                self.arrays_known, self.data_marks = None, dict(self.data_marks)
         elif settle:
             return self.settle()
 
@@ -1931,40 +1947,57 @@ class Workbook(CellReader):
 
     def _rects_resolved_locked(self, target_rects: list[tuple]) -> bool:
         """True if every formula (and spill candidate) affecting target_rects has a verified result."""
+        if not self._can_resolve_locked():
+            return False
+        seen_sheets = set()
+        for rect in target_rects:
+            # Check spill candidates on any targeted sheet first so spilled targets see current spills.
+            if rect[0] not in seen_sheets:
+                seen_sheets.add(rect[0])
+                if not self._arrays_resolved_locked(rect[0], self._spill_candidates.get(rect[0], ())):
+                    return False
+            if not self._cells_resolved_locked(rect):
+                return False
+        return True
+
+    def _can_resolve_locked(self) -> bool:
+        """Whether results can be trusted. Then ``unserved`` and the spill candidates are up to date."""
         if self.store is None or self.distrusted:
             return False
         if self._needs_mark or (self.store.roots() and self.index is None):
             self.ready(settle=False)
-        schema = self.store.schema
-        # Check spill candidates on any targeted sheet first so spilled targets see current spills.
         if not self._spill_candidates_loaded:
             self._reload_spill_candidates()
-        seen_sheets = set()
-        for sid, r1, c1, r2, c2 in target_rects:
-            if sid not in seen_sheets:
-                seen_sheets.add(sid)
-                for sr, sc in self._sheet_spill_candidates(sid, transactional=False):
-                    skey = (sid, sr, sc)
-                    if skey in self.unserved:
-                        return False
-                    if not self.store.result(skey)[0] and not self.session.result(skey)[0]:
-                        return False
-            if self.unserved:
-                for us, ur, uc in self.unserved:
-                    if us == sid and r1 <= ur <= r2 and c1 <= uc <= c2:
-                        return False
-            cursor = self.db.execute(
-                "SELECT row,col FROM cells AS c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
-                "AND (kind='formula' OR (kind='auto' AND substr(source,1,1)='=')) "
-                f"AND NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
-                f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
-                "AND r.row=c.row AND r.col=c.col)",
-                (sid, r1, r2, c1, c2, sid),
-            )
-            for r, c in cursor:
-                if not self.session.result((sid, r, c))[0]:
-                    return False
         return True
+
+    def _arrays_resolved_locked(self, sheet: str, cells) -> bool:
+        """Whether these spill candidates of a sheet have a result. Most results that can spill are in the session, which is
+        much faster to ask than the file."""
+        for key in ((sheet, *cell) for cell in cells):
+            if key in self.unserved or not (self.session.result(key)[0] or self.store.result(key)[0]):
+                return False
+        return True
+
+    def _unserved_in_locked(self, rect, *, arrays=False) -> bool:
+        """Whether a result in rect has to be calculated again; with ``arrays``, or that of a spill candidate of its sheet."""
+        sid, r1, c1, r2, c2 = rect
+        candidates = self._spill_candidates.get(sid, ()) if arrays else ()
+        return any(us == sid and (r1 <= ur <= r2 and c1 <= uc <= c2 or (ur, uc) in candidates) for us, ur, uc in self.unserved)
+
+    def _cells_resolved_locked(self, rect, *, arrays=False) -> bool:
+        if self._unserved_in_locked(rect, arrays=arrays):
+            return False
+        sid, r1, c1, r2, c2 = rect
+        schema = self.store.schema
+        cursor = self.db.execute(
+            "SELECT row,col FROM cells AS c WHERE sheet_id=? AND row BETWEEN ? AND ? AND col BETWEEN ? AND ? "
+            "AND (kind='formula' OR (kind='auto' AND substr(source,1,1)='=')) "
+            f"AND NOT EXISTS (SELECT 1 FROM {schema}.dh_calc_results AS r WHERE r.sheet="
+            f"(SELECT number FROM {schema}.dh_calc_sheets WHERE sheet_id=?) "
+            "AND r.row=c.row AND r.col=c.col)",
+            (sid, r1, r2, c1, c2, sid),
+        )
+        return all(self.session.result((sid, r, c))[0] for r, c in cursor)
 
     def arrays_calculated(self) -> bool:
         """Whether every array has the size that belongs to the present state. Until then it could still fill cells that
@@ -1974,16 +2007,17 @@ class Workbook(CellReader):
             return True
         if not self.worker.is_idle_for(state):
             # Calculation first looks for the arrays. With very many of them, asking for each costs more than waiting.
-            if not self._spill_candidates_loaded or sum(map(len, self._spill_candidates.values())) > 1000 or self.store is None:
+            if not self._spill_candidates_loaded or self._many_arrays() or self.store is None:
                 return False
             if self._needs_mark or (self.store.roots() and self.index is None):
                 self.ready(settle=False)
-            for sheet, cells in self._spill_candidates.items():
-                for key in ((sheet, *cell) for cell in cells):
-                    if key in self.unserved or not (self.session.result(key)[0] or self.store.result(key)[0]):
-                        return False
+            if not all(self._arrays_resolved_locked(sheet, cells) for sheet, cells in self._spill_candidates.items()):
+                return False
         self.arrays_known = state
         return True
+
+    def _many_arrays(self) -> bool:
+        return sum(map(len, self._spill_candidates.values())) > 1000
 
     def _prioritize_target_rects_locked(self, target_rects: list[tuple]) -> None:
         if self.worker is None:
@@ -1995,17 +2029,14 @@ class Workbook(CellReader):
             if sid in seen_sheets:
                 continue
             seen_sheets.add(sid)
-            for sr, sc in self._sheet_spill_candidates(sid, transactional=False):
-                skey = (sid, sr, sc)
-                if (
-                    self.store is None
-                    or self.distrusted
-                    or skey in self.unserved
-                    or (not self.store.result(skey)[0] and not self.session.result(skey)[0])
-                ):
-                    self.worker.prioritize_fresh((sid, sr, sc, sr, sc))
+            self._prioritize_arrays_locked(sid, self._sheet_spill_candidates(sid, transactional=False))
         for rect in target_rects:
             self.worker.prioritize_fresh(rect)
+
+    def _prioritize_arrays_locked(self, sid: str, cells) -> None:
+        for sr, sc in cells:
+            if self.store is None or self.distrusted or not self._arrays_resolved_locked(sid, ((sr, sc),)):
+                self.worker.prioritize_fresh((sid, sr, sc, sr, sc))
 
     def wait_for_calculation(
         self,
