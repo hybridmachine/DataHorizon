@@ -200,7 +200,7 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
         join_check={"job_id": "check-1", "expected_state": "copy-from-workbook-info", "join_check": example},
         join_suggestions={"job_id": "suggest-1", "expected_state": "copy-from-workbook-info", "join_suggestions": {"data": example["data"]}})
     side = {"allOf": [record({
-        "rows": count, "without_key": {**count, "description": "Rows whose key is empty or an error. They never match"}, "unmatched": count,
+        "rows": count, "without_key": {**count, "description": "Rows whose key is empty or an error. They never match"}, "unmatched": {**count, "description": "Rows that match nothing, with those without a key"},
         "repeated": {**count, "description": "Rows that match more than one row of the other side, so the join repeats them"},
         "repeated_keys": {**count, "description": "How many different values cause that"}})], "nullable": True}
     job.update(
