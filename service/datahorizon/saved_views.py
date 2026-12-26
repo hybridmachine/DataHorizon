@@ -1065,8 +1065,10 @@ def _snapshot(book, expected):
 def _build(snapshot, request, check):
     """Return ``(definition, warnings, saved query)`` for a view_save, without the workbook."""
     from .relational import name as sql_name
+    from .query_views import definition_digest
     saved = snapshot["views"]
     key, query = request.get("view"), None
+    require("query" in request or "definition_digest" not in request, "INVALID_ARGUMENT", "definition_digest belongs to a saved query")
     before = None
     if "view" in request:
         require(isinstance(key, str), "INVALID_ARGUMENT", "A view name or ID is required")
@@ -1083,6 +1085,8 @@ def _build(snapshot, request, check):
         query = next((item for item in snapshot["queries"] if isinstance(wanted, str) and wanted == item["id"]), None) or next(
             (item for item in snapshot["queries"] if isinstance(wanted, str) and wanted.casefold() == item["name"].casefold()), None)
         require(query is not None, "QUERY_NOT_FOUND", "Saved query does not exist", 404)
+        require(request.get("definition_digest", definition_digest(query)) == definition_digest(query), "STALE_DEFINITION",
+                f"The saved query {query['name']} has changed. Read it again before a view replaces it", 409)
         require(not query["parameters"], "VIEW_PARAMETERS", "A view cannot have parameters, so this saved query cannot become one", 409)
         sql = query["sql"] if sql is None else sql  # The user can change the query on the way.
     if sql is None:
@@ -1119,7 +1123,7 @@ def compile_whole(snapshot, definitions, statements, check):
             raise EngineError("VIEW_LIMIT", f"SQLite cannot run this view: {str(error)[:256]}", 409) from error
 
 
-SAVE_FIELDS = {"name", "sql", "view", "query"}
+SAVE_FIELDS = {"name", "sql", "view", "query", "definition_digest"}
 ENVELOPE = {"action", "sheet", "operation_id", "expected_state", "label"}
 
 

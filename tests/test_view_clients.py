@@ -136,6 +136,47 @@ class ViewClientTests(unittest.TestCase):
         self.assertEqual(self.cli("views", "suggest-joins", given=data)["suggestions"][0]["basis"], "name")
         self.assertEqual(self.cli("views", "first-rows", code=1)["code"], "CLIENT_ERROR")
 
+    def test_a_saved_query_that_changed_is_not_replaced_by_a_view(self):
+        with LocalService() as client, client.open(self.path, create=True) as book:
+            book.apply("table_create", name="Orders", columns=[{"name": "Code"}, {"name": "Amount", "type": "number"}])
+            book.save_query(book.preview_query("Large", "SELECT Code FROM Orders WHERE Amount > 5"))
+            read = book.query_definition("Large")
+            mine = dict(sql="SELECT Code FROM Orders", query="Large", definition_digest=read["definition_digest"])
+            self.assertEqual(book.preview_view("Orders5", **mine)["columns"], ["Code"])
+            book.save_query(book.preview_query("Large", "SELECT Code FROM Orders WHERE Amount > 7", query=read["query"]["id"]))
+            for call in (book.preview_view, book.save_view):
+                with self.assertRaises(APIError) as caught:
+                    call("Orders5", **mine)
+                self.assertEqual((caught.exception.status, caught.exception.body["code"]), (409, "STALE_DEFINITION"))
+                self.assertIn("The saved query Large has changed", caught.exception.body["message"])
+            read = book.query_definition("Large")
+            self.assertIn("Amount > 7", read["query"]["sql"])
+            with self.assertRaises(APIError) as caught:
+                book.save_view("Orders5", mine["sql"], definition_digest=read["definition_digest"])
+            self.assertEqual(caught.exception.body["code"], "INVALID_ARGUMENT")
+            # After looking at it, the same SQL can replace it.
+            self.assertEqual(book.save_view("Orders5", **dict(mine, definition_digest=read["definition_digest"]))["query_converted"], read["query"]["id"])
+            self.assertEqual(book.view_definition("Orders5")["sql"], mine["sql"])
+        properties = openapi()["components"]["schemas"]
+        for name in ("ViewSaveOperation", "ViewPreviewRequest"):
+            self.assertIn("STALE_DEFINITION", properties[name]["properties"]["definition_digest"]["description"])
+
+    def test_half_a_character_gets_a_clear_answer(self):
+        """JSON can hold one half of a surrogate pair, and UTF-8 cannot."""
+        half = "\ud83d"
+        with LocalService() as client, client.open(self.path, create=True) as book:
+            book.apply("edit", "Sheet1", cells=CELLS)
+            book.save_source("Sales", "Sheet1!A1:B4")
+            for code, path, body in (
+                    ("INVALID_STEPS", "/views/steps", dict(steps=dict(data=[dict(relation="Sales")], filters=dict(value=dict(of="Sales", column="Region"), test="equal", to=dict(text=half))))),
+                    ("INVALID_STEPS", "/queries/jobs", dict(job_id="a", join_suggestions=dict(data=[dict(relation="Sales"), dict(relation="Sales", alias=half)]))),
+                    *(("INVALID_SQL", path, dict(more, sql=f"SELECT '{half}' AS a")) for path, more in (
+                        ("/views/steps", {}), ("/views/preview", dict(name="V")), ("/queries/jobs", dict(job_id="b")), ("/queries/jobs", dict(job_id="c", preview=True))))):
+                with self.subTest(path=path, body=body), self.assertRaises(APIError) as caught:
+                    client.request(book.base + path, dict(body, expected_state=book.state))
+                self.assertEqual(caught.exception.body["code"], code, caught.exception.body)
+                self.assertRegex(caught.exception.body["message"], "valid Unicode|half of a character")
+
     def test_errors_and_capabilities(self):
         with LocalService() as client, client.open(self.path, create=True) as book:
             capabilities = client.request("/v1/capabilities")

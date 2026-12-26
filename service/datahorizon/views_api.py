@@ -30,6 +30,9 @@ def install(schemas, actions, common):
             f"SQL name, unique among tables, indexes, sources and views. At most {MAX_VIEWS} views per workbook, nested at most {MAX_NESTING} deep"}
     definition = {"name": name, "sql": sql, "view": {**view, "description": "Present to change an existing view: its name, its sql or both"},
                   "query": {"type": "string", "description": "Name or ID of a saved query without parameters that becomes the view and is deleted. The view gets its SQL, or sql if that is given too"}}
+    definition["definition_digest"] = {"type": "string", "pattern": "^[0-9a-f]{64}$", "description":
+                                       "With query: the digest from reading it. If the query has changed since, STALE_DEFINITION refuses the request. Always send it together with sql, "
+                                       "so that the view cannot replace a change that nobody saw"}
     example = {"name": "SalesByRegion", "sql": "SELECT Region, sum(Total) AS Total FROM Sales GROUP BY Region"}
     actions["view_save"] = ([], definition, example)
     actions["view_delete"] = (["view"], {"view": view}, {"view": "SalesByRegion"})

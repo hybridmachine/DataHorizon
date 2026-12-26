@@ -590,10 +590,10 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+'/views/read',dict(view=view,expected_state=self.state))['view']
 
-    def preview_view(self,name=None,sql=None,*,view=None,query=None):
+    def preview_view(self,name=None,sql=None,*,view=None,query=None,definition_digest=None):
         """Check the SQL of a view without saving it. Pass view to try a change of an existing one."""
         self._ensure_open()
-        given=dict(name=name,sql=sql,view=view,query=query)
+        given=dict(name=name,sql=sql,view=view,query=query,definition_digest=definition_digest)
         return self.client.request(self.base+'/views/preview',dict(expected_state=self.state,**{key:value for key,value in given.items() if value is not None}))
 
     def view_steps(self,sql=None,*,steps=None):
@@ -623,9 +623,11 @@ class WorkbookClient:
         self._ensure_open()
         return self._finished(self.client.request(self.base+'/queries/jobs',dict(job_id=str(uuid.uuid4()),expected_state=self.state,**request)),timeout,failure)
 
-    def save_view(self,name=None,sql=None,*,view=None,query=None,view_review=None,operation_id=None):
-        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query, with its own SQL or sql."""
-        given=dict(name=name,sql=sql,view=view,query=query,view_review=view_review)
+    def save_view(self,name=None,sql=None,*,view=None,query=None,definition_digest=None,view_review=None,operation_id=None):
+        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query, with its own SQL or sql.
+
+        With sql, also pass the definition_digest from query_definition(). STALE_DEFINITION then says that the query has changed since you read it."""
+        given=dict(name=name,sql=sql,view=view,query=query,definition_digest=definition_digest,view_review=view_review)
         return self.apply('view_save',operation_id=operation_id,request_timeout=SOURCE_SECONDS,**{key:value for key,value in given.items() if value is not None})
 
     def delete_view(self,view,*,view_review=None,operation_id=None):
