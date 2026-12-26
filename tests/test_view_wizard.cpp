@@ -179,7 +179,8 @@ private slots:
     }
 
     void theSqlAndTheStepsFollowEachOther() {
-        Bench bench;OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Lines");WOK(wizard.settled());wizard.sqlMode(true);
+        Bench bench;OK(bench.start());Wizard wizard{bench};open(bench,wizard,"Lines");WOK(wizard.settled());wizard.sqlMode(true);const auto opened=wizard.window->sql();
+        wizard.editor()->setPlainText("SELECT 1");QTest::qWait(100);WOK(wizard.press("wizardUndo"));QCOMPARE(wizard.editor()->toPlainText(),opened);QCOMPARE(wizard.window->sql(),opened);
         wizard.editor()->setPlainText("SELECT Code FROM Sales WHERE Qty > 2");WOK(wizard.settled());wizard.sqlMode(false);wizard.step(3);QCOMPARE(wizard.at<QComboBox>("conditionTest")->currentText(),QString("is greater than"));QCOMPARE(wizard.at<QLineEdit>("valueText")->text(),QString("2"));
         Wizard::type(wizard.at<QLineEdit>("valueText"),"3");WOK(wizard.settled());QCOMPARE(wizard.window->sql(),QString("SELECT Code\nFROM Sales\nWHERE Qty > 3"));
         // SQL that is not finished says so. The rows are marked as old, and the way back to the steps is open when it works again.
@@ -204,14 +205,16 @@ private slots:
         Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Sales"));WOK(wizard.settled());wizard.step(4);
         WOK(wizard.press("wizardAddTotal"));WOK(wizard.value("wizardTotal","Calculation…"));auto *formula=wizard.at<QLineEdit>("valueText");QVERIFY(formula && formula->hasFocus());
         // The list of columns can be read again while someone types.
-        QTest::keyClicks(formula,"Qty * Pric");bench.trigger("refreshStoredDataAction");QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardLineProblem"),QString("There is no column Pric."),Wait);QVERIFY(formula->hasFocus());QCOMPARE(formula->text(),QString("Qty * Pric"));QCOMPARE(wizard.at<QComboBox>("valueSource")->currentText(),QString("Calculation…"));
+        OK(bench.elsewhere({{"action","source_save"},{"name","More"},{"reference","Sheet1!A1:B4"}}));QTest::keyClicks(formula,"Qty * Pric");QTRY_VERIFY_WITH_TIMEOUT(!wizard.find<QTreeWidget>("wizardNames")->findItems("More",Qt::MatchExactly).isEmpty(),Wait);QTRY_COMPARE_WITH_TIMEOUT(wizard.text("wizardLineProblem"),QString("There is no column Pric."),Wait);QVERIFY(formula->hasFocus());QCOMPARE(formula->text(),QString("Qty * Pric"));QCOMPARE(wizard.at<QComboBox>("valueSource")->currentText(),QString("Calculation…"));
         for(int i=0;i<4;++i)QTest::keyClick(formula,Qt::Key_Backspace);QTest::keyClicks(formula,"2");WOK(wizard.settled());QCOMPARE(wizard.text("wizardLineProblem"),QString());QCOMPARE(wizard.rows(),(Rows{{"Sum"},{"18"}}));
         // Another way to summarize gives the column another name, unless the user chose one.
         WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Largest"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Largest"},{"8"}}));Wizard::type(wizard.at<QLineEdit>("wizardTotalName"),"Top");WOK(wizard.settled());WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Smallest"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Top"},{"4"}}));
         // A calculation that is a column for a moment does not take the field away from the user.
         WOK(wizard.value("wizardTotal","Calculation…"));formula=wizard.at<QLineEdit>("valueText");QTest::keyClicks(formula,"Total");WOK(wizard.settled());QVERIFY(formula->isVisible() && formula->hasFocus());QTest::keyClicks(formula," * 2");WOK(wizard.settled());QVERIFY2(wizard.window->sql().contains("min(Total * 2)"),qPrintable(wizard.window->sql()));
         // Without the last total, the view shows every column again.
-        WOK(wizard.press("wizardRemoveTotal"));WOK(wizard.settled());QCOMPARE(wizard.rows()[0].size(),5);WOK(wizard.close(true));
+        WOK(wizard.press("wizardRemoveTotal"));WOK(wizard.settled());QCOMPARE(wizard.rows()[0].size(),5);
+        wizard.step(5);WOK(wizard.press("wizardAddSort"));WOK(Wizard::pick(wizard.at<QComboBox>("wizardSortBy"),"Something else…"));WOK(wizard.value("wizardSortValue","Calculation…"));formula=wizard.at<QLineEdit>("valueText");QVERIFY(formula && formula->hasFocus());
+        QTest::keyClicks(formula,"Qty");WOK(wizard.settled());QVERIFY(formula->isVisible() && formula->hasFocus());QTest::keyClicks(formula," * -1");WOK(wizard.settled());QVERIFY2(wizard.window->sql().endsWith("ORDER BY Qty * -1"),qPrintable(wizard.window->sql()));WOK(wizard.close(true));
     }
     void aJoinThatRepeatsRowsSaysSoWhereItMatters() {
         Bench bench;OK(bench.start(false));OK(bench.prepare({cellsEdit(Sales),cellsEdit(Staff,1,8),{{"action","source_save"},{"name","Sales"},{"reference","Sheet1!A1:E4"}},{{"action","source_save"},{"name","Staff"},{"reference","Sheet1!H1:I4"}}}));

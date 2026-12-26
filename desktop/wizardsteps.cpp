@@ -670,7 +670,8 @@ void WizardJoinPage::fill(bool force) {
             }
         }
         layout->addWidget(ideas);
-        entry.problem=plainLabel("wizardJoinProblem");entry.problem->hide();layout->addWidget(entry.problem);
+        // Directly below the columns, where a small window shows them too.
+        entry.problem=plainLabel("wizardJoinProblem");entry.problem->hide();layout->addWidget(entry.problem);entry.warnings=plainLabel("wizardJoinWarning");entry.warnings->hide();layout->addWidget(entry.warnings);
         auto *more=button("addJoinPair",tr("Add another pair of columns"));more->setToolTip(tr("Rows match only when every pair is equal, such as year and month"));layout->addWidget(more,0,Qt::AlignLeft);
         connect(more,&QPushButton::clicked,this,[this,i]{change(i,[](QJsonObject &join){auto keys=join.value("keys").toArray();keys.append(QJsonObject());join["keys"]=keys;});present(m_draft);
             if(auto *box=m_list->itemAt(i)->widget();box && !box->findChildren<QComboBox *>("joinLeft").isEmpty())box->findChildren<QComboBox *>("joinLeft").last()->setFocus(Qt::OtherFocusReason);});
@@ -679,7 +680,7 @@ void WizardJoinPage::fill(bool force) {
             auto *choice=new QRadioButton(QString(text).replace('&',"&&"));choice->setObjectName(QString("joinKeep_")+key);choice->setChecked(join.value("keep").toString("matching")==key);keep->addButton(choice);layout->addWidget(choice);
             connect(choice,&QRadioButton::clicked,this,[this,i,key=QString(key)]{change(i,[key](QJsonObject &join){join["keep"]=key;});});
         }
-        entry.warnings=plainLabel("wizardJoinWarning");entry.warnings->hide();layout->addWidget(entry.warnings);box->show();m_joins.append(entry);
+        box->show();m_joins.append(entry);
     }
     warn(m_warnings);suggest(m_ideasFor,m_ideas,m_note);
 }
