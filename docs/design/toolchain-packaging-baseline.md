@@ -57,16 +57,16 @@ The toolchain report checks every registered CTest suite against these time limi
 | Python workspace, chart authoring and view wizard desktop | 600 |
 | Saved views desktop | 900 |
 | Desktop | 1,200 |
-| Python service | 1,500 |
+| Python service | 2,400 |
 
 During Excel Fidelity increment 6, hosted macOS runs took up to 842 seconds
 for the desktop suite and 1,048 seconds for the service suite. The standalone
-minimum-runtime CI job also has a 25-minute ceiling. These limits apply to
+minimum-runtime CI job also has a 40-minute ceiling. These limits apply to
 whole suites. Operation, hook and HTTP deadlines remain unchanged.
 Windows starts processes slowly. There CTest runs the service suite in four
 parts of up to an hour each, and the minimum-runtime job allows three hours.
-It also splits desktop into six parts, saved views desktop and view wizard into three each, and Python
-workspace and chart authoring into two each. Every part has the time limit of the whole suite.
+It also splits desktop into six parts, saved views desktop, view wizard and chart authoring into three each, and Python
+workspace into two. Every part has the time limit of the whole suite.
 Qt SVG renders service-produced chart SVG and is required on every build platform.
 
 The earlier Windows desktop budget followed two 180-second timeouts and a passing 171.77-second

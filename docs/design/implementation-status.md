@@ -80,10 +80,10 @@ with a fresh read at every moment. New tests cover imports, large edits, jobs in
 restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
 on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
-**Open on macOS.** Work on macOS continues after all stages are done. On the final code of this stage (CI run 51899126433, commit
-`f10423b`), one test fails on macOS: `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`. After Return on the bar of the sheet tabs, the
-grid of the sheet does not have the focus. The cause is not known. All other suites pass there, also `chart_authoring`, which had
-failed in an earlier run.
+**Open on macOS.** Work on macOS continues after all stages are done. In CI run 51924962957 (commit `86d76be`, stage 4 before the fixes of its review), two
+tests of the keyboard fail on macOS. In `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`, the grid of the sheet does not have the focus after Return on the
+bar of the sheet tabs. In `ViewWizardTests::theWizardWorksWithTheKeyboardAlone`, the wizard has no data after the first keys. The causes are not known.
+The service suite also needed more than its 25 minutes there, and has 40 now. All other suites pass there.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 

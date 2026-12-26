@@ -246,7 +246,7 @@ if(BUILD_TESTING)
     add_large_qt_suite(python_workspace python-workspace python 600 2)
     add_executable(chart_authoring_tests tests/test_chart_authoring.cpp)
     target_link_libraries(chart_authoring_tests PRIVATE datahorizon_desktop Qt6::Test)
-    add_large_qt_suite(chart_authoring chart-authoring charts 600 2)
+    add_large_qt_suite(chart_authoring chart-authoring charts 600 3)
     add_executable(modern_ui_tests tests/test_modern_ui.cpp)
     target_link_libraries(modern_ui_tests PRIVATE datahorizon_desktop Qt6::Test)
     add_test(NAME modern_ui COMMAND modern_ui_tests -o modern-ui-tests.txt,txt)
@@ -320,9 +320,9 @@ if(BUILD_TESTING)
         endforeach()
     else()
         add_test(NAME service COMMAND "${Python3_EXECUTABLE}" -m unittest discover -s tests -v)
-        # Allow the same 25 minutes as the minimum Python job on hosted macOS.
+        # Allow the same 40 minutes as the minimum Python job on hosted macOS.
         set_tests_properties(service PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 1500)
+            ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/service" TIMEOUT 2400)
     endif()
 endif()
 
