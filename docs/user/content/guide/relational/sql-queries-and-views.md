@@ -11,9 +11,9 @@ You can query ordinary sheet data without copying it. Give the range a name in S
 
 1. Select the data, including the row of column names. For an Excel sheet table, select any cell in it.
 2. Choose **Data → Query this range…**, or the same command in the context menu of the cells. Enter a **Name in SQL**, and choose **OK**. Creating a source clears Undo.
-3. The **Read-only SQL** tab opens with a starter query. Choose **Run / Refresh**.
+3. The [view wizard](#making-a-view-with-the-wizard) opens with this data and shows its first rows. Go on in steps, or choose **SQL** and write the query. You can also close it and use the name in **Tables & SQL → Read-only SQL**.
 
-If the range or table already has a name in SQL, step 2 asks nothing and opens the query.
+If the range or table already has a name in SQL, step 2 asks nothing and opens the wizard.
 
 ```sql
 SELECT Region, SUM(Total) AS Revenue FROM Sales GROUP BY Region ORDER BY Revenue DESC
@@ -174,22 +174,62 @@ The first view upgrades the workbook to native format 18, which earlier DataHori
 
 ### Working with Views in the Desktop App
 
-To make a view, choose **Data → New view…**. The same command is on the context menu of a sheet tab, in the **Workbook** dock and in the Command Palette. It opens the SQL editor.
+To make a view, choose **Data → New view…**. The same command is on the context menu of a sheet tab, in the **Workbook** dock and in the Command Palette. It opens the [wizard](#making-a-view-with-the-wizard). You need no SQL for it.
 
 Views are in the **Workbook** dock and in the Command Palette. Open one there to see [its rows in a tab](#the-tab-of-a-view). They are also in the schema list of **Tables & SQL → Read-only SQL**, with **(view)** after the name.
 
 | To | Do this |
 | --- | --- |
-| Save a view | Write the query and run it once to see its rows. Choose **Save as view…** and enter a name. The dialog shows the columns, any warnings, and the SQL that is saved. Choose **Save view**. |
-| Turn a saved query into a view | Open the saved query, choose **Save as view…**, and tick **Replace the saved query**. The query is deleted once the view is saved. Charts that read it then read the view. A query with parameters can't become a view. |
+| Make a view | Use the [wizard](#making-a-view-with-the-wizard). |
+| Save a query from the SQL editor as a view | Write the query and run it once to see its rows. Choose **Save as view…** and enter a name. The dialog shows the columns, any warnings, and the SQL that is saved. Choose **Save view**. **Open in wizard…** takes the query to the wizard first. |
+| Turn a saved query into a view | Open the saved query and choose **Save as view…**, or **Open in wizard…** to change it first. When you save, tick **Replace the saved query**. The query is deleted once the view is saved. Charts that read it then read the view. A query with parameters can't become a view. |
 | Use a view | Read it like a table: `SELECT * FROM SalesByRegion`. Double-click its name in the list to insert it. |
 | See the rows of a view | Open it from the **Workbook** dock or the Command Palette. In the SQL editor, choose **Open view**. |
-| Change a view | Choose **Edit SQL…** in its tab or in the context menu of the dock. Change the SQL and choose **Save view…**. |
+| Change a view | Choose **Edit view…** in its tab or in the context menu of the dock. The wizard opens with its steps and its SQL. Change either and choose **Save view…**. In the schema list of the SQL editor, **Actions for selected name… → Edit SQL of … here** opens it in that editor. |
 | Rename a view | Choose **Rename view…**. Views that read it follow the new name. |
 | Delete a view | Choose **Delete view…**. The data it reads stays. The question names the charts that show the view. |
 | See what uses a name | Select a table, source or view in the list. The text below the list says **Used by**, and names the views. The Name manager and the options of an Excel table show it too. |
 
 If the SQL can't be saved as a view, the dialog says why. **Show in SQL** takes you to the place. **Use suggested SQL** replaces a `FULL JOIN` with SQL that gives the same rows and works in every supported version.
+
+### Making a View with the Wizard
+
+The wizard makes a view in six steps. You can do them in any order, skip the ones you don't need, and come back to each of them later. Below the steps you see the first 100 rows of the view, and the SQL that the steps write.
+
+This example shows the sales of each region. `Sales` has the columns `CustomerId`, `Item` and `Total`. `Customers` has `Id` and `Region`. Both are ranges that already [have a name in SQL](#querying-sheet-data).
+
+1. Choose **Data → New view…**. In the step **Data**, select `Sales` and choose **Use this data**. Its rows appear at once.
+2. Select `Customers` and choose **Add**. The step **Join** opens, because DataHorizon has to know which columns belong together. Choose `CustomerId (Sales)` on the left and `Id (Customers)` on the right.
+3. Go to **Filter** and choose **Add condition**. Choose `Total (Sales)`, **is greater than**, and type `10`.
+4. Go to **Summarize** and choose **Add column to group by**. Choose `Region (Customers)`. The view now has one row for each region, with the number of rows. Choose **Add total**, and then **Sum of** and `Total (Sales)`.
+5. Go to **Sort**, choose **Add column to sort by**, and choose `Sum of Total` and **Z to A, 9 to 1**.
+6. Choose **Save view…**, enter a name, and choose **Save view**. The view opens in [its tab](#the-tab-of-a-view).
+
+| Step | What you do there |
+| --- | --- |
+| **Data** | Choose sheet data, tables and other views. A new view shows all their columns. You can add the same data twice, for example to compare rows with each other. If nothing has a name yet, **Use the selected cells…** gives one to the cells that you selected on the sheet. |
+| **Join** | Say which columns connect the data. Rows match when the columns are equal. Add another pair if one column isn't enough, such as year and month. **Keep** decides what happens to rows without a match. |
+| **Columns** | Tick the columns that the view shows. Select one to change its name or what it shows. **Add calculation** adds a column such as `Qty * Price`. |
+| **Filter** | Keep only some rows. **Add group** holds conditions that belong together, such as: West or East. |
+| **Summarize** | Make one row of many, like a pivot table. Without a column to group by, totals give a single row. |
+| **Sort** | Choose the order of the rows, and how many of them the view shows. |
+
+An exclamation mark beside a step says that something is missing there or needs a look. Parts that are not finished are left out until you complete them.
+
+- **Suggestions for a join** come from relationships between structured tables, and from columns with the same name that share values. Each says why it is there. DataHorizon never uses one by itself. Choose **Use** if it is right.
+- **Repeated rows.** If a value of the join appears more than once on the other side, rows appear more than once in the result, and totals count them again. The wizard says so with the numbers, in the step Join and beside the totals. It looks at all rows, before any filter. If it can't finish the check, it says that it doesn't know.
+- **Fixed values.** Type numbers with a dot, and dates as `2026-12-31`. Write `'5` for the text 5, like in a cell. In a list of values, put commas between them, and quotation marks around a value that has a comma.
+- **The rows** follow each change. Grey rows belong to the view as it was before your last change. The first look at a workbook with 100,000 rows can take about 5 seconds, later ones less.
+- **Undo** in the wizard takes back your last change there. It doesn't change the workbook.
+
+**SQL** at the top shows the same query as text that you can edit. When you go back to **Wizard**, the steps show what you wrote.
+
+- If you wrote the SQL yourself, it stays exactly as it is until you change a step. If that would remove comments, or replace a `*` with a list of columns, the wizard asks first. **Undo** brings your text back.
+- The steps can show one `SELECT` with joins on equal columns. They can't show another `SELECT` inside it, `WITH`, `UNION` or window functions. The wizard then marks the parts it can't show and never changes the text. You can save it as SQL. To go on in steps, choose **Build on this result…**. It saves your SQL as a view and starts a new view that reads it. The first view stays in the workbook.
+
+What you make isn't lost when something else happens. If the workbook changes meanwhile, the rows are read again. If the data gets another name or goes away, the step says what is missing. If the service stops, choose **Restart service** in the wizard and go on. If you close the wizard with changes, it asks first.
+
+In a workbook that is open read-only, **Edit view…** and **Query this range…** still open the wizard. You can look at the steps and try changes, but you can't save.
 
 ### The Tab of a View
 
@@ -200,7 +240,7 @@ A view opens as a read-only grid beside the sheets. Its tab has an eye symbol.
 - **Copy:** select cells and press <kbd>Ctrl+C</kbd> (<kbd>⌘C</kbd>), at most 10,000 cells. Long text is copied completely. On a sheet, text stays text, also when it starts with `=`.
 - **Create chart…** puts a [chart of the view](@root/guide/spreadsheets/charts.html#charts-of-a-view) on a sheet.
 - **Export…** saves all rows as CSV, XLSX, or ODS, in the order of the tab. **File → Export…** does the same while a view is shown.
-- **Edit SQL…** opens the SQL editor.
+- **Edit view…** opens the view in the [wizard](#making-a-view-with-the-wizard), with its steps and its SQL.
 
 In a narrow window these commands are shown as icons. Point to one to see its name.
 
@@ -460,7 +500,7 @@ The desktop shows a notice. Choose **Show…** to go to the name in the schema l
 
 | Reason | What to do |
 | --- | --- |
-| A column that the view used is gone | Choose **Edit SQL…**, change the SQL and choose **Save view…**. You can also put the column name back. If the view still needs attention then, save it again. |
+| A column that the view used is gone | Choose **Edit view…**, change the step or the SQL that names the column, and choose **Save view…**. You can also put the column name back. If the view still needs attention then, save it again. |
 | Another program put the columns in another order | Select the view and choose **Check and save…** below the list. Check that the names mean the right columns, and choose **Save view**. The SQL can stay the same. In the CLI, use `views save VIEW --sql '…'` with the same SQL. |
 | Another program changed or deleted the SQLite view | Select it, choose **Actions for selected name…**, and then the command that restores it. In the CLI, use `views restore NAME`, or `views restore --source NAME` for a source. |
 | A source lost its range | [Give the source another range](#querying-sheet-data). The views that read it then work again if the columns they use are there. |

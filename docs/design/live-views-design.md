@@ -4,8 +4,8 @@ Draft 1.0, December 24, 2026. Stage 1 is implemented: sheet ranges and sheet
 tables can be read by name from the SQL editor, REST, the SDK, the CLI and other
 SQLite programs. Stage 2 is implemented: saved views, the check of shape changes,
 the prompt in section 5.3, and Undo for structural edits. Stage 3 is implemented: the tab
-of a view, its charts and its export, and the commands that lead to a view. The service part of stage 4
-is implemented: the steps of the wizard, the preview, join suggestions and repeat warnings. The wizard in the desktop is not.
+of a view, its charts and its export, and the commands that lead to a view. Stage 4
+is implemented: the wizard, its preview, join suggestions and repeat warnings.
 [Section 9](#9-delivery-stages) lists what differs from the design.
 This draft answers five design reviews of pull request 244.
 The owner has decided the points in section 2. Everything else is a proposal
@@ -1249,7 +1249,7 @@ Each stage is useful on its own.
   that the definition is not in the file and how many errors were left empty.
 - *Export limits.* An export has at most 10,000 values and 4 MiB, like every relational export. A
   larger view is refused with that reason, never cut.
-- *New view* opens the SQL editor. All commands call one function, where stage 4 puts the wizard.
+- *New view* opened the SQL editor in this stage, and opens the wizard since stage 4.
 - *Query this range* uses the source that already reads the range or table, and only creates one if there is
   none. In a read-only workbook it works with an existing source.
 
@@ -1323,6 +1323,42 @@ Times in seconds, one run each, in a workbook without formulas on the computer o
 | Cancel | 0.01 | 0.01 |
 
 The times for 100,000 rows varied by up to a factor of two between runs.
+
+**Stage 4 as built, the desktop part.** The dialog is `viewwizard.cpp`, its steps are in `wizardsteps.cpp`:
+
+- *One window for both.* The wizard and the SQL of section 6 are one dialog. The switch at the top changes which part can be edited. The
+  text is one editor, so it is never copied between two places. New view, Query this range, **Edit view** and **Open in wizard** in the
+  SQL editor all open it. The dialog that repairs a view after a change of columns keeps its own SQL editor. So does the page
+  Tables & SQL, for queries that are not views.
+- *The dialog blocks the window behind it*, so no command can act on the sheet meanwhile. Other clients can still change the workbook.
+- *No SQL in the desktop.* The wizard keeps the steps in the form of the service, and sends all of them with each change. It adds two marks
+  of its own: a value without a column, and a value without text. Such unfinished parts are left out of what is sent, and each says what
+  is missing. A page that the user is typing on keeps its fields. The form that the service gives the steps is taken over when the user leaves it.
+- *Start.* The first data shows its rows and all usual columns at once. A second table opens the step Join. As long as the user has not
+  chosen the columns, the columns of added data are shown too. The first column to group by turns the view into one row for each group with the number of
+  rows, because the other columns would only show the value of any one row.
+- *SQL that a person wrote* is shown until a step changes. If that loses comments or a `*`, a question comes first. **Undo** brings the text
+  back as it was, also when it was typed. For the layout alone there is only a line above the text. A no-break space or
+  another line end in stored SQL is kept, although the editor of Qt shows something else.
+- *SQL that does not fit* opens as SQL. The places are marked in the text, and the reasons stand above it. **Build on this result** saves it as a view with the usual
+  dialog, says that this view stays, and starts a new view that reads it. An unchanged view is not saved again.
+- *Order of messages.* A problem stands beside its field. If another step has it, the line above the buttons names that step, and an
+  exclamation mark stands in the list of steps. **Save view** goes to the first part that is not finished.
+- *Joins.* A warning about repeated rows stands at the join, and beside the totals in Summarize and Columns when the view has any. It is
+  removed as soon as the join or the totals change, until the service has looked again. If a check fails, the wizard says that it is not known.
+- *Preview.* Rows are only shown in black when they were read for the present query and the present state of the workbook. Otherwise they are grey, with
+  a sentence that says so. A preview starts a quarter of a second after the last change. Answers about earlier queries are dropped.
+- *Nothing is lost.* After an edit elsewhere the wizard reads the workbook again and goes on. If the view was changed there, the user's text
+  stays and a line says it. If it was deleted, saving makes a new view. If the service stops, the dialog stays, offers to restart it, and
+  goes on with the workbook that is open again. Closing with changes asks first.
+- *Saving* uses the dialog of stage 2, and the same prompt and question about Undo. After Cancel the wizard is there again.
+- *A saved query with changed SQL.* `view_save` now takes `sql` together with `query`. The view gets the changed SQL and replaces the
+  query. The check names the charts of the query that would lose a column.
+- *Read-only workbooks.* Edit view and Query this range open the wizard. Everything but saving works, and a line says why. New view is off, because
+  it could not be saved.
+- *Fixed values.* `5` is a number and `'5` a text, as in a cell. Dates are ISO text. Conditions that compare a list with columns can be seen
+  and kept, and changed only in SQL.
+- *A narrow window* breaks the fields of a line into two lines. The page of a step scrolls.
 
 ## 10. Settled in review
 

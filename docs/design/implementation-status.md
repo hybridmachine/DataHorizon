@@ -4,10 +4,30 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 26, 2026 view wizard in the desktop
+
+Stage 4 of [live views over sheet data](live-views-design.md) is implemented. All four stages are built.
+
+- **The wizard.** A view is made and changed in six steps: Data, Join, Columns, Filter, Summarize and Sort. The first 100 rows and the SQL are
+  always shown. The same query can be edited as SQL. New view, Query this range, Edit view and the SQL editor open it.
+- **SQL that a person wrote** stays as it is until a step changes, and the user hears before what that loses. SQL that the steps cannot show is never changed. A
+  new view can build on its result.
+- **Joins** are suggested with a reason, and never made without the user. A join that repeats rows says so with the numbers, also beside the totals.
+- **Being checked.** While arrays are calculated, the tab of a view says calmly that its rows are being checked, not that they are out of date.
+- **Saved queries** can change on their way to a view.
+
+**Limits.** A list of values that has columns in it can only be changed in SQL. The desktop does not check that a decimal comma or another date
+format was meant: numbers have a dot, and dates are ISO text. The wizard and its unsaved view are not kept when DataHorizon itself ends.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. The new suite `view_wizard` runs against a real service. It makes a view in steps, saves it and
+finds the same steps and the same text when it opens again. It loads SQL with every kind of part, reads each page again and compares the text. It keeps SQL that does not fit
+byte by byte, holds answers back until newer ones are there, stops the service during a change and during the check before saving, changes, renames and deletes
+what the view reads as another client, and uses the keyboard alone. Every step was looked at in a light and a dark theme, with large fonts, and in a window of 640 by 480.
+macOS and screen readers were not tested.
+
 ## December 25, 2026 service part of the view wizard
 
 The service, REST, the SDK and the CLI offer what the wizard of [live views over sheet data](live-views-design.md) needs.
-The wizard in the desktop is not started.
 
 - **Steps.** SQL becomes steps and steps become SQL. SQL that does not fit is never changed, and the answer lists what does not fit.
 - **Preview** of the first 100 rows, **suggestions** for a join, and **warnings** about rows that a join repeats.
@@ -37,7 +57,7 @@ Stage 3 of [live views over sheet data](live-views-design.md) is implemented.
   dock and the command palette.
 
 **Limits.** An export has at most 10,000 values. A view with more than 100,000 rows cannot be shown. Sorting reads the
-view again. Open tabs are not remembered when the workbook closes. New view opens the SQL editor. The wizard is stage 4.
+view again. Open tabs are not remembered when the workbook closes.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. New service tests cover pages, sorting, the note,
 charts and exports. The random test of views now also keeps rows that it read earlier: without a note they must be what the
@@ -86,7 +106,7 @@ implemented, which completes the stage.
 
 Every command can be reached with the keyboard, and every state is said in words.
 
-**Limits.** The view grid and the wizard are stages 3 and 4. The desktop
+**Limits.** The desktop
 has no command that renames a column of an Excel table. Typing over its header cell changes only the
 cell. If an edit moves columns and also gives one a new name, the views that use the old name need new
 SQL: there is no fix that says "this column was renamed". Views that another program broke are saved

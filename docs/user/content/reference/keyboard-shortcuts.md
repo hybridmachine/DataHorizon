@@ -54,6 +54,24 @@ These keys work while a [saved view](@root/guide/relational/sql-queries-and-view
 | All commands of the view | Context menu of the grid | <kbd>Shift+F10</kbd> | <kbd>Shift+F10</kbd> |
 | Show the sheet or view of the focused tab | <kbd>Return</kbd> | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
 
+## The View Wizard
+
+These keys work in the [wizard for views](@root/guide/relational/sql-queries-and-views.html#making-a-view-with-the-wizard).
+
+| Action | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Next step / Previous step | <kbd>⌘Page Down</kbd> / <kbd>⌘Page Up</kbd> | <kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd> | <kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd> |
+| Choose a step from the list | <kbd>↑</kbd> / <kbd>↓</kbd>, then <kbd>Return</kbd> to go into it | <kbd>↑</kbd> / <kbd>↓</kbd>, then <kbd>Enter</kbd> to go into it | <kbd>↑</kbd> / <kbd>↓</kbd>, then <kbd>Enter</kbd> to go into it |
+| Use the selected data | <kbd>Return</kbd> | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
+| Show or hide the selected column | <kbd>Space</kbd> | <kbd>Space</kbd> | <kbd>Space</kbd> |
+| Move the selected column up / down | <kbd>⌥↑</kbd> / <kbd>⌥↓</kbd> | <kbd>Alt+Up</kbd> / <kbd>Alt+Down</kbd> | <kbd>Alt+Up</kbd> / <kbd>Alt+Down</kbd> |
+| Take back the last change of the view | <kbd>⌘Z</kbd> | <kbd>Ctrl+Z</kbd> | <kbd>Ctrl+Z</kbd> |
+| Read the rows again | <kbd>F5</kbd> | <kbd>F5</kbd> | <kbd>F5</kbd> |
+| Switch to Wizard / SQL | — | <kbd>Alt+W</kbd> / <kbd>Alt+Q</kbd> | <kbd>Alt+W</kbd> / <kbd>Alt+Q</kbd> |
+| Save view… | <kbd>⌘Return</kbd> | <kbd>Ctrl+Enter</kbd> | <kbd>Ctrl+Enter</kbd> |
+
+In a text field, <kbd>Ctrl+Z</kbd> (<kbd>⌘Z</kbd>) takes back what you typed in that field.
+
 ## Formatting
 
 | Action | macOS | Windows | Linux |
