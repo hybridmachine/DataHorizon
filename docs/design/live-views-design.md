@@ -69,7 +69,8 @@ with a letter. If a table or range name does not fit, the user chooses a SQL
 name when creating the source. Column names keep the header text and are quoted
 in SQL. Blank and duplicate headers follow the sheet-table rule (`Column3`,
 `Amount2`). The generated names `_row` and `_errors` count as taken, so a header
-named `_row` becomes `_row2`. The stored name and the name SQL shows always agree.
+named `_row` becomes `_row2`. So do `True` and `False`, because SQLite cannot name a column
+of a view like that and would read `"True"` as a text. The stored name and the name SQL shows always agree.
 
 `SELECT *` must work on every source, so a source stays within the limits for a
 managed query result:

@@ -371,6 +371,16 @@ class SourceTests(SourceCase):
         self.assertIsNone(self.settled("ByRegion"))
         self.assertEqual(self.outside("SELECT Region,Total FROM ByRegion"), [("East", 5), ("West", 7)])
 
+    def test_a_column_named_true_shows_its_values(self):
+        self.edit([["Code", "True", "false"], ["a", "yes!", "no!"]])
+        self.source(reference="Sheet1!A1:C2")
+        self.assertEqual(self.outside("SELECT True2,false2 FROM Sales"), [("yes!", "no!")])
+        self.assertEqual(self.outside("SELECT * FROM Sales"), [(2, "a", "yes!", "no!", 0)])
+        self.edit([["Code", "True", "False2"], ["a", "yes!", "new"]])
+        self.assertEqual(self.outside("SELECT True2,False2 FROM Sales"), [("yes!", "new")])
+        self.reopen()
+        self.assertEqual(self.outside("SELECT True2 FROM Sales"), [("yes!",)])
+
     def test_names_are_checked_and_made_unique(self):
         self.edit([["_row", "Total", "total", "", 'Say "hi"'], ["1", "2", "3", "4", "5"]])
         self.source(reference="Sheet1!A1:E2")

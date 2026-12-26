@@ -23,6 +23,7 @@ import uuid
 from . import calculation_index, cell_values
 from .calculation_session import OVERFLOW_CACHE_LIMIT
 from .engine import EngineError, require, valid_uuid
+from .view_sql import RESERVED
 
 FORMAT_VERSION = 18
 ACTIONS = ("source_save", "source_delete")
@@ -216,7 +217,7 @@ def _describe(book, source, *, exclude=None, strict=False, start=None):
     def identity(col, label):
         # The same edit, submitted again with an answer to its review, gives a new column the same ID.
         return str(uuid.uuid5(uuid.UUID(source["id"]), f"{revision}/{col}/{label}"))
-    used, labels, columns, notices, crowded = {ROW, ERRORS}, [], [], [], []
+    used, labels, columns, notices, crowded = {ROW, ERRORS, *RESERVED}, [], [], [], []
     for offset, col in enumerate(range(c1, c2 + 1)):
         text = names[offset] if names else _header(book, sheet, r1, col)
         label = text or f"Column{offset + 1}"

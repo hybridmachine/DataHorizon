@@ -200,6 +200,23 @@ class MeaningTests(unittest.TestCase):
             define("SELECT s.Code, p.Code FROM Sales s, People p")
         self.assertEqual(caught.exception.body["code"], "DUPLICATE_COLUMN")
 
+    def test_a_column_that_sqlite_would_name_differently_is_refused(self):
+        catalog = saved_views.by_name([entry("Flags", ["Code", "True", "FALSE"], "table"), PEOPLE])
+        for sql in ('SELECT "True" FROM Flags', 'SELECT Code AS "false" FROM Flags', "SELECT TRUE",
+                    'SELECT "True" AS a FROM (SELECT "True" FROM Flags)', 'SELECT x.Code FROM (SELECT Code, "True" FROM Flags) x WHERE x."True"=1',
+                    'SELECT * FROM (SELECT "True" FROM Flags)',
+                    'WITH x(Code, "True") AS (SELECT 1, 2) SELECT Code FROM x ORDER BY "True"'):
+            with self.subTest(sql=sql), self.assertRaises(EngineError) as caught:
+                define(sql, catalog)
+            self.assertIn("Give it another name with AS", str(caught.exception))
+        view = define('SELECT * FROM (SELECT * FROM Flags WHERE "True"=1) x', catalog)[0]
+        self.assertEqual([column["name"] for column in view["columns"]], ["_dh_row_id", "Code", "True2", "FALSE2"])
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute('CREATE TABLE Flags(_dh_row_id, Code, "True", "FALSE")')
+            db.execute("INSERT INTO Flags VALUES(7,'a',1,'x')")
+            db.execute(saved_views.create_sql(dict(view, name="V")))
+            self.assertEqual(db.execute("SELECT True2, FALSE2 FROM V").fetchall(), [(1, "x")])
+
     def test_a_star_never_loses_a_column_that_a_subquery_repeats(self):
         for sql in ("SELECT * FROM (SELECT s.Qty, o.Qty FROM Sales s JOIN Orders o ON o.Code=s.Code) x",
                     "WITH x AS (SELECT s.Qty, o.qty FROM Sales s JOIN Orders o USING (Code)) SELECT x.*, 1 AS one FROM x",
