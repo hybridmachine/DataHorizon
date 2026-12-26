@@ -38,8 +38,10 @@ def plan(book, kind, request):
         require(isinstance(asked, dict) and set(asked) == {"data"}, "INVALID_ARGUMENT", "join_suggestions needs data")
         steps = dict(data=view_steps.Checker(catalog).data(asked["data"]))
     require(len(steps["data"]) > 1, "INVALID_STEPS", "A join needs a second table in the data step", 409)
-    sources = dict.fromkeys(_name(entry["relation"]) for entry in steps["data"])
-    return dict(kind=kind, steps=steps, catalog=catalog, relationships=related), f"SELECT 1 FROM {', '.join(sources)}"
+    sources = dict.fromkeys(entry["relation"] for entry in steps["data"])
+    # With a column of each. SQLite does not say that a query reads a view when it uses no column of it.
+    columns = ",".join(_full(name, catalog[view_steps.fold(name)]["columns"][0]["name"]) for name in sources)
+    return dict(kind=kind, steps=steps, catalog=catalog, relationships=related), f"SELECT {columns} FROM {', '.join(map(_name, sources))}"
 
 
 def run(plan, ask):

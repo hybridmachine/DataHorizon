@@ -141,6 +141,12 @@ class CheckTests(WizardCase):
         self.assertEqual(self.check(steps)[0]["left"], dict(rows=6, without_key=2, unmatched=2, repeated=1, repeated_keys=1))
         self.assertEqual([kind for kind, _ in self.said(steps)], ["right_repeats"])
 
+    def test_a_saved_view_as_data(self):
+        self.sheets()
+        self.view("Lines", "SELECT CustomerId, Total FROM Sales")
+        self.assertEqual([kind for kind, _ in self.said(join("Lines", "Customers", ("CustomerId", "Id")))], ["right_repeats", "types"])
+        self.assertEqual([found["basis"] for found in self.answer(join_suggestions=dict(data=[dict(relation="Lines"), dict(relation="Sales")]))["suggestions"]], ["name", "name"])
+
     def test_several_joins_and_keys(self):
         self.sheets()
         steps = dict(data=[dict(relation="Sales"), dict(relation="Customers"), dict(relation="Sales", alias="again")], joins=[
