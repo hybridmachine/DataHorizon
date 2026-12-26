@@ -643,8 +643,9 @@ wizard is a way to write it.
 
 - Steps can be visited in any order and edited later.
 - Join suggestions come from existing relationships first, then from columns
-  with the same name and compatible values. A suggestion is never applied
-  without the user choosing it.
+  with the same name and compatible values. Keys with different names, such as
+  `CustomerId` and `Id`, come last and are called a guess. A suggestion is never
+  applied without the user choosing it.
 - The wizard warns when a join key repeats, because totals can be counted twice.
 - The SQL pane always shows the statement the wizard produces.
 
@@ -1303,8 +1304,15 @@ with `view_joins.py` for the joins:
 - *One copy.* The preview and the joins share one private copy of the workbook, as long as nothing changes. It is deleted
   one minute after its last use. So only the first request after an edit pays for the copy.
 - *Suggestions* come from relationships between structured tables, then from columns with the same name of which at least one
-  of the first 1,000 values is on the other side. The reason has the numbers. Columns with other names, such as
-  `CustomerId` and `Id`, are suggested only through a relationship.
+  of the first 1,000 values is on the other side. The reason has the numbers. Guesses come last.
+- *Guesses* are keys with different names, such as `Orders.CustomerId` and `Customers.Id`. Small whole numbers match almost anything, so the
+  names and the values must both speak for it. One column names the other table, with a word for a key (`CustomerId`, `customer_no`) or
+  without (`Customer`). The other one is the key of its own table: `Id`, `No`, `Key`, `Code` and the like, or `CustomerNo` in `Customers`.
+  The key has no value twice, and at least half of the first 1,000 values that are not empty are in it. The new table can be on either side.
+  The wizard writes "Guess" instead of "Suggestion", and the reason has the names and the numbers.
+- *Limits of a guess.* The table must be called like the column. Case, spaces and underscores do not count, and neither does the regular English
+  plural (`Customers`, `Categories`, `Boxes`). `PersonId` does not find `People`, and `BuyerId` does not find `Customers`. A plural without a word for
+  a key, such as `Customers` in a list of regions, is taken for a number of customers. When the time is up, there is no guess. A guess looks at no more than 12 pairs of columns.
 - *No suggestion for row numbers.* `Orders(Id, CustomerId)` and `Customers(Id, Name)` share only `Id`, and nearly every value of one is in the
   other. That join means nothing. So a column with a general name (`Id`, `No`, `Key`, `Row ID` and the like) is not suggested when it has
   unique whole numbers on both sides. A name such as `CustomerId` says what it counts, so it is. Two tables that really have the same IDs
@@ -1332,11 +1340,13 @@ Times in seconds, one run each, in a workbook without formulas on the computer o
 | Preview of plain rows | 0.13 | 1.1 |
 | Check a join with 1,000 rows | 0.16 | 1.6 |
 | Check a join of two sources of this size | 0.41 | 4.3 |
-| Suggestions with 1,000 other rows | 0.05 | 0.4 |
+| Suggestions with 1,000 other rows, one of them a guess | 0.21 | 1.9 |
 | Suggestions for two sources that share eight names | 0.36 | 4.3 |
+| Suggestions with a guess whose key has this many rows | 0.37 | 4.7 |
 | Cancel | 0.01 | 0.01 |
 
-The times for 100,000 rows varied by up to a factor of two between runs.
+The times for 100,000 rows varied by up to a factor of two between runs. The two rows with a guess are the middle of three runs. Without the
+guess the same requests took 0.17 and 1.4 seconds, and 0.18 and 1.8 seconds, because a guess reads both tables once more.
 
 **Stage 4 as built, the desktop part.** The dialog is `viewwizard.cpp`, its steps are in `wizardsteps.cpp`:
 

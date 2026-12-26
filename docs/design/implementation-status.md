@@ -12,7 +12,7 @@ Stage 4 of [live views over sheet data](live-views-design.md) is implemented. Al
   always shown. The same query can be edited as SQL. New view, Query this range, Edit view and the SQL editor open it.
 - **SQL that a person wrote** stays as it is until a step changes, and the user hears before what that loses. SQL that the steps cannot show is never changed. A
   new view can build on its result.
-- **Joins** are suggested with a reason, and never made without the user. A join that repeats rows says so with the numbers, also beside the totals.
+- **Joins** are suggested with a reason, and never made without the user. Keys with different names, such as `CustomerId` and `Id`, are offered as a guess. A join that repeats rows says so with the numbers, also beside the totals.
 - **Being checked.** While arrays are calculated, the tab of a view says calmly that its rows are being checked, not that they are out of date.
 - **Saved queries** can change on their way to a view.
 - **Edits of others.** The wizard notices within about two seconds that someone changed the workbook, and reads the rows again without disturbing the user. It says
@@ -42,6 +42,9 @@ The service, REST, the SDK and the CLI offer what the wizard of [live views over
 
 - **Steps.** SQL becomes steps and steps become SQL. SQL that does not fit is never changed, and the answer lists what does not fit.
 - **Preview** of the first 100 rows, **suggestions** for a join, and **warnings** about rows that a join repeats.
+- **Guesses** (added December 26, 2026). Keys with different names, such as `Orders.CustomerId` and `Customers.Id`, are suggested last and called a guess. The names
+  and the values must both speak for it. The table must be called like the column, and only regular English plurals are known. On December 26 the check and the suggestions
+  of a join were also corrected for saved views. They were refused before.
 - **Checking.** While arrays are calculated after an edit, the state of the rows of a view is `checking`, not out of date.
 
 **Verification**, on Windows 11 with Python 3.14.10. A random test writes SQL in the way people do, reads the steps, writes
