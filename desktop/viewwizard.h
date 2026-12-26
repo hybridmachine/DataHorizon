@@ -94,13 +94,10 @@ private:
     void send();
     void answered(const QJsonObject &result,const QString &error);
     void adopt();
-    void explain();
-    void failed(const QJsonObject &result,const QString &error);
     void stale();
     void look();
     void check();
     void suggest();
-    void showRows(const QJsonObject &status);
     void goTo(int step,bool focus=true);
     void setMode(bool sql);
     void mark();
