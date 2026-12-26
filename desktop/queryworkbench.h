@@ -34,10 +34,8 @@ public:
     QJsonObject recoveryDraft()const;
     bool hasUnsavedDefinition()const;
     void discardDefinition();
-    /// Starts the SQL of a new view in an empty editor.
-    void startView();
-    /// Opens a starter query for a source, unless the editor holds unsaved SQL.
-    bool startWithSource(const QString &name);
+    /// Shows a view that the wizard saved from the SQL in the editor, as soon as the list has it.
+    void showSaved(const QString &view);
     void exportTo(const QString &path,const QString &format);
     /// Managed SQL change (sql_execute) currently awaiting admission or a receipt.
     bool hasPendingChange()const{return m_previewPending || m_awaitingChange || !m_changeOperation.isEmpty();}
@@ -48,6 +46,8 @@ public:
 signals:
     /// The user wants to give a source another range. The main window has the sheet and its selection.
     void sourceRangeRequested(QString source);
+    /// The user wants to go on with the SQL in the wizard. @p draft has `sql`, and the `view` or saved `query` that it came from with its `name`.
+    void wizardRequested(QJsonObject draft);
     /// The user wants to see the rows of a view in its tab.
     void viewOpenRequested(QString view);
     void issue(QString message);
@@ -73,6 +73,7 @@ private:
     void updateDetails();
     void refreshView();
     void saveView(bool copy);
+    void openInWizard();
     /// Whether saving the view again can repair it: it has a problem of its own, not one of something it reads.
     bool canRepair(const QJsonObject &view)const;
     void repairView(const QString &id);
@@ -109,10 +110,9 @@ private:
     QLabel *m_status,*m_source;QList<int> m_previousPages;
     QJsonObject m_saved,m_saveDraft;
     QJsonObject m_view;  ///< The view in the editor: id, name and stored SQL. A saved query and a view are never open together.
-    QJsonObject m_viewRequest;QString m_viewOperation,m_showId;bool m_awaitingView=false;
-    QLabel *m_details;QPushButton *m_repair,*m_objectActions,*m_openView,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView;
+    QJsonObject m_viewRequest;QString m_viewOperation,m_showId,m_loadId;bool m_awaitingView=false;
+    QLabel *m_details;QPushButton *m_repair,*m_objectActions,*m_openView,*m_saveView,*m_saveAsView,*m_renameView,*m_deleteView,*m_wizard;
     QString m_savedDigest,m_definitionOperation;
-    QString m_starter;  ///< The SQL that startWithSource() wrote. Until it is edited, it is not a draft worth keeping.
     bool m_awaitingDefinition=false;
     QLabel *m_savedName;
     QPushButton *m_save,*m_saveAs,*m_delete,*m_export;

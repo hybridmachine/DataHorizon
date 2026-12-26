@@ -30,8 +30,11 @@ class ViewRows : public QAbstractTableModel {
     Q_OBJECT
 public:
     explicit ViewRows(RestClient *client,QObject *parent=nullptr);
-    /// Shows the result of the read @p path (`.../queries/jobs/{job}`), or nothing with an empty path. @p sort is the order it was read in.
-    void setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort={});
+    /// Shows the result of the read @p path (`.../queries/jobs/{job}`), or nothing with an empty path. @p sort is the order it was
+    /// read in. The result of a query belongs to one @p state of the workbook, that of a view does not.
+    void setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort={},const QString &state={});
+    /// Shows the rows in grey, because they belong to something else than what the user looks at.
+    void setFaded(bool faded);
     /// Loads the rows from @p first to @p last, and forgets blocks far from them when there are too many.
     void show(int first,int last);
     bool loaded(int row) const{return m_blocks.contains(row/m_block);}
@@ -49,9 +52,10 @@ private:
     void load(int block);
     static constexpr int MaxBlocks=48;
     RestClient *m_client;
-    QString m_path;
+    QString m_path,m_state;
     QJsonArray m_columns,m_sort;
     int m_rows=0,m_block=1;
+    bool m_faded=false;
     QHash<int,QJsonArray> m_blocks;
     QList<int> m_recent;   ///< Blocks by last use, the latest at the end.
     QSet<int> m_loading;

@@ -813,7 +813,7 @@ void WorkbookNavigator::showContextMenu(const QPoint &pos)
             emitActivation(kind, id);
         });
         if (kind == QLatin1String("view")) {
-            QAction *editAction = menu.addAction(tr("Edit SQL…"));
+            QAction *editAction = menu.addAction(tr("Edit view…"));
             connect(editAction, &QAction::triggered, this, [this, id]() { emit viewEditRequested(id); });
         }
         menu.addSeparator();

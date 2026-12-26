@@ -51,6 +51,8 @@ class QVBoxLayout;
 class QHBoxLayout;
 class QKeyEvent;
 class ViewTab;
+class ViewWizard;
+struct ViewDraft;
 
 /**
  * @brief Destination outside the formula bar for cell/range references picked in the grid.
@@ -284,7 +286,6 @@ private:
     bool m_skipQueryCleanup=false;
     bool discardQueryDraft();
     QString m_relationalAfterWrite;
-    QString m_sourceAfterWrite;
     QJsonObject m_tablePromotionDraft;
     void createTableFromSelection();
     void querySelection();
@@ -378,6 +379,8 @@ private:
     bool viewTabKey(QObject *object, const QKeyEvent *event);
     /// Opens the tab of a view, or reads it again when it is open and out of date.
     void openView(const QString &id);
+    /// Opens the wizard for a new view, or for the view or the SQL in @p draft. With @p fromEditor, the SQL editor shows what is saved.
+    void openWizard(const ViewDraft &draft, bool fromEditor = false);
     /// Every command that makes a new view.
     void newView();
     void chartFromView(ViewTab *tab);
@@ -642,6 +645,8 @@ private:
     QJsonObject m_sqlCatalog;  // The last reply of POST /tables.
     QStringList m_attentionSeen;
     QString m_viewToOpen, m_rangeOperation;
+    QPointer<ViewWizard> m_wizard;
+    std::function<void()> m_wizardToOpen;  // When the window has read the workbook again.
     InlineBanner *m_viewBanner = nullptr, *m_attentionBanner = nullptr;
     // A sheet name to select when the next workbook info arrives (an import's
     // first sheet); cleared once used.

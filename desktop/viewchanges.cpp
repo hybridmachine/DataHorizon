@@ -172,7 +172,7 @@ void MainWindow::updateViewAttention() {
 }
 
 void MainWindow::editView(const QString &id) {
-    if(!id.isEmpty() && showSqlEditor())m_relational->queries()->loadView(id);
+    if(!id.isEmpty()){ViewDraft draft;draft.view=id;openWizard(draft);}
 }
 
 void MainWindow::showAttention(const QStringList &wanted) {

@@ -83,7 +83,7 @@ void QueryWorkbench::objectActions(QMenu &menu,const QString &id) {
     QString kind;const auto entry=object(id,&kind);if(entry.isEmpty())return;
     const auto name=entry["name"].toString();const bool allowed=writable(),source=kind=="sources",view=kind=="views";
     const auto add=[&](const QString &text,const char *key,bool enabled,auto run){auto *action=menu.addAction(text);action->setObjectName(key);action->setEnabled(enabled);connect(action,&QAction::triggered,this,run);};
-    if(view){add(tr("Open view %1").arg(name),"openViewAction",!m_locked,[this,id]{emit viewOpenRequested(id);});add(tr("Edit SQL of %1").arg(name),"editViewSqlAction",!m_locked,[this,id]{loadView(id);});}
+    if(view){add(tr("Open view %1").arg(name),"openViewAction",!m_locked,[this,id]{emit viewOpenRequested(id);});add(tr("Edit SQL of %1 here").arg(name),"editViewSqlAction",!m_locked,[this,id]{loadView(id);});}
     if(canRepair(entry))add(tr("Check and save view…"),"repairViewAction",allowed,[this,id]{repairView(id);});
     auto sql=quotedName(name);if(auto *item=m_schema->currentItem();item && item->parent() && !item->data(0,Qt::UserRole).toString().isEmpty())sql=item->data(0,Qt::UserRole).toString();
     add(tr("Insert %1 in the SQL").arg(sql.size()>40?sql.left(39)+QChar(0x2026):sql).replace('&',"&&"),"insertNameAction",true,[this,sql]{m_sql->insertPlainText(sql);m_sql->setFocus();});
@@ -164,16 +164,22 @@ void QueryWorkbench::saveView(bool copy) {
     if(!copy){draft.view=m_view.value("id").toString();draft.name=m_view.value("name").toString();}
     else {
         if(!m_saved.isEmpty() && draft.sql==m_saved.value("sql").toString()){draft.query=m_saved.value("id").toString();draft.queryName=m_saved.value("name").toString();}
-        QStringList taken;for(const char *list:{"tables","sources","views","indexes"})for(const auto &value:m_catalog.value(QLatin1String(list)).toArray())taken.append(value.toObject()["name"].toString().toLower());
-        static const QRegularExpression other("[^A-Za-z0-9_]");auto name=draft.queryName;name.remove(other);
-        if(name.isEmpty() || !name.at(0).isLetter())name="View"+name;
-        draft.name=name.left(60);for(int i=1;taken.contains(draft.name.toLower()) || draft.name=="View";++i)draft.name=name.left(60)+QString::number(i);
+        draft.name=ViewText::freeName(draft.queryName,m_catalog);
     }
     QStringList notes;if(canRepair(object(draft.view)))notes.append(tr("This view needs attention. Check that the names in its SQL mean the right columns. Then save it to use it again."));
-    if(const auto note=historyNote(tr("Saving a view clears Undo history."));!note.isEmpty())notes.append(note);
-    if(m_info.value("format_version").toInt(18)<18)notes.append(tr("The first view changes the format of the workbook. Earlier versions of DataHorizon cannot open it afterwards."));
+    if(const auto note=ViewText::saveNote(m_info);!note.isEmpty())notes.append(note);
     draft.note=notes.join(' ');saveViewDraft(draft);
 }
+
+void QueryWorkbench::openInWizard() {
+    if(m_parameters->rowCount()){const auto text=tr("A view cannot have parameters. Remove them to go on in the wizard.");m_status->setText(text);emit issue(text);return;}
+    QJsonObject draft{{"sql",m_sql->toPlainText()}};
+    // Text that nobody changed goes as it is stored. The editor can change line ends.
+    if(!m_view.isEmpty()){draft["view"]=m_view.value("id");draft["name"]=m_view.value("name");if(!hasUnsavedDefinition())draft["sql"]=m_view.value("sql");}
+    else if(!m_saved.isEmpty() && !hasUnsavedDefinition()){draft["query"]=m_saved.value("id");draft["query_name"]=m_saved.value("name");draft["sql"]=m_saved.value("sql");}
+    emit wizardRequested(draft);
+}
+void QueryWorkbench::showSaved(const QString &view){discardDefinition();m_loadId=view;}
 
 void QueryWorkbench::saveViewDraft(ViewDraft draft) {
     const auto info=m_info;const auto revision=m_editorRevision;

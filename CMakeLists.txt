@@ -61,6 +61,7 @@ target_sources(datahorizon_desktop PRIVATE desktop/chartpanel.cpp desktop/chartp
 target_sources(datahorizon_desktop PRIVATE desktop/chartsourcefield.cpp desktop/chartsourcefield.h)
 target_sources(datahorizon_desktop PRIVATE desktop/queryworkbench.cpp desktop/queryworkbench.h)
 target_sources(datahorizon_desktop PRIVATE desktop/querydefinitions.cpp desktop/queryviews.cpp desktop/relationalexport.h)
+target_sources(datahorizon_desktop PRIVATE desktop/viewwizard.cpp desktop/viewwizard.h desktop/wizardsteps.cpp desktop/wizardsteps.h)
 target_sources(datahorizon_desktop PRIVATE desktop/pythonworkspace.cpp desktop/pythonworkspace.h
     desktop/codeeditor.h desktop/pythonhighlighter.h desktop/macrodeclarationpanel.h desktop/namemanager.h
     desktop/codeapprovaldialog.h)
@@ -296,6 +297,12 @@ if(BUILD_TESTING)
         DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
         DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
     add_large_qt_suite(views_desktop views-desktop views-desktop 900 3)
+    add_executable(view_wizard_tests tests/test_view_wizard.cpp)
+    target_link_libraries(view_wizard_tests PRIVATE datahorizon_desktop Qt6::Test)
+    target_compile_definitions(view_wizard_tests PRIVATE
+        DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
+        DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
+    add_large_qt_suite(view_wizard view-wizard view-wizard 600 2)
     if(WIN32)
         # Qt's offscreen plugin has no Windows font database. Without a
         # font directory it measures labels using the placeholder glyphs.

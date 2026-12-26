@@ -55,10 +55,15 @@ QString valueText(const QJsonValue &value) {
 
 ViewRows::ViewRows(RestClient *client,QObject *parent):QAbstractTableModel(parent),m_client(client) {}
 
-void ViewRows::setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort) {
+void ViewRows::setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort,const QString &state) {
     beginResetModel();
-    m_path=path;m_sort=sort;m_columns=columns;m_rows=path.isEmpty()?0:rows;m_block=qBound(1,4096/qMax(1,int(columns.size())),128);
+    m_path=path;m_state=state;m_sort=sort;m_columns=columns;m_rows=path.isEmpty()?0:rows;m_block=qBound(1,4096/qMax(1,int(columns.size())),128);
     m_blocks.clear();m_recent.clear();m_loading.clear();endResetModel();
+}
+
+void ViewRows::setFaded(bool faded) {
+    if(faded==m_faded)return;
+    m_faded=faded;if(m_rows && !m_columns.isEmpty())emit dataChanged(index(0,0),index(m_rows-1,int(m_columns.size())-1),{Qt::ForegroundRole});
 }
 
 void ViewRows::show(int first,int last) {
@@ -73,7 +78,8 @@ void ViewRows::load(int block) {
     if(m_loading.contains(block))return;
     m_loading.insert(block);const auto path=m_path;
     QJsonArray columns;for(const auto &column:std::as_const(m_columns))columns.append(column.toObject()["id"]);
-    m_client->readFor(this,path+"/page",{{"offset",block*m_block},{"limit",m_block},{"columns",columns},{"preview",true}},[this,path]{return path==m_path;},[this,path,block](QJsonObject result,QString error){
+    QJsonObject request{{"offset",block*m_block},{"limit",m_block},{"columns",columns},{"preview",true}};if(!m_state.isEmpty())request["expected_state"]=m_state;
+    m_client->readFor(this,path+"/page",request,[this,path]{return path==m_path;},[this,path,block](QJsonObject result,QString error){
         if(path!=m_path)return;  // The rows of an earlier read
         m_loading.remove(block);
         const auto rows=result["rows"].toArray();
@@ -96,6 +102,7 @@ QVariant ViewRows::data(const QModelIndex &index,int role) const {
     case Qt::DisplayRole:return cut?valueText(value)+QChar(0x2026):valueText(value).replace('\n',' ');
     case Qt::ToolTipRole:return cut?QVariant(tr("Only the start is shown. Copy gives the complete text.")):QVariant();
     case Qt::TextAlignmentRole:return QVariant::fromValue(Qt::Alignment((value.isDouble() || value.isObject()?Qt::AlignRight:Qt::AlignLeft)|Qt::AlignVCenter));
+    case Qt::ForegroundRole:return m_faded?QVariant(QColor(0x80,0x80,0x80)):QVariant();
     case Qt::AccessibleTextRole:return value.isNull()?tr("Empty"):valueText(value);
     case Qt::AccessibleDescriptionRole:return tr("%1, row %2").arg(column(index.column())).arg(index.row()+1);
     default:return {};
@@ -194,7 +201,7 @@ void ViewTab::buildActions() {
     m_copy=add(tr("Copy"),"copyViewAction","copy",tr("Copy the selected values"),[this]{copy();},QKeySequence::Copy);
     m_chart=add(tr("Create chart…"),"chartViewAction","chart_col",tr("Put a chart of this view on a sheet"),[this]{emit chartRequested();});
     m_export=add(tr("Export…"),"exportViewAction","export_file",tr("Save all rows as CSV, XLSX or ODS"),[this]{chooseExport();});
-    m_edit=add(tr("Edit SQL…"),"editViewAction","sql",tr("Open the SQL of this view"),[this]{emit editRequested();});
+    m_edit=add(tr("Edit view…"),"editViewAction","sql",tr("Change this view in steps or as SQL"),[this]{emit editRequested();});
     m_repair=add(tr("Repair…"),"repairViewTabAction","issues",tr("Go to what has to be repaired"),[this]{emit repairRequested();});
     m_close=add(tr("Close view"),"closeViewTabAction","clear",tr("Close this tab. The view stays in the workbook."),[this]{emit closeRequested();});
     auto *menu=new QMenu(tr("Sort"),this);menu->setObjectName("viewSortMenu");menu->addActions({m_ascending,m_descending,m_unsorted});

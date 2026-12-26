@@ -62,26 +62,41 @@ QString editPhrase(const QJsonObject &operation) {
     if(const auto found=phrases.constFind(action);found!=phrases.cend())return QObject::tr(found.value());
     return QObject::tr("This edit");
 }
+QString saveNote(const QJsonObject &info) {
+    QStringList notes;if(info["undo"].isString() || info["redo"].isString())notes.append(QObject::tr("Saving a view clears Undo history."));
+    if(info["format_version"].toInt(18)<18)notes.append(QObject::tr("The first view changes the format of the workbook. Earlier versions of DataHorizon cannot open it afterwards."));
+    return notes.join(' ');
 }
-
-namespace {
-QLabel *plainLabel(const QString &name,const QString &text={}) {
+QString freeName(QString base,const QJsonObject &catalog) {
+    QStringList taken;for(const char *list:{"tables","sources","views","indexes"})for(const auto &value:catalog[QLatin1String(list)].toArray())taken.append(value.toObject()["name"].toString().toLower());
+    static const QRegularExpression other("[^A-Za-z0-9_]");base.remove(other);
+    if(base.isEmpty() || !base.at(0).isLetter())base="View"+base;
+    auto name=base.left(60);for(int i=1;taken.contains(name.toLower()) || name=="View";++i)name=base.left(60)+QString::number(i);
+    return name;
+}
+QLabel *plainLabel(const QString &name,const QString &text) {
     auto *label=new QLabel(text);label->setObjectName(name);label->setTextFormat(Qt::PlainText);label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);return label;
 }
-/// Shows long names so that they wrap. Screen readers get the text as it is.
 void setText(QLabel *label,const QString &text) {
-    label->setText(ViewText::breakable(text));label->setAccessibleName(text);
+    const bool changed=label->accessibleName()!=text;label->setText(breakable(text));label->setAccessibleName(text);
+    if(changed && QAccessible::isActive()){QAccessibleEvent event(label,QAccessible::NameChanged);QAccessible::updateAccessibility(&event);}
 }
-bool isDark(const QWidget *widget){return widget->palette().color(QPalette::Window).lightness()<128;}
-/// The status is always a word. The colour only helps to find it.
-void setTone(QLabel *label,const QString &status) {
-    const bool dark=isDark(label),done=status=="fixed" || status=="deleted";
-    auto palette=label->palette();
-    const auto tone=done?QColor(dark?"#5EEAD4":"#0F766E"):QColor(dark?"#FCD34D":"#92400E");
+QColor tone(const QWidget *widget,bool done) {
+    const bool dark=widget->palette().color(QPalette::Window).lightness()<128;
+    return done?QColor(dark?"#5EEAD4":"#0F766E"):QColor(dark?"#FCD34D":"#92400E");
+}
+void setColor(QLabel *label,const QColor &color) {
     // On a list background Qt draws labels in the Text colour.
-    palette.setColor(QPalette::WindowText,tone);palette.setColor(QPalette::Text,tone);label->setPalette(palette);
+    auto palette=label->palette();palette.setColor(QPalette::WindowText,color);palette.setColor(QPalette::Text,color);label->setPalette(palette);
 }
+}
+
+namespace {
+using ViewText::plainLabel;
+using ViewText::setText;
+/// The status is always a word. The colour only helps to find it.
+void setTone(QLabel *label,const QString &status) {ViewText::setColor(label,ViewText::tone(label,status=="fixed" || status=="deleted"));}
 QStringList texts(const QJsonArray &values) {
     QStringList result;for(const auto &value:values)result.append(value.isObject()?value.toObject()["name"].toString():value.toString());return result;
 }
@@ -286,7 +301,7 @@ ViewReviewDialog::Row &ViewReviewDialog::row(const QString &id) {
     for(auto *button:{row.edit,row.follow,row.remove,row.undo}){button->setAutoDefault(true);line->addWidget(button);}
     line->addStretch(1);
     auto *rule=new QFrame;rule->setFrameShape(QFrame::HLine);rule->setFrameShadow(QFrame::Plain);
-    auto shade=rule->palette();const QColor quiet(isDark(this)?"#4B5563":"#D1D5DB");shade.setColor(QPalette::WindowText,quiet);shade.setColor(QPalette::Text,quiet);rule->setPalette(shade);row.line=rule;
+    auto shade=rule->palette();const QColor quiet(palette().color(QPalette::Window).lightness()<128?"#4B5563":"#D1D5DB");shade.setColor(QPalette::WindowText,quiet);shade.setColor(QPalette::Text,quiet);rule->setPalette(shade);row.line=rule;
     connect(row.edit,&QPushButton::clicked,this,[this,id]{edit(id);});
     connect(row.undo,&QPushButton::clicked,this,[this,id]{choose(id,{});});
     connect(row.follow,&QPushButton::clicked,this,[this,id]{choose(id,{{"view",id},{"action","follow_renames"}});});
@@ -401,7 +416,6 @@ void ViewReviewDialog::updateState() {
     m_retry->setVisible(!m_error.isEmpty());
     if(m_save->isEnabled()!=complete)m_save->setEnabled(complete);
     m_save->setDefault(complete);
-    if(QAccessible::isActive()){QAccessibleEvent changed(m_status,QAccessible::NameChanged);QAccessible::updateAccessibility(&changed);}
 }
 
 // Keeps the keyboard where the next decision is: the next open view, or Save.
@@ -522,6 +536,8 @@ QJsonObject SaveViewDialog::definition() const {
 QJsonObject SaveViewDialog::operation() const {
     auto result=definition();result["action"]="view_save";return result;
 }
+
+void SaveViewDialog::rebind(const QString &base,const QString &state){m_base=base;m_state=state;check();}
 
 void SaveViewDialog::check() {
     const auto serial=++m_serial;m_save->setEnabled(false);m_show->hide();m_use->hide();
