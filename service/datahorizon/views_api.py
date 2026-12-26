@@ -188,6 +188,8 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
         "sql": {**text, "nullable": True, "description": "The SQL that these steps write. SQL in the request is never changed: use this only after the user changed a step"},
         "loses": {"type": "array", "items": {"type": "string", "enum": ["comments", "star", "layout"]}, "description":
                   "What the SQL in the request has that writing it from steps would lose: comments, a * that becomes a list of columns, or only spaces and spelling"},
+        "totals": many(count, description="The columns, counted from 0, that hold a total, also inside a calculation. Empty for SQL that does not fit"),
+        "counts_rows": {**flag, "description": "Whether a total changes when a join repeats rows. The smallest and the largest value, and totals of different values, do not"},
         "problems": many(record({"message": text, **place}), description="What the wizard cannot show, in the order of the SQL"),
         "columns": texts, "reads": reads, "warnings": {**warnings, "description": "As in ViewPreview. Also names columns that are neither grouped nor summarized"}})
     run, job = schemas["QueryRunRequest"], schemas["QueryJob"]["properties"]["result"]["properties"]

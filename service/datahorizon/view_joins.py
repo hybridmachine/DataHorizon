@@ -134,10 +134,11 @@ def _check(steps, index, ask):
     def warn(kind, message):
         warnings.append(dict(kind=kind, message=message))
     rows = f"of {before}" if before else "of the data before it"
+    totals = ", so totals can count {} more than once" if view_steps.counts_rows(steps) is not False else ""
     if left["repeated"]:
         warn("right_repeats", f"{_count(left['repeated_keys'], 'value')} of {_columns(theirs)} {'appears' if left['repeated_keys'] == 1 else 'appear'} "
              f"more than once in {new['relation']}. {_count(left['repeated'], 'row')} {rows} {'matches' if left['repeated'] == 1 else 'match'} more "
-             f"than one row there, so totals can count {'it' if left['repeated'] == 1 else 'them'} more than once")
+             f"than one row there{totals.format('it' if left['repeated'] == 1 else 'them')}")
     if right["repeated"] and new["alias"] in view_steps.totalled(steps):
         warn("left_repeats", f"{_count(right['repeated'], 'row')} of {new['relation']} {'matches' if right['repeated'] == 1 else 'match'} more than one row "
              f"{rows}, so a total over {new['relation']} counts {'it' if right['repeated'] == 1 else 'them'} more than once")

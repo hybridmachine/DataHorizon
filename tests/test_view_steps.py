@@ -552,6 +552,18 @@ class StepsTests(unittest.TestCase):
                 self.assertEqual([text.partition(" neither")[0] for text in found], [names] if names else [])
 
 
+    def test_totals_that_count_repeated_rows(self):
+        for select, columns, counts in (
+                ("Region, sum(Total) AS t", [1], True), ("round(sum(Total), 2) AS t, Region", [0], True), ("count(*) AS n", [0], True), ("avg(Qty)/2 AS n", [0], True),
+                ("min(Total) AS a, max(Total)+1 AS b", [0, 1], False), ("count(DISTINCT Code) AS n, round(sum(DISTINCT Qty)) AS m", [0, 1], False),
+                ("group_concat(Code) AS n", [0], True), ("max(Qty, 1) AS n", [], None), ("max(Qty) - total(Qty) AS n", [0], True)):
+            with self.subTest(select=select):
+                steps = convert(f"SELECT {select} FROM Sales GROUP BY Region")["steps"]
+                self.assertEqual(([index for index, entry in enumerate(steps["columns"]) if view_steps._totals(entry["value"])[0]], view_steps.counts_rows(steps)), (columns, counts))
+        self.assertTrue(view_steps.counts_rows(convert("SELECT Region FROM Sales GROUP BY Region HAVING count(*) > 1")["steps"]))
+        self.assertEqual(view_steps.totalled(convert("SELECT sum(s.Qty) AS a, max(p.Goal) AS b, round(count(DISTINCT p.Name)) AS c FROM Sales s JOIN People p USING (Code)")["steps"]), {"s"})
+
+
 class WorkbookTests(ViewCase):
     def ask(self, **request):
         return view_steps.convert(self.book, dict(expected_state=self.book.state(), **request))
@@ -562,6 +574,7 @@ class WorkbookTests(ViewCase):
                          filters=dict(value=column("Region", "s"), test="contains", to=dict(text="50%")), summarize=dict(group=[column("Region", "s")]),
                          sort=[dict(column="Total", direction="desc")], limit=5)
         found = self.ask(steps=steps)
+        self.assertEqual((found["totals"], found["counts_rows"]), ([1], True))
         self.assertEqual((found["fits"], found["columns"], found["loses"], [item["name"] for item in found["reads"]]), (True, ["Region", "Total"], [], ["Sales"]))
         self.view("ByRegion", found["sql"])
         self.reopen()

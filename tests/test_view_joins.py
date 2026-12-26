@@ -112,6 +112,9 @@ class CheckTests(WizardCase):
         for total, more in ((dict(total="sum", value=dict(of="Sales", column="Total")), []), (dict(total="count"), []), (dict(expression="sum(Customers.Total)/2"), [
                 ("left_repeats", "1 row of Customers matches more than one row of Sales, so a total over Customers counts it more than once")])):
             self.assertEqual(self.said(dict(steps, columns=[dict(value=total)])), [repeats, *more, types])
+        # The smallest value, and a total of different values, stay as they are when a row comes twice.
+        for total in (dict(total="max", value=dict(of="Customers", column="Total")), dict(total="count", value=dict(of="Customers", column="Name"), distinct=True), dict(expression="min(Customers.Total)+1")):
+            self.assertEqual(self.said(dict(steps, columns=[dict(value=total)])), [(repeats[0], repeats[1].partition(", so totals")[0]), types])
         # It is about the present data.
         self.edit([["4"]], 4, 11)
         self.edit([["3"]], 7, 1)
@@ -205,6 +208,26 @@ class SuggestionTests(WizardCase):
         self.assertEqual((shared["basis"], shared["matched"], shared["sampled"], shared["reason"]), ("name", 1, 3, "Shops and Regions both have Name. 1 of the first 3 values in Shops are in Regions"))
         steps = dict(data=[dict(relation="Shops"), dict(relation="Regions")], joins=[dict(keys=linked["keys"])])
         self.assertEqual(self.check(view_steps.normalize(steps, self.catalog()))[0]["warnings"], [])
+
+    def test_the_numbers_that_two_tables_give_their_own_rows_connect_nothing(self):
+        def table(name, columns, *rows):
+            mutate(self.book, action="table_create", name=name, columns=[{"name": column, "type": kind} for column, kind in columns.items()])
+            mutate(self.book, action="table_insert", table=name, rows=[dict(zip(columns, row)) for row in rows])
+        table("Orders", dict(Id="integer", CustomerId="integer"), *((number, 1 + number % 3) for number in range(1, 31)))
+        table("Customers", dict(Id="integer", Name="text"), *((number, f"n{number}") for number in range(1, 31)))
+        self.assertEqual((self.suggest("Orders", "Customers"), self.suggest("Customers", "Orders")), ([], []))
+        self.assertEqual(self.check(view_steps.normalize(join("Orders", "Customers", "Id"), self.catalog()))[0]["left"]["unmatched"], 0)  # Still possible by hand
+        with mock.patch.object(view_joins, "SUGGEST_SECONDS", -1):
+            self.assertEqual(self.suggest("Orders", "Customers"), [])
+        # Repeated numbers, text, and a name that says what it counts still connect.
+        table("Lines", dict(Id="integer", CustomerId="integer"), (1, 1), (1, 2), (2, 3))
+        table("Codes", dict(Id="text"), ("a",), ("b",))
+        table("Labels", dict(Id="text"), ("a",), ("c",))
+        table("Details", dict(CustomerId="integer"), (1,), (2,))
+        self.edit([["ID"], ["1"], ["2"], ["2.5"]])
+        self.source("Halves", "Sheet1!A1:A4")
+        for pair in (("Lines", "Customers"), ("Codes", "Labels"), ("Lines", "Details"), ("Halves", "Customers")):
+            self.assertEqual(len(self.suggest(*pair)), 1, pair)
 
     def catalog(self):
         return saved_views.by_name(saved_views._snapshot(self.book, self.book.state())["catalog"])

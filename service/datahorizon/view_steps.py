@@ -313,9 +313,9 @@ class Checker:
             return dict(total=kind, value=inner if inner is None else self.value(inner, path + "/value", HERE),
                         **({"distinct": True} if self.flag(value.get("distinct", False), path + "/distinct") else {}))
         if isinstance(value, dict) and set(value) == {"text"} and isinstance(value["text"], str) and "\0" not in value["text"]:
-            return dict(value)
-        if isinstance(value, dict) and set(value) == {"number"} and isinstance(value["number"], str) and _NUMBER.fullmatch(value["number"]):
             return dict(text=self.unicode(value["text"], path + "/text"))
+        if isinstance(value, dict) and set(value) == {"number"} and isinstance(value["number"], str) and _NUMBER.fullmatch(value["number"]):
+            return dict(value)
         if isinstance(value, dict) and set(value) == {"of", "column"} and all(isinstance(part, str) for part in value.values()):
             of, column = self.column(value["of"], value["column"], path)
             return dict(of=of, column=column)
@@ -755,7 +755,8 @@ def convert(book, request):
     except RecursionError:
         raise view_sql.invalid(f"The SQL or a condition is nested more than {view_sql.MAX_DEPTH} levels deep") from None
     warnings = [*warnings, *(_unclear(found["steps"]) if found["fits"] else ())]
-    return dict(state=request["expected_state"], **found, columns=[column["name"] for column in view["columns"]],
+    totals = [index for index, column in enumerate(found["steps"]["columns"]) if _totals(column["value"])[0]] if found["fits"] else []
+    return dict(state=request["expected_state"], **found, totals=totals, counts_rows=bool(found["fits"] and counts_rows(found["steps"])), columns=[column["name"] for column in view["columns"]],
                 reads=saved_views._reads(view, snapshot["catalog"]), warnings=warnings)
 
 
@@ -832,27 +833,36 @@ def _values(part):
         yield part
 
 
+def _counts(name, distinct):
+    """Whether a total changes when a join repeats its rows. The smallest value and the number of different values do not."""
+    return not distinct and name not in ("min", "max")
+
+
 def _totals(value):
-    """Return the names of the totals in a value, the columns inside them, and the columns outside them."""
-    names, inside, outside = [], [], []
+    """Return the names of the totals in a value, whether one of them counts repeated rows, the columns inside those that do, and
+    the columns outside every total."""
+    names, counts, inside, outside = [], False, [], []
     if "column" in value:
         outside.append(value)
     elif "total" in value:
         names.append(value["total"])
-        inside += [] if value["value"] is None else _totals(value["value"])[2]
+        counts = _counts(value["total"], value.get("distinct"))
+        inside += _totals(value["value"])[3] if counts and value["value"] is not None else []
     elif "expression" in value:
         parser, node = _parsed(value["expression"])
 
         def visit(node, found):
+            nonlocal counts
             if _total(node) is node:
                 names.append(node.name)
-                found = inside
+                found = inside if _counts(node.name, node.distinct) else []
+                counts = counts or found is inside
             if node.kind == "column" and node.extra[0] is not None:
                 found.append(dict(of=parser.tokens[node.extra[0]].name(), column=parser.tokens[node.extra[1]].name()))
             for kid in node.kids:
                 visit(kid, found)
         visit(node, outside)
-    return names, inside, outside
+    return names, counts, inside, outside
 
 
 def _used(steps):
@@ -863,17 +873,23 @@ def _used(steps):
 
 
 def totalled(steps):
-    """Return the short names of the tables whose columns a total uses."""
-    return {column["of"] for _, _, inside, _ in _used(steps) for column in inside}
+    """Return the short names of the tables whose columns are in a total that counts repeated rows."""
+    return {column["of"] for _, _, _, inside, _ in _used(steps) for column in inside}
+
+
+def counts_rows(steps):
+    """Whether a total of the view changes when a join repeats rows, or None without any total."""
+    used = _used(steps)
+    return any(counts for _, _, counts, _, _ in used) if any(names for _, names, _, _, _ in used) else None
 
 
 def _unclear(steps):
     """Warn about columns that show the value of any one row of a group, because they are neither grouped nor summarized."""
     group, used = steps["summarize"]["group"], _used(steps)
-    totals = [name for _, names, _, _ in used for name in names]
+    totals = [name for _, names, _, _, _ in used for name in names]
     if not group and not totals or totals in (["min"], ["max"]):  # SQLite takes the other values from the row with that one.
         return []
-    names = [column["name"] for column, (value, _, _, outside) in zip(steps["columns"], used)
+    names = [column["name"] for column, (value, _, _, _, outside) in zip(steps["columns"], used)
              if value not in group and any(entry not in group for entry in outside)]
     return [f"{saved_views._listed(names)} {'is' if len(names) == 1 else 'are'} neither grouped nor summarized. Each group shows the value of "
             "any one of its rows"] if names else []
