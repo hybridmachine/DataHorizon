@@ -23,6 +23,10 @@ class QVBoxLayout;
  *
  * The pages keep the steps in the form of the service (`POST /views/steps`), with parts that can still be empty: a value
  * without a column is `{}`, one without its text `{"constant": true}`. finished() leaves those parts out.
+ *
+ * It also leaves out what only the pages need to know about a column: its number `key`, whether DataHorizon `made` its name, and
+ * whether it has a `total` inside a calculation. A sort step has the `key` of the column that it sorts by. The name cannot tell
+ * which one that is while the user types: two columns have the same name for a moment, or one has none.
  */
 namespace WizardSteps {
 /// What the user still has to do for a value, or an empty text.
@@ -48,6 +52,14 @@ Sent finished(const QJsonObject &draft);
 int stepOf(const QString &path);
 /// The name that the service gives a column that has none, without a number.
 QString suggestedName(const QJsonValue &value);
+/// Whether a column of the draft holds a total, also inside a calculation.
+bool isTotal(const QJsonValue &column);
+/**
+ * @brief The columns in the form of the service, with what the pages know about them.
+ *
+ * @p mine are the same columns as they were sent, or nothing if the service chose them. @p totals has the places of those with a total.
+ */
+QJsonArray marked(const QJsonArray &columns,const QJsonArray &mine,const QJsonArray &totals);
 /// Text that a user types for a fixed value: a number, a text, or a text that looks like a number after an apostrophe.
 QJsonObject constant(const QString &typed);
 QString typed(const QJsonObject &constant);
@@ -86,7 +98,10 @@ public:
     void setCatalog(const QJsonObject &catalog,const QString &except);
     /// Makes the list of columns for the chosen data.
     void setData(const QJsonArray &data);
-    struct Entry {QString name,kind,attention;QStringList columns;};
+    struct Entry {
+        QString name,kind,attention;QStringList columns;
+        bool operator==(const Entry &other) const{return name==other.name && kind==other.kind && attention==other.attention && columns==other.columns;}
+    };
     const QList<Entry> &entries() const{return m_entries;}
     QStringList columns(const QString &relation) const;
     QStandardItemModel *model(){return &m_model;}
@@ -210,6 +225,7 @@ protected:
     void fill(bool force) override;
 private:
     void change(int join,const std::function<void(QJsonObject &)> &edit);
+    void showIdeas();
     struct Join {QVBoxLayout *ideas;QLabel *warnings,*problem;QWidget *first;};
     QVBoxLayout *m_list;
     QLabel *m_empty;
@@ -265,7 +281,8 @@ public:
 protected:
     void fill(bool force) override;
 private:
-    struct Line {QWidget *row;WizardValue *value;QLineEdit *name;QLabel *problem;};
+    /// `column` is the number of the column that shows a group. Another one can show the same value.
+    struct Line {QWidget *row;WizardValue *value;QLineEdit *name;QLabel *problem;int column=0;};
     Line line(QVBoxLayout *list,bool total,int index);
     void sync(QList<Line> &lines,QVBoxLayout *list,const QJsonArray &values,bool total,bool force);
     /// The places of the totals in the columns of the draft.

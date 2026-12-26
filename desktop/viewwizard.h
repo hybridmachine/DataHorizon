@@ -124,12 +124,15 @@ private:
     QJsonObject m_info,m_catalog;
     QJsonObject m_draft;              ///< The steps as the pages show them. Parts can be unfinished.
     QJsonObject m_steps;              ///< The steps of the last answer.
+    QJsonArray m_marked;              ///< Their columns, with what the pages know about them.
     WizardSteps::Sent m_sent;
     QString m_sql,m_stored;           ///< The query, and the SQL of the view as the workbook has it.
     bool m_hand=false;                ///< A person wrote the SQL, not the steps.
     QStringList m_loses;
     QJsonArray m_problems;            ///< What the steps cannot show of the SQL.
     QStringList m_warnings;
+    QStringList m_columns;            ///< The names that the columns of the present query get in a view.
+    bool m_countsRows=false;          ///< Whether a total of the view changes when a join repeats rows.
     QJsonObject m_error;              ///< Why the service refused the present query, with its place.
     QList<Moment> m_history;
     QElapsedTimer m_typed;

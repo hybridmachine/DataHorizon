@@ -85,6 +85,39 @@ struct Wizard {
 };
 }
 
+/// The pages alone, without a service. `draft` is what they made of the steps.
+struct Pages {
+    WizardData data;
+    QJsonObject draft;
+    QList<QJsonObject> history;
+    explicit Pages(const QJsonObject &steps):draft(steps) {
+        const auto named=[](const QString &name,const QStringList &columns){return QJsonObject{{"id",name},{"name",name},{"columns",QJsonArray::fromStringList(columns)}};};
+        data.setCatalog({{"tables",QJsonArray{named("Sales",{"Code","Region","Qty","Total"}),named("Places",{"Code","Region","Manager"}),named("Third",{"Code","Extra"}),named("Flags",{"Code","True"})}}},{});data.setData(draft["data"].toArray());
+    }
+    static QJsonObject of(const QString &column,const QString &table="Sales"){return {{"of",table},{"column",column}};}
+    static QJsonObject shown(const QString &name,const QJsonObject &value){return {{"name",name},{"value",value}};}
+    static QJsonObject calculation(const QString &text){return {{"expression",text}};}
+    static QJsonObject joined(const QString &table){return {{"keep","matching"},{"keys",QJsonArray{QJsonObject{{"left",of("Code")},{"right",of("Code",table)}}}}};}
+    static QJsonObject table(const QString &name){return {{"relation",name},{"alias",name}};}
+    /// Shows a page, runs what a user does on it, and keeps the draft after each change.
+    template<class Page> void on(const std::function<void(Page &)> &use) {
+        Page page(&data);QObject::connect(&page,&WizardPage::edited,&page,[&](const QJsonObject &now){history.append(draft);draft=now;});page.show();page.present(draft);use(page);QTest::qWait(1);
+    }
+    /// Names column number @p index, one key after another.
+    void name(int index,const QString &text){on<WizardColumnsPage>([&](WizardColumnsPage &page){auto *list=page.findChild<QTreeWidget *>("wizardColumns");list->setCurrentItem(list->topLevelItem(index));Wizard::type(page.findChild<QLineEdit *>("wizardColumnName"),text);});}
+    static void tick(WizardColumnsPage &page,int index){auto *list=page.findChild<QTreeWidget *>("wizardColumns");auto *item=list->topLevelItem(index);item->setCheckState(0,item->checkState(0)==Qt::Checked?Qt::Unchecked:Qt::Checked);QTest::qWait(1);}
+    void add(const QString &table){on<WizardDataPage>([&](WizardDataPage &page){auto *list=page.findChild<QTreeWidget *>("wizardAvailable");list->setCurrentItem(list->findItems(table+" (",Qt::MatchStartsWith)[0]);page.findChild<QPushButton *>("wizardAddData")->click();});data.setData(draft["data"].toArray());}
+    /// What is sent to the service.
+    QJsonObject sent() const{return WizardSteps::finished(draft).steps;}
+    QJsonArray sorts() const{QJsonArray found;for(const auto &term:sent()["sort"].toArray())found.append(term.toObject().contains("column")?term.toObject()["column"]:term.toObject()["value"]);return found;}
+    QStringList names() const{QStringList found;for(const auto &column:sent()["columns"].toArray())found.append(column.toObject()["name"].toString("-"));return found;}
+    /// The names that the service gives. The pages then know that DataHorizon made them.
+    void answered(const QStringList &names) {
+        QJsonArray columns;const auto mine=draft["columns"].toArray();for(int i=0;i<names.size();++i)columns.append(shown(names[i],mine[i].toObject()["value"].toObject()));
+        draft["columns"]=WizardSteps::marked(columns,mine,{});
+    }
+};
+
 #define WOK(condition) QVERIFY2((condition),qPrintable(wizard.failure+"\n"+(bench.failure.isEmpty()?bench.status():bench.failure)+"\nIssues: "+bench.issues()))
 
 class ViewWizardTests : public QObject {
@@ -93,6 +126,87 @@ class ViewWizardTests : public QObject {
         ViewDraft draft;OK(bench.failure.isEmpty());auto *tab=bench.openTab(view);OK(tab);tab->findChild<QAction *>("editViewAction")->trigger();WOK(wizard.opened(false));
     }
 private slots:
+    // ---- The pages alone ----
+    void theOrderFollowsAColumnAndNotAName_data() {
+        QTest::addColumn<int>("index");QTest::addColumn<QStringList>("typed");QTest::addColumn<QJsonArray>("sorts");
+        QTest::newRow("another column")<<2<<QStringList{"Qty left"}<<QJsonArray{"Qty"};
+        QTest::newRow("another column, in small letters")<<2<<QStringList{"qty left"}<<QJsonArray{"Qty"};
+        QTest::newRow("another column, that is there already")<<0<<QStringList{"Qty","Quantity","Qty 1"}<<QJsonArray{"Qty"};
+        QTest::newRow("the sorted column")<<1<<QStringList{"Coded"}<<QJsonArray{"Coded"};
+        QTest::newRow("the sorted column, without a name for a moment")<<1<<QStringList{"","Codes"}<<QJsonArray{"Codes"};
+        QTest::newRow("only the case")<<1<<QStringList{"QTY"}<<QJsonArray{"QTY"};
+        QTest::newRow("no name")<<1<<QStringList{"Code",""}<<QJsonArray{Pages::of("Qty")};
+    }
+    void theOrderFollowsAColumnAndNotAName() {
+        QFETCH(int,index);QFETCH(QStringList,typed);QFETCH(QJsonArray,sorts);
+        const QJsonObject start{{"data",QJsonArray{Pages::table("Sales")}},{"columns",QJsonArray{Pages::shown("Code",Pages::of("Code")),Pages::shown("Qty",Pages::of("Qty")),Pages::shown("Left",Pages::calculation("10 - Sales.Qty"))}},{"sort",QJsonArray{QJsonObject{{"column","Qty"},{"direction","desc"}}}},{"limit",1}};
+        Pages pages(start);for(const auto &text:typed)pages.name(index,text);
+        QCOMPARE(pages.sorts(),sorts);QCOMPARE(pages.names().value(index),typed.last().isEmpty()?QString("-"):typed.last());
+        // Every step of Undo sorts by the same column too, whatever the columns are called there.
+        for(const auto &moment:std::as_const(pages.history)) {
+            const auto steps=WizardSteps::finished(moment).steps;const auto term=steps["sort"].toArray()[0].toObject();QCOMPARE(term["direction"],QJsonValue("desc"));QVERIFY(!term.contains("key"));
+            QCOMPARE(term.contains("column")?term["column"]:steps["columns"].toArray()[1].toObject()["name"],steps["columns"].toArray()[1].toObject()["name"]);
+        }
+        for(const auto &column:pages.sent()["columns"].toArray())for(const char *mark:{"key","made","total"})QVERIFY(!column.toObject().contains(mark));
+    }
+    void theOrderFollowsAColumnThatMovesOrGoesWhileTwoHaveOneName() {
+        const QJsonObject start{{"data",QJsonArray{Pages::table("Sales")}},{"columns",QJsonArray{Pages::shown("Qty",Pages::of("Qty")),Pages::shown("Left",Pages::calculation("10 - Sales.Qty"))}},{"sort",QJsonArray{QJsonObject{{"column","Qty"}}}}};
+        const auto twice=[&]{Pages pages(start);pages.name(1,"Qty");return pages.draft;};
+        {Pages pages(twice());pages.on<WizardColumnsPage>([&](WizardColumnsPage &page){page.findChild<QPushButton *>("wizardColumnDown")->click();});QCOMPARE(pages.names(),(QStringList{"Qty","Qty"}));pages.name(0,"Qty left");QCOMPARE(pages.sorts(),QJsonArray{"Qty"});pages.name(1,"Items");QCOMPARE(pages.sorts(),QJsonArray{"Items"});}
+        {Pages pages(twice());pages.on<WizardColumnsPage>([&](WizardColumnsPage &page){Pages::tick(page,1);});QCOMPARE(pages.sorts(),QJsonArray{"Qty"});QCOMPARE(pages.sent()["columns"].toArray()[0].toObject()["value"].toObject(),Pages::of("Qty"));}
+        {Pages pages(twice());pages.on<WizardColumnsPage>([&](WizardColumnsPage &page){Pages::tick(page,0);});QCOMPARE(pages.sorts(),QJsonArray{Pages::of("Qty")});}
+        // The page of the order keeps them apart too, and lets the user choose the other one.
+        {Pages pages(twice());pages.on<WizardSortPage>([](WizardSortPage &page){Wizard::pick(page.findChild<QComboBox *>("wizardSortDirection"),"Z to A, 9 to 1");});pages.name(1,"Left");QCOMPARE(pages.sorts(),QJsonArray{"Qty"});}
+        {Pages pages(twice());pages.on<WizardSortPage>([](WizardSortPage &page){auto *by=page.findChild<QComboBox *>("wizardSortBy");QCOMPARE(by->currentIndex(),0);by->setCurrentIndex(1);emit by->activated(1);});pages.name(1,"Left");QCOMPARE(pages.sorts(),QJsonArray{"Left"});}
+    }
+    void theOrderFollowsATotal() {
+        const auto total=[](const QString &column){return QJsonObject{{"total","sum"},{"value",Pages::of(column)}};};
+        Pages pages({{"data",QJsonArray{Pages::table("Sales")}},{"columns",QJsonArray{Pages::shown("Region",Pages::of("Region")),Pages::shown("Total",total("Total")),Pages::shown("Sum of Qty",total("Qty"))}},{"summarize",QJsonObject{{"group",QJsonArray{Pages::of("Region")}}}},{"sort",QJsonArray{QJsonObject{{"column","Total"}}}}});
+        pages.on<WizardSummarizePage>([](WizardSummarizePage &page){Wizard::type(page.findChildren<QLineEdit *>("wizardTotalName")[1],"Total quantity");});QCOMPARE(pages.names(),(QStringList{"Region","Total","Total quantity"}));QCOMPARE(pages.sorts(),QJsonArray{"Total"});
+        // A total that nobody shows cannot order the rows.
+        pages.on<WizardSummarizePage>([](WizardSummarizePage &page){page.findChildren<QPushButton *>("wizardRemoveTotal")[0]->click();});QCOMPARE(pages.names(),(QStringList{"Region","Total quantity"}));QCOMPARE(pages.sorts(),QJsonArray());
+    }
+    void aCalculationToGroupByChangesOnlyItsOwnColumn() {
+        // While it is typed, it is the same as another column for a moment.
+        Pages pages({{"data",QJsonArray{Pages::table("Sales")}},{"columns",QJsonArray{Pages::shown("Double",Pages::calculation("Sales.Qty * 2")),Pages::shown("Count",{{"total","count"},{"value",QJsonValue()}})}}});
+        pages.on<WizardSummarizePage>([](WizardSummarizePage &page){page.findChild<QPushButton *>("wizardAddGroup")->click();auto *value=page.findChild<WizardValue *>("wizardGroup");Wizard::pick(value->findChild<QComboBox *>("valueSource"),"Calculation…");Wizard::type(value->findChild<QLineEdit *>("valueText"),"Sales.Qty * 20");});
+        QCOMPARE(pages.sent()["columns"].toArray(),(QJsonArray{QJsonObject{{"value",Pages::calculation("Sales.Qty * 20")}},Pages::shown("Double",Pages::calculation("Sales.Qty * 2")),Pages::shown("Count",{{"total","count"},{"value",QJsonValue()}})}));
+    }
+    void columnsOfAddedDataOnlyAppearWhenTheUserHasNotChosen() {
+        const auto all=[](const QStringList &names){QJsonArray columns;const QList<QJsonObject> values{Pages::of("Code"),Pages::of("Region"),Pages::of("Qty"),Pages::of("Total"),Pages::of("Region","Places"),Pages::of("Manager","Places")};for(int i=0;i<names.size();++i)columns.append(Pages::shown(names[i],values[i]));return columns;};
+        const QStringList usual{"Code","Region","Qty","Total","Region2","Manager"};const QJsonObject two{{"data",QJsonArray{Pages::table("Sales"),Pages::table("Places")}},{"joins",QJsonArray{Pages::joined("Places")}}};
+        const auto after=[&](const QJsonArray &columns,const std::function<void(Pages &)> &use={}){auto steps=two;steps["columns"]=columns;Pages pages(steps);if(use)use(pages);pages.add("Third");return pages.draft["columns"].toArray().size();};
+        QCOMPARE(after(all(usual)),0);  // The service then lists every column, also those of the third table.
+        auto columns=all(usual);columns.removeAt(4);QCOMPARE(after(columns),5);  // The user has hidden a column that another one is called like.
+        QCOMPARE(after(all({"Code","Region","Qty","Total","Area","Manager"})),6);
+        QCOMPARE(after(all(usual),[](Pages &pages){pages.name(1,"Region");}),6);  // A name that was typed was chosen.
+        // Another join needs other columns: the key is no longer there twice.
+        const auto keyed=[&](const QString &column){auto steps=two;steps["columns"]=all(usual);Pages pages(steps);pages.on<WizardJoinPage>([&](WizardJoinPage &page){Wizard::pick(page.findChild<QComboBox *>("joinRight"),column+" (Places)");});return pages.draft["columns"].toArray().size();};
+        QCOMPARE(keyed("Manager"),0);QCOMPARE(keyed("Code"),6);
+        // Data that goes takes its columns with it, and the order stays.
+        auto steps=two;steps["columns"]=all(usual);steps["sort"]=QJsonArray{QJsonObject{{"column","Qty"}},QJsonObject{{"column","Region2"}}};Pages pages(steps);
+        pages.on<WizardDataPage>([](WizardDataPage &page){auto *list=page.findChild<QTreeWidget *>("wizardChosen");list->setCurrentItem(list->topLevelItem(1));page.findChild<QPushButton *>("wizardRemoveData")->click();});QCOMPARE(pages.sorts(),QJsonArray{Pages::of("Qty")});
+    }
+    void aNameThatDataHorizonMadeFollowsTheValue() {
+        const auto change=[](Pages &pages,const QString &source,const QString &text={}){pages.on<WizardColumnsPage>([&](WizardColumnsPage &page){auto *list=page.findChild<QTreeWidget *>("wizardColumns");list->setCurrentItem(list->topLevelItem(1));auto *value=page.findChild<WizardValue *>("wizardColumnValue");if(!source.isEmpty())Wizard::pick(value->findChild<QComboBox *>("valueSource"),source);if(!text.isEmpty())Wizard::type(value->findChild<QLineEdit *>("valueText"),text);});return pages.names()[1];};
+        const auto with=[](const QString &name,const QJsonObject &value){return QJsonObject{{"data",QJsonArray{Pages::table("Sales")}},{"columns",QJsonArray{Pages::shown("Region",Pages::of("Region")),name.isNull()?QJsonObject{{"value",value}}:Pages::shown(name,value)}}};};
+        const auto twice=Pages::calculation("Sales.Qty * 2");
+        for(const auto &[name,value,follows]:{std::tuple{QString("Column2"),twice,true},{QString("Column2x"),twice,false},{QString("Twice"),twice,false},{QString("Qty"),Pages::of("Qty"),true},{QString("Region2"),Pages::of("Region"),true},{QString("Qty2"),Pages::of("Qty"),false},{QString("Items"),Pages::of("Qty"),false}}) {
+            Pages pages(with(name,value));QVERIFY2(change(pages,"Total")==(follows?QString("-"):name),qPrintable(name));}
+        // While it is made, DataHorizon knows. A name that was typed stays, also when it looks like a made one.
+        {Pages pages(with({},Pages::of("Code")));pages.answered({"Region","Region7"});QCOMPARE(change(pages,"Total"),QString("-"));}
+        {Pages pages(with({},twice));pages.answered({"Region","Column2"});pages.name(1,"Column2");QCOMPARE(change(pages,"Total"),QString("Column2"));}
+        // Another calculation needs no other name.
+        {Pages pages(with({},twice));pages.answered({"Region","Column2"});QCOMPARE(change(pages,{},"Qty * 3"),QString("Column2"));}
+    }
+    void aTotalInsideACalculationIsATotal() {
+        QJsonObject calculated=Pages::shown("T",Pages::calculation("round(sum(Sales.Total), 2)"));calculated["total"]=true;const QJsonObject steps{{"data",QJsonArray{Pages::table("Sales")}},{"columns",QJsonArray{Pages::shown("Region",Pages::of("Region")),calculated}},{"summarize",QJsonObject{{"group",QJsonArray{Pages::of("Region")}}}}};
+        Pages pages(steps);pages.on<WizardSummarizePage>([](WizardSummarizePage &page){page.findChild<QPushButton *>("wizardRemoveGroup")->click();});QCOMPARE(pages.names(),QStringList{"T"});
+        pages.on<WizardSummarizePage>([](WizardSummarizePage &page){page.findChild<QPushButton *>("wizardAddGroup")->click();Wizard::pick(page.findChild<WizardValue *>("wizardGroup")->findChild<QComboBox *>("valueSource"),"Code");});QCOMPARE(pages.names(),(QStringList{"-","T"}));
+        pages.on<WizardSummarizePage>([](WizardSummarizePage &page){page.findChild<QPushButton *>("wizardAddTotal")->click();});QCOMPARE(pages.draft["columns"].toArray().size(),3);
+    }
+
+    // ---- With a service ----
     void aNewViewIsMadeInStepsAndOpensUnchanged() {
         Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));
         QCOMPARE(wizard.text("wizardPreviewStatus"),QString("Choose data to see its rows here."));
@@ -201,6 +315,17 @@ private slots:
         WOK(wizard.press("wizardSave"));QVERIFY(!qobject_cast<SaveViewDialog *>(QApplication::activeModalWidget()));QVERIFY(!wizard.text("wizardStatus").isEmpty());
         wizard.sqlMode(false);wizard.step(0);WOK(wizard.data("People"));WOK(wizard.settled());QCOMPARE(wizard.window->sql(),QString("SELECT Code, Name\nFROM People"));WOK(wizard.close(true));
     }
+    void aNameNeverChangesWhichRowsAreShown() {
+        Bench bench;OK(bench.start());OK(bench.edit({{"action","table_create"},{"name","Flags"},{"columns",QJsonArray{QJsonObject{{"name","Id"},{"type","integer"}},QJsonObject{{"name","True"}}}}}));OK(bench.edit({{"action","table_insert"},{"table","Flags"},{"rows",QJsonArray{QJsonObject{{"Id",1},{"True","yes"}}}}}));OK(bench.view("Top","SELECT Code, Qty\nFROM Sales\nORDER BY Qty DESC\nLIMIT 1"));
+        Wizard wizard{bench};open(bench,wizard,"Top");WOK(wizard.settled());wizard.step(2);WOK(wizard.press("wizardAddColumn"));Wizard::type(wizard.at<QLineEdit>("valueText"),"10 - Qty");WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Code","Qty","Column3"},{"c1","4","6"}}));
+        // The service answers in the middle of the word, where two columns have the same name.
+        QTest::qWait(1600);auto *name=wizard.at<QLineEdit>("wizardColumnName");Wizard::type(name,"Qty");QTRY_VERIFY_WITH_TIMEOUT(wizard.text("wizardColumnProblem").contains("Two columns are named Qty"),Wait);QTest::keyClicks(name," left");WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Code","Qty","Qty left"},{"c1","4","6"}}));QVERIFY(wizard.window->sql().endsWith("ORDER BY Qty DESC\nLIMIT 1"));
+        WOK(wizard.press("wizardUndo"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Code","Qty","Column3"},{"c1","4","6"}}));
+        // A name that DataHorizon made does not stay with another value.
+        WOK(wizard.value("wizardColumnValue","Region"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Code","Qty","Region"},{"c1","4","West"}}));WOK(wizard.close(true));
+        // A table with a column that no view can have, as the first data
+        bench.toSheet();bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Flags"));WOK(wizard.settled());QCOMPARE(wizard.rows(),(Rows{{"Id","True2"},{"1","yes"}}));WOK(wizard.close(false));
+    }
     void aProblemOfATotalStandsBesideIt() {
         Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Sales"));WOK(wizard.settled());wizard.step(4);
         WOK(wizard.press("wizardAddTotal"));WOK(wizard.value("wizardTotal","Calculation…"));auto *formula=wizard.at<QLineEdit>("valueText");QVERIFY(formula && formula->hasFocus());
@@ -226,6 +351,8 @@ private slots:
         wizard.step(2);QCOMPARE(wizard.text("wizardRepeats"),warning);
         // The warning belongs to these columns. For others it is looked up again.
         wizard.step(1);WOK(Wizard::pick(wizard.at<QComboBox>("joinRight"),"Name (Staff)"));QCOMPARE(wizard.text("wizardJoinWarning"),QString());WOK(wizard.settled());QVERIFY(!wizard.text("wizardJoinWarning").contains("more than once"));WOK(wizard.press("wizardUndo"));WOK(wizard.settled());QCOMPARE(wizard.text("wizardJoinWarning"),warning);
+        // The largest value stays the same when a row comes twice.
+        wizard.step(4);WOK(Wizard::pick(wizard.at<QComboBox>("valueTotal"),"Largest"));WOK(wizard.settled());QCOMPARE(wizard.text("wizardRepeats"),QString());wizard.step(1);QCOMPARE(wizard.text("wizardJoinWarning"),warning.section(", so totals",0,0)+'.');WOK(wizard.press("wizardUndo"));WOK(wizard.settled());
         // All rows of the left side stay with the other choice.
         wizard.step(1);wizard.at<QRadioButton>("joinKeep_all_left")->click();WOK(wizard.settled());QVERIFY(wizard.window->sql().contains("LEFT JOIN Staff"));WOK(wizard.close(true));
     }

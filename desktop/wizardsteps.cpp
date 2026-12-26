@@ -139,6 +139,11 @@ Sent finished(const QJsonObject &draft) {
     steps["summarize"]=groups;
     steps["sort"]=list(draft.value("sort").toArray(),"/sort",5,"sort",[](const QJsonObject &entry){return entry.contains("column")?QString():missing(entry.value("value").toObject());});
     if(draft.value("limit").isString())lost(5,"limit",QObject::tr("Type how many rows to show."),"/limit");else if(!draft.value("limit").isUndefined())steps["limit"]=draft.value("limit");
+    for(const char *part:{"columns","sort"}) {
+        auto entries=steps.value(QLatin1String(part)).toArray();
+        for(auto entry:entries){auto object=entry.toObject();for(const char *mark:{"key","made","total"})object.remove(QLatin1String(mark));entry=object;}
+        steps[QLatin1String(part)]=entries;
+    }
     if(!usable)steps={};
     return found;
 }
@@ -149,6 +154,20 @@ QString suggestedName(const QJsonValue &given) {
     static const QHash<QString,QString> words{{"sum","Sum"},{"avg","Average"},{"min","Smallest"},{"max","Largest"},{"count","Count"}};
     if(!value.contains("total"))return {};
     const auto column=value.value("value").toObject().value("column").toString();return words.value(value.value("total").toString())+(column.isEmpty()?QString():" of "+column);
+}
+
+bool isTotal(const QJsonValue &column){return column.toObject().value("value").toObject().contains("total") || column.toObject().value("total").toBool();}
+
+QJsonArray marked(const QJsonArray &columns,const QJsonArray &mine,const QJsonArray &totals) {
+    QJsonArray found;
+    for(int i=0;i<columns.size();++i) {
+        auto column=columns[i].toObject();const auto before=mine.at(i).toObject();
+        for(const char *mark:{"key","made"})if(before.contains(QLatin1String(mark)))column[QLatin1String(mark)]=before.value(QLatin1String(mark));
+        if(before.value("name").toString().isEmpty())column["made"]=true;
+        if(totals.contains(i))column["total"]=true;
+        found.append(column);
+    }
+    return found;
 }
 
 QJsonObject constant(const QString &text) {
@@ -220,6 +239,7 @@ void say(QLabel *label,const QString &text) {
     ViewText::setColor(label,text.endsWith(QChar(0x2026))?label->palette().color(QPalette::PlaceholderText):ViewText::tone(label));
 }
 QHBoxLayout *line() {auto *found=new QHBoxLayout;found->setContentsMargins(0,0,0,0);found->setSpacing(6);return found;}
+constexpr int KeyRole=Qt::UserRole+2;  ///< The number of the column that an entry stands for
 template<class T> void choose(QComboBox *box,const T &data){box->setCurrentIndex(box->findData(data));}
 
 /// A list that takes the room that is there. The page only scrolls when that is less than some lines.
@@ -231,48 +251,85 @@ public:
     QSize sizeHint() const override{return {QTreeWidget::sizeHint().width(),minimumHeight()};}
 };
 
-/// A column of the view got another name, another value, or is gone. The steps that sort by it follow.
-void followSort(QJsonObject &draft,const QString &before,const QJsonValue &after) {
-    QJsonArray sort;
-    for(const auto &value:draft.value("sort").toArray()) {
-        auto term=value.toObject();
-        if(term.value("column").toString()==before && term.contains("column")) {
-            if(after.isString())term["column"]=after;
-            else if(after.isObject()){term.remove("column");term["value"]=after;}
-            else continue;
+/// The place of the column with a number, or -1.
+int placeOf(const QJsonArray &columns,const QJsonValue &key) {
+    for(int i=0;i<columns.size();++i)if(!key.isUndefined() && columns[i].toObject().value("key")==key)return i;
+    return -1;
+}
+/// Gives each column its number, and the steps that sort by one the number of that column.
+void number(QJsonObject &draft) {
+    static int last=0;  // Undo brings back earlier columns, so no number comes twice.
+    auto columns=draft.value("columns").toArray();for(auto entry:columns)if(auto column=entry.toObject();!column.contains("key")){column["key"]=++last;entry=column;}
+    auto sort=draft.value("sort").toArray();
+    for(auto entry:sort) {
+        auto term=entry.toObject();if(placeOf(columns,term.value("key"))>=0)continue;
+        // The names in the answers of the service are different, and nobody has typed since.
+        term.remove("key");for(const auto &column:std::as_const(columns))if(term.contains("column") && column.toObject().value("name")==term.value("column")){term["key"]=column.toObject().value("key");break;}
+        entry=term;
+    }
+    draft["columns"]=columns;draft["sort"]=sort;
+}
+/// After columns got another name or value, or @p gone was removed: the steps that sort by them follow.
+void follow(QJsonObject &draft,const QJsonObject &gone={}) {
+    const auto columns=draft.value("columns").toArray();QJsonArray sort;
+    for(const auto &entry:draft.value("sort").toArray()) {
+        auto term=entry.toObject();const auto key=term.value("key");const int place=placeOf(columns,key);const auto column=place<0?gone:columns[place].toObject();
+        if(!key.isUndefined() && column.value("key")==key) {
+            // The rows can still be in the order of a column that is not shown. A total is only there when it is shown.
+            if(place<0 && isTotal(column))continue;
+            if(place<0)term.remove("key");
+            const auto name=place<0?QString():column.value("name").toString();term.remove(name.isEmpty()?"column":"value");
+            if(name.isEmpty())term["value"]=column.value("value");else term["column"]=name;
         }
         sort.append(term);
     }
     draft["sort"]=sort;
 }
-/// Gives a column of the view another value. A name that only described the old value goes with it.
+/// Whether DataHorizon made the name of a column. SQL that was opened does not say so. There it is a name that DataHorizon would make.
+bool made(const QJsonArray &columns,int index) {
+    static const QRegularExpression digits(QRegularExpression::anchoredPattern(QStringLiteral("[0-9]+")));
+    const auto column=columns[index].toObject();if(column.contains("made"))return column.value("made").toBool();
+    const auto name=column.value("name").toString(),base=suggestedName(column.value("value"));if(name.isEmpty() || name==base)return true;
+    const auto start=base.isEmpty()?QStringLiteral("Column"):base;if(!name.startsWith(start) || !digits.match(name.mid(start.size())).hasMatch())return false;
+    // A name only gets a number when it is taken, or when SQL cannot use it.
+    return base.isEmpty() || !base.compare("true",Qt::CaseInsensitive) || !base.compare("false",Qt::CaseInsensitive)
+        || std::any_of(columns.begin(),columns.end(),[&](const QJsonValue &other){return !other.toObject().value("name").toString().compare(base,Qt::CaseInsensitive);});
+}
+/// Gives a column of the view another value. A name that DataHorizon made goes with the old value, unless it describes neither of them.
 void changeColumn(QJsonObject &draft,int index,const QJsonObject &value) {
-    auto columns=draft.value("columns").toArray();auto column=columns[index].toObject();const auto before=column.value("name").toString();
-    if(before.isEmpty() || before==suggestedName(column.value("value"))){column.remove("name");followSort(draft,before,value);}
-    column["value"]=value;columns[index]=column;draft["columns"]=columns;
+    number(draft);auto columns=draft.value("columns").toArray();auto column=columns[index].toObject();
+    if(made(columns,index) && !(suggestedName(column.value("value")).isEmpty() && suggestedName(value).isEmpty())){column.remove("name");column.remove("made");}
+    if(!value.contains("expression"))column.remove("total");
+    column["value"]=value;columns[index]=column;draft["columns"]=columns;follow(draft);
 }
 void nameColumn(QJsonObject &draft,int index,const QString &name) {
-    auto columns=draft.value("columns").toArray();auto column=columns[index].toObject();const auto before=column.value("name").toString();
-    if(name.trimmed().isEmpty()){column.remove("name");followSort(draft,before,column.value("value"));}else{column["name"]=name;followSort(draft,before,name);}
-    columns[index]=column;draft["columns"]=columns;
+    number(draft);auto columns=draft.value("columns").toArray();auto column=columns[index].toObject();
+    if(name.trimmed().isEmpty()){column.remove("name");column.remove("made");}else{column["name"]=name;column["made"]=false;}
+    columns[index]=column;draft["columns"]=columns;follow(draft);
 }
 void removeColumn(QJsonObject &draft,int index) {
-    auto columns=draft.value("columns").toArray();const auto column=columns[index].toObject();columns.removeAt(index);draft["columns"]=columns;draft["none"]=columns.isEmpty();
-    // The rows can still be in the order of a column that is not shown. A total is only there when it is shown.
-    followSort(draft,column.value("name").toString(),column.value("value").toObject().contains("total")?QJsonValue():column.value("value"));
+    number(draft);auto columns=draft.value("columns").toArray();const auto column=columns.takeAt(index).toObject();draft["columns"]=columns;draft["none"]=columns.isEmpty();follow(draft,column);
 }
-/// Whether the view shows what a new view shows: every column of its data, with the key of a join once.
-bool usual(const QJsonObject &draft,const WizardData &data) {
-    QList<QJsonValue> shown;QStringList names;
-    for(const auto &column:draft.value("columns").toArray()){const auto value=column.toObject().value("value");if(column.toObject().value("name").toString()!=suggestedName(value))return false;shown.append(value);names.append(suggestedName(value));}
-    int at=0;
-    for(const auto &entry:draft.value("data").toArray())for(const auto &column:data.columns(entry.toObject().value("relation").toString())) {
-        const QJsonObject value{{"of",entry.toObject().value("alias")},{"column",column}};
-        if(at<shown.size() && shown[at]==value)++at;else if(WizardData::columnLabel(column)==column && !names.contains(column))return false;
+/// The columns that a new view shows: every column of its data, with the key of a join once. The service chooses the same.
+QJsonArray everyColumn(const QJsonObject &draft,const WizardData &data) {
+    const auto folded=[](QString name){for(auto &c:name)if(c>='A' && c<='Z')c=c.toLower();return name;};  // As SQLite compares names
+    QJsonArray repeated,found;
+    for(const auto &join:draft.value("joins").toArray())for(const auto &pair:join.toObject().value("keys").toArray()) {
+        const auto left=pair.toObject().value("left").toObject(),right=pair.toObject().value("right").toObject();
+        if(folded(left.value("column").toString())==folded(right.value("column").toString()))repeated.append(right);
     }
-    return at==shown.size();
+    for(const auto &entry:draft.value("data").toArray())for(const auto &column:data.columns(entry.toObject().value("relation").toString()))
+        if(const QJsonObject value{{"of",entry.toObject().value("alias")},{"column",column}};WizardData::columnLabel(column)==column && !repeated.contains(value))found.append(value);
+    return found;
 }
-bool isTotal(const QJsonValue &column){return column.toObject().value("value").toObject().contains("total");}
+/// Whether the user has left the columns as DataHorizon chose them.
+bool usual(const QJsonObject &draft,const WizardData &data) {
+    const auto columns=draft.value("columns").toArray();QJsonArray shown;
+    for(int i=0;i<columns.size();++i){if(!made(columns,i))return false;shown.append(columns[i].toObject().value("value"));}
+    return !shown.isEmpty() && shown==everyColumn(draft,data);
+}
+/// Lets the service choose the columns again. The order of the rows stays.
+void showEvery(QJsonObject &draft){for(int i=int(draft.value("columns").toArray().size())-1;i>=0;--i)removeColumn(draft,i);draft["none"]=false;}
 bool summarizes(const QJsonObject &draft) {
     if(!draft.value("summarize").toObject().value("group").toArray().isEmpty())return true;
     const auto columns=draft.value("columns").toArray();return std::any_of(columns.begin(),columns.end(),isTotal);
@@ -594,7 +651,7 @@ void WizardDataPage::addSelected() {
     auto alias=relation;for(int i=2;taken.contains(alias.toLower());++i)alias=relation+QString::number(i);
     data.append(QJsonObject{{"relation",relation},{"alias",alias}});draft["data"]=data;
     // A new column list has the columns of the added data too, unless the user has chosen the columns.
-    if(usual(m_draft,*m_data))draft["columns"]=QJsonArray();
+    if(usual(m_draft,*m_data))showEvery(draft);
     if(data.size()>1){auto joins=draft.value("joins").toArray();joins.append(QJsonObject{{"keep","matching"},{"keys",QJsonArray()}});draft["joins"]=joins;}
     commit(draft);emit added(int(m_draft.value("data").toArray().size()));
 }
@@ -618,9 +675,9 @@ void WizardDataPage::removeSelected() {
         return kept.isEmpty()?QJsonObject():QJsonObject{{kind,kept}};};
     for(int i=0;i<joins.size();++i){auto join=joins[i].toObject();join["keys"]=keep(join.value("keys").toArray());joins[i]=join;}
     draft["joins"]=joins;
-    QStringList shown;const auto columns=usual(m_draft,*m_data)?QJsonArray():keep(draft.value("columns").toArray());for(const auto &column:columns)shown.append(column.toObject().value("name").toString());
-    QJsonArray sort;for(const auto &term:keep(draft.value("sort").toArray()))if(!term.toObject().contains("column") || shown.contains(term.toObject().value("column").toString()))sort.append(term);
-    draft["columns"]=columns;draft["none"]=false;draft["sort"]=sort;draft["filters"]=conditions(draft.value("filters").toObject());
+    if(usual(m_draft,*m_data))showEvery(draft);
+    const auto columns=draft.value("columns").toArray();for(int i=int(columns.size())-1;i>=0;--i)if(names(columns[i]))removeColumn(draft,i);
+    draft["none"]=false;draft["sort"]=keep(draft.value("sort").toArray());draft["filters"]=conditions(draft.value("filters").toObject());
     auto summarize=draft.value("summarize").toObject();summarize["group"]=keep(summarize.value("group").toArray());summarize["filters"]=conditions(summarize.value("filters").toObject());draft["summarize"]=summarize;
     commit(draft);
 }
@@ -682,22 +739,31 @@ void WizardJoinPage::fill(bool force) {
         }
         box->show();m_joins.append(entry);
     }
-    warn(m_warnings);suggest(m_ideasFor,m_ideas,m_note);
+    warn(m_warnings);showIdeas();
 }
 void WizardJoinPage::change(int join,const std::function<void(QJsonObject &)> &edit) {
     auto draft=m_draft;auto joins=draft.value("joins").toArray();while(joins.size()<=join)joins.append(QJsonObject{{"keep","matching"},{"keys",QJsonArray()}});
     auto entry=joins[join].toObject();edit(entry);joins[join]=entry;draft["joins"]=joins;
+    // Which column comes once depends on the join.
+    if(usual(m_draft,*m_data) && everyColumn(draft,*m_data)!=everyColumn(m_draft,*m_data))showEvery(draft);
     // The lists show what was chosen.
     setProperty("shown",QVariant::fromValue(QJsonArray{draft.value("data"),joins,m_data->revision()}));
     commit(draft);
 }
 void WizardJoinPage::suggest(int join,const QJsonArray &suggestions,const QString &note) {
+    if(join==m_ideasFor && suggestions==m_ideas && note==m_note)return;
     m_ideasFor=join;m_ideas=suggestions;m_note=note;
+    // The numbers in a suggestion change with the data. The keyboard stays where it is.
+    const auto buttons=[this]{QList<QPushButton *> found;for(auto *button:findChildren<QPushButton *>("useSuggestion"))if(button->isVisibleTo(this))found.append(button);return found;};
+    const auto before=buttons();const int place=int(before.indexOf(qobject_cast<QPushButton *>(QApplication::focusWidget())));showIdeas();
+    if(const auto now=buttons();place>=0 && !now.isEmpty())now[qMin(place,int(now.size())-1)]->setFocus(Qt::OtherFocusReason);
+}
+void WizardJoinPage::showIdeas() {
     for(int i=0;i<m_joins.size();++i) {
         auto *box=m_joins[i].ideas;while(auto *item=box->takeAt(0)){if(auto *widget=item->widget()){widget->hide();widget->deleteLater();}delete item;}
-        if(i!=join)continue;
-        if(!note.isEmpty())box->addWidget(plainLabel("wizardSuggestionNote",note));
-        for(const auto &value:suggestions) {
+        if(i!=m_ideasFor)continue;
+        if(!m_note.isEmpty())box->addWidget(plainLabel("wizardSuggestionNote",m_note));
+        for(const auto &value:std::as_const(m_ideas)) {
             const auto idea=value.toObject();QStringList pairs;
             for(const auto &key:idea.value("keys").toArray()){const auto left=key.toObject().value("left").toObject(),right=key.toObject().value("right").toObject();pairs.append(tr("%1.%2 = %3.%4").arg(left.value("of").toString(),left.value("column").toString(),right.value("of").toString(),right.value("column").toString()));}
             const auto text=pairs.join(tr(" and "));auto *row=new QWidget;auto *inner=line();inner->setSpacing(10);row->setLayout(inner);
@@ -744,7 +810,7 @@ WizardColumnsPage::WizardColumnsPage(WizardData *data):WizardPage(data,tr("Tick 
         auto draft=m_draft;auto columns=draft.value("columns").toArray();
         for(int i=0;i<m_list->topLevelItemCount();++i)if(const auto value=m_list->topLevelItem(i)->data(0,WizardData::ValueRole).toJsonObject();m_list->topLevelItem(i)->checkState(0)==Qt::Unchecked && !value.value("column").toString().startsWith('_'))columns.append(QJsonObject{{"value",value}});
         draft["columns"]=columns;draft["none"]=false;commit(draft);fill(true);});
-    connect(m_none,&QPushButton::clicked,this,[this]{auto draft=m_draft;for(int i=int(draft.value("columns").toArray().size())-1;i>=0;--i)removeColumn(draft,i);commit(draft);fill(true);});
+    connect(m_none,&QPushButton::clicked,this,[this]{auto draft=m_draft;showEvery(draft);draft["none"]=true;commit(draft);fill(true);});
     connect(m_name,&QLineEdit::textEdited,this,[this](const QString &text){if(const int index=current();index>=0){auto draft=m_draft;nameColumn(draft,index,text);commit(draft,true);fill(false);}});
     connect(m_value,&WizardValue::edited,this,[this](bool typing){if(const int index=current();index>=0){auto draft=m_draft;changeColumn(draft,index,m_value->value());commit(draft,typing);fill(false);}});
     connect(m_distinct,&QCheckBox::clicked,this,[this](bool on){auto draft=m_draft;draft["distinct"]=on;commit(draft);});
@@ -812,7 +878,7 @@ WizardSummarizePage::WizardSummarizePage(WizardData *data):WizardPage(data,tr("M
     connect(m_conditions,&WizardConditions::edited,this,[this](bool typing){auto draft=m_draft;auto summarize=draft.value("summarize").toObject();summarize["filters"]=m_conditions->value();draft["summarize"]=summarize;commit(draft,typing);});
 }
 QList<int> WizardSummarizePage::totals() const {
-    QList<int> found;const auto columns=m_draft.value("columns").toArray();for(int i=0;i<columns.size();++i)if(isTotal(columns[i]))found.append(i);return found;
+    QList<int> found;const auto columns=m_draft.value("columns").toArray();for(int i=0;i<columns.size();++i)if(columns[i].toObject().value("value").toObject().contains("total"))found.append(i);return found;
 }
 WizardSummarizePage::Line WizardSummarizePage::line(QVBoxLayout *list,bool total,int index) {
     Line found{new QWidget,new WizardValue(m_data,total?WizardValue::OnlyTotals:WizardValue::Plain,total?tr("Column to summarize"):tr("Column to group by")),nullptr,plainLabel("wizardLineProblem")};
@@ -822,24 +888,25 @@ WizardSummarizePage::Line WizardSummarizePage::line(QVBoxLayout *list,bool total
         connect(found.name,&QLineEdit::textEdited,this,[this,index](const QString &text){auto draft=m_draft;nameColumn(draft,totals().value(index),text);commit(draft,true);});
         connect(found.value,&WizardValue::edited,this,[this,index,value=found.value](bool typing){auto draft=m_draft;changeColumn(draft,totals().value(index),value->value());commit(draft,typing);fill(false);});
     }else connect(found.value,&WizardValue::edited,this,[this,index,value=found.value](bool typing){
-        auto draft=m_draft;auto summarize=draft.value("summarize").toObject();auto group=summarize.value("group").toArray();const auto before=group[index].toObject();const auto after=value->value();
+        auto draft=m_draft;number(draft);auto summarize=draft.value("summarize").toObject();auto group=summarize.value("group").toArray();const auto before=group[index].toObject();const auto after=value->value();
         group[index]=after;summarize["group"]=group;draft["summarize"]=summarize;auto columns=draft.value("columns").toArray();int place=-1;
-        for(int i=0;i<columns.size();++i)if(!before.isEmpty() && columns[i].toObject().value("value")==before)place=i;
+        // While the user types a calculation, another column can show the same for a moment.
+        for(int i=0;i<columns.size();++i)if(const auto column=columns[i].toObject();!before.isEmpty() && column.value("value")==before && (place<0 || column.value("key")==m_groups[index].column))place=i;
         if(place>=0)changeColumn(draft,place,after);
         else {
             // The first group makes a summary of the view: one row for each group, with its columns and the totals.
-            if(before.isEmpty() && group.size()==1 && totals().isEmpty())columns=QJsonArray{QJsonObject{{"value",QJsonObject{{"total","count"},{"value",QJsonValue()}}}}};
-            if(!std::any_of(columns.begin(),columns.end(),[&](const QJsonValue &column){return column.toObject().value("value")==after;}))columns.insert(qMin(index,int(columns.size())),QJsonObject{{"value",after}});
-            draft["columns"]=columns;draft["none"]=false;
-            QStringList names;for(const auto &column:std::as_const(columns))names.append(column.toObject().value("name").toString());
-            QJsonArray sort;for(const auto &term:draft.value("sort").toArray())if(names.contains(term.toObject().value("column").toString()))sort.append(term);
-            draft["sort"]=sort;
+            if(before.isEmpty() && group.size()==1 && std::none_of(columns.begin(),columns.end(),isTotal))columns=QJsonArray{QJsonObject{{"value",QJsonObject{{"total","count"},{"value",QJsonValue()}}}}};
+            for(int i=0;i<columns.size() && place<0;++i)if(columns[i].toObject().value("value")==after)place=i;
+            if(place<0)columns.insert(place=qMin(index,int(columns.size())),QJsonObject{{"value",after}});
+            QJsonArray sort;for(const auto &term:draft.value("sort").toArray())if(!term.toObject().contains("column") || placeOf(columns,term.toObject().value("key"))>=0)sort.append(term);
+            draft["columns"]=columns;draft["none"]=false;draft["sort"]=sort;number(draft);
         }
+        m_groups[index].column=draft.value("columns").toArray().at(place).toObject().value("key").toInt();
         commit(draft,typing);fill(false);});
     auto *remove=sign(total?"wizardRemoveTotal":"wizardRemoveGroup",QStringLiteral("✕"),total?tr("Remove this total"):tr("Remove this column"));top->addWidget(remove,0,Qt::AlignTop);
     connect(remove,&QPushButton::clicked,this,[this,total,index]{
         if(!total){removeGroup(index);m_addGroup->setFocus(Qt::OtherFocusReason);return;}
-        auto draft=m_draft;removeColumn(draft,totals().value(index));if(!summarizes(draft)){draft["columns"]=QJsonArray();draft["none"]=false;}
+        auto draft=m_draft;removeColumn(draft,totals().value(index));if(!summarizes(draft))showEvery(draft);
         m_addTotal->setFocus(Qt::OtherFocusReason);commit(draft);fill(true);});
     found.problem->hide();outer->addWidget(found.problem);list->addWidget(found.row);found.row->show();return found;
 }
@@ -862,8 +929,8 @@ void WizardSummarizePage::addGroup() {
 }
 void WizardSummarizePage::addTotal() {
     auto draft=m_draft;const QJsonObject total{{"value",QJsonObject{{"total","sum"},{"value",QJsonObject()}}}};
-    auto columns=summarizes(draft)?draft.value("columns").toArray():QJsonArray();columns.append(total);draft["columns"]=columns;draft["none"]=false;
-    if(columns.size()==1)draft["sort"]=QJsonArray();
+    if(!summarizes(draft)){draft["columns"]=QJsonArray();draft["sort"]=QJsonArray();}
+    auto columns=draft.value("columns").toArray();columns.append(total);draft["columns"]=columns;draft["none"]=false;
     commit(draft);fill(false);if(!m_totals.isEmpty())m_totals.last().value->findChild<QComboBox *>("valueSource")->setFocus(Qt::OtherFocusReason);
 }
 void WizardSummarizePage::removeGroup(int index) {
@@ -871,7 +938,7 @@ void WizardSummarizePage::removeGroup(int index) {
     if(group.isEmpty())summarize["filters"]=QJsonValue();
     draft["summarize"]=summarize;const auto columns=draft.value("columns").toArray();
     for(int i=int(columns.size())-1;i>=0;--i)if(!gone.isEmpty() && columns[i].toObject().value("value")==gone)removeColumn(draft,i);
-    if(!gone.isEmpty() && !summarizes(draft)){draft["columns"]=QJsonArray();draft["none"]=false;}
+    if(!gone.isEmpty() && !summarizes(draft))showEvery(draft);
     commit(draft);fill(true);
 }
 void WizardSummarizePage::warn(const QString &repeats){say(m_repeats,repeats);}
@@ -890,8 +957,8 @@ WizardSortPage::WizardSortPage(WizardData *data):WizardPage(data,tr("Choose the 
     m_limit->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{1,15}"),m_limit));some->addWidget(m_some);some->addWidget(m_limit);some->addWidget(new QLabel(tr("rows")));some->addStretch(1);m_layout->addLayout(some);
     m_problem=plainLabel("wizardSortProblem");m_problem->hide();m_layout->addWidget(m_problem);m_layout->addStretch(1);
     connect(m_add,&QPushButton::clicked,this,[this]{
-        auto draft=m_draft;auto sort=draft.value("sort").toArray();QStringList used;for(const auto &term:std::as_const(sort))used.append(term.toObject().value("column").toString());
-        QJsonObject term{{"value",QJsonObject()}};for(const auto &column:draft.value("columns").toArray())if(const auto name=column.toObject().value("name").toString();!name.isEmpty() && !used.contains(name)){term={{"column",name}};break;}
+        auto draft=m_draft;number(draft);auto sort=draft.value("sort").toArray();QJsonArray used;for(const auto &term:std::as_const(sort))used.append(term.toObject().value("key"));
+        QJsonObject term{{"value",QJsonObject()}};for(const auto &entry:draft.value("columns").toArray())if(const auto column=entry.toObject();!column.value("name").toString().isEmpty() && !used.contains(column.value("key"))){term={{"column",column.value("name")},{"key",column.value("key")}};break;}
         term["direction"]="asc";sort.append(term);draft["sort"]=sort;commit(draft);fill(true);if(!m_lines.isEmpty())m_lines.last().by->setFocus(Qt::OtherFocusReason);});
     connect(m_some,&QCheckBox::clicked,this,[this](bool on){auto draft=m_draft;draft["limit"]=!on?QJsonValue():m_limit->text().isEmpty()?QJsonValue(10):QJsonValue(m_limit->text().toLongLong());commit(draft);fill(true);if(on){m_limit->setFocus(Qt::OtherFocusReason);m_limit->selectAll();}});
     connect(m_limit,&QLineEdit::textEdited,this,[this](const QString &text){auto draft=m_draft;draft["limit"]=text.isEmpty()?QJsonValue(QString()):QJsonValue(text.toLongLong());commit(draft,true);});
@@ -919,8 +986,12 @@ void WizardSortPage::fill(bool force) {
     for(int i=0;i<m_lines.size();++i) {
         const auto term=sort[i].toObject();const auto &line=m_lines[i];const bool shown=term.contains("column");
         if(!line.by->view()->isVisible()) {
-            line.by->clear();for(const auto &column:m_draft.value("columns").toArray())if(const auto name=column.toObject().value("name").toString();!name.isEmpty())line.by->addItem(name,name);
-            line.by->addItem(tr("Something else…"),QString());choose(line.by,shown?term.value("column").toString():QString());line.by->setPlaceholderText(term.value("column").toString());
+            line.by->clear();const auto name=term.value("column").toString();int place=-1;
+            for(const auto &entry:m_draft.value("columns").toArray())if(const auto column=entry.toObject();!column.value("name").toString().isEmpty()) {
+                line.by->addItem(column.value("name").toString(),column.value("name").toString());line.by->setItemData(line.by->count()-1,column.value("key").toInt(),KeyRole);
+                if(shown && term.contains("key") && column.value("key")==term.value("key"))place=line.by->count()-1;
+            }
+            line.by->addItem(tr("Something else…"),QString());line.by->setCurrentIndex(place<0?line.by->findData(shown?name:QString()):place);line.by->setPlaceholderText(name);
         }
         line.value->setVisible(!shown);line.value->set(term.value("value").toObject(),force);
         const auto direction=term.value("direction").toString("asc");choose(line.direction,direction);choose(line.empty,term.value("empty").toString(direction=="asc"?"first":"last"));
@@ -933,7 +1004,8 @@ void WizardSortPage::read(bool typing) {
     QJsonArray sort;
     for(const auto &line:std::as_const(m_lines)) {
         QJsonObject term{{"direction",line.direction->currentData().toString()},{"empty",line.empty->currentData().toString()}};
-        if(const auto name=line.by->currentIndex()<0?line.by->placeholderText():line.by->currentData().toString();!name.isEmpty())term["column"]=name;else term["value"]=line.value->value();
+        if(const auto name=line.by->currentIndex()<0?line.by->placeholderText():line.by->currentData().toString();!name.isEmpty()){term["column"]=name;if(const int key=line.by->currentData(KeyRole).toInt())term["key"]=key;}
+        else term["value"]=line.value->value();
         sort.append(term);
     }
     auto draft=m_draft;draft["sort"]=sort;commit(draft,typing);

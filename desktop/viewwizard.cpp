@@ -45,7 +45,7 @@ int conditions(const QJsonObject &condition) {
     for(const char *kind:{"all","any"})if(condition.contains(QLatin1String(kind))){int count=0;for(const auto &entry:condition.value(QLatin1String(kind)).toArray())count+=conditions(entry.toObject());return count;}
     return condition.contains("not")?conditions(condition.value("not").toObject()):condition.isEmpty()?0:1;
 }
-bool hasTotal(const QJsonObject &steps){for(const auto &column:steps.value("columns").toArray())if(column.toObject().value("value").toObject().contains("total"))return true;return false;}
+bool hasTotal(const QJsonObject &draft){const auto columns=draft.value("columns").toArray();return std::any_of(columns.begin(),columns.end(),WizardSteps::isTotal);}
 }
 
 // ---- Background queries -------------------------------------------------------------------------
@@ -260,7 +260,7 @@ void ViewWizard::remember(bool typing) {
 }
 void ViewWizard::undo() {
     if(m_history.isEmpty())return;
-    const auto moment=m_history.takeLast();m_draft=moment.draft;m_hand=moment.hand;m_loses=moment.loses;m_steps=m_hand?moment.draft:m_steps;m_problems={};m_message.clear();m_typed.invalidate();setSql(moment.sql);m_data.setData(data());page()->present(m_draft);ask();
+    const auto moment=m_history.takeLast();m_draft=moment.draft;m_hand=moment.hand;m_loses=moment.loses;m_steps=m_hand?WizardSteps::finished(m_draft).steps:m_steps;m_problems={};m_message.clear();m_typed.invalidate();setSql(moment.sql);m_data.setData(data());page()->present(m_draft);ask();
 }
 
 // SQL that a person wrote is written again by the first step that changes. The user has to know what that loses.
@@ -322,9 +322,10 @@ void ViewWizard::answered(const QJsonObject &result,const QString &error) {
         if(opened)setMode(true);
         updateState();return;
     }
-    m_warnings=texts(result.value("warnings").toArray());m_problems=result.value("problems").toArray();
-    if(!m_hand){m_steps=result.value("steps").toObject();adopt();setSql(result.value("sql").toString());}
-    else if(fits()){m_loses=texts(result.value("loses").toArray());m_steps=m_draft=result.value("steps").toObject();m_sent=WizardSteps::finished(m_draft);m_data.setData(data());page()->present(m_draft);}
+    m_warnings=texts(result.value("warnings").toArray());m_problems=result.value("problems").toArray();m_columns=texts(result.value("columns").toArray());m_countsRows=result.value("counts_rows").toBool();
+    const auto columns=result.value("steps").toObject().value("columns").toArray(),mine=m_draft.value("columns").toArray(),totals=result.value("totals").toArray();
+    if(!m_hand){m_steps=result.value("steps").toObject();m_marked=WizardSteps::marked(columns,mine.size()==columns.size()?mine:QJsonArray(),totals);adopt();setSql(result.value("sql").toString());}
+    else if(fits()){m_loses=texts(result.value("loses").toArray());m_steps=m_draft=result.value("steps").toObject();m_draft["columns"]=WizardSteps::marked(columns,columns,totals);m_sent=WizardSteps::finished(m_draft);m_data.setData(data());page()->present(m_draft);}
     else {m_steps=m_draft={};if(opened)setMode(true);}
     m_look->start();updateState();
     if(std::exchange(m_saveNext,false))QTimer::singleShot(0,this,[this]{save(m_saveBuild);});
@@ -339,7 +340,7 @@ void ViewWizard::adopt() {
     if(known("filters") && step!=FilterStep)m_draft["filters"]=m_steps.value("filters");
     if(known("sort") && !(step==SortStep && typing))m_draft["sort"]=m_steps.value("sort");
     if(known("columns")) {
-        auto columns=m_steps.value("columns").toArray();const auto mine=m_draft.value("columns").toArray();
+        auto columns=m_marked;const auto mine=m_draft.value("columns").toArray();
         if(typing && mine.size()==columns.size())for(int i=0;i<columns.size();++i){auto column=columns[i].toObject();column["value"]=mine[i].toObject().value("value");columns[i]=column;}
         m_draft["columns"]=columns;
     }
@@ -367,9 +368,11 @@ void ViewWizard::look() {
         if(sql!=m_sql || state!=m_info.value("state").toString() || m_answered!=m_serial)return;
         const auto problem=status.value("error").toObject();const auto code=problem.value("code").toString();
         if(status.value("status")=="completed") {
-            const auto result=status.value("result").toObject();const auto columns=result.value("columns").toArray();QStringList before,now;for(int i=0;i<m_rows->columnCount();++i)before.append(m_rows->column(i));
+            const auto result=status.value("result").toObject();auto columns=result.value("columns").toArray();QStringList before,now;for(int i=0;i<m_rows->columnCount();++i)before.append(m_rows->column(i));
+            // A view gives columns with the same name a number. The rows of the plain query do not have it.
+            if(m_columns.size()==columns.size())for(int i=0;i<columns.size();++i){auto column=columns[i].toObject();column["name"]=m_columns[i];columns[i]=column;}
             m_shownSql=sql;m_shownState=state;m_rowsResult=result;m_rows->setResult(m_preview->path(),columns,result.value("row_count").toInt(),{},state);m_rows->show(0,m_rows->rowCount()-1);
-            for(const auto &column:columns)now.append(column.toObject().value("name").toString());
+            for(const auto &column:std::as_const(columns))now.append(column.toObject().value("name").toString());
             if(before!=now)for(int i=0;i<now.size();++i)m_grid->setColumnWidth(i,qBound(90,m_grid->fontMetrics().horizontalAdvance(now[i])+40,260));
         }else if(status.value("status")=="stale" || code=="STALE_STATE")stale();
         else if(code!="SERVICE_CHANGED")m_previewError=status.value("status")=="cancelled"?tr("Reading the rows was cancelled."):sentence(problem.value("message").toString());
@@ -381,7 +384,7 @@ void ViewWizard::look() {
 void ViewWizard::check() {
     if(!fits() || m_steps.value("joins").toArray().isEmpty()){m_checked.clear();m_joinWarnings.clear();m_repeats.clear();return;}
     const auto wanted=key({m_info.value("state"),m_steps.value("data"),m_steps.value("joins"),m_steps.value("columns"),m_steps.value("summarize")});if(wanted==m_checked)return;
-    m_checked=wanted;const auto fill=[this](const QString &text){m_joinWarnings.clear();for(int i=0;i<m_steps.value("joins").toArray().size();++i)m_joinWarnings.append(QStringList{text});m_repeats=hasTotal(m_steps)?text:QString();};
+    m_checked=wanted;const auto fill=[this](const QString &text){m_joinWarnings.clear();for(int i=0;i<m_steps.value("joins").toArray().size();++i)m_joinWarnings.append(QStringList{text});m_repeats=m_countsRows?text:QString();};
     fill(tr("Checking whether the join repeats rows…"));
     m_check->start(base()+"/queries/jobs",{{"expected_state",m_info.value("state")},{"join_check",m_steps}},[this,wanted,fill](const QJsonObject &status){
         if(wanted!=m_checked)return;
@@ -396,7 +399,7 @@ void ViewWizard::check() {
                 if(!join.toObject().value("known").toBool() && lines.isEmpty())lines.append(tr("It is not known whether this join repeats rows, so totals can be too high."));
                 m_joinWarnings.append(lines);
             }
-            m_repeats=hasTotal(m_steps)?repeats.join('\n'):QString();
+            m_repeats=m_countsRows?repeats.join('\n'):QString();
         }
         updateState();
     });
@@ -414,7 +417,7 @@ void ViewWizard::suggest() {
     m_suggest->start(base()+"/queries/jobs",{{"expected_state",m_info.value("state")},{"join_suggestions",QJsonObject{{"data",part}}}},[this,wanted,join](const QJsonObject &status){
         if(wanted!=m_ideas)return;
         const auto ideas=status.value("result").toObject().value("suggestions").toArray();const bool done=status.value("status")=="completed";
-        m_joinPage->suggest(join,ideas,!done?tr("DataHorizon could not look for columns that belong together. Choose them yourself."):ideas.isEmpty()?tr("DataHorizon found no columns with the same name and values. Choose the ones that belong together."):QString());
+        m_joinPage->suggest(join,ideas,!done?tr("DataHorizon could not look for columns that belong together. Choose them yourself."):ideas.isEmpty()?tr("DataHorizon found no columns with the same name and values that clearly belong together. Choose them yourself, such as a customer number in both. Two columns that only number the rows of their own table, such as Id, are not suggested."):QString());
     });
 }
 
