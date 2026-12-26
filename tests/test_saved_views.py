@@ -246,6 +246,19 @@ class DefinitionTests(ViewCase):
         result = mutate(self.book, action="view_save", name="Charted", query=charted)
         self.assertEqual((result["query_converted"], len(result["charts_converted"])), (charted, 1))
         self.assertEqual({item["name"] for item in self.book.info()["queries"]}, {"New", "Typed"})
+        # The query can change on the way. The check names the charts that would lose what they show.
+        changed = save("Changed", "SELECT Code, Amount FROM Orders")
+        source = dict(kind="query", query=changed)
+        mutate(self.book, action="chart_create", sheet="Sheet1", name="Later", anchor=dict(row=20, col=1), size=dict(width=400, height=300), spec=dict(
+            spec_version=1, type="column", categories=dict(source=dict(source, column="Code")),
+            series=[dict(name=dict(text="Amount"), values=dict(source=dict(source, column="Amount")))]))
+        request = dict(name="Changed", query=changed, sql="SELECT Code FROM Orders")
+        self.assertEqual([chart["name"] for chart in saved_views.preview(self.book, dict(request, expected_state=self.book.state()))["charts"]], ["Later"])
+        request["sql"] = "SELECT Code, Amount FROM Orders WHERE Amount > 1"
+        self.assertEqual(saved_views.preview(self.book, dict(request, expected_state=self.book.state()))["charts"], [])
+        result = mutate(self.book, action="view_save", **request)
+        self.assertEqual((result["query_converted"], len(result["charts_converted"])), (changed, 1))
+        self.assertEqual(saved_views.find(self.book.db, "Changed")["sql"], request["sql"])
 
     # --- Compiling and the lock ---
 

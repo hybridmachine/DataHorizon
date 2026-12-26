@@ -11,6 +11,7 @@
 #include "uiicons.h"
 #include "viewdialogs.h"
 #include "viewtab.h"
+#include "viewwizard.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -179,12 +180,28 @@ void MainWindow::bindViewTabs() {
 
 // ---- Making a view ------------------------------------------------------------------------------
 
-// Stage 4 puts the wizard here. Every "New view" command comes through this function.
+void MainWindow::openWizard(const ViewDraft &draft,bool fromEditor) {
+    if(m_unknown || m_info.isEmpty() || m_wizard)return;
+    // A text that was typed in a cell or for a chart is decided first. The wizard follows when it is saved.
+    if(!sheetCovered() && !m_busy) {
+        if(auto *focus=QApplication::focusWidget();focus && m_chartPanel && m_chartPanel->isAncestorOf(focus))focus->clearFocus();
+        if(!m_busy){captureGridDraft(false);if(!resolveDraft() && !m_busy)return;}
+    }
+    if(m_busy){m_wizardToOpen=[this,draft,fromEditor]{openWizard(draft,fromEditor);};return;}
+    auto *wizard=new ViewWizard(m_client,draft,this);m_wizard=wizard;wizard->setAttribute(Qt::WA_DeleteOnClose);
+    connect(wizard,&ViewWizard::submitRequested,this,[this,wizard](const QJsonObject &operation){wizard->submitted(submit(operation));});
+    connect(this,&MainWindow::operationReceipt,wizard,&ViewWizard::operationReceipt);
+    connect(wizard,&ViewWizard::refreshRequested,this,[this]{refresh();});connect(wizard,&ViewWizard::restartRequested,this,&MainWindow::restartService);
+    connect(wizard,&ViewWizard::saved,this,[this,fromEditor](const QString &view){if(fromEditor && m_relationalActive)m_relational->queries()->showSaved(view);else openView(view);});
+    connect(wizard,&ViewWizard::rangeRequested,this,[this,wizard]{wizard->reject();if(sheetCovered())showSheet();querySelection();});
+    wizard->setCatalog(m_sqlCatalog);wizard->bind(m_info);wizard->open();
+}
+
+// Every "New view" command comes through this function.
 void MainWindow::newView() {
     if(m_busy || m_unknown || m_info.isEmpty())return;
     if(m_info["readonly"].toBool()){issue(tr("This workbook is open read-only, so it cannot get a new view."));return;}
-    if(!showSqlEditor() || !discardQueryDraft())return;
-    m_relational->queries()->startView();
+    openWizard({});
 }
 
 bool MainWindow::showSqlEditor() {

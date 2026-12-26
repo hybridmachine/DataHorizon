@@ -23,6 +23,7 @@ import uuid
 from . import calculation_index, cell_values
 from .calculation_session import OVERFLOW_CACHE_LIMIT
 from .engine import EngineError, require, valid_uuid
+from .view_sql import _TOKEN, RESERVED, fold
 
 FORMAT_VERSION = 18
 ACTIONS = ("source_save", "source_delete")
@@ -216,7 +217,7 @@ def _describe(book, source, *, exclude=None, strict=False, start=None):
     def identity(col, label):
         # The same edit, submitted again with an answer to its review, gives a new column the same ID.
         return str(uuid.uuid5(uuid.UUID(source["id"]), f"{revision}/{col}/{label}"))
-    used, labels, columns, notices, crowded = {ROW, ERRORS}, [], [], [], []
+    used, labels, columns, notices, crowded = {ROW, ERRORS, *RESERVED}, [], [], [], []
     for offset, col in enumerate(range(c1, c2 + 1)):
         text = names[offset] if names else _header(book, sheet, r1, col)
         label = text or f"Column{offset + 1}"
@@ -663,6 +664,18 @@ def settle(book):
 
 # --- Queries inside DataHorizon -----------------------------------------------------------------------------------
 
+def _unnamed(book, source):
+    """Return ``{folded header: name in SQL}`` for the columns with the header True or False, which got a number."""
+    numbered = [column for column in included(source) if re.fullmatch("(?:true|false)[0-9]+", column["name"], re.IGNORECASE)]
+    target = _target(book, source["target"]) if numbered else ""
+    if isinstance(target, str):
+        return {}
+    sheet, row, first, _, last, names = target[:6]
+    headers = [(names[column["col"] - first] if names else _header(book, sheet, row, column["col"]), column["name"])
+               for column in numbered if first <= column["col"] <= last]
+    return {fold(header): name for header, name in reversed(headers) if fold(header) in RESERVED}
+
+
 def used_sources(book, sql):
     """Prepare to find the sources and saved views that a statement reads. Call this while the workbook is locked.
 
@@ -689,6 +702,8 @@ def used_sources(book, sql):
     # The definitions, not the file: another program can have changed the SQLite view of a source, which can read anything.
     schema = [text for (text,) in book.db.execute(
         "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")] + list(map(saved_views.ddl, named))
+    quoted = [match for match in _TOKEN.finditer(sql) if match["quoted"] and fold(match["quoted"][1:-1]) in RESERVED]
+    unnamed = {item["id"]: (item["name"], _unnamed(book, item)) for item in items if quoted and item["name"].lower() in words}
 
     def find(check):
         """Return what the statement reads, refusing a CTE that takes the name of a source beside one that it reads.
@@ -714,13 +729,32 @@ def used_sources(book, sql):
             require(not _cte_names(tokens) & {item["name"].lower() for item in by_id.values()}, "SQL_DENIED",
                     "A WITH query that reads a source cannot use the name of a source or view", 403)
             used = reads(named)
+
+            def program(place, text):
+                try:
+                    return [row[:7] for row in empty.execute(f"EXPLAIN {sql[:place.start()]}{text}{sql[place.end():]}", defaultdict(lambda: None))]
+                except (sqlite3.Error, sqlite3.Warning):
+                    check()
+                    return None
+            for place in quoted if used else ():
+                # A source has no column with this name, so SQLite can read it as a text in every row. It does when the same text in
+                # single quotes gives the same program, and another text does not. A table can own the name, or a result named with AS.
+                # Where only a name can stand, the parentheses make both of them fail.
+                name = place["quoted"][1:-1]
+                owner = next((entry for key, entry in unnamed.items() if key in used and fold(name) in entry[1]), None)
+                if owner is not None and program(place, place["quoted"]) == program(place, f"('{name}')") != program(place, "('_dh_other')"):
+                    raise EngineError("INVALID_SQL", f"{owner[0]} has no column named {name} in SQL, so {place['quoted']} would be the same text in every row. "
+                                      f"Write {owner[1][fold(name)]} for the column, or '{name}' for the text", 409, position=place.start())
         # A refused statement fails again when it runs, and that error is the one to show.
         return named if used is None else [item for item in named if item["id"] in used]
     return find
 
 
-def prepare_query(book, sql, cancel_event, state, deadline):
-    """Wait until every formula and array behind the sources in ``sql`` is calculated. Return the sources and views it reads."""
+def prepare_query(book, sql, cancel_event, state, deadline, wait=True):
+    """Wait until every formula and array behind the sources in ``sql`` is calculated. Return the sources and views it reads.
+
+    Without ``wait`` it only finds them and checks that they can be read.
+    """
     from .query_jobs import owned
     from .saved_views import issues
     until = min(deadline, time.monotonic() + CALCULATION_SECONDS)
@@ -734,7 +768,7 @@ def prepare_query(book, sql, cancel_event, state, deadline):
     for item in sorted(found, key=lambda item: "sql" in item):  # A source explains more than the views that read it.
         require(item["id"] not in attention, "VIEW_BROKEN" if "sql" in item else "SOURCE_BROKEN", attention.get(item["id"], ""), 409)
     used = [item for item in found if "target" in item]
-    if not used or book.worker is None:
+    if not used or book.worker is None or not wait:
         return found
     runs, asked = [run for source in used for run in _runs(source)], False
 

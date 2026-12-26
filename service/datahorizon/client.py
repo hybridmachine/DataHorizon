@@ -590,15 +590,44 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+'/views/read',dict(view=view,expected_state=self.state))['view']
 
-    def preview_view(self,name=None,sql=None,*,view=None,query=None):
+    def preview_view(self,name=None,sql=None,*,view=None,query=None,definition_digest=None):
         """Check the SQL of a view without saving it. Pass view to try a change of an existing one."""
         self._ensure_open()
-        given=dict(name=name,sql=sql,view=view,query=query)
+        given=dict(name=name,sql=sql,view=view,query=query,definition_digest=definition_digest)
         return self.client.request(self.base+'/views/preview',dict(expected_state=self.state,**{key:value for key,value in given.items() if value is not None}))
 
-    def save_view(self,name=None,sql=None,*,view=None,query=None,view_review=None,operation_id=None):
-        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query."""
-        given=dict(name=name,sql=sql,view=view,query=query,view_review=view_review)
+    def view_steps(self,sql=None,*,steps=None):
+        """Return the steps of the view wizard for SQL, or the SQL for steps. Nothing is saved and the SQL is never changed.
+
+        For SQL that the wizard cannot show, fits is False and problems says why."""
+        if (sql is None)==(steps is None):raise ValueError('Give either sql or steps')
+        self._ensure_open()
+        return self.client.request(self.base+'/views/steps',dict(expected_state=self.state,**(dict(sql=sql) if steps is None else dict(steps=steps))))
+
+    def preview_rows(self,sql,*,timeout=90):
+        """Return the columns and at most the first 100 rows of a SELECT. more tells that there are others."""
+        with self._wizard_job(timeout,'The preview did not finish',sql=sql,preview=True) as job:
+            result=job['result'];columns=[column['name'] for column in result['columns']];rows=[]
+            while len(rows)<result['row_count']:rows+=self.query(job['job_id'],'page',offset=len(rows),columns=[column['id'] for column in result['columns']])['rows']
+            return dict(columns=columns,rows=[row['values'] for row in rows],more=result['more'],source_errors=result['source_errors'])
+
+    def check_joins(self,steps,*,timeout=90):
+        """Say for each join of the steps which rows it repeats, so that totals could count them twice."""
+        with self._wizard_job(timeout,'The joins were not checked',join_check=steps) as job:return job['result']['joins']
+
+    def suggest_joins(self,data,*,timeout=90):
+        """Suggest columns that connect the last entry of data with those before it, such as [{'relation':'Sales'},{'relation':'Customers'}]."""
+        with self._wizard_job(timeout,'The joins were not compared',join_suggestions=dict(data=data)) as job:return job['result']['suggestions']
+
+    def _wizard_job(self,timeout,failure,**request):
+        self._ensure_open()
+        return self._finished(self.client.request(self.base+'/queries/jobs',dict(job_id=str(uuid.uuid4()),expected_state=self.state,**request)),timeout,failure)
+
+    def save_view(self,name=None,sql=None,*,view=None,query=None,definition_digest=None,view_review=None,operation_id=None):
+        """Save a query as a read-only SQLite view. Pass view to change an existing one, or query to convert a saved query, with its own SQL or sql.
+
+        With sql, also pass the definition_digest from query_definition(). STALE_DEFINITION then says that the query has changed since you read it."""
+        given=dict(name=name,sql=sql,view=view,query=query,definition_digest=definition_digest,view_review=view_review)
         return self.apply('view_save',operation_id=operation_id,request_timeout=SOURCE_SECONDS,**{key:value for key,value in given.items() if value is not None})
 
     def delete_view(self,view,*,view_review=None,operation_id=None):
@@ -618,17 +647,23 @@ class WorkbookClient:
     def open_view(self,view,*,sort=(),timeout=90):
         """Read a view and yield the completed job: with book.open_view('Sales') as job: book.query(job['job_id'],'page').
 
-        The rows are frozen. query(job_id)['out_of_date'] says whether the view would return others now.
+        The rows are frozen. query(job_id)['freshness'] says whether the view would return the same now: 'current', 'out_of_date', or
+        'checking' while DataHorizon still calculates arrays and nobody knows. out_of_date says why, and is None only for current rows.
         """
-        job=self.start_view(view,sort=sort);job_id=job['job_id']
+        with self._finished(self.start_view(view,sort=sort),timeout,'The view was not read') as job:yield job
+
+    @contextmanager
+    def _finished(self,job,timeout,failure):
+        """Wait for a job, yield it, and release it. Cancel it when the time is up."""
+        job_id=job['job_id']
         try:
             deadline=time.monotonic()+timeout
             while job['status']=='running':
                 if time.monotonic()>=deadline:
-                    self._stop_query(job_id);raise TimeoutError('The view was not read within %s seconds'%timeout)
+                    self._stop_query(job_id);raise TimeoutError('%s within %s seconds'%(failure,timeout))
                 time.sleep(.05);job=self.query(job_id)
             if job['status']!='completed':
-                error=job.get('error') or {'code':'QUERY_'+str(job['status']).upper(),'message':'The view was not read','outcome':'rejected'}
+                error=job.get('error') or {'code':'QUERY_'+str(job['status']).upper(),'message':failure,'outcome':'rejected'}
                 raise APIError(409,error)
             yield job
         finally:
@@ -645,7 +680,9 @@ class WorkbookClient:
         except (APIError,OSError):pass
 
     def export_view(self,view,format='csv',*,sort=(),timeout=90,**scope):
-        """Export all rows of a view as CSV, XLSX or ODS. Save the result with publish_export()."""
+        """Export all rows of a view as CSV, XLSX or ODS. Save the result with publish_export().
+
+        It never exports rows that may be old. CALCULATION_PENDING means that this is still being checked: try again."""
         with self.open_view(view,sort=sort,timeout=timeout) as job:return self.export_query(job['job_id'],format,**scope)
 
     def review_views(self,digest,fixes=()):

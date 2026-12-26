@@ -55,10 +55,39 @@ QString valueText(const QJsonValue &value) {
 
 ViewRows::ViewRows(RestClient *client,QObject *parent):QAbstractTableModel(parent),m_client(client) {}
 
-void ViewRows::setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort) {
+void ViewRows::setResult(const QString &path,const QJsonArray &columns,int rows,const QJsonArray &sort,const QString &state) {
     beginResetModel();
-    m_path=path;m_sort=sort;m_columns=columns;m_rows=path.isEmpty()?0:rows;m_block=qBound(1,4096/qMax(1,int(columns.size())),128);
+    m_next.clear();m_path=path;m_state=state;m_sort=sort;m_columns=columns;m_rows=path.isEmpty()?0:rows;m_block=blockSize(columns);
     m_blocks.clear();m_recent.clear();m_loading.clear();endResetModel();
+}
+
+void ViewRows::replace(const QString &path,const QJsonArray &columns,int rows,const QString &state,std::function<void(const QString &,const QString &)> done) {
+    m_next=path;const int count=qMin(rows,blockSize(columns));
+    const auto swap=[this,path,columns,rows,state](const QJsonArray &first) {
+        const bool same=columns==m_columns && !m_path.isEmpty();const int before=m_rows;
+        if(!same)beginResetModel();else if(rows<before)beginRemoveRows({},rows,before-1);else if(rows>before)beginInsertRows({},before,rows-1);
+        m_next.clear();m_path=path;m_state=state;m_sort={};m_columns=columns;m_rows=rows;m_block=blockSize(columns);m_blocks.clear();m_recent.clear();m_loading.clear();
+        if(rows){m_blocks[0]=first;m_recent.append(0);}
+        if(!same)endResetModel();else if(rows<before)endRemoveRows();else if(rows>before)endInsertRows();
+        if(same && rows)emit dataChanged(index(0,0),index(rows-1,int(columns.size())-1));
+    };
+    if(!rows){swap({});done({}, {});return;}
+    fetch(path,columns,0,count,state,[this,path]{return path==m_next;},[this,swap,count,rows,done](const QJsonObject &result,QString error){
+        if(error.isEmpty() && (result["rows"].toArray().size()!=count || result["row_count"].toInt()!=rows))error=tr("The service sent other rows than expected.");
+        if(!error.isEmpty()){m_next.clear();done(result["code"].toString(),error);return;}
+        swap(result["rows"].toArray());done({}, {});
+    });
+}
+
+void ViewRows::fetch(const QString &path,const QJsonArray &columns,int first,int limit,const QString &state,std::function<bool()> wanted,std::function<void(const QJsonObject &,const QString &)> done) {
+    QJsonArray ids;for(const auto &column:columns)ids.append(column.toObject()["id"]);
+    QJsonObject request{{"offset",first},{"limit",limit},{"columns",ids},{"preview",true}};if(!state.isEmpty())request["expected_state"]=state;
+    m_client->readFor(this,path+"/page",request,wanted,[wanted,done](QJsonObject result,QString error){if(wanted())done(result,error);});
+}
+
+void ViewRows::setFaded(bool faded) {
+    if(faded==m_faded)return;
+    m_faded=faded;if(m_rows && !m_columns.isEmpty())emit dataChanged(index(0,0),index(m_rows-1,int(m_columns.size())-1),{Qt::ForegroundRole});
 }
 
 void ViewRows::show(int first,int last) {
@@ -72,9 +101,8 @@ void ViewRows::show(int first,int last) {
 void ViewRows::load(int block) {
     if(m_loading.contains(block))return;
     m_loading.insert(block);const auto path=m_path;
-    QJsonArray columns;for(const auto &column:std::as_const(m_columns))columns.append(column.toObject()["id"]);
-    m_client->readFor(this,path+"/page",{{"offset",block*m_block},{"limit",m_block},{"columns",columns},{"preview",true}},[this,path]{return path==m_path;},[this,path,block](QJsonObject result,QString error){
-        if(path!=m_path)return;  // The rows of an earlier read
+    // The rows of an earlier read are not wanted.
+    fetch(path,m_columns,block*m_block,m_block,m_state,[this,path]{return path==m_path;},[this,block](const QJsonObject &result,QString error){
         m_loading.remove(block);
         const auto rows=result["rows"].toArray();
         if(error.isEmpty() && (rows.size()!=qMin(m_block,m_rows-block*m_block) || result["row_count"].toInt()!=m_rows))error=tr("The service sent other rows than expected.");
@@ -82,7 +110,7 @@ void ViewRows::load(int block) {
         m_blocks[block]=rows;m_recent.append(block);
         while(m_recent.size()>MaxBlocks)m_blocks.remove(m_recent.takeFirst());
         emit dataChanged(index(block*m_block,0),index(block*m_block+int(rows.size())-1,int(m_columns.size())-1));
-        emit noted(result["out_of_date"].toString());
+        emit noted(result);
     });
 }
 
@@ -96,6 +124,7 @@ QVariant ViewRows::data(const QModelIndex &index,int role) const {
     case Qt::DisplayRole:return cut?valueText(value)+QChar(0x2026):valueText(value).replace('\n',' ');
     case Qt::ToolTipRole:return cut?QVariant(tr("Only the start is shown. Copy gives the complete text.")):QVariant();
     case Qt::TextAlignmentRole:return QVariant::fromValue(Qt::Alignment((value.isDouble() || value.isObject()?Qt::AlignRight:Qt::AlignLeft)|Qt::AlignVCenter));
+    case Qt::ForegroundRole:return m_faded?QVariant(QColor(0x80,0x80,0x80)):QVariant();
     case Qt::AccessibleTextRole:return value.isNull()?tr("Empty"):valueText(value);
     case Qt::AccessibleDescriptionRole:return tr("%1, row %2").arg(column(index.column())).arg(index.row()+1);
     default:return {};
@@ -151,7 +180,7 @@ ViewTab::ViewTab(RestClient *client,const QString &id,QWidget *parent):QWidget(p
     m_visible=new QTimer(this);m_visible->setSingleShot(true);m_visible->setInterval(15);connect(m_visible,&QTimer::timeout,this,&ViewTab::loadVisible);
     for(auto *bar:{m_grid->verticalScrollBar(),m_grid->horizontalScrollBar()}){connect(bar,&QScrollBar::valueChanged,m_visible,qOverload<>(&QTimer::start));connect(bar,&QScrollBar::rangeChanged,m_visible,qOverload<>(&QTimer::start));}
     connect(m_rows,&QAbstractItemModel::modelReset,m_visible,qOverload<>(&QTimer::start));
-    connect(m_rows,&ViewRows::noted,this,&ViewTab::note);
+    connect(m_rows,&ViewRows::noted,this,qOverload<const QJsonObject &>(&ViewTab::note));
     connect(m_rows,&ViewRows::failed,this,[this](const QString &code,const QString &message){
         // The service keeps the rows for some minutes after the last look at them.
         if(code=="JOB_NOT_FOUND" || code=="STALE_RESULT" || code=="QUERY_NOT_READY"){m_job.clear();if(m_shown)refresh();return;}
@@ -160,12 +189,14 @@ ViewTab::ViewTab(RestClient *client,const QString &id,QWidget *parent):QWidget(p
     connect(m_grid->selectionModel(),&QItemSelectionModel::currentChanged,this,&ViewTab::updateActions);
     // Another client can change the data at any time. Asking also tells the service that someone looks at the rows.
     m_watch=new QTimer(this);m_watch->setInterval(2000);connect(m_watch,&QTimer::timeout,this,&ViewTab::check);
+    // Most checks after an edit end at once. Only when a second look has the same answer, the tab says it in a line of its own.
+    m_patience=new QTimer(this);m_patience->setSingleShot(true);m_patience->setInterval(600);connect(m_patience,&QTimer::timeout,this,&ViewTab::check);
     // After a restart the service has no rows any more. bind() follows when the workbook is open again. The client drops the
     // answers of the old service, so nothing may wait for one. The timer goes on: without rows it asks nothing.
     connect(m_client,&RestClient::configured,this,[this]{
         ++m_serial;m_job.clear();m_reading.clear();m_base.clear();m_checking=m_again=false;m_stale=true;
         if(!std::exchange(m_then,{}).isEmpty())emit issue(tr("Nothing was exported: The connection to the service was lost."));
-        note(tr("The connection to the service was lost"));updateActions();});
+        note("unknown",tr("The connection to the service was lost"));updateActions();});
     explain(tr("Reading the view…"),{},false,false);
 }
 
@@ -192,7 +223,7 @@ void ViewTab::buildActions() {
     m_copy=add(tr("Copy"),"copyViewAction","copy",tr("Copy the selected values"),[this]{copy();},QKeySequence::Copy);
     m_chart=add(tr("Create chart…"),"chartViewAction","chart_col",tr("Put a chart of this view on a sheet"),[this]{emit chartRequested();});
     m_export=add(tr("Export…"),"exportViewAction","export_file",tr("Save all rows as CSV, XLSX or ODS"),[this]{chooseExport();});
-    m_edit=add(tr("Edit SQL…"),"editViewAction","sql",tr("Open the SQL of this view"),[this]{emit editRequested();});
+    m_edit=add(tr("Edit view…"),"editViewAction","sql",tr("Change this view in steps or as SQL"),[this]{emit editRequested();});
     m_repair=add(tr("Repair…"),"repairViewTabAction","issues",tr("Go to what has to be repaired"),[this]{emit repairRequested();});
     m_close=add(tr("Close view"),"closeViewTabAction","clear",tr("Close this tab. The view stays in the workbook."),[this]{emit closeRequested();});
     auto *menu=new QMenu(tr("Sort"),this);menu->setObjectName("viewSortMenu");menu->addActions({m_ascending,m_descending,m_unsorted});
@@ -215,7 +246,7 @@ void ViewTab::resizeEvent(QResizeEvent *event){QWidget::resizeEvent(event);fitCo
 QString ViewTab::title() const {
     if(m_gone)return tr("%1 (deleted)").arg(m_name);
     if(!m_attention.isEmpty())return tr("%1 (needs attention)").arg(m_name);
-    return outOfDate()?tr("%1 (out of date)").arg(m_name):m_name;
+    return m_freshness=="out_of_date"?tr("%1 (out of date)").arg(m_name):m_name;
 }
 
 void ViewTab::bind(const QJsonObject &info) {
@@ -234,7 +265,7 @@ void ViewTab::bind(const QJsonObject &info) {
     } else if(moved || back || repaired) {
         if(m_shown)refresh();else m_stale=true;
     } else if(changed) {
-        m_stale=true;if(!outOfDate())check();  // Rows that are out of date stay so until they are read again.
+        m_stale=true;if(m_freshness!="out_of_date")check();  // Rows that are out of date stay so until they are read again.
     }
     updateActions();emit titleChanged();
 }
@@ -242,7 +273,7 @@ void ViewTab::bind(const QJsonObject &info) {
 void ViewTab::activate(bool refreshRows) {
     m_shown=true;m_watch->start();
     if(m_gone || !m_attention.isEmpty())return;
-    if(m_job.isEmpty() || (refreshRows && outOfDate())){if(m_reading.isEmpty())refresh();}
+    if(m_job.isEmpty() || (refreshRows && (m_freshness=="out_of_date" || m_freshness=="unknown"))){if(m_reading.isEmpty())refresh();}
     else {
         // Whether the rows are current is not known until the service has answered.
         m_stale=m_stale || refreshRows;check();
@@ -262,7 +293,7 @@ void ViewTab::refresh(std::function<void()> then) {
 }
 
 void ViewTab::withCurrentRows(std::function<void()> then) {
-    if(m_job.isEmpty() || outOfDate() || !m_reading.isEmpty()){refresh(std::move(then));return;}
+    if(m_job.isEmpty() || !current() || !m_reading.isEmpty()){refresh(std::move(then));return;}
     then();
 }
 
@@ -309,16 +340,16 @@ void ViewTab::present(const QJsonObject &status) {
         if(same && top>0)m_grid->scrollTo(m_rows->index(qMin(top,m_rows->rowCount()-1),0),QAbstractItemView::PositionAtTop);
     }
     m_pages->setCurrentWidget(m_grid);if(m_message->isAncestorOf(QApplication::focusWidget()))m_grid->setFocus(Qt::OtherFocusReason);
-    m_stale=false;m_said.clear();note(status["out_of_date"].toString());updateActions();
+    m_stale=false;m_said.clear();note(status);updateActions();
     // An edit during the read makes the rows old at once. What waits for current rows then reads once more.
-    if(auto then=std::exchange(m_then,{});!then.isEmpty()){if(outOfDate())refresh([then]{for(const auto &run:then)run();});else for(const auto &run:then)run();}
+    if(auto then=std::exchange(m_then,{});!then.isEmpty()){if(!this->current())refresh([then]{for(const auto &run:then)run();});else for(const auto &run:then)run();}
 }
 
 void ViewTab::failed(const QString &code,const QString &message) {
     m_then.clear();
     if(m_job.isEmpty() || code=="VIEW_BROKEN" || code=="SOURCE_BROKEN" || code=="VIEW_NOT_FOUND")
         explain(tr("The view %1 cannot be shown").arg(m_name),message,code=="VIEW_BROKEN" || code=="SOURCE_BROKEN",true);
-    else {m_stale=true;note(tr("Reading the view again failed: %1").arg(message));}
+    else {m_stale=true;note("unknown",tr("Reading the view again failed: %1").arg(message));}
     updateActions();
 }
 
@@ -327,7 +358,7 @@ void ViewTab::explain(const QString &heading,const QString &text,bool repair,boo
     m_heading->setText(heading);m_reason->setText(ViewText::breakable(text));m_reason->setAccessibleName(text);m_reason->setVisible(!text.isEmpty());
     m_message->setProperty("repair",repair);m_message->setProperty("again",again);
     m_rows->setResult({}, {},0);if(!m_job.isEmpty())dropJob(jobs()+'/'+std::exchange(m_job,{}));
-    note({});m_pages->setCurrentWidget(m_message);updateActions();
+    note("current");m_pages->setCurrentWidget(m_message);updateActions();
     if(focused && repair)m_message->findChild<QPushButton *>("repairViewButton")->setFocus(Qt::OtherFocusReason);
 }
 
@@ -342,15 +373,22 @@ void ViewTab::check() {
         if(job!=m_job)return;
         if(status["code"]=="JOB_NOT_FOUND" || status["status"]=="stale" || status["status"]=="cancelled"){m_job.clear();if(m_shown)refresh();return;}
         m_stale=!error.isEmpty();
-        note(error.isEmpty()?status["out_of_date"].toString():tr("It is not known whether the rows are current: %1").arg(error));
+        if(error.isEmpty())note(status);else note("unknown",error);
     },false);
 }
 
-void ViewTab::note(const QString &outOfDate) {
-    const bool changed=outOfDate!=m_outOfDate;m_outOfDate=outOfDate;
-    if(outOfDate.isEmpty())m_banner->clearBanner();
-    else if(changed || m_banner->isHidden())
-        m_banner->showBanner(InlineBanner::Tone::Warning,"recalc",tr("Out of date. %1.").arg(outOfDate.endsWith('.')?outOfDate.chopped(1):outOfDate),{{"refresh",tr("Refresh"),"refreshViewButton"}});
+void ViewTab::note(const QString &freshness,const QString &why) {
+    const bool changed=freshness!=m_freshness || why!=m_why,waited=freshness==m_freshness && !m_patience->isActive();m_freshness=freshness;m_why=why;
+    if(current())m_banner->clearBanner();
+    else if(freshness=="checking") {
+        // Nothing is known to be wrong with the rows. So the tab says it calmly, and at first only in the line below them.
+        if(changed){m_banner->clearBanner();m_patience->start();}
+        else if(waited && m_banner->isHidden())m_banner->showBanner(InlineBanner::Tone::Info,"recalc",tr("Checking whether these rows are current…"),{});
+    }else if(changed || m_banner->isHidden()) {
+        const auto reason=why.endsWith('.')?why.chopped(1):why;
+        m_banner->showBanner(InlineBanner::Tone::Warning,"recalc",freshness=="out_of_date"?tr("Out of date. %1.").arg(reason):tr("It is not known whether these rows are current. %1.").arg(reason),{{"refresh",tr("Refresh"),"refreshViewButton"}});
+    }
+    if(freshness!="checking")m_patience->stop();
     updateStatus();if(changed)emit titleChanged();
 }
 
@@ -415,7 +453,7 @@ void ViewTab::exportTo(const QString &path,const QString &format) {
             if(!tab)return;
             if(!error.isEmpty()){const auto text=tr("Nothing was exported: %1").arg(error);say(text);emit issue(text);return;}
             const auto job=m_job;say(tr("Exporting…"));
-            RelationalExport::run(this,m_client,info,jobs()+'/'+job+"/export",{},path,format,[this,job]{return job==m_job && !outOfDate();},[this](QString message){say(message);if(message!=tr("Complete values snapshot exported.") && message!=tr("Export cancelled."))emit issue(message);});
+            RelationalExport::run(this,m_client,info,jobs()+'/'+job+"/export",{},path,format,[this,job]{return job==m_job && current();},[this](QString message){say(message);if(message!=tr("Complete values snapshot exported.") && message!=tr("Export cancelled."))emit issue(message);});
         },false);
     });
 }
@@ -461,7 +499,7 @@ void ViewTab::updateStatus() {
     if(!m_reading.isEmpty())text.append(m_reading=="waiting"?tr("Waiting until another view has been read…"):tr("Reading the view…"));
     if(m_pages->currentWidget()==m_grid) {
         const int rows=m_rows->rowCount();text.append(rows==1?tr("1 row."):tr("%L1 rows.").arg(rows));
-        if(m_checking && m_stale)text.append(tr("Checking whether they are current…"));
+        if((m_checking && m_stale) || m_freshness=="checking")text.append(tr("Checking whether they are current…"));
         QStringList skipped;for(const auto &value:std::as_const(m_errors))if(value.toObject()["count"].toInt()>0)skipped.append(QStringLiteral("%1: %L2").arg(value.toObject()["name"].toString()).arg(value.toObject()["count"].toInt()));
         if(!skipped.isEmpty())text.append(tr("Cells with errors read as empty: %1.").arg(skipped.join(QStringLiteral(", "))));
         text.append(tr("Read-only."));

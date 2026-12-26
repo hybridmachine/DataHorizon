@@ -77,6 +77,11 @@ _USES = dict(shown="shows", calculated="calculates with", filtered="filters by",
 _LOWER = {ord(letter): letter.lower() for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"}
 
 
+# SQLite does not let a column of a view or subquery have these names. It silently gives the column another one, and reads
+# "True" as a text.
+RESERVED = frozenset({"true", "false"})
+
+
 def fold(name):
     """Return a name as SQLite compares it: only A to Z lose their case."""
     return name.lower() if name.isascii() else name.translate(_LOWER)
@@ -736,9 +741,9 @@ class Binding:
 
     def __init__(self, label, at, relation, columns, item):
         self.label, self.at, self.relation, self.columns, self.item = label, at, relation, {}, item
-        self.hidden, self.every, self.repeated = set(), columns, None  # A name that a subquery gives to two columns
+        self.hidden, self.every, self.repeated = set(), columns, None  # A name that a subquery cannot give, or gives to two columns
         for column in columns:
-            if self.columns.setdefault(column.key, column) is not column:
+            if self.columns.setdefault(column.key, column) is not column or relation is None and column.key in RESERVED:
                 self.repeated = column.name
 
 
@@ -779,6 +784,14 @@ def _simple(node):
     while node.kind == "paren" and len(node.kids) == 1:
         node = node.kids[0]
     return node
+
+
+def _operator(tokens, node):
+    """Return the logical operator or comparison at the top of an expression, or None. ``NOT`` can also start NOT IN."""
+    if node.kind not in ("op", "compare") or not node.kids:
+        return None
+    key = tokens[node.first if node.kids[0].first > node.first else node.kids[0].last + 1].key
+    return key if node.kind == "compare" or key in ("AND", "OR", "NOT", "IS", "ISNULL", "NOTNULL") else None
 
 
 class Analysis:
@@ -1165,6 +1178,10 @@ def _label(analysis, binding):
     return token.text if token.kind != "string" else quote(token.name())
 
 
+def _reserved(name, token=None):
+    return invalid(f"SQLite does not allow a view or subquery to name a column {name}. Give it another name with AS", token)
+
+
 def expand(sql, catalog):
     """Replace every ``*`` by the columns it stands for, so that a column added later cannot change the view.
 
@@ -1178,10 +1195,17 @@ def expand(sql, catalog):
         if not edits:
             result, found = analysis.stars[0][1:]
             name = next(binding.repeated for binding, _ in found if binding.repeated is not None)
+            if fold(name) in RESERVED:
+                raise _reserved(name, analysis.tokens[result.first])
             raise EngineError("DUPLICATE_COLUMN", f"* stands for two columns named {name}. Give one another name with AS", 409,
                               position=analysis.tokens[result.first].start)
         sql = _apply(sql, edits)
         analysis = analyse(sql, catalog)
+    lost = next((ref.at for ref in analysis.refs if ref.binding is not None and ref.binding.relation is None
+                 and ref.column.key in RESERVED), None)  # Only a table can have a column with such a name.
+    shown = next((column.name for column in analysis.columns if column.key in RESERVED), None)
+    if lost is not None or shown is not None:
+        raise _reserved(shown or analysis.tokens[lost].name(), analysis.tokens[lost] if lost is not None else None)
     return sql, analysis
 
 
@@ -1195,7 +1219,7 @@ def _expand(analysis):
         # Names that the SELECT gives itself come first; a column that a star repeats gets a number, as in a sheet table.
         used = {fold(analysis.tokens[result.alias].name()) if result.alias is not None else
                 _simple(result.expr).column.key if _simple(result.expr).column is not None else
-                fold(analysis.parser.text(result.expr.first, result.expr.last)) for result in core.results if result.star is None}
+                fold(analysis.parser.text(result.expr.first, result.expr.last)) for result in core.results if result.star is None} | RESERVED
         for result, found in stars:
             fields = []
             for binding, column in found:

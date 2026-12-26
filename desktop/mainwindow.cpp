@@ -95,6 +95,7 @@
 #include "namemanager.h"
 #include "viewdialogs.h"
 #include "viewtab.h"
+#include "viewwizard.h"
 #include "uiicons.h"
 #include "uitheme.h"
 #include "inlinebanner.h"
@@ -847,7 +848,7 @@ void MainWindow::querySelection() {
         const auto name=value.toObject();if(!known.isEmpty() || inTable || name["sheet_id"].toString()!=m_model->sheet() || name["broken"].toBool())continue;
         if(name["row1"].toInt()==r1 && name["col1"].toInt()==c1 && name["row2"].toInt()==r2 && name["col2"].toInt()==c2)known=sourceOn("name",name["id"].toString());
     }
-    if(!known.isEmpty()){if(showSqlEditor())m_relational->queries()->startWithSource(known["name"].toString());return;}
+    if(!known.isEmpty()){ViewDraft draft;draft.source=known["name"].toString();openWizard(draft);return;}
     if(m_info.value("readonly").toBool()){issue(tr("This range has no name in SQL yet, and this workbook is open read-only."));return;}
     if(!inTable && r1==r2){issue(tr("Select the column names and the rows below them, then try again."));return;}
     const auto target=targetContext(range);captureGridDraft(false);if(!resolveDraft() || !matchesTarget(target))return;
@@ -1717,6 +1718,8 @@ void MainWindow::buildUi() {
     connect(m_relational,&RelationalWorkbench::issue,this,&MainWindow::issue);
     connect(m_relational,&RelationalWorkbench::busyRequested,this,[this](bool busy){setBusy(busy || m_client->url().isEmpty());});
     connect(m_relational->queries(),&QueryWorkbench::viewOpenRequested,this,&MainWindow::openView);
+    connect(m_relational->queries(),&QueryWorkbench::wizardRequested,this,[this](const QJsonObject &wanted){
+        ViewDraft draft;draft.view=wanted["view"].toString();draft.name=wanted["name"].toString();draft.sql=wanted["sql"].toString();draft.query=wanted["query"].toString();draft.queryName=wanted["query_name"].toString();draft.queryDigest=wanted["query_digest"].toString();openWizard(draft,true);});
     connect(m_relational->queries(),&QueryWorkbench::sourceRangeRequested,this,[this](const QString &id){chooseSourceRange(id);});
     connect(m_relational,&RelationalWorkbench::sheetsRequested,this,[this]{showRelational(false);});
     m_workspace=new PythonWorkspace(m_client,this);
@@ -5063,7 +5066,7 @@ void MainWindow::startService() {
             const auto path = m_restartPath; m_restartPath.clear();
             setBusy(true,"Reopening workbook after service restart…");
             m_client->request("/v1/open",{{"path",path},{"readonly",m_info["readonly"]}},[this](QJsonObject info,QString error){
-                if (!error.isEmpty()) { issue(error); return; }
+                if (!error.isEmpty()) { issue(error); if(m_wizard)m_wizard->refreshFailed(error); return; }
                 m_handleGeneration=m_client->generation();
                 if (m_pendingId.isEmpty()) acceptInfo(info);
                 else { m_info=info; reconcile(); }
@@ -5210,7 +5213,7 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
         m_chartSourcesPendingState.clear();
         if (m_ruleBanner) m_ruleBanner->clearBanner();
         if (m_refreshBanner) m_refreshBanner->clearBanner();
-        m_sqlCatalog={};m_attentionSeen.clear();m_viewToOpen.clear();
+        m_sqlCatalog={};m_attentionSeen.clear();m_viewToOpen.clear();m_wizardToOpen={};
         m_viewBanner->clearBanner();m_attentionBanner->clearBanner();
         // The same workbook gets another handle after a restart of the service.
         if(info.value("workbook_id")==m_info.value("workbook_id"))showKeptFixes();else m_keptFixes={};
@@ -5271,13 +5274,10 @@ void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet)
     if(!m_relationalAfterWrite.isEmpty()) {
         const bool open=m_relationalAfterWrite==info["id"].toString();m_relationalAfterWrite.clear();
         if(open && !m_relationalActive)showRelational(true);
-        const auto source=std::exchange(m_sourceAfterWrite,{});
-        if(open && m_relationalActive && !source.isEmpty()) {
-            if(auto *pages=m_relational->findChild<QTabWidget *>("relationalPages"))pages->setCurrentIndex(1);
-            if(auto *query=m_relational->findChild<QueryWorkbench *>())query->startWithSource(source);
-        }
     }
     if(const auto view=std::exchange(m_viewToOpen,{});!view.isEmpty())openView(view);
+    if(m_wizard)m_wizard->bind(m_info);
+    if(const auto open=std::exchange(m_wizardToOpen,{}))open();
     startCalculationStatusPolling(info.value("calculation_status").toObject(), false);
     if (!m_listSpec.isEmpty()) applyList(); else { applyEnterNavigation(); emit workbookReady(); }
     if (m_saveMode) QTimer::singleShot(0,this,[this]{save(m_saveMode==2);});
@@ -5292,7 +5292,7 @@ void MainWindow::refresh(const QString &selectSheet) {
     m_client->request(base(), {}, [this, selectSheet, workbook](QJsonObject info, QString error) {
         if (m_info["id"].toString()!=workbook) return;
         m_refreshing = false;
-        if (!error.isEmpty()) { m_refreshFailed=true;m_bindingRejection.clear();setBusy(true, "Refresh failed • Editing stopped"); issue(error); return; }
+        if (!error.isEmpty()) { m_refreshFailed=true;m_bindingRejection.clear();setBusy(true, "Refresh failed • Editing stopped"); issue(error); if(m_wizard)m_wizard->refreshFailed(error); return; }
         acceptInfo(info, selectSheet);
     }, false);
 }
@@ -5766,7 +5766,7 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
             }
             const bool stopped=m_options.url.isEmpty() && m_service.state()==QProcess::NotRunning;
             const auto rule=bindingRejection(result);
-            m_viewToOpen.clear();  // The message is beside what was refused.
+            m_viewToOpen.clear();m_wizardToOpen={};  // The message is beside what was refused.
             m_bindingRejection=restoreDraft?rule:QString();
             if (!rule.isEmpty() && m_ruleBanner) {
                 m_ruleBanner->showBanner(
@@ -5807,7 +5807,9 @@ void MainWindow::finishOperation(const QString &action, const QJsonObject &resul
         if(action=="table_promote")m_tablePromotionDraft={};
     }
     // A new source is ready to query. A changed one leaves the user where they are.
-    if(action=="source_save" && !m_operation.contains("source")){m_relationalAfterWrite=m_info["id"].toString();m_sourceAfterWrite=result["name"].toString();}
+    if(action=="source_save" && !m_operation.contains("source")) {
+        ViewDraft draft;draft.source=result["name"].toString();m_wizardToOpen=[this,draft]{openWizard(draft);};
+    }
     reportReferenceWarnings(result);
     showViewNotice(result);
     validationReceipt(result);
@@ -5919,6 +5921,7 @@ void MainWindow::readChartSources() {
             m_chartTables = result.value("tables").toArray();
             m_chartQueries = result.value("queries").toArray();
             m_sqlCatalog = result;
+            if(m_wizard)m_wizard->setCatalog(result);
             publishViewUse();
             give(sheets);
             updateNavigatorSnapshot();

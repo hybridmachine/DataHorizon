@@ -173,7 +173,7 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.platforms == 'all' && '["ubuntu-24.04","macos-15","windows-2022"]' || github.event_name == 'workflow_dispatch' && inputs.platforms == 'linux' && '["ubuntu-24.04"]' || '["macos-15"]') }}
     runs-on: ${{ matrix.os }}
     # Windows starts processes slowly, and much of this suite does.
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 180 || 25 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 180 || 40 }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

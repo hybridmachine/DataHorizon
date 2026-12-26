@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMetaMethod>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShortcut>
@@ -62,26 +63,41 @@ QString editPhrase(const QJsonObject &operation) {
     if(const auto found=phrases.constFind(action);found!=phrases.cend())return QObject::tr(found.value());
     return QObject::tr("This edit");
 }
+QString saveNote(const QJsonObject &info) {
+    QStringList notes;if(info["undo"].isString() || info["redo"].isString())notes.append(QObject::tr("Saving a view clears Undo history."));
+    if(info["format_version"].toInt(18)<18)notes.append(QObject::tr("The first view changes the format of the workbook. Earlier versions of DataHorizon cannot open it afterwards."));
+    return notes.join(' ');
 }
-
-namespace {
-QLabel *plainLabel(const QString &name,const QString &text={}) {
+QString freeName(QString base,const QJsonObject &catalog) {
+    QStringList taken;for(const char *list:{"tables","sources","views","indexes"})for(const auto &value:catalog[QLatin1String(list)].toArray())taken.append(value.toObject()["name"].toString().toLower());
+    static const QRegularExpression other("[^A-Za-z0-9_]");base.remove(other);
+    if(base.isEmpty() || !base.at(0).isLetter())base="View"+base;
+    auto name=base.left(60);for(int i=1;taken.contains(name.toLower()) || name=="View";++i)name=base.left(60)+QString::number(i);
+    return name;
+}
+QLabel *plainLabel(const QString &name,const QString &text) {
     auto *label=new QLabel(text);label->setObjectName(name);label->setTextFormat(Qt::PlainText);label->setWordWrap(true);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);return label;
 }
-/// Shows long names so that they wrap. Screen readers get the text as it is.
 void setText(QLabel *label,const QString &text) {
-    label->setText(ViewText::breakable(text));label->setAccessibleName(text);
+    const bool changed=label->accessibleName()!=text;label->setText(breakable(text));label->setAccessibleName(text);
+    if(changed && QAccessible::isActive()){QAccessibleEvent event(label,QAccessible::NameChanged);QAccessible::updateAccessibility(&event);}
 }
-bool isDark(const QWidget *widget){return widget->palette().color(QPalette::Window).lightness()<128;}
-/// The status is always a word. The colour only helps to find it.
-void setTone(QLabel *label,const QString &status) {
-    const bool dark=isDark(label),done=status=="fixed" || status=="deleted";
-    auto palette=label->palette();
-    const auto tone=done?QColor(dark?"#5EEAD4":"#0F766E"):QColor(dark?"#FCD34D":"#92400E");
+QColor tone(const QWidget *widget,bool done) {
+    const bool dark=widget->palette().color(QPalette::Window).lightness()<128;
+    return done?QColor(dark?"#5EEAD4":"#0F766E"):QColor(dark?"#FCD34D":"#92400E");
+}
+void setColor(QLabel *label,const QColor &color) {
     // On a list background Qt draws labels in the Text colour.
-    palette.setColor(QPalette::WindowText,tone);palette.setColor(QPalette::Text,tone);label->setPalette(palette);
+    auto palette=label->palette();palette.setColor(QPalette::WindowText,color);palette.setColor(QPalette::Text,color);label->setPalette(palette);
 }
+}
+
+namespace {
+using ViewText::plainLabel;
+using ViewText::setText;
+/// The status is always a word. The colour only helps to find it.
+void setTone(QLabel *label,const QString &status) {ViewText::setColor(label,ViewText::tone(label,status=="fixed" || status=="deleted"));}
 QStringList texts(const QJsonArray &values) {
     QStringList result;for(const auto &value:values)result.append(value.isObject()?value.toObject()["name"].toString():value.toString());return result;
 }
@@ -286,7 +302,7 @@ ViewReviewDialog::Row &ViewReviewDialog::row(const QString &id) {
     for(auto *button:{row.edit,row.follow,row.remove,row.undo}){button->setAutoDefault(true);line->addWidget(button);}
     line->addStretch(1);
     auto *rule=new QFrame;rule->setFrameShape(QFrame::HLine);rule->setFrameShadow(QFrame::Plain);
-    auto shade=rule->palette();const QColor quiet(isDark(this)?"#4B5563":"#D1D5DB");shade.setColor(QPalette::WindowText,quiet);shade.setColor(QPalette::Text,quiet);rule->setPalette(shade);row.line=rule;
+    auto shade=rule->palette();const QColor quiet(palette().color(QPalette::Window).lightness()<128?"#4B5563":"#D1D5DB");shade.setColor(QPalette::WindowText,quiet);shade.setColor(QPalette::Text,quiet);rule->setPalette(shade);row.line=rule;
     connect(row.edit,&QPushButton::clicked,this,[this,id]{edit(id);});
     connect(row.undo,&QPushButton::clicked,this,[this,id]{choose(id,{});});
     connect(row.follow,&QPushButton::clicked,this,[this,id]{choose(id,{{"view",id},{"action","follow_renames"}});});
@@ -401,7 +417,6 @@ void ViewReviewDialog::updateState() {
     m_retry->setVisible(!m_error.isEmpty());
     if(m_save->isEnabled()!=complete)m_save->setEnabled(complete);
     m_save->setDefault(complete);
-    if(QAccessible::isActive()){QAccessibleEvent changed(m_status,QAccessible::NameChanged);QAccessible::updateAccessibility(&changed);}
 }
 
 // Keeps the keyboard where the next decision is: the next open view, or Save.
@@ -482,7 +497,7 @@ void ViewReviewDialog::openEditor(const QString &id,const QString &sql) {
 
 SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QString &state,const ViewDraft &draft,QWidget *parent)
     :QDialog(parent),m_client(client),m_base(base),m_state(state),m_draft(draft) {
-    setObjectName("saveViewDialog");setWindowTitle(draft.rename?tr("Rename view %1").arg(draft.name):draft.view.isEmpty()?tr("Save as view"):tr("Save view %1").arg(draft.name));
+    setObjectName("saveViewDialog");
     resize(620,draft.rename?200:460);
     auto *layout=new QVBoxLayout(this);
     if(!draft.rename) {
@@ -490,15 +505,15 @@ SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QStr
     }
     auto *form=new QFormLayout;layout->addLayout(form);
     m_name=new QLineEdit(draft.name);m_name->setObjectName("viewName");m_name->setMaxLength(64);m_name->selectAll();form->addRow(tr("Name in SQL"),m_name);
-    m_convert=new QCheckBox(tr("Replace the saved query “%1”").arg(QString(draft.queryName).replace('&',"&&")));m_convert->setObjectName("convertSavedQuery");
-    m_convert->setToolTip(tr("Delete the saved query once the view is saved. Charts that read it then read the view."));m_convert->setVisible(!draft.query.isEmpty());layout->addWidget(m_convert);
+    m_convert=new QCheckBox;m_convert->setObjectName("convertSavedQuery");
+    m_convert->setToolTip(tr("Delete the saved query once the view is saved. Charts that read it then read the view."));layout->addWidget(m_convert);
     m_result=plainLabel("saveViewResult");m_result->setAlignment(Qt::AlignTop|Qt::AlignLeft);
     auto *scroll=new QScrollArea;scroll->setObjectName("saveViewDetails");scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setFocusPolicy(Qt::NoFocus);
     scroll->viewport()->setAutoFillBackground(false);scroll->setWidget(m_result);m_result->setAutoFillBackground(false);layout->addWidget(scroll,2);
     m_sqlLabel=new QLabel(tr("SQL that is saved"));m_sql=new QPlainTextEdit;m_sql->setObjectName("savedViewSql");m_sql->setReadOnly(true);m_sql->setTabChangesFocus(true);m_sql->setAccessibleName(tr("SQL that is saved"));
     m_sql->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));m_sql->setStyleSheet(sqlEditorStyle("QPlainTextEdit"));new SqlSyntaxHighlighter(m_sql->document());m_sqlLabel->setBuddy(m_sql);
     layout->addWidget(m_sqlLabel);layout->addWidget(m_sql,2);m_sqlLabel->setVisible(!draft.rename);m_sql->setVisible(!draft.rename);
-    if(!draft.note.isEmpty())layout->addWidget(plainLabel("saveViewNote",draft.note));
+    m_note=plainLabel("saveViewNote");layout->addWidget(m_note);describe();
     auto *buttons=new QDialogButtonBox;
     m_show=buttons->addButton(tr("Show in SQL"),QDialogButtonBox::ActionRole);m_show->setObjectName("showViewProblem");m_show->hide();
     m_use=buttons->addButton(tr("Use suggested SQL"),QDialogButtonBox::ActionRole);m_use->setObjectName("useSuggestedSql");m_use->hide();
@@ -515,13 +530,22 @@ SaveViewDialog::SaveViewDialog(RestClient *client,const QString &base,const QStr
 QJsonObject SaveViewDialog::definition() const {
     QJsonObject result{{"name",m_name->text().trimmed()}};
     if(!m_draft.view.isEmpty())result["view"]=m_draft.view;
-    if(m_convert->isChecked())result["query"]=m_draft.query;else if(!m_draft.rename)result["sql"]=m_draft.sql;
+    if(m_convert->isChecked() && !m_draft.query.isEmpty()){result["query"]=m_draft.query;if(!m_draft.queryDigest.isEmpty())result["definition_digest"]=m_draft.queryDigest;}
+    if(!m_draft.rename)result["sql"]=m_draft.sql;
     return result;
 }
 
 QJsonObject SaveViewDialog::operation() const {
     auto result=definition();result["action"]="view_save";return result;
 }
+
+void SaveViewDialog::describe() {
+    setWindowTitle(m_draft.rename?tr("Rename view %1").arg(m_draft.name):m_draft.view.isEmpty()?tr("Save as view"):tr("Save view %1").arg(m_draft.name));
+    m_convert->setText(tr("Replace the saved query “%1”").arg(QString(m_draft.queryName).replace('&',"&&")));m_convert->setVisible(!m_draft.query.isEmpty());
+    setText(m_note,m_draft.note);m_note->setVisible(!m_draft.note.isEmpty());
+}
+void SaveViewDialog::wait(){++m_serial;m_timer->stop();m_pressing=m_pressing || m_save->hasFocus();m_save->setEnabled(false);setText(m_result,tr("The workbook changed. The view is checked again…"));}
+void SaveViewDialog::rebind(const QString &base,const QString &state,const ViewDraft &draft){m_base=base;m_state=state;m_draft=draft;describe();m_pressing=m_pressing || m_save->hasFocus();check();}
 
 void SaveViewDialog::check() {
     const auto serial=++m_serial;m_save->setEnabled(false);m_show->hide();m_use->hide();
@@ -535,6 +559,7 @@ void SaveViewDialog::check() {
     auto request=definition();request["expected_state"]=m_state;
     m_client->requestFor(this,m_base+"/views/preview",request,[this,serial,showSql](QJsonObject result,QString error){
         if(serial!=m_serial)return;
+        if((result["code"]=="STALE_STATE" || result["code"]=="STALE_DEFINITION") && isSignalConnected(QMetaMethod::fromSignal(&SaveViewDialog::stale))){emit stale();return;}
         showSql(error.isEmpty());
         if(!error.isEmpty()) {
             m_sql->clear();setText(m_result,tr("This view cannot be saved: %1").arg(sentence(result["message"].toString(error))));
@@ -557,5 +582,6 @@ void SaveViewDialog::check() {
         if(const auto charts=ViewText::charts(result["charts"].toArray());!charts.isEmpty())text.append(tr("Charts show a column that this view would no longer have: %1.").arg(charts));
         if(text.isEmpty())text.append(tr("No other view reads this one."));
         setText(m_result,text.join('\n'));m_sql->setPlainText(result["sql"].toString());m_save->setEnabled(true);
+        if(std::exchange(m_pressing,false))m_save->setFocus(Qt::OtherFocusReason);
     });
 }

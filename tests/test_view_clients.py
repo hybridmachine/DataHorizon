@@ -31,8 +31,8 @@ class ViewClientTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "views.dhwb"
 
-    def cli(self, *arguments, code=0):
-        done = subprocess.run([*CLI, str(self.path), *arguments], capture_output=True, text=True,
+    def cli(self, *arguments, code=0, given=None):
+        done = subprocess.run([*CLI, str(self.path), *arguments], capture_output=True, text=True, input=given and json.dumps(given),
                               env={**os.environ, "PYTHONPATH": SERVICE})
         self.assertEqual(done.returncode, code, done.stderr)
         return json.loads(done.stderr if code else done.stdout)
@@ -74,6 +74,7 @@ class ViewClientTests(unittest.TestCase):
                 self.assertEqual([row["values"] for row in book.query(job["job_id"], "page")["rows"]], [["West", 15], ["East", 4]])
                 book.apply("edit", "Sheet1", cells=[dict(row=9, col=9, source="x", kind="auto")])
                 self.assertIsNone(book.query(job["job_id"])["out_of_date"])
+                self.assertEqual(book.query(job["job_id"])["freshness"], "current")
                 book.apply("edit", "Sheet1", cells=[dict(row=2, col=2, source="20", kind="auto")])
                 self.assertEqual(book.query(job["job_id"])["out_of_date"], "Sales changed")
                 self.assertEqual(book.query(job["job_id"], "page")["out_of_date"], "Sales changed")
@@ -92,7 +93,7 @@ class ViewClientTests(unittest.TestCase):
                 pass
             self.assertEqual(caught.exception.body["code"], "VIEW_NOT_FOUND")
         rows = self.cli("views", "rows", "ByRegion", "--sort", "Total:desc", "--sort", "Region")
-        self.assertEqual(([row["values"] for row in rows["rows"]], rows["out_of_date"]), ([["West", 25], ["East", 4]], None))
+        self.assertEqual(([row["values"] for row in rows["rows"]], rows["freshness"], rows["out_of_date"]), ([["West", 25], ["East", 4]], "current", None))
         for format in ("csv", "xlsx", "ods"):
             path = Path(self.temp.name) / f"cli.{format}"
             self.cli("views", "rows", "ByRegion", "--export", format, "--output", str(path))
@@ -100,6 +101,81 @@ class ViewClientTests(unittest.TestCase):
         self.assertEqual(self.cli("views", "rows", "ByRegion", "--sort", "Price", code=1)["code"], "COLUMN_NOT_FOUND")
         self.assertEqual(self.cli("charts", "suggest", "--view", "ByRegion")["spec"]["series"][0]["values"]["source"]["column"], "Total")
         self.assertEqual(self.cli("charts", "suggest", "--view", "ByRegion", "--table", "x", code=1)["code"], "CLIENT_ERROR")
+
+    def test_the_steps_of_the_wizard(self):
+        with LocalService() as client, client.open(self.path, create=True) as book:
+            book.apply("edit", "Sheet1", cells=CELLS + [dict(cell, col=cell["col"] + 9) for cell in CELLS])
+            book.save_source("Sales", "Sheet1!A1:B4")
+            book.save_source("Goals", "Sheet1!J1:K4")
+            self.assertTrue(client.request("/v1/capabilities")["view_steps"])
+            data = [dict(relation="Sales"), dict(relation="Goals")]
+            suggestion = book.suggest_joins(data)[0]
+            self.assertEqual((suggestion["keys"][0]["right"], suggestion["matched"]), (dict(of="Goals", column="Region"), 3))
+            total = dict(total="sum", value=dict(of="Sales", column="Total"))
+            found = book.view_steps(steps=dict(data=data, joins=[dict(keys=suggestion["keys"])], columns=[dict(value=total)]))
+            self.assertEqual(found["sql"], 'SELECT sum(Sales.Total) AS "Sum of Total"\nFROM Sales\nJOIN Goals ON Sales.Region = Goals.Region')
+            self.assertEqual(book.view_steps(found["sql"])["steps"], found["steps"])
+            self.assertEqual(book.preview_rows(found["sql"]), dict(columns=["Sum of Total"], rows=[[34]], more=False, source_errors=book.preview_rows(found["sql"])["source_errors"]))
+            self.assertIn("1 value of Region appears more than once in Goals", book.check_joins(found["steps"])[0]["warnings"][0]["message"])
+            self.assertFalse(book.view_steps("SELECT 1 AS a")["fits"])
+            wide = book.preview_rows("SELECT " + ",".join(f"{number} AS c{number}" for number in range(120)) + " FROM Sales, Goals, Sales, Goals")
+            self.assertEqual((len(wide["rows"]), wide["rows"][80], wide["more"]), (81, list(range(120)), False))
+            with self.assertRaises(APIError) as caught:
+                book.view_steps(steps=dict(data=data))
+            self.assertEqual((caught.exception.body["code"], caught.exception.body["path"]), ("INVALID_STEPS", "/joins/0/keys"))
+            with self.assertRaises(ValueError):
+                book.view_steps()
+            book.save_view("Joined", found["sql"])
+        shown = self.cli("views", "steps", "joined")
+        self.assertEqual((shown["steps"], shown["loses"]), (found["steps"], []))
+        self.assertEqual(self.cli("views", "steps", "--sql", "select region from sales")["sql"], "SELECT Region\nFROM Sales")
+        self.assertEqual(self.cli("views", "steps", given=found["steps"])["sql"], found["sql"])
+        self.assertEqual(self.cli("views", "first-rows", "--sql", "SELECT Region FROM Sales LIMIT 1")["rows"], [["West"]])
+        self.assertEqual(self.cli("views", "first-rows", "Joined")["rows"], [[34]])
+        self.assertEqual([warning["kind"] for warning in self.cli("views", "check-joins", given=shown)["joins"][0]["warnings"]], ["right_repeats"])
+        self.assertEqual(self.cli("views", "suggest-joins", given=data)["suggestions"][0]["basis"], "name")
+        self.assertEqual(self.cli("views", "first-rows", code=1)["code"], "CLIENT_ERROR")
+
+    def test_a_saved_query_that_changed_is_not_replaced_by_a_view(self):
+        with LocalService() as client, client.open(self.path, create=True) as book:
+            book.apply("table_create", name="Orders", columns=[{"name": "Code"}, {"name": "Amount", "type": "number"}])
+            book.save_query(book.preview_query("Large", "SELECT Code FROM Orders WHERE Amount > 5"))
+            read = book.query_definition("Large")
+            mine = dict(sql="SELECT Code FROM Orders", query="Large", definition_digest=read["definition_digest"])
+            self.assertEqual(book.preview_view("Orders5", **mine)["columns"], ["Code"])
+            book.save_query(book.preview_query("Large", "SELECT Code FROM Orders WHERE Amount > 7", query=read["query"]["id"]))
+            for call in (book.preview_view, book.save_view):
+                with self.assertRaises(APIError) as caught:
+                    call("Orders5", **mine)
+                self.assertEqual((caught.exception.status, caught.exception.body["code"]), (409, "STALE_DEFINITION"))
+                self.assertIn("The saved query Large has changed", caught.exception.body["message"])
+            read = book.query_definition("Large")
+            self.assertIn("Amount > 7", read["query"]["sql"])
+            with self.assertRaises(APIError) as caught:
+                book.save_view("Orders5", mine["sql"], definition_digest=read["definition_digest"])
+            self.assertEqual(caught.exception.body["code"], "INVALID_ARGUMENT")
+            # After looking at it, the same SQL can replace it.
+            self.assertEqual(book.save_view("Orders5", **dict(mine, definition_digest=read["definition_digest"]))["query_converted"], read["query"]["id"])
+            self.assertEqual(book.view_definition("Orders5")["sql"], mine["sql"])
+        properties = openapi()["components"]["schemas"]
+        for name in ("ViewSaveOperation", "ViewPreviewRequest"):
+            self.assertIn("STALE_DEFINITION", properties[name]["properties"]["definition_digest"]["description"])
+
+    def test_half_a_character_gets_a_clear_answer(self):
+        """JSON can hold one half of a surrogate pair, and UTF-8 cannot."""
+        half = "\ud83d"
+        with LocalService() as client, client.open(self.path, create=True) as book:
+            book.apply("edit", "Sheet1", cells=CELLS)
+            book.save_source("Sales", "Sheet1!A1:B4")
+            for code, path, body in (
+                    ("INVALID_STEPS", "/views/steps", dict(steps=dict(data=[dict(relation="Sales")], filters=dict(value=dict(of="Sales", column="Region"), test="equal", to=dict(text=half))))),
+                    ("INVALID_STEPS", "/queries/jobs", dict(job_id="a", join_suggestions=dict(data=[dict(relation="Sales"), dict(relation="Sales", alias=half)]))),
+                    *(("INVALID_SQL", path, dict(more, sql=f"SELECT '{half}' AS a")) for path, more in (
+                        ("/views/steps", {}), ("/views/preview", dict(name="V")), ("/queries/jobs", dict(job_id="b")), ("/queries/jobs", dict(job_id="c", preview=True))))):
+                with self.subTest(path=path, body=body), self.assertRaises(APIError) as caught:
+                    client.request(book.base + path, dict(body, expected_state=book.state))
+                self.assertEqual(caught.exception.body["code"], code, caught.exception.body)
+                self.assertRegex(caught.exception.body["message"], "valid Unicode|half of a character")
 
     def test_errors_and_capabilities(self):
         with LocalService() as client, client.open(self.path, create=True) as book:
@@ -125,7 +201,7 @@ class ViewClientTests(unittest.TestCase):
             self.assertIs(schemas[name]["additionalProperties"], False)
         self.assertIn("view_review", schemas["EditOperation"]["properties"])
         self.assertIn("ViewReview", json.dumps(schemas["Error"]["properties"]["review"]))
-        for path in ("preview", "read", "review"):
+        for path in ("preview", "read", "review", "steps"):
             self.assertIn(f"/v1/workbooks/{{workbook}}/views/{path}", document["paths"])
 
     @unittest.skipIf(OAS30Validator is None, "Optional build-only OpenAPI validators unavailable")
@@ -158,6 +234,26 @@ class ViewClientTests(unittest.TestCase):
                     job = book.query(job["job_id"])
                 check("QueryJob", job)
                 check("QueryPage", book.query(job["job_id"], "page"))
+            group = [dict(value=dict(of="Sales", column="Region"), test="not_in", to=[dict(text="x")]), dict(value=dict(of="Sales", column="Total"), test="is_not_null")]
+            steps = dict(data=[dict(relation="Sales"), dict(relation="Sales", alias="b")], joins=[dict(keys=[{side: dict(of=of, column="Region") for side, of in (("left", "Sales"), ("right", "b"))}])],
+                         columns=[dict(value=dict(total="count")), dict(name="x", value=dict(expression="1+1"))], limit=3, filters={"any": [{"all": group}, {"not": dict(expression="Sales.Total")}, dict(
+                             value=dict(of="b", column="Region"), test="contains", to=dict(text="e"))]}, sort=[dict(column="x"), dict(value=dict(of="b", column="Total"), empty="last")])
+            check("ViewStepsRequest", document["components"]["schemas"]["ViewStepsRequest"]["example"])
+            for part in (dict(steps=steps), dict(sql="SELECT * FROM Sales -- all"), dict(sql="SELECT 1 AS a")):
+                check("ViewStepsRequest", dict(part, expected_state=book.state))
+                check("ViewStepsAnswer", client.request(book.base + "/views/steps", dict(part, expected_state=book.state)))
+            for wrong in (dict(steps, limit=-1), dict(steps, columns=[dict(value=dict(expression="sum("))])):
+                with self.assertRaises(APIError) as caught:
+                    book.view_steps(steps=wrong)
+                check("Error", caught.exception.body)
+            for number, part in enumerate((dict(join_check=steps), dict(join_suggestions=dict(data=[dict(relation="Sales"), dict(relation=request["name"])])), dict(preview=True, sql="SELECT 1 AS a"))):
+                part.update(job_id=f"wizard{number}", expected_state=book.state)
+                check("QueryRunRequest", part)
+                job = client.request(book.base + "/queries/jobs", part)
+                while job["status"] == "running":
+                    job = book.query(job["job_id"])
+                self.assertEqual(job["status"], "completed", job)
+                check("QueryJob", job)
             suggestion = dict(expected_state=book.state, job_id="rows", type="column")
             check("ChartSuggestRequest", suggestion)
             check("ChartSuggestion", client.request(book.base + "/charts/suggest", suggestion))

@@ -4,6 +4,47 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 26, 2026 view wizard in the desktop
+
+Stage 4 of [live views over sheet data](live-views-design.md) is implemented. All four stages are built.
+
+- **The wizard.** A view is made and changed in six steps: Data, Join, Columns, Filter, Summarize and Sort. The first 100 rows and the SQL are
+  always shown. The same query can be edited as SQL. New view, Query this range, Edit view and the SQL editor open it.
+- **SQL that a person wrote** stays as it is until a step changes, and the user hears before what that loses. SQL that the steps cannot show is never changed. A
+  new view can build on its result.
+- **Joins** are suggested with a reason, and never made without the user. A join that repeats rows says so with the numbers, also beside the totals.
+- **Being checked.** While arrays are calculated, the tab of a view says calmly that its rows are being checked, not that they are out of date.
+- **Saved queries** can change on their way to a view.
+- **Edits of others.** The wizard notices within about two seconds that someone changed the workbook, and reads the rows again without disturbing the user. It says
+  when the view or the saved query has changed, keeps what the user made, and never replaces such a change without having said so.
+- **After an independent review** these faults were corrected: naming a column could change which one the rows are sorted by; a header or a table column named `True`
+  gave the word instead of values, or an error; a join of two unrelated `Id` columns was suggested; totals inside a calculation were not
+  seen as totals; and hidden columns came back when data was added.
+
+**Limits.** A total inside a calculation is edited in the step Columns, not in Summarize. When a table with a column `True` is added, a condition with the word `TRUE` has to
+be written with `1`. For SQL that was opened, a name that is the same as an automatic one counts as made by DataHorizon. While someone edits a large workbook all the time, the
+rows stay grey for longer, because the wizard rests between two reads. A list of values that has columns in it can only be changed in SQL. The desktop does not check that a decimal comma or another date
+format was meant: numbers have a dot, and dates are ISO text. The wizard and its unsaved view are not kept when DataHorizon itself ends.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. The new suite `view_wizard` runs against a real service. It makes a view in steps, saves it and
+finds the same steps and the same text when it opens again. It loads SQL with every kind of part, reads each page again and compares the text. It keeps SQL that does not fit
+byte by byte, holds answers back until newer ones are there, stops the service during a change and during the check before saving, changes, renames and deletes
+what the view reads as another client, edits all the time while someone types, and uses the keyboard alone. The pages are also tested without a service, one key after another. Every step was looked at in a light and a dark theme, with large fonts, and in a window of 640 by 480.
+macOS and screen readers were not tested.
+
+## December 25, 2026 service part of the view wizard
+
+The service, REST, the SDK and the CLI offer what the wizard of [live views over sheet data](live-views-design.md) needs.
+
+- **Steps.** SQL becomes steps and steps become SQL. SQL that does not fit is never changed, and the answer lists what does not fit.
+- **Preview** of the first 100 rows, **suggestions** for a join, and **warnings** about rows that a join repeats.
+- **Checking.** While arrays are calculated after an edit, the state of the rows of a view is `checking`, not out of date.
+
+**Verification**, on Windows 11 with Python 3.14.10. A random test writes SQL in the way people do, reads the steps, writes
+them again and compares the rows, names and types. It ran with 48,000 statements. About 37,700 were valid and 28,800 of
+those fit. The committed test uses fewer, and also compares with SQLite 3.31.1. A second random test compares the numbers of the
+join check with the rows that SQLite joins.
+
 ## December 25, 2026 view grid, charts and export of views
 
 Stage 3 of [live views over sheet data](live-views-design.md) is implemented.
@@ -23,7 +64,7 @@ Stage 3 of [live views over sheet data](live-views-design.md) is implemented.
   dock and the command palette.
 
 **Limits.** An export has at most 10,000 values. A view with more than 100,000 rows cannot be shown. Sorting reads the
-view again. Open tabs are not remembered when the workbook closes. New view opens the SQL editor. The wizard is stage 4.
+view again. Open tabs are not remembered when the workbook closes.
 
 **Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. New service tests cover pages, sorting, the note,
 charts and exports. The random test of views now also keeps rows that it read earlier: without a note they must be what the
@@ -39,17 +80,10 @@ with a fresh read at every moment. New tests cover imports, large edits, jobs in
 restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
 on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
-**Open on macOS.** Work on macOS continues after all stages are done. In CI run 51850422569 on commit `d52fc74`, before the
-fixes of the review, `chart_authoring` (357 s) and `views_desktop` (391 s) failed on macOS. All other suites passed. The
-cause is not known. Both suites pass on Windows. CI now prints the failing tests and their reasons to the log, so a new run
-names them. These are suspicions, not findings:
-
-- Larger fonts leave less room for the grid, because the workbook dock has one more button and the chart panel is wide.
-  This is less likely: on Windows, both suites pass on the same desktop code with fonts at 146% (`QT_FONT_DPI=140`).
-- The runner was slower than usual, and some tests have limits of 5 or 10 seconds.
-- Keyboard focus moves in another way on macOS, and the window has new places where it can stop. The buttons of the
-  view tab now take the focus like those of the chart panel. The sheet tabs and view tabs still take only the Tab focus,
-  which the default setting of macOS skips.
+**Open on macOS.** Work on macOS continues after all stages are done. In CI run 51924962957 (commit `86d76be`, stage 4 before the fixes of its review), two
+tests of the keyboard fail on macOS. In `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`, the grid of the sheet does not have the focus after Return on the
+bar of the sheet tabs. In `ViewWizardTests::theWizardWorksWithTheKeyboardAlone`, the wizard has no data after the first keys. The causes are not known.
+The service suite also needed more than its 25 minutes there, and has 40 now. All other suites pass there.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 
@@ -79,7 +113,7 @@ implemented, which completes the stage.
 
 Every command can be reached with the keyboard, and every state is said in words.
 
-**Limits.** The view grid and the wizard are stages 3 and 4. The desktop
+**Limits.** The desktop
 has no command that renames a column of an Excel table. Typing over its header cell changes only the
 cell. If an edit moves columns and also gives one a new name, the views that use the old name need new
 SQL: there is no fix that says "this column was renamed". Views that another program broke are saved

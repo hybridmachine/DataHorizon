@@ -19,6 +19,7 @@ class QPushButton;
 class QScrollArea;
 class QTimer;
 class QTreeWidget;
+class QColor;
 
 /// Wording that the dialogs, notices and lists for saved views share.
 namespace ViewText {
@@ -32,6 +33,17 @@ QString list(const QStringList &names,int limit=8);
 QString charts(const QJsonArray &charts);
 /// What a managed operation does, as the start of a sentence: "Deleting the column".
 QString editPhrase(const QJsonObject &operation);
+/// What saving a view does to the workbook besides, such as clearing Undo.
+QString saveNote(const QJsonObject &info);
+/// A name for a new view that nothing in the SQL catalog has, made of the letters and digits of @p base.
+QString freeName(QString base,const QJsonObject &catalog);
+/// A label that shows text as it is, wraps it, and lets the user select it.
+QLabel *plainLabel(const QString &name,const QString &text={});
+/// Shows long names so that they wrap. Screen readers get the text as it is, and hear it when it changes.
+void setText(QLabel *label,const QString &text);
+/// The colour of a word that asks for attention, or that says that something is done.
+QColor tone(const QWidget *widget,bool done=false);
+void setColor(QLabel *label,const QColor &color);
 }
 
 /**
@@ -136,9 +148,11 @@ private:
 /// What @ref SaveViewDialog saves. An empty `view` creates one. `rename` leaves the SQL alone.
 struct ViewDraft {
     QString view,name,sql;
-    QString query,queryName;   ///< A saved query with this SQL that the view can replace.
+    QString query,queryName;   ///< The saved query that this SQL came from. The view can replace it.
+    QString queryDigest;       ///< The definition of that query as the user saw it. The service refuses to replace a newer one.
     bool rename=false;
     QString note;              ///< What else the save does, such as clearing Undo.
+    QString source;            ///< For a new view in the wizard: the table, source or view that it starts with.
 };
 
 /**
@@ -149,23 +163,31 @@ class SaveViewDialog : public QDialog {
     Q_OBJECT
 public:
     SaveViewDialog(RestClient *client,const QString &base,const QString &state,const ViewDraft &draft,QWidget *parent=nullptr);
+    /// The workbook has changed. The view cannot be saved until rebind() follows.
+    void wait();
+    /// Goes on with the workbook as it is now, after an edit elsewhere or a restart of the service. The name that was typed stays.
+    void rebind(const QString &base,const QString &state,const ViewDraft &draft);
     QJsonObject operation() const;
     /// Where the SQL has a problem, in characters, if the user asked to see it there. Otherwise -1.
     int problemPosition() const{return m_goTo;}
     /// SQL with the same result that SQLite 3.31 runs, if the user chose it.
     QString replacement() const{return m_useReplacement?m_replacement:QString();}
+signals:
+    /// The workbook has changed. An owner that listens reads it again and calls rebind().
+    void stale();
 private:
     void check();
+    void describe();
     QJsonObject definition() const;
     RestClient *m_client;
     QString m_base,m_state,m_replacement;
     ViewDraft m_draft;
     quint64 m_serial=0;
     int m_position=-1,m_goTo=-1;
-    bool m_useReplacement=false;
+    bool m_useReplacement=false,m_pressing=false;  ///< The second one: the keyboard was on Save when the dialog had to wait.
     QLineEdit *m_name;
     QCheckBox *m_convert;
-    QLabel *m_result;
+    QLabel *m_result,*m_note;
     QPlainTextEdit *m_sql;
     QLabel *m_sqlLabel;
     QPushButton *m_save,*m_show,*m_use;

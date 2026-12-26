@@ -263,7 +263,9 @@ def define(name, sql, catalog, check, identity=None, written=True):
         with closing(Shape(check)) as shape:
             for relation in used:
                 shape.table(read[relation]["name"], [(column["name"], column.get("type")) for column in read[relation]["columns"]])
-            require(len(shape.compile(sql)[1]) == len(labels), "INVALID_SQL",
+            # A name in ORDER BY can mean a column of * and, once that column is named, another result with the same name.
+            original = shape.compile(sql)
+            require((original[0], len(original[1])) == (program, len(labels)), "INVALID_SQL",
                     "DataHorizon could not find out which columns * stands for. Name the columns", 409)
     # SQLite is the judge of what the view uses: without the other columns it must compile to the same program.
     if compiled(True) != (program, labels):
@@ -1056,15 +1058,17 @@ def _snapshot(book, expected):
         for entry in catalog:
             entry["problem"] = found.get(entry["id"], entry["problem"])
         schema = [sql for (sql,) in book.db.execute(
-            "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'")]
+            "SELECT sql FROM main.sqlite_schema WHERE type IN ('table','index') AND name NOT GLOB 'sqlite_*' ORDER BY type DESC")]
         return dict(catalog=catalog, views=saved, tables=tables, sources=sources, queries=queries(book.db), schema=schema, charts=view_use(book))
 
 
 def _build(snapshot, request, check):
     """Return ``(definition, warnings, saved query)`` for a view_save, without the workbook."""
     from .relational import name as sql_name
+    from .query_views import definition_digest
     saved = snapshot["views"]
     key, query = request.get("view"), None
+    require("query" in request or "definition_digest" not in request, "INVALID_ARGUMENT", "definition_digest belongs to a saved query")
     before = None
     if "view" in request:
         require(isinstance(key, str), "INVALID_ARGUMENT", "A view name or ID is required")
@@ -1077,13 +1081,14 @@ def _build(snapshot, request, check):
     require(taken is None, "VIEW_EXISTS", f"A table, source or view named {title} already exists", 409)
     sql = request.get("sql")
     if "query" in request:
-        require("sql" not in request, "INVALID_ARGUMENT", "Give either sql or the saved query to convert")
         wanted = request["query"]
         query = next((item for item in snapshot["queries"] if isinstance(wanted, str) and wanted == item["id"]), None) or next(
             (item for item in snapshot["queries"] if isinstance(wanted, str) and wanted.casefold() == item["name"].casefold()), None)
         require(query is not None, "QUERY_NOT_FOUND", "Saved query does not exist", 404)
+        require(request.get("definition_digest", definition_digest(query)) == definition_digest(query), "STALE_DEFINITION",
+                f"The saved query {query['name']} has changed. Read it again before a view replaces it", 409)
         require(not query["parameters"], "VIEW_PARAMETERS", "A view cannot have parameters, so this saved query cannot become one", 409)
-        sql = query["sql"]
+        sql = query["sql"] if sql is None else sql  # The user can change the query on the way.
     if sql is None:
         require(before is not None, "INVALID_ARGUMENT", "A new view needs sql, or a saved query to convert")
         problem = before["problem"] and before["problem"].replace(f"View {before['name']} ", f"View {title} ", 1)
@@ -1091,12 +1096,12 @@ def _build(snapshot, request, check):
     view, warnings = define(title, sql, by_name(snapshot["catalog"]), check, before["id"] if before else None)
     definitions = {**saved, view["id"]: view}
     _check_sizes(definitions)
-    _compile_whole(snapshot, definitions, view, check)
+    compile_whole(snapshot, definitions, [f"SELECT * FROM {_quote(view['name'])}"], check)
     return view, warnings, query
 
 
-def _compile_whole(snapshot, definitions, view, check):
-    """Compile a view with the real views below it, under the limits of a managed query."""
+def compile_whole(snapshot, definitions, statements, check):
+    """Return the program of each statement over the real tables, sources and views, under the limits of a managed query."""
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
         for sql in snapshot["schema"]:
             db.execute(sql)
@@ -1112,13 +1117,13 @@ def _compile_whole(snapshot, definitions, view, check):
             return sqlite3.SQLITE_OK
         db.set_authorizer(allow)
         try:
-            db.execute(f"EXPLAIN SELECT * FROM {_quote(view['name'])}").close()
+            return [[row[:7] for row in db.execute("EXPLAIN " + sql) if row[1] != "Explain"] for sql in statements]
         except sqlite3.Error as error:
             check()
             raise EngineError("VIEW_LIMIT", f"SQLite cannot run this view: {str(error)[:256]}", 409) from error
 
 
-SAVE_FIELDS = {"name", "sql", "view", "query"}
+SAVE_FIELDS = {"name", "sql", "view", "query", "definition_digest"}
 ENVELOPE = {"action", "sheet", "operation_id", "expected_state", "label"}
 
 
@@ -1188,17 +1193,21 @@ def preview(book, request):
     require(not set(request) - SAVE_FIELDS - {"expected_state"}, "INVALID_ARGUMENT", "Unsupported view field")
     check = deadline_check(time.monotonic() + COMPILE_SECONDS)
     snapshot = _snapshot(book, request.get("expected_state"))
-    view, warnings, _ = _build(snapshot, request, check)
+    view, warnings, query = _build(snapshot, request, check)
     shapes = entries(snapshot["tables"], snapshot["sources"])
     outcome = resolve(shapes, shapes, snapshot["views"], check, edited={view["id"]: view})
     review = Review(shapes, shapes, snapshot["views"], {view["id"]: view}, [], snapshot["charts"])
     effects = review.chart_effects(outcome, check)
+    charts = effects.get(view["id"], ({}, []))[1]
+    if query is not None:  # Its charts read the view afterwards.
+        present = {view_sql.fold(column["name"]) for column in view["columns"]}
+        charts = [chart for chart in snapshot["charts"].get(query["id"], ()) if set(chart["columns"]) - present]
     if outcome.open:
         with book.lock:
             remember(book, review)
     return dict(state=request["expected_state"], view=view["id"] if "view" in request else None, name=view["name"], sql=view["sql"],
                 columns=[column["name"] for column in view["columns"]], reads=_reads(view, snapshot["catalog"]), warnings=warnings,
-                review=review.describe(outcome, {}, effects) if outcome.items else None, charts=effects.get(view["id"], ({}, []))[1])
+                review=review.describe(outcome, {}, effects) if outcome.items else None, charts=charts)
 
 
 def _reads(view, catalog):

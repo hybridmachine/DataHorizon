@@ -13,6 +13,7 @@
 #include "clipboarddata.h"
 #include "relationalworkbench.h"
 #include "queryworkbench.h"
+#include "viewwizard.h"
 #include "conversionreportview.h"
 #include "restclient.h"
 #include "viewportcalculations.h"
@@ -950,18 +951,17 @@ private slots:
             dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
         });timer.start();window.findChild<QAction *>("querySelectionAction")->trigger();
         QTRY_COMPARE_WITH_TIMEOUT(opened.count(),3,10000);timer.stop();QCOMPARE(phase,1);
-        auto *sql=window.findChild<QPlainTextEdit *>("querySql");auto *schema=window.findChild<QTreeWidget *>("querySchema");QVERIFY(sql && schema);
-        QTRY_COMPARE_WITH_TIMEOUT(sql->toPlainText(),QString("SELECT *\nFROM \"Sales\"\nLIMIT 100"),5000);
+        // The wizard starts with the new source, and the SQL editor lists it.
+        QPointer<ViewWizard> wizard;QTRY_VERIFY_WITH_TIMEOUT((wizard=window.findChild<ViewWizard *>()) && wizard->current(),20000);QCOMPARE(wizard->sql(),QString("SELECT Item, Total\nFROM Sales"));wizard->reject();QTRY_VERIFY(!wizard);
+        window.findChild<QAction *>("relationalWorkbenchAction")->trigger();window.findChild<QTabWidget *>("relationalPages")->setCurrentIndex(1);
+        auto *sql=window.findChild<QPlainTextEdit *>("querySql");auto *schema=window.findChild<QTreeWidget *>("querySchema");QVERIFY(sql && schema);sql->setPlainText("SELECT *\nFROM \"Sales\"");
         QTRY_COMPARE_WITH_TIMEOUT(schema->topLevelItemCount(),1,5000);auto *source=schema->topLevelItem(0);QCOMPARE(source->text(0),QString("Sales (sheet)"));
         source->setExpanded(true);QStringList columns;for(int i=0;i<source->childCount();++i)columns.append(source->child(i)->data(0,Qt::UserRole).toString());
         QCOMPARE(columns,QStringList({"\"Sales\".\"Item\"","\"Sales\".\"Total\"","\"Sales\".\"_row\"","\"Sales\".\"_errors\""}));
-        auto *query=window.findChild<QueryWorkbench *>();QVERIFY(!query->hasUnsavedDefinition());
         window.findChild<QPushButton *>("runQuery")->click();
         auto *grid=window.findChild<QTableWidget *>("queryResults");QTRY_VERIFY_WITH_TIMEOUT(grid->rowCount()==3 && grid->item(0,2),20000);
         QCOMPARE(grid->item(0,1)->text(),QString("Bolts"));QCOMPARE(grid->item(0,2)->text(),QString("25"));QCOMPARE(grid->item(1,2)->text(),QString("120"));
         QVERIFY(window.findChild<QLabel *>("queryStatus")->text().contains("Cells with errors read as empty: Sales: 1."));
-        // SQL that someone wrote is kept when another source is ready.
-        sql->setPlainText("SELECT 1");QVERIFY(!query->startWithSource("Sales"));QCOMPARE(sql->toPlainText(),QString("SELECT 1"));query->discardDefinition();
         window.submit({{"action","source_delete"},{"source","Sales"}});QTRY_COMPARE_WITH_TIMEOUT(schema->topLevelItemCount(),0,10000);
     }
     void relationalTablesUseRestAndKeepSheetActionsSeparate() {
