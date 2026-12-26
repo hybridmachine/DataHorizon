@@ -79,6 +79,7 @@ signals:
     void rangeRequested();
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    bool focusNextPrevChild(bool next) override;
 private:
     /// What Undo brings back.
     struct Moment {QJsonObject draft;QString sql;bool hand;QStringList loses;};

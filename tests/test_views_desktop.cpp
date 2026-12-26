@@ -4,6 +4,7 @@
 //
 // With DATAHORIZON_VIEW_SCREENSHOTS set to a directory, showsEveryDialog saves pictures of the new dialogs there.
 #include "view_bench.h"
+#include "viewwizard.h"
 
 class ViewsDesktopTests : public QObject {
     Q_OBJECT
@@ -975,7 +976,7 @@ private slots:
     }
     void everyCommandStaysVisibleInANarrowTab() {
         Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *bar=tab->findChild<QToolBar *>("viewCommands");auto *more=bar->findChild<QToolButton *>("qt_toolbar_ext_button");QVERIFY(more);
-        const QStringList commands{"Refresh","Sort","Copy","Create chart…","Export…","Edit SQL…","Close view"};
+        const QStringList commands{"Refresh","Sort","Copy","Create chart…","Export…","Edit view…","Close view"};
         const auto texts=[&]{QTest::qWait(50);QStringList found;for(auto *button:bar->findChildren<QToolButton *>())if(button!=more && button->isVisible() && bar->rect().contains(button->geometry()))found.append(QAccessible::queryAccessibleInterface(button)->text(QAccessible::Name));return found;};
         QCOMPARE(texts().size(),commands.size());QCOMPARE(bar->toolButtonStyle(),Qt::ToolButtonTextBesideIcon);QVERIFY(!more->isVisible());
         bench.window->resize(bench.window->minimumSizeHint().expandedTo(QSize(560,480)));QTRY_COMPARE(bar->toolButtonStyle(),Qt::ToolButtonIconOnly);
@@ -988,16 +989,19 @@ private slots:
         bench.window->resize(1280,860);QTRY_COMPARE(bar->toolButtonStyle(),Qt::ToolButtonTextBesideIcon);QCOMPARE(texts().size(),commands.size());
     }
     void newViewsStartFromEveryPlaceWherePeopleLook() {
-        Bench bench;OK(bench.start());auto *sql=bench.window->findChild<QPlainTextEdit *>("querySql");auto *status=bench.window->findChild<QLabel *>("queryStatus");
-        const auto started=[&]{const bool done=QTest::qWaitFor([&]{return sql->isVisible() && status->text().startsWith("Write the SELECT of the new view");},Wait);bench.window->findChild<QPushButton *>("returnToSheets")->click();status->clear();return done;};
+        Bench bench;OK(bench.start());
+        // Each way opens the wizard, with rows when it starts with data or a view.
+        const auto wizard=[&]{ViewWizard *found=nullptr;QTest::qWaitFor([&]{for(auto *dialog:bench.window->findChildren<ViewWizard *>())if(dialog->isVisible())found=dialog;return found!=nullptr;},Wait);return found;};
+        const auto closed=[&](ViewWizard *dialog){const QPointer<ViewWizard> gone(dialog);if(dialog)dialog->reject();return dialog && QTest::qWaitFor([&]{return !gone;},Wait);};
+        const auto started=[&]{auto *dialog=wizard();return dialog && dialog->windowTitle()=="New view" && dialog->sql().isEmpty() && closed(dialog);};
+        const auto shows=[&](const QString &from){auto *dialog=wizard();return dialog && QTest::qWaitFor([&]{return dialog->current() && dialog->sql().endsWith("FROM "+from);},Wait) && closed(dialog);};
         bench.trigger("newViewAction");QVERIFY(started());
         bench.window->findChild<QToolButton *>("workbookNavigatorNewViewButton")->click();QVERIFY(started());
         // The command palette lists both, with every view.
         {Steps steps({[&](QWidget *modal){auto *input=modal->findChild<QLineEdit *>();if(!input)return false;input->setText("New view");auto *list=modal->findChild<QAbstractItemView *>();if(!list || !list->model()->rowCount())return false;QTest::keyClick(input,Qt::Key_Return);return true;}});bench.window->findChild<QAction *>("commandPaletteAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}QVERIFY(started());
         // From an open view as well, whose tab stays open.
-        auto *tab=bench.openTab("Lines");OK(tab);bench.window->findChild<QToolButton *>("workbookNavigatorNewViewButton")->click();QTRY_VERIFY(sql->isVisible());bench.window->findChild<QPushButton *>("returnToSheets")->click();QCOMPARE(bench.shown(),tab);
-        tab->findChild<QAction *>("editViewAction")->trigger();QTRY_VERIFY_WITH_TIMEOUT(sql->toPlainText().startsWith("SELECT Code, Region, Qty"),Wait);bench.window->findChild<QPushButton *>("openView")->click();QTRY_COMPARE_WITH_TIMEOUT(bench.shown(),tab,Wait);
-        tab->findChild<QAction *>("closeViewTabAction")->trigger();bench.queries()->discardDefinition();
+        auto *tab=bench.openTab("Lines");OK(tab);bench.window->findChild<QToolButton *>("workbookNavigatorNewViewButton")->click();QVERIFY(started());QCOMPARE(bench.shown(),tab);
+        tab->findChild<QAction *>("editViewAction")->trigger();QVERIFY(shows("Sales"));QCOMPARE(bench.shown(),tab);tab->findChild<QAction *>("closeViewTabAction")->trigger();
         // The context menus of a cell and of a sheet tab
         {Steps steps({[&](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);if(!menu || menu->objectName()!="cellContextMenu" || !menu->actions().contains(bench.window->findChild<QAction *>("querySelectionAction")))return false;menu->close();return true;}});
             auto *viewport=bench.window->findChild<QTableView *>("grid")->viewport();emit viewport->customContextMenuRequested(QPoint(150,80));QVERIFY(steps.finished());}
@@ -1005,10 +1009,10 @@ private slots:
             emit bench.window->findChild<QTabBar *>("sheets")->customContextMenuRequested(QPoint(10,10));QVERIFY(steps.finished());}
         QVERIFY(started());
         // Query this range uses the name that the range already has, and makes one for another range.
-        bench.select(1,1,4,5);const auto sources=bench.info()["sources"].toArray().size();bench.trigger("querySelectionAction");QTRY_VERIFY_WITH_TIMEOUT(sql->isVisible() && sql->toPlainText().contains("FROM \"Sales\""),Wait);QCOMPARE(bench.info()["sources"].toArray().size(),sources);
-        bench.queries()->discardDefinition();bench.sheets();bench.select(1,1,3,2);const auto count=bench.ready->count();
+        bench.select(1,1,4,5);const auto sources=bench.info()["sources"].toArray().size();bench.trigger("querySelectionAction");QVERIFY(shows("Sales"));QCOMPARE(bench.info()["sources"].toArray().size(),sources);
+        bench.select(1,1,3,2);const auto count=bench.ready->count();
         bench.trigger("querySelectionAction",{[](QWidget *modal){if(modal->objectName()!="querySelectionOptions")return false;modal->findChild<QLineEdit *>("sourceName")->setText("Part");static_cast<QDialog *>(modal)->accept();return true;}});OK(bench.committed(count));
-        QTRY_VERIFY_WITH_TIMEOUT(sql->isVisible() && sql->toPlainText().contains("FROM \"Part\""),Wait);QCOMPARE(bench.info()["sources"].toArray().size(),sources+1);
+        QVERIFY(shows("Part"));QCOMPARE(bench.info()["sources"].toArray().size(),sources+1);
     }
     void theTabWorksWithTheKeyboardAlone() {
         Bench bench;OK(bench.start());auto *window=bench.window.get();auto *tab=bench.openTab("Lines");OK(tab);window->activateWindow();

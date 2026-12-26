@@ -306,6 +306,12 @@ int WizardRow::place(int width,bool move) const {
     }
     return qMax(0,y-Space);
 }
+QList<QWidget *> WizardRow::stops(QWidget *widget) {
+    if(auto *row=dynamic_cast<WizardRow *>(widget)){QList<QWidget *> found;for(const auto &item:std::as_const(row->m_items))found+=stops(item.widget);return found;}
+    if(widget->focusPolicy()&Qt::TabFocus)return {widget};
+    QList<QWidget *> found;const std::function<void(QLayout *)> walk=[&](QLayout *layout){for(int i=0;layout && i<layout->count();++i){if(auto *inner=layout->itemAt(i)->widget())found+=stops(inner);else walk(layout->itemAt(i)->layout());}};
+    walk(widget->layout());return found;
+}
 QSize WizardRow::sizeHint() const {
     int width=0,height=0;for(const auto &item:m_items)if(!item.widget->isHidden()){width+=item.widget->sizeHint().width()+(width?Space:0);height=qMax(height,item.widget->sizeHint().height());}
     return {width,height};

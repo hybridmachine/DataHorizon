@@ -345,25 +345,36 @@ private slots:
 
     void theWizardWorksWithTheKeyboardAlone() {
         Bench bench;OK(bench.start());Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));auto *window=wizard.window;window->activateWindow();
-        const auto key=[](int code,Qt::KeyboardModifiers modifiers=Qt::NoModifier){QTest::keyClick(QApplication::focusWidget(),Qt::Key(code),modifiers);};
+        QString last;const auto key=[&](int code,Qt::KeyboardModifiers modifiers=Qt::NoModifier){
+            auto *focus=QApplication::focusWidget();if(!focus)qFatal("The keyboard focus is lost after %s, on step %d",qPrintable(last),wizard.step()+1);
+            last=focus->objectName()+' '+QKeySequence(code|int(modifiers)).toString();QTest::keyClick(focus,Qt::Key(code),modifiers);};
         // Every place where Tab stops has a name, on every step, and Tab comes back to where it began.
+        QStringList names;
         const auto stops=[&]{
-            QStringList names;auto *start=QApplication::focusWidget();QVERIFY(start);
+            names.clear();auto *start=QApplication::focusWidget();QVERIFY(start);
             for(int i=0;i<80;++i) {
                 key(Qt::Key_Tab);auto *focus=QApplication::focusWidget();QVERIFY(focus && window->isAncestorOf(focus));auto *accessible=QAccessible::queryAccessibleInterface(focus);
                 QVERIFY2(accessible && !accessible->text(QAccessible::Name).isEmpty(),qPrintable(focus->objectName()+' '+focus->metaObject()->className()));names.append(focus->objectName());if(focus==start)return;
             }
             QFAIL(qPrintable("Tab does not come back: "+names.join(' ')));};
-        QTRY_COMPARE(QApplication::focusWidget()->objectName(),QString("wizardAvailable"));key(Qt::Key_Down);key(Qt::Key_Up);key(Qt::Key_Return);WOK(wizard.settled());stops();
+        QTRY_COMPARE(QApplication::focusWidget()->objectName(),QString("wizardAvailable"));
+        const auto use=[&](const QString &name){key(Qt::Key_Home);for(int i=0;i<9 && !wizard.find<QTreeWidget>("wizardAvailable")->currentItem()->text(0).startsWith(name);++i)key(Qt::Key_Down);key(Qt::Key_Return);};
+        use("Sales");WOK(wizard.settled());stops();
         const auto until=[&](const QString &name){for(int i=0;i<80 && QApplication::focusWidget()->objectName()!=name;++i)key(Qt::Key_Tab);return QApplication::focusWidget()->objectName()==name;};
-        QVERIFY(until("wizardAvailable"));key(Qt::Key_End);while(!wizard.find<QTreeWidget>("wizardAvailable")->currentItem()->text(0).startsWith("People"))key(Qt::Key_Up);key(Qt::Key_Return);QCOMPARE(wizard.step(),1);QTRY_VERIFY_WITH_TIMEOUT(wizard.at<QPushButton>("useSuggestion"),Wait);stops();
+        QVERIFY(until("wizardAvailable"));use("People");QCOMPARE(wizard.step(),1);QTRY_VERIFY_WITH_TIMEOUT(wizard.at<QPushButton>("useSuggestion"),Wait);stops();
         QVERIFY(until("useSuggestion"));key(Qt::Key_Space);WOK(wizard.settled());
         for(int step=2;step<6;++step){key(Qt::Key_PageDown,Qt::ControlModifier);QCOMPARE(wizard.step(),step);stops();}
         key(Qt::Key_PageUp,Qt::ControlModifier);key(Qt::Key_PageUp,Qt::ControlModifier);QCOMPARE(wizard.step(),3);QCOMPARE(QApplication::focusWidget()->objectName(),QString("addCondition"));key(Qt::Key_Return);QCOMPARE(QApplication::focusWidget()->objectName(),QString("valueSource"));
         QTest::keyClicks(QApplication::focusWidget(),"Region");QVERIFY(until("valueText"));QTest::keyClicks(QApplication::focusWidget(),"West");key(Qt::Key_Return);WOK(wizard.settled());QVERIFY(wizard.window->isVisible());QVERIFY2(wizard.window->sql().contains("Region = 'West'"),qPrintable(wizard.window->sql()));stops();
+        // The lines of a page were made later than the buttons below it, and still come before them.
+        QVERIFY2(names.contains("conditionTest"),qPrintable(names.join(' ')));while(names[0]!="wizardSteps")names.append(names.takeFirst());QVERIFY2(names.indexOf("conditionTest")<names.indexOf("addCondition") && names.indexOf("addCondition")<names.indexOf("wizardSave"),qPrintable(names.join(' ')));
         // To the SQL and back
         QVERIFY(until("wizardMode"));key(Qt::Key_Right);if(wizard.editor()->isReadOnly())key(Qt::Key_Space);QTRY_VERIFY(!wizard.editor()->isReadOnly());stops();
-        QTest::keyClick(window,Qt::Key_Return,Qt::ControlModifier);QTRY_VERIFY_WITH_TIMEOUT(qobject_cast<SaveViewDialog *>(QApplication::activeModalWidget()) || true,Wait);
+        // Ctrl+Return saves, and Escape asks before it closes a view that is not saved.
+        {Steps steps({[](QWidget *modal){if(modal->objectName()!="saveViewDialog")return false;QTest::keyClick(modal,Qt::Key_Escape);return true;}});QTest::keyClick(QApplication::focusWidget(),Qt::Key_Return,Qt::ControlModifier);QVERIFY(steps.finished());}
+        const auto back=[&]{window->activateWindow();return QTest::qWaitFor([&]{return QApplication::focusWidget()!=nullptr;},Wait);};QVERIFY(back());  // This platform does not do it when a dialog closes.
+        {Steps steps({[](QWidget *modal){if(modal->objectName()!="discardWizard")return false;QTest::keyClick(modal,Qt::Key_Escape);return true;}});key(Qt::Key_Escape);QVERIFY(steps.finished());}QVERIFY(window->isVisible());QVERIFY(back());
+        const QPointer<ViewWizard> gone(window);{Steps steps({[](QWidget *modal){auto *go=modal->findChild<QPushButton *>("confirmDiscardWizard");if(!go)return false;go->setFocus();QTest::keyClick(go,Qt::Key_Space);return true;}});key(Qt::Key_Escape);QVERIFY(steps.finished());}QTRY_VERIFY(!gone);
     }
 
     // ---- Pictures for a person to look at ----

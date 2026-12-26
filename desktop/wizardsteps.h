@@ -64,6 +64,8 @@ public:
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
     int heightForWidth(int width) const override{return place(width,false);}
+    /// The widgets below @p widget that take the keyboard, in the order in which a reader meets them.
+    static QList<QWidget *> stops(QWidget *widget);
 protected:
     void resizeEvent(QResizeEvent *event) override;
     bool event(QEvent *event) override;

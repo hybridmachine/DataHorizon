@@ -170,6 +170,13 @@ void ViewWizard::keyPressEvent(QKeyEvent *event) {
     QDialog::keyPressEvent(event);
 }
 
+bool ViewWizard::focusNextPrevChild(bool next) {
+    // The pages make lines as they are needed. Qt would put them behind the last button.
+    QWidget *before=m_rail;for(auto *stop:WizardRow::stops(page())){setTabOrder(before,stop);before=stop;}
+    for(QWidget *stop:std::initializer_list<QWidget *>{m_again,m_grid,m_names,m_text,m_undo,m_restart,m_cancel,m_save,m_modes->button(0),m_modes->button(1),m_edit,m_build}){setTabOrder(before,stop);before=stop;}
+    return QDialog::focusNextPrevChild(next);
+}
+
 WizardPage *ViewWizard::page() const{return m_pages[m_step];}
 bool ViewWizard::writable() const{return !m_info.value("readonly").toBool() && !m_info.value("repair").toBool();}
 QString ViewWizard::title() const {
