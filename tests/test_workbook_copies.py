@@ -133,6 +133,20 @@ class EditTests(CopyCase):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE cells SET source='z' WHERE row=2 AND col=2")
 
+    def test_an_edit_during_the_copy_for_a_chart(self):
+        self.wide()
+        values = dict(source=dict(kind="view", view="Codes", column="Code"))
+        chart = mutate(self.book, action="chart_create", spec=dict(spec_version=1, type="column", series=[dict(name=dict(text="Codes"), values=values)]))["chart_id"]
+        reached, go = self.hold()
+        jobs = self.book.chart_jobs()
+        jobs.start(dict(job_id="chart", chart_id=chart, kind="resolve", expected_state=self.book.state()))
+        self.assertTrue(reached.wait(20))
+        with self.quickly():
+            self.edit([["y"]], 2, 2)
+        go.set()
+        jobs.jobs.entries["chart"]["worker"].join(20)
+        self.assertEqual((jobs.access("chart")["status"], self.steps), ("stale", [3]))
+
     def test_a_change_by_another_program_ends_the_copy_before_it_is_validated(self):
         """Validating a large workbook takes seconds, and edits wait for that."""
         self.wide()
@@ -272,8 +286,8 @@ class TornTests(CopyCase):
         with mock.patch.object(QueryJobs, "_snapshot", copied):
             writer.start()
             try:
-                until = time.monotonic() + 8
-                while time.monotonic() < until:
+                until = time.monotonic() + 60
+                while (len(copies) < 25 or stale < 25) and time.monotonic() < until:  # On a busy computer the numbers need longer.
                     query_jobs.COPY_PAGES = rnd.choice((1, 3, 10))
                     with self.book.lock:
                         self.book.refresh()

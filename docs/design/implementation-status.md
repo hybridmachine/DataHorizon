@@ -4,6 +4,25 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 26, 2026 queries on large workbooks
+
+Every query, view, preview, join check and chart of a query reads a private copy of the workbook. That copy had 5 seconds, also for a workbook of 300 MB, where it often failed.
+Edits that came during a copy waited for it, and failed when it took more than about two seconds.
+
+- **The time grows with the file:** 10 seconds, and one more for each 10 MB. Waiting for a busy workbook still ends after 5 seconds, and a chart after its 30.
+- **Edits do not wait for a copy.** SQLite lets go of the file after each small step. An edit, or a write by another program, ends the copy. A view then
+  starts again, at most five times. A copy is used only when nothing was written from its first look at the workbook to its last step.
+- **It is faster.** A source without formulas needs no search for results. A copy of 311 MB took 1.2 instead of 5.2 seconds on the test laptop.
+- **The reason is shown.** When the time is up, the message has the size of the file and the seconds. The view tab, the SQL editor, the wizard and charts show it.
+- **Python SDK.** The 90 seconds of `open_view()`, `preview_rows()` and the like start when the copy is there, unless the caller gives a `timeout`.
+
+**Limits.** Someone who changes a workbook of more than 200 MB every second mostly gets a message instead of the rows of a view. With 100,000 formulas in the source, a copy of 311 MB takes about
+4 seconds. A single edit can take about a second while the disk is busy with a copy. [Measurements](live-views-design.md) are in section 8.
+
+**Verification**, on Windows 11 with Python 3.14.10 and Qt 6.8.3. New service tests edit and write between the steps of a copy, compare copies with the state that was asked for
+while two writers change every page, cancel each phase, and close the workbook during a copy. The rule for a finished copy was also tried with SQLite 3.31.1.
+macOS, Linux and network drives were not tested.
+
 ## December 26, 2026 view wizard in the desktop
 
 Stage 4 of [live views over sheet data](live-views-design.md) is implemented. All four stages are built.
