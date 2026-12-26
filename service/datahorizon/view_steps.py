@@ -209,10 +209,17 @@ class Checker:
             raise _wrong(path, "This part needs a list")
         return enumerate(value)
 
+    def unicode(self, value, path):
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            raise _wrong(path, "This text has half of a character (a lone surrogate). Send whole characters") from None
+        return value
+
     def string(self, value, path, what, longest=1024):
         if not isinstance(value, str) or not value.strip() or len(value.encode("utf-8", "replace")) > longest or "\0" in value:
             raise _wrong(path, f"{what} needs text of 1 to {longest:,} bytes")
-        return value
+        return self.unicode(value, path)
 
     def choice(self, value, path, allowed):
         if not isinstance(value, str) or value not in allowed:
@@ -274,7 +281,12 @@ class Checker:
         for column in _columns(node):
             qualifier, at = column.extra
             token = parser.tokens[at]
-            if qualifier is None and token.key in ("TRUE", "FALSE") and not any(fold(token.text) in names for _, _, names in self.relations.values()):
+            if qualifier is None and token.key in ("TRUE", "FALSE"):
+                # The steps name every column with its table. SQL could not: there the word is the column as soon as a table has it.
+                owner = next(((alias, found[fold(token.text)]) for alias, _, found in self.relations.values() if fold(token.text) in found), None)
+                if owner is not None:
+                    raise _wrong(path + "/expression", f"{owner[0]} has a column {owner[1]}, so SQL cannot use {token.key} as a value here. Write "
+                                 f"{1 if token.key == 'TRUE' else 0} for the value, or {_full(*owner)} for the column", position=token.start)
                 column.kind = "literal"
                 continue
             names[at] = self.column(parser.tokens[qualifier].name() if qualifier is not None else None, token.name(), path + "/expression",
@@ -303,7 +315,7 @@ class Checker:
         if isinstance(value, dict) and set(value) == {"text"} and isinstance(value["text"], str) and "\0" not in value["text"]:
             return dict(value)
         if isinstance(value, dict) and set(value) == {"number"} and isinstance(value["number"], str) and _NUMBER.fullmatch(value["number"]):
-            return dict(value)
+            return dict(text=self.unicode(value["text"], path + "/text"))
         if isinstance(value, dict) and set(value) == {"of", "column"} and all(isinstance(part, str) for part in value.values()):
             of, column = self.column(value["of"], value["column"], path)
             return dict(of=of, column=column)
@@ -352,7 +364,7 @@ class Checker:
         if "escape" in value:
             if not isinstance(value["escape"], str) or len(value["escape"]) != 1:
                 raise _wrong(path + "/escape", "The escape character is one character")
-            found["escape"] = value["escape"]
+            found["escape"] = self.unicode(value["escape"], path + "/escape")
         if plain == "like" and "text" in found["to"]:  # A pattern that only looks for a text is that test.
             reader, node = self.reader(_condition(found, _full), path)
             return reader.condition(node)
@@ -418,7 +430,7 @@ def normalize(steps, catalog):
         if name is None:
             base = name = _suggested(value, index)
             number = 2
-            while fold(name) in used:
+            while fold(name) in used or fold(name) in view_sql.RESERVED:
                 name, number = f"{base}{number}", number + 1
             used[fold(name)] = index
         named.append(dict(name=name, value=value))

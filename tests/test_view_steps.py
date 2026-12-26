@@ -418,6 +418,44 @@ class StepsTests(unittest.TestCase):
         steps, _ = from_steps(steps_of(("Sales", None), columns=[dict(value=value) for value in values]))
         self.assertEqual([entry["name"] for entry in steps["columns"]], ["Sum of Total", "Count", "Region", "Column4", "Sum of Total2"])
 
+    def test_a_table_with_a_column_that_a_view_cannot_have(self):
+        """A view numbers such a name, as it does for a star. Every way to choose the column has to."""
+        flags = saved_views.by_name([entry("Flags", ["Code", "True", "FALSE"], "table"), SALES])
+        for steps, names in ((dict(data=[dict(relation="Flags")]), ["Code", "True2", "FALSE2"]),
+                             (steps_of(("Flags", None), columns=[dict(value=column("True", "Flags")), dict(name="true2", value=column("Code", "Flags"))]), ["True3", "true2"])):
+            found, sql, view, _ = view_steps.from_steps(steps, flags, NEVER)
+            self.assertEqual(([entry["name"] for entry in found["columns"]], [entry["name"] for entry in view["columns"]]), (names, names))
+            self.assertEqual(view_steps.from_steps(found, flags, NEVER)[:2], (found, sql))
+
+    def test_the_word_true_never_becomes_a_column_of_a_table_that_is_added(self):
+        catalog = saved_views.by_name([entry("Flags", ["Code", "True"], "table"), SALES])
+        steps = view_steps.from_steps(steps_of(("Sales", None), columns=[dict(value=column("Qty"))], filters=dict(expression="(Qty > 2) = TRUE")), catalog, NEVER)[0]
+        steps["data"].append(dict(relation="Flags", alias="f"))
+        steps["joins"] = [dict(keys=[dict(left=column("Code"), right=column("Code", "f"))])]
+        for number, text in ((1, "(Sales.Qty > 2) = TRUE"), (1, "true")):
+            with self.assertRaises(EngineError) as caught:
+                view_steps.from_steps(dict(steps, filters=dict(expression=text)), catalog, NEVER)
+            body = caught.exception.body
+            self.assertEqual((body["code"], body["path"], body["position"]), ("INVALID_STEPS", "/filters/expression", text.lower().index("true")))
+            self.assertIn(f'Write {number} for the value, or f."True" for the column', body["message"])
+        for text, written in (("(Sales.Qty > 2) = 1", "(Sales.Qty > 2) = 1"), ('"True" = 1', 'f."True" = 1'), ("Sales.Qty IS FALSE", "Sales.Qty IS FALSE")):
+            self.assertTrue(view_steps.from_steps(dict(steps, filters=dict(expression=text)), catalog, NEVER)[1].endswith(f"WHERE {written}"))
+        # In SQL, the word is the column as soon as there is one.
+        found, _, _ = view_steps.from_sql("SELECT Code FROM Flags WHERE TRUE", catalog, dict(schema=["CREATE TABLE Flags(_dh_row_id INTEGER PRIMARY KEY,Code,\"True\")"], sources=[], views={}), NEVER)
+        self.assertEqual(found["sql"], 'SELECT Code\nFROM Flags\nWHERE "True"')
+
+    def test_half_a_character_is_refused_where_it_is(self):
+        half, qty = "\ud83d", column("Qty")
+        for path, steps in (("/data/0/relation", dict(data=[dict(relation=half)])), ("/data/0/alias", steps_of(("Sales", half))),
+                            ("/columns/0/name", steps_of(("Sales", None), columns=[dict(name=half, value=qty)])), ("/columns/0/value/text", steps_of(("Sales", None), columns=[dict(value=dict(text=half))])),
+                            ("/columns/0/value/expression", steps_of(("Sales", None), columns=[dict(value=dict(expression=f"'{half}'"))])), ("/columns/0/value", steps_of(("Sales", None), columns=[dict(value=column(half))])),
+                            ("/filters/to/text", steps_of(("Sales", None), filters=dict(value=qty, test="contains", to=dict(text=half)))), ("/filters/escape", steps_of(("Sales", None), filters=dict(value=qty, test="like", to=dict(text="x"), escape=half))),
+                            ("/sort/0/column", steps_of(("Sales", None), sort=[dict(column=half)]))):
+            with self.subTest(path=path), self.assertRaises(EngineError) as caught:
+                from_steps(steps)
+            self.assertEqual((caught.exception.body["code"], caught.exception.body["path"]), ("INVALID_STEPS", path))
+        self.assertEqual(from_steps(steps_of(("Sales", None), columns=[dict(value=dict(text="\U0001f600"))]))[1], "SELECT '\U0001f600' AS Column1\nFROM Sales")
+
     def test_two_columns_that_show_the_same(self):
         columns = [dict(name=name, value=column("Region")) for name in ("r", "Region", "z")]
         for name in ("r", "Region", "z"):

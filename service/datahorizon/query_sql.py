@@ -11,6 +11,8 @@ FUNCTIONS=set('abs avg coalesce count group_concat ifnull iif instr length like 
 
 
 def names(sql):
+    try:isinstance(sql,str) and sql.encode()
+    except UnicodeEncodeError:raise EngineError('INVALID_SQL','SQL must be valid Unicode text') from None
     require(isinstance(sql,str) and 0<len(sql.encode())<=65536 and '\0' not in sql,'INVALID_SQL','SQL needs 1–65,536 UTF-8 bytes without NUL')
     # SQLite quotes/comments are skipped before recognizing colon names. Other
     # parameter syntaxes are deliberately excluded from this contract.
