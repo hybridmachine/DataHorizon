@@ -2,7 +2,7 @@
 """OpenAPI contract for saved views, and for the review of an edit that a view cannot follow."""
 from .query_jobs import PREVIEW_ROWS
 from .saved_views import MAX_NESTING, MAX_VIEWS
-from .view_joins import CHECK_SECONDS, SAMPLE, SUGGEST_SECONDS
+from .view_joins import CHECK_SECONDS, MAX_CANDIDATES, SAMPLE, SUGGEST_SECONDS
 from .view_steps import KEEPS, SEARCHES, TESTS, TOTALS
 
 ROUTES = {
@@ -217,10 +217,12 @@ def _install_steps(schemas, state, sql, record, reads, texts, warnings):
         suggestions=many(record({
             "keys": many(key), "basis": {"type": "string", "enum": ["relationship", "name", "guess"], "description":
                       "name: both have a column of this name with equal values. Columns such as Id with unique whole numbers in both are left out, because each table then only numbers its own rows. "
-                      "guess: one name points to the other table, such as CustomerId to Id of Customers, no value of that key repeats, and at least half of the compared values are in it. "
-                      "It can be wrong, so show it as a guess. When the time is up, there are no guesses"}, "reason": text,
+                      "guess: one name points to the other table, such as CustomerId to Id of Customers, no value of that key repeats, and at least half of the compared values are in it. A name without a word for a key, such as Customer, "
+                      "needs text. A column has at most one guess for each other table, and none when another suggestion connects them. It can be wrong, so show it as a guess"}, "reason": text,
             "matched": {**count, "nullable": True, "description": f"How many of the first {SAMPLE:,} values are on the other side, or null when they were not compared"},
-            "sampled": {**count, "nullable": True}}), description="join_suggestions only: relationships, then equal names, then guesses, the best match first. Nothing is applied"))
+            "sampled": {**count, "nullable": True}}), description="join_suggestions only: relationships, then equal names, then guesses, the best match first. Nothing is applied. "
+            f"At most {MAX_CANDIDATES} pairs of columns with the same name and {MAX_CANDIDATES} for guesses are compared, shared among the tables before. Columns that cannot be read are left out"),
+        timed_out={**flag, "description": "join_suggestions only: the time was up before all these columns were compared. So there can be others, and a matched of null was not compared. A guess is always compared"})
     error = schemas["Error"]["properties"]
     error["path"] = {**text, "description": "Errors in steps: where, as a JSON pointer into steps, such as /filters/all/1/to"}
     error["sql"] = {**text, "description": "Errors in steps that SQLite found: the SQL of the steps, to which position then belongs. Without it, position belongs to the expression at path"}

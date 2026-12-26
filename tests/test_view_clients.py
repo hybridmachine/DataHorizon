@@ -140,7 +140,8 @@ class ViewClientTests(unittest.TestCase):
             data = [dict(relation="Goals"), dict(relation="Regions")]
             (guess,) = book.suggest_joins(data)
             self.assertEqual((guess["basis"], guess["keys"]), ("guess", [dict(left=dict(of="Goals", column="Region"), right=dict(of="Regions", column="Id"))]))
-        self.assertEqual(self.cli("views", "suggest-joins", given=data)["suggestions"], [guess])
+            self.assertEqual(book.suggest_joins(data, details=True), dict(suggestions=[guess], timed_out=False))
+        self.assertEqual(self.cli("views", "suggest-joins", given=data), dict(suggestions=[guess], timed_out=False))
 
     def test_a_saved_query_that_changed_is_not_replaced_by_a_view(self):
         with LocalService() as client, client.open(self.path, create=True) as book:
@@ -209,6 +210,7 @@ class ViewClientTests(unittest.TestCase):
         self.assertIn("ViewReview", json.dumps(schemas["Error"]["properties"]["review"]))
         suggestion = schemas["QueryJob"]["properties"]["result"]["properties"]["suggestions"]["items"]["properties"]
         self.assertEqual(suggestion["basis"]["enum"], ["relationship", "name", "guess"])
+        self.assertEqual(schemas["QueryJob"]["properties"]["result"]["properties"]["timed_out"]["type"], "boolean")
         for path in ("preview", "read", "review", "steps"):
             self.assertIn(f"/v1/workbooks/{{workbook}}/views/{path}", document["paths"])
 
@@ -264,6 +266,7 @@ class ViewClientTests(unittest.TestCase):
                     job = book.query(job["job_id"])
                 self.assertEqual(job["status"], "completed", job)
                 check("QueryJob", job)
+                self.assertEqual(job["result"].get("timed_out"), False if "join_suggestions" in part else None)
                 seen.update(found["basis"] for found in job["result"].get("suggestions", ()))
             self.assertEqual(seen, {"name", "guess"})
             book.delete_view("Regions")

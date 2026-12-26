@@ -299,7 +299,7 @@ class SuggestionTests(WizardCase):
                    *(("Customers", key, "CustomerId", False) for key in ("Total", "Paid", "SupplierId", "CustomerCount", "Customer")),
                    ("Plans", "Id", "PlaneId", False), ("Planes", "Id", "PlanId", False), ("Bars", "Id", "Barcode", False), ("Bars", "Barcode", "BarId", False), ("Posts", "Id", "POSTCODE", False),
                    # An amount, a place in an order, TRUE, or how many there are
-                   ("Prices", "Id", "Price", False), ("Orders", "Id", "Order", False), *customers(False, "Customer", "Customers", "Customers #", "Customers No", "customers_number", "CustomersNum"), ("Customer", "Id", "Customers No", False), ("Menus", "Id", "Menus #", False)]
+                   ("Prices", "Id", "Price", False), ("Orders", "Id", "Order", False), *customers(False, "Customer", "Customers", "Customers #", "Customers No", "customers_number", "CustomersNum"), ("Customer", "Id", "Customers No", False), ("Menus", "Id", "Menus #", False), ("Status", "Id", "StatusNo", False)]
         text = [*customers(True, "Customer", "Customers", "customer", "CustomerId"), ("Status", "Id", "Status", True), ("Countries", "Code", "Country", True), ("Grids", "Id", "Grid", True), ("Box", "Id", "Box", True), ("Barcodes", "Code", "Barcode", True),
                 *customers(False, "Supplier", "Custom", "Customer Name")]
         for table, key, reference, expected, values in [(*case, values) for cases, values in ((numbers, ["1", "2", "3"]), (text, ["a", "b", "c"])) for case in cases]:

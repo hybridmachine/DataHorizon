@@ -615,9 +615,12 @@ class WorkbookClient:
         """Say for each join of the steps which rows it repeats, so that totals could count them twice."""
         with self._wizard_job(timeout,'The joins were not checked',join_check=steps) as job:return job['result']['joins']
 
-    def suggest_joins(self,data,*,timeout=90):
-        """Suggest columns that connect the last entry of data with those before it, such as [{'relation':'Sales'},{'relation':'Customers'}]."""
-        with self._wizard_job(timeout,'The joins were not compared',join_suggestions=dict(data=data)) as job:return job['result']['suggestions']
+    def suggest_joins(self,data,*,details=False,timeout=90):
+        """Suggest columns that connect the last entry of data with those before it, such as [{'relation':'Sales'},{'relation':'Customers'}].
+
+        The answer is a list. With details it is a dict of suggestions and timed_out, which is True when there was no time to compare all columns."""
+        with self._wizard_job(timeout,'The joins were not compared',join_suggestions=dict(data=data)) as job:
+            return {key:job['result'][key] for key in ('suggestions','timed_out')} if details else job['result']['suggestions']
 
     def _wizard_job(self,timeout,failure,**request):
         self._ensure_open()

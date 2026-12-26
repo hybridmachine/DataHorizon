@@ -245,6 +245,17 @@ private slots:
         WOK(wizard.press("useSuggestion"));WOK(wizard.settled());QVERIFY2(wizard.window->sql().contains("JOIN Customers ON Orders.CustomerId = Customers.Id"),qPrintable(wizard.window->sql()));QCOMPARE(wizard.rows().size(),4);QVERIFY(wizard.text("wizardSuggestion").isEmpty());WOK(wizard.close(true));
     }
 
+    void withoutTimeToCompareTheWizardSaysSo() {
+        // Time for the columns with the same name, or for nothing. Neither looks as if nothing belonged together.
+        for(const bool some:{true,false}) {
+            Bench bench;OK(bench.changed(QString("import datahorizon.view_joins as joins\nrun=joins.run\ndef hurried(plan,ask):\n    left=[%1]\n    def asked(sql):\n        left[0]-=1\n        if left[0]<0: raise engine.EngineError('TIMEOUT','',409)\n        return ask(sql)\n    return run(plan,asked) if plan['kind']=='join_suggestions' else run(plan,ask)\njoins.run=hurried\n").arg(int(some))));
+            OK(bench.start(false));OK(bench.prepare({cellsEdit({{"CustomerId",some?"Region":"Total"},{"1","West"},{"2","East"}}),cellsEdit({{"Id","Region"},{"1","West"},{"2","East"}},1,8),{{"action","source_save"},{"name","Orders"},{"reference","Sheet1!A1:B3"}},{{"action","source_save"},{"name","Customers"},{"reference","Sheet1!H1:I3"}}}));
+            Wizard wizard{bench};bench.trigger("newViewAction");WOK(wizard.opened(false));WOK(wizard.data("Orders"));WOK(wizard.settled());WOK(wizard.data("Customers"));
+            QTRY_VERIFY2_WITH_TIMEOUT(wizard.text("wizardSuggestionNote").startsWith("DataHorizon had no time to compare all columns."),qPrintable(wizard.text("wizardSuggestionNote")),Wait);QVERIFY(wizard.text("wizardSuggestionNote").endsWith("choose them yourself.",Qt::CaseInsensitive));
+            QCOMPARE(wizard.at<QPushButton>("useSuggestion")!=nullptr,some);if(some)QVERIFY(wizard.text("wizardSuggestion").startsWith("Suggestion: Orders.Region = Customers.Region"));WOK(wizard.close(true));
+        }
+    }
+
     void everythingThatFitsIsShownAndKept_data() {
         QTest::addColumn<QString>("sql");
         QTest::newRow("filters")<<"SELECT Code\nFROM Sales\nWHERE (Region = 'West' OR Region IS NULL) AND NOT (Qty IN (1, 2) OR Note LIKE 'a%b') AND Qty BETWEEN 1 AND 9 AND Total > Qty * 2 AND Region NOT IN ('A, B', '5', 5) AND Note NOT LIKE '%x%'";
