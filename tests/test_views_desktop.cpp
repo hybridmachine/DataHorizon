@@ -825,6 +825,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(bench.old(tab)->message(),QString("Out of date. Sales changed."),Wait);QCOMPARE(bench.old(tab)->tone(),InlineBanner::Tone::Warning);QCOMPARE(tabs->tabText(0),QString("ByRegion (out of date)"));
         pending(false);bench.old(tab)->findChild<QPushButton *>("refreshViewButton")->click();QTRY_VERIFY_WITH_TIMEOUT(tab->current(),Wait);OK(bench.rows(tab));
     }
+    void aCopyThatTakesTooLongIsTheReasonThatIsShown() {
+        Bench bench;const auto flag=bench.temp.filePath("slow");const QString reason="Copying the workbook (";
+        OK(bench.changed(QString("import os\nimport datahorizon.query_jobs as jobs\nlimit=jobs.copy_limit\njobs.copy_limit=lambda size: -1 if os.path.exists(r'%1') else limit(size)\n").arg(flag)));
+        OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);{QFile file(flag);QVERIFY(file.open(QIODevice::WriteOnly));}
+        // The rows that are there stay. A view without rows says why.
+        QTest::keyClick(bench.grid(tab),Qt::Key_F5);QTRY_VERIFY2_WITH_TIMEOUT(bench.old(tab)->message().contains("Reading the view again failed: "+reason),qPrintable(bench.old(tab)->message()),Wait);QCOMPARE(bench.cells(tab).size(),3);
+        auto *tree=bench.window->findChild<QTreeWidget *>("workbookNavigatorTree");tree->setCurrentItem(tree->findItems("Best",Qt::MatchStartsWith|Qt::MatchRecursive).value(0));QTest::keyClick(tree,Qt::Key_Return);tab=bench.shown();QVERIFY(tab);QCOMPARE(tab->name(),QString("Best"));auto *heading=tab->findChild<QLabel *>("viewMessageHeading");
+        QTRY_COMPARE_WITH_TIMEOUT(heading->text(),QString("The view Best cannot be shown"),Wait);QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().startsWith(reason));
+        bench.toSheet();
+        const QJsonObject values{{"source",QJsonObject{{"kind","view"},{"view","Lines"},{"column","Qty"}}}};
+        OK(bench.edit({{"action","chart_create"},{"anchor",QJsonObject{{"row",10},{"col",2}}},{"spec",QJsonObject{{"spec_version",1},{"type","column"},{"series",QJsonArray{QJsonObject{{"name",QJsonObject{{"text","s"}}},{"values",values}}}}}}}));
+        auto *layer=bench.window->findChild<ChartLayer *>();QTRY_VERIFY_WITH_TIMEOUT(!layer->overlays().isEmpty() && layer->overlays().first()->placeholder().contains("View Lines: "+reason),Wait);
+        OK(bench.sqlPage());bench.window->findChild<QPlainTextEdit *>("querySql")->setPlainText("SELECT 1");auto *run=bench.window->findChild<QPushButton *>("runQuery");QTRY_VERIFY_WITH_TIMEOUT(run->isEnabled(),Wait);run->click();
+        auto *status=bench.window->findChild<QLabel *>("queryStatus");QTRY_VERIFY2_WITH_TIMEOUT(status->text().startsWith("failed: "+reason),qPrintable(status->text()),Wait);
+    }
     void aTabFollowsItsView() {
         Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");auto *heading=tab->findChild<QLabel *>("viewMessageHeading");
         const auto id=tab->id();

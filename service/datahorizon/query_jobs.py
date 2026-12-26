@@ -252,7 +252,6 @@ class QueryJobs:
                     yield
         self.book.copied_states.append(entry['state'])
         try:
-            with looking():pass
             with closing(sqlite3.connect(self.book.path.as_uri()+'?mode=ro',uri=True,isolation_level=None,timeout=0)) as source:
                 def seen():
                     """Return a number that is another one after every change that anyone else wrote to the file."""
@@ -265,12 +264,13 @@ class QueryJobs:
                 while True:
                     try:
                         version=seen()  # First of all: whatever is read from here on belongs to the file as it is now.
-                        with looking():registered,marks=tables(self.book.db),self.book.data_marks
+                        with looking():
+                            registered,marks=tables(self.book.db),self.book.data_marks
+                            if entry.get('reads'):
+                                # The wait for calculation can have marked sources. The copy has what they hold now.
+                                from .view_reads import read_state
+                                entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
                         overlay=live_sources.overlay(self.book,used,looking)
-                        if entry.get('reads'):
-                            # The wait for calculation can have marked sources. The copy has what they hold now.
-                            from .view_reads import read_state
-                            with looking():entry['reads']={**entry['reads'],**read_state(self.book,entry['reads']['view'])}
                         def progress(status,*_):
                             check()
                             if status not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED) and seen()!=version:raise _Moved
@@ -284,9 +284,7 @@ class QueryJobs:
                             if used:
                                 with self._in_time(target,deadline,entry,late):live_sources.complete_snapshot(target,overlay)
                         entry['marks']=marks;return destination,registered,used
-                    except _Moved:
-                        marks=None
-                        with looking():pass  # Mostly the state is another one now, and this ends the copy.
+                    except _Moved:marks=None  # Mostly the state is another one now, and the next look ends the copy.
         except sqlite3.Error as error:
             full=getattr(error,'sqlite_errorcode',0)&255==sqlite3.SQLITE_FULL
             raise EngineError('QUERY_STORAGE_FAILED',f'There is not enough free space for a private copy of the workbook ({size/1e6:,.1f} MB) in {destination.parent.parent}' if full else f'The workbook could not be copied: {str(error)[:512]}',409) from error

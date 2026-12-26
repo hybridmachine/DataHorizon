@@ -108,6 +108,8 @@ TRANSFER_SECONDS = 330
 APPLY_SECONDS = 330
 JOB_WAIT_SECONDS = 330
 SOURCE_SECONDS = 150
+QUERY_SECONDS = 90
+COPYING = "Copying private snapshot"  # The phase of a query job until its private copy of the workbook is there
 DOWNLOAD_CHUNK = 64 * 1024
 
 
@@ -604,18 +606,18 @@ class WorkbookClient:
         self._ensure_open()
         return self.client.request(self.base+'/views/steps',dict(expected_state=self.state,**(dict(sql=sql) if steps is None else dict(steps=steps))))
 
-    def preview_rows(self,sql,*,timeout=90):
+    def preview_rows(self,sql,*,timeout=None):
         """Return the columns and at most the first 100 rows of a SELECT. more tells that there are others."""
         with self._wizard_job(timeout,'The preview did not finish',sql=sql,preview=True) as job:
             result=job['result'];columns=[column['name'] for column in result['columns']];rows=[]
             while len(rows)<result['row_count']:rows+=self.query(job['job_id'],'page',offset=len(rows),columns=[column['id'] for column in result['columns']])['rows']
             return dict(columns=columns,rows=[row['values'] for row in rows],more=result['more'],source_errors=result['source_errors'])
 
-    def check_joins(self,steps,*,timeout=90):
+    def check_joins(self,steps,*,timeout=None):
         """Say for each join of the steps which rows it repeats, so that totals could count them twice."""
         with self._wizard_job(timeout,'The joins were not checked',join_check=steps) as job:return job['result']['joins']
 
-    def suggest_joins(self,data,*,details=False,timeout=90):
+    def suggest_joins(self,data,*,details=False,timeout=None):
         """Suggest columns that connect the last entry of data with those before it, such as [{'relation':'Sales'},{'relation':'Customers'}].
 
         The answer is a list. With details it is a dict of suggestions and timed_out, which is True when there was no time to compare all columns."""
@@ -647,7 +649,7 @@ class WorkbookClient:
         return self.client.request(self.base+'/queries/jobs',dict(view=view,job_id=job_id or str(uuid.uuid4()),**({'sort':list(sort)} if sort else {})))
 
     @contextmanager
-    def open_view(self,view,*,sort=(),timeout=90):
+    def open_view(self,view,*,sort=(),timeout=None):
         """Read a view and yield the completed job: with book.open_view('Sales') as job: book.query(job['job_id'],'page').
 
         The rows are frozen. query(job_id)['freshness'] says whether the view would return the same now: 'current', 'out_of_date', or
@@ -657,11 +659,14 @@ class WorkbookClient:
 
     @contextmanager
     def _finished(self,job,timeout,failure):
-        """Wait for a job, yield it, and release it. Cancel it when the time is up."""
-        job_id=job['job_id']
+        """Wait for a job, yield it, and release it. Cancel it when the time is up.
+
+        Without a timeout that is QUERY_SECONDS after the workbook was copied. The service limits the copy itself, by the size of the file."""
+        job_id=job['job_id'];copy=timeout is None;timeout=QUERY_SECONDS if copy else timeout
         try:
             deadline=time.monotonic()+timeout
             while job['status']=='running':
+                if copy and job.get('phase')==COPYING:deadline=time.monotonic()+timeout
                 if time.monotonic()>=deadline:
                     self._stop_query(job_id);raise TimeoutError('%s within %s seconds'%(failure,timeout))
                 time.sleep(.05);job=self.query(job_id)
@@ -682,7 +687,7 @@ class WorkbookClient:
                 time.sleep(.02);job=self.query(job_id)
         except (APIError,OSError):pass
 
-    def export_view(self,view,format='csv',*,sort=(),timeout=90,**scope):
+    def export_view(self,view,format='csv',*,sort=(),timeout=None,**scope):
         """Export all rows of a view as CSV, XLSX or ODS. Save the result with publish_export().
 
         It never exports rows that may be old. CALCULATION_PENDING means that this is still being checked: try again."""

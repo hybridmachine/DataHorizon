@@ -172,8 +172,11 @@ class EditTests(CopyCase):
 
             def step(number):
                 if number == 3 and len(self.steps) == 1:
-                    other.refresh()
-                    self.assertTrue(other.store_write(lambda: None))
+                    for _ in range(1000):  # It does not wait while this session reads.
+                        other.refresh()
+                        if other.store_write(lambda: None):
+                            return
+                    self.fail("The other service could not store its results")
             self.step = step
             self.finish(self.sql(state=state))
         self.assertEqual((len(self.steps), self.steps[0], self.book.state()), (2, 3, state))
