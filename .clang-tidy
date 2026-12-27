@@ -1,0 +1,41 @@
+# Checks for `cmake --build build --target clang-tidy`. See docs/dev/static-analysis.md.
+# Start with likely defects and avoidable cost. Style rules are left out on purpose.
+# Some checks are off or tuned because they misread Qt code.
+Checks: >
+  -*,
+  clang-diagnostic-*,
+  clang-analyzer-*,
+  bugprone-*,
+  misc-*,
+  performance-*,
+  portability-*,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-assignment-in-selection-statement,
+  -bugprone-branch-clone,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -bugprone-signed-bitwise,
+  -bugprone-throwing-static-initialization,
+  -clang-diagnostic-variadic-macro-arguments-omitted,
+  -misc-const-correctness,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -misc-non-private-member-variables-in-classes,
+  -misc-override-with-different-visibility,
+  -misc-use-anonymous-namespace,
+  -misc-use-internal-linkage,
+  -performance-enum-size,
+  -performance-implicit-conversion-in-loop,
+  -performance-no-automatic-move,
+  -performance-use-std-move,
+  -portability-avoid-pragma-once
+# First-party headers only, not Qt or the files that moc and rcc generate.
+HeaderFilterRegex: '[/\\](desktop|tests|tools)[/\\][^/\\]+\.h$'
+WarningsAsErrors: ''
+CheckOptions:
+  bugprone-implicit-widening-of-multiplication-result.IgnoreConstantIntExpr: true
+  # Qt sizes are 64-bit, but models and widgets take int.
+  bugprone-narrowing-conversions.IgnoreConversionFromTypes: 'qsizetype;size_type'
+  # Copying these types copies a pointer. The copy also protects callbacks.
+  performance-unnecessary-copy-initialization.AllowedTypes: '^Q'
+  performance-unnecessary-value-param.AllowedTypes: '^Q(String|StringList|ByteArray|Variant|Url|List|Map|Hash|Set|Json(Object|Array|Value|Document)|Pointer|ModelIndex|Pixmap|Image|Font|Color|Brush|Pen|Icon)$'

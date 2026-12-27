@@ -142,6 +142,7 @@ applications, and AI agents through REST.
 | [Data model](data-model.md) | Proposed sheets/tables/views model, identity, types, formulas, and native storage |
 | [Python runtime](python-runtime.md) | Workbook code, event lifecycle, transaction context, batches, and failures |
 | [Interfaces and interoperability](interfaces-and-interoperability.md) | GUI, REST, CLI, SQL, SDK, network access, and file interchange |
+| [Static analysis remediation](static-analysis-remediation-plan.md) | Proposed plan to tune clang-tidy and cppcheck for Qt and bring their findings to zero |
 | [Implementation plan](implementation-plan.md) | Dependency-ordered wireframe implementation increments, decision points, acceptance criteria, and verification |
 | [Implementation plan (PDF)](../../output/pdf/datahorizon-implementation-plan.pdf) | Printable companion to the wireframes, from contract decisions through the cross-platform desktop preview |
 | [Everyday spreadsheet user stories (PDF)](../../output/pdf/datahorizon-everyday-spreadsheet-user-stories.pdf) | 20 draft user stories, acceptance criteria, examples, and a sample session |

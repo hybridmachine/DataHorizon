@@ -1,0 +1,25 @@
+# Checks turned off for `cmake --build build --target cppcheck`. See docs/dev/static-analysis.md.
+# Style preferences, not defects: a loop is often clearer than the algorithm.
+useStlAlgorithm
+
+# cppcheck does not know that slots, lambdas and event loops change values.
+knownConditionTrueFalse
+knownArgument
+duplicateExpression
+unreadVariable
+redundantAssignment
+
+# clang-tidy does this better, with the Qt types excluded.
+passedByValue
+returnByReference
+
+# Style, not defects.
+shadowFunction
+shadowMember
+constVariablePointer
+constVariableReference
+constParameterPointer
+constParameterReference
+functionStatic
+variableScope
+useInitializationList

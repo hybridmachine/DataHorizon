@@ -7,6 +7,11 @@ project(DataHorizon VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+# clang-tidy and cppcheck read the compile commands. The autogen target makes
+# the moc output that test sources include, without compiling anything.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_GLOBAL_AUTOGEN_TARGET ON)
+set(CMAKE_AUTOGEN_ORIGIN_DEPENDS OFF)
 if(MSVC)
     add_compile_options(/W4 /utf-8)
 else()
@@ -385,3 +390,12 @@ if(Doxygen_FOUND)
         COMMENT "Generating developer API documentation with Doxygen"
         VERBATIM)
 endif()
+
+# Report findings without failing the build. See docs/dev/static-analysis.md.
+set(static_analysis_command "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/static_analysis.py"
+    --build "${CMAKE_CURRENT_BINARY_DIR}")
+add_custom_target(clang-tidy COMMAND ${static_analysis_command} --tool clang-tidy USES_TERMINAL VERBATIM)
+add_custom_target(cppcheck COMMAND ${static_analysis_command} --tool cppcheck USES_TERMINAL VERBATIM)
+add_custom_target(static-analysis COMMAND ${static_analysis_command} USES_TERMINAL VERBATIM)
+add_dependencies(clang-tidy autogen)
+add_dependencies(static-analysis autogen)
