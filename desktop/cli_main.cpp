@@ -22,6 +22,7 @@ int main(int argc,char **argv) {
         (resources/"service/datahorizon/launch_cli.py").string()};
     for(int index=1;index<argc;++index)arguments.emplace_back(argv[index]);
     std::vector<char *> values;
+    values.reserve(arguments.size()+1);
     for(auto &argument:arguments)values.push_back(argument.data());
     values.push_back(nullptr);
     execv(values.front(),values.data());

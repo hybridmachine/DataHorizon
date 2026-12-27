@@ -51,7 +51,7 @@ Shot shoot(const QByteArray &svg, int runs)
     for (int i = 0; i < runs; ++i) {
         timer.start();
         QSvgRenderer renderer(svg);
-        loads.push_back(timer.nsecsElapsed() / 1e6);
+        loads.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
         shot.valid = renderer.isValid();
         if (!shot.valid)
             return shot;
@@ -66,7 +66,7 @@ Shot shoot(const QByteArray &svg, int runs)
             painter.setRenderHint(QPainter::Antialiasing);
             renderer.render(&painter);
         }
-        paints.push_back(timer.nsecsElapsed() / 1e6);
+        paints.push_back(static_cast<double>(timer.nsecsElapsed()) / 1e6);
         shot.image = image;
     }
     shot.loadMs = median(loads);

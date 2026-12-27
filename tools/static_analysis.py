@@ -5,11 +5,13 @@
     python3 tools/static_analysis.py --build build [--tool clang-tidy|cppcheck] [path ...]
 
 Reads compile_commands.json from a configured build tree. Paths (files or
-folders) narrow the run. Each tool's findings go to
+folders) narrow the run, and each one must match a source. A run without paths
+lists the sources that the build leaves out. Each tool's findings go to
 ``<build>/static-analysis/<tool>.txt`` and a count per check is printed.
 
 Exit status: 0 when the tools ran, 1 when --strict is given and there are
-findings, 2 when a tool is missing or could not analyze a file.
+findings, 2 when a tool is missing, a path matches no source or a tool could not
+analyze a file.
 """
 
 from __future__ import annotations
@@ -81,6 +83,18 @@ def select_entries(database: list[dict], paths: list[Path], root: Path = REPO_RO
     return list(selected.values())
 
 
+def unmatched_paths(paths: list[Path], entries: list[dict]) -> list[Path]:
+    """Return the named paths that select no source."""
+    return [path for path in paths if not any(Path(entry["file"]).is_relative_to(path.resolve()) for entry in entries)]
+
+
+def left_out_sources(entries: list[dict], root: Path = REPO_ROOT) -> list[str]:
+    """Return the first-party sources that have no compile command."""
+    built = {Path(entry["file"]) for entry in entries}
+    return sorted(file.relative_to(root).as_posix() for name in SOURCE_DIRS
+                  for file in (root / name).rglob("*.cpp") if file.resolve() not in built)
+
+
 def parse_findings(output: str, root: Path = REPO_ROOT) -> set[Finding]:
     """Read findings in the shared format. Headers repeat, so return a set."""
     findings = set()
@@ -137,9 +151,10 @@ def run_cppcheck(tool: str, entries: list[dict], out: Path, jobs: int) -> tuple[
     return parse_findings(result.stderr), failures
 
 
-def report(name: str, findings: set[Finding], path: Path) -> None:
+def report(name: str, findings: set[Finding], sources: int, path: Path) -> None:
     path.write_text("".join(f"{item}\n" for item in sorted(findings)), encoding="utf-8")
-    print(f"\n{name}: {len(findings)} findings in {len({item.file for item in findings})} files. See {path}")
+    files = len({item.file for item in findings})
+    print(f"\n{name}: {len(findings)} findings in {files} files from {sources} analyzed sources. See {path}")
     for check, count in sorted(Counter(item.check for item in findings).items(), key=lambda pair: (-pair[1], pair[0])):
         print(f"{count:6}  {check}")
 
@@ -162,8 +177,12 @@ def main(argv: list[str] | None = None) -> int:
         if not database.is_file():
             raise AnalysisError(f"{database} is missing. Configure with a Makefile or Ninja generator first.")
         entries = select_entries(json.loads(database.read_text(encoding="utf-8")), [path.resolve() for path in args.paths])
+        unmatched = unmatched_paths(args.paths, entries)
+        if unmatched:
+            raise AnalysisError(f"No C++ source in the build matches {', '.join(map(str, unmatched))}. "
+                                "Name .cpp files or folders, not headers.")
         if not entries:
-            raise AnalysisError("No C++ source in the build matches. Name .cpp files or folders, not headers.")
+            raise AnalysisError(f"The build has no C++ source in {', '.join(SOURCE_DIRS)}.")
         out = build / "static-analysis"
         out.mkdir(exist_ok=True)
         for name, tool in tools.items():
@@ -171,12 +190,16 @@ def main(argv: list[str] | None = None) -> int:
                 findings, failures = run_clang_tidy(tool, entries, build, args.jobs)
             else:
                 findings, failures = run_cppcheck(tool, entries, out, args.jobs)
-            report(name, findings, out / f"{name}.txt")
+            report(name, findings, len(entries), out / f"{name}.txt")
             failures += [str(item) for item in sorted(findings) if item.check in BROKEN]
             for failure in failures:
                 print(f"{name} could not analyze: {failure}", file=sys.stderr)
             broken |= bool(failures)
             found |= bool(findings)
+        left_out = [] if args.paths else left_out_sources(entries)
+        if left_out:
+            print("\nnot analyzed: no compile command, probably because this build's system or options "
+                  "leave these sources out:", *left_out, sep="\n  ", file=sys.stderr)
     except AnalysisError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

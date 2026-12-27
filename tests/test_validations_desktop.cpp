@@ -369,6 +369,7 @@ private slots:
         button->click();
         QTRY_VERIFY(w.findChild<QMenu*>("validationChoices"));
         QPointer<QMenu> menu=w.findChild<QMenu*>("validationChoices");
+        // cppcheck-suppress nullPointerRedundantCheck ; checked on an earlier line
         QCOMPARE(menu->actions().first()->text(),QString("new"));
         QSignalSpy admissions(&w,&MainWindow::operationAdmitted);
         tabs->setCurrentIndex(1);

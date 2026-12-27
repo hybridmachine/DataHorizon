@@ -16,12 +16,12 @@ const Rows Staff{{"Code","Name"},{"c1","Ann"},{"c1","Cid"},{"c2","Bo"}};
 struct Wizard {
     Bench &bench;
     ViewWizard *window=nullptr;
-    QString failure;
+    QString failure{};
 
     template<class T> T *find(const QString &name) const{return window->findChild<T *>(name);}
     /// Waits for the wizard that a command opened, until it shows the rows of its query or @p what.
     bool opened(bool rows=true) {
-        window=nullptr;QTest::qWaitFor([&]{for(auto *found:bench.window->findChildren<ViewWizard *>())if(found->isVisible())window=found;return window!=nullptr;},Wait);
+        window=nullptr;(void)QTest::qWaitFor([&]{for(auto *found:bench.window->findChildren<ViewWizard *>())if(found->isVisible())window=found;return window!=nullptr;},Wait);
         if(!window){failure="the wizard did not open. "+bench.issues();return false;}
         return !rows || settled();
     }
@@ -124,7 +124,7 @@ struct Pages {
 class ViewWizardTests : public QObject {
     Q_OBJECT
     static void open(Bench &bench,Wizard &wizard,const QString &view) {
-        ViewDraft draft;OK(bench.failure.isEmpty());auto *tab=bench.openTab(view);OK(tab);tab->findChild<QAction *>("editViewAction")->trigger();WOK(wizard.opened(false));
+        OK(bench.failure.isEmpty());auto *tab=bench.openTab(view);OK(tab);tab->findChild<QAction *>("editViewAction")->trigger();WOK(wizard.opened(false));
     }
 private slots:
     // ---- The pages alone ----
@@ -432,7 +432,7 @@ private slots:
         QVERIFY(!wizard.window->current());QVERIFY(wizard.grey());QVERIFY(wizard.text("wizardPreviewStatus").contains("Reading the first rows"));
         Wizard::type(wizard.at<QLineEdit>("wizardLimit"),"2");QTest::qWait(150);bench.letGo();
         bool wrong=false;QTimer look;connect(&look,&QTimer::timeout,this,[&]{if(wizard.window->current() && wizard.grid()->model()->rowCount()!=2)wrong=true;});look.start(1);
-        WOK(wizard.settled());QCOMPARE(wizard.rows().size(),3);QTest::qWait(400);QVERIFY(!wrong);QCOMPARE(wizard.rows().size(),3);
+        WOK(wizard.settled());QCOMPARE(wizard.rows().size(),3);QTest::qWait(400);QVERIFY(!wrong);look.stop();QCOMPARE(wizard.rows().size(),3);
         // An answer about the steps of an earlier change does not replace the newer text either.
         bench.hold("LIMIT 1'");Wizard::type(wizard.at<QLineEdit>("wizardLimit"),"1");QTest::qWait(500);Wizard::type(wizard.at<QLineEdit>("wizardLimit"),"3");WOK(wizard.settled());QVERIFY(wizard.window->sql().endsWith("LIMIT 3"));OK(bench.release());QTest::qWait(300);QVERIFY(wizard.window->sql().endsWith("LIMIT 3"));
         WOK(wizard.close(true));

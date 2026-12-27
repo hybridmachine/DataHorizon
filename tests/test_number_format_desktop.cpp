@@ -41,7 +41,7 @@ private slots:
 
         QString lastRequestedCode;
         dialog.setPreviewHandler(
-            [&](const QString &requested, const QJsonValue &, const QString &, std::function<void(QJsonObject, QString)> done) {
+            [&](const QString &requested, const QJsonValue &, const QString &, const std::function<void(QJsonObject, QString)> &done) {
                 lastRequestedCode = requested;
                 if (requested == QLatin1String("#,##0.00;[Red]-#,##0.00")) {
                     done(QJsonObject{
