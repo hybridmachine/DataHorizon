@@ -619,7 +619,7 @@ WizardDataPage::WizardDataPage(WizardData *data):WizardPage(data,tr("Choose the 
         label->setBuddy(list);box->addWidget(list,1);box->addWidget(command,0,Qt::AlignLeft);};
     side(tr("Available"),"wizardAvailable",m_add=button("wizardAddData",tr("Add")),m_available);side(tr("In this view"),"wizardChosen",m_remove=button("wizardRemoveData",tr("Remove")),m_chosen);
     m_problem=plainLabel("wizardDataProblem");m_problem->hide();m_layout->addWidget(m_problem);
-    connect(m_add,&QPushButton::clicked,this,&WizardDataPage::addSelected);connect(m_available,&QTreeWidget::itemActivated,this,&WizardDataPage::addSelected);connect(m_remove,&QPushButton::clicked,this,&WizardDataPage::removeSelected);
+    connect(m_add,&QPushButton::clicked,this,&WizardDataPage::addSelected);activateOnReturn(m_available);connect(m_available,&QTreeWidget::itemActivated,this,&WizardDataPage::addSelected);connect(m_remove,&QPushButton::clicked,this,&WizardDataPage::removeSelected);
     auto *key=new QShortcut(QKeySequence::Delete,m_chosen);key->setContext(Qt::WidgetShortcut);connect(key,&QShortcut::activated,this,&WizardDataPage::removeSelected);
     const auto update=[this]{const auto *item=m_available->currentItem();m_add->setEnabled(item && !item->isDisabled());m_remove->setEnabled(m_chosen->currentItem());};
     connect(m_available,&QTreeWidget::currentItemChanged,this,update);connect(m_chosen,&QTreeWidget::currentItemChanged,this,update);

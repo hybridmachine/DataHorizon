@@ -626,6 +626,18 @@ private slots:
         const QPointer<ViewWizard> gone(window);{Steps steps({[](QWidget *modal){auto *go=modal->findChild<QPushButton *>("confirmDiscardWizard");if(!go)return false;go->setFocus();QTest::keyClick(go,Qt::Key_Space);return true;}});key(Qt::Key_Escape);QVERIFY(steps.finished());}QTRY_VERIFY(!gone);
     }
 
+    void returnUsesTheCurrentEntryOfEveryList() {
+        // Qt itself does this on every platform but macOS.
+        Bench bench;OK(bench.start());Wizard wizard{bench};open(bench,wizard,"ByRegion");WOK(wizard.settled());wizard.window->activateWindow();
+        auto *steps=wizard.find<QListWidget>("wizardSteps");steps->setFocus();QTRY_COMPARE(QApplication::focusWidget(),steps);QTest::keyClick(steps,Qt::Key_Return);
+        auto *focus=QApplication::focusWidget();QVERIFY(focus && focus!=steps && wizard.find<QScrollArea>("wizardPage")->isAncestorOf(focus));
+        for(const auto key:{Qt::Key_Return,Qt::Key_Enter}) {
+            wizard.sqlMode(true);wizard.editor()->clear();auto *names=wizard.find<QTreeWidget>("wizardNames");names->setCurrentItem(names->findItems("Sales",Qt::MatchExactly).value(0));QVERIFY(names->currentItem());
+            names->setFocus();QTest::keyClick(names,key,key==Qt::Key_Enter?Qt::KeypadModifier:Qt::NoModifier);QCOMPARE(wizard.editor()->toPlainText(),QString("\"Sales\""));
+        }
+        WOK(wizard.close(true));
+    }
+
     // ---- Pictures for a person to look at ----
     void picturesOfTheWizard() {
         const auto directory=qEnvironmentVariable("DATAHORIZON_VIEW_SCREENSHOTS");if(directory.isEmpty())QSKIP("Set DATAHORIZON_VIEW_SCREENSHOTS to a directory to save pictures.");

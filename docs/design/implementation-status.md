@@ -109,10 +109,16 @@ with a fresh read at every moment. New tests cover imports, large edits, jobs in
 restart, a sheet that shows a list, text typed for a chart, and a narrow window. One edit of a cell that 100,000 formulas
 on another sheet read took 0.28 s with 60 sources, 1.28 s before, and 0.17 s with 3 sources, 0.25 s before.
 
-**Open on macOS.** Work on macOS comes now that all stages are done. On the final code of stage 4 (CI run 51937587315, commit `8a8c644`), two
-tests of the keyboard fail on macOS. In `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone`, the grid of the sheet does not have the focus after Return on the
-bar of the sheet tabs. In `ViewWizardTests::theWizardWorksWithTheKeyboardAlone`, the wizard has no data after the first keys. The causes are not known.
-All other suites pass there, and so does Python 3.11.
+**Keyboard on macOS.** Two tests of the keyboard failed on macOS until December 26, 2026 (CI run 51937587315, commit `8a8c644`). They had different causes.
+
+- **The wizard was wrong.** On macOS, Return in a list of Qt edits the entry instead of activating it. So Return did nothing in the available data, in the
+  steps, and in the names beside the SQL of the wizard and of the prompt. `activateOnReturn()` now does the same on every platform.
+- **The view tab was right.** After a menu closes, the offscreen platform of Qt leaves no window active on macOS. With the real platform the grid keeps the
+  focus. `ViewsDesktopTests::theTabWorksWithTheKeyboardAlone` now checks that the grid is still the target, and activates the window again.
+- **Names of buttons.** Since Qt 6.11, a button drops the "…" of its action. The commands of the view tab keep it now.
+
+Still open: with the default keyboard setting of macOS, Tab skips push buttons and tab bars, as in other Mac programs. In the wizard this includes the suggestions of
+a join. "Keyboard navigation" in the system settings lets Tab reach them. Return in the list of comments still does not go to the cell on macOS.
 
 ## December 25, 2026 saved views and shape changes in the desktop
 

@@ -213,7 +213,8 @@ void ViewTab::dropJob(const QString &path) {
 void ViewTab::buildActions() {
     m_bar=new QToolBar(tr("View commands"));m_bar->setObjectName("viewCommands");m_bar->setIconSize(QSize(16,16));m_bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     const auto add=[this](const QString &text,const char *key,const char *icon,const QString &tip,auto run,const QKeySequence &shortcut={}){
-        auto *action=new QAction(UiIcons::icon(QLatin1String(icon)),text,this);action->setObjectName(key);action->setToolTip(shortcut.isEmpty()?tip:tr("%1 (%2)").arg(tip,shortcut.toString(QKeySequence::NativeText)));
+        // Since Qt 6.11 a button would lose the "…" that says that a dialog follows.
+        auto *action=new QAction(UiIcons::icon(QLatin1String(icon)),text,this);action->setIconText(text);action->setObjectName(key);action->setToolTip(shortcut.isEmpty()?tip:tr("%1 (%2)").arg(tip,shortcut.toString(QKeySequence::NativeText)));
         if(!shortcut.isEmpty()){action->setShortcut(shortcut);action->setShortcutContext(Qt::WidgetWithChildrenShortcut);}
         connect(action,&QAction::triggered,this,run);addAction(action);return action;};
     m_refresh=add(tr("Refresh"),"refreshViewAction","recalc",tr("Read the view again"),[this]{refresh();},QKeySequence(Qt::Key_F5));
