@@ -488,6 +488,7 @@ private slots:
         {Steps steps({[&](QWidget *modal){auto *text=modal->findChild<QPlainTextEdit *>("savedViewSql");
             if(auto *result=modal->findChild<QLabel *>("saveViewResult"))shown=result->accessibleName();
             if(!text || text->toPlainText().isEmpty())return false;
+            // This wait must not be shorter than the limit in Steps, or a retry skips it and passes.
             if(!released){released=true;const auto before=bench.answers->count();bench.letGo();if(!QTest::qWaitFor([&]{return bench.answers->count()>before;},Wait))return false;QTest::qWait(50);}
             shown=text->toPlainText();static_cast<QDialog *>(modal)->reject();return true;}});
             save->click();QVERIFY2(steps.finished(),qPrintable(shown));}

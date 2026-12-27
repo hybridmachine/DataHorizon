@@ -34,6 +34,9 @@ minutes. To check only the files that you changed, name them:
 python3 tools/static_analysis.py --build build desktop/viewtab.cpp
 ```
 
+Each path must match at least one `.cpp` file of the build. If one does not, the
+script names it, runs no tool and returns 2. Headers cannot be named.
+
 If you run the script before the first build, build the `autogen` target first.
 Findings in a header appear when you check a `.cpp` file that includes it.
 
@@ -42,8 +45,14 @@ Each tool writes its findings to `build/static-analysis/clang-tidy.txt` or
 replaces the file, also when you name only some files.
 
 The script returns 0 when the tools ran, also with findings. Add `--strict` to
-return 1 when there are findings. It returns 2 when a tool is missing or could
-not analyze a file, because the results are then incomplete.
+return 1 when there are findings. It returns 2 when a tool is missing, a named
+path matches no source or a tool could not analyze a file, because the results
+are then incomplete.
+
+Zero findings covers only the code in this build's configuration. `#ifdef`
+branches for other systems and sources that the build leaves out are not
+analyzed. A run without paths lists those sources. The Windows and Linux install
+commands are untested.
 
 The Visual Studio generator does not write the compile commands that the tools
 need. On Windows, configure with Ninja.
@@ -52,6 +61,10 @@ need. On Windows, configure with Ninja.
 
 - `.clang-tidy` lists the clang-tidy checks. Editors that use clangd read it too.
 - `.cppcheck-suppressions` lists the cppcheck checks that are off.
+
+Do not use `clang-tidy --fix`. A copy can be deliberate. Before a
+`std::function` parameter becomes a const reference, check that no caller passes
+an object that can be destroyed or replaced during the call.
 
 Some checks misread Qt code, or report style and not defects. These are off:
 
@@ -78,9 +91,15 @@ Some checks misread Qt code, or report style and not defects. These are off:
 - Copies of Qt types are not reported. The copy is cheap, and it also protects
   callbacks.
 
-To accept one finding, put a comment on the line before it and give the reason:
+To accept one finding, put a comment on the line before it and give the reason.
+For clang-tidy:
 
 ```cpp
 // NOLINTNEXTLINE(bugprone-integer-division): whole pixels are intended
+```
+
+For cppcheck:
+
+```cpp
 // cppcheck-suppress memleak ; the Qt parent owns it
 ```
