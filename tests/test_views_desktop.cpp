@@ -930,7 +930,9 @@ private slots:
         // Without its columns in the sheet, the view cannot be read any more. Another program does that while the tab is open.
         QCOMPARE(outside(bench.temp.filePath("views.dhwb"),"UPDATE cells SET source='77' WHERE row=2 AND col=3"),QString());QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);QCOMPARE(bench.old(tab)->message(),QString("Out of date. Another program changed the workbook."));
         QCOMPARE(outside(bench.temp.filePath("views.dhwb"),"DROP VIEW Lines"),QString());QTest::keyClick(bench.grid(tab),Qt::Key_F5);auto *heading=tab->findChild<QLabel *>("viewMessageHeading");QTRY_COMPARE_WITH_TIMEOUT(heading->text(),QString("The view Lines cannot be shown"),Wait);
-        QVERIFY(!bench.grid(tab)->isVisible());QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().contains("changed or deleted its SQLite view"));QVERIFY(tab->findChild<QPushButton *>("repairViewButton")->isVisible() && tab->findChild<QPushButton *>("readViewAgainButton")->isVisible());
+        QVERIFY(!bench.grid(tab)->isVisible());QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().contains("changed or deleted its SQLite view"));
+        auto *again=qobject_cast<QToolButton *>(tab->findChild<QToolBar *>("viewCommands")->widgetForAction(tab->findChild<QAction *>("refreshViewAction")));QVERIFY(again);QCOMPARE(again->text(),QString("Try again"));
+        QVERIFY(tab->findChild<QPushButton *>("repairViewButton")->isVisible() && tab->findChild<QPushButton *>("readViewAgainButton")->isVisible());
     }
     void aViewIsChartedAndExportedFromItsTab() {
         Bench bench;OK(bench.start());OK(bench.edit({{"action","sheet_add"},{"name","Charts"}}));auto *tab=bench.openTab("ByRegion");OK(tab);

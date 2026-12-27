@@ -7,6 +7,7 @@
 #include "viewwizard.h"
 #include <QListWidget>
 #include <QRadioButton>
+#include <QVBoxLayout>
 
 namespace {
 /// Codes that appear twice in the second table.
@@ -636,6 +637,15 @@ private slots:
             names->setFocus();QTest::keyClick(names,key,key==Qt::Key_Enter?Qt::KeypadModifier:Qt::NoModifier);QCOMPARE(wizard.editor()->toPlainText(),QString("\"Sales\""));
         }
         WOK(wizard.close(true));
+    }
+
+    void returnInAListNeverPressesAButton() {
+        QDialog dialog;auto *layout=new QVBoxLayout(&dialog);auto *list=new QListWidget;list->addItems({"First","Second"});auto *button=new QPushButton("Default");button->setDefault(true);layout->addWidget(list);layout->addWidget(button);
+        activateOnReturn(list);QSignalSpy used(list,&QListWidget::itemActivated),pressed(button,&QPushButton::clicked);dialog.show();QVERIFY(button->isDefault() && button->isVisible());
+        list->setCurrentRow(1);QTest::keyClick(list,Qt::Key_Return);QCOMPARE(used.count(),1);
+        // Neither a disabled entry nor a list without a current one has anything to activate.
+        list->item(1)->setFlags(Qt::NoItemFlags);QCOMPARE(list->currentRow(),1);QTest::keyClick(list,Qt::Key_Return);QCOMPARE(used.count(),1);
+        list->setCurrentRow(-1);QTest::keyClick(list,Qt::Key_Return);QCOMPARE(used.count(),1);QCOMPARE(pressed.count(),0);
     }
 
     // ---- Pictures for a person to look at ----

@@ -103,8 +103,8 @@ void activateOnReturn(QAbstractItemView *view) {
             if(event->type()!=QEvent::KeyPress)return false;
             const auto *key=static_cast<QKeyEvent *>(event);
             if((key->key()!=Qt::Key_Return && key->key()!=Qt::Key_Enter) || key->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))return false;
-            const auto index=m_view->currentIndex();if(!index.isValid())return false;
-            emit m_view->activated(index);return true;
+            const auto index=m_view->currentIndex();if(index.isValid() && index.flags()&Qt::ItemIsEnabled)emit m_view->activated(index);
+            return true;
         }
     private:
         QAbstractItemView *m_view;
