@@ -118,6 +118,6 @@ The output is JSON that includes the workbook's `activation_key` and `"approved"
 
 ## Next Steps
 
-- Take the [Tour of the Interface](tour-of-the-interface.html) to learn the Command Band, the Workbook dock, and the Command Palette (<kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd>).
+- Take the [Tour of the Interface](tour-of-the-interface.html) to learn the Command Band, the Workbook dock, and the Command Palette (<kbd>⇧⌘P</kbd> / <kbd>Ctrl+Shift+P</kbd>).
 - Read [How DataHorizon Works](core-concepts.html) to understand managed and direct SQLite access.
 - Continue with [Structured Tables & Records](../guide/relational/structured-tables.html) or the [Python Workspace](../guide/python/python-workspace.html).

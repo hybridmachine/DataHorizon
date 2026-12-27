@@ -7,6 +7,9 @@ DataHorizon makes that copy first. In a large workbook it takes a few seconds, a
 > [!IMPORTANT]
 > **A query reads structured tables, sheet sources and saved views.** It can use the [structured tables](@root/guide/relational/structured-tables.html) registered in the workbook (their columns and the `_dh_row_id` record ID) and any sheet range or Excel sheet table that you have given a name in SQL. It can't read other cells or DataHorizon's internal tables. Referring to anything else fails with `SQL_DENIED`.
 
+> [!TIP]
+> **New to views?** Start with [Join Sheets & Build Live Views](@root/guide/relational/join-sheets-and-build-views.html). It shows the most common tasks step by step, with pictures. This page is the reference.
+
 ## Querying Sheet Data
 
 You can query ordinary sheet data without copying it. Give the range a name in SQL, and queries read the sheet as it is now. This is called a **source**.
@@ -95,6 +98,8 @@ printf '{"sql":"SELECT Region, Qty FROM Sales"}' \
 :::
 
 ## Running a Query in the Desktop App
+
+![The Read-only SQL tab with the schema list, a query that joins two sheets, and its result](@root/assets/img/view-sql-editor.png)
 
 1. Open the **Tables & SQL** workbench and switch to the **Read-only SQL** tab.
 2. Write one `SELECT` or `WITH … SELECT` statement. Double-click a table or column in the **SQL schema — double-click to insert** tree to insert its name at the cursor.
@@ -198,6 +203,10 @@ If the SQL can't be saved as a view, the dialog says why. **Show in SQL** takes 
 
 The wizard makes a view in six steps. You can do them in any order, skip the ones you don't need, and come back to each of them later. Below the steps you see the first 100 rows of the view, and the SQL that the steps write.
 
+![The wizard with its six steps on the left, the choices of the step Summarize, the first rows of the view, and its SQL](@root/assets/img/view-wizard-summarize.png)
+
+For a complete walk-through with pictures of each step, see [Join Two Sheets and Total the Result](@root/guide/relational/join-sheets-and-build-views.html#2-join-two-sheets-and-total-the-result).
+
 This example shows the sales of each region. `Sales` has the columns `CustomerId`, `Item` and `Total`. `Customers` has `Id` and `Region`. Both are ranges that already [have a name in SQL](#querying-sheet-data).
 
 1. Choose **Data → New view…**. In the step **Data**, select `Sales` and choose **Use this data**. Its rows appear at once.
@@ -239,6 +248,8 @@ In a workbook that is open read-only, **Edit view…** and **Query this range…
 ### The Tab of a View
 
 A view opens as a read-only grid beside the sheets. Its tab has an eye symbol.
+
+![A view in its tab, with its commands above the rows and a note that it is out of date](@root/assets/img/view-out-of-date.png)
 
 - **Rows load as you scroll.** The status line below the grid shows how many there are. It also shows how many cells with errors were read as empty.
 - **Sort:** click a column name. The first click sorts ascending, the second descending, and the third returns to the order of the view. **Sort** in the tab does the same for the column of the current cell. DataHorizon reads the view again for each new order.
@@ -413,6 +424,8 @@ DataHorizon checks every view that reads a table, source or view whose columns c
 **In the desktop app**, a notice says when views were updated, such as "Renamed Region to Area. 2 views updated." Choose **Open view** or **Show views…** in it to look at their rows.
 
 When DataHorizon asks, it opens **Fix the affected views**. Nothing has changed yet. The dialog lists each view with its problem.
+
+![The dialog after deleting a column, with two views that need a fix](@root/assets/img/view-fix-affected.png)
 
 1. Choose a fix for each view:
    - **Match by name** keeps the SQL of the view. The view then reads the columns that have its names now. Use it after you [paste a newer export](#columns-that-change-places). **Match all by name** does this for every view that can use it.

@@ -124,7 +124,7 @@ Use `sheet-freeze --rows 0 --columns 0` to unfreeze. On Windows, see [Build & La
 
 ## DataHorizon Settings
 
-Open **Tools → Settings…** (on macOS, **DataHorizon → Settings…** or <kbd>⌘,</kbd>), or search for `Settings` in the Command Palette (<kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd>). The **DataHorizon Settings** dialog has three pages. Changes apply immediately; **Reset Defaults** restores the defaults.
+Open **Tools → Settings…** (on macOS, **DataHorizon → Settings…** or <kbd>⌘,</kbd>), or search for `Settings` in the Command Palette (<kbd>⇧⌘P</kbd> / <kbd>Ctrl+Shift+P</kbd>). The **DataHorizon Settings** dialog has three pages. Changes apply immediately; **Reset Defaults** restores the defaults.
 
 - **General:** Explains that preferences are saved automatically in a local settings file and shows the **Preferences Storage Path**.
 - **Formulas:**
