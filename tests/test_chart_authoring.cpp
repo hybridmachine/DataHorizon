@@ -577,7 +577,7 @@ private slots:
         // right-button press sent straight to the header (no click focus, and
         // the header ignores it) still deselects and gives the grid the focus.
         QTest::mouseClick(overlay,Qt::LeftButton,Qt::NoModifier,QPoint(20,20));QCOMPARE(window.focusWidget(),overlay);
-        const QPointF at(header->sectionViewportPosition(1)+5,header->height()/2);
+        const QPointF at(header->sectionViewportPosition(1)+5,header->height()/2.0);
         QMouseEvent press(QEvent::MouseButtonPress,at,header->viewport()->mapToGlobal(at),Qt::RightButton,Qt::RightButton,Qt::NoModifier);
         QCoreApplication::sendEvent(header->viewport(),&press);
         QCOMPARE(layer->selectedChart(),QString());QCOMPARE(changed.count(),3);QCOMPARE(window.focusWidget(),grid);
@@ -1002,7 +1002,7 @@ private slots:
                 QKeyEvent override(QEvent::ShortcutOverride,key,modifiers);override.ignore();
                 QCoreApplication::sendEvent(overlay,&override);QVERIFY(override.isAccepted());
             }
-        struct Step { Qt::Key key; Qt::KeyboardModifiers modifiers; int x,y,width,height; };
+        struct Step { Qt::Key key; Qt::KeyboardModifiers modifiers; int x{},y{},width{},height{}; };
         const QList<Step> steps{{Qt::Key_Right,{},24,16,320,200},{Qt::Key_Down,Qt::AltModifier,24,17,320,200},{Qt::Key_Left,{},16,17,320,200},{Qt::Key_Up,Qt::AltModifier,16,16,320,200},
                                 {Qt::Key_Right,Qt::ShiftModifier,16,16,328,200},{Qt::Key_Down,Qt::ShiftModifier|Qt::AltModifier,16,16,328,201},
                                 {Qt::Key_Left,Qt::ShiftModifier,16,16,320,201},{Qt::Key_Up,Qt::ShiftModifier,16,16,320,193}};
@@ -1783,7 +1783,7 @@ private slots:
             for(bool focused:{false,true}) {
                 if(focused)combo->setFocus();else window.findChild<QLineEdit *>("chartName")->setFocus();
                 for(const int delta:{-120,120,-120}) {
-                    const QPointF at(combo->width()/2,combo->height()/2);
+                    const QPointF at(combo->width()/2.0,combo->height()/2.0);
                     QWheelEvent wheel(at,combo->mapToGlobal(at),QPoint(),QPoint(0,delta),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
                     QCoreApplication::sendEvent(combo,&wheel);
                     QVERIFY2(!wheel.isAccepted(),name);

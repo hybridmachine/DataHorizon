@@ -314,7 +314,7 @@ private slots:
         const auto ask=[&](const char *action)->ViewReviewDialog * {
             for(int attempt=0;attempt<6;++attempt) {
                 const auto finished=bench.finished->count();bench.trigger(action);
-                QTest::qWaitFor([&]{return bench.window->findChild<ViewReviewDialog *>() || bench.finished->count()>finished;},Wait);
+                (void)QTest::qWaitFor([&]{return bench.window->findChild<ViewReviewDialog *>() || bench.finished->count()>finished;},Wait);
                 if(bench.finished->count()==finished)return bench.prompt();
                 bench.settle();if(!bench.issues().contains("timed out"))return nullptr;
             }
@@ -323,7 +323,7 @@ private slots:
             for(int attempt=0;attempt<6;++attempt) {
                 auto *dialog=ask(action);if(!dialog || !bench.rewrite(dialog,"Joined",fix))return false;
                 const auto finished=bench.finished->count(),count=bench.ready->count();bench.save(dialog)->click();
-                QTest::qWaitFor([&]{return bench.finished->count()>finished;},Wait);if(bench.finished->last().at(0).toBool())return bench.committed(count);
+                if(!QTest::qWaitFor([&]{return bench.finished->count()>finished;},Wait))return false;if(bench.finished->last().at(0).toBool())return bench.committed(count);
                 bench.settle();if(!bench.issues().contains("timed out"))return false;
             }
             return false;};
@@ -444,6 +444,7 @@ private slots:
         OK(bench.cancelled(dialog));QTRY_VERIFY_WITH_TIMEOUT(!open,Wait);OK(bench.release());QTest::qWait(50);QCOMPARE(bench.everything(),before);
         // SQL that was just written. Cancel while its editor is open, and right after it was closed.
         for(const bool close:{false,true}) {
+            // cppcheck-suppress nullPointerRedundantCheck ; checked by OK earlier on that line
             dialog=ask();OK(dialog);open=dialog;bench.button(dialog,"Lines","editAffectedView")->click();auto *editor=dialog->findChild<ViewSqlDialog *>();QVERIFY(editor);
             editor->findChild<QPlainTextEdit *>("viewSqlText")->setPlainText("SELECT Code FROM Sales");bench.hold();editor->findChild<QPushButton *>("useViewSql")->click();QVERIFY(bench.checking(dialog));
             if(close)editor->reject();
@@ -487,7 +488,7 @@ private slots:
         {Steps steps({[&](QWidget *modal){auto *text=modal->findChild<QPlainTextEdit *>("savedViewSql");
             if(auto *result=modal->findChild<QLabel *>("saveViewResult"))shown=result->accessibleName();
             if(!text || text->toPlainText().isEmpty())return false;
-            if(!released){released=true;const auto before=bench.answers->count();bench.letGo();QTest::qWaitFor([&]{return bench.answers->count()>before;},Wait);QTest::qWait(50);}
+            if(!released){released=true;const auto before=bench.answers->count();bench.letGo();if(!QTest::qWaitFor([&]{return bench.answers->count()>before;},Wait))return false;QTest::qWait(50);}
             shown=text->toPlainText();static_cast<QDialog *>(modal)->reject();return true;}});
             save->click();QVERIFY2(steps.finished(),qPrintable(shown));}
         QCOMPARE(shown,QString("SELECT Name FROM People"));QCOMPARE(bench.catalog()["views"].toArray().size(),count);
@@ -575,7 +576,7 @@ private slots:
         QCOMPARE(bench.window->findChild<QLabel *>("schemaDetails")->accessibleName(),QString("Used by 1 view: Top"));
         bench.item("All")->setExpanded(true);QCOMPARE(bench.item("All")->child(bench.item("All")->childCount()-1)->text(0),QString("Used by Top"));
         // Change the open view. The view that reads it needs a fix, which commits with it.
-        sql->setPlainText("SELECT Code FROM Sales");count=bench.ready->count();
+        sql->setPlainText("SELECT Code FROM Sales");
         {Steps steps({press("saveViewDialog","confirmSaveView")});button("saveView")->click();QVERIFY(steps.finished());}
         auto *dialog=bench.prompt();OK(dialog);QCOMPARE(bench.listed(dialog),(QMap<QString,QString>{{"Top","Needs a fix | Shows Region."}}));
         QVERIFY(bench.cancelled(dialog));QCOMPARE(sql->toPlainText(),QString("SELECT Code FROM Sales"));QVERIFY(status->text().startsWith("Cancelled."));QCOMPARE(bench.sql("All"),stored);
@@ -844,7 +845,7 @@ private slots:
         auto *status=bench.window->findChild<QLabel *>("queryStatus");QTRY_VERIFY2_WITH_TIMEOUT(status->text().startsWith("failed: "+reason),qPrintable(status->text()),Wait);
     }
     void aTabFollowsItsView() {
-        Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");auto *heading=tab->findChild<QLabel *>("viewMessageHeading");
+        Bench bench;OK(bench.start());auto *tab=bench.openTab("Lines");OK(tab);auto *tabs=bench.window->findChild<QTabBar *>("viewTabs");
         const auto id=tab->id();
         OK(bench.edit({{"action","view_save"},{"view",id},{"name","Details"}}));QTRY_COMPARE(tabs->tabText(0),QString("Details"));OK(bench.rows(tab));QVERIFY(bench.old(tab)->isHidden());
         // Sorted by a column that a new definition does not have
@@ -852,7 +853,7 @@ private slots:
         OK(bench.edit({{"action","view_save"},{"view",id},{"sql","SELECT Code, Qty FROM Sales"}}));QTRY_COMPARE_WITH_TIMEOUT(bench.old(tab)->message(),QString("Out of date. The view was changed."),Wait);
         QTest::keyClick(bench.grid(tab),Qt::Key_F5);QTRY_COMPARE_WITH_TIMEOUT(bench.grid(tab)->model()->columnCount(),2,Wait);OK(bench.rows(tab));QCOMPARE(bench.cells(tab)[1],(QStringList{"c2","3"}));
         // Deleting the range deletes the view with it. Undo brings both back.
-        tab->findChild<QAction *>("closeViewTabAction")->trigger();OK(bench.edit({{"action","view_delete"},{"view","Best"}}));tab=bench.openTab("Details");OK(tab);heading=tab->findChild<QLabel *>("viewMessageHeading");
+        tab->findChild<QAction *>("closeViewTabAction")->trigger();OK(bench.edit({{"action","view_delete"},{"view","Best"}}));tab=bench.openTab("Details");OK(tab);auto *heading=tab->findChild<QLabel *>("viewMessageHeading");
         bench.toSheet();
         bench.columns(1,5);bench.trigger("deleteColumnsAction",{yes()});auto *dialog=bench.prompt();OK(dialog);for(const auto &view:{"Details","ByRegion","Joined"})OK(bench.fix(dialog,view));OK(bench.saved(dialog));
         QTRY_COMPARE(tabs->tabText(0),QString("Details (deleted)"));QTest::mouseClick(tabs,Qt::LeftButton,{},tabs->tabRect(0).center());QTRY_VERIFY(heading->isVisible());QCOMPARE(heading->text(),QString("The view Details was deleted"));QVERIFY(!tab->findChild<QPushButton *>("editViewSqlButton")->isVisible());
@@ -1008,7 +1009,7 @@ private slots:
     void newViewsStartFromEveryPlaceWherePeopleLook() {
         Bench bench;OK(bench.start());
         // Each way opens the wizard, with rows when it starts with data or a view.
-        const auto wizard=[&]{ViewWizard *found=nullptr;QTest::qWaitFor([&]{for(auto *dialog:bench.window->findChildren<ViewWizard *>())if(dialog->isVisible())found=dialog;return found!=nullptr;},Wait);return found;};
+        const auto wizard=[&]{ViewWizard *found=nullptr;(void)QTest::qWaitFor([&]{for(auto *dialog:bench.window->findChildren<ViewWizard *>())if(dialog->isVisible())found=dialog;return found!=nullptr;},Wait);return found;};
         const auto closed=[&](ViewWizard *dialog){const QPointer<ViewWizard> gone(dialog);if(dialog)dialog->reject();return dialog && QTest::qWaitFor([&]{return !gone;},Wait);};
         const auto started=[&]{auto *dialog=wizard();return dialog && dialog->windowTitle()=="New view" && dialog->sql().isEmpty() && closed(dialog);};
         const auto shows=[&](const QString &from){auto *dialog=wizard();return dialog && QTest::qWaitFor([&]{return dialog->current() && dialog->sql().endsWith("FROM "+from);},Wait) && closed(dialog);};
@@ -1159,11 +1160,11 @@ private slots:
             const auto path=bench.temp.filePath("views.dhwb");bench.window.reset();QCOMPARE(outside(path,"DROP VIEW Lines"),QString());QCOMPARE(outside(path,"UPDATE cells SET source='',kind='auto' WHERE row=1 AND col=9"),QString());
             bench.open("views.dhwb");OK(bench.failure.isEmpty());OK(bench.sqlPage());bench.schema()->setCurrentItem(bench.item("Joined"));shoot(bench.window.get(),"needs-attention");
             // Columns that another program moved
-            Bench moved;{Bench &bench=moved;OK(bench.start());const auto file=bench.temp.filePath("views.dhwb");bench.window.reset();
-                QCOMPARE(outside(file,"UPDATE cells SET source=CASE col WHEN 3 THEN 'Region' ELSE 'Qty' END WHERE row=1 AND col IN (2,3)"),QString());bench.open("views.dhwb");OK(bench.failure.isEmpty());OK(bench.sqlPage());
-                bench.banner("viewAttentionBanner")->findChild<QPushButton *>("showAttentionButton")->click();bench.schema()->setCurrentItem(bench.item("ByRegion"));shoot(bench.window.get(),"moved-list");
-                Steps steps({picture("saveViewDialog","moved-save","saveViewResult","Checking")});bench.window->findChild<QPushButton *>("repairView")->click();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);
-                QTRY_VERIFY_WITH_TIMEOUT(bench.window->findChild<QLabel *>("savedQueryName")->text()=="View: ByRegion",Wait);shoot(bench.window.get(),"moved-open");}
+            Bench moved;{const auto why=[&]{return (moved.failure.isEmpty()?moved.status():moved.failure)+"\nIssues: "+moved.issues();};QVERIFY2(moved.start(),qPrintable(why()));const auto file=moved.temp.filePath("views.dhwb");moved.window.reset();
+                QCOMPARE(outside(file,"UPDATE cells SET source=CASE col WHEN 3 THEN 'Region' ELSE 'Qty' END WHERE row=1 AND col IN (2,3)"),QString());moved.open("views.dhwb");QVERIFY2(moved.failure.isEmpty(),qPrintable(why()));QVERIFY2(moved.sqlPage(),qPrintable(why()));
+                moved.banner("viewAttentionBanner")->findChild<QPushButton *>("showAttentionButton")->click();moved.schema()->setCurrentItem(moved.item("ByRegion"));shoot(moved.window.get(),"moved-list");
+                Steps steps({picture("saveViewDialog","moved-save","saveViewResult","Checking")});moved.window->findChild<QPushButton *>("repairView")->click();QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);
+                QTRY_VERIFY_WITH_TIMEOUT(moved.window->findChild<QLabel *>("savedQueryName")->text()=="View: ByRegion",Wait);shoot(moved.window.get(),"moved-open");}
         }
     }
 };

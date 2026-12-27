@@ -267,7 +267,7 @@ public:
     bool calculations = false;  // treat calculation jobs as the held job instead of imports
     int busyAnswers = 0;        // calculation starts still to refuse with JOB_BUSY, unforwarded
     int refused = 0, forwardedStarts = 0;
-    HeldStartProxy(const QJsonObject &service) : m_upstream(this) {
+    explicit HeldStartProxy(const QJsonObject &service) : m_upstream(this) {
         m_upstream.configure(service["url"].toString(),service["token"].toString());
         connect(this,&QTcpServer::newConnection,this,[this] {
             auto *socket=nextPendingConnection(); connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
@@ -318,7 +318,7 @@ public:
     int staleAudits = 0, auditRequests = 0;
     bool loseMutation = false;
     int failCharts = 0, chartReads = 0; QString chartFailure = "UNAVAILABLE";
-    DelayedCloseProxy(const QJsonObject &service) : m_upstream(this) {
+    explicit DelayedCloseProxy(const QJsonObject &service) : m_upstream(this) {
         m_upstream.configure(service["url"].toString(),service["token"].toString());
         connect(this,&QTcpServer::newConnection,this,[this] {
             auto *socket=nextPendingConnection(); connect(socket,&QTcpSocket::disconnected,socket,&QObject::deleteLater);
@@ -1292,6 +1292,7 @@ private slots:
     void csvCommitFailureIdentifiesOnlyPublishedCompanion() {
         struct FailedCommit : QSaveFile {
             using QSaveFile::QSaveFile;
+            // NOLINTNEXTLINE(bugprone-derived-method-shadowing-base-method): hides commit() to make it fail
             bool commit() { cancelWriting(); return QSaveFile::commit(); }
         };
         QTemporaryDir temp;
@@ -5533,6 +5534,7 @@ private slots:
             QSignalSpy ready(&window,&MainWindow::serviceReady); QTRY_COMPARE_WITH_TIMEOUT(ready.count(),1,10000);
             QSignalSpy opened(&window,&MainWindow::workbookReady); window.openBook(native); QTRY_COMPARE_WITH_TIMEOUT(opened.count(),1,10000);
             QAction *undo=nullptr; for(auto *action:window.findChildren<QAction *>()) if(action->text().startsWith("Undo")) undo=action;
+            // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): checked by QVERIFY earlier on that line
             QVERIFY(undo); QCOMPARE(undo->text(),QString("Undo"));
             QCOMPARE(tabTexts(window),QStringList({"Sheet1"}));
         } else {
@@ -5689,6 +5691,7 @@ private slots:
         else window.importWorkbookFile(QStringLiteral(DATAHORIZON_FIXTURES "/fidelity.xlsx"),"xlsx","mixed","replace_empty");
         QPointer<QProgressDialog> progress=window.findChild<QProgressDialog *>(download?"largeExportProgress":"largeImportProgress");
         QVERIFY(progress);
+        // cppcheck-suppress nullPointerRedundantCheck ; checked on an earlier line
         const auto id=progress->property("jobId").toString(), upload=progress->property("uploadId").toString();
         QTRY_VERIFY_WITH_TIMEOUT(proxy.heldTransfer,10000);
         QVERIFY(progress && progress->isVisible());

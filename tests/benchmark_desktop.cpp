@@ -116,7 +116,7 @@ static QJsonObject measurePanes(MainWindow &window, QSignalSpy &opened, const in
     heartbeat.setTimerType(Qt::PreciseTimer);
     QObject::connect(&heartbeat,&QTimer::timeout,&heartbeat,[&] {
         const auto now=clock.nsecsElapsed();
-        gaps.append((now-previous)/1e6);
+        gaps.append(static_cast<double>(now-previous)/1e6);
         previous=now;
     });
     heartbeat.start(1);
@@ -128,12 +128,12 @@ static QJsonObject measurePanes(MainWindow &window, QSignalSpy &opened, const in
         QCoreApplication::processEvents();
         QElapsedTimer input; input.start();
         address->setFocus(); address->selectAll(); QTest::keyClicks(address,"D42");
-        keys.append(input.nsecsElapsed()/1e6);
+        keys.append(static_cast<double>(input.nsecsElapsed())/1e6);
         require(address->text()=="D42","Pane navigation dropped address input");
         const bool focused=address->hasFocus();
         waitFor([&]{return ready() && calculated(row,col,row+1);},"Pane tiles or calculations timed out");
         for (auto *view : {grid,top,left,corner}) view->viewport()->repaint();
-        samples.append(elapsed.nsecsElapsed()/1e6);
+        samples.append(static_cast<double>(elapsed.nsecsElapsed())/1e6);
         retained=retained && focused && address->hasFocus();
         if (focused && address->hasFocus()) require(address->text()=="D42","Pane reply overwrote address draft");
         const auto body=bounds(grid,row,col), header=bounds(top,0,col), side=bounds(left,row,1);
@@ -170,7 +170,7 @@ static QJsonObject measurePanes(MainWindow &window, QSignalSpy &opened, const in
     QElapsedTimer edit; edit.start();
     QTest::keyClick(editor,Qt::Key_Return);
     waitFor([&]{return opened.count()==before+1 && calculated(row,col,42);},"Frozen edit failed to update both formulas");
-    const double editMs=edit.nsecsElapsed()/1e6;
+    const double editMs=static_cast<double>(edit.nsecsElapsed())/1e6;
     require(edits.count()==1,"Frozen editor submitted the wrong number of edits");
     for (const QString &action : {QStringLiteral("undo"),QStringLiteral("redo")}) {
         before=opened.count();
@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
             return ready;
         };
         waitFor(visibleReady,"First viewport timed out"); grid->viewport()->repaint();
-        const double firstMs=first.nsecsElapsed()/1e6;
+        const double firstMs=static_cast<double>(first.nsecsElapsed())/1e6;
         QJsonArray cells;
         for (int row=1;row<=10000;++row) cells.append(QJsonObject{{"row",row},{"col",1},{"source",QString::number(row)}});
         window.submit({{"action","edit"},{"cells",cells}});
@@ -243,7 +243,7 @@ int main(int argc, char **argv) {
         QList<double> gaps, scroll, jumps, input;
         QTimer heartbeat; heartbeat.setTimerType(Qt::PreciseTimer); heartbeat.setInterval(1);
         QObject::connect(&heartbeat,&QTimer::timeout,&app,[&] {
-            const auto now=clock.nsecsElapsed(); gaps.append((now-previous)/1e6); previous=now;
+            const auto now=clock.nsecsElapsed(); gaps.append(static_cast<double>(now-previous)/1e6); previous=now;
         });
         heartbeat.start();
         auto navigate=[&](int row, QList<double> &samples) {
@@ -254,11 +254,11 @@ int main(int argc, char **argv) {
             QElapsedTimer keys; keys.start();
             address->setFocus(); address->selectAll(); QTest::keyClicks(address,"A12345");
             require(address->text()=="A12345","Address input was lost during scrolling");
-            input.append(keys.nsecsElapsed()/1e6);
+            input.append(static_cast<double>(keys.nsecsElapsed())/1e6);
             try { waitFor(visibleReady,"Scroll viewport timed out"); }
             catch (...) { qCritical()<<"Row"<<row<<"issues:"<<window.findChild<QPlainTextEdit *>("operationIssues")->toPlainText(); throw; }
             grid->viewport()->repaint();
-            samples.append(elapsed.nsecsElapsed()/1e6);
+            samples.append(static_cast<double>(elapsed.nsecsElapsed())/1e6);
         };
         for (int sample=0;sample<100;++sample) navigate(40+sample*64,scroll);
         const int scrollRequests=requests;
@@ -297,7 +297,7 @@ int main(int argc, char **argv) {
             address->setFocus(); address->selectAll(); QTest::keyClicks(address,"B42");
             require(address->text()=="B42","Input was lost during frozen-row scrolling");
             const bool focusedBefore=address->hasFocus();
-            frozenInput.append(keys.nsecsElapsed()/1e6);
+            frozenInput.append(static_cast<double>(keys.nsecsElapsed())/1e6);
             waitFor([&]{return visibleReady() && frozenReady();},"Frozen/body viewport timed out");
             const bool retainedFocus=focusedBefore && address->hasFocus();
             focusedRetention=focusedRetention && retainedFocus;
@@ -309,7 +309,7 @@ int main(int argc, char **argv) {
             require(top.left()==body.left() && top.width()==body.width() && top.top()==0,"Frozen column geometry drifted");
             require(frozen.model.data(frozen.model.index(0,col)).toString()==QString("Header %1").arg(col+1),"Frozen header changed with vertical scrolling");
             frozen.view.viewport()->repaint();
-            frozenTimes.append(elapsed.nsecsElapsed()/1e6);
+            frozenTimes.append(static_cast<double>(elapsed.nsecsElapsed())/1e6);
         }
         require(edits==0,"Frozen navigation generated a managed edit");
         if(QApplication::platformName()=="offscreen") require(focusedRetention,"Offscreen input probe lacked address focus");

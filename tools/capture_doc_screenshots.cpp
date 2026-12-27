@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
     }
 
     QTemporaryDir temp;
+    // cppcheck-suppress throwInEntryPoint ; a failure must stop the tool
     require(temp.isValid(), "Temporary directory failed");
 
     // Pre-create Supplies.dhwb via examples/supplies_workspace.py so it has real

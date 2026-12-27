@@ -51,15 +51,14 @@
 #include <QtTest>
 #include <memory>
 
-namespace {
 constexpr int Wait=30000;
-const QString ByRegion="SELECT Region, sum(Total) AS Total FROM Sales GROUP BY Region -- by place";
+inline const QString ByRegion="SELECT Region, sum(Total) AS Total FROM Sales GROUP BY Region -- by place";
 
 using Rows=QList<QStringList>;
-const Rows Sales{{"Code","Region","Qty","Total","Note"},{"c1","West","2","=C2*5","x"},{"c2","East","3","=C3*5","y"},{"c1","West","4","=C4*5",""}};
-const Rows People{{"Code","Name"},{"c1","Ann"},{"c2","Bo"}};
+inline const Rows Sales{{"Code","Region","Qty","Total","Note"},{"c1","West","2","=C2*5","x"},{"c2","East","3","=C3*5","y"},{"c1","West","4","=C4*5",""}};
+inline const Rows People{{"Code","Name"},{"c1","Ann"},{"c2","Bo"}};
 
-QJsonObject cellsEdit(const Rows &rows,int row=1,int col=1) {
+inline QJsonObject cellsEdit(const Rows &rows,int row=1,int col=1) {
     QJsonArray cells;
     for(int r=0;r<rows.size();++r)for(int c=0;c<rows[r].size();++c)cells.append(QJsonObject{{"row",row+r},{"col",col+c},{"source",rows[r][c]},{"kind","auto"}});
     return {{"action","edit"},{"label","Edit cells"},{"cells",cells}};
@@ -83,19 +82,19 @@ private:
     }
     QObject m_context;QElapsedTimer m_since;QList<std::function<bool(QWidget *)>> m_steps;int m_done=0;
 };
-std::function<bool(QWidget *)> yes() {
+inline std::function<bool(QWidget *)> yes() {
     return [](QWidget *modal){auto *box=qobject_cast<QMessageBox *>(modal);if(!box || !box->button(QMessageBox::Yes))return false;box->button(QMessageBox::Yes)->click();return true;};
 }
-std::function<bool(QWidget *)> input(const QString &text) {
+inline std::function<bool(QWidget *)> input(const QString &text) {
     return [text](QWidget *modal){auto *box=qobject_cast<QInputDialog *>(modal);if(!box)return false;box->setTextValue(text);box->accept();return true;};
 }
-std::function<bool(QWidget *)> press(const QString &dialog,const QString &button) {
+inline std::function<bool(QWidget *)> press(const QString &dialog,const QString &button) {
     return [=](QWidget *modal){
         if(modal->objectName()!=dialog)return false;
         auto *found=modal->findChild<QPushButton *>(button);if(!found || !found->isEnabled())return false;found->click();return true;};
 }
 /// Runs a command of an open menu.
-std::function<bool(QWidget *)> choose(const QString &action) {
+inline std::function<bool(QWidget *)> choose(const QString &action) {
     return [action](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);auto *found=menu?menu->findChild<QAction *>(action):nullptr;
         if(!found)return false;menu->close();found->trigger();return true;};
 }
@@ -195,7 +194,7 @@ struct Bench {
         for(int attempt=0;;++attempt) {
             struct Reply{bool done=false;QJsonObject body;};auto reply=std::make_shared<Reply>();
             client()->request(base()+path,body,[reply](QJsonObject result,QString){reply->body=result;reply->done=true;},post,Wait);
-            QTest::qWaitFor([reply]{return reply->done;},Wait);
+            (void)QTest::qWaitFor([reply]{return reply->done;},Wait);
             // A read that took too long says nothing about views. An operation is never repeated.
             if(path=="/operations" || attempt==3 || reply->body["code"]!="TIMEOUT")return reply->body;
             qWarning("Reading %s again: %s",qPrintable(path),qPrintable(reply->body["message"].toString()));
@@ -319,7 +318,7 @@ struct Bench {
     /// Opens a view with a double-click or Enter in the workbook dock, and waits for its rows.
     ViewTab *openTab(const QString &name) {
         auto *tree=window->findChild<QTreeWidget *>("workbookNavigatorTree");QTreeWidgetItem *found=nullptr;
-        QTest::qWaitFor([&]{for(auto *item:tree->findItems(name,Qt::MatchStartsWith|Qt::MatchRecursive))if(item->parent() && item->parent()->text(0).startsWith("Views"))found=item;return found!=nullptr;},Wait);
+        (void)QTest::qWaitFor([&]{for(auto *item:tree->findItems(name,Qt::MatchStartsWith|Qt::MatchRecursive))if(item->parent() && item->parent()->text(0).startsWith("Views"))found=item;return found!=nullptr;},Wait);
         if(!found){failure="the dock has no view "+name;return nullptr;}
         tree->setCurrentItem(found);QTest::keyClick(tree,Qt::Key_Return);
         auto *tab=shown();if(!tab || tab->name()!=name){failure="the tab did not open";return nullptr;}
@@ -383,28 +382,27 @@ struct Bench {
 };
 
 // Runs a statement in the file as another program does.
-QString outside(const QString &path,const QString &statement) {
+inline QString outside(const QString &path,const QString &statement) {
     QProcess python;python.start(DATAHORIZON_PYTHON,{"-c","import sqlite3,sys\nd=sqlite3.connect(sys.argv[1],timeout=20,isolation_level=None)\nd.execute(sys.argv[2])\nd.close()",path,statement});
     if(!python.waitForFinished(Wait))return "timed out";
     return python.exitCode()?QString::fromUtf8(python.readAllStandardError()):QString();
 }
 // The sorted rows of a view as another program reads them, once every result is stored.
-QString readBy(const QString &path,const QString &view) {
+inline QString readBy(const QString &path,const QString &view) {
     QProcess python;python.start(DATAHORIZON_PYTHON,{"-c","import sqlite3,sys,time\nfor i in range(300):\n    try:\n        d=sqlite3.connect(sys.argv[1],timeout=20)\n"
         "        print(sorted(d.execute('SELECT * FROM '+sys.argv[2]).fetchall()),end='')\n        break\n    except sqlite3.Error as e:\n        if i==299 or 'attention' in str(e): raise\n        time.sleep(.1)",path,view});
     if(!python.waitForFinished(2*Wait))return "timed out";
     return QString::fromUtf8(python.exitCode()?python.readAllStandardError():python.readAllStandardOutput());
 }
 /// The same data in a new export: Qty stands before Region.
-const Rows Reordered{{"Code","Qty","Region","Total","Note"},{"c1","2","West","10","x"},{"c2","3","East","15","y"},{"c1","4","West","20",""}};
+inline const Rows Reordered{{"Code","Qty","Region","Total","Note"},{"c1","2","West","10","x"},{"c2","3","East","15","y"},{"c1","4","West","20",""}};
 /// A dark theme, for pictures.
-QPalette darkColors() {
+inline QPalette darkColors() {
     QPalette colors(QColor("#2b2b2b"));for(auto role:{QPalette::Window,QPalette::Button})colors.setColor(role,QColor("#2b2b2b"));
     colors.setColor(QPalette::Base,QColor("#1e1e1e"));colors.setColor(QPalette::AlternateBase,QColor("#252525"));
     for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})colors.setColor(role,QColor("#f0f0f0"));
     for(auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText})colors.setColor(QPalette::Disabled,role,QColor("#8a8a8a"));
     colors.setColor(QPalette::Mid,QColor("#555555"));return colors;
-}
 }
 
 #define OK(condition) QVERIFY2((condition),qPrintable((bench.failure.isEmpty()?bench.status():bench.failure)+"\nIssues: "+bench.issues()))
