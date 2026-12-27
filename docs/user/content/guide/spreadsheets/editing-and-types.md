@@ -57,14 +57,11 @@ Select the range to fill, including the source cells, then use the **Edit** menu
 
 Fills copy values, formulas, and cell formatting. Formulas are adjusted for their new position, as with Paste.
 
-> [!NOTE]
-> The Fill right key combination is shared with other commands on some platforms: with **Refresh stored data** on macOS (<kbd>⌘R</kbd>) and GNOME, and with **Replace all in selection…** on KDE. If the shortcut does not fill, choose **Edit → Fill right** from the menu. See [Keyboard Shortcuts](@root/reference/keyboard-shortcuts.html) for the bindings on each platform.
-
 ## Clear Commands
 
 | Command | Removes | Keeps |
 | --- | --- | --- |
-| **Edit → Clear contents** (<kbd>Delete</kbd>; <kbd>fn+Delete</kbd> on a Mac keyboard), also on the **Home** tab | Stored values and formulas | Cell styles |
+| **Edit → Clear contents** (<kbd>Delete</kbd>), also on the **Home** tab | Stored values and formulas | Cell styles |
 | **Edit → Clear all (contents and formats)** | Values, formulas, and cell styles | Nothing in the selected cells |
 | **Format → Clear formatting** | Direct cell styles | Values and formulas |
 
@@ -74,14 +71,14 @@ Select the rectangle to search first. Both commands work only inside the current
 
 - **Edit → Find in selection…** (<kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd>) asks for the text to find, then whether to search the **Stored input / formula source** or the **Displayed value**. Matching is **case-sensitive**.
 - The match count and the first 500 matching addresses appear in the **Issues** dock, and the first match is selected.
-- **Edit → Find next in results** and **Edit → Find previous in results** step through the matches (<kbd>F3</kbd> / <kbd>Shift+F3</kbd> on Windows, <kbd>⌘G</kbd> / <kbd>⇧⌘G</kbd> on macOS; Linux uses your desktop's standard Find Next keys).
-- **Edit → Replace all in selection…** (<kbd>Ctrl+H</kbd> on Windows and GNOME, <kbd>Ctrl+R</kbd> on KDE, no default shortcut on macOS) runs the same search, asks for the **Replacement text**, and shows the number of matching cells in a **Review Replace All** prompt before it replaces them all in one operation.
+- **Edit → Find next in results** and **Edit → Find previous in results** step through the matches (<kbd>⌘G</kbd> / <kbd>⇧⌘G</kbd> on macOS, <kbd>F3</kbd> / <kbd>Ctrl+Shift+F4</kbd> on Windows and Linux).
+- **Edit → Replace all in selection…** (<kbd>⇧⌘H</kbd> on macOS, <kbd>Ctrl+H</kbd> on Windows and Linux) runs the same search, asks for the **Replacement text**, and shows the number of matching cells in a **Review Replace All** prompt before it replaces them all in one operation.
 - A required Python rule can reject the whole replacement. Replacing inside formula results is blocked; search the formula source to change a formula.
 - Replacing displayed text keeps Text values as Text (including leading zeros). Every replacement is checked against the 64 KiB cell limit before anything is changed.
 
 ## Undo & Redo
 
-Use **Edit → Undo** (<kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd>) and **Edit → Redo** (<kbd>⇧⌘Z</kbd> on macOS, <kbd>Ctrl+Y</kbd> on Windows, <kbd>Ctrl+Shift+Z</kbd> on Linux).
+Use **Edit → Undo** (<kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd>) and **Edit → Redo** (<kbd>⇧⌘Z</kbd> or <kbd>⌘Y</kbd> on macOS, <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> on Windows and Linux).
 
 **Undoable steps** include cell edits, paste, fill, clear, Replace all, cell formatting (including whole-row and whole-column styles), merges, sheet tab colors and hiding, charts, Excel sheet tables and AutoFilter, structured table record edits, and the data edits made by an approved atomic Python macro (one step per macro run).
 

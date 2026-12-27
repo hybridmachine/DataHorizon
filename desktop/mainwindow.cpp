@@ -13,6 +13,7 @@
 #include "functionsignature.h"
 #include "functionhelper.h"
 #include "appsettings.h"
+#include "excelkeys.h"
 #include "referencepickerdialog.h"
 #include "tracenavigation.h"
 #include "formatcellsdialog.h"
@@ -21,6 +22,7 @@
 #include "cellattachments.h"
 #include "sheettables.h"
 #include "formatpainter.h"
+#include <QContextMenuEvent>
 #include <QListWidget>
 #include <cmath>
 #include <limits>
@@ -885,10 +887,10 @@ void MainWindow::buildUi() {
     // Tools stays enabled while the relational workbench is shown so the
     // Python workspace can be opened whenever a workbook is open.
     auto *tools=menuBar()->addMenu(tr("&Tools"));
-    auto *workspace=tools->addAction(tr("Python workspace"));workspace->setObjectName("pythonWorkspaceAction");workspace->setIcon(UiIcons::icon(QStringLiteral("python")));connect(workspace,&QAction::triggered,this,&MainWindow::showPythonWorkspace);
+    auto *workspace=tools->addAction(tr("Python workspace"));workspace->setObjectName("pythonWorkspaceAction");workspace->setIcon(UiIcons::icon(QStringLiteral("python")));workspace->setShortcuts(ExcelKeys::keys(ExcelKeys::Command::PythonWorkspace));connect(workspace,&QAction::triggered,this,&MainWindow::showPythonWorkspace);
     m_commandPaletteAction=tools->addAction(UiIcons::icon(QStringLiteral("search")),tr("Quick command palette…"));
     m_commandPaletteAction->setObjectName("commandPaletteAction");
-    m_commandPaletteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
+    m_commandPaletteAction->setShortcuts(ExcelKeys::keys(ExcelKeys::Command::CommandPalette));
     connect(m_commandPaletteAction,&QAction::triggered,this,&MainWindow::showCommandPalette);
     m_summonFunctionHelperAction=tools->addAction(UiIcons::icon(QStringLiteral("fx")),tr("Function helper"));
     m_summonFunctionHelperAction->setObjectName("functionHelperAction");
@@ -915,9 +917,9 @@ void MainWindow::buildUi() {
     connect(sourceRange,&QAction::triggered,this,[this]{chooseSourceRange();});
     auto *promote=dataMenu->addAction(tr("Create table from selection…"));promote->setObjectName("tableFromSelectionAction");promote->setIcon(UiIcons::icon(QStringLiteral("table")));
     connect(promote,&QAction::triggered,this,&MainWindow::createTableFromSelection);
-    auto *nameManager=dataMenu->addAction(tr("Name manager…"));nameManager->setObjectName("nameManagerAction");nameManager->setIcon(UiIcons::icon(QStringLiteral("names")));
+    auto *nameManager=dataMenu->addAction(tr("Name manager…"));nameManager->setObjectName("nameManagerAction");nameManager->setIcon(UiIcons::icon(QStringLiteral("names")));nameManager->setShortcuts(ExcelKeys::keys(ExcelKeys::Command::NameManager));
     connect(nameManager,&QAction::triggered,this,&MainWindow::showNameManager);
-    auto *functionHelp=help->addAction(tr("Formula functions…"));functionHelp->setObjectName("functionHelpAction");functionHelp->setIcon(UiIcons::icon(QStringLiteral("fx")));connect(functionHelp,&QAction::triggered,this,&MainWindow::showFunctionHelp);
+    auto *functionHelp=help->addAction(tr("Formula functions…"));functionHelp->setObjectName("functionHelpAction");functionHelp->setIcon(UiIcons::icon(QStringLiteral("fx")));functionHelp->setShortcuts(ExcelKeys::keys(ExcelKeys::Command::InsertFunction));connect(functionHelp,&QAction::triggered,this,&MainWindow::showFunctionHelp);
     connect(m_client,&RestClient::configured,this,[this]{m_functionCatalog={};for(auto *line:findChildren<QLineEdit *>())if(auto *formula=dynamic_cast<FormulaLineEdit *>(line))formula->setCatalog({});});
     m_toolbar = addToolBar(tr("Workbook"));
     m_toolbar->setObjectName("workbookToolbar");
@@ -928,6 +930,13 @@ void MainWindow::buildUi() {
         if (toolbar) m_toolbar->addAction(action);
         return action;
     };
+    // The keys that Excel uses for a command, after those that the platform already gives it.
+    const auto excelKeys = [](QAction *action, ExcelKeys::Command command) {
+        auto keys = action->shortcuts();
+        for (const auto &key : ExcelKeys::keys(command)) if (!keys.contains(key)) keys.append(key);
+        action->setShortcuts(keys);
+        return action;
+    };
     auto *newBookAction = add(file, tr("&New workbook"), QKeySequence::New, [this] { if (!m_busy) newBook(); }, true);
     newBookAction->setIcon(UiIcons::icon(QStringLiteral("new_book")));
     auto *openBookAction = add(file, tr("&Open…"), QKeySequence::Open, [this] {
@@ -936,6 +945,12 @@ void MainWindow::buildUi() {
         if (!path.isEmpty()) openBook(path);
     }, true);
     openBookAction->setIcon(UiIcons::icon(QStringLiteral("open_book")));
+    m_recentMenu = file->addMenu(tr("Open &Recent"));
+    m_recentMenu->setObjectName("openRecentMenu");
+    m_recentMenu->setToolTipsVisible(true);
+    // Another window can have changed the list.
+    connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::updateRecentMenu);
+    updateRecentMenu();
     add(file, tr("Open read-only…"), {}, [this] {
         if (m_busy) return;
         auto path = QFileDialog::getOpenFileName(this, tr("Open read-only workbook"), {}, tr("DataHorizon (*.dhwb)"));
@@ -944,7 +959,7 @@ void MainWindow::buildUi() {
     auto *saveAction = add(file, tr("&Save"), QKeySequence::Save, [this] { save(false); }, true);
     saveAction->setObjectName("saveAction");
     saveAction->setIcon(UiIcons::icon(QStringLiteral("save")));
-    add(file, tr("Save a &copy…"), QKeySequence::SaveAs, [this] { save(true); });
+    excelKeys(add(file, tr("Save a &copy…"), QKeySequence::SaveAs, [this] { save(true); }), ExcelKeys::Command::SaveCopy)->setObjectName("saveCopyAction");
     file->addSeparator();
     auto *importAction=add(file, tr("Import…"), {}, [this] { importFile(); });importAction->setObjectName("importAction");importAction->setIcon(UiIcons::icon(QStringLiteral("import_file")));m_sheetFileActions.append(importAction);
     auto *exportAction=add(file, tr("Export…"), {}, [this] { exportFile(); });exportAction->setObjectName("exportAction");exportAction->setIcon(UiIcons::icon(QStringLiteral("export_file")));m_sheetFileActions.append(exportAction);
@@ -964,7 +979,7 @@ void MainWindow::buildUi() {
     add(file, tr("&Close"), QKeySequence::Close, [this] { close(); });
     add(file, tr("Restart local service"), {}, [this] { restartService(); })->setObjectName("restartServiceAction");
     m_undo = add(edit, tr("&Undo"), QKeySequence::Undo, [this] { submit({{"action", "undo"}}); }, true);m_undo->setObjectName("undoAction");m_undo->setIcon(UiIcons::icon(QStringLiteral("undo")));
-    m_redo = add(edit, tr("&Redo"), QKeySequence::Redo, [this] { submit({{"action", "redo"}}); });m_redo->setObjectName("redoAction");m_redo->setIcon(UiIcons::icon(QStringLiteral("redo")));
+    m_redo = add(edit, tr("&Redo"), QKeySequence::Redo, [this] { submit({{"action", "redo"}}); });m_redo->setObjectName("redoAction");m_redo->setShortcuts(QKeySequence::Redo);excelKeys(m_redo,ExcelKeys::Command::Redo);m_redo->setIcon(UiIcons::icon(QStringLiteral("redo")));
     edit->addSeparator();
     auto *cutAction = add(edit, tr("Cu&t"), QKeySequence::Cut, [this] { copy(true); });cutAction->setObjectName("cutAction");cutAction->setIcon(UiIcons::icon(QStringLiteral("cut")));
     auto *copyAction = add(edit, tr("&Copy"), QKeySequence::Copy, [this] { copy(); });copyAction->setObjectName("copyAction");copyAction->setIcon(UiIcons::icon(QStringLiteral("copy")));
@@ -972,7 +987,7 @@ void MainWindow::buildUi() {
     add(edit, tr("Paste values only"), QKeySequence(tr("Ctrl+Shift+V")), [this] { paste(true); });
     add(edit, tr("Paste formats only"), {}, [this] { paste(false, true); });
     add(edit, tr("Select fixed array"), {}, [this]{ selectFixedArray(); })->setObjectName("selectFixedArrayAction");
-    auto *clearContentsAction = add(edit,tr("Clear contents"),QKeySequence(Qt::Key_Delete),[this]{clearCells("contents");});clearContentsAction->setObjectName("clearContentsAction");clearContentsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
+    auto *clearContentsAction = add(edit,tr("Clear contents"),{},[this]{clearCells("contents");});excelKeys(clearContentsAction,ExcelKeys::Command::ClearContents);clearContentsAction->setObjectName("clearContentsAction");clearContentsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     auto *clearAllAction = add(edit,tr("Clear all (contents and formats)"),{},[this]{clearCells("all");});clearAllAction->setObjectName("clearAllAction");clearAllAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     add(edit, tr("Fill from top-left"), {}, [this] {
         auto command = selectedRange(); if (command.isEmpty()) return;
@@ -981,7 +996,7 @@ void MainWindow::buildUi() {
     QAction *fillDownAction = nullptr;
     for(const auto &mode:QStringList{"down","right"}) {
         auto *action=add(edit,mode=="down"?tr("Fill down"):tr("Fill right"),
-            QKeySequence(mode=="down"?tr("Ctrl+D"):tr("Ctrl+R")),[this,mode]{
+            mode=="down"?QKeySequence(QStringLiteral("Ctrl+D")):ExcelKeys::keys(ExcelKeys::Command::FillRight).first(),[this,mode]{
                 auto command=selectedRange();if(command.isEmpty())return;
                 command=targetContext(command);command["action"]="fill";command["mode"]=mode;
                 command["label"]=mode=="down"?tr("Fill down"):tr("Fill right");submit(command);
@@ -998,22 +1013,24 @@ void MainWindow::buildUi() {
         if (ok) { command["action"]="fill"; command["mode"]="series"; command["step"]=step; command["label"]="Fill series"; submit(command); }
     });
     fillSeriesAction->setIcon(UiIcons::icon(QStringLiteral("fill_series")));
-    auto *refreshStoredDataAction = add(edit, tr("Refresh stored data"), QKeySequence::Refresh, [this] { if (!m_busy) refresh(); });refreshStoredDataAction->setObjectName("refreshStoredDataAction");refreshStoredDataAction->setIcon(UiIcons::icon(QStringLiteral("recalc")));
+    auto *refreshStoredDataAction = add(edit, tr("Refresh stored data"), {}, [this] { if (!m_busy) refresh(); });excelKeys(refreshStoredDataAction,ExcelKeys::Command::RefreshStoredData);refreshStoredDataAction->setObjectName("refreshStoredDataAction");refreshStoredDataAction->setIcon(UiIcons::icon(QStringLiteral("recalc")));
+    excelKeys(add(edit, tr("Go to cell or name…"), {}, [this] { if (!m_address->isEnabled()) return; m_address->setFocus(Qt::ShortcutFocusReason); m_address->selectAll(); }), ExcelKeys::Command::GoTo)->setObjectName("goToAction");
     auto *findAction = add(edit, tr("Find in selection…"), QKeySequence::Find, [this] { findDialog(false); });findAction->setObjectName("findAction");findAction->setIcon(UiIcons::icon(QStringLiteral("search")));
-    m_findNext=add(edit,tr("Find next in results"),QKeySequence::FindNext,[this]{navigateFind(1);});
-    m_findPrevious=add(edit,tr("Find previous in results"),QKeySequence::FindPrevious,[this]{navigateFind(-1);});
+    m_findNext=add(edit,tr("Find next in results"),{},[this]{navigateFind(1);});
+    m_findPrevious=add(edit,tr("Find previous in results"),{},[this]{navigateFind(-1);});
+    excelKeys(m_findNext,ExcelKeys::Command::FindNext);excelKeys(m_findPrevious,ExcelKeys::Command::FindPrevious);
     m_findNext->setObjectName("findNextAction");m_findPrevious->setObjectName("findPreviousAction");
-    auto *tracePrecedentsAction = add(edit,tr("Trace precedents…"),{},[this]{traceFormula("precedents");});tracePrecedentsAction->setObjectName("tracePrecedentsAction");tracePrecedentsAction->setIcon(UiIcons::icon(QStringLiteral("trace_prec")));
-    auto *traceDependentsAction = add(edit,tr("Trace dependents…"),{},[this]{traceFormula("dependents");});traceDependentsAction->setObjectName("traceDependentsAction");traceDependentsAction->setIcon(UiIcons::icon(QStringLiteral("trace_dep")));
+    auto *tracePrecedentsAction = add(edit,tr("Trace precedents…"),{},[this]{traceFormula("precedents");});tracePrecedentsAction->setObjectName("tracePrecedentsAction");excelKeys(tracePrecedentsAction,ExcelKeys::Command::TracePrecedents);tracePrecedentsAction->setIcon(UiIcons::icon(QStringLiteral("trace_prec")));
+    auto *traceDependentsAction = add(edit,tr("Trace dependents…"),{},[this]{traceFormula("dependents");});traceDependentsAction->setObjectName("traceDependentsAction");excelKeys(traceDependentsAction,ExcelKeys::Command::TraceDependents);traceDependentsAction->setIcon(UiIcons::icon(QStringLiteral("trace_dep")));
     clearFindResults();
     connect(m_model,&SheetModel::bindingChanged,this,&MainWindow::clearFindResults);
     connect(m_client,&RestClient::configured,this,&MainWindow::clearFindResults);
-    add(edit, tr("Replace all in selection…"), QKeySequence::Replace, [this] { findDialog(true); });
+    excelKeys(add(edit, tr("Replace all in selection…"), {}, [this] { findDialog(true); }), ExcelKeys::Command::Replace)->setObjectName("replaceAction");
     add(edit, tr("Reconcile unknown operation"), {}, [this] { reconcile(); })->setObjectName("reconcileAction");
-    m_insertTableAction=add(insertMenu,tr("Table…"),{},[this]{insertOrEditTable();});m_insertTableAction->setObjectName("insertTableAction");m_insertTableAction->setIcon(UiIcons::icon(QStringLiteral("table")));
+    m_insertTableAction=add(insertMenu,tr("Table…"),{},[this]{insertOrEditTable();});m_insertTableAction->setObjectName("insertTableAction");excelKeys(m_insertTableAction,ExcelKeys::Command::InsertTable);m_insertTableAction->setIcon(UiIcons::icon(QStringLiteral("table")));
     m_insertChartAction=add(insertMenu,tr("Chart"),QKeySequence(tr("Alt+F1")),[this]{insertChart();});m_insertChartAction->setObjectName("insertChartAction");m_insertChartAction->setIcon(UiIcons::icon(QStringLiteral("chart_col")));
     m_insertLinkAction=add(insertMenu,tr("Link…"),QKeySequence(QStringLiteral("Ctrl+K")),[this]{insertOrEditHyperlink();});m_insertLinkAction->setObjectName("insertLinkAction");m_insertLinkAction->setIcon(UiIcons::icon(QStringLiteral("relations")));
-    m_insertCommentAction=add(insertMenu,tr("Comment"),QKeySequence(QStringLiteral("Shift+F2")),[this]{openCommentsForActiveCell(true);});m_insertCommentAction->setObjectName("insertCommentAction");m_insertCommentAction->setIcon(UiIcons::icon(QStringLiteral("issues")));
+    m_insertCommentAction=add(insertMenu,tr("Comment"),{},[this]{openCommentsForActiveCell(true);});excelKeys(m_insertCommentAction,ExcelKeys::Command::Comment);m_insertCommentAction->setObjectName("insertCommentAction");m_insertCommentAction->setIcon(UiIcons::icon(QStringLiteral("issues")));
     insertMenu->addSeparator();
     m_selectNextChartAction=add(insertMenu,tr("Select Next Chart"),QKeySequence(tr("Ctrl+Alt+C")),[this]{m_charts->selectNext(1);});m_selectNextChartAction->setObjectName("selectNextChartAction");
     m_selectPreviousChartAction=add(insertMenu,tr("Select Previous Chart"),QKeySequence(tr("Ctrl+Alt+Shift+C")),[this]{m_charts->selectNext(-1);});m_selectPreviousChartAction->setObjectName("selectPreviousChartAction");
@@ -1040,17 +1057,29 @@ void MainWindow::buildUi() {
         });
     });
     underlineAction->setObjectName("underlineAction");
+    excelKeys(boldAction,ExcelKeys::Command::Bold);excelKeys(italicAction,ExcelKeys::Command::Italic);excelKeys(underlineAction,ExcelKeys::Command::Underline);
     auto *strikeAction = add(formatMenu, tr("Strikethrough"), {}, [this] {
         runWithLoadedCurrentStyle([this] { format({{"strike", !m_model->effectiveStyle(m_grid->currentIndex())["strike"].toBool()}}); });
     });
-    strikeAction->setObjectName("strikeAction");
+    strikeAction->setObjectName("strikeAction");excelKeys(strikeAction,ExcelKeys::Command::Strikethrough);
     auto *wrapAction = add(formatMenu, tr("Wrap text"), {}, [this] {
         runWithLoadedCurrentStyle([this] { format({{"wrap", !m_model->effectiveStyle(m_grid->currentIndex())["wrap"].toBool()}}); });
     });wrapAction->setObjectName("wrapTextAction");wrapAction->setIcon(UiIcons::icon(QStringLiteral("wrap")));
     auto *allBordersAction = add(formatMenu, tr("All cell borders"), {}, [this] { format({{"border","box"}}); });allBordersAction->setObjectName("allBordersAction");allBordersAction->setIcon(UiIcons::icon(QStringLiteral("borders")));
-    add(formatMenu, tr("Clear cell borders"), {}, [this] { format({{"border","none"}}); })->setObjectName("clearBordersAction");
+    excelKeys(add(formatMenu, tr("Clear cell borders"), {}, [this] { format({{"border","none"}}); }), ExcelKeys::Command::ClearBorders)->setObjectName("clearBordersAction");
     auto *clearFormatsAction = add(formatMenu,tr("Clear formatting"),{},[this]{clearCells("formats");});clearFormatsAction->setObjectName("clearFormatsAction");clearFormatsAction->setIcon(UiIcons::icon(QStringLiteral("clear")));
     auto *generalFmtAction = add(formatMenu, tr("General"), {}, [this] { format({{"format", "general"}}); });
+    generalFmtAction->setObjectName("generalFormatAction");excelKeys(generalFmtAction,ExcelKeys::Command::General);
+    auto *numberFormats = formatMenu->addMenu(tr("Number format"));
+    const auto addFormat = [&](const QString &label, const char *name, ExcelKeys::Command command, const QJsonObject &style) {
+        excelKeys(add(numberFormats, label, {}, [this, style] { format(style); }), command)->setObjectName(name);
+    };
+    addFormat(tr("Number (1,234.00)"), "numberFormatAction", ExcelKeys::Command::Number, {{"format", "number"}, {"decimals", 2}, {"grouping", true}});
+    addFormat(tr("Currency (1,234.00 USD)"), "currencyFormatAction", ExcelKeys::Command::Currency, {{"format", "currency"}, {"decimals", 2}, {"grouping", true}, {"currency", "USD"}});
+    addFormat(tr("Percentage (12%)"), "wholePercentFormatAction", ExcelKeys::Command::Percentage, {{"format", "percent"}, {"decimals", 0}});
+    addFormat(tr("Scientific (1.23E+03)"), "scientificFormatAction", ExcelKeys::Command::Scientific, {{"format", "custom"}, {"number_format", "0.00E+00"}});
+    addFormat(tr("Date (YYYY-MM-DD)"), "dateFormatAction", ExcelKeys::Command::Date, {{"format", "date_iso"}});
+    addFormat(tr("Time (24 hour)"), "timeFormatAction", ExcelKeys::Command::Time, {{"format", "time24"}});
     add(formatMenu, tr("Text"), {}, [this] { format({{"format", "text"}}); });
     auto *fixed2Action = add(formatMenu, tr("Two decimal places"), {}, [this] { format({{"format", "fixed2"}}); }, true);
     auto *percentAction=add(formatMenu,tr("Percentage (two decimal places)"),{},[this]{format({{"format","percent2"}});});
@@ -1072,6 +1101,7 @@ void MainWindow::buildUi() {
         else if (align == QLatin1String("center")) alignCenterAction = action;
         else if (align == QLatin1String("right")) alignRightAction = action;
     }
+    excelKeys(alignLeftAction, ExcelKeys::Command::AlignLeft); excelKeys(alignCenterAction, ExcelKeys::Command::AlignCenter);
     for (const auto &pair : QList<QPair<QString, QString>>{{"top", tr("Align top")}, {"middle", tr("Align middle")}, {"bottom", tr("Align bottom")}}) {
         auto *action = add(formatMenu, pair.second, {}, [this, v = pair.first] { format({{"valign", v}}); });
         action->setObjectName(QStringLiteral("valign") + pair.first.at(0).toUpper() + pair.first.mid(1) + QStringLiteral("Action"));
@@ -1113,7 +1143,7 @@ void MainWindow::buildUi() {
         bool ok; auto name = QInputDialog::getText(this, tr("Add sheet"), tr("Name"), QLineEdit::Normal, "Sheet2", &ok);
         if (ok) { command["name"]=name; submit(command); }
     });
-    addSheetAction->setObjectName("addSheetAction");
+    addSheetAction->setObjectName("addSheetAction");excelKeys(addSheetAction, ExcelKeys::Command::AddSheet);
     addSheetAction->setIcon(UiIcons::icon(QStringLiteral("sheet")));
     add(sheetMenu, tr("Rename sheet…"), {}, [this] {
         if (m_busy) return;
@@ -1163,15 +1193,17 @@ void MainWindow::buildUi() {
     m_defaultColumnWidthAction->setObjectName("defaultColumnWidthAction");
     auto *fitColumnsAction = add(sheetMenu,tr("Fit columns to visible text"),{},[this]{fitColumns();});fitColumnsAction->setObjectName("fitColumnsAction");fitColumnsAction->setIcon(UiIcons::icon(QStringLiteral("fit_cols")));
     add(sheetMenu,tr("Reset row and column sizes"),{},[this]{resetDimensions();})->setObjectName("resetDimensionsAction");
-    add(sheetMenu,tr("Hide selected rows"),{},[this]{hideSections(false);})->setObjectName("hideRowsAction");
-    add(sheetMenu,tr("Hide selected columns"),{},[this]{hideSections(true);})->setObjectName("hideColumnsAction");
-    auto *showRowsAction = add(sheetMenu,tr("Show all hidden rows"),{},[this]{showHidden(true,false);});showRowsAction->setObjectName("showRowsAction");showRowsAction->setIcon(UiIcons::icon(QStringLiteral("eye")));
-    auto *showColumnsAction = add(sheetMenu,tr("Show all hidden columns"),{},[this]{showHidden(false,true);});showColumnsAction->setObjectName("showColumnsAction");showColumnsAction->setIcon(UiIcons::icon(QStringLiteral("eye")));
+    excelKeys(add(sheetMenu,tr("Hide selected rows"),{},[this]{hideSections(false);}),ExcelKeys::Command::HideRows)->setObjectName("hideRowsAction");
+    excelKeys(add(sheetMenu,tr("Hide selected columns"),{},[this]{hideSections(true);}),ExcelKeys::Command::HideColumns)->setObjectName("hideColumnsAction");
+    auto *showRowsAction = add(sheetMenu,tr("Show all hidden rows"),{},[this]{showHidden(true,false);});showRowsAction->setObjectName("showRowsAction");excelKeys(showRowsAction,ExcelKeys::Command::ShowRows);showRowsAction->setIcon(UiIcons::icon(QStringLiteral("eye")));
+    auto *showColumnsAction = add(sheetMenu,tr("Show all hidden columns"),{},[this]{showHidden(false,true);});showColumnsAction->setObjectName("showColumnsAction");excelKeys(showColumnsAction,ExcelKeys::Command::ShowColumns);showColumnsAction->setIcon(UiIcons::icon(QStringLiteral("eye")));
     sheetMenu->addSeparator();
     auto *insertRowsAction = add(sheetMenu, tr("Insert selected rows…"), {}, [this] { changeStructure(false,false); });insertRowsAction->setObjectName("insertRowsAction");insertRowsAction->setIcon(UiIcons::icon(QStringLiteral("rows_cols")));
     add(sheetMenu, tr("Delete selected rows…"), {}, [this] { changeStructure(false,true); })->setObjectName("deleteRowsAction");
     auto *insertColumnsAction = add(sheetMenu, tr("Insert selected columns…"), {}, [this] { changeStructure(true,false); });insertColumnsAction->setObjectName("insertColumnsAction");insertColumnsAction->setIcon(UiIcons::icon(QStringLiteral("rows_cols")));
     add(sheetMenu, tr("Delete selected columns…"), {}, [this] { changeStructure(true,true); })->setObjectName("deleteColumnsAction");
+    excelKeys(add(sheetMenu, tr("Insert rows or columns…"), {}, [this] { changeSelectedStructure(false); }), ExcelKeys::Command::InsertCells)->setObjectName("insertCellsAction");
+    excelKeys(add(sheetMenu, tr("Delete rows or columns…"), {}, [this] { changeSelectedStructure(true); }), ExcelKeys::Command::DeleteCells)->setObjectName("deleteCellsAction");
     auto *validationAction = add(dataMenu,tr("Data Validation…"),{},[this]{ editValidation(); });
     validationAction->setObjectName("dataValidationAction");
     auto *circleAction = add(dataMenu,tr("Circle Invalid Data"),{},[this]{
@@ -1190,7 +1222,7 @@ void MainWindow::buildUi() {
         m_status->setText(tr("Validation circles cleared"));
     });
     clearCircles->setObjectName("clearValidationCirclesAction");
-    m_toggleAutoFilterAction = add(dataMenu, tr("AutoFilter"), {}, [this] { toggleAutoFilter(); });m_toggleAutoFilterAction->setObjectName("toggleAutoFilterAction");m_toggleAutoFilterAction->setCheckable(true);m_toggleAutoFilterAction->setIcon(UiIcons::icon(QStringLiteral("sort_filter")));
+    m_toggleAutoFilterAction = add(dataMenu, tr("AutoFilter"), {}, [this] { toggleAutoFilter(); });m_toggleAutoFilterAction->setObjectName("toggleAutoFilterAction");excelKeys(m_toggleAutoFilterAction,ExcelKeys::Command::AutoFilter);m_toggleAutoFilterAction->setCheckable(true);m_toggleAutoFilterAction->setIcon(UiIcons::icon(QStringLiteral("sort_filter")));
     auto *listCriteriaAction = add(dataMenu, tr("Sort / filter selected list…"), {}, [this] { listDialog(); }, true);listCriteriaAction->setObjectName("listCriteriaAction");listCriteriaAction->setIcon(UiIcons::icon(QStringLiteral("sort_filter")));
     auto *saveNamedListViewAction = add(dataMenu,tr("Save named list view…"),{},[this]{namedListDialog(0);});saveNamedListViewAction->setObjectName("saveNamedListViewAction");saveNamedListViewAction->setIcon(UiIcons::icon(QStringLiteral("save")));
     auto *applyNamedListViewAction = add(dataMenu,tr("Apply named list view…"),{},[this]{namedListDialog(1);});applyNamedListViewAction->setObjectName("applyNamedListViewAction");applyNamedListViewAction->setIcon(UiIcons::icon(QStringLiteral("eye")));
@@ -1673,6 +1705,17 @@ void MainWindow::buildUi() {
         action->setObjectName("data"+QString(extend?"Extend":"Jump")+label+"Action");action->setShortcutContext(Qt::WidgetShortcut);
         m_grid->addAction(action);for(auto *pane:m_frozenTop->views())pane->addAction(action);m_navigationActions.append(action);
     }
+    // Only with the focus in the grid: in a text field these keys belong to the text.
+    const auto addGridAction=[&](const QString &label,const char *name,ExcelKeys::Command command,const auto &run) {
+        auto *action=excelKeys(add(view,label,{},run),command);action->setObjectName(name);action->setShortcutContext(Qt::WidgetShortcut);
+        m_grid->addAction(action);for(auto *pane:m_frozenTop->views())pane->addAction(action);m_navigationActions.append(action);
+    };
+    addGridAction(tr("Go to start of sheet"),"goToStartAction",ExcelKeys::Command::GoToStart,[this]{navigateToStart(false);});
+    addGridAction(tr("Extend to start of sheet"),"extendToStartAction",ExcelKeys::Command::ExtendToStart,[this]{navigateToStart(true);});
+    addGridAction(tr("Select entire rows"),"selectRowsAction",ExcelKeys::Command::SelectRow,[this]{selectWholeSections(false);});
+    addGridAction(tr("Select entire columns"),"selectColumnsAction",ExcelKeys::Command::SelectColumn,[this]{selectWholeSections(true);});
+    excelKeys(add(view,tr("Next sheet"),{},[this]{showNeighborSheet(1);}),ExcelKeys::Command::NextSheet)->setObjectName("nextSheetAction");
+    excelKeys(add(view,tr("Previous sheet"),{},[this]{showNeighborSheet(-1);}),ExcelKeys::Command::PreviousSheet)->setObjectName("previousSheetAction");
     connect(m_grid->selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{++m_navigationGeneration;if(!m_applyingNavigation)m_navigationExtending=false;});
     connect(m_model,&SheetModel::bindingChanged,this,[this]{if(m_painterPending || m_painterDragging || (!m_painterRows.isEmpty() && (m_model->workbook()!=m_painterOrigin["workbook"].toString() || m_model->state()!=m_painterOrigin["expected_state"].toString() || m_model->projected())))cancelFormatPainter();++m_navigationGeneration;m_navigationExtending=false;});
     connect(m_client,&RestClient::configured,this,[this]{++m_navigationFlight;++m_navigationGeneration;m_navigationPending=false;m_navigationExtending=false;});
@@ -2036,7 +2079,7 @@ void MainWindow::buildUi() {
     });
     m_toggleCommandBandDensityAction = tools->addAction(UiIcons::icon(QStringLiteral("density")), tr("Cycle Command Band density"));
     m_toggleCommandBandDensityAction->setObjectName("toggleCommandBandDensityAction");
-    m_toggleCommandBandDensityAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+R")));
+    m_toggleCommandBandDensityAction->setShortcuts(ExcelKeys::keys(ExcelKeys::Command::CommandBand));
     m_toggleCommandBandDensityAction->setShortcutContext(Qt::WindowShortcut);
     addAction(m_toggleCommandBandDensityAction);
     connect(m_toggleCommandBandDensityAction, &QAction::triggered, m_commandBand, &CommandBand::cycleDensity);
@@ -2799,6 +2842,7 @@ void MainWindow::showCommandPalette() {
     const bool readOnly = !m_info.isEmpty() && m_info.value("readonly").toBool();
     static const QSet<QString> kReadOnlySafeEditInsertSheetActions{
         QStringLiteral("copyAction"),
+        QStringLiteral("goToAction"),
         QStringLiteral("findAction"),
         QStringLiteral("findNextAction"),
         QStringLiteral("findPreviousAction"),
@@ -3532,6 +3576,36 @@ void MainWindow::navigateData(const QString &direction,bool extend) {
         QScopedValueRollback<bool> applying(m_applyingNavigation,true);
         if(m_frozenTop->selectionController()->navigateTo(m_model->index(row-1,col-1),extend,extend?QModelIndex(anchor):QModelIndex()))m_navigationExtending=extend;
     });
+}
+
+void MainWindow::navigateToStart(bool extend) {
+    if(m_busy || m_unknown || m_info.isEmpty() || m_model->projected())return;
+    const auto start=m_grid->currentIndex();if(!start.isValid())return;
+    // As in Excel, the start is the first cell that scrolls. Hidden sections are passed over.
+    int row=m_frozenTop->frozenRows(),column=m_frozenTop->frozenColumns();
+    while(row<m_model->rowCount()-1 && m_presentation.isRowHidden(row))++row;
+    while(column<m_model->columnCount()-1 && m_presentation.isColumnHidden(column))++column;
+    if(!extend || !m_navigationExtending)m_navigationAnchor=start;
+    const auto anchor=m_navigationAnchor;
+    QScopedValueRollback<bool> applying(m_applyingNavigation,true);
+    if(m_frozenTop->selectionController()->navigateTo(m_model->index(row,column),extend,extend?QModelIndex(anchor):QModelIndex()))m_navigationExtending=extend;
+}
+
+void MainWindow::selectWholeSections(bool columns) {
+    if(m_busy || m_unknown || m_info.isEmpty() || m_model->projected())return;
+    auto *selection=m_grid->selectionModel();const auto current=m_grid->currentIndex();
+    auto ranges=selection->selection();if(ranges.isEmpty() && current.isValid())ranges.select(current,current);
+    QItemSelection whole;
+    for(const auto &range:ranges)
+        whole.merge(columns?QItemSelection(m_model->index(0,range.left()),m_model->index(m_model->rowCount()-1,range.right()))
+                           :QItemSelection(m_model->index(range.top(),0),m_model->index(range.bottom(),m_model->columnCount()-1)),QItemSelectionModel::Select);
+    if(!whole.isEmpty())selection->select(whole,QItemSelectionModel::ClearAndSelect);
+}
+
+void MainWindow::showNeighborSheet(int step) {
+    if(m_busy || m_unknown || m_info.isEmpty() || sheetCovered())return;
+    const int next=m_tabs->currentIndex()+step;
+    if(next>=0 && next<m_tabs->count())m_tabs->setCurrentIndex(next);
 }
 
 void MainWindow::freezeAtCurrent() {
@@ -4510,7 +4584,7 @@ QList<QAction *> MainWindow::pickBlockedActions() const {
     // View-only commands (copying, finding, tracing, refreshing, sizing and
     // hiding sections, list views, opening other views), and the formula
     // picks, which end Python picking before they start.
-    static const QSet<QString> viewOnly{"pickReferenceAction","pickOtherSheetReferenceAction","copyAction","findAction","findNextAction","findPreviousAction","tracePrecedentsAction","traceDependentsAction",
+    static const QSet<QString> viewOnly{"pickReferenceAction","pickOtherSheetReferenceAction","copyAction","goToAction","findAction","findNextAction","findPreviousAction","tracePrecedentsAction","traceDependentsAction",
         "refreshStoredDataAction","reconcileAction","rowHeightAction","columnWidthAction","defaultRowHeightAction","defaultColumnWidthAction","fitColumnsAction","resetDimensionsAction","hideRowsAction",
         "hideColumnsAction","showRowsAction","showColumnsAction","listCriteriaAction","applyNamedListViewAction","exportListValuesAction",
         "copyListValuesAction","clearListAction","calculateSelectionAction","relationalWorkbenchAction","nameManagerAction"};
@@ -5182,8 +5256,69 @@ void MainWindow::openBook(const QString &path, bool create, bool readonly,bool r
         if (!m_info.isEmpty() && m_handleGeneration==m_client->generation())
             m_client->request(base()+"/close",{},[](QJsonObject,QString){});
         m_handleGeneration=m_client->generation();
+        rememberWorkbook(info["path"].toString());
         m_listSpec = {}; acceptInfo(info);
     });
+}
+
+void MainWindow::rememberWorkbook(const QString &path) {
+    const QFileInfo file(path);
+    static const QRegularExpression generated(QRegularExpression::anchoredPattern(QStringLiteral("untitled-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.dhwb")));
+    const bool untitled = generated.match(file.fileName()).hasMatch()
+        || (file.fileName().startsWith(QLatin1String("untitled-")) && (isRecoveryPath(path) || file.absoluteDir() == QDir(recoveryDirectory())));
+    if (path.isEmpty() || untitled) return;
+    AppSettings(viewSettingsPath() + QStringLiteral(".ui.ini")).addRecentWorkbook(path);
+    updateRecentMenu();
+}
+
+void MainWindow::openRecentWorkbook(const QString &path) {
+    if (m_busy || m_unknown) return;
+    const QFileInfo file(path);
+    if (!file.isFile() || !file.isReadable()) {
+        AppSettings(viewSettingsPath() + QStringLiteral(".ui.ini")).removeRecentWorkbook(path);
+        updateRecentMenu();
+        issue((file.exists() ? tr("Cannot read %1. It was removed from Open Recent.")
+                             : tr("Cannot find %1. It was moved, renamed or deleted, so it was removed from Open Recent."))
+                  .arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    openBook(path);
+}
+
+void MainWindow::updateRecentMenu() {
+    const auto paths = AppSettings(viewSettingsPath() + QStringLiteral(".ui.ini")).recentWorkbooks();
+    QHash<QString, int> names;
+    for (const auto &path : paths) ++names[QFileInfo(path).fileName().toCaseFolded()];
+    m_recentMenu->clear();
+    int number = 0;
+    for (const auto &path : paths) {
+        const QFileInfo file(path);
+        QString label = file.fileName();
+        if (names.value(label.toCaseFolded()) > 1) {
+            QString folder = file.absolutePath();
+            if (const auto home = QDir::homePath(); folder == home || folder.startsWith(home + QLatin1Char('/'))) folder.replace(0, home.size(), QStringLiteral("~"));
+            label += QStringLiteral(" — ") + QDir::toNativeSeparators(folder);
+        }
+        auto *action = m_recentMenu->addAction(QStringLiteral("&%1 %2").arg(++number).arg(label.replace(QLatin1Char('&'), QLatin1String("&&"))));
+        action->setObjectName(QStringLiteral("openRecentAction%1").arg(number));
+        action->setData(path);
+        action->setToolTip(QDir::toNativeSeparators(path));
+        // Opening changes this menu, so it has to wait until the action is done.
+        connect(action, &QAction::triggered, this, [this, path] { openRecentWorkbook(path); }, Qt::QueuedConnection);
+    }
+    if (paths.isEmpty()) {
+        auto *none = m_recentMenu->addAction(tr("No recent workbooks"));
+        none->setObjectName("noRecentWorkbooksAction");
+        none->setEnabled(false);
+    }
+    m_recentMenu->addSeparator();
+    auto *clear = m_recentMenu->addAction(tr("Clear Recent"));
+    clear->setObjectName("clearRecentAction");
+    clear->setEnabled(!paths.isEmpty());
+    connect(clear, &QAction::triggered, this, [this] {
+        AppSettings(viewSettingsPath() + QStringLiteral(".ui.ini")).clearRecentWorkbooks();
+        updateRecentMenu();
+    }, Qt::QueuedConnection);
 }
 
 void MainWindow::acceptInfo(const QJsonObject &info, const QString &selectSheet) {
@@ -6568,6 +6703,22 @@ void MainWindow::changeStructure(bool columns, bool remove) {
     submit(command);
 }
 
+void MainWindow::changeSelectedStructure(bool remove) {
+    if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
+    QString axis;
+    if (selectedWholeAxis(&axis,nullptr)) { changeStructure(axis==QLatin1String("column"),remove); return; }
+    const auto target=targetContext();const auto selection=m_grid->selectionModel()->selection();
+    QMessageBox choice(QMessageBox::Question,remove?tr("Delete rows or columns"):tr("Insert rows or columns"),
+        remove?tr("Delete the entire rows or the entire columns of the selection?"):tr("Insert entire rows or entire columns at the selection?"),QMessageBox::Cancel,this);
+    choice.setObjectName("rowsOrColumnsDialog");choice.setOption(QMessageBox::Option::DontUseNativeDialog);
+    auto *rows=choice.addButton(tr("Entire &rows"),QMessageBox::AcceptRole);rows->setObjectName("entireRowsButton");
+    auto *columns=choice.addButton(tr("Entire &columns"),QMessageBox::AcceptRole);columns->setObjectName("entireColumnsButton");
+    choice.setDefaultButton(rows);choice.exec();
+    if (choice.clickedButton()!=rows && choice.clickedButton()!=columns) return;
+    if (!matchesTarget(target) || m_grid->selectionModel()->selection()!=selection) { issue(tr("The selection changed. Select the rows or columns again.")); return; }
+    changeStructure(choice.clickedButton()==columns,remove);
+}
+
 // A rejection by a rule names the rule from the error's binding object, never
 // from its message; empty for any other rejection.
 QString MainWindow::bindingRejection(const QJsonObject &result) {
@@ -7300,7 +7451,7 @@ void MainWindow::saveCopy(bool firstSave) {
             return;
         }
         setBusy(false, tr("Native copy stored"));
-        if (firstSave) openBook(path);
+        if (firstSave) openBook(path); else rememberWorkbook(path);
     });
 }
 
@@ -8232,6 +8383,24 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
     if(event->type()==QEvent::Resize || event->type()==QEvent::Show || event->type()==QEvent::Hide) {
         if(object==m_grid || (m_frozenTop && m_frozenTop->views().contains(qobject_cast<QTableView *>(object))))
             QTimer::singleShot(0,this,[this]{updateVisibleCalculations();});
+    }
+    // Qt makes a context menu event of Shift+F10 and the Menu key, but not on macOS.
+    const auto isMenuKey=[event] {
+        if(event->type()==QEvent::ContextMenu) return static_cast<QContextMenuEvent *>(event)->reason()==QContextMenuEvent::Keyboard;
+        if(!ExcelKeys::Mac || event->type()!=QEvent::KeyPress) return false;
+        const auto *key=static_cast<QKeyEvent *>(event);
+        return (key->key()==Qt::Key_F10 && key->modifiers()==Qt::ShiftModifier) || (key->key()==Qt::Key_Menu && key->modifiers()==Qt::NoModifier);
+    };
+    // While a chart is selected, the key opens the menu of the chart.
+    if(isMenuKey() && m_frozenTop && m_charts->selectedChart().isEmpty()) {
+        // The event arrives at the focused pane, not at its viewport.
+        auto views=m_frozenTop->views();views.append(m_grid);
+        for(auto *view:views)if(object==view) {
+            const auto cell=m_grid->currentIndex();
+            if(cell.isValid())
+                showCellContextMenu(view,view->visualRect(view->model()->index(cell.row(),cell.column())).center());
+            return true;
+        }
     }
     if(m_painterPending || !m_painterRows.isEmpty()) {
         if(event->type()==QEvent::KeyPress){const auto key=static_cast<QKeyEvent *>(event)->key();cancelFormatPainter();if(key==Qt::Key_Escape)return true;}

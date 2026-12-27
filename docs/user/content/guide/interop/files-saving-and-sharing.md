@@ -6,11 +6,22 @@ DataHorizon saves differently from most spreadsheet applications: every edit you
 | --- | --- | --- |
 | **File → New workbook** | `⌘N` / `Ctrl+N` | Creates an untitled workbook in your recovery folder. The storage badge shows **SQLite · Draft**. |
 | **File → Open…** | `⌘O` / `Ctrl+O` | Opens a `.dhwb` file for editing. The badge shows **SQLite · Auto-saved**. |
+| **File → Open Recent** | — | Lists the five workbooks that you opened or saved last, the newest first. See [Open Recent](#open-recent). |
 | **File → Open read-only…** | — | Opens a file without allowing edits and without upgrading its format version. The badge shows **SQLite · Read-only**. |
 | **File → Open for relationship repair…** | — | Opens a file whose structured tables have orphan records, allowing only reviewed repairs. The badge shows **SQLite · Repair**. See [Relationships & Orphan Repair](../relational/relationships-and-integrity.html). |
 | **File → Recovery workbooks…** | — | Opens the recovery folder, where untitled workbooks are kept. |
 
 The CLI and SDK open files the same way: the CLI uses `create` for a new file, `--readonly` for read-only access, and `--repair` for repair mode; the SDK uses `client.open(path, create=True)`, `readonly=True`, or `repair=True`.
+
+### Open Recent
+
+**File → Open Recent** opens a workbook for editing, like **File → Open…**. Point at a name to see its folder. When two names are the same, the menu shows the folder too.
+
+- A workbook is added when you open it, in any mode, and when you use **Save** or **Save a copy…** to write a new file. Untitled workbooks are not added; they are in **File → Recovery workbooks…**.
+- When a file was moved, renamed, or deleted, a message says so and the name is removed from the list.
+- **Clear Recent** empties the list. It does not delete any workbook.
+
+The list is stored with the settings of the app on this computer.
 
 ## Saving
 

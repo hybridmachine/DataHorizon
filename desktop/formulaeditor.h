@@ -17,6 +17,7 @@
 #include <functional>
 #include "formulasyntax.h"
 #include "referencecycle.h"
+#include "excelkeys.h"
 
 struct FormulaCursorContext {
     int start=-1,end=-1,argument=0;QString prefix,function;bool quoted=false;
@@ -112,7 +113,12 @@ protected:
         painter.setBrush(Qt::NoBrush);painter.setPen(QPen(QColor("#009e73"),1.5));if(m_syntax.matchFirst>=0){painter.drawRect(span(m_syntax.matchFirst,1));painter.drawRect(span(m_syntax.matchLast,1));}
         painter.setPen(QPen(QColor("#d43f3a"),1.5));for(int i=0;i<qMin(16,m_syntax.unmatched.size());++i)painter.drawRect(span(m_syntax.unmatched[i],1));
     }
-    void keyPressEvent(QKeyEvent *key)override{if(key->key()==Qt::Key_F4 && key->modifiers()==Qt::NoModifier && cycleReference()){key->accept();return;}if(completionKey(key)){key->accept();return;}if(key->key()==Qt::Key_Space && key->modifiers()==Qt::ControlModifier && editableFormula()){const auto c=formulaCursorContext(text(),cursorPosition());if(c.start>=0 && !c.quoted){m_completer->setCompletionPrefix(c.prefix);m_completer->complete();m_completer->popup()->setCurrentIndex(m_completer->completionModel()->index(0,0));}return;}QLineEdit::keyPressEvent(key);}
+    bool event(QEvent *event)override{
+        // These keys are also shortcuts of the window. While someone types, they belong to the text.
+        if(event->type()==QEvent::ShortcutOverride){const auto *key=static_cast<QKeyEvent *>(event);if((ExcelKeys::cyclesReference(key) && editableFormula()) || ExcelKeys::matches(key,ExcelKeys::Command::Redo)){event->accept();return true;}}
+        return QLineEdit::event(event);
+    }
+    void keyPressEvent(QKeyEvent *key)override{if(ExcelKeys::cyclesReference(key) && cycleReference()){key->accept();return;}if(ExcelKeys::matches(key,ExcelKeys::Command::Redo)){redo();key->accept();return;}if(completionKey(key)){key->accept();return;}if(key->key()==Qt::Key_Space && key->modifiers()==Qt::ControlModifier && editableFormula()){const auto c=formulaCursorContext(text(),cursorPosition());if(c.start>=0 && !c.quoted){m_completer->setCompletionPrefix(c.prefix);m_completer->complete();m_completer->popup()->setCurrentIndex(m_completer->completionModel()->index(0,0));}return;}QLineEdit::keyPressEvent(key);}
     void focusOutEvent(QFocusEvent *event)override{m_hint->hide();QLineEdit::focusOutEvent(event);}
     void hideEvent(QHideEvent *event)override{dismissAssistance();QLineEdit::hideEvent(event);}
     void changeEvent(QEvent *event)override{if(event->type()==QEvent::EnabledChange && !isEnabled())dismissAssistance();QLineEdit::changeEvent(event);}
