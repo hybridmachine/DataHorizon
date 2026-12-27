@@ -8,7 +8,7 @@ import uuid
 from contextlib import closing
 from .engine import EngineError,encoded,require,valid_uuid,sql_deadline
 from .relational import objects,tables,store,structure_hook
-from .query_sql import bindings,authorize,execute
+from .query_sql import EXPRESSION_DEPTH,bindings,authorize,execute
 from .table_promotion import convert
 
 ACTIONS={'query_save','query_rename','query_delete'}
@@ -62,7 +62,7 @@ def prepare(db,sql,parameters,registered,deadline):
     require(all(isinstance(p,dict) and isinstance(p.get('type','text'),str) for p in parameters),'INVALID_PARAMETERS','Invalid parameter declaration')
     dummy={p.get('name'):defaults.get(p.get('type','text')) for p in parameters if isinstance(p.get('name'),str)}
     declarations,values=bindings(sql,parameters,dummy);clean=statement(sql)
-    limits=((sqlite3.SQLITE_LIMIT_SQL_LENGTH,65792),(sqlite3.SQLITE_LIMIT_LENGTH,4*1024*1024),(sqlite3.SQLITE_LIMIT_COLUMN,512),(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,100),(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER,64),(sqlite3.SQLITE_LIMIT_VDBE_OP,250000))
+    limits=((sqlite3.SQLITE_LIMIT_SQL_LENGTH,65792),(sqlite3.SQLITE_LIMIT_LENGTH,4*1024*1024),(sqlite3.SQLITE_LIMIT_COLUMN,512),(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,EXPRESSION_DEPTH),(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER,64),(sqlite3.SQLITE_LIMIT_VDBE_OP,250000))
     previous=[];denied=[];check=in_time(deadline)
     try:
         for category,limit in limits:previous.append((category,db.setlimit(category,limit)))

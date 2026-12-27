@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import threading
 import time
 import unittest
 from unittest import mock
@@ -199,9 +200,26 @@ class DefinitionTests(ViewCase):
     def test_a_view_can_read_a_with_query_many_times(self):
         self.data()
         columns = ", ".join(f"(SELECT sum(Qty) FROM sums) AS a{at}" for at in range(30))
-        self.view("Often", f"WITH sums AS (SELECT Region, sum(Qty) AS Qty FROM Sales GROUP BY Region) SELECT {columns}")
+        often = f"WITH sums AS (SELECT Region, sum(Qty) AS Qty FROM Sales GROUP BY Region) SELECT {columns}"
+        self.view("Often", often)
         self.settled()
-        self.assertEqual(set(self.outside("SELECT * FROM Often")[0]), set(self.outside("SELECT sum(Qty) FROM Sales")[0]))
+        total = self.outside("SELECT sum(Qty) FROM Sales")[0]
+        self.assertEqual(set(self.outside("SELECT * FROM Often")[0]), set(total))
+        read = self.book.query_jobs().run_once(self.stored("Often")["id"], state=self.book.state(), cancel_event=threading.Event(), seconds=20, max_rows=10, view=True)
+        self.assertEqual([tuple(row) for row in read["rows"]], [total * 30])
+        # SQLite 3.54 counts the copies before it looks at the expressions in a view. Those must not become deeper because of that.
+        before = self.definitions()
+        for sql in (often, "SELECT Qty"):
+            for depth in (90, 110):
+                with self.subTest(sql=sql[:10], depth=depth):
+                    deep = f"{sql}, {'+'.join(['1'] * depth)} AS deep" + ("" if sql is often else " FROM Sales")
+                    if depth == 90:
+                        saved_views.preview(self.book, dict(name="Deep", sql=deep, expected_state=self.book.state()))
+                    else:
+                        with self.assertRaisesRegex(EngineError, r"Expression tree is too large \(maximum depth 100\)") as caught:
+                            self.view("Deep", deep)
+                        self.assertEqual(caught.exception.body["code"], "VIEW_LIMIT")
+        self.assertEqual(self.definitions(), before)
 
     # --- The first view ---
 

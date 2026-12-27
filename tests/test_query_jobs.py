@@ -61,8 +61,8 @@ class QueryJobTests(unittest.TestCase):
     def test_the_depth_limit_gives_way_only_to_a_count_of_cursors(self):
         class Refusing:
             """A connection that refuses a statement below a limit, as SQLite 3.54.1 does."""
-            def __init__(self,message,needs):self.message,self.needs,self.limit,self.tries=message,needs,100,[]
-            def setlimit(self,category,limit):self.limit,before=limit,self.limit;return before
+            def __init__(self,message,needs,limit=100):self.message,self.needs,self.limit,self.tries=message,needs,limit,[]
+            def setlimit(self,category,limit):before=self.limit;self.limit=before if limit<0 else limit;return before
             def execute(self,sql,values):
                 self.tries.append(self.limit)
                 if self.limit<self.needs:raise sqlite3.OperationalError(self.message)
@@ -76,6 +76,11 @@ class QueryJobTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(sqlite3.OperationalError,re.escape(message)):query_sql.execute(db,'SELECT 1')
                 self.assertEqual((db.tries,db.limit),(tries,100))
+        for limit in (1000,2000):
+            with self.subTest(limit=limit),patch.object(sqlite3,'sqlite_version_info',(3,54,1)):
+                db=Refusing(deep,3000,limit)
+                with self.assertRaisesRegex(sqlite3.OperationalError,deep):query_sql.execute(db,'SELECT 1')
+                self.assertEqual((db.tries,db.limit),([limit],limit))  # It has no higher limit to try.
     def test_bound_values_cannot_become_sql_and_parameter_lexer_skips_literals_comments(self):
         sql="-- :ignored\n SELECT ':also_ignored',Name FROM Customers WHERE ID=:id /* :ignored_too */"
         result=self.run_query(sql,parameters=[dict(name='id',type='text')],values=dict(id="C001' OR 1=1 --"));self.assertEqual(self.page(result)['rows'],[])

@@ -93,6 +93,9 @@ def authorize(db,registered,sources=(),check=None):
     db.set_authorizer(allow);return dependencies,denied
 
 
+EXPRESSION_DEPTH=100
+
+
 def configure(db):
     # The limit on the length of SQL also applies while SQLite loads the schema, and a saved view can be longer.
     db.execute('SELECT 1 FROM sqlite_schema LIMIT 1').fetchone()
@@ -100,7 +103,7 @@ def configure(db):
     # Native tables have up to 256 user columns plus reserved identity. The
     # result-width cap is checked separately after preparation.
     for category,limit in ((sqlite3.SQLITE_LIMIT_LENGTH,4*1024*1024),(sqlite3.SQLITE_LIMIT_SQL_LENGTH,65536),(sqlite3.SQLITE_LIMIT_COLUMN,512),
-        (sqlite3.SQLITE_LIMIT_EXPR_DEPTH,100),(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT,32),(sqlite3.SQLITE_LIMIT_FUNCTION_ARG,64),
+        (sqlite3.SQLITE_LIMIT_EXPR_DEPTH,EXPRESSION_DEPTH),(sqlite3.SQLITE_LIMIT_COMPOUND_SELECT,32),(sqlite3.SQLITE_LIMIT_FUNCTION_ARG,64),
         (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER,64),(sqlite3.SQLITE_LIMIT_ATTACHED,0),(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH,4096),(sqlite3.SQLITE_LIMIT_VDBE_OP,250000)):
         db.setlimit(category,limit)
 
@@ -111,11 +114,13 @@ def execute(db,sql,values=()):
     Up to 3.53 that limit is only about expressions, and from 3.55 also about nested views and subqueries. SQLite 3.54.0 and
     3.54.1 also compare it with the cursors of the whole statement, as soon as that has a WITH query. SQLite copies a WITH query
     for every use, so an ordinary statement has more than 100. Only then the statement gets the default limit of SQLite. When
-    SQLite counts the cursors, it has already parsed the statement and refused every expression in it that is too deep.
+    SQLite counts the cursors, it has already parsed the statement and refused every expression in it that is too deep. That is
+    not so for the views it reads, which SQLite parsed with the schema: ``saved_views.compile_whole`` refuses those before they are saved.
     """
     try:return db.execute(sql,values)
     except sqlite3.OperationalError as error:
         if not (3,54)<=sqlite3.sqlite_version_info<(3,55) or str(error)!='VIEWs and/or subqueries nested too deep':raise
+        if db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,-1)>=1000:raise
     before=db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,1000)
     try:return db.execute(sql,values)
     finally:db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,before)

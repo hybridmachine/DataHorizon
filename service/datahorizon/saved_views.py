@@ -23,7 +23,7 @@ import uuid
 
 from . import live_sources, view_sql
 from .engine import OPERATION_SECONDS, EngineError, encoded, require, sql_deadline, valid_uuid
-from .query_sql import configure, execute
+from .query_sql import EXPRESSION_DEPTH, configure, execute
 from .query_views import statement, zero_rows
 
 KIND = "view"
@@ -1105,9 +1105,8 @@ def compile_whole(snapshot, definitions, statements, check):
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
         for sql in snapshot["schema"]:
             db.execute(sql)
-        for item in (*snapshot["sources"], *definitions.values()):
+        for item in snapshot["sources"]:
             db.execute(ddl(item))
-        configure(db)
 
         def allow(*_):
             try:
@@ -1115,8 +1114,13 @@ def compile_whole(snapshot, definitions, statements, check):
             except EngineError:
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
-        db.set_authorizer(allow)
         try:
+            # While SQLite parses them. SQLite 3.54 can stop at the number of cursors before it looks at the expressions in a view.
+            db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, EXPRESSION_DEPTH)
+            for item in definitions.values():
+                db.execute(ddl(item))
+            configure(db)
+            db.set_authorizer(allow)
             return [[row[:7] for row in execute(db, "EXPLAIN " + sql) if row[1] != "Explain"] for sql in statements]
         except sqlite3.Error as error:
             check()
