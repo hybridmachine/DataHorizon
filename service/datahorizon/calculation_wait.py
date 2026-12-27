@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Wait-before-pin coordinator and stored-value readers for calculation consumers."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 import time
 
@@ -425,6 +425,12 @@ def wait_and_pin(
             return
 
 
+def _remove_copy(path):
+    """Delete a private copy and what SQLite may leave beside it. A read-only WAL connection leaves -wal and -shm."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+
 @contextmanager
 def wait_before_readonly_snapshot(
     book,
@@ -492,15 +498,23 @@ def wait_before_readonly_snapshot(
                         if expected_state is not None and book.state() != expected_state:
                             raise EngineError("STALE_STATE", stale_message or "Workbook changed during snapshot", 409)
                         if book.state() != state:
-                            Path(copy_to).unlink(missing_ok=True)
+                            _remove_copy(copy_to)
                             if time.monotonic() >= deadline:
                                 _raise_pending(book, pending_message)
                             retry = True
                         else:
                             snapshot = Workbook(copy_to, readonly=True, cancel_event=cancel_event, store=False)
+                            # Saves a lock and unlock for every row. It is not protection: the header read in
+                            # _remember_marks drops the OS lock on macOS and Linux, and SQLite does not ask
+                            # for it again. Only this connection opens the copy. Never set this on book.db.
+                            snapshot.db.execute("PRAGMA locking_mode=EXCLUSIVE").fetchall()
                             snapshot._remember_marks()
                     except BaseException:
-                        Path(copy_to).unlink(missing_ok=True)
+                        if snapshot is not None:  # Windows cannot delete an open file.
+                            with suppress(Exception):  # Keep the first error.
+                                snapshot.close()
+                            snapshot = None
+                        _remove_copy(copy_to)
                         raise
                 else:
                     snapshot = Workbook(book.path, readonly=True, cancel_event=cancel_event, store=False)
