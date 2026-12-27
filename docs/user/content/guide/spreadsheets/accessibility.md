@@ -6,7 +6,7 @@ This page describes how to use DataHorizon from the keyboard and with a screen r
 ## Working From the Keyboard
 
 - **Every Command Band button is also a menu item.** The menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) reaches the same commands from the keyboard, plus some that are only in the menus.
-- **The Command Palette finds commands by name.** Press <kbd>⌘K</kbd> (macOS) or <kbd>Ctrl+K</kbd> (Windows/Linux), type part of a command, sheet, structured table, saved query, or macro name, move with <kbd>↑</kbd>/<kbd>↓</kbd> (or <kbd>PgUp</kbd>/<kbd>PgDn</kbd> for five at a time), and press <kbd>Enter</kbd>.
+- **The Command Palette finds commands by name.** Press <kbd>⇧⌘P</kbd> (macOS) or <kbd>Ctrl+Shift+P</kbd> (Windows/Linux), type part of a command, sheet, structured table, saved query, or macro name, move with <kbd>↑</kbd>/<kbd>↓</kbd> (or <kbd>PgUp</kbd>/<kbd>PgDn</kbd> for five at a time), and press <kbd>Enter</kbd>.
 - **The address box moves you anywhere.** Click it, or tab to it, type a cell (`D6`), a range (`B2:D20`), or a Workbook Name, and press <kbd>Enter</kbd>.
 - **Data boundaries work like other spreadsheets.** <kbd>Ctrl</kbd>+Arrow (<kbd>⌘</kbd>+Arrow on macOS) jumps to the edge of the data; add <kbd>Shift</kbd> to extend the selection.
 

@@ -33,6 +33,11 @@
     <h3>Turn a sheet into a real database table</h3>
     <p>Promote a range to a typed table, link tables with relationships that reject orphan records, and answer questions with read-only SQL queries you can save and rerun.</p>
   </a>
+  <a class="feature-card" href="@root/guide/relational/join-sheets-and-build-views.html">
+    <span class="card-tag tag-sapphire">Tables &amp; SQL</span>
+    <h3>Join sheets into live views</h3>
+    <p>Combine ranges and tables from different sheets, filter and total them in a wizard or in SQL, and get a read-only view that you can refresh, chart, and export.</p>
+  </a>
   <a class="feature-card" href="@root/guide/python/python-workspace.html">
     <span class="card-tag tag-amber">Python 3 &amp; APIs</span>
     <h3>Automate with Python you approve</h3>

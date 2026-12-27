@@ -135,7 +135,7 @@ void ViewWizard::build() {
     for(auto *page:std::as_const(m_pages)){pages->addWidget(page);page->setVisible(page==m_dataPage);connect(page,&WizardPage::edited,this,&ViewWizard::change);}
     connect(qApp,&QApplication::focusChanged,this,[this,scroll](QWidget *,QWidget *now){if(now && page()->isAncestorOf(now))QTimer::singleShot(0,now,[scroll,now]{scroll->ensureWidgetVisible(now,0,12);});});
     connect(m_rail,&QListWidget::currentRowChanged,this,[this](int step){if(step>=0)goTo(step,false);});
-    connect(m_rail,&QListWidget::itemActivated,this,[this]{page()->start();});
+    activateOnReturn(m_rail);connect(m_rail,&QListWidget::itemActivated,this,[this]{page()->start();});
     connect(m_dataPage,&WizardDataPage::added,this,[this](int count){if(count>1)goTo(JoinStep);});
     connect(m_dataPage,&WizardDataPage::rangeRequested,this,&ViewWizard::rangeRequested);
 
@@ -154,7 +154,7 @@ void ViewWizard::build() {
     m_sqlPane=new QWidget;auto *sql=new QVBoxLayout(m_sqlPane);sql->setContentsMargins(0,0,0,0);sql->setSpacing(4);m_sqlHint=plainLabel("wizardSqlHint");sql->addWidget(m_sqlHint);
     auto *editor=new QSplitter;editor->setChildrenCollapsible(false);sql->addWidget(editor,1);
     m_names=new QTreeWidget;m_names->setObjectName("wizardNames");m_names->setHeaderHidden(true);m_names->setAccessibleName(tr("Tables, sheets and views with their columns"));m_names->setToolTip(tr("Double-click a name, or press Enter on it, to insert it."));m_names->hide();editor->addWidget(m_names);
-    connect(m_names,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *item){if(!m_text->isReadOnly()){m_text->insertPlainText(item->data(0,Qt::UserRole).toString());}});
+    activateOnReturn(m_names);connect(m_names,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *item){if(!m_text->isReadOnly()){m_text->insertPlainText(item->data(0,Qt::UserRole).toString());}});
     m_text=new QPlainTextEdit;m_text->setObjectName("wizardSql");m_text->setAccessibleName(tr("SQL of the view"));m_text->setTabChangesFocus(true);m_text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));m_text->setStyleSheet(sqlEditorStyle("QPlainTextEdit"));
     m_text->setMinimumHeight(3*m_text->fontMetrics().height());new SqlSyntaxHighlighter(m_text->document());editor->addWidget(m_text);editor->setStretchFactor(1,1);editor->setSizes({220,600});connect(m_text,&QPlainTextEdit::textChanged,this,&ViewWizard::typed);
     m_split->addWidget(m_stepsPane);m_split->addWidget(m_previewPane);m_split->addWidget(m_sqlPane);m_split->setStretchFactor(0,3);m_split->setStretchFactor(1,2);m_split->setStretchFactor(2,1);m_split->setSizes({300,190,100});

@@ -543,6 +543,9 @@ private slots:
         QTest::keyClick(sql,Qt::Key_Escape);QTRY_VERIFY_WITH_TIMEOUT(!dialog->findChild<ViewSqlDialog *>(),Wait);QVERIFY(dialog->isVisible());
         QTest::keyClick(focus(),Qt::Key_Return);editor=dialog->findChild<ViewSqlDialog *>();QVERIFY(editor);sql=editor->findChild<QPlainTextEdit *>("viewSqlText");QCOMPARE(sql->toPlainText(),QString("SELECT Region FROM Sales"));
         QTest::keyClick(sql,Qt::Key_A,Qt::ControlModifier);QTest::keyClicks(sql,"SELECT Code AS Region, sum(Total) AS Total FROM Sales GROUP BY 1");
+        // Return on a name inserts it, and does nothing else.
+        auto *columns=editor->findChild<QTreeWidget *>("viewSqlColumns");columns->setCurrentItem(columns->findItems("Sales",Qt::MatchStartsWith).value(0));QVERIFY(columns->currentItem());const auto written=sql->toPlainText();
+        QTest::keyClick(columns,Qt::Key_Return);QCOMPARE(sql->toPlainText(),written+"\"Sales\"");QVERIFY(!sql->isReadOnly());sql->setPlainText(written);
         // Tab leaves the editor for the buttons.
         auto *use=editor->findChild<QPushButton *>("useViewSql");QVERIFY(tabTo(editor,use));QTest::keyClick(use,Qt::Key_Space);
         QTRY_VERIFY_WITH_TIMEOUT(bench.save(dialog)->isEnabled() && dialog->focusWidget()==bench.save(dialog),Wait);
@@ -927,7 +930,9 @@ private slots:
         // Without its columns in the sheet, the view cannot be read any more. Another program does that while the tab is open.
         QCOMPARE(outside(bench.temp.filePath("views.dhwb"),"UPDATE cells SET source='77' WHERE row=2 AND col=3"),QString());QTRY_VERIFY_WITH_TIMEOUT(bench.old(tab)->isVisible(),Wait);QCOMPARE(bench.old(tab)->message(),QString("Out of date. Another program changed the workbook."));
         QCOMPARE(outside(bench.temp.filePath("views.dhwb"),"DROP VIEW Lines"),QString());QTest::keyClick(bench.grid(tab),Qt::Key_F5);auto *heading=tab->findChild<QLabel *>("viewMessageHeading");QTRY_COMPARE_WITH_TIMEOUT(heading->text(),QString("The view Lines cannot be shown"),Wait);
-        QVERIFY(!bench.grid(tab)->isVisible());QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().contains("changed or deleted its SQLite view"));QVERIFY(tab->findChild<QPushButton *>("repairViewButton")->isVisible() && tab->findChild<QPushButton *>("readViewAgainButton")->isVisible());
+        QVERIFY(!bench.grid(tab)->isVisible());QVERIFY(tab->findChild<QLabel *>("viewMessageReason")->accessibleName().contains("changed or deleted its SQLite view"));
+        auto *again=qobject_cast<QToolButton *>(tab->findChild<QToolBar *>("viewCommands")->widgetForAction(tab->findChild<QAction *>("refreshViewAction")));QVERIFY(again);QCOMPARE(again->text(),QString("Try again"));
+        QVERIFY(tab->findChild<QPushButton *>("repairViewButton")->isVisible() && tab->findChild<QPushButton *>("readViewAgainButton")->isVisible());
     }
     void aViewIsChartedAndExportedFromItsTab() {
         Bench bench;OK(bench.start());OK(bench.edit({{"action","sheet_add"},{"name","Charts"}}));auto *tab=bench.openTab("ByRegion");OK(tab);
@@ -1046,6 +1051,8 @@ private slots:
         {Steps steps({[&](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);if(!menu || menu->objectName()!="viewContextMenu")return false;QStringList names;for(auto *action:menu->actions())names.append(action->objectName());menu->close();
             for(const auto *name:{"copyViewAction","sortViewAscendingAction","refreshViewAction","chartViewAction","exportViewAction","editViewAction","closeViewTabAction"})if(!names.contains(name))return false;return true;}});
             QContextMenuEvent event(QContextMenuEvent::Keyboard,QPoint(),QPoint());QApplication::sendEvent(bench.grid(tab),&event);QTRY_VERIFY_WITH_TIMEOUT(steps.finished(),Wait);}
+        // The menu gives the focus back. On macOS the offscreen platform leaves no window active after a menu, unlike the real one.
+        QCOMPARE(window->focusWidget(),bench.grid(tab));window->activateWindow();QTRY_VERIFY(bench.grid(tab)->hasFocus());
         // The keys that close the window still do that, so the tab has a button instead.
         for(auto *button:tab->findChildren<QToolButton *>())if(button->text()=="Close view"){button->setFocus();QTest::keyClick(button,Qt::Key_Space);break;}
         QTRY_VERIFY(!bench.shown());QTRY_VERIFY(window->findChild<QTableView *>("grid")->hasFocus());

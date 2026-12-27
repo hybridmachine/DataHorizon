@@ -99,6 +99,17 @@ class WizardCase(ReadCase):
 
 
 class CheckTests(WizardCase):
+    def test_joins_of_many_sources_and_views_are_checked(self):
+        """SQLite 3.54.0 and 3.54.1 allow at most 1,000 cursors in a statement with a WITH query, and copy it for every use."""
+        self.sheets()
+        self.view("Pairs", "SELECT a.Id, a.Name, b.Total FROM Customers a JOIN Customers b ON b._row = a._row")
+        for relation, count in (("Customers", 2), ("Customers", 12), ("Pairs", 6)):
+            with self.subTest(relation=relation, count=count):
+                data = [dict(relation=relation, alias=f"t{at}") for at in range(count)]
+                joins = [dict(keys=[dict(left=dict(of=f"t{at}", column="Name"), right=dict(of=f"t{at + 1}", column="Name"))]) for at in range(count - 1)]
+                found = self.check(dict(data=data, joins=joins))
+                self.assertEqual([(each["known"], each["left"]["rows"], each["left"]["unmatched"], each["warnings"]) for each in found], [(True, 5, 0, [])] * (count - 1))
+
     def test_rows_that_a_join_repeats_in_numbers_a_person_understands(self):
         self.sheets()
         steps = join("Sales", "Customers", ("CustomerId", "Id"))
