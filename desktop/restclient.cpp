@@ -142,7 +142,7 @@ QPointer<QNetworkReply> RestClient::requestFor(QObject *owner, const QString &pa
     },post,timeoutMs);
 }
 
-void RestClient::readFor(QObject *owner, const QString &path, const QJsonObject &body, std::function<bool()> wanted, Callback callback, int pauseMs) {
+void RestClient::readFor(QObject *owner, const QString &path, const QJsonObject &body, const std::function<bool()> &wanted, const Callback &callback, int pauseMs) {
     requestFor(owner,path,body,[=,owner=QPointer<QObject>(owner)](QJsonObject result,QString error){
         // Without a code, no answer came from the service at all.
         static const QStringList passing{QString(),"TIMEOUT","REQUEST_TIMEOUT","SERVICE_BUSY","STORAGE_ERROR","INTERNAL_ERROR"};
@@ -154,7 +154,7 @@ void RestClient::readFor(QObject *owner, const QString &path, const QJsonObject 
     });
 }
 
-void RestClient::requestInSession(const QString &path, const QJsonObject &body, Callback callback, bool post) {
+void RestClient::requestInSession(const QString &path, const QJsonObject &body, const Callback &callback, bool post) {
     // request() drops old replies. Complete the local wait on reconfiguration.
     auto session=std::make_shared<QMetaObject::Connection>();
     *session=connect(this,&RestClient::configured,this,[session,callback]{
@@ -173,7 +173,7 @@ void RestClient::cancel(QNetworkReply *reply) {
     reply->abort();
 }
 
-QPointer<QNetworkReply> RestClient::upload(const QString &id, const QString &filePath, Callback callback, Progress progress) {
+QPointer<QNetworkReply> RestClient::upload(const QString &id, const QString &filePath, Callback callback, const Progress &progress) {
     auto *file=new HashingFile(filePath,this);
     if(!file->open(QIODevice::ReadOnly) || file->size()<=0){
         const QJsonObject failed{{"code","INVALID_UPLOAD"},{"message",file->isOpen()?"The file is empty; nothing was uploaded":"The file could not be read: "+file->errorString()},{"outcome","rejected"}};
@@ -211,7 +211,7 @@ QPointer<QNetworkReply> RestClient::upload(const QString &id, const QString &fil
     return reply;
 }
 
-QPointer<QNetworkReply> RestClient::download(const QString &exportId, QSaveFile *destination, Callback callback, Progress progress) {
+QPointer<QNetworkReply> RestClient::download(const QString &exportId, QSaveFile *destination, Callback callback, const Progress &progress) {
     auto request=prepared("/v1/exports/"+QString::fromLatin1(QUrl::toPercentEncoding(exportId)),TransferInactivityMs);
     const auto generation=m_generation;
     auto *reply=m_network.get(request);

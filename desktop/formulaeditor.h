@@ -24,7 +24,7 @@ struct FormulaCursorContext {
 
 inline FormulaCursorContext formulaCursorContext(const QString &text,int cursor) {
     FormulaCursorContext result;if(!text.startsWith('=') || text.size()>65536)return result;
-    cursor=qBound(1,cursor,text.size());struct Call{QString name;int argument=0;};QList<Call> calls;QChar quote;
+    cursor=qBound(1,cursor,int(text.size()));struct Call{QString name;int argument=0;};QList<Call> calls;QChar quote;
     auto nameChar=[](QChar ch){return ch.isLetterOrNumber() || ch=='_';};
     for(int i=1;i<cursor;++i){const auto ch=text[i];if(!quote.isNull()){if(ch==quote){if(i+1<cursor && text[i+1]==quote)++i;else quote=QChar();}continue;}
         if(ch=='"' || ch=='\''){quote=ch;continue;}if(ch=='('){int end=i;while(end>1 && text[end-1].isSpace())--end;int start=end;while(start>1 && nameChar(text[start-1]))--start;calls.append({text.mid(start,end-start).toUpper(),0});}

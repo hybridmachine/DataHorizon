@@ -82,7 +82,7 @@ void QueryWorkbench::objectMenu(const QPoint &position) {
 void QueryWorkbench::objectActions(QMenu &menu,const QString &id) {
     QString kind;const auto entry=object(id,&kind);if(entry.isEmpty())return;
     const auto name=entry["name"].toString();const bool allowed=writable(),source=kind=="sources",view=kind=="views";
-    const auto add=[&](const QString &text,const char *key,bool enabled,auto run){auto *action=menu.addAction(text);action->setObjectName(key);action->setEnabled(enabled);connect(action,&QAction::triggered,this,run);};
+    const auto add=[&](const QString &text,const char *key,bool enabled,const auto &run){auto *action=menu.addAction(text);action->setObjectName(key);action->setEnabled(enabled);connect(action,&QAction::triggered,this,run);};
     if(view){add(tr("Open view %1").arg(name),"openViewAction",!m_locked,[this,id]{emit viewOpenRequested(id);});add(tr("Edit SQL of %1 here").arg(name),"editViewSqlAction",!m_locked,[this,id]{loadView(id);});}
     if(canRepair(entry))add(tr("Check and save view…"),"repairViewAction",allowed,[this,id]{repairView(id);});
     auto sql=quotedName(name);if(auto *item=m_schema->currentItem();item && item->parent() && !item->data(0,Qt::UserRole).toString().isEmpty())sql=item->data(0,Qt::UserRole).toString();
@@ -181,7 +181,7 @@ void QueryWorkbench::openInWizard() {
 }
 void QueryWorkbench::showSaved(const QString &view){discardDefinition();m_loadId=view;}
 
-void QueryWorkbench::saveViewDraft(ViewDraft draft) {
+void QueryWorkbench::saveViewDraft(const ViewDraft &draft) {
     const auto info=m_info;const auto revision=m_editorRevision;
     SaveViewDialog dialog(m_client,"/v1/workbooks/"+info["id"].toString(),info["state"].toString(),draft,this);
     const bool accepted=dialog.exec()==QDialog::Accepted;

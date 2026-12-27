@@ -20,7 +20,7 @@
 
 class ListCriteriaDialog : public QDialog {
 public:
-    ListCriteriaDialog(QJsonObject scope,QWidget *parent=nullptr):QDialog(parent),m_scope(scope) {
+    explicit ListCriteriaDialog(QJsonObject scope,QWidget *parent=nullptr):QDialog(parent),m_scope(scope) {
         setObjectName("listCriteriaDialog");setWindowTitle(tr("Sort and filter source rectangle"));resize(800,620);
         auto *layout=new QVBoxLayout(this);
         auto *note=new QLabel(tr("Source rectangle: rows %1–%2, columns %3–%4. Sort priority is top to bottom. All filters must match. No sort keys keeps source order. Original source rows remain stable.")

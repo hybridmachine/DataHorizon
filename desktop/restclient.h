@@ -55,10 +55,10 @@ public:
      * A read that fails because the service or the file is busy is repeated a few times, with longer pauses, while
      * @p wanted returns true. The callback gets the answer or the last error.
      */
-    void readFor(QObject *owner, const QString &path, const QJsonObject &body, std::function<bool()> wanted, Callback callback, int pauseMs = 250);
+    void readFor(QObject *owner, const QString &path, const QJsonObject &body, const std::function<bool()> &wanted, const Callback &callback, int pauseMs = 250);
     /// Resolve a UI wait once, reporting SERVICE_CHANGED if configure() invalidates the reply.
     /// Durable mutations still require operation ID reconciliation.
-    void requestInSession(const QString &path, const QJsonObject &body, Callback callback, bool post = true);
+    void requestInSession(const QString &path, const QJsonObject &body, const Callback &callback, bool post = true);
     /**
      * @brief Streams @p filePath to `PUT /v1/uploads/{id}` without reading it into memory.
      *
@@ -66,7 +66,7 @@ public:
      * SHA-256 that were read from the file. The returned reply can be passed to cancel();
      * the callback then reports a cancelled transfer.
      */
-    QPointer<QNetworkReply> upload(const QString &id, const QString &filePath, Callback callback, Progress progress = {});
+    QPointer<QNetworkReply> upload(const QString &id, const QString &filePath, Callback callback, const Progress &progress = {});
     /**
      * @brief Streams `GET /v1/exports/{exportId}` into an open @p destination as it arrives.
      *
@@ -74,7 +74,7 @@ public:
      * against `Content-Length`; the caller compares them with the export job's result before
      * committing the destination.
      */
-    QPointer<QNetworkReply> download(const QString &exportId, QSaveFile *destination, Callback callback, Progress progress = {});
+    QPointer<QNetworkReply> download(const QString &exportId, QSaveFile *destination, Callback callback, const Progress &progress = {});
     /**
      * @brief Aborts an upload or download started by this client.
      *

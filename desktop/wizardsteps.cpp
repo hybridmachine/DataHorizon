@@ -488,7 +488,7 @@ constexpr Test Tests[]={{"equal",QT_TRANSLATE_NOOP("QObject","is")},{"not_equal"
 /// One condition: a value, a test, and what the test compares with.
 class ConditionRow : public QWidget {
 public:
-    ConditionRow(WizardData *data,bool totals,std::function<void(bool)> changed,std::function<void()> removed):m_changed(std::move(changed)) {
+    ConditionRow(WizardData *data,bool totals,std::function<void(bool)> changed,const std::function<void()> &removed):m_changed(std::move(changed)) {
         setObjectName("condition");auto *layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(3);auto *top=line();layout->addLayout(top);
         auto *fields=new WizardRow;top->addWidget(fields,1);
         m_left=new WizardValue(data,totals?WizardValue::WithTotals:WizardValue::Plain,tr("Column to test"));m_left->setObjectName("conditionValue");fields->add(m_left,4);

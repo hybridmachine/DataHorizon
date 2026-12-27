@@ -117,7 +117,7 @@ private:
         QLabel *hint;
         QPushButton *all;
     };
-    void check(std::function<void(const QJsonObject &item,const QString &error)> done={},const QString &id={},const QJsonObject &fix={});
+    void check(const std::function<void(const QJsonObject &item,const QString &error)> &done={},const QString &id={},const QJsonObject &fix={});
     void present(const QJsonObject &review);
     void showRow(const QString &id,const QJsonObject &item,bool source);
     Row &row(const QString &id);

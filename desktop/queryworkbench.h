@@ -77,7 +77,7 @@ private:
     /// Whether saving the view again can repair it: it has a problem of its own, not one of something it reads.
     bool canRepair(const QJsonObject &view)const;
     void repairView(const QString &id);
-    void saveViewDraft(struct ViewDraft draft);
+    void saveViewDraft(const struct ViewDraft &draft);
     void renameView(const QString &id);
     void deleteView(const QString &id);
     void submitView(QJsonObject operation);

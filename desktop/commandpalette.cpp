@@ -626,6 +626,7 @@ void CommandPaletteDialog::triggerEntry(const Entry &entry) {
     if (!isEntryAvailable(entry)) {
         return;
     }
+    // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): the entry must outlive the dialog
     const Entry chosen = entry;
     const QString id = chosen.id;
     QPointer<CommandPaletteDialog> self(this);
