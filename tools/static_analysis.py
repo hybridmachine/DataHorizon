@@ -38,7 +38,7 @@ BROKEN = {"clang-diagnostic-error", "cppcheckError", "internalAstError", "intern
 FINDING = re.compile(r"^(?P<file>.+?):(?P<line>\d+):(?P<column>\d+): "
                      r"(?P<severity>\w+): (?P<message>.*) \[(?P<check>[\w.,-]+)\]$")
 
-MOC_INCLUDE = re.compile(r'\s"?[-/]I"?(?:(?!\s"?[-/]).)*?_autogen[\\/]include(?:_\w+)?"?(?=\s)')
+MOC_INCLUDE = re.compile(r'\s"?[-/]I"?(?:(?!\s"?[-/]).)*?_autogen[\\/]include(?:_\w+)?"?(?=\s|$)')
 
 
 class AnalysisError(Exception):
@@ -88,7 +88,7 @@ def parse_findings(output: str, root: Path = REPO_ROOT) -> set[Finding]:
         match = FINDING.match(line)
         if not match:
             continue
-        file = Path(match["file"])
+        file = Path(os.path.normpath(match["file"]))
         if file.is_absolute() and file.is_relative_to(root):
             file = file.relative_to(root)
         findings.add(Finding(file.as_posix(), int(match["line"]), int(match["column"]),
