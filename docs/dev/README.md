@@ -4,6 +4,8 @@ DataHorizon uses **Doxygen** to generate unified, searchable HTML developer
 documentation across both the **Qt Widgets / C++17 desktop** (`desktop/`) and
 the **Python 3 service, engine, SDK, and CLI** (`service/datahorizon/`).
 
+For clang-tidy and cppcheck, see [static analysis](static-analysis.md).
+
 ## Prerequisites
 
 - **Doxygen 1.9.3+** on `PATH` (optional for normal builds; required only for the

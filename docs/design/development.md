@@ -24,6 +24,9 @@ ctest --test-dir build --output-on-failure
 open build/DataHorizon.app
 ```
 
+To check the C++ code with clang-tidy and cppcheck, see
+[static analysis](../dev/static-analysis.md).
+
 On Windows/Linux run the generated DataHorizon executable; set the Qt prefix to
 the selected kit. Test execution needs permission to bind loopback sockets.
 The selected application icon is embedded in Qt, included in the
