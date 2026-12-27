@@ -193,7 +193,8 @@ void sessionChangeCompletesTheWaitingRequestOnce() {
     client.configure(url,"second");
     QTRY_COMPARE(codes,QStringList{"SERVICE_CHANGED"});
     client.configure(url,"third");  // Neither another change nor a late reply completes it again.
-    silent.nextPendingConnection()->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    auto *peer=silent.nextPendingConnection();QVERIFY(peer);
+    peer->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
     QTest::qWait(200);QCOMPARE(codes.size(),1);
 }
 ```

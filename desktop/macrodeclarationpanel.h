@@ -101,7 +101,7 @@ private:
     static QString defaultText(const QJsonValue &value) {
         if(value.isNull())return QStringLiteral("None");
         if(value.isBool())return value.toBool()?QStringLiteral("true"):QStringLiteral("false");
-        if(value.isDouble()){const double number=value.toDouble();return number==double(qint64(number)) && qAbs(number)<1e15?QString::number(qint64(number)):QString::number(number,'g',17);}
+        if(value.isDouble()){const double number=value.toDouble();return qAbs(number)<1e15 && number==double(qint64(number))?QString::number(qint64(number)):QString::number(number,'g',17);}
         return value.toString();
     }
     void addArgument(const QJsonObject &parameter) {
