@@ -438,7 +438,7 @@ class OperationJobs:
             require(identifier not in self.active,'JOB_RUNNING','Cancel and wait before release',409)
             with self.journal(identifier) as (db,meta):require(meta['status'] not in ('running','unknown') and db.execute('SELECT count(*) FROM attempts WHERE result IS NULL').fetchone()[0]==0,'OUTCOME_UNKNOWN','Reconcile admitted operations before release',409)
             self.path(identifier).unlink()
-            for file in self.root.glob(identifier+'.snapshot-*.dhwb'):file.unlink()
+            for file in self.root.glob(identifier+'.snapshot-*.dhwb*'):file.unlink()  # also -wal/-shm of a WAL copy
         return dict(released=True,job_id=identifier)
 
     def close(self):
