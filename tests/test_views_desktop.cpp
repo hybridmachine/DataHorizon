@@ -887,20 +887,17 @@ private slots:
     }
     void aRestartNeverStopsTheNoteAboutChanges() {
         for(const bool asking:{false,true}) {
-            Bench bench;OK(bench.start());const auto flag=bench.temp.filePath("slow"),csv=bench.temp.filePath("rows.csv");
-            // While this handler runs, the service answers nothing else about the workbook.
-            bench.window.reset();bench.handler=bench.temp.filePath("handler.py");
-            {QFile code(bench.handler);QVERIFY(code.open(QIODevice::WriteOnly));code.write("import os,time\ndef on_change(context, changes):\n    if os.path.exists(r'"+flag.toUtf8()+"'): time.sleep(4)\n");}
-            bench.open("views.dhwb");OK(bench.failure.isEmpty());auto *tab=bench.openTab("Lines");OK(tab);const auto job=tab->job();
+            Bench bench;OK(bench.start());const auto csv=bench.temp.filePath("rows.csv");auto *tab=bench.openTab("Lines");OK(tab);const auto job=tab->job();
             auto *service=bench.window->findChild<QProcess *>();QVERIFY(service);QSignalSpy ready(bench.window.get(),&MainWindow::serviceReady);
+            service->kill();
             if(asking) {
-                {QFile file(flag);QVERIFY(file.open(QIODevice::WriteOnly));}
-                auto operation=cellsEdit({{"6"}},2,3);operation["operation_id"]=QUuid::createUuid().toString(QUuid::WithoutBraces);operation["expected_state"]=bench.info()["state"];operation["sheet"]=bench.window->model()->sheet();
-                bench.client()->request(bench.base()+"/operations",operation,[](QJsonObject,QString){});
+                // The service can answer nothing any more, but the window does not know that before it handles events again. An answer
+                // would open the question of the export, which nobody closes here.
+                tab->activate(false);tab->copy();tab->exportTo(csv,"csv");
                 const auto waits=[&]{for(auto *reply:bench.client()->findChildren<QNetworkReply *>())if(!reply->isFinished() && reply->url().path().endsWith("/queries/jobs/"+job))return true;return false;};
-                QTRY_VERIFY_WITH_TIMEOUT(waits(),Wait);tab->copy();tab->exportTo(csv,"csv");QTest::qWait(100);
+                QVERIFY(waits());
             }
-            service->kill();QTRY_VERIFY_WITH_TIMEOUT(service->state()==QProcess::NotRunning || ready.count()>0,Wait);QFile::remove(flag);
+            QTRY_VERIFY_WITH_TIMEOUT(service->state()==QProcess::NotRunning || ready.count()>0,Wait);
             if(!ready.count())bench.window->findChild<QAction *>("restartServiceAction")->trigger();
             QTRY_VERIFY_WITH_TIMEOUT(ready.count()>0,2*Wait);QTRY_VERIFY_WITH_TIMEOUT(bench.shown()==tab && !tab->job().isEmpty() && tab->job()!=job,2*Wait);OK(bench.rows(tab));QVERIFY(bench.old(tab)->isHidden());
             // What waited for the old service ended with a word about it.
