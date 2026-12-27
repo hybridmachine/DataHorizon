@@ -250,8 +250,8 @@ class SourceQueryTests(SourceCase):
 
         The compile must never hold the workbook. Return how often SQLite asked, and the error.
         """
-        joined = ["c0 AS (SELECT Qty FROM Sales)", *(f"c{i} AS (SELECT a.Qty FROM c{i - 1} a JOIN c{i - 1} b)" for i in range(1, 11))]
-        sql = "WITH " + ",".join(joined) + " SELECT count(*) FROM c10"
+        joined = ["c0 AS (SELECT Qty FROM Sales)", *(f"c{i} AS (SELECT a.Qty FROM c{i - 1} a JOIN c{i - 1} b)" for i in range(1, 7))]  # SQLite 3.54 refuses more than 1,000 cursors.
+        sql = "WITH " + ",".join(joined) + " SELECT count(*) FROM c6"
         real, asked, locked = query_sql.authorize, [0], []
 
         def counted(db, registered, sources=(), check=None):
