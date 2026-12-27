@@ -87,7 +87,7 @@ protected:
     bool focusNextPrevChild(bool next) override;
 private:
     /// What Undo brings back.
-    struct Moment {QJsonObject draft;QString sql;bool hand;QStringList loses;};
+    struct Moment {QJsonObject draft;QString sql;bool hand=false;QStringList loses;};
     void build();
     void startWith(const QJsonObject &draft);
     void load();

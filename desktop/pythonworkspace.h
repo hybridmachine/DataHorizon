@@ -125,8 +125,8 @@ private:
     enum class Pending {None,Save,Rename,Delete,Run,Binding};
     struct Argument {
         QJsonObject parameter;
-        QLineEdit *field;
-        QCheckBox *null;  // only for a nullable parameter
+        QLineEdit *field=nullptr;
+        QCheckBox *null=nullptr;  // only for a nullable parameter
     };
     void readCatalog();
     void applyCatalog(const QJsonObject &catalog);
