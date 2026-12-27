@@ -4,6 +4,17 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 26, 2026 WITH queries and join checks with SQLite 3.54
+
+With SQLite 3.54.0 and 3.54.1, every check of a join failed with "VIEWs and/or subqueries nested too deep", in the SDK, the CLI and the wizard. So did ordinary queries and views that read a `WITH` query many times.
+
+- **Cause.** The service limits the depth of expressions to 100. These two versions also compare that limit with the number of cursors in the whole statement, as soon as it has a `WITH` query. SQLite copies
+  such a query for every use, so the number grows quickly. 3.53 has no such rule, and 3.55 counts only what is really nested.
+- **Correction.** Only for that error, and only in these versions, the statement is prepared again with the default limit of SQLite, 1,000. The first try has already refused expressions deeper than 100.
+  The check of a join also reads each of its `WITH` queries less often, with the same answers.
+
+**Limits.** With these two versions a statement with a `WITH` query can have at most 1,000 cursors. A join check reaches that at about 17 sources, or 8 views that each join two sources.
+
 ## December 26, 2026 queries on large workbooks
 
 Every query, view, preview, join check and chart of a query reads a private copy of the workbook. That copy had 5 seconds, also for a workbook of 300 MB, where it often failed.

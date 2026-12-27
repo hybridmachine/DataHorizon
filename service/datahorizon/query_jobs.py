@@ -11,7 +11,7 @@ import threading
 import time
 from .engine import EngineError,encoded,require,integer,boolean,sql_deadline
 from .relational import tables
-from .query_sql import bindings,authorize,configure,scalar
+from .query_sql import bindings,authorize,configure,execute,scalar
 from .query_storage import create
 
 
@@ -354,7 +354,7 @@ class QueryJobs:
         """Yield the result columns, then each row of transport scalars, under the shared result checks."""
         # An open cursor, kept alive by a failure's traceback, holds the snapshot file open past the
         # connection's close. Windows then refuses to delete it and the cleanup error hides the failure.
-        with closing(db.execute(entry['sql'],entry['values'])) as cursor:yield from self._rows(entry,cursor,deadline,dependencies)
+        with closing(execute(db,entry['sql'],entry['values'])) as cursor:yield from self._rows(entry,cursor,deadline,dependencies)
 
     def _rows(self,entry,cursor,deadline,dependencies):
         require(cursor.description is not None,'SQL_DENIED','Only a read-only SELECT result is supported')
@@ -414,7 +414,7 @@ class QueryJobs:
             configure(db);_,denied=authorize(db,registered,sources,lambda:self._checkpoint(entry,deadline))
             def ask(sql):
                 self._checkpoint(entry,deadline)
-                with self._executing(entry,db,deadline,denied),closing(db.execute(sql)) as cursor:return cursor.fetchall()
+                with self._executing(entry,db,deadline,denied),closing(execute(db,sql)) as cursor:return cursor.fetchall()
             return run(entry['plan'],ask)
 
     def _read_view(self,entry):
