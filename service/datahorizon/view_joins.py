@@ -268,11 +268,16 @@ def _check_sql(steps, index):
     texts = ",".join(f"CAST(k{at} AS TEXT) AS t{at}" for at in places)
     missing = " OR ".join(f"k{at} IS NULL" for at in places)
 
-    def side(table, found):
-        return (f"(SELECT coalesce(sum(n),0) FROM {table}),(SELECT coalesce(sum(n),0) FROM {table} WHERE {missing}),(SELECT coalesce(sum(n),0) FROM {found}),"
-                f"(SELECT coalesce(sum(n),0) FROM {found} WHERE m>1),(SELECT count(DISTINCT first) FROM {found} WHERE m>1)")
-    kinds = ",".join(f"(SELECT coalesce(max(typeof(k{at}) {test}),0) FROM {table})" for at in places for table in ("_dh_l", "_dh_r")
-                     for test in ("IN ('integer','real')", "='text'"))
+    # Each WITH query is read as rarely as possible, because SQLite copies it for every use and SQLite 3.54 limits the copies.
+    def side(table):
+        """Count all rows, those without a key, and which kinds of values each key has."""
+        kinds = "".join(f",coalesce(max(typeof(k{at}) {test}),0) AS {kind}{at}" for at in places for kind, test in (("number", "IN ('integer','real')"), ("text", "='text'")))
+        return f"(SELECT coalesce(sum(n),0) AS n,coalesce(sum(n) FILTER (WHERE {missing}),0) AS missing{kinds} FROM {table})"
+
+    def matched(table):
+        return (f"(SELECT coalesce(sum(n),0) AS n,coalesce(sum(n) FILTER (WHERE m>1),0) AS repeated,"
+                f"count(DISTINCT CASE WHEN m>1 THEN first END) AS keys FROM {table})")
+    kinds = ",".join(f"{table}.{kind}{at}" for at in places for table in "lr" for kind in ("number", "text"))
     own = f"FROM {_name(new['relation'])} {_name(new['alias'])}"
     return (f"WITH _dh_l AS {ONCE}{values(False, ' '.join(view_steps.joined(steps, index + 1)))},\n_dh_r AS {ONCE}{values(True, own)},\n"
             f"_dh_m AS {ONCE}(SELECT l.id AS l,r.id AS r,l.n AS ln,r.n AS rn FROM _dh_l l JOIN _dh_r r ON {match}),\n"
@@ -280,7 +285,8 @@ def _check_sql(steps, index):
             f"_dh_rm AS {ONCE}(SELECT r AS id,max(rn) AS n,sum(ln) AS m,min(l) AS first FROM _dh_m GROUP BY r),\n"
             f"_dh_t AS (SELECT DISTINCT {texts} FROM _dh_r),\n"
             f"_dh_x AS {ONCE}(SELECT n,t0 FROM (SELECT n,{texts} FROM _dh_l WHERE id NOT IN (SELECT id FROM _dh_lm)) JOIN _dh_t USING ({','.join(f't{at}' for at in places)}))\n"
-            f"SELECT {side('_dh_l', '_dh_lm')},{side('_dh_r', '_dh_rm')},(SELECT coalesce(sum(n),0) FROM _dh_x),(SELECT min(t0) FROM _dh_x),{kinds}")
+            f"SELECT l.n,l.missing,lm.n,lm.repeated,lm.keys,r.n,r.missing,rm.n,rm.repeated,rm.keys,x.n,x.example,{kinds} FROM {side('_dh_l')} l,{side('_dh_r')} r,"
+            f"{matched('_dh_lm')} lm,{matched('_dh_rm')} rm,(SELECT coalesce(sum(n),0) AS n,min(t0) AS example FROM _dh_x) x")
 
 
 def _count(number, noun):

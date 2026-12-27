@@ -42,7 +42,8 @@
       "pages": [
         { "slug": "guide/relational/structured-tables", "title": "Structured Tables & Records", "summary": "Create tables or promote sheet ranges, evolve schemas atomically, enforce required and unique constraints, index columns, and browse and edit records." },
         { "slug": "guide/relational/relationships-and-integrity", "title": "Relationships & Orphan Repair", "summary": "Native RESTRICT foreign keys, inspecting relationship violations, and repairing orphans after external SQLite edits." },
-        { "slug": "guide/relational/sql-queries-and-views", "title": "SQL Queries & Saved Views", "summary": "Read-only SQLite SELECT queries, CTEs, joins, typed parameters, saved query definitions, exports, and charting query columns." }
+        { "slug": "guide/relational/join-sheets-and-build-views", "title": "Join Sheets & Build Live Views", "summary": "Step-by-step workflows with screenshots: name sheet ranges and tables, join and total them in the view wizard, refresh, find rows without a match, write SQL, chart, export, and change columns safely." },
+        { "slug": "guide/relational/sql-queries-and-views", "title": "SQL Queries & Saved Views", "summary": "Reference for sheet sources, read-only SQL queries, typed parameters, saved query definitions, saved views and their wizard, exports, limits, and the SDK and CLI." }
       ]
     },
     {
