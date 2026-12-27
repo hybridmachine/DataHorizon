@@ -75,14 +75,26 @@ static void saveWithOverlay(QWidget *bg, QWidget *overlay, const QString &path) 
     std::cout << "Captured " << path.toStdString() << " (" << base.width() << "x" << base.height() << ")\n";
 }
 
+void captureViewGuide(const QString &outDir);  // capture_view_screenshots.cpp
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
-    if (argc < 2) {
-        std::cerr << "Usage: doc_screenshots <output-img-dir>\n";
+    const QString part = argc > 2 ? QString::fromLocal8Bit(argv[2]) : QStringLiteral("all");
+    if (argc < 2 || !QStringList{"all", "views"}.contains(part)) {
+        std::cerr << "Usage: doc_screenshots <output-img-dir> [all|views]\n";
         return 2;
     }
     const QString outDir = QString::fromLocal8Bit(argv[1]);
     QDir().mkpath(outDir);
+    if (part == "views") {
+        try {
+            captureViewGuide(outDir);
+            return 0;
+        } catch (const std::exception &e) {
+            std::cerr << "Error: " << e.what() << "\n";
+            return 1;
+        }
+    }
 
     QTemporaryDir temp;
     require(temp.isValid(), "Temporary directory failed");
@@ -374,6 +386,7 @@ int main(int argc, char **argv) {
         saveGrab(&window, QDir(outDir).filePath("table-sql-workbench.png"));
 
         window.close();
+        captureViewGuide(outDir);
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "Error: " << e.what() << "\n";
