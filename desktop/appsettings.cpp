@@ -5,6 +5,8 @@
 
 #include <QAbstractItemView>
 #include <QCheckBox>
+#include <QDir>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFrame>
@@ -20,11 +22,49 @@
 #include <QtGlobal>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <filesystem>
+#include <system_error>
 
 namespace {
 
 constexpr const char *kShowFunctionHelperKey = "formulaHelper/showOnFunctionEdit";
 constexpr const char *kShowTooltipWhenOffKey = "formulaHelper/showTooltipWhenOff";
+constexpr const char *kRecentWorkbooksKey = "recentWorkbooks/paths";
+
+// One spelling for each file. A file that is gone has no canonical path, so its absolute path has to do.
+QString normalizedPath(const QString &path)
+{
+    if (path.isEmpty()) {
+        return {};
+    }
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+}
+
+bool samePath(const QString &left, const QString &right)
+{
+    if (left == right) {
+        return true;
+    }
+#if defined(Q_OS_WIN)
+    return left.compare(right, Qt::CaseInsensitive) == 0;
+#elif defined(Q_OS_MACOS)
+    // A volume can tell upper from lower case, so ask whether the two names lead to one file.
+    std::error_code error;
+    return left.compare(right, Qt::CaseInsensitive) == 0
+        && std::filesystem::equivalent(QFileInfo(left).filesystemFilePath(), QFileInfo(right).filesystemFilePath(), error);
+#else
+    return false;
+#endif
+}
+
+void removePath(QStringList &paths, const QString &path)
+{
+    paths.removeIf([&path](const QString &listed) {
+        return samePath(listed, path) || samePath(normalizedPath(listed), path);
+    });
+}
 
 QFont makeHeadingFont(const QFont &base)
 {
@@ -109,6 +149,60 @@ void AppSettings::resetFormulaHelperDefaults()
     QSettings settings(m_uiSettingsPath, QSettings::IniFormat);
     settings.setValue(QString::fromLatin1(kShowFunctionHelperKey), true);
     settings.setValue(QString::fromLatin1(kShowTooltipWhenOffKey), true);
+    settings.sync();
+}
+
+QStringList AppSettings::recentWorkbooks() const
+{
+    if (m_uiSettingsPath.isEmpty()) {
+        return {};
+    }
+    const QSettings settings(m_uiSettingsPath, QSettings::IniFormat);
+    QStringList paths;
+    // The file can be edited by hand, so the list is checked again.
+    for (const QString &path : settings.value(QString::fromLatin1(kRecentWorkbooksKey)).toStringList()) {
+        if (paths.size() < MaxRecentWorkbooks && QFileInfo(path).isAbsolute()) {
+            paths.append(path);
+        }
+    }
+    return paths;
+}
+
+void AppSettings::addRecentWorkbook(const QString &path)
+{
+    const QString normalized = normalizedPath(path);
+    if (normalized.isEmpty()) {
+        return;
+    }
+    QStringList paths = recentWorkbooks();
+    removePath(paths, normalized);
+    paths.prepend(normalized);
+    setRecentWorkbooks(paths.mid(0, MaxRecentWorkbooks));
+}
+
+void AppSettings::removeRecentWorkbook(const QString &path)
+{
+    QStringList paths = recentWorkbooks();
+    removePath(paths, normalizedPath(path));
+    setRecentWorkbooks(paths);
+}
+
+void AppSettings::clearRecentWorkbooks()
+{
+    setRecentWorkbooks({});
+}
+
+void AppSettings::setRecentWorkbooks(const QStringList &paths)
+{
+    if (m_uiSettingsPath.isEmpty()) {
+        return;
+    }
+    QSettings settings(m_uiSettingsPath, QSettings::IniFormat);
+    if (paths.isEmpty()) {
+        settings.remove(QString::fromLatin1(kRecentWorkbooksKey));
+    } else {
+        settings.setValue(QString::fromLatin1(kRecentWorkbooksKey), paths);
+    }
     settings.sync();
 }
 

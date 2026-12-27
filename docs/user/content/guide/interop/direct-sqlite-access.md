@@ -155,7 +155,7 @@ The output is `{"mode": "direct", "handlers": false, "rows": [["Harbor Press", "
 
 If the workbook is open in the desktop app while another tool changes the `.dhwb` file:
 
-1. Choose **Edit → Refresh stored data** (`F5` on Windows and Linux, `⌘R` on macOS), or click the same command, **Refresh stored data**, on the **Data** tab of the Command Band.
+1. Choose **Edit → Refresh stored data** (`F5`), or click the same command, **Refresh stored data**, on the **Data** tab of the Command Band.
 2. DataHorizon detects that the file changed, reloads the stored values, and recalculates formulas whose inputs changed. It does not run the Python rules that the external edit skipped.
 3. If the external edit left structured-table records without a matching parent record, ordinary editing is blocked with `DATA_REPAIR_REQUIRED`. Use [Relationships & Orphan Repair](../relational/relationships-and-integrity.html) to inspect and repair them.
 

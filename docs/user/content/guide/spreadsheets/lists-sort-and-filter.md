@@ -5,7 +5,7 @@ DataHorizon supports **Excel sheet tables and AutoFilter** for formula-friendly 
 
 ## Excel Sheet Tables
 
-Select a rectangular range and choose **Insert → Table…**. In the **Insert Table** dialog, enter a **Table name**, check **My table has headers**, and choose **Totals row**, **Filter buttons (AutoFilter)**, and **Banded rows** as needed, then click **Create Table**. A workbook can hold up to **256** sheet tables.
+Select a rectangular range and choose **Insert → Table…** (<kbd>⌘T</kbd> on macOS, <kbd>Ctrl+T</kbd> on Windows and Linux). In the **Insert Table** dialog, enter a **Table name**, check **My table has headers**, and choose **Totals row**, **Filter buttons (AutoFilter)**, and **Banded rows** as needed, then click **Create Table**. A workbook can hold up to **256** sheet tables.
 
 - **On the grid:** Header and optional totals rows, banded rows, table borders, and filter buttons on the header cells are drawn in both light and dark themes, including across frozen panes.
 - **Structured references:** Formulas can refer to table columns and regions by name, for example `=SUM(Sales[Amount])`, `=[@Quantity]*[@UnitPrice]`, `=Sales[#Totals]`, or `=Sales[[#Headers],[Item]:[Amount]]`. Renaming a table or column rewrites these references across the workbook.

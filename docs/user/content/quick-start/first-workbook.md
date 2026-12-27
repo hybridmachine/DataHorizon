@@ -55,10 +55,10 @@ The Function Helper also responds to these keys: <kbd>Tab</kbd> and <kbd>Shift+T
 2. On the **Home** tab of the Command Band, click **Two decimal places** (also available as **Format → Two decimal places**).
 3. **Check:** `D6` now shows `18.00`. Formatting changes only how the value is displayed; the stored value is still exactly `18`.
 4. Change **`B3`** (the Pen quantity) from `4` to **`6`**. **Check:** `D3` shows `7.50` and `D6` shows `20.50`.
-5. Undo the change with <kbd>⌘Z</kbd> (macOS) or <kbd>Ctrl+Z</kbd> (Windows/Linux). `B3` returns to `4` and `D6` to `18.00`. Redo it with <kbd>⇧⌘Z</kbd> (macOS), <kbd>Ctrl+Y</kbd> (Windows), or <kbd>Ctrl+Shift+Z</kbd> (Linux).
+5. Undo the change with <kbd>⌘Z</kbd> (macOS) or <kbd>Ctrl+Z</kbd> (Windows/Linux). `B3` returns to `4` and `D6` to `18.00`. Redo it with <kbd>⇧⌘Z</kbd> (macOS) or <kbd>Ctrl+Y</kbd> (Windows/Linux).
 
 > [!TIP]
-> For a currency format, choose **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>), open the **Number** tab, and pick **Currency**. DataHorizon shows the currency code after the number, for example `20.50 USD`. There is no currency button on the Command Band.
+> For US dollars, choose **Format → Number format → Currency** (<kbd>⌃⇧4</kbd> / <kbd>Ctrl+Shift+4</kbd>). For another currency, choose **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>), open the **Number** tab, and pick **Currency**. DataHorizon shows the currency code after the number, for example `20.50 USD`. There is no currency button on the Command Band.
 
 ## 5. Filter a List Without Changing Stored Rows
 

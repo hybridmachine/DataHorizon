@@ -4,6 +4,21 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 27, 2026 Excel shortcuts and Open Recent
+
+Issues #259 and #260. No change to the service or the file format.
+
+- **Excel keys.** The commands that Excel has too now have its keys on Windows, macOS and Linux, for example `Ctrl+T` and `⌘T` for a sheet table. The [audit](excel-shortcut-audit.md) compares them one by one.
+- **Keys that two commands shared.** `⌘R` and `Ctrl+R` only fill to the right. Refresh stored data is `F5` everywhere, and Replace is `Ctrl+H` or `⇧⌘H`. `Ctrl+G` goes to a cell, and
+  `Shift+F3` opens the functions. Both were keys of Find on Windows and Linux.
+- **New commands for keys.** Go to cell or name, next and previous sheet, start of the sheet, whole rows and columns, insert and delete rows or columns, and a submenu with six number formats. `Shift+F10` opens the menu of a cell.
+- **File → Open Recent** has the five workbooks that were opened or saved last. The paths are in the settings file of the app. A file that is gone is removed with a message. Untitled workbooks are not listed.
+
+**Limits.** Some Excel keys need features that do not exist yet, such as the last used cell, AutoSum and a Paste Special dialog. The chart keys with `Ctrl+Alt` (#237) did not change.
+
+**Verification**, on macOS with Qt 6.12.0. Two new desktop suites check both lists of keys, that no two commands share a key, the keys with a formula being edited and with a view shown, and the list of recent
+workbooks. All desktop suites passed. In the real app, a sample of the keys and Open Recent were tried through the native menus. Windows, Linux and keyboards that are not US English were not tested.
+
 ## December 26, 2026 WITH queries and join checks with SQLite 3.54
 
 With SQLite 3.54.0 and 3.54.1, every check of a join failed with "VIEWs and/or subqueries nested too deep", in the SDK, the CLI and the wizard. So did ordinary queries and views that read a `WITH` query many times.

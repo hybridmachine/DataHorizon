@@ -78,7 +78,7 @@ target_sources(datahorizon_desktop PRIVATE
     desktop/commandband.cpp desktop/commandband.h
     desktop/workbooknavigator.cpp desktop/workbooknavigator.h
     desktop/gridchrome.cpp desktop/gridchrome.h
-    desktop/functionsignature.h
+    desktop/functionsignature.h desktop/excelkeys.h desktop/textredokeys.h
     desktop/appsettings.cpp desktop/appsettings.h
     desktop/functionhelper.cpp desktop/functionhelper.h)
 qt_add_resources(datahorizon_desktop modern_ui_icons
@@ -308,6 +308,15 @@ if(BUILD_TESTING)
         DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
         DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
     add_large_qt_suite(view_wizard view-wizard view-wizard 600 3)
+    foreach(suite excel_shortcuts recent_workbooks)
+        string(REPLACE "_" "-" suite_name ${suite})
+        add_executable(${suite}_tests tests/test_${suite}.cpp)
+        target_link_libraries(${suite}_tests PRIVATE datahorizon_desktop Qt6::Test)
+        target_compile_definitions(${suite}_tests PRIVATE
+            DATAHORIZON_SERVICE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/service"
+            DATAHORIZON_PYTHON="${DATAHORIZON_PYTHON_EXECUTABLE}")
+        add_large_qt_suite(${suite} ${suite_name} ${suite_name} 600 2)
+    endforeach()
     if(WIN32)
         # Qt's offscreen plugin has no Windows font database. Without a
         # font directory it measures labels using the placeholder glyphs.

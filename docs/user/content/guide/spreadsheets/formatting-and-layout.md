@@ -9,7 +9,7 @@ Use the number format buttons on the **Home** tab of the Command Band (**General
 | **General** | `3.5` | `3.5` | Shows the stored value without forced rounding. |
 | **Number / Two decimal places** | `18` | `18.00` | 0–15 decimal places and an optional thousands separator; the stored value keeps full precision. |
 | **More / Fewer decimals** | `3.14159` | `3.14` / `3.142` | Starts from the active cell's precision and changes it by one place. Percentages stay percentages. |
-| **Currency** (Format Cells only) | `20.5` | `20.50 USD` | A three-letter currency label; the value stays numeric. |
+| **Currency** | `20.5` | `20.50 USD` | A three-letter currency label; the value stays numeric. |
 | **Percentage** | `0.125` | `12.50%` | Displays the fraction as a percentage. Typing `12.5%` stores `0.125`. |
 | **Date & Time** | `2026-12-07` | `2026-12-07` | `YYYY-MM-DD`, `MM/DD/YYYY`, `DD/MM/YYYY`, 24-hour time, and ISO date-and-time display formats. |
 | **Text** | `00123` | `00123` | Keeps leading zeros and stops new entries from being read as numbers (also when the Text format comes from a row or column style). |
@@ -20,6 +20,7 @@ Use the number format buttons on the **Home** tab of the Command Band (**General
 The **Format** menu applies common formats to the selection without opening the dialog. Most of these items are also buttons on the **Home** tab:
 
 - Number formats: **General**, **Text**, **Two decimal places**, **Percentage (two decimal places)**, **More decimal places**, **Fewer decimal places**.
+- **Number format** submenu: **Number**, **Currency** (USD), **Percentage**, **Scientific**, **Date**, and **Time**, with the [keys of Excel](@root/reference/keyboard-shortcuts.html#formatting). For another currency, use **Format Cells…**. These items are not on the **Home** tab.
 - Font: **Bold**, **Italic**, **Underline**, **Strikethrough**.
 - Alignment: **Align left**, **Align center**, **Align right**, **Align top**, **Align middle**, **Align bottom**, **Wrap text**.
 - Borders and fill: **All cell borders** (thin borders on every cell edge), **Clear cell borders**, **Cell background…**.
@@ -42,7 +43,7 @@ Choose **Custom** in the **Category** list on the **Number** tab of **Format →
 
 **Format → Format Cells…** (<kbd>⌘1</kbd> / <kbd>Ctrl+1</kbd>) has five tabs: **Number**, **Font**, **Alignment**, **Fill**, and **Border**.
 
-- **Font:** Portable font families, sizes from `1.0` to `409.0` pt in `0.5`-pt steps, **Bold** (<kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd>), **Italic** (<kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd>), **Underline** (single with <kbd>⌘U</kbd> / <kbd>Ctrl+U</kbd>, or double), **Strikethrough**, superscript or subscript, and an RGB text color.
+- **Font:** Portable font families, sizes from `1.0` to `409.0` pt in `0.5`-pt steps, **Bold** (<kbd>⌘B</kbd> / <kbd>Ctrl+B</kbd>), **Italic** (<kbd>⌘I</kbd> / <kbd>Ctrl+I</kbd>), **Underline** (single with <kbd>⌘U</kbd> / <kbd>Ctrl+U</kbd>, or double), **Strikethrough** (<kbd>⇧⌘X</kbd> / <kbd>Ctrl+5</kbd>), superscript or subscript, and an RGB text color.
 - **Alignment:** Horizontal (`Left`, `Center`, `Right`, `Justify`, `Fill`, `Center across selection`, `Distributed`), vertical (`Top`, `Middle`, `Bottom`, `Justify`, `Distributed`), indent (`0–15` in the dialog; imported files can use up to `250`), rotation (`-90°` to `+90°`), stacked vertical text, **Wrap text**, and shrink to fit. `Center across selection` centers text across the empty cells to its right that use the same alignment, without merging them.
 - **Fill:** A solid RGB color, one of 17 Excel pattern fills with foreground and background colors, or a gradient. In the dialog a gradient is **Linear** (with a **Linear angle** of `0°–360°`) or **Path (radial)**, defined by a **Start color** and an **End color**.
 - **Borders:** Set each edge (left, right, top, bottom) and the **Diagonal down (\\)** and **Diagonal up (/)** lines to one of 13 Excel line styles (`hair`, `thin`, `medium`, `thick`, `double`, `dashed`, `dotted`, `medium_dashed`, `dash_dot`, `medium_dash_dot`, `dash_dot_dot`, `medium_dash_dot_dot`, `slant_dash_dot`) or **None**, with a shared **Border color**.

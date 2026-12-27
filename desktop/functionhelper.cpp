@@ -2,6 +2,7 @@
 
 #include "functionhelper.h"
 
+#include "excelkeys.h"
 #include "referencecycle.h"
 #include "uiicons.h"
 
@@ -652,6 +653,10 @@ bool FunctionHelperDialog::eventFilter(QObject *watched, QEvent *event)
                 emit activeParameterChanged(index);
                 return false;
             }
+            if (event->type() == QEvent::ShortcutOverride && ExcelKeys::cyclesReference(static_cast<QKeyEvent *>(event))) {
+                event->accept();
+                return true;
+            }
             if (event->type() == QEvent::KeyPress) {
                 return handleParameterKeyPress(edit, index, static_cast<QKeyEvent *>(event));
             }
@@ -1001,7 +1006,7 @@ bool FunctionHelperDialog::handleParameterKeyPress(QLineEdit *edit, int index, Q
         return true;
     }
 
-    if (event->key() == Qt::Key_F4 && event->modifiers() == Qt::NoModifier) {
+    if (ExcelKeys::cyclesReference(event)) {
         const QString synthetic = QLatin1Char('=') + edit->text();
         const int cursorPos = edit->cursorPosition() + 1;
         const int selStart = edit->hasSelectedText() ? edit->selectionStart() : -1;

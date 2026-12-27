@@ -770,10 +770,10 @@ private slots:
         auto *window=bench.window.get();const auto before=bench.everything();const auto state=bench.info()["state"].toString();auto *tab=bench.openTab("Lines");OK(tab);const auto sent=bench.receipts->count();
         // Every shortcut of the window and every key that edits a sheet. None of them may reach the hidden cells.
         QList<QKeySequence> keys{QKeySequence::Paste,QKeySequence::Cut,QKeySequence::Undo,QKeySequence::Redo,QKeySequence::Delete,QKeySequence("Backspace"),QKeySequence("F2"),QKeySequence("Return"),QKeySequence("Ctrl+Return"),QKeySequence("Ctrl+Shift+Return"),QKeySequence("x"),QKeySequence("="),QKeySequence("Space"),QKeySequence("Shift+Space"),QKeySequence("Ctrl+;")};
-        const QStringList harmless{"refreshStoredDataAction","commandPaletteAction","appSettingsAction","functionHelperAction","toggleCommandBandDensityAction","saveAction"};
+        const QStringList harmless{"refreshStoredDataAction","commandPaletteAction","appSettingsAction","functionHelperAction","toggleCommandBandDensityAction","saveAction","pythonWorkspaceAction","functionHelpAction"};
         for(auto *action:window->findChildren<QAction *>()) {
             const auto text=action->text();if(action->shortcut().isEmpty() || harmless.contains(action->objectName()) || action->parent()==tab || text=="&New workbook" || text=="&Open…" || text=="Save a &copy…" || text=="&Close")continue;
-            keys.append(action->shortcut());
+            keys.append(action->shortcuts());
         }
         QVERIFY2(keys.size()>25,qPrintable(QString::number(keys.size())));bench.grid(tab)->setFocus();QTRY_VERIFY(bench.grid(tab)->hasFocus());
         for(const auto &key:keys) {

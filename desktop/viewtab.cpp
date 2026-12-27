@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "viewtab.h"
+#include "excelkeys.h"
 #include "gridchrome.h"
 #include "inlinebanner.h"
 #include "recordinputdialog.h"
@@ -471,7 +472,8 @@ bool ViewTab::eventFilter(QObject *object,QEvent *event) {
         const auto *key=static_cast<QKeyEvent *>(event);const auto text=key->text();
         const bool types=!text.isEmpty() && text[0].isPrint() && !(key->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier));
         const bool command=key->matches(QKeySequence::Paste) || key->matches(QKeySequence::Cut) || key->matches(QKeySequence::Undo) || key->matches(QKeySequence::Redo) || key->matches(QKeySequence::Delete)
-            || key->key()==Qt::Key_Backspace || key->key()==Qt::Key_F2 || (key->modifiers()==Qt::ControlModifier && (key->key()==Qt::Key_D || key->key()==Qt::Key_R));
+            || key->key()==Qt::Key_Backspace || key->key()==Qt::Key_F2 || (key->modifiers()==Qt::ControlModifier && (key->key()==Qt::Key_D || key->key()==Qt::Key_R))
+            || ExcelKeys::matches(key,ExcelKeys::Command::InsertTable) || ExcelKeys::matches(key,ExcelKeys::Command::Redo);
         // The shortcuts of the sheet commands are off while a view is shown, so their keys arrive here.
         if(types || command){say(tr("A view is read-only. Change the data on the sheet or in the table that it reads."));return true;}
         if(key->key()==Qt::Key_Return || key->key()==Qt::Key_Enter){m_grid->setCurrentIndex(m_rows->index(qMin(m_grid->currentIndex().row()+1,m_rows->rowCount()-1),m_grid->currentIndex().column()));return true;}

@@ -241,7 +241,9 @@ private:
     void navigateToInternalLocation(const QString &target);
     void openCommentsForActiveCell(bool focusComposer = true);
     void deleteActiveComment();
-    void showCellContextMenu(QTableView *view, const QPoint &pos);
+    void showCellContextMenu(QTableView *view, const QPoint &pos, bool selectAtPosition = true);
+    void showCurrentCellMenu();
+    void leaveFormulaForAddress();
     bool confirmRichTextEdit(int row1, int col1);
     void updateAttachmentActions();
     void syncCommentsPanel(bool bindNow = false);
@@ -464,7 +466,10 @@ private:
     void showFindMatch(int index);
     bool validFindPage(const QJsonObject &result,const QJsonObject &scope,int offset) const;
     void changeSheet(int index);
+    bool canChangeStructure();
     void changeStructure(bool columns, bool remove);
+    /// Inserts or deletes the selected whole rows or columns. For any other selection it asks which of the two is meant.
+    void changeSelectedStructure(bool remove);
     void reportReferenceWarnings(const QJsonObject &receipt);
     QString bindingRejection(const QJsonObject &result);
     void syncSource();
@@ -528,12 +533,21 @@ private:
     void updateFrozenRow();
     void freezeAtCurrent();
     void navigateData(const QString &direction,bool extend);
+    /// Goes to the first cell that scrolls: A1, or the cell below and right of the frozen panes.
+    void navigateToStart(bool extend);
+    void selectWholeSections(bool columns);
+    void showNeighborSheet(int step);
     bool resolveDraft();
     void submitDraft(bool advance = false, int direction = 1, bool asArray = false);
     QJsonObject enterDestination(const QModelIndex &index, int direction, bool horizontal = false) const;
     void applyEnterNavigation();
     void restartService();
     QString recoveryDirectory() const;
+    /// Lists @p path in File > Open Recent, unless it is an untitled workbook that DataHorizon named itself.
+    void rememberWorkbook(const QString &path);
+    void openRecentWorkbook(const QString &path);
+    void updateRecentMenu();
+    QMenu *m_recentMenu = nullptr;
     bool preserveUnknownOperation();
     void clearRecoveryRecord();
     void restoreRecoveredDraft();

@@ -7,7 +7,8 @@ DataHorizon applies sheet, row, and column changes as single operations that eit
 
 Most sheet commands are on the **Sheet** menu. **Add sheet…** is also on the **Insert** tab of the Command Band, and the **Workbook** dock has an **Add sheet** button and context-menu item.
 
-- **Sheet → Add sheet…:** Adds a new empty sheet with the name you enter.
+- **Sheet → Add sheet…** (<kbd>Shift+F11</kbd>): Adds a new empty sheet with the name you enter.
+- **View → Next sheet** and **View → Previous sheet** (<kbd>⌃Page Down</kbd> / <kbd>⌃Page Up</kbd> on macOS, <kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd> on Windows and Linux): Show the visible sheet beside the active one.
 - **Sheet → Rename sheet…:** Renames the active sheet and rewrites formulas that refer to it by name, quoting names that contain spaces or apostrophes (for example `'Bob''s Sheet'!A1`).
 - **Sheet → Duplicate sheet…:** Copies the active sheet's cells, formulas, styles, merged ranges, row and column sizes, and row/column styles into a new sheet.
 - **Sheet → Move sheet left:** Moves the active sheet one position to the left. There is no Move sheet right command; to move a sheet right, select the sheet to its right and choose **Move sheet left**.
@@ -31,6 +32,7 @@ Select the rows or columns to act on (drag across the row or column headers, or 
 - **Sheet → Delete selected rows…** deletes every selected row.
 - **Sheet → Insert selected columns…** inserts as many blank columns as you selected, left of the first selected column.
 - **Sheet → Delete selected columns…** deletes every selected column.
+- **Sheet → Insert rows or columns…** (<kbd>⌃⇧=</kbd> / <kbd>Ctrl+Shift+=</kbd>) and **Sheet → Delete rows or columns…** (<kbd>⌘-</kbd> / <kbd>Ctrl+-</kbd>) act on the whole rows or columns that are selected. With only some cells selected, they ask whether you mean **Entire rows** or **Entire columns**.
 
 > [!NOTE]
 > Row and column commands always act on **whole rows or columns**, even when only a few cells are selected. Clear any active sort/filter list view (**Clear Filter**) before inserting or deleting rows or columns.

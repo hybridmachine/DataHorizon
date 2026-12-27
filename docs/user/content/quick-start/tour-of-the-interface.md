@@ -57,7 +57,7 @@ Some commands are only in the menus. For example: **Edit → Paste values only**
 
 ### Density
 
-Click the chevron at the right end of the header, click **Band Density** on the **View** tab, or press <kbd>⇧⌘R</kbd> (macOS) / <kbd>Ctrl+Shift+R</kbd> (Windows/Linux) to cycle through three densities:
+Click the chevron at the right end of the header, click **Band Density** on the **View** tab, or press <kbd>⇧⌘R</kbd> or <kbd>⌥⌘R</kbd> (macOS) / <kbd>Ctrl+Shift+R</kbd> or <kbd>Ctrl+F1</kbd> (Windows/Linux) to cycle through three densities:
 
 1. **Expanded** (default): icons with labels.
 2. **Compact:** a single row of smaller buttons, leaving more room for the grid.
@@ -91,7 +91,7 @@ The formula bar sits directly above the grid:
 
 ## 5. Command Palette and Banners
 
-Press <kbd>⇧⌘P</kbd> (macOS) or <kbd>Ctrl+Shift+P</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, views, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
+Press <kbd>⇧⌘P</kbd> (macOS) or <kbd>Ctrl+Shift+P</kbd> or <kbd>Alt+Q</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, views, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
 
 ![Command Palette and an active list filter banner](@root/assets/img/command-palette-filter.png)
 

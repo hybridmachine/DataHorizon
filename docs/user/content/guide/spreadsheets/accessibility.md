@@ -7,8 +7,10 @@ This page describes how to use DataHorizon from the keyboard and with a screen r
 
 - **Every Command Band button is also a menu item.** The menu bar (**File, Edit, Insert, Format, Sheet, Data, Tools, View, Help**) reaches the same commands from the keyboard, plus some that are only in the menus.
 - **The Command Palette finds commands by name.** Press <kbd>⇧⌘P</kbd> (macOS) or <kbd>Ctrl+Shift+P</kbd> (Windows/Linux), type part of a command, sheet, structured table, saved query, or macro name, move with <kbd>↑</kbd>/<kbd>↓</kbd> (or <kbd>PgUp</kbd>/<kbd>PgDn</kbd> for five at a time), and press <kbd>Enter</kbd>.
-- **The address box moves you anywhere.** Click it, or tab to it, type a cell (`D6`), a range (`B2:D20`), or a Workbook Name, and press <kbd>Enter</kbd>.
+- **The address box moves you anywhere.** Press <kbd>⌃G</kbd> (macOS) or <kbd>Ctrl+G</kbd> (Windows/Linux), type a cell (`D6`), a range (`B2:D20`), or a Workbook Name, and press <kbd>Enter</kbd>.
 - **Data boundaries work like other spreadsheets.** <kbd>Ctrl</kbd>+Arrow (<kbd>⌘</kbd>+Arrow on macOS) jumps to the edge of the data; add <kbd>Shift</kbd> to extend the selection.
+- **The context menu of a cell** opens with <kbd>Shift+F10</kbd> or the Menu key.
+- **Most Excel shortcuts work**, for example for sheets, tables, number formats, and whole rows and columns.
 
 The full list is in [Keyboard Shortcuts](../../reference/keyboard-shortcuts.html).
 
@@ -79,7 +81,5 @@ You can insert, select, move, resize, edit, and delete charts from the keyboard:
 
 - **No qualified screen-reader pass yet**, as noted at the top of this page.
 - **Grid cells are not a navigable accessibility table.** Use Read current cell, the address box, and the formula editor.
-- **macOS Clear contents** is bound to Forward Delete (<kbd>fn+Delete</kbd>), not the **delete** key.
-- **<kbd>⌘R</kbd> / <kbd>Ctrl+R</kbd>** is assigned to two commands on macOS and some Linux desktops and may do nothing; see [Keyboard Shortcuts](../../reference/keyboard-shortcuts.html).
 
 If something cannot be done from the keyboard or is announced incorrectly, report it with your operating system, screen reader, and the steps you followed.

@@ -3,6 +3,7 @@
 
 #include <QDialog>
 #include <QString>
+#include <QStringList>
 
 class QCheckBox;
 class QLabel;
@@ -22,9 +23,20 @@ public:
     void setShowCompactTooltipWhenHelperOff(bool enabled);
 
     void resetFormulaHelperDefaults();
+
+    static constexpr int MaxRecentWorkbooks = 5;
+    /// Absolute paths of the workbooks opened last, the newest first. Files that no longer exist stay listed.
+    QStringList recentWorkbooks() const;
+    /// Puts @p path first. A file that is already listed moves, also when it is reached by another spelling or a link.
+    void addRecentWorkbook(const QString &path);
+    void removeRecentWorkbook(const QString &path);
+    void clearRecentWorkbooks();
+
     QString settingsFilePath() const;
 
 private:
+    void setRecentWorkbooks(const QStringList &paths);
+
     QString m_uiSettingsPath;
 };
 

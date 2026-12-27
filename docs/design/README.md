@@ -130,6 +130,7 @@ applications, and AI agents through REST.
 | [Interchange and recovery increments](interchange-next-five.md) | Preparation jobs, XLSX/ODS fidelity stages and failure recovery |
 | [Workbook compatibility, recovery and qualification](workbook-next-five.md) | Authorized next five increments and bounded whole-workbook contracts |
 | [Next ten spreadsheet increments](spreadsheet-next-ten.md) | Formula, formatting, editing, navigation and selection-summary stages |
+| [Excel keyboard shortcut audit](excel-shortcut-audit.md) | Every Excel shortcut for Windows and Mac beside DataHorizon: matched, added, different, missing or not applicable |
 | [Editing and list usability](editing-lists-next-ten.md) | Authorized next ten tasks after PR #44 |
 | [Editing and formatting usability](editing-formatting-next-ten.md) | Authorized ten tasks after PR #74 |
 | [Formula coverage follow-on](formula-coverage-next-ten.md) | Additional ten authorized after the formula editing batch |
