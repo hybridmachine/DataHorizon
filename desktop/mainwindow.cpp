@@ -1436,8 +1436,7 @@ void MainWindow::buildUi() {
     connect(m_model,&QAbstractItemModel::modelAboutToBeReset,this,[this]{
         QScopedValueRollback<bool> applying(m_applyingView,true);
         if(m_charts)m_charts->holdLayout();
-        if(m_frozenTop)m_frozenTop->applySpans({},true);
-        else m_grid->clearSpans();
+        m_frozenTop->applySpans({},true);
         m_frozenTop->setFrozen(false);m_frozenTop->setFirstColumnFrozen(false);
         for(int row:m_hiddenViewRows) m_grid->setRowHidden(row,false);
         for(int col:m_hiddenViewColumns) m_grid->setColumnHidden(col,false);
@@ -3442,9 +3441,7 @@ void MainWindow::resetDimensions() {
     {
         QScopedValueRollback<bool> applying(m_applyingView,true);
         m_presentation.resetSizes();
-        if (m_frozenTop) {
-            m_frozenTop->setDefaultSectionSizes(m_presentation.defaultRowHeight, m_presentation.defaultColumnWidth);
-        }
+        m_frozenTop->setDefaultSectionSizes(m_presentation.defaultRowHeight, m_presentation.defaultColumnWidth);
         for(int row:m_sizedRows) m_frozenTop->resizeSection(false,row,m_presentation.defaultRowHeight);
         for(int col:m_sizedColumns) m_frozenTop->resizeSection(true,col,m_presentation.defaultColumnWidth);
         m_sizedRows.clear(); m_sizedColumns.clear();
@@ -8240,7 +8237,7 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         if(event->type()==QEvent::KeyPress){const auto key=static_cast<QKeyEvent *>(event)->key();cancelFormatPainter();if(key==Qt::Key_Escape)return true;}
         else if(!m_painterRows.isEmpty() && formatPainterMouseEvent(object,event))return true;
     }
-    if(chartPickActive() && event->type()==QEvent::KeyPress) {
+    if(m_frozenTop && chartPickActive() && event->type()==QEvent::KeyPress) {
         // In the grid Enter and Escape belong to a chart pick; other keys navigate.
         auto views=m_frozenTop->views();views.append(m_grid);bool pane=false;
         for(auto *view:views)if(object==view || object==view->viewport())pane=true;
@@ -8248,7 +8245,7 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         if(pane && (key==Qt::Key_Return || key==Qt::Key_Enter)){endChartPick(true);return true;}
         if(pane && key==Qt::Key_Escape){endChartPick(false);return true;}
     }
-    if(m_externalPicking){
+    if(m_frozenTop && m_externalPicking){
         // The grid neither edits nor navigates while picking for Python.
         auto views=m_frozenTop->views();views.append(m_grid);bool pane=false;
         for(auto *view:views)if(object==view || object==view->viewport())pane=true;
@@ -8256,7 +8253,7 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         else if(event->type()==QEvent::MouseButtonDblClick && pane)return true;
         else if(referenceMouseEvent(object,event))return true;
     }
-    if(m_pickingReference){
+    if(m_frozenTop && m_pickingReference){
         if(object==m_source && event->type()==QEvent::MouseButtonPress)finishReferencePick(false);
         if(event->type()==QEvent::KeyPress){const auto *key=static_cast<QKeyEvent *>(event);finishReferencePick(false);if(key->key()==Qt::Key_Escape)return true;}
         else if(referenceMouseEvent(object,event))return true;
@@ -8432,6 +8429,8 @@ QString oneLine(QString text, int length = 80) {
 // Both reviews display the same service report. The caller owns the
 // destination, lifetime and Apply behavior (one edit or a staged import).
 struct MainWindow::ImportReview {
+    // cppcheck-suppress noExplicitConstructor ; cppcheck's qt.cfg defines this macro's move constructor with another parameter type
+    Q_DISABLE_COPY_MOVE(ImportReview)
     QLabel *message;
     QPushButton *apply;
 

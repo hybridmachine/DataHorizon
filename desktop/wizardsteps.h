@@ -282,7 +282,7 @@ protected:
     void fill(bool force) override;
 private:
     /// `column` is the number of the column that shows a group. Another one can show the same value.
-    struct Line {QWidget *row;WizardValue *value;QLineEdit *name;QLabel *problem;int column=0;};
+    struct Line {QWidget *row=nullptr;WizardValue *value=nullptr;QLineEdit *name=nullptr;QLabel *problem=nullptr;int column=0;};
     Line line(QVBoxLayout *list,bool total,int index);
     void sync(QList<Line> &lines,QVBoxLayout *list,const QJsonArray &values,bool total,bool force);
     /// The places of the totals in the columns of the draft.
