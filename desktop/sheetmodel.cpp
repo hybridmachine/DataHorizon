@@ -425,6 +425,7 @@ QVariant SheetModel::data(const QModelIndex &index, int role) const {
         else if (valign == "bottom") vertical = Qt::AlignBottom;
         return int(horizontal | vertical);
     }
+    default: break;
     }
     return {};
 }

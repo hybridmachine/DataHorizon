@@ -862,8 +862,8 @@ void CommandBand::buildPages()
         {
             auto &g = addGroup(p, content, layout, false);
             struct ChartTypeButtonSpec {
-                const char *type;
-                const char *icon;
+                const char *type=nullptr;
+                const char *icon=nullptr;
                 QString label;
             };
             const QList<ChartTypeButtonSpec> chartTypes = {

@@ -193,7 +193,7 @@ bool parseRange(const QString &input,const QHash<QString,QString> &sheetIdsByNam
     static const QRegularExpression cell("^\\$?([A-Za-z]{1,3})\\$?([0-9]{1,7})$");
     const auto parts=cells.split(':');
     if(parts.size()>2)return false;
-    int rows[2],cols[2];
+    int rows[2]={},cols[2]={};
     for(int k=0;k<parts.size();++k) {
         const auto match=cell.match(parts[k]);
         if(!match.hasMatch())return false;

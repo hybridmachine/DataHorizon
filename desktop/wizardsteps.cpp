@@ -364,6 +364,7 @@ int WizardRow::place(int width,bool move) const {
     return qMax(0,y-Space);
 }
 QList<QWidget *> WizardRow::stops(QWidget *widget) {
+    if(!widget)return {};
     if(auto *row=dynamic_cast<WizardRow *>(widget)){QList<QWidget *> found;for(const auto &item:std::as_const(row->m_items))found+=stops(item.widget);return found;}
     if(widget->focusPolicy()&Qt::TabFocus)return {widget};
     QList<QWidget *> found;const std::function<void(QLayout *)> walk=[&](QLayout *layout){for(int i=0;layout && i<layout->count();++i){if(auto *inner=layout->itemAt(i)->widget())found+=stops(inner);else walk(layout->itemAt(i)->layout());}};
@@ -585,6 +586,7 @@ void WizardConditions::changed(bool typing) {
 }
 QJsonObject WizardConditions::value() const {
     if(m_rows.isEmpty())return {};
+    // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): m_rows holds no null rows
     QJsonArray entries;for(auto *row:m_rows)if(auto *found=dynamic_cast<WizardConditions *>(row)){if(const auto inner=found->value();!inner.isEmpty())entries.append(inner);}else entries.append(static_cast<ConditionRow *>(row)->value());
     const auto mode=m_mode->currentData().toString();const QJsonObject group{{mode.section(' ',-1),entries}};
     return mode.startsWith("not ")?QJsonObject{{"not",group}}:group;
@@ -595,6 +597,7 @@ void WizardConditions::explain(const QString &path,const QString &message) {
     for(auto *row:std::as_const(m_rows)) {
         const bool here=index++==wanted;
         if(auto *found=dynamic_cast<WizardConditions *>(row)){if(!found->m_rows.isEmpty())found->explain(here?'/'+rest.section('/',3):QString(),here?message:QString());}
+        // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): m_rows holds no null rows
         else static_cast<ConditionRow *>(row)->explain(here?message:QString());
     }
 }
@@ -737,6 +740,7 @@ void WizardJoinPage::fill(bool force) {
             auto *choice=new QRadioButton(QString(text).replace('&',"&&"));choice->setObjectName(QString("joinKeep_")+key);choice->setChecked(join.value("keep").toString("matching")==key);keep->addButton(choice);layout->addWidget(choice);
             connect(choice,&QRadioButton::clicked,this,[this,i,key=QString(key)]{change(i,[key](QJsonObject &join){join["keep"]=key;});});
         }
+        // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks): the Qt parent owns it
         box->show();m_joins.append(entry);
     }
     warn(m_warnings);showIdeas();

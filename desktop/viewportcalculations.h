@@ -13,7 +13,7 @@
 // keep their original handle/state even when selection or the current sheet changes.
 class ViewportCalculations : public QObject {
 public:
-    struct Work { quint64 key; int generation; QString workbook; QJsonObject request; };
+    struct Work { quint64 key=0; int generation=0; QString workbook; QJsonObject request; };
     using Wanted=std::function<bool(const Work &)>;
     using Finished=std::function<void(const Work &,QJsonObject,QString)>;
     ViewportCalculations(RestClient *client,QObject *parent,Wanted wanted,Finished finished)
