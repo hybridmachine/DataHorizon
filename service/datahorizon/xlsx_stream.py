@@ -6,8 +6,8 @@ applies the same package and XML safety rules, converts every cell with the same
 hands prepared cells to a sink in bounded batches. Within the tree reader's limits both produce the same
 sheets, cells and report entries.
 
-The writer is the mirror of the bounded whole-workbook formulas export: every cell goes through the same
-interchange.export_cell, written to the archive as it is read.
+The writer is the mirror of the bounded whole-workbook formulas export: every cell is written exactly as
+interchange.export_cell writes it, straight to the archive as it is read.
 
 The package and XML streaming pieces (open_package, read_part, ByteBudget, the progress counters and the LARGE_*
 limits) are format-neutral; ods_stream uses them from here, so one patch of a limit here governs both formats.
@@ -18,6 +18,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from math import isfinite
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Protocol
 
@@ -29,7 +30,7 @@ from .interchange import (CellPositions, related_part, normalise_part_names, MAX
                           shared_strings_path, spreadsheet_export_scope, styles_path, uses_future_prefix, validate_sheet_names, workbook_report,
                           worksheet_path, xlsx_text, xml)
 from .formula import FormulaError, address, coordinates
-from .temporal import export_temporal_style
+from .temporal import KINDS, export_temporal_style
 from .xlsx_features import SheetFeatures, StringFeatures, relationship_summary, sheet_kinds, workbook_features
 from .xlsx_styles import StyleTable, XlsxStyles, stylesheet
 
@@ -703,6 +704,24 @@ class _Expanded:
         require(self.used <= LARGE_EXPANDED, "LIMIT", f"Expanded {self.label} export exceeds {LARGE_EXPANDED//(1024*1024)} MiB")
 
 
+def shows_as_stored(cell: dict) -> bool:
+    """True for a float number without value_kind: its kind is then not temporal, so export_temporal_style returns it
+    unchanged under every number format. Such cells skip that copy."""
+    return cell["kind"] == "number" and type(cell.get("value")) is float and "value_kind" not in cell
+
+
+def plain_number(cell: dict, style: int | None) -> str | None:
+    """The text export_cell's element serializes to, for a current plain number with a style index, else None.
+
+    Most cells of a large sheet are these, and nothing in them needs escaping, so no element is built. Anything
+    export_cell could write differently, or refuse, is left to it."""
+    value = cell.get("value")
+    if (style is None or cell["kind"] != "number" or type(value) is not float or not isfinite(value)
+            or cell.get("calculation") != "current" or cell.get("value_kind") in KINDS):
+        return None
+    return f'<c r="{address(cell["row"], cell["col"])}" s="{style}"><v>{value}</v></c>'
+
+
 def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, geom=None, *,
                  auto_filter=None, table_rids=None, visible_names=None, table_map=None,
                  sheet_index=1, att_writer=None, has_attachments=False, emit_att_part=None):
@@ -765,7 +784,7 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
             continue
         progress.cell(name)
         eff_fmt = style_idx.effective(cell["row"], cell["col"], cell.get("style", {}))[0].get("format", "general") if style_idx else None
-        cell = export_temporal_style(cell, effective_format=eff_fmt)
+        if not shows_as_stored(cell): cell = export_temporal_style(cell, effective_format=eff_fmt)
         r = cell["row"]
         if r != current:
             if current is not None: emit("</row>")
@@ -795,11 +814,15 @@ def _write_sheet(part, name, cells, context, expanded, progress, drawing=None, g
                 eff, _ = style_idx.effective(r, cell["col"], raw_style)
                 cell_s = context["styles"].index(eff)
         else:
-            cell_s = context["styles"].index(raw_style)
-        element = export_cell(cell, cell_s, sheet=name, mode="formulas",
-                              report=context["report"], whole=True, names=context["names"],
-                              defined_names=visible_names, sheet_tables=table_map, arrays=context["arrays"])
-        emit(ET.tostring(element, encoding="unicode"))
+            # A StyleTable holds the empty style at index 0 from the start, so it needs no lookup.
+            cell_s = 0 if raw_style == {} else context["styles"].index(raw_style)
+        text = plain_number(cell, cell_s)
+        if text is None:
+            element = export_cell(cell, cell_s, sheet=name, mode="formulas",
+                                  report=context["report"], whole=True, names=context["names"],
+                                  defined_names=visible_names, sheet_tables=table_map, arrays=context["arrays"])
+            text = ET.tostring(element, encoding="unicode")
+        emit(text)
     if current is not None: emit("</row>")
     while next_meta is not None:
         ensure_data()
@@ -842,8 +865,9 @@ def write_workbook(path: Path, sheets, report: ConversionReport, checkpoint: Cal
     """Write a whole workbook as an XLSX package at `path`, formulas without cached values, cell by cell.
 
     `sheets` yields (sheet name, iterator of cells) as Workbook.stream_workbook does; only the pairs are taken up
-    front, and each sheet's cells are read as they are written. Each cell is written by interchange.export_cell,
-    exactly as the bounded whole-workbook formulas export writes it, with strings inline (no shared-string table).
+    front, and each sheet's cells are read as they are written. Each cell is written as interchange.export_cell
+    writes it (plain numbers by plain_number), exactly as the bounded whole-workbook formulas export does, with
+    strings inline (no shared-string table).
     Worksheets are written first and the stylesheet last, so style indexes follow first use as in that export.
     Approximations go to `report`. More than LARGE_CELLS cells, LARGE_SHEETS sheets, LARGE_EXPANDED uncompressed
     bytes or 1,024 distinct styles is LIMIT. On any failure the partial file is removed.
