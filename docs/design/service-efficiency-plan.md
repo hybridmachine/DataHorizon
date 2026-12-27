@@ -25,6 +25,8 @@ Each change was tried in a throwaway copy of the service at `cd5595b`. The table
 | Sort 10,000 rows in a list job | 0.49 s | 0.33 s | 33% | First page identical |
 | Export the workbook to XLSX | 2.67 s | 1.42 s | 47% | Identical package parts |
 
+**Correction:** these CPU times came from a busy computer and are less exact than they look. Counted in instructions, the XLSX export saves about 33%, not 47%, so task 5 now asks for 30%. The numbers of the finished work will replace this table in task 7.
+
 The formula evaluator alone needs about 17 µs per formula. Most of the cost is around it, which is why the design matters more than the language here.
 
 With all four changes together, the full service suite ran 3,704 tests on a busy
@@ -73,7 +75,7 @@ Tried or considered, and left out for stability:
 
 **Interfaces**
 
-- `measure(workload: str, rows: int, samples: int) -> dict` with `workload` one of `recalc`, `read`, `sort`, `export`. It returns `cpu_ms`, `wall_ms` and `instructions` lists (the last one is `None` where the platform does not count them), `output_sha256`, `python`, `sqlite` and `load_average` (`None` where the platform has none).
+- `measure(workload: str, rows: int, samples: int) -> dict` with `workload` one of `recalc`, `read`, `sort`, `export`. It returns `cpu_ms`, `wall_ms` and `instructions` lists (the last one is `None` where the machine does not count them: outside macOS, and in macOS virtual machines such as GitHub's runners), `output_sha256`, `python`, `sqlite` and `load_average` (`None` where the platform has none).
 - Command line: `--workload` (default all), `--rows 10000`, `--samples 3`, `--service PATH` to measure another checkout, `--output FILE`.
 
 It drives a `LocalService` over `calculation_fixture.create_fixture` and reads the CPU time of the child process. The digest covers the whole read responses, every sorted row, and the uncompressed package parts and report of an export. Only values that change by themselves, such as the workbook state, are left out. The workbook also has a small sheet with styles, booleans, dates, errors, a spilled array and escaped text. Equal digests mean equal output for these kinds of cells; the test suites cover the rest.
@@ -154,7 +156,7 @@ A list job reads a private copy of the workbook that nothing else opens. SQLite 
 - [ ] Write `test_plain_number_matches_export_cell`: for `0.0`, `-0.0`, `1.0`, `0.1`, `1e-300`, `1.7976931348623157e308` and `9007199254740991.0`, at `A1` and `XFD1048576`, the text equals `ET.tostring(export_cell(...), encoding="unicode")`.
 - [ ] Write `test_other_cells_are_left_to_export_cell`: booleans, text, dates, errors, formulas, blanks and a style of `None` return `None`.
 - [ ] Run them. Expect an import error. Implement and use it in `_write_sheet` before `export_cell`.
-- [ ] Run every `test_xlsx_*` module, `test_large_export` and `verify_spreadsheet_consumers.py`, then measure `export`. Accept with an equal digest and at least 35% fewer instructions.
+- [ ] Run every `test_xlsx_*` module, `test_large_export` and `verify_spreadsheet_consumers.py`, then measure `export`. Accept with an equal digest and at least 30% fewer instructions.
 
 ### Task 6: Our own SQLite 3.55.0 in the macOS app
 

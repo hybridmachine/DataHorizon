@@ -2,6 +2,7 @@
 """CPU cost of the service for four workloads, with a digest that shows that the output stayed the same.
 
 Run alone, for example: PYTHONPATH=service:tests python3 tests/service_cost_benchmark.py --output before.json
+Instructions are counted on macOS, but not in a virtual machine there; where they are not counted they are None.
 """
 import argparse
 import ctypes
@@ -107,13 +108,14 @@ class _Timebase(ctypes.Structure):
 def usage(pid):
     """User and system CPU seconds of one running process, all its threads included, and its retired instructions.
 
-    The instructions depend much less than the time on the load and the kind of core; None where they are not counted."""
+    The instructions depend much less than the time on the load and the kind of core. They are None where they are not
+    counted: outside macOS, and in macOS virtual machines, which report zero."""
     if sys.platform == "darwin":
         system, used, timebase = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True), _Usage(), _Timebase()
         if system.proc_pid_rusage(ctypes.c_int(pid), 4, ctypes.byref(used)):
             raise OSError(ctypes.get_errno(), "proc_pid_rusage failed")
         system.mach_timebase_info(ctypes.byref(timebase))
-        return (used.user + used.system) * timebase.numer / timebase.denom / 1e9, used.instructions
+        return (used.user + used.system) * timebase.numer / timebase.denom / 1e9, used.instructions or None
     if sys.platform.startswith("linux"):
         # The process name may contain spaces, so count the fields from its closing parenthesis.
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
@@ -131,6 +133,24 @@ def checkout(service):
         return dict(commit=git("rev-parse", "HEAD"), service_uncommitted=bool(git("status", "--porcelain", "--", ".")))
     except (OSError, subprocess.CalledProcessError):
         return dict(commit=None, service_uncommitted=None)
+
+
+def difference(before, after):
+    """Instructions between two readings of one process, or None where neither counted any."""
+    if before is None and after is None:
+        return None
+    if before is None or after is None or after <= before:
+        raise RuntimeError(f"The instruction count did not advance properly: from {before} to {after}")
+    return after - before
+
+
+def all_or_none(counts):
+    """The instruction counts of all samples, or None where none was counted."""
+    if all(count is None for count in counts):
+        return None
+    if None in counts:
+        raise RuntimeError(f"Only some samples counted instructions: {counts}")
+    return counts
 
 
 def settle(pid):
@@ -284,8 +304,7 @@ def sample(client, workload, template, warmup, rows):
                 output = finish()
         finally:
             service.close()
-    instructions = None if count is None else count_after - count
-    return round((cpu_after - cpu) * 1000, 1), round(wall * 1000, 1), instructions, output
+    return round((cpu_after - cpu) * 1000, 1), round(wall * 1000, 1), difference(count, count_after), output
 
 
 def write_fixtures(service, path, rows, warmup):
@@ -312,7 +331,7 @@ def measure(workload, rows, samples, *, service=None):
     cpu, wall, instructions, outputs = map(list, zip(*results))
     if len(set(outputs)) != 1:
         raise RuntimeError(f"{workload}: samples gave different output: {sorted(set(outputs))}")
-    return dict(cpu_ms=cpu, wall_ms=wall, instructions=None if None in instructions else instructions,
+    return dict(cpu_ms=cpu, wall_ms=wall, instructions=all_or_none(instructions),
                 output_sha256=outputs[0], python=platform.python_version(),
                 sqlite=sqlite, load_average=list(load) if load else None)
 

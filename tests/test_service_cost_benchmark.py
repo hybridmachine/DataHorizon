@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The cost benchmark must measure every workload and give the same digest for the same output."""
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
+import os
 from pathlib import Path
 import queue
 import signal
@@ -18,11 +20,34 @@ ROOT = Path(__file__).resolve().parents[1]
 CAN_MEASURE = sys.platform == "darwin" or sys.platform.startswith("linux")
 
 
+def host_counts_instructions():
+    """Read this test's own process, apart from the benchmark's reading. Virtual machines on macOS report zero."""
+    if sys.platform != "darwin":
+        return False
+    words = (ctypes.c_uint64 * 64)()  # rusage_info_v4: two words of uuid, then ri_instructions as the 30th number
+    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    if system.proc_pid_rusage(ctypes.c_int(os.getpid()), 4, ctypes.byref(words)):
+        raise OSError(ctypes.get_errno(), "proc_pid_rusage failed")
+    return words[31] > 0
+
+
+class _UncountingSystem:
+    """libSystem of a virtual machine: the call succeeds and leaves the instruction count at zero."""
+    def proc_pid_rusage(self, pid, flavor, used):
+        used._obj.user = 5_000
+        return 0
+
+    def mach_timebase_info(self, timebase):
+        timebase._obj.numer = timebase._obj.denom = 1
+        return 0
+
+
 class ServiceCostBenchmarkTests(unittest.TestCase):
     @unittest.skipUnless(CAN_MEASURE, "No CPU time of a child process on this platform")
     def test_small_run_reports_each_workload(self):
         digests = {}
         benchmark.client_module(ROOT / "service")  # Imported once, before two threads ask for it.
+        counts = host_counts_instructions()
         for workload in WORKLOADS:
             # Two runs at once, to save time: only their output is compared. Naming this checkout with service= must
             # not change it.
@@ -33,7 +58,7 @@ class ServiceCostBenchmarkTests(unittest.TestCase):
                 self.assertEqual(len(result["cpu_ms"]), 1)
                 self.assertGreater(result["cpu_ms"][0], 0, workload)
                 self.assertGreater(result["wall_ms"][0], 0, workload)
-                if sys.platform == "darwin":
+                if counts:
                     self.assertEqual(len(result["instructions"]), 1)
                     self.assertGreater(result["instructions"][0], 0, workload)
                 else:
@@ -43,6 +68,21 @@ class ServiceCostBenchmarkTests(unittest.TestCase):
             self.assertEqual(first["output_sha256"], second["output_sha256"], workload)
             digests[workload] = first["output_sha256"]
         self.assertEqual(len(set(digests.values())), len(WORKLOADS))
+
+    def test_zero_instructions_mean_not_counted(self):
+        with patch.object(benchmark.sys, "platform", "darwin"), \
+                patch.object(benchmark.ctypes, "CDLL", lambda *args, **kwargs: _UncountingSystem()):
+            seconds, instructions = benchmark.usage(1)
+        self.assertEqual((seconds, instructions), (5e-6, None))
+        self.assertIsNone(benchmark.difference(None, None))
+        self.assertEqual(benchmark.difference(10, 25), 15)
+        for before, after in ((None, 25), (10, None), (10, 10)):  # Never report a count of zero or half a reading.
+            with self.assertRaises(RuntimeError):
+                benchmark.difference(before, after)
+        self.assertIsNone(benchmark.all_or_none([None, None]))
+        self.assertEqual(benchmark.all_or_none([15, 16]), [15, 16])
+        with self.assertRaises(RuntimeError):
+            benchmark.all_or_none([15, None])
 
     def test_service_path_may_be_a_checkout_or_its_service_directory(self):
         root = ROOT
