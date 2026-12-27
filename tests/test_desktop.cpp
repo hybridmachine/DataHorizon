@@ -1117,13 +1117,13 @@ private slots:
         QTcpServer silent;QVERIFY(silent.listen(QHostAddress::LocalHost));
         const auto url=QString("http://127.0.0.1:%1").arg(silent.serverPort());
         RestClient client;client.configure(url,"first");QStringList codes;
-        {
-            const RestClient::Callback temporary=[&](QJsonObject result,QString){codes.append(result["code"].toString());};
-            client.requestInSession("/v1/open",{},temporary);
-        }
+        RestClient::Callback handler=[&](QJsonObject result,QString){codes.append(result["code"].toString());};
+        client.requestInSession("/v1/open",{},handler);handler=nullptr;  // The request must hold its own copy.
         QTRY_VERIFY(silent.hasPendingConnections());
         client.configure(url,"second");
         QTRY_COMPARE(codes,QStringList{"SERVICE_CHANGED"});
+        client.configure(url,"third");  // Neither another change nor a late reply completes it again.
+        silent.nextPendingConnection()->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
         QTest::qWait(200);QCOMPARE(codes.size(),1);
     }
     void viewportCalculationRejectsWrongStateAndServiceReplies() {
