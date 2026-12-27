@@ -38,12 +38,14 @@ The generated `build/docs/` folder is a 100% self-contained static website:
 
 ## Refreshing Desktop Screenshots
 
-To regenerate the 8 high-DPI screenshots from the built Qt 6 desktop app:
+To regenerate the high-DPI screenshots from the built Qt 6 desktop app:
 
 ```sh
 cmake --build build --target doc_screenshots --parallel
 QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=2 ./build/doc_screenshots docs/user/assets/img
 ```
+
+Add `views` as a second argument to capture only the `view-*.png` pictures of [Join Sheets & Build Live Views](content/guide/relational/join-sheets-and-build-views.md). `tools/capture_view_screenshots.cpp` goes through the workflows of that page with the workbook from `examples/sales_report.py`, and stops if a step no longer works or shows other rows. Change the page, the driver and the example together.
 
 ## Running Documentation Verification Tests
 
@@ -136,6 +138,8 @@ Use the label the application shows, in bold, and these names in prose:
 | **Chart panel** | Chart editing panel, opened with **View → Chart** | Chart Inspector |
 | **Workbook Names** | Defined names, managed in the **Name manager…** dialog | named ranges (alone) |
 | saved query definition | A SQL query saved with **Save definition…** | saved view, Save View |
+| view, or saved view | A read-only SQLite view made with **New view…** or **Save as view…** | live query, virtual table |
+| source, or sheet source | A range or Excel sheet table that has a name in SQL, made with **Query this range…** | linked range |
 | structured table | A SQLite table managed in **Tables & SQL** (the Table & SQL workbench) | database table, SQL table |
 | Excel sheet table | A range formatted as a table with **Insert → Table…** | structured table, list |
 | **Clear Filter** / **Clear list view** | **Clear Filter** is the Data band and banner button; **Clear list view** is the **Data** menu item. Both end a list view | Remove filter |
