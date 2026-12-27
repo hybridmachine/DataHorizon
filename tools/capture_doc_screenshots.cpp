@@ -301,7 +301,7 @@ int main(int argc, char **argv) {
             auto *palAct = window.findChild<QAction *>("commandPaletteAction");
             require(palAct != nullptr, "commandPaletteAction missing");
             palAct->trigger();
-            require(paletteCaptured, "Command palette screenshot was not captured");
+            waitFor([&] { return paletteCaptured; }, "Command palette screenshot was not captured");  // It opens without blocking.
         }
         QTest::qWait(180);
 

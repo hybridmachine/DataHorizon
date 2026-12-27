@@ -15,7 +15,7 @@ Many shortcuts are Qt *standard keys*, which Qt maps to each platform's conventi
 | Save a copy… | <kbd>⇧⌘S</kbd> | <kbd>Ctrl+Shift+S</kbd> | <kbd>Ctrl+Shift+S</kbd> |
 | Close | <kbd>⌘W</kbd> | <kbd>Ctrl+W</kbd> or <kbd>Ctrl+F4</kbd> | <kbd>Ctrl+W</kbd> |
 | Settings… (DataHorizon Settings) | <kbd>⌘,</kbd> | — | — (some desktop themes may add one) |
-| Quick command palette… | <kbd>⌘K</kbd> | <kbd>Ctrl+K</kbd> | <kbd>Ctrl+K</kbd> |
+| Quick command palette… | <kbd>⇧⌘P</kbd> | <kbd>Ctrl+Shift+P</kbd> | <kbd>Ctrl+Shift+P</kbd> |
 | Function helper | <kbd>⇧⌘A</kbd> | <kbd>Ctrl+Shift+A</kbd> | <kbd>Ctrl+Shift+A</kbd> |
 | Cycle Command Band density | <kbd>⇧⌘R</kbd> | <kbd>Ctrl+Shift+R</kbd> | <kbd>Ctrl+Shift+R</kbd> |
 | Read current cell… | <kbd>⇧⌘I</kbd> | <kbd>Ctrl+Shift+I</kbd> | <kbd>Ctrl+Shift+I</kbd> |
@@ -36,6 +36,7 @@ Many shortcuts are Qt *standard keys*, which Qt maps to each platform's conventi
 | Fill down | <kbd>⌘D</kbd> | <kbd>Ctrl+D</kbd> | <kbd>Ctrl+D</kbd> |
 | Fill right | <kbd>⌘R</kbd> (see warning) | <kbd>Ctrl+R</kbd> | <kbd>Ctrl+R</kbd> (see warning) |
 | Refresh stored data | <kbd>⌘R</kbd> (see warning) | <kbd>F5</kbd> | <kbd>F5</kbd> (GNOME also <kbd>Ctrl+R</kbd>) |
+| Insert or edit a link (**Insert → Link…**) | <kbd>⌘K</kbd> | <kbd>Ctrl+K</kbd> | <kbd>Ctrl+K</kbd> |
 | Find in selection… | <kbd>⌘F</kbd> | <kbd>Ctrl+F</kbd> | <kbd>Ctrl+F</kbd> |
 | Find next in results | <kbd>⌘G</kbd> | <kbd>F3</kbd> or <kbd>Ctrl+G</kbd> | GNOME: <kbd>Ctrl+G</kbd> or <kbd>F3</kbd> · KDE: <kbd>F3</kbd> |
 | Find previous in results | <kbd>⇧⌘G</kbd> | <kbd>Shift+F3</kbd> or <kbd>Ctrl+Shift+G</kbd> | GNOME: <kbd>Ctrl+Shift+G</kbd> or <kbd>Shift+F3</kbd> · KDE: <kbd>Shift+F3</kbd> |
@@ -128,7 +129,7 @@ The jump and extend commands are also in **View → Jump to data boundary** and 
 
 | Action | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| Open | <kbd>⌘K</kbd> | <kbd>Ctrl+K</kbd> | <kbd>Ctrl+K</kbd> |
+| Open | <kbd>⇧⌘P</kbd> | <kbd>Ctrl+Shift+P</kbd> | <kbd>Ctrl+Shift+P</kbd> |
 | Move one result / five results | <kbd>↑</kbd> <kbd>↓</kbd> / <kbd>fn+↑</kbd> <kbd>fn+↓</kbd> | <kbd>↑</kbd> <kbd>↓</kbd> / <kbd>PgUp</kbd> <kbd>PgDn</kbd> | <kbd>↑</kbd> <kbd>↓</kbd> / <kbd>PgUp</kbd> <kbd>PgDn</kbd> |
 | Run the highlighted result | <kbd>Return</kbd> | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
 | Close | <kbd>Esc</kbd> | <kbd>Esc</kbd> | <kbd>Esc</kbd> |

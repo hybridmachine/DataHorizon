@@ -91,7 +91,7 @@ The formula bar sits directly above the grid:
 
 ## 5. Command Palette and Banners
 
-Press <kbd>⌘K</kbd> (macOS) or <kbd>Ctrl+K</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, views, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
+Press <kbd>⇧⌘P</kbd> (macOS) or <kbd>Ctrl+Shift+P</kbd> (Windows/Linux), click the **Quick command** button in the header, or choose **Tools → Quick command palette…**. Type to search commands, sheets, structured tables, saved queries, views, and macros. Use <kbd>↑</kbd>/<kbd>↓</kbd> to move one result, <kbd>PgUp</kbd>/<kbd>PgDn</kbd> to move five, <kbd>Enter</kbd> to run, and <kbd>Esc</kbd> to close.
 
 ![Command Palette and an active list filter banner](@root/assets/img/command-palette-filter.png)
 
