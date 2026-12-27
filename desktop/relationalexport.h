@@ -13,7 +13,7 @@ inline QPair<QString,QString> destination(QWidget *parent){
     QString filter;const auto path=QFileDialog::getSaveFileName(parent,QObject::tr("Export complete relational values snapshot"),{},QObject::tr("CSV (*.csv);;Excel workbook (*.xlsx);;OpenDocument spreadsheet (*.ods)"),&filter);
     return {path,filter.contains("*.xlsx")?"xlsx":filter.contains("*.ods")?"ods":"csv"};
 }
-inline void run(QWidget *parent,RestClient *client,const QJsonObject &info,const QString &endpoint,const QJsonObject &scope,const QString &path,const QString &format,std::function<bool()> current,std::function<void(QString)> done){
+inline void run(QWidget *parent,RestClient *client,const QJsonObject &info,const QString &endpoint,const QJsonObject &scope,const QString &path,const QString &format,const std::function<bool()> &current,const std::function<void(QString)> &done){
     if(path.isEmpty()){done(QObject::tr("Export cancelled."));return;}
     const auto native=info["path"].toString();
     if (ExportWriter::conflictsWithNative(path,native)) { done(ExportWriter::conflictMessage()); return; }

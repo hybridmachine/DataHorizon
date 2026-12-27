@@ -1113,6 +1113,19 @@ private slots:
         QCOMPARE(model.sourceRow(0),9);
         QCOMPARE(server.jobs.size(),0);
     }
+    void sessionChangeCompletesTheWaitingRequestOnce() {
+        QTcpServer silent;QVERIFY(silent.listen(QHostAddress::LocalHost));
+        const auto url=QString("http://127.0.0.1:%1").arg(silent.serverPort());
+        RestClient client;client.configure(url,"first");QStringList codes;
+        {
+            const RestClient::Callback temporary=[&](QJsonObject result,QString){codes.append(result["code"].toString());};
+            client.requestInSession("/v1/open",{},temporary);
+        }
+        QTRY_VERIFY(silent.hasPendingConnections());
+        client.configure(url,"second");
+        QTRY_COMPARE(codes,QStringList{"SERVICE_CHANGED"});
+        QTest::qWait(200);QCOMPARE(codes.size(),1);
+    }
     void viewportCalculationRejectsWrongStateAndServiceReplies() {
         ViewportCalculationServer oldServer,newServer;oldServer.holdRanges=true;RestClient client;client.configure(oldServer.url(),"test");SheetModel model(&client,nullptr,128,32);
         QSignalSpy refresh(&model,&SheetModel::externalChange);

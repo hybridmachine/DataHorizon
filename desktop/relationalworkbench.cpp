@@ -318,8 +318,8 @@ void RelationalWorkbench::showTable(const QString &id) {
     m_records->setRowCount(0);m_records->setColumnCount(0);
     for(const auto &entry:m_catalog.value("tables").toArray()) {
         const auto table=entry.toObject();if(table["id"].toString()!=id)continue;
-        for(const auto &entry:table["columns"].toArray()) {
-            const auto col=entry.toObject();const int row=m_schema->rowCount();m_schema->insertRow(row);
+        for(const auto &column:table["columns"].toArray()) {
+            const auto col=column.toObject();const int row=m_schema->rowCount();m_schema->insertRow(row);
             const QStringList values{col["name"].toString(),col["type"].toString(),col["required"].toBool()?tr("Yes"):tr("No"),col["unique"].toBool()?tr("Yes"):tr("No")};
             for(int c=0;c<values.size();++c)m_schema->setItem(row,c,new QTableWidgetItem(values[c]));
         }
@@ -338,7 +338,7 @@ void RelationalWorkbench::loadRecords(const QString &after) {
         if(generation!=m_readGeneration || m_table!=table || state!=m_info.value("state"))return;
         if(!error.isEmpty()){m_status->setText(error);emit issue(error);return;}
         if(result["state"]!=state || result["table"]!=table){m_status->setText(tr("Table page changed; refresh the workbook."));return;}
-        const auto charge=3*(QJsonDocument(m_catalog).toJson(QJsonDocument::Compact).size()+QJsonDocument(result).toJson(QJsonDocument::Compact).size())+512*result["columns"].toArray().size()*result["records"].toArray().size()+256*m_schema->rowCount()+m_query->cacheMetrics()["estimated_bytes"].toInteger();
+        const auto charge=3*(QJsonDocument(m_catalog).toJson(QJsonDocument::Compact).size()+QJsonDocument(result).toJson(QJsonDocument::Compact).size())+512*result["columns"].toArray().size()*result["records"].toArray().size()+qint64(256)*m_schema->rowCount()+m_query->cacheMetrics()["estimated_bytes"].toInteger();
         if(charge>16*1024*1024){m_page={};m_records->setRowCount(0);m_status->setText(tr("This page exceeds the desktop cache budget. Choose fewer displayed columns."));return;}
         m_page=result;m_after=after;m_nextAfter=result["next_cursor"].toString();
         const auto cols=result["columns"].toArray(),rows=result["records"].toArray();m_records->clear();m_records->setRowCount(rows.size());m_records->setColumnCount(cols.size());QStringList labels;
@@ -364,7 +364,7 @@ void RelationalWorkbench::exportTableTo(const QString &path,const QString &forma
 }
 QJsonObject RelationalWorkbench::cacheMetrics()const{
     const auto bytes=QJsonDocument(m_catalog).toJson(QJsonDocument::Compact).size()+QJsonDocument(m_page).toJson(QJsonDocument::Compact).size();
-    return {{"estimated_bytes",3*bytes+512*m_records->rowCount()*m_records->columnCount()+256*m_schema->rowCount()+m_query->cacheMetrics()["estimated_bytes"].toInteger()},{"budget_bytes",16*1024*1024},{"loaded_records",m_records->rowCount()},{"loaded_values",m_records->rowCount()*m_records->columnCount()+m_query->cacheMetrics()["loaded_values"].toInt()}};
+    return {{"estimated_bytes",3*bytes+qint64(512)*m_records->rowCount()*m_records->columnCount()+qint64(256)*m_schema->rowCount()+m_query->cacheMetrics()["estimated_bytes"].toInteger()},{"budget_bytes",16*1024*1024},{"loaded_records",m_records->rowCount()},{"loaded_values",m_records->rowCount()*m_records->columnCount()+m_query->cacheMetrics()["loaded_values"].toInt()}};
 }
 
 void RelationalWorkbench::chooseColumns(){

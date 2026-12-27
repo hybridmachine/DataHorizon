@@ -121,7 +121,7 @@ inline FormulaPointSlot formulaPointSlot(const QString &text,
                                          bool ctrlHeld = false,
                                          const QString &targetSheetId = {}) {
     if (!text.startsWith('=') || text.size() > 65536) return {};
-    cursor = qBound(0, cursor, text.size());
+    cursor = qBound(0, cursor, int(text.size()));
     if (selLength <= 0) {
         selStart = -1;
         selLength = 0;

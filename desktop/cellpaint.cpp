@@ -206,13 +206,13 @@ void drawDistributedSingleLine(QPainter *painter, const QRectF &textRect, const 
             for (const auto &w : words) {
                 const qreal ww = fm.horizontalAdvance(w);
                 painter->drawText(QRectF(x, textRect.top(), ww + 2.0, textRect.height()),
-                                  (align & Qt::AlignVertical_Mask) | Qt::AlignLeft, w);
+                                  int((align & Qt::AlignVertical_Mask) | Qt::AlignLeft), w);
                 x += ww + gap;
             }
             return;
         }
     }
-    painter->drawText(textRect, align, trimmed);
+    painter->drawText(textRect, int(align), trimmed);
 }
 
 QVector<int> buildCodepointToUtf16Map(const QString &text) {
@@ -654,9 +654,9 @@ void paintCellContent(QPainter *painter,
         painter->fillRect(option.rect, hi);
         const qreal a = hi.alphaF();
         const QColor composited = QColor::fromRgbF(
-            hi.redF() * a + surfaceColor.redF() * (1.0 - a),
-            hi.greenF() * a + surfaceColor.greenF() * (1.0 - a),
-            hi.blueF() * a + surfaceColor.blueF() * (1.0 - a));
+            float(hi.redF() * a + surfaceColor.redF() * (1.0 - a)),
+            float(hi.greenF() * a + surfaceColor.greenF() * (1.0 - a)),
+            float(hi.blueF() * a + surfaceColor.blueF() * (1.0 - a)));
         surfaceColor = composited;
         if (translucent) {
             lightSelectedSurface = composited.lightness() >= 140;
@@ -706,7 +706,7 @@ void paintCellContent(QPainter *painter,
         const QRectF box(drawRect.left(),drawRect.center().y()-side/2,side,side);
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setPen(QPen(surfaceColor.lightness()>128?Qt::black:Qt::white,0.7));
-        painter->setBrush(QColor::fromHsvF(strength/3,0.8,0.86));
+        painter->setBrush(QColor::fromHsvF(float(strength/3),0.8,0.86));
         if(set.contains("Arrows")) {
             painter->translate(box.center());
             painter->rotate(180*(1-strength));
@@ -851,7 +851,7 @@ void paintCellContent(QPainter *painter,
             stacked.append(text.at(i));
         }
         painter->setFont(font);
-        painter->drawText(drawRect, Qt::AlignHCenter | (alignment & Qt::AlignVertical_Mask), stacked);
+        painter->drawText(drawRect, int(Qt::AlignHCenter | (alignment & Qt::AlignVertical_Mask)), stacked);
     } else if (rotation != 0) {
         painter->setFont(font);
         painter->save();
@@ -871,7 +871,7 @@ void paintCellContent(QPainter *painter,
             const int reps = qMin(256, int(std::ceil(drawRect.width() / unitW)) + 1);
             repeated = text.repeated(reps);
         }
-        painter->drawText(drawRect, Qt::AlignLeft | (alignment & Qt::AlignVertical_Mask), repeated);
+        painter->drawText(drawRect, int(Qt::AlignLeft | (alignment & Qt::AlignVertical_Mask)), repeated);
         drawUnderlineDecoration(painter, drawRect, font, repeated, alignment, underline, ink);
     } else if (alignName == QLatin1String("distributed") && !wrap) {
         painter->setFont(font);

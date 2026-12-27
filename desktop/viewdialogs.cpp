@@ -261,7 +261,7 @@ QString ViewReviewDialog::renames() const {
     return result.join(", ");
 }
 
-void ViewReviewDialog::check(std::function<void(const QJsonObject &,const QString &)> done,const QString &id,const QJsonObject &fix) {
+void ViewReviewDialog::check(const std::function<void(const QJsonObject &,const QString &)> &done,const QString &id,const QJsonObject &fix) {
     auto wanted=m_fixes;if(!id.isEmpty())wanted[id]=fix;
     QJsonArray list;for(const auto &entry:wanted)list.append(entry);
     const auto serial=++m_serial;m_checking=true;m_error.clear();updateState();

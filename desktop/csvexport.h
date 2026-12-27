@@ -32,7 +32,7 @@ inline bool decode(const QJsonObject &result,Snapshot &snapshot) {
         const auto schema=result["temporal_schema"].toObject();
         const auto cells=schema["cells"].toArray();
         if(schema.size()!=3 || schema["version"].toInt()!=1 || schema["sha256"]!=result["csv_sha256"]
-           || cells.isEmpty() || cells.size()>rows*columns) return false;
+           || cells.isEmpty() || cells.size()>qint64(rows)*columns) return false;
         QSet<int> seen;
         for(const auto &item:cells) {
             const auto cell=item.toObject();

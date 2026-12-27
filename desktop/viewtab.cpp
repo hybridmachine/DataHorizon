@@ -61,7 +61,7 @@ void ViewRows::setResult(const QString &path,const QJsonArray &columns,int rows,
     m_blocks.clear();m_recent.clear();m_loading.clear();endResetModel();
 }
 
-void ViewRows::replace(const QString &path,const QJsonArray &columns,int rows,const QString &state,std::function<void(const QString &,const QString &)> done) {
+void ViewRows::replace(const QString &path,const QJsonArray &columns,int rows,const QString &state,const std::function<void(const QString &,const QString &)> &done) {
     m_next=path;const int count=qMin(rows,blockSize(columns));
     const auto swap=[this,path,columns,rows,state](const QJsonArray &first) {
         const bool same=columns==m_columns && !m_path.isEmpty();const int before=m_rows;
@@ -79,7 +79,7 @@ void ViewRows::replace(const QString &path,const QJsonArray &columns,int rows,co
     });
 }
 
-void ViewRows::fetch(const QString &path,const QJsonArray &columns,int first,int limit,const QString &state,std::function<bool()> wanted,std::function<void(const QJsonObject &,const QString &)> done) {
+void ViewRows::fetch(const QString &path,const QJsonArray &columns,int first,int limit,const QString &state,const std::function<bool()> &wanted,const std::function<void(const QJsonObject &,const QString &)> &done) {
     QJsonArray ids;for(const auto &column:columns)ids.append(column.toObject()["id"]);
     QJsonObject request{{"offset",first},{"limit",limit},{"columns",ids},{"preview",true}};if(!state.isEmpty())request["expected_state"]=state;
     m_client->readFor(this,path+"/page",request,wanted,[wanted,done](QJsonObject result,QString error){if(wanted())done(result,error);});

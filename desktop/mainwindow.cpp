@@ -921,7 +921,7 @@ void MainWindow::buildUi() {
     connect(m_client,&RestClient::configured,this,[this]{m_functionCatalog={};for(auto *line:findChildren<QLineEdit *>())if(auto *formula=dynamic_cast<FormulaLineEdit *>(line))formula->setCatalog({});});
     m_toolbar = addToolBar(tr("Workbook"));
     m_toolbar->setObjectName("workbookToolbar");
-    auto add = [this](QMenu *menu, const QString &label, const QKeySequence &key, auto callback, bool toolbar = false) {
+    auto add = [this](QMenu *menu, const QString &label, const QKeySequence &key, const auto &callback, bool toolbar = false) {
         auto *action = menu->addAction(label);
         if (!key.isEmpty()) action->setShortcut(key);
         connect(action, &QAction::triggered, this, callback);
@@ -1511,9 +1511,9 @@ void MainWindow::buildUi() {
         connect(pane->horizontalHeader(),&QHeaderView::sectionResized,wrapTimer,qOverload<>(&QTimer::start));
         connect(pane->horizontalHeader(),&QHeaderView::sectionResized,this,[recordSize](int section,int,int size){recordSize(true,section,size);});
         connect(pane->verticalHeader(),&QHeaderView::sectionResized,this,[recordSize](int section,int,int size){recordSize(false,section,size);});
-        auto *delegate=new CellDelegate(pane);
-        wireCellDelegate(delegate);
-        pane->setItemDelegate(delegate);
+        auto *paneDelegate=new CellDelegate(pane);
+        wireCellDelegate(paneDelegate);
+        pane->setItemDelegate(paneDelegate);
         pane->viewport()->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(pane->viewport(), &QWidget::customContextMenuRequested, this, [this, pane](const QPoint &pos) { showCellContextMenu(pane, pos); });
     }
@@ -6410,7 +6410,7 @@ void MainWindow::captureGridDraft(bool needsReview, bool force) {
     if (!m_pendingId.isEmpty() || m_source->isModified()) return;
     auto *delegate=dynamic_cast<CellDelegate *>(m_grid->itemDelegate());
     auto draft=delegate?delegate->takeDraft(force):QJsonObject{};
-    for(auto *pane:m_frozenTop->views())if(draft.isEmpty())if(auto *delegate=dynamic_cast<CellDelegate *>(pane->itemDelegate()))draft=delegate->takeDraft(force);
+    for(auto *pane:m_frozenTop->views())if(draft.isEmpty())if(auto *paneDelegate=dynamic_cast<CellDelegate *>(pane->itemDelegate()))draft=paneDelegate->takeDraft(force);
     if (draft.isEmpty()) return;
     m_draftTarget={{"workbook",m_info["id"]},{"sheet",m_model->sheet()},{"state",m_info["state"]},
                    {"row",m_model->sourceRow(draft["view_row"].toInt())+1},{"col",draft["col"]},{"input_kind",draft["input_kind"]}};
@@ -7531,7 +7531,7 @@ void MainWindow::importCsvBytes(const QByteArray &bytes, const QString &encoding
     auto request=QJsonObject{{"csv_base64",QString::fromLatin1(bytes.toBase64())},{"encoding",encoding},{"delimiter",delimiter}};if(!temporalSchema.isEmpty())request["temporal_schema"]=temporalSchema;previewCsv(request,target);
 }
 
-void MainWindow::prepareImport(QJsonObject request, RestClient::Callback callback, const QString &format) {
+void MainWindow::prepareImport(QJsonObject request, const RestClient::Callback &callback, const QString &format) {
     const auto label=format.toUpper();
     const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto resource="/v1/jobs/"+id;
@@ -8522,7 +8522,7 @@ struct MainWindow::LargeExport {
     bool jobRequested=false, finished=false;
 };
 
-void MainWindow::checkReplaceTarget(std::function<void(bool,QString)> done) {
+void MainWindow::checkReplaceTarget(const std::function<void(bool,QString)> &done) {
     const auto reason=tr("Replace is available only for a single blank sheet with no stored settings, workbook objects or edit history.");
     // The desktop also protects local Undo and Redo history.
     if(!m_info["tables"].toArray().isEmpty() || !m_info["queries"].toArray().isEmpty() || m_info["sheets"].toArray().size()!=1
@@ -8673,7 +8673,7 @@ void MainWindow::importSpreadsheetBytes(const QByteArray &bytes, const QString &
     },format);
 }
 
-void MainWindow::discardJob(const QString &job, std::function<void()> then, int poll) {
+void MainWindow::discardJob(const QString &job, const std::function<void()> &then, int poll) {
     // Cancel once, then poll before release. Each pending reply or timer
     // owns just its next step. Dropping an old reply frees the whole chain.
     const auto resource="/v1/jobs/"+job;
@@ -8689,7 +8689,7 @@ void MainWindow::discardJob(const QString &job, std::function<void()> then, int 
     },poll==0);
 }
 
-void MainWindow::releaseExport(const QString &exportId, std::function<void()> then, int attempts) {
+void MainWindow::releaseExport(const QString &exportId, const std::function<void()> &then, int attempts) {
     const auto resource="/v1/exports/"+QString::fromLatin1(QUrl::toPercentEncoding(exportId))+"/release";
     m_client->request(resource,{},[this,exportId,attempts,then](QJsonObject result,QString error){
         // An aborted download can still count as in progress for a moment.
@@ -8703,7 +8703,7 @@ void MainWindow::releaseExport(const QString &exportId, std::function<void()> th
     });
 }
 
-void MainWindow::releaseUpload(const QString &upload, const QString &digest, std::function<void()> then) {
+void MainWindow::releaseUpload(const QString &upload, const QString &digest, const std::function<void()> &then) {
     // A cancelled or failed PUT may have no verified receipt. Releasing
     // by ID alone could remove another client's file. Let it expire.
     if(upload.isEmpty() || digest.isEmpty()) { if(then) then(); return; }
@@ -8837,7 +8837,7 @@ void MainWindow::pollLargeImport(const std::shared_ptr<LargeImport> &run, const 
     reviewLargeImport(run,view["result"].toObject());
 }
 
-void MainWindow::finishLargeImport(const std::shared_ptr<LargeImport> &run, const QString &error, std::function<void()> cleaned) {
+void MainWindow::finishLargeImport(const std::shared_ptr<LargeImport> &run, const QString &error, const std::function<void()> &cleaned) {
     if(run->finished) { if(cleaned) cleaned(); return; }
     run->finished=true;
     if(m_largeImport==run) m_largeImport.reset();
@@ -9142,7 +9142,7 @@ void MainWindow::reviewLargeExport(const std::shared_ptr<LargeExport> &run, cons
     dialog->open();
 }
 
-void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, const QString &error, std::function<void()> cleaned) {
+void MainWindow::finishLargeExport(const std::shared_ptr<LargeExport> &run, const QString &error, const std::function<void()> &cleaned) {
     if(run->finished) { if(cleaned) cleaned(); return; }
     run->finished=true;
     if(m_largeExport==run) m_largeExport.reset();

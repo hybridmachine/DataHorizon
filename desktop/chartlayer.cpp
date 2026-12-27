@@ -380,7 +380,7 @@ bool ChartLayer::keyEvent(ChartOverlay *item,QKeyEvent *key) {
 // release would; a corner scrolled out of its pane's view, or moved past it,
 // is placed among that pane's cells. A resize moves the right and bottom edges.
 void ChartLayer::nudge(ChartOverlay *item,int key,Qt::KeyboardModifiers modifiers) {
-    const int step=modifiers&Qt::AltModifier?1:8;
+    const int step=(modifiers&Qt::AltModifier)?1:8;
     const QPoint delta(key==Qt::Key_Left?-step:key==Qt::Key_Right?step:0,key==Qt::Key_Up?-step:key==Qt::Key_Down?step:0);
     const auto chart=item->chart();
     if(modifiers&Qt::ShiftModifier) {
