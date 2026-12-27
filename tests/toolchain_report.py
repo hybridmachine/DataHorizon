@@ -50,13 +50,16 @@ def build_report(build, grid_path):
         'managed_sql_desktop': 120,
         'views_desktop': 900,
         'view_wizard': 600,
+        'excel_shortcuts': 600,
+        'recent_workbooks': 600,
         'service': 2400,
     }
     if current['system'] == 'Darwin':
         expected['development_bundle_signature'] = 30
     elif current['system'] == 'Windows':
         # CMake splits these suites on Windows; each part keeps the whole suite's budget.
-        for suite, parts in (('desktop', 6), ('python_workspace', 2), ('chart_authoring', 3), ('views_desktop', 3), ('view_wizard', 3)):
+        for suite, parts in (('desktop', 6), ('python_workspace', 2), ('chart_authoring', 3), ('views_desktop', 3), ('view_wizard', 3),
+                             ('excel_shortcuts', 2), ('recent_workbooks', 2)):
             budget = expected.pop(suite)
             expected.update({f'{suite}_{part}': budget for part in range(1, parts + 1)})
         del expected['service']
