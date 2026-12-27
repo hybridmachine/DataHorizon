@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "viewdialogs.h"
 #include "sqlhighlighter.h"
+#include <QAbstractItemView>
 #include <QAccessible>
 #include <QApplication>
 #include <QCheckBox>
@@ -9,6 +10,7 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMetaMethod>
@@ -93,6 +95,23 @@ void setColor(QLabel *label,const QColor &color) {
 }
 }
 
+void activateOnReturn(QAbstractItemView *view) {
+    class Filter : public QObject {
+    public:
+        explicit Filter(QAbstractItemView *view):QObject(view),m_view(view){}
+        bool eventFilter(QObject *,QEvent *event) override {
+            if(event->type()!=QEvent::KeyPress)return false;
+            const auto *key=static_cast<QKeyEvent *>(event);
+            if((key->key()!=Qt::Key_Return && key->key()!=Qt::Key_Enter) || key->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))return false;
+            const auto index=m_view->currentIndex();if(index.isValid() && index.flags()&Qt::ItemIsEnabled)emit m_view->activated(index);
+            return true;
+        }
+    private:
+        QAbstractItemView *m_view;
+    };
+    view->installEventFilter(new Filter(view));
+}
+
 namespace {
 using ViewText::plainLabel;
 using ViewText::setText;
@@ -129,7 +148,7 @@ ViewSqlDialog::ViewSqlDialog(const QString &view,const QString &problem,const QS
         }
         node->setExpanded(shape["changed"].toBool());
     }
-    connect(m_shapes,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *item){
+    activateOnReturn(m_shapes);connect(m_shapes,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *item){
         const auto name=item->data(0,Qt::UserRole).toString();if(!name.isEmpty())m_sql->insertPlainText(name);});
     m_sql=new QPlainTextEdit(sql);m_sql->setObjectName("viewSqlText");m_sql->setAccessibleName(tr("SQL of view %1").arg(view));m_sql->setTabChangesFocus(true);
     m_sql->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));m_sql->setStyleSheet(sqlEditorStyle("QPlainTextEdit"));

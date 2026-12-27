@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <functional>
 
+class QAbstractItemView;
 class QCheckBox;
 class QGridLayout;
 class QLabel;
@@ -45,6 +46,10 @@ void setText(QLabel *label,const QString &text);
 QColor tone(const QWidget *widget,bool done=false);
 void setColor(QLabel *label,const QColor &color);
 }
+
+/// Lets Return and Enter activate the current entry of a list that is not edited in place. Qt does that everywhere but on
+/// macOS, where Return edits. The key ends here, so that it does not press a button of the dialog as well.
+void activateOnReturn(QAbstractItemView *view);
 
 /**
  * @brief SQL editor for one view, next to the columns that a change will leave.
