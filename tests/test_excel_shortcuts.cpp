@@ -3,9 +3,20 @@
 // docs/design/excel-shortcut-audit.md has the comparison with Excel.
 #include "excelkeys.h"
 #include "formulaeditor.h"
+#include "functionhelper.h"
 #include "view_bench.h"
+#include <QSplitter>
 
 using Command=ExcelKeys::Command;
+
+/// A field on a platform where the Redo keys of the window are not standard keys, as Command+Y on macOS.
+class OtherPlatformLine : public QLineEdit {
+public:
+    using QLineEdit::QLineEdit;
+protected:
+    bool event(QEvent *event) override {if(event->type()==QEvent::ShortcutOverride && ExcelKeys::matches(static_cast<QKeyEvent *>(event),Command::Redo)){event->ignore();return true;}return QLineEdit::event(event);}
+    void keyPressEvent(QKeyEvent *event) override {if(ExcelKeys::matches(event,Command::Redo))event->ignore();else QLineEdit::keyPressEvent(event);}
+};
 
 class ExcelShortcutTests : public QObject {
     Q_OBJECT
@@ -160,7 +171,87 @@ private slots:
         }
     }
 
+    void theContextMenuIsForTheActiveCell() {
+        Bench bench;OK(bench.start(false));
+        const auto opensAt=[&](QWidget *pane) {
+            QPoint corner;
+            Steps steps({[&](QWidget *popup){auto *menu=qobject_cast<QMenu *>(popup);if(!menu || menu->objectName()!="cellContextMenu")return false;corner=menu->pos();menu->close();return true;}});
+            QContextMenuEvent event(QContextMenuEvent::Keyboard,QPoint(5,5),pane->mapToGlobal(QPoint(5,5)));QApplication::sendEvent(pane,&event);
+            if(!QTest::qWaitFor([&]{return steps.finished();},Wait))return QPoint(-1,-1);
+            return corner;
+        };
+        const auto inside=[&](const QPoint &corner,QTableView *view){return QRect(view->viewport()->mapToGlobal(QPoint(0,0)),view->viewport()->size()).contains(corner);};
+        // Scrolled away: the cell comes back into view, and stays the active one.
+        bench.select(2,2,2,2);grid(bench)->verticalScrollBar()->setValue(grid(bench)->verticalScrollBar()->maximum());
+        QVERIFY(!grid(bench)->viewport()->rect().intersects(grid(bench)->visualRect(grid(bench)->currentIndex())));
+        QVERIFY(inside(opensAt(grid(bench)),grid(bench)));QCOMPARE(selected(bench),QRect(2,2,1,1));
+        // The focus is in a frozen pane that does not have the cell.
+        bench.select(3,2,3,2);bench.trigger("freezePanesAction");bench.select(9,6,9,6);
+        for(const char *name:{"frozenTopRow","frozenFirstColumn","frozenCorner"}) {
+            auto *pane=bench.window->findChild<QTableView *>(name);QVERIFY(pane);
+            QVERIFY2(inside(opensAt(pane),grid(bench)),name);QCOMPARE(selected(bench),QRect(6,9,1,1));QCOMPARE(grid(bench)->currentIndex(),bench.window->model()->index(8,5));
+        }
+        // And the other way round.
+        bench.select(1,1,1,1);QVERIFY(inside(opensAt(grid(bench)),bench.window->findChild<QTableView *>("frozenCorner")));QCOMPARE(selected(bench),QRect(1,1,1,1));
+    }
+    void clearKeysNeedTheFocusInTheGrid() {
+        Bench bench;OK(bench.start(false));OK(bench.edit(cellsEdit({{"5"}})));bench.select(1,1,1,1);const auto sent=bench.receipts->count();
+        auto *issues=bench.window->findChild<QDockWidget *>("issuesDock");issues->show();
+        QList<QWidget *> others{issues->findChild<QPlainTextEdit *>(),bench.window->findChild<QTreeWidget *>(),bench.window->findChild<QTabBar *>("sheets")};
+        for(auto *other:others) {
+            QVERIFY(other);other->setFocusPolicy(Qt::StrongFocus);
+            for(const auto &key:ExcelKeys::keys(Command::ClearContents)){press(other,key);QVERIFY2(!bench.busy(),qPrintable(other->objectName()+' '+key.toString()));}
+        }
+        QTest::qWait(100);QVERIFY(!bench.busy());QCOMPARE(bench.receipts->count(),sent);QCOMPARE(bench.source(1,1),QString("5"));
+        // A frozen pane is part of the grid.
+        bench.select(2,2,2,2);bench.trigger("freezePanesAction");bench.select(1,1,1,1);const auto before=bench.ready->count();
+        press(bench.window->findChild<QTableView *>("frozenCorner"),ExcelKeys::keys(Command::ClearContents)[0]);OK(bench.committed(before));QCOMPARE(bench.source(1,1),QString());
+    }
+    void insertAndDeleteDoNotAskWhenTheyCannotWork() {
+        Bench bench;OK(bench.start(false));bench.select(3,2,3,2);bench.trigger("hideRowsAction");OK(bench.settle());bench.select(1,1,1,1);
+        for(const auto command:{Command::InsertCells,Command::DeleteCells}) {
+            bool asked=false;Steps steps({[&](QWidget *modal){asked=true;modal->close();return true;}});
+            press(grid(bench),ExcelKeys::keys(command)[0]);QVERIFY(!asked);
+        }
+        QVERIFY2(bench.issues().contains("Show hidden rows and columns"),qPrintable(bench.issues()));
+    }
+    void goToClosesTheFunctionHelper() {
+        Bench bench;OK(bench.start(false));bench.select(2,2,2,2);auto *line=bench.window->findChild<QLineEdit *>("source");
+        auto *helper=bench.window->findChild<FunctionHelperDialog *>();QVERIFY(helper);
+        line->setFocus();QTest::keyClicks(line,"=SUM(");QTRY_VERIFY_WITH_TIMEOUT(helper->isVisible(),Wait);
+        // From a field of the helper, not from the formula line.
+        QLineEdit *field=nullptr;for(auto *found:helper->findChildren<QLineEdit *>())if(found->isVisible() && found->property("dhParamIndex").isValid()){field=found;break;}
+        QVERIFY(field);press(field,ExcelKeys::keys(Command::GoTo)[0]);
+        QVERIFY(bench.window->findChild<QLineEdit *>("address")->hasFocus());QVERIFY(!helper->isVisible());
+    }
+
     // ---- Where text is typed, the keys belong to the text ----
+    void redoKeysInPanelsStayInTheText() {
+        Bench bench;OK(bench.start(false));OK(bench.edit(cellsEdit({{"5"}})));OK(bench.undo());const auto sent=bench.receipts->count();
+        QVERIFY(action(bench,"redoAction")->isEnabled());
+        // The address box, and each kind of field that a panel can have. A floating panel is a window of its own.
+        auto *address=bench.window->findChild<QLineEdit *>("address");
+        auto *dock=new QDockWidget(bench.window.get());auto *body=new QSplitter(dock);dock->setWidget(body);bench.window->addDockWidget(Qt::RightDockWidgetArea,dock);
+        auto *line=new OtherPlatformLine(body);auto *text=new QTextEdit(body);auto *plain=new QPlainTextEdit(body);auto *combo=new QComboBox(body);combo->setEditable(true);
+        for(QWidget *field:QList<QWidget *>{line,text,plain,combo})body->addWidget(field);
+        const auto content=[&](QWidget *field)->QString {
+            if(auto *found=qobject_cast<QLineEdit *>(field))return found->text();
+            if(auto *found=qobject_cast<QComboBox *>(field))return found->currentText();
+            return field==text?text->toPlainText():plain->toPlainText();
+        };
+        for(const bool floating:{false,true}) {
+            dock->setFloating(floating);dock->show();
+            for(QWidget *field:QList<QWidget *>{address,line,text,plain,combo})for(const auto &key:ExcelKeys::keys(Command::Redo)) {
+                if(auto *found=qobject_cast<QLineEdit *>(field))found->clear();else if(field==combo)combo->clearEditText();else if(field==text)text->clear();else plain->clear();
+                field->window()->activateWindow();field->setFocus();QTRY_VERIFY(field->hasFocus());
+                QTest::keyClicks(field,"ab");QTest::keySequence(field,QKeySequence(QKeySequence::Undo));const auto undone=content(field);QVERIFY(undone!="ab");
+                QTest::keySequence(field,key);QVERIFY2(content(field)=="ab",qPrintable(QString("%1 %2: %3").arg(field->metaObject()->className(),key.toString(),content(field))));
+            }
+        }
+        QTest::qWait(100);QCOMPARE(bench.receipts->count(),sent);QCOMPARE(bench.source(1,1),QString());
+        // In the grid the same keys redo the edit.
+        const auto before=bench.ready->count();press(grid(bench),ExcelKeys::keys(Command::Redo)[0]);OK(bench.committed(before));QCOMPARE(bench.source(1,1),QString("5"));
+    }
     void keysInAFormulaStayInTheFormula() {
         Bench bench;OK(bench.start(false));OK(bench.edit(cellsEdit({{"5"}})));const auto sent=bench.receipts->count();
         bench.select(2,2,2,2);auto *line=bench.window->findChild<QLineEdit *>("source");line->setFocus();QTest::keyClicks(line,"=A1");

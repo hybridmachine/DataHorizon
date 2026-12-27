@@ -22,6 +22,8 @@
 #include <QtGlobal>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <filesystem>
+#include <system_error>
 
 namespace {
 
@@ -42,10 +44,18 @@ QString normalizedPath(const QString &path)
 
 bool samePath(const QString &left, const QString &right)
 {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    if (left == right) {
+        return true;
+    }
+#if defined(Q_OS_WIN)
     return left.compare(right, Qt::CaseInsensitive) == 0;
+#elif defined(Q_OS_MACOS)
+    // A volume can tell upper from lower case, so ask whether the two names lead to one file.
+    std::error_code error;
+    return left.compare(right, Qt::CaseInsensitive) == 0
+        && std::filesystem::equivalent(QFileInfo(left).filesystemFilePath(), QFileInfo(right).filesystemFilePath(), error);
 #else
-    return left == right;
+    return false;
 #endif
 }
 

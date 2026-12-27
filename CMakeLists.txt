@@ -78,7 +78,7 @@ target_sources(datahorizon_desktop PRIVATE
     desktop/commandband.cpp desktop/commandband.h
     desktop/workbooknavigator.cpp desktop/workbooknavigator.h
     desktop/gridchrome.cpp desktop/gridchrome.h
-    desktop/functionsignature.h desktop/excelkeys.h
+    desktop/functionsignature.h desktop/excelkeys.h desktop/textredokeys.h
     desktop/appsettings.cpp desktop/appsettings.h
     desktop/functionhelper.cpp desktop/functionhelper.h)
 qt_add_resources(datahorizon_desktop modern_ui_icons

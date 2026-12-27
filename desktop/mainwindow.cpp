@@ -14,6 +14,7 @@
 #include "functionhelper.h"
 #include "appsettings.h"
 #include "excelkeys.h"
+#include "textredokeys.h"
 #include "referencepickerdialog.h"
 #include "tracenavigation.h"
 #include "formatcellsdialog.h"
@@ -1014,7 +1015,12 @@ void MainWindow::buildUi() {
     });
     fillSeriesAction->setIcon(UiIcons::icon(QStringLiteral("fill_series")));
     auto *refreshStoredDataAction = add(edit, tr("Refresh stored data"), {}, [this] { if (!m_busy) refresh(); });excelKeys(refreshStoredDataAction,ExcelKeys::Command::RefreshStoredData);refreshStoredDataAction->setObjectName("refreshStoredDataAction");refreshStoredDataAction->setIcon(UiIcons::icon(QStringLiteral("recalc")));
-    excelKeys(add(edit, tr("Go to cell or name…"), {}, [this] { if (!m_address->isEnabled()) return; m_address->setFocus(Qt::ShortcutFocusReason); m_address->selectAll(); }), ExcelKeys::Command::GoTo)->setObjectName("goToAction");
+    excelKeys(add(edit, tr("Go to cell or name…"), {}, [this] {
+        // This works while the window is busy too. Otherwise the address that follows would be typed into the cell.
+        if (m_info.isEmpty() || sheetCovered()) return;
+        leaveFormulaForAddress();
+        m_address->setFocus(Qt::ShortcutFocusReason); m_address->selectAll();
+    }), ExcelKeys::Command::GoTo)->setObjectName("goToAction");
     auto *findAction = add(edit, tr("Find in selection…"), QKeySequence::Find, [this] { findDialog(false); });findAction->setObjectName("findAction");findAction->setIcon(UiIcons::icon(QStringLiteral("search")));
     m_findNext=add(edit,tr("Find next in results"),{},[this]{navigateFind(1);});
     m_findPrevious=add(edit,tr("Find previous in results"),{},[this]{navigateFind(-1);});
@@ -1240,6 +1246,7 @@ void MainWindow::buildUi() {
     auto *formula = new QHBoxLayout(m_formulaBar);
     m_address = new QLineEdit("A1", m_formulaBar); m_address->setObjectName("address"); m_address->setAccessibleName(tr("Cell address or name")); m_address->setMaximumWidth(180); m_address->setToolTip(tr("Cell, range or name, for example B2:D20 or Quantities (up to 10,000 cells)"));
     m_address->installEventFilter(this);
+    qApp->installEventFilter(new TextRedoKeys(this));
     auto *fxButton = new QToolButton(m_formulaBar);
     fxButton->setObjectName("formulaFxButton");
     fxButton->setToolTip(tr("Formula functions…"));
@@ -1710,6 +1717,9 @@ void MainWindow::buildUi() {
         auto *action=excelKeys(add(view,label,{},run),command);action->setObjectName(name);action->setShortcutContext(Qt::WidgetShortcut);
         m_grid->addAction(action);for(auto *pane:m_frozenTop->views())pane->addAction(action);m_navigationActions.append(action);
     };
+    // The delete key must not clear cells while the focus is in a panel or on a tab.
+    clearContentsAction->setShortcutContext(Qt::WidgetShortcut);
+    m_grid->addAction(clearContentsAction);for(auto *pane:m_frozenTop->views())pane->addAction(clearContentsAction);
     addGridAction(tr("Go to start of sheet"),"goToStartAction",ExcelKeys::Command::GoToStart,[this]{navigateToStart(false);});
     addGridAction(tr("Extend to start of sheet"),"extendToStartAction",ExcelKeys::Command::ExtendToStart,[this]{navigateToStart(true);});
     addGridAction(tr("Select entire rows"),"selectRowsAction",ExcelKeys::Command::SelectRow,[this]{selectWholeSections(false);});
@@ -2874,6 +2884,7 @@ void MainWindow::showCommandPalette() {
         QStringLiteral("functionHelperAction"),
     };
 
+    updateRecentMenu();
     QList<CommandPaletteDialog::Entry> entries;
     std::function<void(QMenu *, const QString &)> collectMenu = [&](QMenu *menu, const QString &category) {
         if (!menu || !menu->isEnabled()) return;
@@ -2909,7 +2920,9 @@ void MainWindow::showCommandPalette() {
                     continue;
                 }
             }
-            const QString label = stripMenuMnemonic(act->text());
+            // The entries of Open Recent have numbers in the menu.
+            const QString recent = act->property("recentWorkbook").toString();
+            const QString label = recent.isEmpty() ? stripMenuMnemonic(act->text()) : tr("Open recent: %1").arg(recent);
             if (label.isEmpty()) continue;
             CommandPaletteDialog::Entry entry;
             entry.id = !objName.isEmpty() ? objName : (category + QLatin1Char(':') + label);
@@ -5299,7 +5312,9 @@ void MainWindow::updateRecentMenu() {
             if (const auto home = QDir::homePath(); folder == home || folder.startsWith(home + QLatin1Char('/'))) folder.replace(0, home.size(), QStringLiteral("~"));
             label += QStringLiteral(" — ") + QDir::toNativeSeparators(folder);
         }
+        const QString name = label;
         auto *action = m_recentMenu->addAction(QStringLiteral("&%1 %2").arg(++number).arg(label.replace(QLatin1Char('&'), QLatin1String("&&"))));
+        action->setProperty("recentWorkbook", name);
         action->setObjectName(QStringLiteral("openRecentAction%1").arg(number));
         action->setData(path);
         action->setToolTip(QDir::toNativeSeparators(path));
@@ -6682,13 +6697,17 @@ void MainWindow::changeSheet(int index) {
     updateNavigatorSnapshot();
 }
 
+bool MainWindow::canChangeStructure() {
+    if(!m_hiddenRows.isEmpty() || !m_hiddenColumns.isEmpty()) {issue("Show hidden rows and columns before structural edits."); return false;}
+    if (m_model->projected()) { issue("Clear the list view before changing rows or columns."); return false; }
+    if (m_grid->selectionModel()->selection().size()!=1) { issue("Select one contiguous range of rows or columns."); return false; }
+    return true;
+}
+
 void MainWindow::changeStructure(bool columns, bool remove) {
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
-    if(!m_hiddenRows.isEmpty() || !m_hiddenColumns.isEmpty()) {issue("Show hidden rows and columns before structural edits."); return;}
-    if (m_model->projected()) { issue("Clear the list view before changing rows or columns."); return; }
-    const auto ranges=m_grid->selectionModel()->selection();
-    if (ranges.size()!=1) { issue("Select one contiguous range of rows or columns."); return; }
-    const auto range=ranges.first();
+    if (!canChangeStructure()) return;
+    const auto range=m_grid->selectionModel()->selection().first();
     const int start=(columns?range.left():range.top())+1;
     const int count=columns?range.width():range.height();
     auto command=targetContext({{"action",QString(columns?"columns_":"rows_")+(remove?"delete":"insert")},
@@ -6705,6 +6724,7 @@ void MainWindow::changeStructure(bool columns, bool remove) {
 
 void MainWindow::changeSelectedStructure(bool remove) {
     if (m_busy || m_unknown || m_info.isEmpty() || m_info["readonly"].toBool()) return;
+    if (!canChangeStructure()) return;
     QString axis;
     if (selectedWholeAxis(&axis,nullptr)) { changeStructure(axis==QLatin1String("column"),remove); return; }
     const auto target=targetContext();const auto selection=m_grid->selectionModel()->selection();
@@ -8358,6 +8378,15 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     event->accept();
 }
 
+void MainWindow::leaveFormulaForAddress() {
+    if (!m_functionHelper || !m_functionHelper->isVisible() || m_formulaCrossSheet) return;
+    m_sourceFormulaEditing = false;
+    m_pointSpan.clear();
+    hideFunctionHelper(true);
+    updateLivePointVisuals();
+    updateChartPassThrough();
+}
+
 bool MainWindow::discardQueryDraft(){
     if(!m_relational->hasUnsavedQuery())return true;
     QMessageBox review(QMessageBox::Question,tr("Discard SQL definition draft?"),tr("Discard the unsubmitted SQL and parameter definition? Saved native queries and stored data remain."),QMessageBox::Yes|QMessageBox::Cancel,this);review.setObjectName("discardQueryDraft");review.setOption(QMessageBox::Option::DontUseNativeDialog);review.setDefaultButton(QMessageBox::Cancel);
@@ -8395,12 +8424,7 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
     if(isMenuKey() && m_frozenTop && m_charts->selectedChart().isEmpty()) {
         // The event arrives at the focused pane, not at its viewport.
         auto views=m_frozenTop->views();views.append(m_grid);
-        for(auto *view:views)if(object==view) {
-            const auto cell=m_grid->currentIndex();
-            if(cell.isValid())
-                showCellContextMenu(view,view->visualRect(view->model()->index(cell.row(),cell.column())).center());
-            return true;
-        }
+        for(auto *view:views)if(object==view) {showCurrentCellMenu();return true;}
     }
     if(m_painterPending || !m_painterRows.isEmpty()) {
         if(event->type()==QEvent::KeyPress){const auto key=static_cast<QKeyEvent *>(event)->key();cancelFormatPainter();if(key==Qt::Key_Escape)return true;}
@@ -8427,15 +8451,7 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event) {
         if(event->type()==QEvent::KeyPress){const auto *key=static_cast<QKeyEvent *>(event);finishReferencePick(false);if(key->key()==Qt::Key_Escape)return true;}
         else if(referenceMouseEvent(object,event))return true;
     }
-    if (object == m_address && event->type() == QEvent::MouseButtonPress) {
-        if (m_functionHelper && m_functionHelper->isVisible() && !m_formulaCrossSheet) {
-            m_sourceFormulaEditing = false;
-            m_pointSpan.clear();
-            hideFunctionHelper(true);
-            updateLivePointVisuals();
-            updateChartPassThrough();
-        }
-    }
+    if (object == m_address && event->type() == QEvent::MouseButtonPress) leaveFormulaForAddress();
     if(object==m_source) {
         if(event->type()==QEvent::MouseButtonPress && activeCellEditor()) {
             handoffCellEditorToSource(true);
@@ -9914,14 +9930,25 @@ void MainWindow::deleteActiveComment() {
     });
 }
 
-void MainWindow::showCellContextMenu(QTableView *view, const QPoint &pos) {
+void MainWindow::showCurrentCellMenu() {
+    const auto cell=m_grid->currentIndex();
+    if(!cell.isValid()) return;
+    // Another pane than the focused one can show the cell, and the cell can be scrolled away.
+    m_frozenTop->focusCurrent();
+    const bool top=cell.row()<m_frozenTop->frozenRows(),left=cell.column()<m_frozenTop->frozenColumns();
+    auto *view=top && left?m_frozenTop->cornerView():top?m_frozenTop->view():left?m_frozenTop->leftView():m_grid;
+    const auto shown=view->visualRect(view->model()->index(cell.row(),cell.column())).intersected(view->viewport()->rect());
+    showCellContextMenu(view,shown.center(),false);
+}
+
+void MainWindow::showCellContextMenu(QTableView *view, const QPoint &pos, bool selectAtPosition) {
     if (!view || m_info.isEmpty() || sheetCovered() || !m_model
         || m_pickingReference || m_externalPicking || chartPickActive()
         || m_painterPending || !m_painterRows.isEmpty()
         || m_formulaCrossSheet || activeCellEditor()) {
         return;
     }
-    const QModelIndex clicked = view->indexAt(pos);
+    const QModelIndex clicked = selectAtPosition ? view->indexAt(pos) : QModelIndex();
     if (clicked.isValid()) {
         const QModelIndex srcIdx = m_model->index(clicked.row(), clicked.column());
         if (srcIdx.isValid() && !m_grid->selectionModel()->isSelected(srcIdx)) {

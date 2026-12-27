@@ -241,7 +241,9 @@ private:
     void navigateToInternalLocation(const QString &target);
     void openCommentsForActiveCell(bool focusComposer = true);
     void deleteActiveComment();
-    void showCellContextMenu(QTableView *view, const QPoint &pos);
+    void showCellContextMenu(QTableView *view, const QPoint &pos, bool selectAtPosition = true);
+    void showCurrentCellMenu();
+    void leaveFormulaForAddress();
     bool confirmRichTextEdit(int row1, int col1);
     void updateAttachmentActions();
     void syncCommentsPanel(bool bindNow = false);
@@ -464,6 +466,7 @@ private:
     void showFindMatch(int index);
     bool validFindPage(const QJsonObject &result,const QJsonObject &scope,int offset) const;
     void changeSheet(int index);
+    bool canChangeStructure();
     void changeStructure(bool columns, bool remove);
     /// Inserts or deletes the selected whole rows or columns. For any other selection it asks which of the two is meant.
     void changeSelectedStructure(bool remove);

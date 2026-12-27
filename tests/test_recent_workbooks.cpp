@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // File > Open Recent: the stored list, and the menu in a window with a real service.
 #include "appsettings.h"
+#include "commandpalette.h"
+#include "excelkeys.h"
 #include "view_bench.h"
 #include <QFileDialog>
 #include <QSettings>
@@ -37,7 +39,10 @@ private slots:
         QVERIFY(QFile::link(file,temp.filePath("link.dhwb")));settings.addRecentWorkbook(temp.filePath("link.dhwb"));QCOMPARE(settings.recentWorkbooks(),QStringList({file,other}));
 #endif
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-        settings.addRecentWorkbook(file.toUpper());QCOMPARE(settings.recentWorkbooks().size(),2);
+        // Another spelling is the same file only where the volume ignores case.
+        const auto shouted=temp.filePath("folder/BOOK.dhwb");
+        if(QFileInfo::exists(shouted)){settings.addRecentWorkbook(shouted);QCOMPARE(settings.recentWorkbooks().size(),2);QVERIFY(QFileInfo(settings.recentWorkbooks()[0])==QFileInfo(file));}
+        else {const auto second=touch(temp,"folder/BOOK.dhwb");settings.addRecentWorkbook(second);QCOMPARE(settings.recentWorkbooks(),QStringList({second,file,other}));settings.removeRecentWorkbook(second);}
 #endif
         // A file that is gone can still be removed.
         QVERIFY(QFile::remove(other));settings.removeRecentWorkbook(other);QCOMPARE(settings.recentWorkbooks().size(),1);
@@ -58,6 +63,17 @@ private slots:
         QCOMPARE(QFileInfo(bench.info()["path"].toString()).fileName(),QString("views.dhwb"));QCOMPARE(labels(bench),QStringList({"&1 views.dhwb","&2 R&&D.dhwb","Clear Recent"}));
         // The next window has the same list.
         bench.open("R&D.dhwb");QVERIFY2(bench.failure.isEmpty(),qPrintable(bench.failure));QCOMPARE(labels(bench),QStringList({"&1 R&&D.dhwb","&2 views.dhwb","Clear Recent"}));
+    }
+    void theCommandPaletteNamesThem() {
+        Bench bench;OK(bench.start(false));OK(openAgain(bench,"R&D.dhwb",true));
+        // Another window has added a file since the menu was last shown.
+        QVERIFY(QFile::copy(bench.temp.filePath("views.dhwb"),bench.temp.filePath("late.dhwb")));settings(bench).addRecentWorkbook(bench.temp.filePath("late.dhwb"));QStringList shown;
+        QTimer::singleShot(200,bench.window.get(),[&]{auto *palette=QApplication::activeModalWidget();if(!palette)palette=bench.window->findChild<CommandPaletteDialog *>();if(!palette)return;
+            for(auto *list:palette->findChildren<QAbstractItemView *>())for(int row=0;row<list->model()->rowCount();++row)shown.append(list->model()->index(row,0).data().toString());palette->close();});
+        for(auto *found:bench.window->findChildren<QAction *>())if(found->shortcuts().contains(ExcelKeys::keys(ExcelKeys::Command::CommandPalette)[0])){found->trigger();break;}
+        QTRY_VERIFY_WITH_TIMEOUT(!shown.isEmpty(),Wait);const auto all=shown.join('\n');
+        for(const char *name:{"Open recent: late.dhwb","Open recent: R&D.dhwb","Open recent: views.dhwb"})QVERIFY2(all.contains(name),qPrintable(all));
+        QVERIFY2(!all.contains("1 late.dhwb"),qPrintable(all));
     }
     void sameNamesShowTheirFolders() {
         Bench bench;OK(bench.start(false));QVERIFY(QDir(bench.temp.path()).mkpath("north"));QVERIFY(QDir(bench.temp.path()).mkpath("south"));
