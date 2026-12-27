@@ -23,7 +23,7 @@ import uuid
 
 from . import live_sources, view_sql
 from .engine import OPERATION_SECONDS, EngineError, encoded, require, sql_deadline, valid_uuid
-from .query_sql import configure
+from .query_sql import configure, execute
 from .query_views import statement, zero_rows
 
 KIND = "view"
@@ -1117,7 +1117,7 @@ def compile_whole(snapshot, definitions, statements, check):
             return sqlite3.SQLITE_OK
         db.set_authorizer(allow)
         try:
-            return [[row[:7] for row in db.execute("EXPLAIN " + sql) if row[1] != "Explain"] for sql in statements]
+            return [[row[:7] for row in execute(db, "EXPLAIN " + sql) if row[1] != "Explain"] for sql in statements]
         except sqlite3.Error as error:
             check()
             raise EngineError("VIEW_LIMIT", f"SQLite cannot run this view: {str(error)[:256]}", 409) from error

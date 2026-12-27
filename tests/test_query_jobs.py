@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import uuid
 from unittest.mock import patch
 from datahorizon.engine import Workbook,EngineError
 from datahorizon.client import LocalService,APIError
+from datahorizon import query_sql
 from datahorizon.query_sql import bindings,authorize
 from datahorizon.query_storage import create
 from datahorizon.query_views import preview
@@ -46,6 +48,34 @@ class QueryJobTests(unittest.TestCase):
         for sql in ('DELETE FROM Customers','PRAGMA journal_mode=WAL','ATTACH DATABASE \'x\' AS x','BEGIN','EXPLAIN SELECT 1'):
             with self.assertRaises(EngineError):self.run_query(sql)
         self.assertEqual(self.book.state(),before);self.assertEqual(self.book.db.execute('SELECT count(*) FROM Customers').fetchone()[0],2)
+    def test_a_with_query_read_many_times_is_not_too_deep(self):
+        """SQLite 3.54.0 and 3.54.1 compare the cursors of the whole statement with the limit on the depth of expressions."""
+        totals='WITH totals AS (SELECT Customer,sum(Qty) AS Qty FROM Orders GROUP BY Customer) SELECT '+','.join(f'(SELECT sum(Qty) FROM totals) AS a{i}' for i in range(60))
+        result=self.run_query(totals);self.assertEqual(result['status'],'completed',result);self.assertEqual(self.page(result,columns=['0','59'])['rows'][0]['values'],[6,6]);self.release(result)
+        self.assertEqual(len(preview(self.book,dict(name='Often',sql=totals,parameters=[],expected_state=self.book.state()))['query']['shape']),60)
+        # The limit on the depth of an expression stays the same, also in a statement with that many cursors.
+        for depth,status in ((90,'completed'),(110,'failed')):
+            result=self.run_query(f"{totals},{'+'.join(['1']*depth)} AS deep");self.assertEqual(result['status'],status,result)
+            if status=='failed':self.assertIn('Expression tree is too large (maximum depth 100)',result['error']['message'])
+            self.release(result)
+    def test_the_depth_limit_gives_way_only_to_a_count_of_cursors(self):
+        class Refusing:
+            """A connection that refuses a statement below a limit, as SQLite 3.54.1 does."""
+            def __init__(self,message,needs):self.message,self.needs,self.limit,self.tries=message,needs,100,[]
+            def setlimit(self,category,limit):self.limit,before=limit,self.limit;return before
+            def execute(self,sql,values):
+                self.tries.append(self.limit)
+                if self.limit<self.needs:raise sqlite3.OperationalError(self.message)
+                return 'rows'
+        deep='VIEWs and/or subqueries nested too deep'
+        for version,message,needs,tries in (((3,54,0),deep,300,[100,1000]),((3,54,1),deep,300,[100,1000]),((3,54,1),deep,2000,[100,1000]),((3,53,0),deep,300,[100]),((3,55,0),deep,300,[100]),
+                ((3,54,1),'Expression tree is too large (maximum depth 100)',300,[100]),((3,54,1),deep,50,[100])):
+            with self.subTest(version=version,message=message,needs=needs),patch.object(sqlite3,'sqlite_version_info',version):
+                db=Refusing(message,needs)
+                if needs<=tries[-1]:self.assertEqual(query_sql.execute(db,'SELECT 1'),'rows')
+                else:
+                    with self.assertRaisesRegex(sqlite3.OperationalError,re.escape(message)):query_sql.execute(db,'SELECT 1')
+                self.assertEqual((db.tries,db.limit),(tries,100))
     def test_bound_values_cannot_become_sql_and_parameter_lexer_skips_literals_comments(self):
         sql="-- :ignored\n SELECT ':also_ignored',Name FROM Customers WHERE ID=:id /* :ignored_too */"
         result=self.run_query(sql,parameters=[dict(name='id',type='text')],values=dict(id="C001' OR 1=1 --"));self.assertEqual(self.page(result)['rows'],[])

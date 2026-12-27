@@ -105,6 +105,22 @@ def configure(db):
         db.setlimit(category,limit)
 
 
+def execute(db,sql,values=()):
+    """Run a statement on a connection that limits the depth of expressions, and do not let SQLite count cursors as depth.
+
+    Up to 3.53 that limit is only about expressions, and from 3.55 also about nested views and subqueries. SQLite 3.54.0 and
+    3.54.1 also compare it with the cursors of the whole statement, as soon as that has a WITH query. SQLite copies a WITH query
+    for every use, so an ordinary statement has more than 100. Only then the statement gets the default limit of SQLite. When
+    SQLite counts the cursors, it has already parsed the statement and refused every expression in it that is too deep.
+    """
+    try:return db.execute(sql,values)
+    except sqlite3.OperationalError as error:
+        if not (3,54)<=sqlite3.sqlite_version_info<(3,55) or str(error)!='VIEWs and/or subqueries nested too deep':raise
+    before=db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,1000)
+    try:return db.execute(sql,values)
+    finally:db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH,before)
+
+
 def scalar(value):
     if type(value) is int and abs(value)>2**53-1:return dict(type='integer',value=str(value))
     require(value is None or type(value) in (str,int,float),'QUERY_VALUE','BLOB query results require an explicit SQL representation such as hex()',409)

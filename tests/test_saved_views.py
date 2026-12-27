@@ -196,6 +196,13 @@ class DefinitionTests(ViewCase):
             mutate(self.book, action="view_save", view="Everything", sql="SELECT a.*, b.* FROM Wide a JOIN Wide b ON b._row=a._row")
         self.assertEqual(self.definitions(), before)
 
+    def test_a_view_can_read_a_with_query_many_times(self):
+        self.data()
+        columns = ", ".join(f"(SELECT sum(Qty) FROM sums) AS a{at}" for at in range(30))
+        self.view("Often", f"WITH sums AS (SELECT Region, sum(Qty) AS Qty FROM Sales GROUP BY Region) SELECT {columns}")
+        self.settled()
+        self.assertEqual(set(self.outside("SELECT * FROM Often")[0]), set(self.outside("SELECT sum(Qty) FROM Sales")[0]))
+
     # --- The first view ---
 
     def test_the_first_view_upgrades_a_workbook_without_sources(self):

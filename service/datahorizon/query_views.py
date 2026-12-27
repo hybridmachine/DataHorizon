@@ -8,7 +8,7 @@ import uuid
 from contextlib import closing
 from .engine import EngineError,encoded,require,valid_uuid,sql_deadline
 from .relational import objects,tables,store,structure_hook
-from .query_sql import bindings,authorize
+from .query_sql import bindings,authorize,execute
 from .table_promotion import convert
 
 ACTIONS={'query_save','query_rename','query_delete'}
@@ -68,7 +68,7 @@ def prepare(db,sql,parameters,registered,deadline):
         for category,limit in limits:previous.append((category,db.setlimit(category,limit)))
         dependencies,denied=authorize(db,registered,(),check)
         with sql_deadline(db,deadline):
-            cursor=db.execute(zero_rows(clean),values)
+            cursor=execute(db,zero_rows(clean),values)
             shape=[dict(id=str(i),name=c[0]) for i,c in enumerate(cursor.description)]
             require(1<=len(shape)<=256 and all(len(c['name'].encode())<=1024 for c in shape) and sum(len(c['name'].encode()) for c in shape)<=65536,'QUERY_LIMIT','Saved result shape exceeds query limits')
             require(cursor.fetchone() is None,'INTERNAL_ERROR','Definition review cannot evaluate result rows')
