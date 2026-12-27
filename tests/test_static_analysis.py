@@ -27,11 +27,15 @@ class StaticAnalysisTests(unittest.TestCase):
 
     def test_parses_and_merges_findings(self):
         line = f"{ROOT / 'desktop' / 'a.h'}:12:3: warning: narrowing [int] here [bugprone-narrowing-conversions]"
-        output = "\n".join([line, "   12 | code", line, "C:\\src\\b.cpp:1:2: style: text [shadowFunction]",
+        traversed = f"{ROOT / 'tools' / '..' / 'desktop' / 'a.h'}:12:3: warning: narrowing [int] here [bugprone-narrowing-conversions]"
+        output = "\n".join([line, "   12 | code", line, traversed,
+                            "tools/../desktop/a.h:12:3: warning: narrowing [int] here [bugprone-narrowing-conversions]",
+                            "C:\\src\\b.cpp:1:2: style: text [shadowFunction]",
                             "desktop/a.h:12:3: note: no check name"])
         findings = analysis.parse_findings(output)
         self.assertEqual({(item.line, item.check) for item in findings},
                          {(12, "bugprone-narrowing-conversions"), (1, "shadowFunction")})
+        self.assertEqual(len(findings), 2)
         self.assertIn("desktop/a.h", {item.file for item in findings})
 
     def test_hides_only_moc_output_from_cppcheck(self):
@@ -40,6 +44,8 @@ class StaticAnalysisTests(unittest.TestCase):
             with self.subTest(generated=generated):
                 entry = {"command": f"c++ -I/src/desktop {generated} -isystem /qt -c a.cpp"}
                 self.assertEqual(analysis.without_moc(entry)["command"], "c++ -I/src/desktop -isystem /qt -c a.cpp")
+                trailing = {"command": f"c++ -I/src/desktop {generated}"}
+                self.assertEqual(analysis.without_moc(trailing)["command"], "c++ -I/src/desktop")
 
     def run_main(self, output, *options, returncode=0):
         with tempfile.TemporaryDirectory() as folder:
