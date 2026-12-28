@@ -216,6 +216,52 @@ class WorkerBlockTests(unittest.TestCase):
                                   + [(self.sheet, row, 1) for row in range(100, 100 + others)])
                     self.assertEqual((reader._blocks.enabled, reader.store.blocks.enabled), (used, used))
 
+    def blocks_used(self, keys, resolved, *, continued):
+        """Whether evaluate_page reads in blocks when the session has the results of some formulas of the batch."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM cells")
+        self.insert([(row, col, "=1", "formula") for _, row, col in keys])
+        self.book.refresh()
+        snapshot = calculation_worker._SessionSnapshot(dict.fromkeys(resolved, 1), dict.fromkeys(resolved, "volatile"), None)
+        used, evaluate = [], calculation_worker._evaluate_keys
+
+        def spied(db, reader, coords, *args, **kwargs):
+            used.append((reader._blocks.enabled, reader.store.blocks.enabled))
+            return evaluate(db, reader, coords, *args, **kwargs)
+
+        with patch.object(calculation_worker, "_evaluate_keys", spied):
+            _, batch, *_ = calculation_worker.evaluate_page(
+                self.path, None, self.sheet, (0, 0), lambda: None, session_snapshot=snapshot,
+                continuation=list(reversed(keys)) if continued else None)
+        self.assertEqual({key for key, *_ in batch}, set(keys) - set(resolved))
+        self.assertEqual(len(used), 1)
+        return used[0]
+
+    def check_resolved_formulas_do_not_count(self, *, continued):
+        area = lambda first, last, columns: [(self.sheet, row, col) for row in range(first, last + 1)
+                                             for col in range(1, columns + 1)]
+        # Eleven of 40 rows are left, and twenty rows follow a whole batch in eight rows.
+        self.assertEqual(self.blocks_used(area(1, 40, 1), area(1, 29, 1), continued=continued), (False, False))
+        self.assertEqual(self.blocks_used(area(1, 8, 16) + area(9, 28, 1), area(1, 8, 16), continued=continued), (True, True))
+
+    def test_resolved_formulas_of_a_page_do_not_count(self):
+        self.check_resolved_formulas_do_not_count(continued=False)
+
+    def test_resolved_formulas_of_a_continuation_do_not_count(self):
+        self.check_resolved_formulas_do_not_count(continued=True)
+
+    def test_blocks_may_be_switched_during_a_batch(self):
+        self.insert([(row, 1, str(row), "number") for row in range(1, 65)])
+        loads = self.count_loads()
+        with closing(sqlite3.connect(self.path)) as db:
+            reader = calculation_worker._Reader(db, None)
+            keys = [(self.sheet, row, 2) for row in range(1, 65)]
+            for row, expected in ((1, keys), (2, keys), (3, keys[:1]), (4, keys), (65, keys[:1]), (65, keys)):
+                reader.expect(expected)
+                item = reader.raw(self.sheet, row, 1)
+                self.assertEqual(item and item["source"], str(row) if row < 65 else None)
+        self.assertEqual(len(loads), 1)  # The block of the second read was used again after the switch.
+
     def test_no_statement_stays_open_during_evaluation(self):
         self.chain(200)
         evaluate = calculation_worker._Calculator.evaluate

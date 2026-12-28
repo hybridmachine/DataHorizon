@@ -443,6 +443,7 @@ def _drain_continuation(
             chunk.append(key)
     if not chunk:
         return None, False
+    reader.expect(chunk)  # Of the keys above, those that are resolved are not evaluated.
     done, _, stop_idx, resolved_current, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, sub_following = _evaluate_keys(
         db,
         reader,
@@ -542,7 +543,7 @@ def evaluate_page(
                     break
                 cursor = last
             if missing_coords:
-                reader.expect(missing_coords)
+                reader.expect([key for key in missing_coords if key not in session_resolved])
                 done, last_coord, _, _, batch, session_batch, spills, spilled_cells, failed_spills, skipped_cap, following = _evaluate_keys(
                     db,
                     reader,

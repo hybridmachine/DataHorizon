@@ -55,7 +55,7 @@ def _keeper():
             return value
         copy = copies.get(id(value))
         if copy is None:
-            same = type(value), value.args, *vars(value).values()
+            same = type(value), value.args, tuple(sorted(vars(value).items()))
             copy = copies.get(same)
             if copy is None:
                 copy = copies[same] = without_frames(value)
