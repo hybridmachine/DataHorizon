@@ -4,6 +4,24 @@ Execution started October 31, 2026 after the explicit instruction to execute the
 plan. The design-only hold is superseded for this work. This is a working local
 development preview, not completion of the full M0–M8 plan or a release.
 
+## December 27, 2026 SQLite 3.55.0 in the macOS app
+
+The macOS app has its own SQLite 3.55.0. Before, it used 3.53.1, which its Python contains. People who run from source, and the Windows and Linux packages, still use the SQLite of their Python.
+
+- **One SQLite for the app.** The service, the CLI, Python handlers and workbook code all use it. A damaged or missing module is an error, and the app does not use the other copy.
+- **Scripts that use the Python of the app** get it too, from a start file in that Python. A script that never imports `datahorizon` gets no checksum check, and one that imports `sqlite3` first loads the module before
+  the check. With `python -S`, or with another `sitecustomize` earlier on the path, a script that never imports `datahorizon` gets the SQLite inside Python. The start file hides a `sitecustomize.py` in `site-packages`.
+- **Staging needs two more archives**, the sources of SQLite and CPython. [The distribution document](macos-distribution.md#sqlite) has the design.
+
+**Limits.** Subqueries nested 100 deep and chains of 99 `WITH` queries now fail in the app, also in a workbook that was saved earlier.
+
+**Verification**, on an Apple Silicon Mac that other programs kept busy:
+
+- The whole service suite ran once on the final runtime, in eight parts. Seven parts passed. In the other part, four tests missed a time limit. Each of them passed alone, two of them only when they were repeated.
+- One test in those seven parts waited an hour for a service that did not stop, until that service was ended by hand. The service had lost its stop signal, a rare fault that is older than this change and is fixed separately.
+- The package check passed on an app put together from an earlier build, not on a new build.
+- A candidate signed with Developer ID is not checked yet. macOS loads the module in a signed app only if both have the same team, and an ad hoc signature cannot show that.
+
 ## December 27, 2026 Excel shortcuts and Open Recent
 
 Issues #259 and #260. No change to the service or the file format.

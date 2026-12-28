@@ -21,7 +21,11 @@ The pinned Astral CPython 3.13.18 runtime retains its Python and dependency
 licenses. `packaging/python/PYTHON.json` and `packaging/python/licenses/` come from
 the matching checksum-verified full distribution; the installed runtime also
 retains its standard-library/pip notices. Runtime and provenance archive hashes
-are in `packaging/runtime-macos-arm64.json`. No application pip dependencies are
+are in `packaging/runtime-macos-arm64.json`. The runtime also carries a `_sqlite3`
+module that `tools/build_sqlite.py` builds from unchanged sources: the module of
+CPython 3.13.18, under the Python license and the zlib license in its files, and
+SQLite 3.55.0, which is in the public domain. Their addresses and checksums are in
+`packaging/sqlite/macos-arm64.json`. No application pip dependencies are
 required. Optional test bindings are not shipped in the application.
 
 Chart text uses DejaVu Sans 2.37 (`DejaVuSans.ttf`, SHA-256
@@ -36,8 +40,9 @@ A distributable artifact must accompany the exact DataHorizon source, build and
 installation scripts. Under GPLv3 section 6(d), source for third-party components
 may stay on their projects' servers. `tools/macos_installer.py` therefore writes
 `SOURCES.md` from `packaging/qt/6.12.0/sources.json`, `packaging/python/sources.json`,
-`packaging/fonts/sources.json` and `packaging/runtime-macos-arm64.json`. Publish that
-list next to every download, and keep a private copy of each linked archive: the
-DataHorizon distributor remains responsible for the source staying available. Developer ID
-signing, notarization, clean-machine acceptance and complete distribution review
-remain release gates. Ad-hoc development signing does not establish those gates.
+`packaging/fonts/sources.json`, `packaging/sqlite/macos-arm64.json` and
+`packaging/runtime-macos-arm64.json`. Publish that list next to every download, and
+keep a private copy of each linked archive: the DataHorizon distributor remains
+responsible for the source staying available. Developer ID signing, notarization,
+clean-machine acceptance and complete distribution review remain release gates.
+Ad-hoc development signing does not establish those gates.
