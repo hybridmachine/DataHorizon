@@ -1,0 +1,219 @@
+{
+  "note": "Measured with the Python of the macOS app, 3.13.18: before the plan with the SQLite 3.53.1 inside it, afterwards with our own 3.55.0. Not comparable with service-efficiency-before.json and -after.json, which used Python 3.14.10. The commit of 'before' was entered by hand, because the measured copy came from git archive.",
+  "before": {
+    "rows": 10000,
+    "samples": 3,
+    "commit": "a09fa62aa4e2e2068fe118773578f3fe49203e79",
+    "service_uncommitted": false,
+    "workloads": {
+      "recalc": {
+        "cpu_ms": [
+          1424.8,
+          2120.0,
+          2150.4
+        ],
+        "wall_ms": [
+          1411.9,
+          2191.2,
+          2214.8
+        ],
+        "instructions": [
+          11107468648,
+          11149037072,
+          11213229621
+        ],
+        "output_sha256": "4af45398ab91c7a288eae1568ae7c328b8479c9d60d5ed7fdff941edb4e8e7dc",
+        "python": "3.13.18",
+        "sqlite": "3.53.1",
+        "load_average": [
+          4.86962890625,
+          12.14111328125,
+          12.2314453125
+        ]
+      },
+      "read": {
+        "cpu_ms": [
+          701.8,
+          751.4,
+          548.3
+        ],
+        "wall_ms": [
+          812.5,
+          898.4,
+          636.2
+        ],
+        "instructions": [
+          6647691498,
+          6645808316,
+          6641221455
+        ],
+        "output_sha256": "6adbdb5ec808f14329fa39a6bfb79a239c9bf66cb01ab702403295ace9b85618",
+        "python": "3.13.18",
+        "sqlite": "3.53.1",
+        "load_average": [
+          5.7646484375,
+          11.6513671875,
+          12.04931640625
+        ]
+      },
+      "sort": {
+        "cpu_ms": [
+          739.0,
+          735.0,
+          751.7
+        ],
+        "wall_ms": [
+          762.9,
+          769.9,
+          777.2
+        ],
+        "instructions": [
+          7308838463,
+          7436834115,
+          7278922018
+        ],
+        "output_sha256": "5bc5d3d89cf7a62632e712c8b72b542d010340db7cb1f484f25889a4157d4d02",
+        "python": "3.13.18",
+        "sqlite": "3.53.1",
+        "load_average": [
+          5.70751953125,
+          11.1767578125,
+          11.8671875
+        ]
+      },
+      "export": {
+        "cpu_ms": [
+          2839.2,
+          2746.6,
+          2593.7
+        ],
+        "wall_ms": [
+          3278.4,
+          2788.6,
+          2768.0
+        ],
+        "instructions": [
+          23634803412,
+          23396046564,
+          23553167390
+        ],
+        "output_sha256": "dec4a7a95f93cdf88c2c5e2dd046802c588b0491e074b6ecf63ddeb7f3c03e35",
+        "python": "3.13.18",
+        "sqlite": "3.53.1",
+        "load_average": [
+          5.74560546875,
+          11.00537109375,
+          11.7978515625
+        ]
+      }
+    }
+  },
+  "after": {
+    "rows": 10000,
+    "samples": 3,
+    "commit": "64425e38e290c32774c0b9382676331c3f96934b",
+    "service_uncommitted": false,
+    "workloads": {
+      "recalc": {
+        "cpu_ms": [
+          886.1,
+          906.8,
+          740.4
+        ],
+        "wall_ms": [
+          864.5,
+          884.8,
+          726.6
+        ],
+        "instructions": [
+          7874147687,
+          8016597735,
+          7850159092
+        ],
+        "output_sha256": "4af45398ab91c7a288eae1568ae7c328b8479c9d60d5ed7fdff941edb4e8e7dc",
+        "python": "3.13.18",
+        "sqlite": "3.55.0",
+        "load_average": [
+          5.5556640625,
+          10.53759765625,
+          11.60546875
+        ]
+      },
+      "read": {
+        "cpu_ms": [
+          382.4,
+          382.1,
+          380.7
+        ],
+        "wall_ms": [
+          472.4,
+          461.4,
+          460.2
+        ],
+        "instructions": [
+          5082598626,
+          5078702201,
+          5083754339
+        ],
+        "output_sha256": "6adbdb5ec808f14329fa39a6bfb79a239c9bf66cb01ab702403295ace9b85618",
+        "python": "3.13.18",
+        "sqlite": "3.55.0",
+        "load_average": [
+          4.96044921875,
+          10.080078125,
+          11.416015625
+        ]
+      },
+      "sort": {
+        "cpu_ms": [
+          439.6,
+          430.9,
+          432.1
+        ],
+        "wall_ms": [
+          472.3,
+          472.1,
+          467.9
+        ],
+        "instructions": [
+          5011634493,
+          4894279940,
+          4992481580
+        ],
+        "output_sha256": "5bc5d3d89cf7a62632e712c8b72b542d010340db7cb1f484f25889a4157d4d02",
+        "python": "3.13.18",
+        "sqlite": "3.55.0",
+        "load_average": [
+          4.732421875,
+          9.86279296875,
+          11.3232421875
+        ]
+      },
+      "export": {
+        "cpu_ms": [
+          1300.1,
+          1377.1,
+          1448.1
+        ],
+        "wall_ms": [
+          1736.2,
+          1723.0,
+          1704.1
+        ],
+        "instructions": [
+          14597505701,
+          14635309902,
+          14619651617
+        ],
+        "output_sha256": "dec4a7a95f93cdf88c2c5e2dd046802c588b0491e074b6ecf63ddeb7f3c03e35",
+        "python": "3.13.18",
+        "sqlite": "3.55.0",
+        "load_average": [
+          4.3916015625,
+          9.6201171875,
+          11.2197265625
+        ]
+      }
+    }
+  }
+}

@@ -169,7 +169,7 @@ class QualificationScriptSmokeTests(unittest.TestCase):
             try:
                 with patch.object(qualification, "STOP_SECONDS", .5, create=True), \
                      self.assertRaisesRegex(RuntimeError, "hangs service.*did not stop within 0.5 seconds.*killed"):
-                    run_with_limit(service.stop, 10)
+                    run_with_limit(service.stop, 60)  # far above the patched limit, so a busy computer does not fail the test
                 self.assertEqual(process.returncode, -signal.SIGKILL)
                 self.assertTrue(process.stdout.closed)
             finally:
