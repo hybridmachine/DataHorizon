@@ -4,12 +4,13 @@ import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from datahorizon.client import Client
 from datahorizon.service import MAX_DOWNLOADS, MAX_UPLOADS, Service, openapi
@@ -21,6 +22,21 @@ except ImportError:
     resource = None
 
 EVIDENCE = Path(__file__).resolve().parents[1]/"docs"/"design"/"evidence"/"excel-fidelity-1-capacity.json"
+
+
+def run_with_limit(call, seconds):
+    """call() in a daemon thread, so that a call that never returns fails the test instead of blocking the run."""
+    outcome = []
+    def run():
+        try: outcome.append((call(), None))
+        except Exception as error: outcome.append((None, error))
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if not outcome: raise AssertionError(f"no result within {seconds} seconds")
+    result, error = outcome[0]
+    if error is not None: raise error
+    return result
 
 
 class DeclaredLimitTests(unittest.TestCase):
@@ -144,6 +160,28 @@ class DeclaredLimitTests(unittest.TestCase):
 @unittest.skipIf(resource is None or not (sys.platform == "darwin" or sys.platform.startswith("linux")),
                  "Service RSS sampling needs resource and macOS or Linux")
 class QualificationScriptSmokeTests(unittest.TestCase):
+    def test_a_service_that_ignores_the_stop_is_killed_and_reported(self):
+        import qualify_large_interchange as qualification
+        with tempfile.TemporaryDirectory() as temp:
+            service = qualification.MeasuredService(temp, "hangs")
+            process = service.local.process
+            process.send_signal(signal.SIGSTOP)  # a stopped process leaves SIGTERM pending
+            try:
+                with patch.object(qualification, "STOP_SECONDS", .5, create=True), \
+                     self.assertRaisesRegex(RuntimeError, "hangs service.*did not stop within 0.5 seconds.*killed"):
+                    run_with_limit(service.stop, 10)
+                self.assertEqual(process.returncode, -signal.SIGKILL)
+                self.assertTrue(process.stdout.closed)
+            finally:
+                if process.returncode is None: process.send_signal(signal.SIGKILL)
+
+    def test_a_service_that_stops_reports_its_peak_memory(self):
+        import qualify_large_interchange as qualification
+        with tempfile.TemporaryDirectory() as temp:
+            service = qualification.MeasuredService(temp, "stops")
+            self.assertGreaterEqual(service.stop(), service.baseline)
+            self.assertEqual(service.local.process.returncode, 0)
+
     def test_a_small_workbook_runs_every_phase_of_both_formats(self):
         import qualify_large_interchange as qualification
         args = argparse.Namespace(sheets=2, formula_share=.05, long_text_share=.05, strings="shared")

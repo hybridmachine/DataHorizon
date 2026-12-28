@@ -40,6 +40,7 @@ SIZES = (100_000, 500_000, 1_000_000)
 FORMATS = ("xlsx", "ods")
 SAMPLE_SECONDS = .05
 PHASE_SECONDS = 300
+STOP_SECONDS = 60  # an orderly stop can wait 30 seconds for a running job (PreparationJobs.CLOSE_WAIT)
 SERVICE_MEMORY_TARGET = 256*1024*1024  # macos-capacity-qualification.md
 OPENING_BUDGET_SECONDS = 5  # native-opening-performance.md
 VIEWPORT = {"r1": 1, "c1": 1, "r2": 32, "c2": 16}
@@ -148,17 +149,30 @@ class MeasuredService:
                 self.phase = None
 
     def stop(self):
-        """Stop the child and return its peak resident memory in bytes (None if it could not be measured)."""
+        """Stop the child and return its peak resident memory in bytes (None if it could not be measured).
+
+        A child that has not stopped after STOP_SECONDS is killed and reported as a RuntimeError."""
         self.done.set(); self.sampler.join(timeout=1); self._take()
-        process, peak = self.local.process, self.high_water
+        process, peak, killed = self.local.process, self.high_water, False
         if process.poll() is None:
             process.terminate()
+            deadline = time.monotonic()+STOP_SECONDS
             try:
-                _, status, usage = os.wait4(process.pid, 0)
+                pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+                while not pid and time.monotonic() < deadline:
+                    time.sleep(.01)
+                    pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+                if not pid:
+                    process.kill()
+                    killed = True
+                    _, status, usage = os.wait4(process.pid, 0)
                 process.returncode = os.waitstatus_to_exitcode(status)
                 peak = maxrss_bytes(usage) or peak
             except ChildProcessError: pass
         self.local.close()
+        if killed:
+            raise RuntimeError(f"The {self.role} service (process {process.pid}) did not stop within {STOP_SECONDS} seconds "
+                               "of SIGTERM and was killed")
         return peak
 
 
