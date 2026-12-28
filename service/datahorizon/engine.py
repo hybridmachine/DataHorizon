@@ -493,7 +493,7 @@ def typed(item):
     require(isinstance(source, str) and len(source.encode()) <= 65_536,
             "INVALID_INPUT", "Cell source must be text no larger than 64 KiB")
     require(kind in ("auto", "text", "number", "boolean", "null", "formula", "unmaintained", "error", *TEMPORAL_KINDS), "INVALID_INPUT", "Unknown input kind")
-    if style != {}:
+    if style or type(style) is not dict:
         validate_style(style)
     value = source
     if kind in TEMPORAL_KINDS:

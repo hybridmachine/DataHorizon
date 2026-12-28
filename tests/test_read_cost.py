@@ -2,6 +2,7 @@
 """A read encodes its cells once, and refuses the same reads with the same errors as when it encoded each by itself."""
 from pathlib import Path
 import tempfile
+from types import MappingProxyType
 import unittest
 from unittest.mock import patch
 import uuid
@@ -65,6 +66,12 @@ class ReadCostTests(unittest.TestCase):
                 self.assertEqual(failure(exported),read)
                 self.assertEqual(failure(lambda:self.book.raw(self.sheet,1,1)),raw)
                 self.assertFalse(self.book.db.in_transaction)
+
+    def test_only_an_empty_dict_skips_the_style_check(self):
+        item={"source":"1","kind":"auto"}
+        for style in ([],(),"",None,MappingProxyType({})):
+            with self.subTest(style=style):self.assertEqual(failure(lambda:engine.typed({**item,"style":style})),"INVALID_STYLE")
+        self.assertEqual(engine.typed({**item,"style":{}})["style"],{})
 
     def test_escaped_text_counts_in_full(self):
         # 1.35 to 1.9 MB as UTF-8, but every character becomes \uXXXX in the source, the value and the display.
