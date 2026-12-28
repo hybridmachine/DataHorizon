@@ -15,7 +15,7 @@ installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
 RECORDS = ('packaging/qt/6.12.0/sources.json', 'packaging/python/sources.json', 'packaging/python/PYTHON.json',
-           'packaging/fonts/sources.json', 'packaging/runtime-macos-arm64.json')
+           'packaging/fonts/sources.json', 'packaging/sqlite/macos-arm64.json', 'packaging/runtime-macos-arm64.json')
 
 
 class DistributionSourceTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class DistributionSourceTests(unittest.TestCase):
         modules = {entry['module'] for entry in installer.third_party_sources(ROOT)}
         self.assertEqual(modules, {'qtbase', 'qtsvg', 'cpython', 'python-build-standalone', 'python-build-standalone build archive',
                                    'bzip2', 'openssl', 'expat', 'libffi', 'xz', 'mpdecimal', 'sqlite', 'uuid', 'tcl', 'tk',
-                                   'dejavu-fonts'})
+                                   'sqlite amalgamation', 'dejavu-fonts'})
 
     def test_an_uncovered_linked_library_is_named(self):
         def link_new_library(value):
@@ -90,6 +90,14 @@ class DistributionSourceTests(unittest.TestCase):
                 shutil.copyfile(ROOT / RECORDS[-1], self.root / RECORDS[-1])
                 self.change(RECORDS[-1], lambda value: value.update(edit))
                 with self.assertRaisesRegex(ValueError, 'pinned runtime'):
+                    installer.third_party_sources(self.root)
+
+    def test_our_sqlite_must_match_the_pinned_runtime(self):
+        for edit in ({'sqlite_version': '3.54.1'}, {'python_version': '3.13.17'}):
+            with self.subTest(edit=edit):
+                shutil.copyfile(ROOT / 'packaging/sqlite/macos-arm64.json', self.root / 'packaging/sqlite/macos-arm64.json')
+                self.change('packaging/sqlite/macos-arm64.json', lambda value: value.update(edit))
+                with self.assertRaisesRegex(ValueError, 'SQLite module'):
                     installer.third_party_sources(self.root)
 
     def test_release_files_link_to_sources_without_copying_them(self):

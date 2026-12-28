@@ -45,9 +45,9 @@ def smoke(prefix):
         cli_command = ([str(relocated/'DataHorizon.app/Contents/MacOS/datahorizon-cli')] if bundled
                        else [python, '-I', '-B', str((relocated/service).with_name('launch_cli.py'))])
 
-        def run_cli(*arguments):
+        def run_cli(*arguments, **options):
             cli = subprocess.run([*cli_command, *arguments], cwd=temp, env=environment,
-                                 capture_output=True, text=True, timeout=20)
+                                 capture_output=True, text=True, timeout=20, **options)
             if cli.returncode:
                 raise RuntimeError('Installed managed CLI failed: '+cli.stdout+' '+cli.stderr)
             return json.loads(cli.stdout)
@@ -67,6 +67,25 @@ def smoke(prefix):
         if (run_cli(cli_copy, 'read', 'A1')['cells'][0]['value'] != 20.5
                 or run_cli(cli_book, 'read', 'A1')['cells'][0]['value'] != 8):
             raise RuntimeError('Installed CLI did not preserve independent workbook results')
+
+        # Every process of the app must use the SQLite that the runtime carries: a script, the CLI, the service and Python workers.
+        sqlite = None
+        if bundled:
+            handler = Path(temp)/'sqlite_handler.py'
+            handler.write_text('import sqlite3\n\n\ndef on_change(context, changes):\n    context.set("Sheet1!B1", sqlite3.sqlite_version)\n')
+            version_book = str(Path(temp)/'sqlite.dhwb')
+            run_cli(version_book, 'create')
+            run_cli('--handler', str(handler), version_book, 'set', 'A1', '1')
+            query = 'SELECT sqlite_version()'
+            script = subprocess.run([python, '-I', '-B', '-c', 'import sqlite3; print(sqlite3.sqlite_version)'], cwd=temp,
+                                    env=environment, capture_output=True, text=True, timeout=20)
+            found = dict(plain_script=script.stdout.strip(), cli=run_cli(version_book, 'direct-sql', query)['rows'][0][0],
+                         service=run_cli(version_book, 'query', 'run', input=json.dumps(dict(sql=query)))['rows'][0]['values'][0],
+                         python_handler=run_cli(version_book, 'read', 'B1')['cells'][0]['value'])
+            pinned = Path(__file__).resolve().parents[1]/'packaging/sqlite/macos-arm64.json'
+            sqlite = json.loads(pinned.read_text(encoding='utf-8'))['sqlite_version']
+            if set(found.values()) != {sqlite}:
+                raise RuntimeError(f'The installed app does not use SQLite {sqlite} everywhere: {found}')
 
         output = Path(temp)/"export.ods"
         report = Path(temp)/"missing"/"report.json"
@@ -112,6 +131,7 @@ def smoke(prefix):
             "missing_bundled_runtime_fails_explicitly":True if bundled else None,
             "missing_interpreter_fails_explicitly":True,
             "missing_service_fails_explicitly":True,"python_bundled":bundled,"developer_path_removed":bundled,
+            "sqlite_in_script_cli_service_and_python_handler":sqlite,
             "runtime_dependency":"Bundled checksum-pinned CPython" if bundled else "Separately installed Python",
             "clean_machine_qualified":False}
 

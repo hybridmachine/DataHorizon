@@ -93,10 +93,12 @@ def third_party_sources(root):
     """The exact source of every bundled component; raises when one is missing or incomplete."""
     def read(name):
         return json.loads((root / 'packaging' / name).read_text(encoding='utf-8'))
-    python, runtime = read('python/sources.json'), read('runtime-macos-arm64.json')
+    python, runtime, sqlite = read('python/sources.json'), read('runtime-macos-arm64.json'), read('sqlite/macos-arm64.json')
     entries = read('qt/6.12.0/sources.json') + python + read('fonts/sources.json')
     entries.append({'module': 'python-build-standalone build archive', 'version': runtime['release'],
                     'sha256': runtime['provenance_archive_sha256'], 'url': runtime['provenance_archive_url']})
+    # The interpreter still contains the SQLite of its own build, so both versions are listed.
+    entries.append({'module': 'sqlite amalgamation', 'version': sqlite['sqlite_version'], **sqlite['sqlite']})
     for entry in entries:
         # A repository tree has no stable archive checksum, so it is pinned by its full Git commit.
         pinned = (re.fullmatch('[0-9a-f]{40}', entry['commit']) and entry['commit'] in entry['url'] if 'commit' in entry
@@ -111,6 +113,8 @@ def third_party_sources(root):
         raise ValueError('Qt sources do not match the shipped Qt 6.12.0')
     if (versions.get('cpython'), versions.get('python-build-standalone')) != (runtime['python_version'], runtime['release']):
         raise ValueError('Python sources do not match the pinned runtime')
+    if (sqlite['python_version'], sqlite['sqlite_version']) != (runtime['python_version'], runtime.get('sqlite_version')):
+        raise ValueError('The SQLite module does not match the pinned runtime')
     covered = {name for entry in python for name in entry.get('libraries', ())}
     # The runtime ships its own Tcl and Tk, although its build record marks them as system libraries.
     linked = {link['name'] for variants in read('python/PYTHON.json')['build_info']['extensions'].values()
