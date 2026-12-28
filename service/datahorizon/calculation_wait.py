@@ -8,7 +8,7 @@ import time
 from .calculation_store import CalculationStore
 from .engine import EVALUATED, EngineError, Workbook, typed
 from .formula import FormulaError, MAX_COLS, MAX_ROWS
-from .formulas.errors import UNMAINTAINED_MESSAGE
+from .formulas.errors import UNMAINTAINED_MESSAGE, without_frames
 
 PRIORITIZE_TILE_CELLS = 4_096
 PRIORITIZE_SCOPE_LIMIT = 10_000
@@ -167,7 +167,7 @@ class StoredValueReader:
             if spilled is not None:
                 val = spilled[1]
                 if isinstance(val, FormulaError):
-                    raise val
+                    raise without_frames(val)
                 return val
             return None
         item = typed(raw)
@@ -176,7 +176,7 @@ class StoredValueReader:
             if spilled is not None:
                 val = spilled[1]
                 if isinstance(val, FormulaError):
-                    raise val
+                    raise without_frames(val)
                 return val
             return None
         if item["kind"] == "unmaintained":
@@ -279,7 +279,7 @@ class SnapshotStoredCalculator:
             if spilled is not None:
                 val = spilled[1]
                 if isinstance(val, FormulaError):
-                    raise val
+                    raise without_frames(val)
                 return val
             return None
         item = typed(raw)
@@ -288,7 +288,7 @@ class SnapshotStoredCalculator:
             if spilled is not None:
                 val = spilled[1]
                 if isinstance(val, FormulaError):
-                    raise val
+                    raise without_frames(val)
                 return val
             return None
         if item["kind"] == "unmaintained":
@@ -300,7 +300,7 @@ class SnapshotStoredCalculator:
             if not found and self.session_snap is not None:
                 session_results, _ = self.session_snap
                 if key in session_results:
-                    found, value = True, session_results[key]
+                    found, value = True, without_frames(session_results[key])
             if found:
                 if isinstance(value, FormulaError):
                     raise value

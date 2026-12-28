@@ -61,7 +61,7 @@ Tried or considered, and left out for stability:
 
 ## Review focus
 
-1. A sheet with more than 4,096 cells in 64 rows, or very long text, gives the same results without loading it all into memory. Task 2.
+1. A very wide sheet, or very long text, gives the same results without loading it all into memory. Task 2.
 2. An edit from the app or another program during a batch never leaves a result from old inputs. Task 2.
 3. A cell with a damaged style written by another program (`[]`, `null`, broken JSON) is still refused. Task 3.
 4. A read whose JSON passes 4 MiB only because of escaping is still refused. Task 3.
@@ -88,22 +88,28 @@ CPU time of the same code differed by up to 2.4 times on a busy Mac, because of 
 
 ### Task 2: Recalculation that reads in blocks
 
-**Files:** modify `calculation_worker.py`, `calculation_store.py`, `calculation_results.py` and `formulas/evaluator.py` in `service/datahorizon`. Create `calculation_blocks.py` there and `tests/test_calculation_blocks.py`.
+**Files:** modify `calculation_worker.py`, `calculation_store.py`, `calculation_results.py` and `formulas/evaluator.py` in `service/datahorizon`. Create `calculation_blocks.py` there and `tests/test_calculation_blocks.py`. The leak fix below also changes `calculation_session.py`, `calculation_wait.py`, `engine.py` and the error handling in `formulas`.
 
 **Interfaces**
 
-- `BlockCache(load, *, max_cells=4096, max_bytes=1_048_576, max_blocks=32)` in `calculation_blocks.py`.
-  - `load(sheet, first_row, last_row)` yields `(row, col, payload, size)`.
+- `BlockCache(load, *, max_bytes, max_blocks)` in `calculation_blocks.py`. The two limits together allow at most 32 MiB for each cache.
+  - A block is 64 rows (`BLOCK_ROWS`) of **one column**.
+  - `load(sheet, col, first_row, last_row)` yields `(row, payload, size)`.
   - `get(sheet, row, col, single)` returns the payload or `None`. `single()` is the existing read of one cell.
-  - The first read in a block of 64 rows (`BLOCK_ROWS`) uses `single`. The second loads the block. A block over either limit is remembered as too large and always uses `single`. The block used longest ago is dropped first.
-- `_Reader.raw` and the store of `_Reader` use one `BlockCache` each. Both live for one batch, as the reader does today. Other users of `CalculationStore` do not change.
+  - The first read in a block uses `single`. The second loads the block. A block over the limit, or one that was dropped, uses `single` from then on. The block used longest ago is dropped first.
+  - **Changed while building:** the first design read 64 rows of every column. It saved only 14%, and formulas far apart that each read two neighboring cells cost 7 to 35 times more. Blocks of one column save 27%. One case still costs about twice as much as before: such formulas, when each reads two cells above each other and nothing else reads that block. Formulas that are filled down share blocks, so this is uncommon.
+  - `enabled`, normally `True`: when it is `False`, every cell is read with `single`.
+- `_Reader.raw` and the store of `_Reader` use one `BlockCache` each. Both are emptied when the batch ends, also when an error result stays in the session. Other users of `CalculationStore` do not change.
+- `_Reader.expect(keys)` turns both caches off for a batch that covers fewer than 12 rows (`MIN_BLOCK_ROWS`), because a block would then serve only two or three reads.
+- **Added while building: errors no longer keep memory.** An error that stayed in the session, such as `#N/A` from a formula with `TODAY()`, also kept the frames of the code that raised it, and with them every cell that code had read. In one test workbook the service grew to 791 MiB. Now the session store keeps errors without frames (`without_frames` in `formulas/errors.py`) and gives out copies. An array with errors is copied once per batch, and one without errors is not copied. Any new code that raises a kept error must raise a copy.
 - `Calculator.trees: dict` holds a formula parsed by `CollectingCalculator._input` until `_evaluate_cell` takes it out.
 - `Calculator.rng` becomes a property that creates `random.Random()` on first use.
 - `CalculationStore.write(items)` keeps its signature and uses three `executemany` calls: results, old precedents, new precedents.
 
 - [ ] Write the failing tests:
   - `test_second_read_loads_block`: three reads in one block call `single` once and `load` once.
-  - `test_large_block_uses_single_reads`: with 4,097 cells, and again with 2 MiB of text, `load` stops at the limit and every value is right.
+  - `test_large_block_uses_single_reads`: with 2 MiB of text in a block, `load` stops at the limit and every value is right.
+  - `test_scattered_reads_cost_no_more`: formulas that each read two neighboring cells in another block of rows load no block.
   - `test_formula_is_parsed_once`: a worker pass over 200 chained formulas parses each formula text once.
   - `test_chain_uses_few_statements`: with a trace callback on the reader's connection, 2,000 chained formulas need fewer than 1,000 statements.
   - `test_store_write_replaces_precedents`: writing a formula twice with other precedents leaves only the second set.

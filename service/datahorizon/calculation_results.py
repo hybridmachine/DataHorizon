@@ -123,6 +123,9 @@ class CollectingCalculator(Calculator):
         )
 
     def _input(self, sheet, row, col):
+        # Functions such as FORMULATEXT read a formula without evaluating it. Its tree must not stay until the cell
+        # has another source, and trees must not collect.
+        self.trees.clear()
         item = self._base_read(sheet, row, col)
         key = (sheet, row, col)
         if item and item["kind"] == "formula":
@@ -133,7 +136,8 @@ class CollectingCalculator(Calculator):
             unsafe = key in self.fixed_arrays
             seen_names: set[str] = set()
             try:
-                pending = [(Parser(item["source"][1:]).parse(), sheet)]
+                tree = self.trees[key] = Parser(item["source"][1:]).parse()
+                pending = [(tree, sheet)]
             except (FormulaError, RecursionError):
                 pending = []
                 unsafe = True

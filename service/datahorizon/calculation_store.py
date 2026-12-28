@@ -154,16 +154,20 @@ class CalculationStore:
         return None if row is None else row[0]
 
     def result(self, key) -> tuple[bool, object]:
+        found = self._stored(key)
+        if found is None:
+            return False, None
+        return True, _decode_result(*found)
+
+    def _stored(self, key) -> tuple | None:
+        """The stored (kind, value, message) of a formula. The worker's reader answers this from blocks."""
         sheet_id, row, col = key
-        found = self.db.execute(
+        return self.db.execute(
             f"SELECT kind, value, message FROM {self.schema}.dh_calc_results "
             f"WHERE sheet=(SELECT number FROM {self.schema}.dh_calc_sheets WHERE sheet_id=?) "
             "AND row=? AND col=?",
             (sheet_id, row, col),
         ).fetchone()
-        if found is None:
-            return False, None
-        return True, _decode_result(*found)
 
     def results_in(self, rectangle) -> dict:
         sheet_id, r1, c1, r2, c2 = rectangle
@@ -187,18 +191,19 @@ class CalculationStore:
             f"INSERT OR IGNORE INTO {s}.dh_calc_precedents(sheet,row,col,p_sheet,r1,c1,r2,c2) "
             "VALUES(?,?,?,?,?,?,?,?)"
         )
+        results, precedents = {}, {}  # By formula, so the last of several items for one formula counts.
         for key, value, rectangles in items:
             sheet_id, row, col = key
-            snum = self._ensure_sheet(sheets, sheet_id)
-            kind, encoded_val, msg = _encode_result(value)
-            self.db.execute(upsert_result, (snum, row, col, kind, encoded_val, msg))
-            self.db.execute(delete_prec, (snum, row, col))
-            prec_rows = [
-                (snum, row, col, self._ensure_sheet(sheets, p_sheet), r1, c1, r2, c2)
+            place = self._ensure_sheet(sheets, sheet_id), row, col
+            results[place] = (*place, *_encode_result(value))
+            precedents[place] = [
+                (*place, self._ensure_sheet(sheets, p_sheet), r1, c1, r2, c2)
                 for p_sheet, r1, c1, r2, c2 in rectangles
             ]
-            if prec_rows:
-                self.db.executemany(insert_prec, prec_rows)
+        if results:
+            self.db.executemany(upsert_result, results.values())
+            self.db.executemany(delete_prec, results)
+            self.db.executemany(insert_prec, (row for rows in precedents.values() for row in rows))
 
     def delete_results(self, keys) -> None:
         sheets = self._sheet_map()

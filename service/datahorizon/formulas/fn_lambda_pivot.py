@@ -26,7 +26,6 @@ from .lambda_env import (
 from .refs import ReferenceValue, is_cell_address
 from .registry import SUPPORTED_FUNCTIONS, register_function
 
-_NA_ERROR = FormulaError("#N/A")
 _VALID_TOTAL_DEPTHS = frozenset((-2, -1, 0, 1, 2))
 _VALID_FIELD_HEADERS = frozenset((0, 1, 2, 3))
 _VALID_FIELD_RELATIONSHIPS = frozenset((0, 1))
@@ -697,6 +696,7 @@ def fn_map(calc, args, sheet):
 
     out_h, out_w = broadcast_shapes([a.shape for a in arrays])
     dims = [(a.height, a.width, a.rows) for a in arrays]
+    missing = FormulaError("#N/A")
     out_rows: list[tuple[Any, ...]] = []
     for r in range(out_h):
         row_vals: list[Any] = []
@@ -711,13 +711,13 @@ def fn_map(calc, args, sheet):
                 else:
                     rr = -1
                 if rr < 0:
-                    elem: Any = _NA_ERROR
+                    elem: Any = missing
                 elif w == 1:
                     elem = rows[rr][0]
                 elif c < w:
                     elem = rows[rr][c]
                 else:
-                    elem = _NA_ERROR
+                    elem = missing
                 elems.append(elem)
             row_vals.append(_invoke_for_array_cell(calc, callee, elems, sheet, fn_name="MAP"))
         out_rows.append(tuple(row_vals))
