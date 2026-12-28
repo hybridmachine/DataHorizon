@@ -91,6 +91,27 @@ QJsonObject readCode(MainWindow &window) {
     return result;
 }
 
+// The first entry of a list in a catalog reply. A reply without entries, such
+// as an error, gives an empty object and says why in *problem. Never index the
+// reply itself: operator[] on an empty temporary QJsonArray reads through a
+// null pointer and ends the whole suite with SIGSEGV at address 0x30.
+QJsonObject firstOf(const QJsonObject &reply,const QString &list,QString *problem=nullptr) {
+    const auto entries=reply[list].toArray();
+    if(entries.isEmpty() && problem)*problem=reply.contains("error")?QString("The code could not be read: %1 (%2)").arg(reply["error"].toString(),reply["code"].toString("no code"))
+        :QString("The stored code has no %1").arg(list);
+    return entries.at(0).toObject();
+}
+
+// The first stored module or binding. Without one, the test fails at the caller's line with the reason.
+QJsonObject firstStored(MainWindow &window,const QString &list,const char *file,int line) {
+    QString problem;const auto entry=firstOf(readCode(window),list,&problem);
+    if(!problem.isEmpty())QTest::qFail(qPrintable(problem),file,line);
+    return entry;
+}
+#define FIRST_STORED(window,list) firstStored(window,list,__FILE__,__LINE__)
+// Declares the entry, and ends the test when there is none.
+#define READ_FIRST_STORED(entry,window,list) const auto entry=FIRST_STORED(window,list);if(QTest::currentTestFailed())return
+
 PythonWorkspace *openWorkspace(MainWindow &window) {
     window.findChild<QAction *>("pythonWorkspaceAction")->trigger();
     auto *workspace=window.findChild<PythonWorkspace *>("pythonWorkspace");
@@ -580,8 +601,10 @@ private slots:
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);QVERIFY(!workspace->hasDrafts());
         const auto modules=readCode(window)["modules"].toArray();QCOMPARE(modules.size(),1);
         const auto module=modules[0].toObject();QCOMPARE(module["name"].toString(),QString("supplies"));
-        const auto macro=module["macros"].toArray()[0].toObject();QCOMPARE(macro["name"].toString(),QString("restock_pens"));
-        const auto parameter=macro["parameters"].toArray()[0].toObject();QCOMPARE(parameter["name"].toString(),QString("extra"));QCOMPARE(parameter["type"].toString(),QString("integer"));QCOMPARE(parameter["default"].toInt(),2);
+        const auto macros=module["macros"].toArray();QCOMPARE(macros.size(),1);
+        const auto macro=macros.at(0).toObject();QCOMPARE(macro["name"].toString(),QString("restock_pens"));
+        const auto parameters=macro["parameters"].toArray();QCOMPARE(parameters.size(),1);
+        const auto parameter=parameters.at(0).toObject();QCOMPARE(parameter["name"].toString(),QString("extra"));QCOMPARE(parameter["type"].toString(),QString("integer"));QCOMPARE(parameter["default"].toInt(),2);
         QCOMPARE(macro["result"].toObject()["type"].toString(),QString("integer"));
         QTRY_COMPARE_WITH_TIMEOUT(workspace->fingerprint(),readCode(window)["fingerprint"].toString(),5000);
     }
@@ -602,12 +625,27 @@ private slots:
         QCOMPARE(status(workspace),kDraft);
         auto *panel=workspace->findChild<MacroDeclarationPanel *>("macroPanel");
         const auto declaration=panel->declaration();QCOMPARE(declaration["name"].toString(),QString("restock_pens"));
-        QCOMPARE(declaration["parameters"].toArray()[0].toObject()["type"].toString(),QString("integer"));
+        const auto parameters=declaration["parameters"].toArray();QCOMPARE(parameters.size(),1);
+        QCOMPARE(parameters.at(0).toObject()["type"].toString(),QString("integer"));
         // Editing the selected declaration in the side panel changes the draft, not the service.
         panel->findChild<QCheckBox *>("macroResultNullable")->setChecked(true);
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
-        const auto macro=readCode(window)["modules"].toArray()[0].toObject()["macros"].toArray()[0].toObject();
-        QCOMPARE(macro["result"].toObject()["nullable"].toBool(),true);QCOMPARE(macro["parameters"].toArray()[0].toObject()["name"].toString(),QString("extra"));
+        READ_FIRST_STORED(module,window,"modules");
+        const auto macros=module["macros"].toArray();QCOMPARE(macros.size(),1);const auto macro=macros.at(0).toObject();
+        const auto stored=macro["parameters"].toArray();QCOMPARE(stored.size(),1);
+        QCOMPARE(macro["result"].toObject()["nullable"].toBool(),true);QCOMPARE(stored.at(0).toObject()["name"].toString(),QString("extra"));
+    }
+
+    // A read of the stored code can fail while the service is busy. The suite must say so, not crash.
+    void failedCodeReadIsReported() {
+        QTemporaryDir temp;StartupOptions options;options.automaticWorkbook=false;MainWindow window(options);
+        QVERIFY(boot(window,temp.filePath("unread.dhwb")));
+        QString problem;QVERIFY(firstOf(readCode(window),"modules",&problem).isEmpty());QCOMPARE(problem,QString("The stored code has no modules"));
+        // Nothing answers on this port, so every later read fails.
+        QTcpServer closed;QVERIFY(closed.listen(QHostAddress::LocalHost));const auto port=closed.serverPort();closed.close();
+        window.findChild<RestClient *>()->configure(QString("http://127.0.0.1:%1").arg(port),"token");
+        const auto reply=readCode(window);QVERIFY(!reply["error"].toString().isEmpty());
+        problem.clear();QVERIFY(firstOf(reply,"modules",&problem).isEmpty());QVERIFY2(problem.contains(reply["error"].toString()),qPrintable(problem));
     }
 
     void staleSaveKeepsDraft() {
@@ -642,7 +680,7 @@ private slots:
         QVERIFY(boot(window,path));
         auto *workspace=openWorkspace(window);QVERIFY(createModule(workspace,"supplies"));editor(workspace)->setPlainText("pens = 1\n");
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
-        const auto id=readCode(window)["modules"].toArray()[0].toObject()["id"].toString();
+        READ_FIRST_STORED(savedModule,window,"modules");const auto id=savedModule["id"].toString();
         editor(workspace)->setPlainText("pens = 2  # mine\n");
         QVERIFY(competingSave(options,path,"supplies","pens = 3  # theirs\n",id));
         QVERIFY(refreshWindow(window));
@@ -659,11 +697,11 @@ private slots:
             return clickButton(modal,"codeConflictDialog",choice);});
         save(workspace);QCOMPARE(driver.handled,1);
         QCOMPARE(title,QString("This module changed in the workbook"));QCOMPARE(stored,QString("pens = 3  # theirs\n"));QCOMPARE(mine,QString("pens = 2  # mine\n"));QVERIFY(storedReadOnly);
-        QCOMPARE(readCode(window)["modules"].toArray()[0].toObject()["source"].toString(),QString("pens = 3  # theirs\n"));
+        QCOMPARE(FIRST_STORED(window,"modules")["source"].toString(),QString("pens = 3  # theirs\n"));
         QVERIFY(workspace->hasDrafts());QVERIFY(banner->isVisible());QCOMPARE(status(workspace),kDraft);
         choice="conflictTakeStored";save(workspace);QCOMPARE(driver.handled,2);
         QVERIFY(!workspace->hasDrafts());QCOMPARE(editor(workspace)->toPlainText(),QString("pens = 3  # theirs\n"));QCOMPARE(status(workspace),kSaved);QVERIFY(!banner->isVisible());
-        QCOMPARE(readCode(window)["modules"].toArray()[0].toObject()["source"].toString(),QString("pens = 3  # theirs\n"));
+        QCOMPARE(FIRST_STORED(window,"modules")["source"].toString(),QString("pens = 3  # theirs\n"));
     }
 
     void editingBeforePostSaveReadAttachesToSavedModule() {
@@ -681,7 +719,7 @@ private slots:
         connect(&window,&MainWindow::workbookReady,workspace,[&]{if(committed && !typed){typed=true;attempt();}});
         save(workspace);QTRY_VERIFY_WITH_TIMEOUT(typed,10000);
         QVERIFY(refused);QCOMPARE(textAfter,QString("pens = 1\n"));
-        const auto id=readCode(window)["modules"].toArray()[0].toObject()["id"].toString();
+        READ_FIRST_STORED(savedModule,window,"modules");const auto id=savedModule["id"].toString();
         QTRY_VERIFY_WITH_TIMEOUT(!editor(workspace)->isReadOnly(),10000);
         QCOMPARE(status(workspace),kSaved);QVERIFY(!workspace->hasDrafts());
         QTest::keyClicks(editor(workspace),"y");QCOMPARE(status(workspace),kDraft);
@@ -696,7 +734,7 @@ private slots:
         QVERIFY(boot(window,path));
         auto *workspace=openWorkspace(window);QVERIFY(createModule(workspace,"supplies"));editor(workspace)->setPlainText("pens = 1\n");
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
-        const auto id=readCode(window)["modules"].toArray()[0].toObject()["id"].toString();
+        READ_FIRST_STORED(savedModule,window,"modules");const auto id=savedModule["id"].toString();
         editor(workspace)->setPlainText("pens = 2  # mine\n");
         QVERIFY(competingSave(options,path,"supplies","pens = 3  # theirs\n",id));
         QVERIFY(refreshWindow(window));
@@ -713,7 +751,7 @@ private slots:
             ++histories;box->button(QMessageBox::Cancel)->click();return true;});
         save(workspace);QCOMPARE(histories,1);QCOMPARE(driver.handled,2);
         QVERIFY(banner->isVisible());QVERIFY(workspace->hasDrafts());
-        QCOMPARE(readCode(window)["modules"].toArray()[0].toObject()["source"].toString(),QString("pens = 3  # theirs\n"));
+        QCOMPARE(FIRST_STORED(window,"modules")["source"].toString(),QString("pens = 3  # theirs\n"));
         // The conflict is still unresolved, so the next Save compares again.
         save(workspace);QCOMPARE(driver.handled,4);QCOMPARE(histories,2);QVERIFY(banner->isVisible());
     }
@@ -723,13 +761,13 @@ private slots:
         QVERIFY(boot(window,path));
         auto *workspace=openWorkspace(window);QVERIFY(createModule(workspace,"supplies"));editor(workspace)->setPlainText("pens = 1\n");
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
-        const auto id=readCode(window)["modules"].toArray()[0].toObject()["id"].toString();
+        READ_FIRST_STORED(savedModule,window,"modules");const auto id=savedModule["id"].toString();
         editor(workspace)->setPlainText("pens = 2  # mine\n");
         QVERIFY(competingSave(options,path,"supplies","pens = 3  # theirs\n",id));
         QVERIFY(refreshWindow(window));QTRY_VERIFY_WITH_TIMEOUT(workspace->findChild<QLabel *>("workspaceConflict")->isVisible(),5000);
         ModalDriver driver([](QWidget *modal){return clickButton(modal,"codeConflictDialog","conflictKeepMine");});
         save(workspace);QCOMPARE(driver.handled,1);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
-        const auto module=readCode(window)["modules"].toArray()[0].toObject();
+        READ_FIRST_STORED(module,window,"modules");
         QCOMPARE(module["source"].toString(),QString("pens = 2  # mine\n"));QCOMPARE(module["id"].toString(),id);
         QVERIFY(!workspace->hasDrafts());
     }
@@ -770,7 +808,7 @@ private slots:
         editor(workspace)->setPlainText("pens = 2\n");QCOMPARE(status(workspace),kDraft);
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
         QCOMPARE(driver.handled,1);
-        QCOMPARE(readCode(window)["modules"].toArray()[0].toObject()["source"].toString(),QString("pens = 2\n"));
+        QCOMPARE(FIRST_STORED(window,"modules")["source"].toString(),QString("pens = 2\n"));
     }
 
     void closeWithDraftPromptsAndCancelStays() {
@@ -882,14 +920,14 @@ private slots:
         auto *workspace=openWorkspace(window);QVERIFY(createModule(workspace,"supplies"));editor(workspace)->setPlainText("pens = 1\n");
         auto *rename=workspace->findChild<QPushButton *>("renameModuleButton");QVERIFY(!rename->isEnabled());QVERIFY(rename->toolTip().contains("Save"));
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);QTRY_VERIFY_WITH_TIMEOUT(rename->isEnabled(),5000);
-        const auto before=readCode(window)["modules"].toArray()[0].toObject();
+        READ_FIRST_STORED(before,window,"modules");
         editor(workspace)->setPlainText("pens = 2\n");QVERIFY(!rename->isEnabled());QVERIFY(rename->toolTip().contains("draft"));
         ModalDriver discard([](QWidget *modal){auto *box=qobject_cast<QMessageBox *>(modal);if(!box || box->objectName()!="discardModuleDraft")return false;box->button(QMessageBox::Discard)->click();return true;});
         workspace->findChild<QPushButton *>("discardDraftButton")->click();QVERIFY(rename->isEnabled());
         ModalDriver driver([](QWidget *modal){auto *input=qobject_cast<QInputDialog *>(modal);if(!input || input->objectName()!="renameModuleName")return false;input->setTextValue("stock");input->accept();return true;});
         rename->click();QCOMPARE(driver.handled,1);
         QTRY_COMPARE_WITH_TIMEOUT(workspace->findChild<QListWidget *>("moduleList")->item(0)->text(),QString("stock"),10000);
-        const auto after=readCode(window)["modules"].toArray()[0].toObject();
+        READ_FIRST_STORED(after,window,"modules");
         QCOMPARE(after["name"].toString(),QString("stock"));QCOMPARE(after["id"],before["id"]);QCOMPARE(after["source"],before["source"]);QCOMPARE(after["macros"],before["macros"]);
     }
 
@@ -960,7 +998,7 @@ private slots:
         // The same stored code is no longer approved by the new service process.
         QVERIFY(!readCode(window)["approved"].toBool());
         save(workspace);QTRY_COMPARE_WITH_TIMEOUT(status(workspace),kSaved,10000);
-        QCOMPARE(readCode(window)["modules"].toArray()[0].toObject()["source"].toString(),typed);
+        QCOMPARE(FIRST_STORED(window,"modules")["source"].toString(),typed);
         QCOMPARE(approval(workspace),QString("Not approved to run"));
     }
 
@@ -1864,7 +1902,7 @@ private slots:
         QVERIFY(bindingRequired(workspace)->isChecked());
         // A name, matched without regard to case.
         QVERIFY(addRule(window,workspace,"quantities","rules.check_quantity"));
-        const auto first=readCode(window)["bindings"].toArray()[0].toObject();
+        READ_FIRST_STORED(first,window,"bindings");
         QCOMPARE(first["scope"].toObject()["kind"].toString(),QString("name"));QVERIFY(first["required"].toBool());
         QCOMPARE(bindingRows(workspace)[0],QString("cells change in name Quantities → rules.check_quantity"));
         // The pick button fills the scope with one picked range, then ends.
@@ -1978,7 +2016,7 @@ private slots:
         QVERIFY(apply(window,{{"action","columns_delete"},{"start",2},{"count",1}}));
         QVERIFY2(issues(window).contains("Rules that no longer cover any cells: rules.check_quantity"),qPrintable(issues(window)));
         QTRY_COMPARE_WITH_TIMEOUT(bindingRows(workspace),QStringList{"cells change → rules.check_quantity · Broken: its cells no longer exist"},10000);
-        QVERIFY(readCode(window)["bindings"].toArray()[0].toObject()["broken"].toBool());
+        QVERIFY(FIRST_STORED(window,"bindings")["broken"].toBool());
     }
 
     void deletingNameUsedByRuleNamesTheRule() {
@@ -1998,7 +2036,7 @@ private slots:
         QVERIFY2(shown[1].contains("Rules that use this name will stop covering any cells: rules.check_quantity"),qPrintable(shown[1]));
         QTRY_VERIFY_WITH_TIMEOUT(findName(window,"Quantities").isEmpty(),10000);
         QTRY_VERIFY2_WITH_TIMEOUT(issues(window).contains("Rules that no longer cover any cells: rules.check_quantity"),qPrintable(issues(window)),10000);
-        QTRY_VERIFY_WITH_TIMEOUT(readCode(window)["bindings"].toArray()[0].toObject()["broken"].toBool(),10000);
+        QTRY_VERIFY_WITH_TIMEOUT(firstOf(readCode(window),"bindings")["broken"].toBool(),10000);
     }
 
     void hostileRuleMessageIsShownLiterally() {
@@ -2028,7 +2066,7 @@ private slots:
         QVERIFY(seen);QVERIFY(!enabled);QCOMPARE(tip,QString("Names are being read. Try again in a moment."));
         QTRY_VERIFY_WITH_TIMEOUT(addBindingButton(workspace)->isEnabled(),10000);
         QVERIFY(addRule(window,workspace,"Quantities","rules.check_quantity"));
-        QCOMPARE(readCode(window)["bindings"].toArray()[0].toObject()["scope"].toObject()["kind"].toString(),QString("name"));
+        QCOMPARE(FIRST_STORED(window,"bindings")["scope"].toObject()["kind"].toString(),QString("name"));
     }
 
     void nameAndSheetCollisionBindsTheName() {
@@ -2036,7 +2074,7 @@ private slots:
         QVERIFY(saveName(window,"Supplies","'Supplies'!B2:B4"));
         QTRY_VERIFY_WITH_TIMEOUT(addBindingButton(workspace)->isEnabled(),10000);
         QVERIFY(addRule(window,workspace,"supplies","rules.check_quantity"));
-        QCOMPARE(readCode(window)["bindings"].toArray()[0].toObject()["scope"].toObject()["kind"].toString(),QString("name"));
+        QCOMPARE(FIRST_STORED(window,"bindings")["scope"].toObject()["kind"].toString(),QString("name"));
         QCOMPARE(bindingRows(workspace),QStringList{"cells change in name Supplies → rules.check_quantity"});
         QCOMPARE(bindingList(workspace)->item(0)->toolTip(),QString("<qt>'Supplies'!B2:B4</qt>"));
         QVERIFY2(workspaceMessage(workspace).contains("Bound to the name Supplies. To bind the whole sheet, rename the name or use a range."),qPrintable(workspaceMessage(workspace)));

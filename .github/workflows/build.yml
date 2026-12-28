@@ -155,6 +155,15 @@ jobs:
       - name: Run installed application under Xvfb
         if: runner.os == 'Linux'
         run: xvfb-run -a python tests/package_smoke.py build/package
+      - name: Collect macOS crash reports
+        if: failure() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          # macOS writes a report a moment after the crash. The copy keeps every uploaded path under build/.
+          sleep 20
+          mkdir -p build/crash-reports
+          find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -exec cp {} build/crash-reports/ \; || true
+          ls -l build/crash-reports
       - name: Preserve failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -164,6 +173,7 @@ jobs:
             build/Testing/Temporary/*.log
             build/*-tests.txt
             build/build-toolchain.json
+            build/crash-reports/*.ips
           if-no-files-found: ignore
 
   minimum-python:
